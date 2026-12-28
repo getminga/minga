@@ -11,6 +11,7 @@ defmodule MingaEditor.State.Session do
   """
 
   @type pending_quit :: MingaEditor.State.QuitPrompt.t() | nil
+  @type quit_draft_save :: {MingaEditor.State.QuitPrompt.origin(), [String.t()]} | nil
   @type application_quit_request_id :: 0..0xFFFFFFFF
   @type application_quit_response_outcome ::
           :needs_decision | :proceeding | :cancelled | :save_failed
@@ -42,6 +43,7 @@ defmodule MingaEditor.State.Session do
           project_session?: boolean(),
           storyboard?: boolean(),
           pending_quit: pending_quit(),
+          quit_draft_save: quit_draft_save(),
           application_quit: application_quit(),
           application_quit_format: application_quit_format(),
           pending_extension_updates: [Minga.Mode.ExtensionConfirmState.update_entry()],
@@ -56,6 +58,7 @@ defmodule MingaEditor.State.Session do
             project_session?: true,
             storyboard?: false,
             pending_quit: nil,
+            quit_draft_save: nil,
             application_quit: :idle,
             application_quit_format: nil,
             pending_extension_updates: [],
@@ -88,6 +91,7 @@ defmodule MingaEditor.State.Session do
       started
       | session_started?: true,
         pending_quit: current.pending_quit,
+        quit_draft_save: current.quit_draft_save,
         application_quit: current.application_quit,
         application_quit_format: current.application_quit_format,
         pending_extension_updates: current.pending_extension_updates,
@@ -113,9 +117,19 @@ defmodule MingaEditor.State.Session do
   def request_quit(%__MODULE__{} = session, %MingaEditor.State.QuitPrompt{} = prompt),
     do: %{session | pending_quit: prompt}
 
-  @doc "Clears a completed or canceled quit request."
+  @doc "Clears a completed or canceled quit request and any pending quit draft save."
   @spec clear_quit_request(t()) :: t()
-  def clear_quit_request(%__MODULE__{} = session), do: %{session | pending_quit: nil}
+  def clear_quit_request(%__MODULE__{} = session),
+    do: %{session | pending_quit: nil, quit_draft_save: nil}
+
+  @doc "Tracks the agent composer draft saves a quit or restart save is waiting on."
+  @spec start_quit_draft_save(t(), MingaEditor.State.QuitPrompt.origin(), [String.t()]) :: t()
+  def start_quit_draft_save(%__MODULE__{} = session, origin, owners) when is_list(owners),
+    do: %{session | quit_draft_save: {origin, owners}}
+
+  @doc "Clears any pending quit draft save tracking."
+  @spec clear_quit_draft_save(t()) :: t()
+  def clear_quit_draft_save(%__MODULE__{} = session), do: %{session | quit_draft_save: nil}
 
   @doc "Begins one correlated native application-quit attempt."
   @spec begin_application_quit(t(), application_quit_request_id()) ::

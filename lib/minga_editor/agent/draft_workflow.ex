@@ -290,6 +290,208 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp remote_result(_operation, result), do: result
 
+  @type close_scope :: :active | :all | {:except, Conversation.id()} | Conversation.id()
+  @type quit_flush_result ::
+          {:saved, State.t()}
+          | {:pending, State.t(), [Conversation.id()]}
+          | {:failed, State.t(), Conversation.id(), String.t()}
+
+  @doc "Returns conversation IDs with unconfirmed composer drafts, ordered by opened_order."
+  @spec unconfirmed_owners(State.t(), close_scope()) :: [Conversation.id()]
+  def unconfirmed_owners(%State{} = state, scope) do
+    state
+    |> scoped_owner_ids(scope)
+    |> Enum.filter(&owner_unconfirmed?(state, &1))
+  end
+
+  @doc "Starts background autosaves for unconfirmed drafts without cancelling a pane close."
+  @spec flush_background(State.t(), close_scope()) :: State.t()
+  def flush_background(%State{} = state, scope) do
+    state
+    |> unconfirmed_owners(scope)
+    |> Enum.reduce(state, fn owner, acc ->
+      {next, _pending?} = flush_for_close(owner, {acc, false})
+      next
+    end)
+  end
+
+  @doc "Flushes unconfirmed drafts for quit/restart save, reporting pending saves or the first failure."
+  @spec flush_for_quit(State.t(), close_scope()) :: quit_flush_result()
+  def flush_for_quit(%State{} = state, scope) do
+    state
+    |> unconfirmed_owners(scope)
+    |> flush_owners_for_quit(state, [])
+  end
+
+  @spec scoped_owner_ids(State.t(), close_scope()) :: [Conversation.id()]
+  defp scoped_owner_ids(state, :all) do
+    state.conversations
+    |> Map.values()
+    |> Enum.sort_by(& &1.opened_order)
+    |> Enum.map(& &1.id)
+  end
+
+  defp scoped_owner_ids(state, {:except, excluded}) do
+    state
+    |> scoped_owner_ids(:all)
+    |> Enum.reject(&(&1 == excluded))
+  end
+
+  defp scoped_owner_ids(state, :active), do: List.wrap(front_owner(state))
+  defp scoped_owner_ids(_state, owner), do: [owner]
+
+  @spec owner_unconfirmed?(State.t(), Conversation.id()) :: boolean()
+  defp owner_unconfirmed?(state, owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{ui: %UIState{draft_save: %DraftSave{} = save} = ui}} ->
+        unconfirmed?(ui, save)
+
+      _other ->
+        false
+    end
+  end
+
+  @spec flush_owners_for_quit([Conversation.id()], State.t(), [Conversation.id()]) ::
+          quit_flush_result()
+  defp flush_owners_for_quit([], state, []), do: {:saved, state}
+  defp flush_owners_for_quit([], state, pending), do: {:pending, state, Enum.reverse(pending)}
+
+  defp flush_owners_for_quit([owner | rest], state, pending) do
+    case flush_owner_for_quit(state, owner) do
+      :confirmed ->
+        flush_owners_for_quit(rest, state, pending)
+
+      {:pending, next_state} ->
+        flush_owners_for_quit(rest, next_state, [owner | pending])
+
+      {:failed, next_state, detail} ->
+        {:failed, next_state, owner, detail}
+    end
+  end
+
+  @spec flush_owner_for_quit(State.t(), Conversation.id()) ::
+          :confirmed | {:pending, State.t()} | {:failed, State.t(), String.t()}
+  defp flush_owner_for_quit(state, owner) do
+    with {:ok, %Conversation{ui: %UIState{draft_save: %DraftSave{} = save} = ui}} <-
+           Conversations.fetch(state, owner),
+         true <- unconfirmed?(ui, save) do
+      flush_unconfirmed_owner_for_quit(state, ui, save, owner)
+    else
+      _confirmed -> :confirmed
+    end
+  end
+
+  @spec flush_unconfirmed_owner_for_quit(State.t(), UIState.t(), DraftSave.t(), Conversation.id()) ::
+          :confirmed | {:pending, State.t()} | {:failed, State.t(), String.t()}
+  defp flush_unconfirmed_owner_for_quit(state, ui, %DraftSave{} = save, owner) do
+    cond do
+      local_session_dead?(save.target) ->
+        {:failed, state, "agent session is unavailable"}
+
+      DraftSave.busy?(save) or save.retirement != nil ->
+        {:pending, state}
+
+      match?({:ready, _, _}, save.request) ->
+        start_quit_draft_save(state, ui, save, owner)
+
+      true ->
+        {:failed, state, stuck_draft_failure_detail(save.request)}
+    end
+  end
+
+  @spec local_session_dead?(DraftSave.target()) :: boolean()
+  defp local_session_dead?({session, _id}) when is_pid(session) and node(session) == node(),
+    do: not Process.alive?(session)
+
+  defp local_session_dead?(_target), do: false
+
+  @spec start_quit_draft_save(State.t(), UIState.t(), DraftSave.t(), Conversation.id()) ::
+          :confirmed | {:pending, State.t()} | {:failed, State.t(), String.t()}
+  defp start_quit_draft_save(state, ui, %DraftSave{target: target, buffer: buffer} = save, owner) do
+    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) do
+      {:failed, state, "new task is still starting"}
+    else
+      do_start_quit_draft_save(state, ui, save, owner, target, buffer)
+    end
+  end
+
+  @spec do_start_quit_draft_save(
+          State.t(),
+          UIState.t(),
+          DraftSave.t(),
+          Conversation.id(),
+          DraftSave.target(),
+          pid()
+        ) :: :confirmed | {:pending, State.t()} | {:failed, State.t(), String.t()}
+  defp do_start_quit_draft_save(state, ui, save, owner, target, buffer) do
+    ref = make_ref()
+    marker = Buffer.inspection_marker(buffer)
+
+    case DraftSave.begin_save(save, ref, marker) do
+      :unchanged ->
+        :confirmed
+
+      :pending ->
+        {:pending, state}
+
+      {:ok, revision, pending_save} ->
+        send_quit_draft_save(state, ui, owner, target, ref, revision, pending_save)
+    end
+  catch
+    :exit, reason -> {:failed, state, quit_draft_failure_detail(reason)}
+  end
+
+  @spec send_quit_draft_save(
+          State.t(),
+          UIState.t(),
+          Conversation.id(),
+          DraftSave.target(),
+          reference(),
+          DraftSave.revision(),
+          DraftSave.t()
+        ) :: {:pending, State.t()} | {:failed, State.t(), String.t()}
+  defp send_quit_draft_save(state, ui, owner, target, ref, revision, pending_save) do
+    with {:ok, snapshot} <- PromptBuffer.draft_snapshot(ui, pending_save.attachments),
+         :ok <- request(state, target, {owner, ref}, {:save, revision, snapshot}) do
+      next_state =
+        update_origin(state, owner, fn _ ->
+          {:unchanged, UIState.project_draft_save(ui, pending_save)}
+        end)
+
+      {:pending, next_state}
+    else
+      {:error, :private_input} ->
+        {:failed, state, "credential input is not saved to disk"}
+
+      {:error, reason} ->
+        {:failed, state, quit_draft_failure_detail(reason)}
+    end
+  end
+
+  @spec stuck_draft_failure_detail(DraftSave.request()) :: String.t()
+  defp stuck_draft_failure_detail(:blocked), do: "draft conflicts with a newer saved revision"
+  defp stuck_draft_failure_detail({:load_failed, _}), do: "saved draft could not be loaded"
+
+  defp stuck_draft_failure_detail(:recall_conflicted),
+    do: "recalled input conflicts with live draft"
+
+  defp stuck_draft_failure_detail(:attachment_review_required),
+    do: "saved attachments changed and need review"
+
+  defp stuck_draft_failure_detail({:submission_unconfirmed, _, _, _}),
+    do: "previous submission could not be confirmed"
+
+  defp stuck_draft_failure_detail(_request), do: "draft could not be saved"
+
+  @doc "Formats a failure reason for quit-time draft save cancellation."
+  @spec quit_draft_failure_detail(term()) :: String.t()
+  def quit_draft_failure_detail(reason) when reason in [:noproc, :normal, :shutdown],
+    do: "agent session is unavailable"
+
+  def quit_draft_failure_detail(:not_driver), do: "agent session is not attached"
+  def quit_draft_failure_detail(:scheduler_unavailable), do: "save scheduler is unavailable"
+  def quit_draft_failure_detail(reason), do: "could not save draft (#{inspect(reason)})"
+
   @doc "Checks exact composer buffers before an ordinary close discards their live state."
   @spec before_close(State.t(), :active | :all | String.t()) ::
           {:ok, State.t()} | {:error, State.t()}
@@ -313,17 +515,22 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @spec flush_for_close(String.t(), {State.t(), boolean()}) :: {State.t(), boolean()}
   defp flush_for_close(owner, {state, _pending?} = acc) do
-    with {:ok, %Conversation{ui: %UIState{draft_save: %DraftSave{} = save} = ui}} <-
-           Conversations.fetch(state, owner),
-         true <- unconfirmed?(ui, save) do
-      {update_origin(state, owner, &persist(state, &1, save, owner)), true}
-    else
-      _confirmed -> acc
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{ui: %UIState{draft_save: %DraftSave{} = save} = ui}} ->
+        if unconfirmed?(ui, save) do
+          {update_origin(state, owner, &persist(state, &1, save, owner)), true}
+        else
+          acc
+        end
+
+      _confirmed ->
+        acc
     end
   end
 
   @spec unconfirmed?(UIState.t(), DraftSave.t()) :: boolean()
   defp unconfirmed?(_ui, %DraftSave{retirement: {_, _}}), do: true
+  defp unconfirmed?(_ui, %DraftSave{sending: {_, _}, attachments: [_ | _]}), do: true
   defp unconfirmed?(_ui, %DraftSave{request: {:queueing, _, _, _, _, _}}), do: true
 
   defp unconfirmed?(_ui, %DraftSave{request: {:ready, _, {_, _} = marker}, buffer: buffer}) do
@@ -339,7 +546,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp unconfirmed?(_ui, %DraftSave{request: {:submitting, _, _, _, _, _}}), do: true
 
   defp unconfirmed?(_ui, %DraftSave{request: {:removing, _, _, _, _, _}}), do: true
-  defp unconfirmed?(ui, _save), do: not PromptBuffer.input_empty?(ui)
+
+  defp unconfirmed?(ui, _save) do
+    not PromptBuffer.input_empty?(ui)
+  catch
+    :exit, _reason -> false
+  end
 
   @doc "Attaches a fresh prompt after a different durable record has been successfully opened."
   @spec after_reopen(State.t(), pid(), String.t()) :: State.t()
@@ -2494,43 +2706,81 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   @doc "Installs only a result for the original conversation, attached record and request."
   @spec handle_result(State.t(), pid(), String.t(), Conversation.id(), reference(), result()) ::
           State.t()
-  def handle_result(state, session, id, owner, ref, :ok) do
-    update_origin(state, owner, fn
-      %UIState{draft_save: %DraftSave{target: {_, ^id}, retirement: {^ref, _}} = save} = ui ->
-        retired = UIState.project_draft_save(ui, DraftSave.queue_receipt_retired(save, ref))
-        # Presses held behind the retiring receipt run now, in order.
-        {:unchanged, retired}
-        |> release_held_press(state, owner, {session, id})
-        |> release_held_recall(owner)
-        |> release_held_images()
-
-      ui ->
-        {:unchanged, ui}
-    end)
-  end
-
   def handle_result(state, session, id, owner, ref, result) do
-    update_origin(state, owner, fn
-      %UIState{
-        draft_save: %DraftSave{target: {^session, ^id}, buffer: buffer} = save,
-        panel: %{prompt_buffer: buffer}
-      } = ui ->
-        {outcome, updated} = apply_result(ui, save, owner, ref, result)
-        {outcome, updated} = ImageAttach.settle(updated, ref, outcome, result)
-        {outcome, updated} = finish_queue_recall(updated, ref, outcome, result)
-
-        acknowledged =
-          acknowledge_accepted_queue(updated, state, {session, id}, owner, outcome, result)
-
-        {outcome, acknowledged}
-        |> release_held_press(state, owner, {session, id})
-        |> release_held_recall(owner)
-        |> release_held_images()
-
-      ui ->
-        {:unchanged, ui}
-    end)
+    {next, _outcome} = handle_result_with_outcome(state, session, id, owner, ref, result)
+    next
   end
+
+  @doc "Installs a draft result and reports whether it matched the active request or failed."
+  @spec handle_result_with_outcome(
+          State.t(),
+          pid(),
+          String.t(),
+          Conversation.id(),
+          reference(),
+          result()
+        ) :: {State.t(), :ignored | :ok | {:error, term()}}
+  def handle_result_with_outcome(state, session, id, owner, ref, :ok) do
+    {applied?, next} =
+      update_origin_tracked(state, owner, fn
+        %UIState{draft_save: %DraftSave{target: {_, ^id}, retirement: {^ref, _}} = save} = ui ->
+          retired = UIState.project_draft_save(ui, DraftSave.queue_receipt_retired(save, ref))
+          # Presses held behind the retiring receipt run now, in order.
+          {:applied,
+           {:unchanged, retired}
+           |> release_held_press(state, owner, {session, id})
+           |> release_held_recall(owner)
+           |> release_held_images()}
+
+        ui ->
+          {:ignored, {:unchanged, ui}}
+      end)
+
+    {next, if(applied?, do: :ok, else: :ignored)}
+  end
+
+  def handle_result_with_outcome(state, session, id, owner, ref, result) do
+    {applied?, next} =
+      update_origin_tracked(state, owner, fn
+        %UIState{
+          draft_save: %DraftSave{target: {^session, ^id}, buffer: buffer} = save,
+          panel: %{prompt_buffer: buffer}
+        } = ui ->
+          status = if request_ref_matches?(save, ref), do: :applied, else: :ignored
+          {outcome, updated} = apply_result(ui, save, owner, ref, result)
+          {outcome, updated} = ImageAttach.settle(updated, ref, outcome, result)
+          {outcome, updated} = finish_queue_recall(updated, ref, outcome, result)
+
+          acknowledged =
+            acknowledge_accepted_queue(updated, state, {session, id}, owner, outcome, result)
+
+          {status,
+           {outcome, acknowledged}
+           |> release_held_press(state, owner, {session, id})
+           |> release_held_recall(owner)
+           |> release_held_images()}
+
+        ui ->
+          {:ignored, {:unchanged, ui}}
+      end)
+
+    outcome =
+      case {applied?, result} do
+        {false, _} -> :ignored
+        {true, {:error, reason}} -> {:error, reason}
+        {true, _ok_result} -> :ok
+      end
+
+    {next, outcome}
+  end
+
+  @spec request_ref_matches?(DraftSave.t(), reference()) :: boolean()
+  defp request_ref_matches?(%DraftSave{request: request}, ref)
+       when is_tuple(request) and tuple_size(request) >= 2 do
+    elem(request, 1) == ref
+  end
+
+  defp request_ref_matches?(_save, _ref), do: false
 
   # Held image attaches run again once no write of the draft is out, in order. One
   # that finds the draft busy again is held again; one that finds it unable to take
