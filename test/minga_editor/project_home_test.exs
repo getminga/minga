@@ -5,6 +5,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Command.Registry
   alias Minga.Config.Options
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
@@ -75,7 +76,9 @@ defmodule MingaEditor.ProjectHomeTest do
     %EditorState{
       workspace: SessionState.enter_home(workspace, home_opts),
       interaction:
-        Interaction.new(Keyword.take(opts, [:editing_model, :keymap_server, :options_server])),
+        Interaction.new(
+          Keyword.take(opts, [:editing_model, :keymap_server, :options_server, :command_registry])
+        ),
       frontend: Frontend.new(rendering: :disabled)
     }
   end
@@ -329,24 +332,26 @@ defmodule MingaEditor.ProjectHomeTest do
     editor_state(editor)
   end
 
-  for {keys, direction} <- [{"<Space>ws", :horizontal}, {"<Space>wv", :vertical}] do
-    test "#{keys} from Home splits into visible buffer panes without an opaque Home overlay",
-         ctx do
-      editor = open_home(ctx)
-      assert showing_home?(editor)
+  for {key, direction} <- [{?s, :horizontal}, {?v, :vertical}] do
+    @tag :no_project_fixture
+    test "<Space>w#{<<key>>} from Home splits into visible buffer panes without an opaque Home overlay" do
+      state = home_state(options_server: home_options())
+      assert HomeInput.showing_home?(state)
 
       before_model =
-        editor
-        |> editor_state()
+        state
         |> MingaEditor.Frontend.Emit.Context.from_editor_state()
         |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
 
       assert before_model.visible?
 
-      send_keys_sync(editor, unquote(keys))
+      state = decoded_keys(state, [32, ?w, unquote(key)])
 
-      state = editor_state(editor)
-      refute showing_home?(editor)
+      if pid = state.workspace.buffers.active do
+        on_exit(fn -> DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid) end)
+      end
+
+      refute HomeInput.showing_home?(state)
       assert state.workspace.launchpad == nil
       assert MingaEditor.State.Windows.split?(state.workspace.windows)
 
@@ -1073,10 +1078,11 @@ defmodule MingaEditor.ProjectHomeTest do
     end
   end
 
-  test "Project Home omits action-git_status_toggle until :git_status_toggle is registered",
-       ctx do
-    editor = open_home(ctx)
-    state = editor_state(editor)
+  @tag :no_project_fixture
+  test "Project Home omits action-git_status_toggle until :git_status_toggle is registered" do
+    registry = __MODULE__.GitStatusCommands
+    start_supervised!({Registry, name: registry})
+    state = home_state(command_registry: registry, options_server: home_options())
 
     refute "action-git_status_toggle" in Launchpad.item_ids(
              Launchpad.put_git_status_available(
@@ -1087,10 +1093,9 @@ defmodule MingaEditor.ProjectHomeTest do
            )
 
     test_pid = self()
-    registry = state.interaction.command_registry
 
     :ok =
-      Minga.Command.Registry.register(
+      Registry.register(
         registry,
         {:extension, :project_home_git_test},
         :git_status_toggle,
@@ -1101,29 +1106,16 @@ defmodule MingaEditor.ProjectHomeTest do
         end
       )
 
-    on_exit(fn ->
-      if Process.whereis(registry) do
-        Minga.Command.Registry.unregister_source(registry, {:extension, :project_home_git_test})
-      end
-    end)
-
-    updated = editor_state(editor)
-
     assert "action-git_status_toggle" in Launchpad.item_ids(
              Launchpad.put_git_status_available(
-               updated.workspace.launchpad,
-               Launchpad.git_status_available?(updated)
+               state.workspace.launchpad,
+               Launchpad.git_status_available?(state)
              ),
              []
            )
 
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status_toggle"}}}
-    )
-
-    _ = editor_state(editor)
-    assert_receive :project_home_git_status_toggle_ran
+    decoded_input(state, {:gui_action, {:empty_state_activate, "action-git_status_toggle"}})
+    assert_received :project_home_git_status_toggle_ran
   end
 
   test "opening a task from a symlinked project's home preserves its source project identity",
