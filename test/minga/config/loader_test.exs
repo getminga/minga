@@ -22,6 +22,7 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Language
   alias Minga.Language.Registry, as: LanguageRegistry
   alias Minga.LSP.ServerConfig
+  alias Minga.Test.EditorCase
   alias Minga.Test.ExtensionFixture
   alias Minga.Tool.Recipe
   alias Minga.Tool.Recipe.Registry, as: RecipeRegistry
@@ -55,6 +56,35 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "loading valid config" do
+    test "loaded command advice applies to an editor using the application table" do
+      {_, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+
+        advise :before, :delete_motion, fn state ->
+          :ok = Minga.Buffer.move_to(state.workspace.buffers.active, {0, 4})
+          state
+        end
+        """)
+
+      on_exit(cleanup)
+      on_exit(&Minga.Config.Advice.reset/0)
+
+      start_supervised_loader(
+        name: :"loader_editor_advice_#{System.unique_integer([:positive])}",
+        config_home: config_home
+      )
+
+      editor =
+        EditorCase.start_editor("one two three",
+          rendering: :disabled,
+          options_server: test_options_server()
+        )
+
+      EditorCase.send_keys_sync(editor, "dw")
+      assert EditorCase.buffer_content(editor) == "one three"
+    end
+
     test "model_gateway declarations are installed, rejected on duplicate, and retired on reload" do
       {_, config_home, cleanup} =
         make_config_dir("""

@@ -257,6 +257,7 @@ defmodule Minga.Test.EditorCase do
         :file_tree_duplicate_backend,
         :keymap_server,
         :command_registry,
+        :advice_table,
         :extension_registry,
         :extension_installer
       ]) ++ editor_opts
@@ -281,6 +282,14 @@ defmodule Minga.Test.EditorCase do
       events_registry: events_registry,
       sidebar_registry: sidebar_registry
     })
+  end
+
+  @doc "Starts a live editor whose command advice belongs to this test."
+  @spec start_advised_editor(String.t(), keyword()) :: {editor_ctx(), atom()}
+  def start_advised_editor(content, opts \\ []) do
+    table = Module.concat(__MODULE__, "Advice#{System.unique_integer([:positive])}")
+    start_supervised!({Minga.Config.Advice, name: table}, id: table)
+    {start_editor(content, Keyword.put(opts, :advice_table, table)), table}
   end
 
   @spec start_test_buffer(boolean(), keyword(), atom()) :: pid() | nil

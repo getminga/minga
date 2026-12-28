@@ -162,12 +162,9 @@ defmodule Minga.Config.Advice do
 
   @doc "Wraps an admitted command, letting its owner run after advice at completion."
   @spec wrap_at_completion(atom(), state_fun(), (map(), state_fun() -> map())) :: state_fun()
-  def wrap_at_completion(command, execute, after_command),
-    do: wrap_at_completion(@table, command, execute, after_command)
-
   @spec wrap_at_completion(atom(), atom(), state_fun(), (map(), state_fun() -> map())) ::
           state_fun()
-  defp wrap_at_completion(table, command, execute, after_command) do
+  def wrap_at_completion(table \\ @table, command, execute, after_command) do
     befores = lookup_oldest_first(table, :before, command)
     afters = lookup_oldest_first(table, :after, command)
     arounds = lookup_newest_first(table, :around, command)

@@ -1,24 +1,18 @@
 defmodule MingaEditor.Integration.FileJumpOperatorAdviceTest do
-  # Editor command advice is registered in the shared config advice table.
-  use Minga.Test.EditorCase, async: false, rendering: :disabled
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Config.Advice
   alias MingaEditor.Editing
   alias MingaEditor.State.Registers
 
-  setup do
-    on_exit(fn -> Advice.reset() end)
-    :ok
-  end
-
   test "rejected file-jump change never enters insert, replaces the register, or becomes the last change" do
-    ctx = start_editor("abc\nsecond\nthird")
+    {ctx, advice} = start_advised_editor("abc\nsecond\nthird")
     send_keys_sync(ctx, "jyyggiX<Esc>j")
     :ok = Minga.Events.subscribe(:mode_changed, __MODULE__, ctx.events_registry)
 
     :ok =
-      Advice.register(:before, :change_motion, fn state ->
+      Advice.register(advice, :before, :change_motion, fn state ->
         :ok = Buffer.set_read_only(ctx.buffer, true)
         state
       end)
@@ -37,11 +31,11 @@ defmodule MingaEditor.Integration.FileJumpOperatorAdviceTest do
   end
 
   test "around advice can replace the text and move the caret before the file-jump commit" do
-    ctx = start_editor("old\ntext")
+    {ctx, advice} = start_advised_editor("old\ntext")
     advised_content = "first\r\nnew\r\nlast\r\n"
 
     :ok =
-      Advice.register(:around, :delete_motion, fn execute, state ->
+      Advice.register(advice, :around, :delete_motion, fn execute, state ->
         :ok = Buffer.replace_content(ctx.buffer, advised_content)
         :ok = Buffer.move_to(ctx.buffer, {1, 2})
         execute.(state)
@@ -62,7 +56,7 @@ defmodule MingaEditor.Integration.FileJumpOperatorAdviceTest do
     other = Path.join(root, "target.txt")
     File.write!(original, "unchanged")
     File.write!(other, "first\nsecond\nthird")
-    ctx = start_editor("unchanged", file_path: original, project_root: root)
+    {ctx, advice} = start_advised_editor("unchanged", file_path: original, project_root: root)
     send_keys_sync(ctx, ":e #{other}<CR>")
     other_buffer = active_buffer(ctx)
     :ok = Buffer.move_to(other_buffer, {1, 2})
@@ -70,7 +64,7 @@ defmodule MingaEditor.Integration.FileJumpOperatorAdviceTest do
     original_buffer = active_buffer(ctx)
 
     :ok =
-      Advice.register(:before, :change_motion, fn state ->
+      Advice.register(advice, :before, :change_motion, fn state ->
         MingaEditor.Commands.execute(state, :buffer_next)
       end)
 

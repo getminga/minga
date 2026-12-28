@@ -183,8 +183,7 @@ defmodule Minga.Test.ProvenanceModel do
   defp consume(model, _deleter, [], _seen), do: model
 
   defp consume(model, deleter, [change | rest], seen) do
-    indexed = Enum.with_index(model.entries)
-    made = for {entry, _index} <- indexed, entry.made_by == change, do: entry
+    made = for entry <- model.entries, entry.made_by == change, do: entry
     owner = Enum.find_value(made, & &1.group)
 
     cond do
@@ -197,34 +196,31 @@ defmodule Minga.Test.ProvenanceModel do
         consume(mark_part(model, deleter, owner, change), deleter, rest, seen)
 
       true ->
-        cover(model, deleter, change, indexed, rest, seen)
+        cover(model, deleter, change, rest, seen)
     end
   end
 
-  defp cover(model, deleter, change, indexed, rest, seen) do
-    covered =
-      for {entry, index} <- indexed,
-          change in entry.replaced_by,
-          not live?(model, entry),
-          into: MapSet.new(),
-          do: index
-
-    reached =
-      for index <- Enum.sort(covered),
-          maker = Enum.at(model.entries, index).made_by,
-          maker != nil,
-          not MapSet.member?(seen, maker),
-          uniq: true,
-          do: maker
-
-    entries =
-      model.entries
-      |> Enum.with_index()
-      |> Enum.map(fn {entry, index} ->
-        if MapSet.member?(covered, index), do: add_deleter(entry, deleter, :cover), else: entry
+  defp cover(model, deleter, change, rest, seen) do
+    {entries, {reached, seen}} =
+      Enum.map_reduce(model.entries, {[], seen}, fn entry, pending ->
+        if change in entry.replaced_by and not live?(model, entry) do
+          {add_deleter(entry, deleter, :cover), reach_maker(entry.made_by, pending)}
+        else
+          {entry, pending}
+        end
       end)
 
-    consume(%{model | entries: entries}, deleter, reached ++ rest, Enum.into(reached, seen))
+    consume(%{model | entries: entries}, deleter, Enum.reverse(reached, rest), seen)
+  end
+
+  @spec reach_maker(pos_integer() | nil, {[pos_integer()], MapSet.t(pos_integer())}) ::
+          {[pos_integer()], MapSet.t(pos_integer())}
+  defp reach_maker(nil, pending), do: pending
+
+  defp reach_maker(maker, {reached, seen} = pending) do
+    if MapSet.member?(seen, maker),
+      do: pending,
+      else: {[maker | reached], MapSet.put(seen, maker)}
   end
 
   # A partly consumed replacement of another author's Minga step: every byte it made is marked.

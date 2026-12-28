@@ -1,6 +1,9 @@
 defmodule MingaEditor.Commands.OperatorWordCountTest do
   use Minga.Test.EditorCase, async: true, input_only: true
 
+  alias Minga.Buffer
+  alias MingaEditor.Input.Router
+  alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.State.Registers
 
   test "counted d/e and 2de preserve the full word range in the register" do
@@ -14,153 +17,135 @@ defmodule MingaEditor.Commands.OperatorWordCountTest do
   end
 
   test "counted yank word-end progresses once before paste" do
-    ctx = start_editor("one two three")
-    send_keys_sync(ctx, "y2ep")
+    state = run_keys("one two three", ~c"y2ep")
 
-    assert buffer_content(ctx) == "oone twone two three"
-    assert unnamed_register(ctx) == {"one two", :charwise}
+    assert content(state) == "oone twone two three"
+    assert unnamed_register(state) == {"one two", :charwise}
   end
 
   test "counted change word-end inserts after the complete range" do
-    ctx = start_editor("one two three")
-    send_keys_sync(ctx, "c2eX<Esc>")
+    state = run_keys("one two three", ~c"c2eX\e")
 
-    assert buffer_content(ctx) == "X three"
-    assert unnamed_register(ctx) == {"one two", :charwise}
+    assert content(state) == "X three"
+    assert unnamed_register(state) == {"one two", :charwise}
   end
 
   test "counted forward word operators exclude the next word start" do
-    ctx = start_editor("one two.three   final")
-    send_keys_sync(ctx, "d2w")
+    state = run_keys("one two.three   final", ~c"d2w")
 
-    assert buffer_content(ctx) == ".three   final"
-    assert unnamed_register(ctx) == {"one two", :charwise}
+    assert content(state) == ".three   final"
+    assert unnamed_register(state) == {"one two", :charwise}
   end
 
   test "counted backward word operators exclude the starting cursor character" do
     for {keys, content, register} <- [
-          {"3wd2b", "one three   final", "two."},
-          {"3wd2B", "three   final", "one two."}
+          {~c"3wd2b", "one three   final", "two."},
+          {~c"3wd2B", "three   final", "one two."}
         ] do
-      ctx = start_editor("one two.three   final")
-      send_keys_sync(ctx, keys)
+      state = run_keys("one two.three   final", keys)
 
-      assert buffer_content(ctx) == content
-      assert unnamed_register(ctx) == {register, :charwise}
+      assert content(state) == content
+      assert unnamed_register(state) == {register, :charwise}
     end
   end
 
   test "counted forward operators handle the final one-character word" do
-    ctx = start_editor("a b c")
-    send_keys_sync(ctx, "d2w")
+    deleted = run_keys("a b c", ~c"d2w")
 
-    assert buffer_content(ctx) == "c"
-    assert unnamed_register(ctx) == {"a b ", :charwise}
+    assert content(deleted) == "c"
+    assert unnamed_register(deleted) == {"a b ", :charwise}
 
-    ctx = start_editor("a b c")
-    send_keys_sync(ctx, "c2wX<Esc>")
+    changed = run_keys("a b c", ~c"c2wX\e")
 
-    assert buffer_content(ctx) == "X c"
-    assert unnamed_register(ctx) == {"a b", :charwise}
+    assert content(changed) == "X c"
+    assert unnamed_register(changed) == {"a b", :charwise}
   end
 
   test "counted changes handle whitespace and one-character words" do
     for {keys, content, register} <- [
-          {"c2wX<Esc>", "X c", "a b"},
-          {"lc2wX<Esc>", "aXc", " b "},
-          {"cwX<Esc>", "X b c", "a"}
+          {~c"c2wX\e", "X c", "a b"},
+          {~c"lc2wX\e", "aXc", " b "},
+          {~c"cwX\e", "X b c", "a"}
         ] do
-      ctx = start_editor("a b c")
-      send_keys_sync(ctx, keys)
+      state = run_keys("a b c", keys)
 
-      assert buffer_content(ctx) == content
-      assert unnamed_register(ctx) == {register, :charwise}
+      assert content(state) == content
+      assert unnamed_register(state) == {register, :charwise}
     end
   end
 
   test "large counted word motions stop at a saturated document boundary" do
-    for keys <- ["100dw", "100dW", "100de", "100dE"] do
-      ctx = start_editor("one two.three   final")
-      send_keys_sync(ctx, keys)
+    for keys <- [~c"100dw", ~c"100dW", ~c"100de", ~c"100dE"] do
+      state = run_keys("one two.three   final", keys)
 
-      assert buffer_content(ctx) == ""
-      assert unnamed_register(ctx) == {"one two.three   final", :charwise}
+      assert content(state) == ""
+      assert unnamed_register(state) == {"one two.three   final", :charwise}
     end
   end
 
   test "change-word counts use Vim end semantics for w, W, and E" do
     for {keys, expected_content, expected_register} <- [
-          {"c2wX<Esc>", "X.three   final", "one two"},
-          {"c2WX<Esc>", "X   final", "one two.three"},
-          {"c2EX<Esc>", "X   final", "one two.three"}
+          {~c"c2wX\e", "X.three   final", "one two"},
+          {~c"c2WX\e", "X   final", "one two.three"},
+          {~c"c2EX\e", "X   final", "one two.three"}
         ] do
-      ctx = start_editor("one two.three   final")
-      send_keys_sync(ctx, keys)
+      state = run_keys("one two.three   final", keys)
 
-      assert buffer_content(ctx) == expected_content
-      assert unnamed_register(ctx) == {expected_register, :charwise}
+      assert content(state) == expected_content
+      assert unnamed_register(state) == {expected_register, :charwise}
     end
   end
 
   test "backward counted operators at line start are no-ops" do
-    for keys <- ["0d2b", "0d2B", "0y2b"] do
-      ctx = start_editor("one two.three   final")
-      send_keys_sync(ctx, keys)
+    for keys <- [~c"0d2b", ~c"0d2B", ~c"0y2b"] do
+      state = run_keys("one two.three   final", keys)
 
-      assert buffer_content(ctx) == "one two.three   final"
-      assert unnamed_register(ctx) == nil
+      assert content(state) == "one two.three   final"
+      assert unnamed_register(state) == nil
     end
   end
 
   test "counted word-end crosses lines and handles multibyte words" do
-    ctx = start_editor("one\ntwo three")
-    send_keys_sync(ctx, "d2e")
+    multiline = run_keys("one\ntwo three", ~c"d2e")
 
-    assert buffer_content(ctx) == " three"
-    assert unnamed_register(ctx) == {"one\ntwo", :charwise}
+    assert content(multiline) == " three"
+    assert unnamed_register(multiline) == {"one\ntwo", :charwise}
 
-    ctx = start_editor("αβ γδ εζ")
-    send_keys_sync(ctx, "d2e")
+    unicode = run_keys("αβ γδ εζ", ~c"d2e")
 
-    assert buffer_content(ctx) == " εζ"
-    assert unnamed_register(ctx) == {"αβ γδ", :charwise}
+    assert content(unicode) == " εζ"
+    assert unnamed_register(unicode) == {"αβ γδ", :charwise}
   end
 
   test "counted word operators preserve multiline ranges and linewise boundaries" do
-    ctx = start_editor("one two\nthree four")
-    send_keys_sync(ctx, "d2w")
+    deleted = run_keys("one two\nthree four", ~c"d2w")
 
-    assert buffer_content(ctx) == "\nthree four"
-    assert unnamed_register(ctx) == {"one two", :charwise}
+    assert content(deleted) == "\nthree four"
+    assert unnamed_register(deleted) == {"one two", :charwise}
 
-    ctx = start_editor("one\ntwo three")
-    send_keys_sync(ctx, "y2w")
+    yanked = run_keys("one\ntwo three", ~c"y2w")
 
-    assert buffer_content(ctx) == "one\ntwo three"
-    assert unnamed_register(ctx) == {"one\ntwo ", :charwise}
+    assert content(yanked) == "one\ntwo three"
+    assert unnamed_register(yanked) == {"one\ntwo ", :charwise}
 
-    ctx = start_editor("one two\nthree")
-    send_keys_sync(ctx, "j0d2b")
+    backward = run_keys("one two\nthree", ~c"j0d2b")
 
-    assert buffer_content(ctx) == "three"
-    assert unnamed_register(ctx) == {"one two\n", :linewise}
+    assert content(backward) == "three"
+    assert unnamed_register(backward) == {"one two\n", :linewise}
   end
 
   test "deleting or changing an empty final line does not overwrite the previous delete" do
-    ctx = start_editor("kept\nx")
-    send_keys_sync(ctx, "Gxd2wc2wZ<Esc>")
-    assert buffer_content(ctx) == "kept\nZ"
-    assert unnamed_register(ctx) == {"x", :charwise}
+    state = run_keys("kept\nx", ~c"Gxd2wc2wZ\e")
+    assert content(state) == "kept\nZ"
+    assert unnamed_register(state) == {"x", :charwise}
   end
 
   test "a change that cannot move leaves Normal, the register, and the previous dot operation intact" do
-    ctx = start_editor("abc")
-    send_keys_sync(ctx, "xc2b")
-    assert editor_mode(ctx) == :normal
-    assert buffer_content(ctx) == "bc"
-    assert unnamed_register(ctx) == {"a", :charwise}
-    send_keys_sync(ctx, ".")
-    assert buffer_content(ctx) == "c"
+    state = run_keys("abc", ~c"xc2b")
+    assert state.workspace.editing.mode == :normal
+    assert content(state) == "bc"
+    assert unnamed_register(state) == {"a", :charwise}
+    assert state |> Router.route_key(?., 0) |> content() == "c"
   end
 
   test "a counted change records one undo and repeats against the next words" do
@@ -172,22 +157,35 @@ defmodule MingaEditor.Commands.OperatorWordCountTest do
   end
 
   test "EOF fallback and long changes from whitespace keep the Neovim range" do
-    for {content, keys, result, register} <- [
-          {"one two", "d2w", "", "one two"},
-          {"one two three four", "c3wX<Esc>", "X four", "one two three"},
-          {" one two three", "c3wX<Esc>", "Xthree", " one two "}
+    for {original, keys, result, register} <- [
+          {"one two", ~c"d2w", "", "one two"},
+          {"one two three four", ~c"c3wX\e", "X four", "one two three"},
+          {" one two three", ~c"c3wX\e", "Xthree", " one two "}
         ] do
-      ctx = start_editor(content)
-      send_keys_sync(ctx, keys)
-      assert buffer_content(ctx) == result
-      assert unnamed_register(ctx) == {register, :charwise}
+      state = run_keys(original, keys)
+
+      assert content(state) == result
+      assert unnamed_register(state) == {register, :charwise}
     end
   end
 
-  defp unnamed_register(ctx) do
-    ctx
-    |> editor_state()
-    |> MingaEditor.Editing.registers()
-    |> Registers.get("")
+  defp run_keys(content, keys) do
+    state =
+      TestHelpers.base_state(
+        content: content,
+        filetype: :text,
+        rendering: :disabled,
+        parser_manager: nil,
+        port_manager: nil
+      )
+
+    Enum.reduce(keys, state, &Router.route_key(&2, &1, 0))
   end
+
+  defp content(state), do: Buffer.content(state.workspace.buffers.active)
+
+  defp unnamed_register(%MingaEditor.State{} = state),
+    do: state |> MingaEditor.Editing.registers() |> Registers.get("")
+
+  defp unnamed_register(ctx), do: ctx |> editor_state() |> unnamed_register()
 end
