@@ -106,7 +106,9 @@ struct SubagentActivityRow: View {
         let parts = report.components(separatedBy: " · ")
         let state = SpineState.allCases.first { $0.word == parts.first }
         let details = state == nil ? [report] : Array(parts.dropFirst())
-        let exceptions = details.filter { $0.hasSuffix(" failed") || $0.hasSuffix(" stopped") }.joined(separator: " · ")
+        let failedSuffix = " " + SpineState.failed.word.lowercased()
+        let stoppedSuffix = " " + SpineState.stopped.word.lowercased()
+        let exceptions = details.filter { $0.hasSuffix(failedSuffix) || $0.hasSuffix(stoppedSuffix) }.joined(separator: " · ")
         let progress = details.first { $0.hasSuffix(" reports in") } ?? ""
         let shape = RoundedRectangle(cornerRadius: Radius.md)
 
