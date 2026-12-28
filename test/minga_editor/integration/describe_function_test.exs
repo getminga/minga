@@ -5,6 +5,7 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
   alias Minga.Buffer
   alias Minga.Command.Registry
   alias Minga.Test.Call
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.PickerUI
   alias MingaEditor.State.Picker.ActivationOffer
 
@@ -29,29 +30,38 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
   end
 
   test "mouse activation keeps both content rows distinct across refreshes and opens one page" do
-    pages =
-      for id <- @content_ids do
-        ctx = start_editor("source")
-        send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
-        send_gui_action_sync(ctx, {:which_key_press, "SPC", ?h, 0})
-        send_gui_action_sync(ctx, {:which_key_press, "SPC h", ?f, 0})
-        enter_query(ctx, "Minga.API.content/")
+    ctx = start_editor("source")
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC", ?h, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC h", ?f, 0})
+    enter_query(ctx, "Minga.API.content/")
 
-        {generation, ids} = content_offers(ctx)
-        assert [first, second] = Enum.map(@content_ids, &Map.fetch!(ids, &1))
-        assert first != second
+    {generation, ids} = content_offers(editor_state(ctx))
+    assert [first, second] = Enum.map(@content_ids, &Map.fetch!(ids, &1))
+    assert first != second
 
-        for _ <- 1..2 do
-          Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
-          assert content_offers(ctx) == {generation, ids}
-        end
+    for _ <- 1..2 do
+      refreshed = Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
+      assert content_offers(refreshed) == {generation, ids}
+    end
 
-        send_gui_action_sync(ctx, {:picker_item_activate, generation, Map.fetch!(ids, id)})
-        refute picker_open?(ctx)
-        active_content(ctx)
-      end
+    offered_state = editor_state(ctx)
+    send_gui_action_sync(ctx, {:picker_item_activate, generation, first})
+    refute picker_open?(ctx)
+    page = active_content(ctx)
 
-    assert [page, page] = pages
+    # Activate the other row against the same offer instead of opening and refreshing a second picker.
+    selected =
+      GuiActionHandler.dispatch(offered_state, {:picker_item_activate, generation, second})
+
+    help = selected.workspace.buffers.help
+    assert is_pid(help)
+    on_exit(fn -> DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, help) end)
+
+    assert selected.shell_runtime.state.modal == :none
+    assert selected.workspace.buffers.active == help
+    assert Buffer.content(help) == page
+
     assert page =~ "# Minga.API.content/1"
     assert page =~ "{:ok, text}"
     assert page =~ "{:error, :no_buffer}"
@@ -63,8 +73,8 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
     assert modal_picker!(ctx).picker_ui.picker.query == query
   end
 
-  defp content_offers(ctx) do
-    offer = modal_picker!(ctx).picker_ui.activation_offer
+  defp content_offers(%{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: picker}}}}}) do
+    offer = picker.activation_offer
 
     ids =
       for {activation_id, _index, %{id: {:reference, id}}} <- ActivationOffer.offered_items(offer),
