@@ -530,4 +530,162 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
     assert %DraftSave{target: {^replacement, ^id}, request: :blocked} =
              rebound_blocked.workspace.agent_ui.draft_save
   end
+
+  describe "quit draft helpers" do
+    @tag :tmp_dir
+    test "unconfirmed_owners orders by opened_order, supports {:except, id}, and skips confirmed drafts",
+         %{tmp_dir: dir} do
+      {id_a, state_a} = start_draft_conversation(dir, "a", "alpha draft", :ready_dirty)
+      id_b = "b"
+      id_c = "c"
+
+      state =
+        state_a
+        |> merge_conversation_from(dir, id_b, "", :ready_clean)
+        |> merge_conversation_from(dir, id_c, "gamma draft", :blocked)
+
+      assert DraftWorkflow.unconfirmed_owners(state, :all) == [id_a, id_c]
+      assert DraftWorkflow.unconfirmed_owners(state, {:except, id_a}) == [id_c]
+      assert DraftWorkflow.unconfirmed_owners(state, :active) == []
+
+      active_state =
+        state
+        |> Conversations.remember(id_c)
+        |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+          elem(Conversations.fetch(state, id_c), 1).ui
+        )
+
+      assert DraftWorkflow.unconfirmed_owners(active_state, :active) == [id_c]
+    end
+
+    @tag :tmp_dir
+    test "flush_background starts saves without returning an error or close-cancelled notice", %{
+      tmp_dir: dir
+    } do
+      {id, state} = start_draft_conversation(dir, "bg", "background draft", :ready_dirty)
+      {:ok, %{session: session}} = Conversations.fetch(state, id)
+
+      flushed = DraftWorkflow.flush_background(state, :all)
+      assert flushed.shell_runtime.state.notice.message == nil
+      assert_receive {:composer_draft_result, ^session, ^id, {^id, _}, {:ok, 1}} = ack
+      assert {:noreply, confirmed} = MingaEditor.handle_info(ack, flushed)
+      assert DraftWorkflow.unconfirmed_owners(confirmed, :all) == []
+    end
+
+    @tag :tmp_dir
+    test "flush_for_quit handles ready save, in-flight save, dead session, blocked, load_failed, and private input",
+         %{tmp_dir: dir} do
+      # Ready dirty -> pending -> saved after reply
+      {id, state} = start_draft_conversation(dir, "ready-quit", "save me", :ready_dirty)
+      {:ok, %{session: session}} = Conversations.fetch(state, id)
+      assert {:pending, pending_state, [^id]} = DraftWorkflow.flush_for_quit(state, :all)
+      assert_receive {:composer_draft_result, ^session, ^id, {^id, _}, {:ok, 1}} = ack
+      assert {:noreply, confirmed} = MingaEditor.handle_info(ack, pending_state)
+      assert {:saved, ^confirmed} = DraftWorkflow.flush_for_quit(confirmed, :all)
+
+      # Already in-flight save on live session -> pending
+      {inflight_id, inflight_state} =
+        start_draft_conversation(dir, "inflight-quit", "saving", :saving_live)
+
+      assert {:pending, ^inflight_state, [^inflight_id]} =
+               DraftWorkflow.flush_for_quit(inflight_state, :all)
+
+      # In-flight save on dead local session -> failed
+      {dead_id, dead_state} =
+        start_draft_conversation(dir, "dead-quit", "stuck", :saving_dead)
+
+      assert {:failed, ^dead_state, ^dead_id, "agent session is unavailable"} =
+               DraftWorkflow.flush_for_quit(dead_state, :all)
+
+      # Blocked -> failed
+      {blocked_id, blocked_state} =
+        start_draft_conversation(dir, "blocked-quit", "conflicted", :blocked)
+
+      assert {:failed, ^blocked_state, ^blocked_id, "draft conflicts with a newer saved revision"} =
+               DraftWorkflow.flush_for_quit(blocked_state, :all)
+
+      # Load failed -> failed
+      {load_id, load_state} =
+        start_draft_conversation(dir, "load-failed-quit", "typed before load", :load_failed)
+
+      assert {:failed, ^load_state, ^load_id, "saved draft could not be loaded"} =
+               DraftWorkflow.flush_for_quit(load_state, :all)
+
+      # Private input -> failed
+      {priv_id, priv_state} =
+        start_draft_conversation(dir, "priv-quit", "/login sk-secret", :ready_dirty)
+
+      assert {:failed, ^priv_state, ^priv_id, "credential input is not saved to disk"} =
+               DraftWorkflow.flush_for_quit(priv_state, :all)
+    end
+  end
+
+  defp start_draft_conversation(dir, id, text, mode) do
+    base = %State{workspace: %Workspace{}, frontend: %State.Frontend{rendering: :disabled}}
+    {id, merge_conversation_from(base, dir, id, text, mode)}
+  end
+
+  defp merge_conversation_from(state, dir, id, text, mode) do
+    session =
+      start_supervised!(
+        {Session,
+         session_id: id,
+         session_store_dir: dir,
+         provider: Minga.Test.SessionMockProvider,
+         hooks_enabled?: false},
+        id: {:session, id}
+      )
+
+    buffer = start_supervised!({Buffer, content: ""}, id: {:draft, id})
+    marker = Buffer.inspection_marker(buffer)
+
+    save =
+      case mode do
+        :ready_dirty ->
+          DraftSave.loading({session, id}, buffer, make_ref(), marker)
+          |> DraftSave.loaded(0, marker, nil)
+
+        :ready_clean ->
+          DraftSave.loading({session, id}, buffer, make_ref(), marker)
+          |> DraftSave.loaded(0, marker, nil)
+
+        :blocked ->
+          ref = make_ref()
+
+          DraftSave.loading({session, id}, buffer, ref, marker)
+          |> DraftSave.failed(ref, :blocked)
+          |> elem(1)
+
+        :load_failed ->
+          %DraftSave{target: {session, id}, buffer: buffer, request: {:load_failed, marker}}
+
+        :saving_live ->
+          {:ok, 0, saving} =
+            DraftSave.loading({session, id}, buffer, make_ref(), marker)
+            |> DraftSave.loaded(0, nil, nil)
+            |> DraftSave.begin_save(make_ref(), marker)
+
+          saving
+
+        :saving_dead ->
+          dead = spawn(fn -> :ok end)
+          ref = Process.monitor(dead)
+          assert_receive {:DOWN, ^ref, :process, ^dead, _}
+
+          {:ok, 0, saving} =
+            DraftSave.loading({dead, id}, buffer, make_ref(), marker)
+            |> DraftSave.loaded(0, nil, nil)
+            |> DraftSave.begin_save(make_ref(), marker)
+
+          saving
+      end
+
+    ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(buffer)
+      |> UIState.project_draft_save(save)
+
+    ui = if text == "", do: ui, else: PromptBuffer.set_prompt_text(ui, text)
+    Conversations.open(state, Conversation.new(id, ui) |> Conversation.attach(session))
+  end
 end

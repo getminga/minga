@@ -2333,6 +2333,354 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       assert QuitPrompt.question(prompt) =~ "its changes stay for review next time"
       refute_received {:shutdown, 0}
     end
+
+    test "QuitPrompt formats unsaved drafts alongside unsaved files and working tasks" do
+      assert QuitPrompt.at_stake(:editor, 0, [], 0) == nil
+
+      one = QuitPrompt.at_stake(:editor, 0, [], 1)
+      assert QuitPrompt.question(one) == "Quit Minga? 1 unsaved draft"
+
+      many = QuitPrompt.at_stake(:editor, 2, ["Fix the parser"], 3)
+
+      assert QuitPrompt.question(many) ==
+               "Quit Minga? 2 unsaved files · 3 unsaved drafts · Minga is working on Fix the parser. Minga's task stops; its changes stay for review next time."
+    end
+
+    @tag :tmp_dir
+    test ":q! on home with a closed conversation's blocked draft opens it and allows discard or clear save failure",
+         %{tmp_dir: dir} do
+      ctx = start_editor("")
+      {id, _session} = attach_closed_draft(ctx, dir, "blocked-home", "unsaved draft", :blocked)
+
+      send_ex_sync(ctx, "q!")
+
+      state = editor_state(ctx)
+
+      assert %QuitPrompt{origin: {:force_quit, _}, unsaved: 0, unsaved_drafts: 1} =
+               prompt = state.session.pending_quit
+
+      assert QuitPrompt.question(prompt) == "Quit Minga? 1 unsaved draft"
+      assert Conversations.focused_id(state) == id
+      refute_received {:shutdown, 0}
+
+      # Pressing esc cancels and leaves the conversation open and focused.
+      send_keys_sync(ctx, "<Esc>")
+      state = editor_state(ctx)
+      assert state.session.pending_quit == nil
+      assert Conversations.focused_id(state) == id
+      refute_received {:shutdown, 0}
+
+      # Re-prompting with :qa while focused on the conversation shows the prompt and s fails cleanly.
+      send_ex_sync(ctx, "qa")
+      assert %QuitPrompt{unsaved_drafts: 1} = editor_state(ctx).session.pending_quit
+      send_keys_sync(ctx, "s")
+      state = editor_state(ctx)
+      assert state.session.pending_quit == nil
+      assert state_notice_message(state) =~ "Quit cancelled: Agent draft:"
+      assert Conversations.focused_id(state) == id
+      refute_received {:shutdown, 0}
+
+      # Re-prompting with :qa and pressing d discards and shuts down even though draft_save is :blocked.
+      send_ex_sync(ctx, "qa")
+      assert %QuitPrompt{unsaved_drafts: 1} = editor_state(ctx).session.pending_quit
+      send_keys_sync(ctx, "d")
+      assert_received {:shutdown, 0}
+    end
+
+    @tag :tmp_dir
+    test ":q!, :qa, and :q with a saveable closed draft open it and save asynchronously on s",
+         %{tmp_dir: dir} do
+      for {cmd, expected_code} <- [{"q!", 0}, {"qa", 0}, {"q", 0}] do
+        ctx = start_editor("")
+        {id, session} = attach_closed_draft(ctx, dir, "saveable-#{cmd}", "keep me", :ready_dirty)
+
+        send_ex_sync(ctx, cmd)
+
+        state = editor_state(ctx)
+        assert %QuitPrompt{unsaved_drafts: 1} = state.session.pending_quit
+        assert Conversations.focused_id(state) == id
+        refute_received {:shutdown, ^expected_code}
+
+        send_keys_sync(ctx, "s")
+        assert_receive {:shutdown, ^expected_code}
+
+        read = make_ref()
+        :ok = MingaAgent.Session.request_composer_draft(session, id, read, :read)
+
+        assert_receive {:composer_draft_result, ^session, ^id, ^read,
+                        {:ok, 1, %{text: "keep me"}}}
+      end
+    end
+
+    @tag :tmp_dir
+    test "native Cmd+Q with a closed draft sends needs_decision, opens it, and waits on s or proceeds on d",
+         %{tmp_dir: dir} do
+      {save_state, _buf} = native_quit_state("", [:accepted, :accepted])
+
+      {id, session} =
+        attach_closed_draft_to_state(save_state, dir, "native-save", "native draft", :ready_dirty)
+
+      save_state = elem(id, 1)
+      owner = elem(id, 0)
+
+      prompted = BufferManagement.handle_application_quit_request(save_state, 91)
+
+      assert_received {:lifecycle_attempt, :accepted,
+                       <<0x1A, _::16, 91::32, 0, 1::16, _::binary>>}
+
+      assert %QuitPrompt{origin: {:application, 91}, unsaved_drafts: 1} =
+               prompted.session.pending_quit
+
+      assert prompted.session.application_quit == {:awaiting_decision, 91}
+
+      saving = BufferManagement.execute(prompted, :quit_prompt_save)
+      assert saving.session.quit_draft_save == {{:application, 91}, [owner]}
+      assert_receive {:composer_draft_result, ^session, ^owner, {^owner, _}, {:ok, 1}} = ack
+      refute_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 91::32, 1, _::binary>>}
+
+      settled =
+        saving
+        |> MingaEditor.Agent.DraftWorkflow.handle_result(
+          session,
+          owner,
+          elem(elem(ack, 3), 0),
+          elem(elem(ack, 3), 1),
+          elem(ack, 4)
+        )
+        |> BufferManagement.continue_quit_draft_save(owner)
+
+      assert settled.session.quit_draft_save == nil
+      assert_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 91::32, 1, _::binary>>}
+      assert_received {:shutdown, 0}
+
+      # Blocked draft: s reports :save_failed; d proceeds immediately.
+      {blocked_state, _buf} = native_quit_state("", [:accepted, :accepted])
+
+      {{blocked_owner, blocked_state}, _} =
+        attach_closed_draft_to_state(blocked_state, dir, "native-blocked", "stuck", :blocked)
+
+      prompted_blocked = BufferManagement.handle_application_quit_request(blocked_state, 92)
+
+      assert %QuitPrompt{origin: {:application, 92}, unsaved_drafts: 1} =
+               prompted_blocked.session.pending_quit
+
+      assert_received {:lifecycle_attempt, :accepted,
+                       <<0x1A, _::16, 92::32, 0, 1::16, _::binary>>}
+
+      failed = BufferManagement.execute(prompted_blocked, :quit_prompt_save)
+      assert failed.session.application_quit == :idle
+
+      assert_received {:lifecycle_attempt, :accepted,
+                       <<0x1A, _::16, 92::32, 3, 1::16, _::binary>>}
+
+      {discard_state, _buf} = native_quit_state("", [:accepted, :accepted])
+
+      {{_discard_owner, discard_state}, _} =
+        attach_closed_draft_to_state(discard_state, dir, "native-discard", "drop", :blocked)
+
+      prompted_discard = BufferManagement.handle_application_quit_request(discard_state, 93)
+
+      assert_received {:lifecycle_attempt, :accepted,
+                       <<0x1A, _::16, 93::32, 0, 1::16, _::binary>>}
+
+      _proceeded = BufferManagement.execute(prompted_discard, :quit_prompt_discard)
+      assert_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 93::32, 1, _::binary>>}
+      assert_received {:shutdown, 0}
+      _ = blocked_owner
+    end
+
+    @tag :tmp_dir
+    test ":q! and :qa reveal an unsaved buffer in an inactive tab when showing QuitPrompt", %{
+      tmp_dir: root
+    } do
+      active_path = Path.join(root, "clean.txt")
+      inactive_path = Path.join(root, "dirty-tab.txt")
+      File.write!(active_path, "clean")
+      File.write!(inactive_path, "dirty")
+
+      ctx = start_editor("clean", file_path: active_path)
+      {:ok, inactive_buffer} = BufferProcess.start_link(file_path: inactive_path)
+      :ok = Buffer.insert_text(inactive_buffer, " edit")
+      put_inactive_file_tab(ctx, inactive_buffer, "dirty-tab.txt")
+
+      send_ex_sync(ctx, "qa")
+
+      state = editor_state(ctx)
+      assert %QuitPrompt{origin: :editor, unsaved: 1} = state.session.pending_quit
+      assert active_buffer(ctx) == inactive_buffer
+    end
+
+    @tag :tmp_dir
+    test ":q on an agent chat split closes the pane without blocking on an unconfirmed draft", %{
+      tmp_dir: dir
+    } do
+      ctx = start_editor("clean")
+      {id, _session} = attach_closed_draft(ctx, dir, "split-draft", "unsaved", :blocked)
+      Call.replace_state(ctx.editor, &Conversations.open_in_split(&1, id))
+      assert Conversations.focused_id(editor_state(ctx)) == id
+
+      send_ex_sync(ctx, "q")
+
+      state = editor_state(ctx)
+      assert state.session.pending_quit == nil
+      assert Conversations.focused_id(state) == nil
+      refute_received {:shutdown, 0}
+    end
+
+    @tag :tmp_dir
+    test "retryable draft save failure cancels editor quit and native Cmd+Q instead of looping, and ignores stale replies",
+         %{tmp_dir: dir} do
+      for {origin, label} <- [{:editor, "editor"}, {:native, "native"}] do
+        id = "retryable-#{label}"
+        {base_state, _buf} = native_quit_state("", [:accepted, :accepted])
+
+        {{^id, state}, session} =
+          attach_closed_draft_to_state(base_state, dir, id, "draft", :ready_dirty)
+
+        prompted =
+          case origin do
+            :editor ->
+              BufferManagement.execute(state, :quit_all)
+
+            :native ->
+              BufferManagement.handle_application_quit_request(state, 94)
+          end
+
+        saving = BufferManagement.execute(prompted, :quit_prompt_save)
+
+        {:ok, %{ui: %{draft_save: %{request: {:saving, ref, _, _, _}}}}} =
+          Conversations.fetch(saving, id)
+
+        assert saving.session.quit_draft_save != nil
+
+        # A stale reply for another ref must be ignored without clearing quit_draft_save.
+        stale_ref = make_ref()
+
+        assert {:noreply, still_waiting} =
+                 MingaEditor.handle_info(
+                   {:composer_draft_result, session, id, {id, stale_ref}, {:error, :enospc}},
+                   saving
+                 )
+
+        assert still_waiting.session.quit_draft_save == saving.session.quit_draft_save
+        refute_received {:shutdown, 0}
+
+        # The matching retryable error cancels the quit cleanly instead of re-issuing save.
+        assert {:noreply, failed} =
+                 MingaEditor.handle_info(
+                   {:composer_draft_result, session, id, {id, ref}, {:error, :enospc}},
+                   still_waiting
+                 )
+
+        assert failed.session.quit_draft_save == nil
+        assert state_notice_message(failed) =~ "Quit cancelled: Agent draft:"
+        assert state_notice_message(failed) =~ ":enospc"
+        refute_received {:shutdown, 0}
+
+        if origin == :native do
+          assert failed.session.application_quit == :idle
+
+          assert_received {:lifecycle_attempt, :accepted,
+                           <<0x1A, _::16, 94::32, 3, 1::16, _::binary>>}
+        end
+      end
+    end
+
+    @tag :tmp_dir
+    test "quitting while a send with attachments is in flight resumes once the send settles", %{
+      tmp_dir: dir
+    } do
+      id = "sending-with-att"
+
+      session =
+        start_supervised!(
+          {MingaAgent.Session,
+           session_id: id,
+           session_store_dir: dir,
+           provider: Minga.Test.SessionMockProvider,
+           hooks_enabled?: false},
+          id: {:session, id}
+        )
+
+      buffer = start_supervised!({Buffer, content: "send me"}, id: {:draft, id})
+      marker = Buffer.inspection_marker(buffer)
+      token = make_ref()
+
+      attachment = {:buffer, "notes.md", "Buffer snapshot", "rev-1", :live}
+
+      save =
+        MingaEditor.Agent.DraftSave.loading({session, id}, buffer, make_ref(), marker)
+        |> MingaEditor.Agent.DraftSave.loaded(0, marker, nil)
+        |> Map.put(:sending, {token, "send me"})
+        |> Map.put(:attachments, [attachment])
+
+      ui =
+        UIState.new()
+        |> UIState.attach_prompt_buffer(buffer)
+        |> UIState.project_draft_save(save)
+
+      state =
+        TestHelpers.base_state(content: "", rendering: :disabled)
+        |> Conversations.open(Conversation.new(id, ui) |> Conversation.attach(session))
+
+      prompted = BufferManagement.execute(state, :quit_all)
+      assert %QuitPrompt{unsaved_drafts: 1} = prompted.session.pending_quit
+
+      saving = BufferManagement.execute(prompted, :quit_prompt_save)
+      assert saving.session.quit_draft_save == {:editor, [id]}
+      refute_received {:shutdown, 0}
+
+      request = %MingaEditor.Agent.TurnRequest{
+        token: token,
+        transport: :unsent,
+        conversation: id,
+        session: session,
+        work: {:send, {:attached, id, []}, "send me", "send me"}
+      }
+
+      settled = MingaEditor.Commands.Agent.settle_turn_request(saving, request, {:ok, 1})
+      assert settled.session.quit_draft_save == nil
+      assert_received {:shutdown, 0}
+    end
+
+    @tag :tmp_dir
+    test "revealing an unsaved buffer leaves a focused conversation when the buffer belongs to the active tab without a window",
+         %{tmp_dir: root} do
+      clean_path = Path.join(root, "clean.txt")
+      dirty_path = Path.join(root, "hidden-dirty.txt")
+      File.write!(clean_path, "clean")
+      File.write!(dirty_path, "orig")
+
+      ctx = start_editor("clean", file_path: clean_path)
+      :ok = MingaEditor.open_file(ctx.editor, dirty_path)
+      dirty_buf = active_buffer(ctx)
+      :ok = Buffer.insert_text(dirty_buf, " edited")
+
+      # Switch the ordinary window to clean.txt, then snapshot dirty_buf as the active tab's buffer
+      # while focusing a conversation so find_window_for_buffer returns nil and find_tab_containing_buffer
+      # matches tb.active_id.
+      :ok = MingaEditor.open_file(ctx.editor, clean_path)
+
+      Call.replace_state(ctx.editor, fn state ->
+        tb = state.shell_runtime.state.tab_bar
+        tb = TabBar.update_context(tb, tb.active_id, TabContext.snapshot(state.workspace))
+        state = install_tab_bar(state, tb)
+
+        entry =
+          Conversation.new("fill-conv", UIState.new(), state.workspace.file_tree.project_root)
+
+        state |> Conversations.open(entry) |> Conversations.open_in_split("fill-conv")
+      end)
+
+      assert Conversations.focused_id(editor_state(ctx)) == "fill-conv"
+
+      send_ex_sync(ctx, "qa")
+
+      state = editor_state(ctx)
+      assert %QuitPrompt{origin: :editor, unsaved: 1} = state.session.pending_quit
+      assert Conversations.focused_id(state) == nil
+      assert active_buffer(ctx) == dirty_buf
+    end
   end
 
   describe "quit with unreviewed live changes" do
@@ -2436,6 +2784,75 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       entry = Conversation.new(id, UIState.new(), state.workspace.file_tree.project_root)
       state |> Conversations.open(entry) |> Conversations.open_in_split(id)
     end)
+  end
+
+  defp attach_closed_draft(ctx, dir, id, text, mode) do
+    session =
+      start_supervised!(
+        {MingaAgent.Session,
+         session_id: id,
+         session_store_dir: dir,
+         provider: Minga.Test.SessionMockProvider,
+         hooks_enabled?: false},
+        id: {:session, id}
+      )
+
+    buffer = start_supervised!({Buffer, content: ""}, id: {:draft, id})
+    save = build_draft_save(session, id, buffer, mode)
+
+    ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(buffer)
+      |> UIState.project_draft_save(save)
+      |> MingaEditor.Agent.PromptBuffer.set_prompt_text(text)
+
+    Call.replace_state(ctx.editor, fn state ->
+      Conversations.open(state, Conversation.new(id, ui) |> Conversation.attach(session))
+    end)
+
+    {id, session}
+  end
+
+  defp attach_closed_draft_to_state(state, dir, id, text, mode) do
+    session =
+      start_supervised!(
+        {MingaAgent.Session,
+         session_id: id,
+         session_store_dir: dir,
+         provider: Minga.Test.SessionMockProvider,
+         hooks_enabled?: false},
+        id: {:session, id}
+      )
+
+    buffer = start_supervised!({Buffer, content: ""}, id: {:draft, id})
+    save = build_draft_save(session, id, buffer, mode)
+
+    ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(buffer)
+      |> UIState.project_draft_save(save)
+      |> MingaEditor.Agent.PromptBuffer.set_prompt_text(text)
+
+    next = Conversations.open(state, Conversation.new(id, ui) |> Conversation.attach(session))
+    {{id, next}, session}
+  end
+
+  defp build_draft_save(session, id, buffer, :ready_dirty) do
+    marker = Buffer.inspection_marker(buffer)
+
+    MingaEditor.Agent.DraftSave.loading({session, id}, buffer, make_ref(), marker)
+    |> MingaEditor.Agent.DraftSave.loaded(0, marker, nil)
+  end
+
+  defp build_draft_save(session, id, buffer, :blocked) do
+    marker = Buffer.inspection_marker(buffer)
+    ref = make_ref()
+
+    {:ok, blocked} =
+      MingaEditor.Agent.DraftSave.loading({session, id}, buffer, ref, marker)
+      |> MingaEditor.Agent.DraftSave.failed(ref, :blocked)
+
+    blocked
   end
 
   defp install_tab_bar(state, %TabBar{} = tb) do

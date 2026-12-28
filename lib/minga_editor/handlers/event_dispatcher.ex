@@ -975,6 +975,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
           |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, live_pid)
           |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
           |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, live_pid)
+          |> MingaEditor.Commands.BufferManagement.continue_quit_draft_save(id)
 
         state =
           if state.last_conversation == id,

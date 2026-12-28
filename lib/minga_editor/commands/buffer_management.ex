@@ -22,7 +22,9 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias Minga.Project.FileRef, as: ProjectFileRef
   alias Minga.Config
 
+  alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.DraftWorkflow
+  alias MingaEditor.State.Conversations
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.ConfigReloadEffect
@@ -103,10 +105,10 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:started, session} ->
         state = EditorState.accept_application_quit_transition(state, session)
 
-        with {:ok, state} <- FileTreeMutation.require_idle(state),
-             {:ok, state} <- DraftWorkflow.before_close(state, :all) do
-          begin_application_quit_resolution(state, request_id)
-        else
+        case FileTreeMutation.require_idle(state) do
+          {:ok, state} ->
+            begin_application_quit_resolution(state, request_id)
+
           {_refused, state} ->
             prepare_application_quit_response(
               state,
@@ -146,7 +148,7 @@ defmodule MingaEditor.Commands.BufferManagement do
            state,
          request_id
        ),
-       do: %{state | session: MingaEditor.State.Session.clear_quit_request(state.session)}
+       do: %{state | session: SessionState.clear_quit_request(state.session)}
 
   defp clear_application_quit_prompt(state, _request_id), do: state
 
@@ -159,6 +161,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       )
       when outcome != :cancelled and intent != :discard do
     state
+    |> clear_quit_draft_save()
     |> Commands.Formatting.cancel_application_quit_format(request_id)
     |> answer_quit_prompt(:cancel)
     |> prepare_application_quit_response(request_id, intent, :cancelled, 0, "", "")
@@ -168,6 +171,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         %EditorState{session: %{application_quit: {:saving, request_id}}} = state
       ) do
     state
+    |> clear_quit_draft_save()
     |> Commands.Formatting.cancel_application_quit_format(request_id)
     |> answer_quit_prompt(:cancel)
     |> prepare_application_quit_response(request_id, :save, :cancelled, 0, "", "")
@@ -175,10 +179,66 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   def cancel_pending_quit(
         %EditorState{session: %{application_quit: {:requesting, request_id}}} = state
-      ),
-      do: prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
+      ) do
+    state
+    |> clear_quit_draft_save()
+    |> prepare_application_quit_response(request_id, :inventory, :cancelled, 0, "", "")
+  end
 
-  def cancel_pending_quit(%EditorState{} = state), do: answer_quit_prompt(state, :cancel)
+  def cancel_pending_quit(%EditorState{} = state) do
+    state |> clear_quit_draft_save() |> answer_quit_prompt(:cancel)
+  end
+
+  @doc "Resumes a quit or restart save once a waited-on agent composer draft settles or restarts."
+  @spec continue_quit_draft_save(state(), String.t(), :ignored | :ok | {:error, term()}) ::
+          state()
+  def continue_quit_draft_save(state, owner, outcome \\ :ok)
+
+  def continue_quit_draft_save(%EditorState{} = state, _owner, :ignored), do: state
+
+  def continue_quit_draft_save(
+        %EditorState{session: %{quit_draft_save: {origin, owners}}} = state,
+        owner,
+        outcome
+      )
+      when is_binary(owner) do
+    if owner in owners do
+      state = clear_quit_draft_save(state)
+      resume_quit_draft_save(state, origin, owner, outcome)
+    else
+      state
+    end
+  end
+
+  def continue_quit_draft_save(%EditorState{} = state, _owner, _outcome), do: state
+
+  @spec resume_quit_draft_save(state(), QuitPrompt.origin(), String.t(), :ok | {:error, term()}) ::
+          state()
+  defp resume_quit_draft_save(state, origin, owner, outcome) do
+    if quit_origin_current?(state, origin) do
+      case outcome do
+        {:error, reason} ->
+          state
+          |> reveal_unsaved_conversation(owner)
+          |> fail_quit_save(
+            origin,
+            "Agent draft",
+            DraftWorkflow.quit_draft_failure_detail(reason)
+          )
+
+        :ok ->
+          finish_quit_save(state, origin)
+      end
+    else
+      state
+    end
+  end
+
+  @spec clear_quit_draft_save(state()) :: state()
+  defp clear_quit_draft_save(%EditorState{session: %{quit_draft_save: nil}} = state), do: state
+
+  defp clear_quit_draft_save(%EditorState{} = state),
+    do: %{state | session: SessionState.clear_quit_draft_save(state.session)}
 
   @doc "Returns true when a format continuation still belongs to its active quit or save owner."
   @spec format_continuation_current?(state(), save_continuation() | nil) :: boolean()
@@ -367,7 +427,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           |> deliver_application_quit_response(
             request_id,
             :needs_decision,
-            prompt.unsaved,
+            prompt.unsaved + prompt.unsaved_drafts,
             buffer_name,
             detail
           )
@@ -619,7 +679,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:ok, state} ->
         after_review_inventory(state, :save_quit_all, fn current ->
           case save_all_buffers(current) do
-            {:ok, saved} -> with_durable_drafts(saved, :all, &shutdown_editor/1)
+            {:ok, saved} -> finish_quit_save(saved, :editor)
             {:error, failed} -> failed
           end
         end)
@@ -1942,26 +2002,20 @@ defmodule MingaEditor.Commands.BufferManagement do
            {:ok, state} <- require_onboarding_save_idle(state) do
         origin = active_quit_target(state)
 
-        ask_or_quit(state, {:quit, origin}, fn current ->
-          with_durable_drafts(current, :all, &close_pane_or_quit/1)
-        end)
+        ask_or_quit(state, {:quit, origin}, &close_pane_or_quit/1)
       else
         {_refused, state} ->
           state
       end
     else
-      with_durable_drafts(state, :active, &close_pane_or_quit/1)
+      state |> DraftWorkflow.flush_background(:active) |> close_pane_or_quit()
     end
   end
 
   defp maybe_confirm_quit(%MingaEditor.State{} = state, :quit_all) do
     with {:ok, state} <- FileTreeMutation.require_idle(state),
          {:ok, state} <- require_onboarding_save_idle(state) do
-      ask_or_quit(
-        state,
-        :quit_all,
-        &with_durable_drafts(&1, :all, fn state -> shutdown_editor(state) end)
-      )
+      ask_or_quit(state, :quit_all, &shutdown_editor/1)
     else
       {_refused, state} ->
         state
@@ -1973,12 +2027,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     if restart_supported?() do
       with {:ok, state} <- FileTreeMutation.require_idle(state),
            {:ok, state} <- require_onboarding_save_idle(state) do
-        ask_or_quit(
-          state,
-          :restart_editor,
-          :restart,
-          &with_durable_drafts(&1, :all, fn s -> restart_editor_now(s) end)
-        )
+        ask_or_quit(state, :restart_editor, :restart, &restart_editor_now/1)
       else
         {_refused, state} ->
           state
@@ -2006,7 +2055,14 @@ defmodule MingaEditor.Commands.BufferManagement do
     case require_onboarding_save_idle(state) do
       {:ok, state} ->
         {_, _, buffer} = target = active_quit_target(state)
-        origin = {:force_quit, buffer}
+
+        abandoned =
+          case Conversations.focused_id(state) do
+            id when is_binary(id) -> {:conversation, id}
+            nil -> buffer
+          end
+
+        origin = {:force_quit, abandoned}
 
         after_review_inventory(state, {:force_quit, target}, fn current ->
           if active_quit_target(current) == target and quit_would_exit_editor?(current),
@@ -2038,8 +2094,9 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp confirm_force_quit(state, origin) do
     case quit_prompt(state, origin, confirm_quit_enabled?(state)) do
       nil ->
-        state = cancel_active_wait_request(state, "discarded without saving")
-        with_durable_drafts(state, :all, &close_pane_or_quit/1)
+        state
+        |> cancel_active_wait_request("discarded without saving")
+        |> close_pane_or_quit()
 
       %QuitPrompt{} = prompt ->
         show_quit_prompt(state, prompt)
@@ -2095,10 +2152,19 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp quit_prompt(state, origin, count_unsaved?) do
     unsaved = if count_unsaved?, do: length(dirty_quit_buffers(state, origin)), else: 0
 
+    unsaved_drafts =
+      if count_unsaved?,
+        do: length(DraftWorkflow.unconfirmed_owners(state, draft_scope_for(origin))),
+        else: 0
+
     working = MingaEditor.Agent.WorkspaceStatus.working(state)
 
-    QuitPrompt.at_stake(origin, unsaved, working)
+    QuitPrompt.at_stake(origin, unsaved, working, unsaved_drafts)
   end
+
+  @spec draft_scope_for(QuitPrompt.origin()) :: DraftWorkflow.close_scope()
+  defp draft_scope_for({:force_quit, {:conversation, id}}), do: {:except, id}
+  defp draft_scope_for(_origin), do: :all
 
   @spec show_quit_prompt(state(), QuitPrompt.t()) :: state()
   defp show_quit_prompt(
@@ -2110,24 +2176,21 @@ defmodule MingaEditor.Commands.BufferManagement do
         state
 
       :completion ->
-        state =
-          state
-          |> MingaEditor.CompletionHandling.dismiss()
-          |> ActMenuWorkflow.replace(nil)
-
-        %{state | session: SessionState.request_quit(state.session, prompt)}
+        state
+        |> MingaEditor.CompletionHandling.dismiss()
+        |> ActMenuWorkflow.replace(nil)
+        |> install_quit_prompt(prompt)
 
       :command_completion ->
-        state =
-          state
-          |> MingaEditor.Shell.Traditional.ModalWorkflow.close()
-          |> ActMenuWorkflow.replace(nil)
-
-        %{state | session: SessionState.request_quit(state.session, prompt)}
+        state
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.close()
+        |> ActMenuWorkflow.replace(nil)
+        |> install_quit_prompt(prompt)
 
       :none ->
-        state = ActMenuWorkflow.replace(state, nil)
-        %{state | session: SessionState.request_quit(state.session, prompt)}
+        state
+        |> ActMenuWorkflow.replace(nil)
+        |> install_quit_prompt(prompt)
 
       tag when tag in [:onboarding, :new_project] ->
         state
@@ -2135,11 +2198,144 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   defp show_quit_prompt(%{session: %{pending_quit: nil}} = state, %QuitPrompt{} = prompt) do
-    state = MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(state, nil)
-    %{state | session: SessionState.request_quit(state.session, prompt)}
+    state
+    |> MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(nil)
+    |> install_quit_prompt(prompt)
   end
 
   defp show_quit_prompt(state, %QuitPrompt{}), do: state
+
+  # Set `pending_quit` before revealing the target so any deferred confirm inside
+  # `ConversationWorkflow.open/2` sees the active quit prompt and stays deferred.
+  @spec install_quit_prompt(state(), QuitPrompt.t()) :: state()
+  defp install_quit_prompt(state, %QuitPrompt{} = prompt) do
+    %{state | session: SessionState.request_quit(state.session, prompt)}
+    |> reveal_unsaved_target(prompt)
+  end
+
+  @spec reveal_unsaved_target(state(), QuitPrompt.t()) :: state()
+  defp reveal_unsaved_target(state, %QuitPrompt{unsaved: unsaved, origin: origin})
+       when unsaved > 0 do
+    dirty_pids = state |> dirty_quit_buffers(origin) |> Enum.map(&elem(&1, 0))
+
+    if dirty_pids == [] or showing_dirty_buffer?(state, dirty_pids) do
+      state
+    else
+      reveal_unsaved_buffer(state, hd(dirty_pids))
+    end
+  end
+
+  defp reveal_unsaved_target(state, %QuitPrompt{unsaved_drafts: unsaved_drafts, origin: origin})
+       when unsaved_drafts > 0 do
+    owners = DraftWorkflow.unconfirmed_owners(state, draft_scope_for(origin))
+
+    if owners == [] or Conversations.focused_id(state) in owners do
+      state
+    else
+      reveal_unsaved_conversation(state, hd(owners))
+    end
+  end
+
+  defp reveal_unsaved_target(state, _prompt), do: state
+
+  @spec showing_dirty_buffer?(state(), [pid()]) :: boolean()
+  defp showing_dirty_buffer?(%{workspace: %{windows: %{map: map}}} = state, dirty_pids)
+       when map_size(map) == 0 do
+    Conversations.focused_id(state) == nil and state.workspace.buffers.active in dirty_pids
+  end
+
+  defp showing_dirty_buffer?(%{workspace: %{windows: windows}}, dirty_pids) do
+    case MingaEditor.State.Windows.active_struct(windows) do
+      %Window{content: {:buffer, buf}} -> buf in dirty_pids
+      _other -> false
+    end
+  end
+
+  @spec reveal_unsaved_buffer(state(), pid()) :: state()
+  defp reveal_unsaved_buffer(state, target_buf) when is_pid(target_buf) do
+    case find_window_for_buffer(state.workspace.windows, target_buf) do
+      window_id when is_integer(window_id) ->
+        MingaEditor.WindowFocus.focus(state, window_id)
+
+      nil ->
+        reveal_buffer_in_tab_or_source(state, target_buf)
+    end
+  end
+
+  @spec find_window_for_buffer(MingaEditor.State.Windows.t(), pid()) :: Window.id() | nil
+  defp find_window_for_buffer(%{map: map}, target_buf) do
+    Enum.find_value(map, fn
+      {id, %Window{content: {:buffer, ^target_buf}}} -> id
+      _other -> nil
+    end)
+  end
+
+  @spec reveal_buffer_in_tab_or_source(state(), pid()) :: state()
+  defp reveal_buffer_in_tab_or_source(
+         %{shell_runtime: %{state: %{tab_bar: %TabBar{} = tb}}} = state,
+         target_buf
+       ) do
+    case find_tab_containing_buffer(tb, target_buf) do
+      nil ->
+        focus_source_and_switch_buffer(state, target_buf)
+
+      tab_id ->
+        state =
+          if tab_id == tb.active_id,
+            do: state,
+            else: MingaEditor.TabWorkflow.switch(state, tab_id)
+
+        case find_window_for_buffer(state.workspace.windows, target_buf) do
+          window_id when is_integer(window_id) ->
+            MingaEditor.WindowFocus.focus(state, window_id)
+
+          nil ->
+            focus_source_and_switch_buffer(state, target_buf)
+        end
+    end
+  end
+
+  defp reveal_buffer_in_tab_or_source(state, target_buf),
+    do: focus_source_and_switch_buffer(state, target_buf)
+
+  @spec find_tab_containing_buffer(TabBar.t(), pid()) :: Tab.id() | nil
+  defp find_tab_containing_buffer(%TabBar{} = tb, target_buf) do
+    find_tab_for_buffer(tb, target_buf) ||
+      Enum.find_value(TabBar.visible_file_tabs(tb), fn %{id: id} = tab ->
+        if target_buf in tab_context_buffers(tab), do: id, else: nil
+      end)
+  end
+
+  @spec tab_context_buffers(Tab.t() | term()) :: [pid()]
+  defp tab_context_buffers(%{context: context}) when is_map(context) do
+    case TabContext.to_workspace_map(context) do
+      %{buffers: %Buffers{list: list}} when is_list(list) -> list
+      _ -> []
+    end
+  end
+
+  defp tab_context_buffers(_tab), do: []
+
+  @spec focus_source_and_switch_buffer(state(), pid()) :: state()
+  defp focus_source_and_switch_buffer(state, target_buf) do
+    state =
+      if Conversations.focused_id(state) != nil,
+        do: ConversationWorkflow.focus_source(state),
+        else: state
+
+    switch_to_buffer_pid(state, target_buf)
+  end
+
+  @spec reveal_unsaved_conversation(state(), String.t()) :: state()
+  defp reveal_unsaved_conversation(%{workspace: %{windows: %{map: map}}} = state, _owner)
+       when map_size(map) == 0,
+       do: state
+
+  defp reveal_unsaved_conversation(state, owner) when is_binary(owner) do
+    if Conversations.focused_id(state) == owner,
+      do: state,
+      else: ConversationWorkflow.open(state, owner)
+  end
 
   @spec quit_prompt_blocked?(state()) :: boolean()
   defp quit_prompt_blocked?(%{session: %{pending_quit: pending}}) when pending != nil, do: true
@@ -2177,6 +2373,7 @@ defmodule MingaEditor.Commands.BufferManagement do
          choice
        ) do
     state = %{state | session: SessionState.clear_quit_request(state.session)}
+
     answer_quit(state, origin, choice)
   end
 
@@ -2214,7 +2411,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       if any_buffer_dirty?(current),
         do: WaitRequests.cancel_all("discarded after quit confirmation")
 
-      current |> transition_quit_to_normal() |> with_durable_drafts(:all, &shutdown_editor/1)
+      current |> transition_quit_to_normal() |> shutdown_editor()
     end)
   end
 
@@ -2223,7 +2420,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       if any_buffer_dirty?(current),
         do: WaitRequests.cancel_all("discarded after restart confirmation")
 
-      current |> transition_quit_to_normal() |> with_durable_drafts(:all, &restart_editor_now/1)
+      current |> transition_quit_to_normal() |> restart_editor_now()
     end)
   end
 
@@ -2237,15 +2434,6 @@ defmodule MingaEditor.Commands.BufferManagement do
     workspace = MingaEditor.Session.State.transition_mode(state.workspace, :normal)
     cleaned = VimState.cancel_normal_input(workspace.editing)
     %{state | workspace: MingaEditor.Session.State.set_editing(workspace, cleaned)}
-  end
-
-  @spec with_durable_drafts(state(), :active | :all, (state() -> state())) ::
-          state()
-  defp with_durable_drafts(state, scope, close) do
-    case DraftWorkflow.before_close(state, scope) do
-      {:ok, state} -> close.(state)
-      {:error, state} -> state
-    end
   end
 
   @spec any_buffer_dirty?(state()) :: boolean()
@@ -2482,7 +2670,7 @@ defmodule MingaEditor.Commands.BufferManagement do
               request_id,
               :inventory,
               :needs_decision,
-              prompt.unsaved,
+              prompt.unsaved + prompt.unsaved_drafts,
               "",
               ""
             )
@@ -2509,7 +2697,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp dirty_quit_buffers(state, origin \\ :editor) do
     abandoned =
       case origin do
-        {:force_quit, buffer} -> buffer
+        {:force_quit, buffer} when is_pid(buffer) -> buffer
         _origin -> nil
       end
 
@@ -2575,8 +2763,9 @@ defmodule MingaEditor.Commands.BufferManagement do
         save_quit_buffers(state, origin, rest)
 
       {true, nil} ->
-        fail_quit_save(
-          state,
+        state
+        |> reveal_unsaved_buffer(buffer)
+        |> fail_quit_save(
           origin,
           name,
           "A destination is required. Use :w <filename> before quitting."
@@ -2661,7 +2850,8 @@ defmodule MingaEditor.Commands.BufferManagement do
               request_id,
               :save,
               :save_failed,
-              length(dirty_quit_buffers(current)),
+              length(dirty_quit_buffers(current)) +
+                length(DraftWorkflow.unconfirmed_owners(current, :all)),
               buffer_name,
               detail
             )
@@ -2675,18 +2865,34 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  # Every file is saved: an editor quit shuts down, and a native quit tells the frontend it proceeds.
+  # Every file is saved: flush unconfirmed agent drafts, then shut down, restart, or proceed.
   @spec finish_quit_save(state(), QuitPrompt.origin()) :: state()
-  defp finish_quit_save(state, :editor),
-    do: state |> transition_quit_to_normal() |> with_durable_drafts(:all, &shutdown_editor/1)
+  defp finish_quit_save(state, origin) do
+    case DraftWorkflow.flush_for_quit(state, draft_scope_for(origin)) do
+      {:saved, state} ->
+        complete_quit_save(state, origin)
 
-  defp finish_quit_save(state, :restart),
-    do: state |> transition_quit_to_normal() |> with_durable_drafts(:all, &restart_editor_now/1)
+      {:pending, state, owners} ->
+        %{state | session: SessionState.start_quit_draft_save(state.session, origin, owners)}
 
-  defp finish_quit_save(state, {:force_quit, _abandoned}),
+      {:failed, state, owner, detail} ->
+        state
+        |> reveal_unsaved_conversation(owner)
+        |> fail_quit_save(origin, "Agent draft", detail)
+    end
+  end
+
+  @spec complete_quit_save(state(), QuitPrompt.origin()) :: state()
+  defp complete_quit_save(state, :editor),
     do: state |> transition_quit_to_normal() |> shutdown_editor()
 
-  defp finish_quit_save(state, {:application, request_id}),
+  defp complete_quit_save(state, :restart),
+    do: state |> transition_quit_to_normal() |> restart_editor_now()
+
+  defp complete_quit_save(state, {:force_quit, _abandoned}),
+    do: state |> transition_quit_to_normal() |> shutdown_editor()
+
+  defp complete_quit_save(state, {:application, request_id}),
     do: state |> transition_quit_to_normal() |> proceed_application_quit(request_id, :save)
 
   @spec prepare_application_quit_response(

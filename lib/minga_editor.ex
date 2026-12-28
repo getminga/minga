@@ -2534,8 +2534,18 @@ defmodule MingaEditor do
   end
 
   def handle_info({:composer_draft_result, session, id, {owner, ref}, result}, state) do
+    {state, outcome} =
+      MingaEditor.Agent.DraftWorkflow.handle_result_with_outcome(
+        state,
+        session,
+        id,
+        owner,
+        ref,
+        result
+      )
+
     {:noreply,
-     MingaEditor.Agent.DraftWorkflow.handle_result(state, session, id, owner, ref, result)}
+     MingaEditor.Commands.BufferManagement.continue_quit_draft_save(state, owner, outcome)}
   end
 
   def handle_info({:agent_session_organization_result, origin, change, result}, state) do
