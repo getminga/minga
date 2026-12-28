@@ -1,5 +1,5 @@
 defmodule MingaEditor.OnboardingPersistenceTest do
-  # The real Loader can reconcile application extension contributions while preparing a config.
+  # Uses the real Loader's shared extension contributions and native config writers, including a fresh BEAM.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   import Bitwise, only: [band: 2]
@@ -3842,7 +3842,6 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
 
     test "Finish worker crash during Apply preserves config_saved? and Retry runs Apply-only" do
-      ctx = start_editor("")
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -3850,10 +3849,11 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       test_pid = self()
 
       st =
-        open_setup(state(ctx),
+        open_setup(persistence_state(),
           steps: [:keys, :appearance, :ai],
           config_path: config_path,
           gui_settings_path: gui_path,
+          loader_server: nil,
           probe_async?: false
         )
         |> OnboardingCommands.select_step(:ai)
@@ -3881,8 +3881,9 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert current_onboarding(st_saved).config_saved?
       assert File.read!(config_path) =~ ":astrodark"
 
+      mon_ref = current_onboarding(st_saved).finish_monitor_ref
       Process.exit(worker_pid, :kill)
-      assert_receive {:DOWN, mon_ref, :process, ^worker_pid, :killed}
+      assert_receive {:DOWN, ^mon_ref, :process, ^worker_pid, :killed}
 
       assert {:handled, st_down} =
                OnboardingCommands.handle_finish_down(st_saved, mon_ref, :killed)
@@ -3939,41 +3940,27 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       real_writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
       test_pid = self()
 
-      reg = :"onboarding_concurrent_settings_#{System.unique_integer([:positive])}"
-      start_supervised!({Registry, keys: :unique, name: reg})
-      via = {:via, Registry, {reg, :writer}}
-
       gate_proxy =
-        spawn(fn ->
-          {:ok, _} = Registry.register(reg, :writer, :ok)
-          send(test_pid, {:registered, self()})
-          proxy_paused_clear_after_preflight(test_pid, real_writer)
-        end)
+        start_supervised!(
+          {Task, fn -> proxy_paused_clear_after_preflight(test_pid, real_writer) end}
+        )
 
-      assert_receive {:registered, ^gate_proxy}
+      base = persistence_state()
+      opts = base.interaction.options_server
 
-      on_exit(fn ->
-        if Process.alive?(gate_proxy), do: Process.exit(gate_proxy, :kill)
-      end)
-
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil}, id: :concurrent_opts)
-
-      Minga.Test.Call.replace_state(ctx.editor, fn st ->
-        %{st | interaction: %{st.interaction | options_server: opts}}
+      draft =
+        base
         |> OnboardingCommands.open(
           origin: :setup,
           config_path: config_path,
-          gui_settings_path: gui_path
+          gui_settings_path: gui_path,
+          loader_server: nil,
+          probe_async?: false
         )
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.set_font_size(13)
-      end)
 
-      Minga.Test.Call.replace_state(ctx.editor, fn st ->
-        OnboardingCommands.finish(st, writer_server: via)
-      end)
-
+      finish = Task.async(fn -> OnboardingCommands.finish(draft, writer_server: gate_proxy) end)
       assert_receive {:paused_before_clear, ^gate_proxy}
 
       # Simulate a Settings panel edit to :font_size accepted while Finish is in flight.
@@ -3982,8 +3969,9 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       :ok = Writer.persist(real_writer, :font_size, 17)
 
       send(gate_proxy, :proceed_clear)
-      await_onboarding_closed(ctx.editor)
+      finished = Task.await(finish, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
 
+      assert current_onboarding(finished) == nil
       assert Options.get(opts, :font_size) == 17
       assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 13)"
       gui_disk = File.read!(gui_path)
