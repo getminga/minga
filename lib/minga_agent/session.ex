@@ -10505,7 +10505,8 @@ defmodule MingaAgent.Session do
     if DraftImages.markers?(text) do
       with {:ok, images, bytes} <- stored_draft_images(state, text),
            :ok <- images_accepted(state, map_size(images.images) + resolved_count) do
-        {:ok, {place_images(content, images, bytes), label_images(authored, images)}}
+        {labelled_authored, authored_spans} = label_images_with_spans(authored, images)
+        {:ok, {place_images(content, images, bytes, authored_spans), labelled_authored}}
       end
     else
       with :ok <- images_accepted(state, resolved_count) do
@@ -10583,26 +10584,31 @@ defmodule MingaAgent.Session do
 
   defp resolved_capabilities(_resolution), do: []
 
-  @spec place_images(TurnExecution.content(), DraftImages.t(), %{
-          DraftImages.object_id() => binary()
-        }) ::
-          [ReqLLM.Message.ContentPart.t()]
-  defp place_images(text, images, bytes) when is_binary(text),
-    do: DraftImages.parts(images, text, bytes)
+  @spec place_images(
+          TurnExecution.content(),
+          DraftImages.t(),
+          %{DraftImages.object_id() => binary()},
+          %{DraftImages.object_id() => {non_neg_integer(), non_neg_integer()}}
+        ) :: [ReqLLM.Message.ContentPart.t()]
+  defp place_images(text, images, bytes, authored_spans) when is_binary(text),
+    do: DraftImages.parts(images, text, bytes, authored_spans)
 
-  defp place_images(parts, images, bytes) when is_list(parts) do
+  defp place_images(parts, images, bytes, authored_spans) when is_list(parts) do
     Enum.flat_map(parts, fn
       %ReqLLM.Message.ContentPart{type: :text, text: text} ->
-        DraftImages.parts(images, text, bytes)
+        DraftImages.parts(images, text, bytes, authored_spans)
 
       part ->
         [part]
     end)
   end
 
-  @spec label_images(String.t() | nil, DraftImages.t()) :: String.t() | nil
-  defp label_images(nil, _images), do: nil
-  defp label_images(authored, images), do: DraftImages.labelled(images, authored)
+  @spec label_images_with_spans(String.t() | nil, DraftImages.t()) ::
+          {String.t() | nil, %{DraftImages.object_id() => {non_neg_integer(), non_neg_integer()}}}
+  defp label_images_with_spans(nil, _images), do: {nil, %{}}
+
+  defp label_images_with_spans(authored, images),
+    do: DraftImages.labelled_with_spans(images, authored)
 
   # A restored conversation that does not belong in this session's folder would be refused further down,
   # for its changed instructions, in words about prefixes.

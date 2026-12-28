@@ -217,4 +217,38 @@ defmodule MingaAgent.Session.QueuedInputSummaryTest do
     assert [clipped_img] = summary_clipped.images
     assert {clipped_img.start_byte, clipped_img.end_byte} == {0, 0}
   end
+
+  test "expanded @file mention before a pasted image preserves authored marker offset after literal [Image 1]" do
+    alias MingaAgent.DraftImages
+    alias MingaAgent.DraftImages.Image
+
+    ref = %MingaAgent.Tool.Output.Reference{
+      token: "artifact:1:#{String.duplicate("1", 64)}:#{String.duplicate("2", 32)}",
+      media_type: "image/png",
+      bytes: 256,
+      sha256: String.duplicate("9", 64)
+    }
+
+    {[object_id], images} = DraftImages.reserve(DraftImages.new(), 1)
+    images = DraftImages.put(images, object_id, Image.new(1, ref, "/Users/me/shot.png"))
+
+    marker = DraftImages.marker(object_id)
+    authored_raw = "Literal [Image 1], compare @notes.txt to this: #{marker}"
+
+    expanded_provider_text =
+      "Literal [Image 1], compare Paragraph one of notes.txt.\n\nParagraph two of notes.txt. to this: #{marker}"
+
+    {authored_labelled, authored_spans} = DraftImages.labelled_with_spans(images, authored_raw)
+
+    provider_parts =
+      DraftImages.parts(images, expanded_provider_text, %{object_id => <<0, 1>>}, authored_spans)
+
+    summary = QueuedInputSummary.new({13, 1, provider_parts, [], authored_labelled}, :follow_up)
+    assert [image] = summary.images
+    assert image.start_byte == byte_size("Literal [Image 1], compare @notes.txt to this: ")
+    assert image.end_byte == byte_size(authored_labelled)
+
+    assert binary_part(summary.preview, image.start_byte, image.end_byte - image.start_byte) ==
+             "[Image 1]"
+  end
 end
