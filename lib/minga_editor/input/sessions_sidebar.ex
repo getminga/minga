@@ -52,6 +52,11 @@ defmodule MingaEditor.Input.SessionsSidebar do
     end
   end
 
+  @arrow_up 57_352
+  @arrow_down 57_353
+  @arrow_up_mac 0xF700
+  @arrow_down_mac 0xF701
+
   @spec handle_filter_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           Input.Handler.result()
   defp handle_filter_key(state, 27, 0),
@@ -60,11 +65,44 @@ defmodule MingaEditor.Input.SessionsSidebar do
   defp handle_filter_key(state, 13, 0),
     do: {:handled, SessionsSidebarWorkflow.finish_filter(state)}
 
+  defp handle_filter_key(state, cp, 0) when cp in [@arrow_down, @arrow_down_mac, 10, 14],
+    do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, 1)}
+
+  defp handle_filter_key(state, cp, 0) when cp in [@arrow_up, @arrow_up_mac, 11, 16],
+    do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, -1)}
+
+  defp handle_filter_key(state, cp, mods) when cp in [?j, ?n] do
+    if mods == Input.mod_ctrl(),
+      do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, 1)},
+      else: handle_printable_filter_key(state, cp, mods)
+  end
+
+  defp handle_filter_key(state, cp, mods) when cp in [?k, ?p] do
+    if mods == Input.mod_ctrl(),
+      do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, -1)},
+      else: handle_printable_filter_key(state, cp, mods)
+  end
+
   defp handle_filter_key(state, cp, 0) when cp in [127, 8],
     do: {:handled, SessionsSidebarWorkflow.backspace_filter(state)}
 
   defp handle_filter_key(state, 21, 0),
     do: {:handled, SessionsSidebarWorkflow.clear_filter_query(state)}
+
+  defp handle_filter_key(state, 23, 0),
+    do: {:handled, SessionsSidebarWorkflow.delete_filter_word(state)}
+
+  defp handle_filter_key(state, ?w, mods) do
+    if mods == Input.mod_ctrl(),
+      do: {:handled, SessionsSidebarWorkflow.delete_filter_word(state)},
+      else: handle_printable_filter_key(state, ?w, mods)
+  end
+
+  defp handle_filter_key(state, ?., mods) do
+    if mods == Input.mod_ctrl(),
+      do: {:handled, SessionsSidebarWorkflow.open_act_menu(state, :selected)},
+      else: handle_printable_filter_key(state, ?., mods)
+  end
 
   defp handle_filter_key(state, ?u, mods) do
     if mods == Input.mod_ctrl(),

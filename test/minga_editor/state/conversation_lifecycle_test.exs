@@ -32,7 +32,8 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Windows
-  alias MingaEditor.UI.Picker.{AgentSessionSource, Context}
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.Window
 
   test "closing and reopening a conversation keeps the exact draft and leaves the empty pane it filled" do
@@ -64,8 +65,8 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     state =
       Conversations.open(state, Conversation.attach(Conversation.new(target, UIState.new()), old))
 
-    item = live_picker_choice(state, target)
-    assert %Item{id: {^target, {:live, ^old}}} = item
+    item = live_sidebar_entry(state, target)
+    assert %{session_id: ^target, pid: ^old} = item
     assert :ok = SessionManager.stop_session(target)
 
     assert {:ok, ^target, replacement} =
@@ -74,12 +75,14 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     on_exit(fn -> stop_session(replacement) end)
     state = Conversations.update(state, target, &Conversation.attach(&1, replacement))
 
-    rejected = AgentSessionSource.on_select(item, state)
+    rejected = SessionsSidebarWorkflow.commit_entry(state, item)
     assert Conversations.focused_id(rejected) == outgoing_id
     assert prompt_text(rejected.workspace.agent_ui) == "restart draft"
     assert rejected.shell_runtime.state.notice.message == "Session changed. Reopen Sessions."
 
-    selected = AgentSessionSource.on_select(live_picker_choice(rejected, target), rejected)
+    selected =
+      SessionsSidebarWorkflow.commit_entry(rejected, live_sidebar_entry(rejected, target))
+
     assert Conversations.focused_id(selected) == target
     assert Conversations.session(selected) == replacement
   end
@@ -677,12 +680,12 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     assert Session.get_queued_messages(session) == {[], []}
 
     if later_edit? do
-      item = live_picker_choice(state, id)
-      state = AgentSessionSource.on_select(item, state)
+      item = live_sidebar_entry(state, id)
+      state = SessionsSidebarWorkflow.commit_entry(state, item)
       assert prompt_text(state.workspace.agent_ui) == "typing after recall"
 
       BufferProcess.replace_content(buffer, "")
-      state = AgentSessionSource.on_select(item, state)
+      state = SessionsSidebarWorkflow.commit_entry(state, item)
 
       :sys.get_state(session, :infinity)
 
@@ -750,11 +753,13 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     DraftWorkflow.due(state, owner, token)
   end
 
-  defp live_picker_choice(state, id) do
+  defp live_sidebar_entry(state, id) do
+    now = MingaEditor.Agent.TaskWorkflow.task_time(state)
+
     state
-    |> Context.from_editor_state()
-    |> AgentSessionSource.candidates()
-    |> Enum.find(fn item -> elem(item.id, 0) == id end)
+    |> SessionsSidebarBuilder.index(SessionsSidebarWorkflow.state(state), now, [])
+    |> Map.fetch!(:entries)
+    |> Enum.find(&(&1.session_id == id))
   end
 
   defp put_prompt(%UIState{} = ui, text) do

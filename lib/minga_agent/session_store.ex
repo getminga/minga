@@ -1982,6 +1982,17 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @doc "Reads a saved record for read-only preview without syncing directories or touching artifact stores."
+  @spec load_preview(String.t(), String.t() | nil) ::
+          {:ok, session_data() | :draft_only} | {:error, term()}
+  def load_preview(session_id, config_dir \\ nil) when is_binary(session_id) do
+    with :ok <- validate_presentation_id(session_id),
+         {:ok, data} <- read_record(session_id, config_dir),
+         {:ok, facts} <- decode_record_facts(data, session_id) do
+      recoverable_record(facts)
+    end
+  end
+
   @spec load_record(String.t(), String.t(), keyword()) ::
           {:ok, session_data() | :draft_only} | {:error, term()}
   defp load_record(path, id, opts) do

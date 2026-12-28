@@ -9,9 +9,9 @@ defmodule MingaEditor.Commands.ModeLeaderTest do
   alias Minga.Keymap.Scope
   alias MingaEditor.Agent.SessionOrganization
   alias MingaEditor.Commands
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
-  alias MingaEditor.UI.Picker.AgentSessionSource
 
   defp build_state(scope, filetype) do
     {:ok, buf} =
@@ -106,11 +106,11 @@ defmodule MingaEditor.Commands.ModeLeaderTest do
   end
 
   describe "agent session switcher and archive toggle" do
-    test ":agent_session_history opens AgentSessionSource without persisted_only and is bound to SPC a a and SPC '" do
+    test ":agent_session_history opens Sessions sidebar and is bound to SPC a a and SPC '" do
       assert {:ok, command} =
                Minga.Command.Registry.lookup(Minga.Command.Registry, :agent_session_history)
 
-      assert command.execute == (&AgentSessionSource.open/1)
+      assert command.execute == (&SessionsSidebarWorkflow.open/1)
 
       assert {:command, :agent_session_history, _} =
                Bindings.lookup_sequence(Defaults.leader_trie(), [{?a, 0}, {?a, 0}])
@@ -129,28 +129,28 @@ defmodule MingaEditor.Commands.ModeLeaderTest do
                "Open a saved local agent to change its archive status."
     end
 
-    test "AgentSessionSource opens an empty state offering New agent when no sessions exist" do
+    test "Sessions sidebar shows an empty state offering New session when no sessions exist" do
       state = build_state(:editor, :elixir)
 
-      opened =
-        AgentSessionSource.open(state, %{
-          session_store_dir:
-            Path.join(
-              System.tmp_dir!(),
-              "minga-empty-sessions-#{System.unique_integer([:positive])}"
-            )
-        })
+      dir =
+        Path.join(System.tmp_dir!(), "minga-empty-sessions-#{System.unique_integer([:positive])}")
 
-      assert {:picker, %{picker_ui: picker_ui}} = opened.shell_runtime.state.modal
-      assert picker_ui.source == AgentSessionSource
-      assert picker_ui.picker.empty.title == "No sessions yet."
-      assert picker_ui.picker.empty.typing? == false
+      opened = SessionsSidebarWorkflow.open(state, config_dir: dir)
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert sidebar.visible?
+      assert sidebar.focused?
 
-      assert [%{id: {:next_step, {:command, :agent_new_session}}, label: "New session"} = row] =
-               picker_ui.picker.filtered
+      list =
+        MingaEditor.RenderModel.UI.SessionsSidebarBuilder.build_for_editor(opened, true,
+          config_dir: dir
+        )
 
-      selected = AgentSessionSource.on_select(row, opened)
-      assert selected.pending_command == :agent_new_session
+      assert list.empty.title == "No sessions yet."
+
+      assert Enum.any?(
+               list.empty.actions,
+               &(&1.id == "new_session" and &1.label == "New session")
+             )
     end
   end
 

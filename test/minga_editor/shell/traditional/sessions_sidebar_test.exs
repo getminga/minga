@@ -2799,9 +2799,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
                  %{
                    id: id,
                    timestamp: ts,
+                   custom_title: title,
                    model_name: "test:test-model",
                    working_folder: {:project, canonical_root.path},
-                   messages: [{:user, title}],
+                   messages: [{:user, "body for #{id}"}],
                    usage: MingaAgent.TurnUsage.new(),
                    continuation: MingaAgent.Session.Continuation.new()
                  },
@@ -4107,5 +4108,854 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert Process.alive?(remote_pid)
 
     send(remote_pid, :stop)
+  end
+
+  describe "always-on live preview and quick-switch" do
+    @tag :tmp_dir
+    test "moving with j/k previews saved sessions read-only without starting a Session process, and q restores the opening buffer",
+         %{tmp_dir: dir} do
+      MingaAgent.SessionStore.save(
+        %{
+          id: "saved-a",
+          timestamp: "2026-12-27T10:00:00Z",
+          last_message_at: "2026-12-27T10:00:00Z",
+          title: "Saved session A",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "Fix parser edge case"}, {:assistant, "Looking into parser.ex."}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      MingaAgent.SessionStore.save(
+        %{
+          id: "saved-b",
+          timestamp: "2026-12-27T09:00:00Z",
+          last_message_at: "2026-12-27T09:00:00Z",
+          title: "Saved session B",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "Check layout math"}, {:assistant, "Checking layout.ex."}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      state0 =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(content: "line 0\nline 1\nline 2\n")
+        |> SessionsSidebarWorkflow.open(config_dir: dir)
+
+      orig_win = state0.workspace.windows.active
+      orig_buf = state0.workspace.buffers.active
+
+      assert {:ok, :draft_only} != MingaAgent.SessionStore.load_preview("saved-a", dir)
+
+      before_sessions =
+        MingaAgent.SessionManager.list_sessions(state0.agent_connection.session_manager)
+
+      # Opening SPC a l does not swap the main pane until the user moves.
+      refute SessionsSidebarWorkflow.state(state0).previewed?
+      assert {:buffer, ^orig_buf} = state0.workspace.windows.map[orig_win].content
+
+      moved = SessionsSidebarWorkflow.run(state0, :sessions_next, config_dir: dir)
+      sidebar = SessionsSidebarWorkflow.state(moved)
+      assert sidebar.focused?
+      assert sidebar.previewed?
+      assert sidebar.selected_key == "session:saved-b"
+      assert MapSet.member?(sidebar.ephemeral_peeks, "saved-b")
+
+      assert {:ok, %MingaEditor.State.Conversation{session: nil}} =
+               MingaEditor.State.Conversations.fetch(moved, "saved-b")
+
+      # No Session process started during read-only preview.
+      assert MingaAgent.SessionManager.list_sessions(state0.agent_connection.session_manager) ==
+               before_sessions
+
+      # Closing without committing restores the original buffer pane and drops ephemeral peeks.
+      closed = SessionsSidebarWorkflow.close(moved)
+      refute SessionsSidebarWorkflow.state(closed).visible?
+      assert closed.workspace.windows.active == orig_win
+      assert {:buffer, ^orig_buf} = closed.workspace.windows.map[orig_win].content
+      assert :error = MingaEditor.State.Conversations.fetch(closed, "saved-b")
+    end
+
+    @tag :tmp_dir
+    test "filtering caches saved sessions, auto-expands Earlier, supports multi-word fuzzy body search, Ctrl+W, Ctrl+., and never commits on blur",
+         %{tmp_dir: dir} do
+      for i <- 1..6 do
+        MingaAgent.SessionStore.save(
+          %{
+            id: "old-#{i}",
+            timestamp: "2026-12-01T10:0#{i}:00Z",
+            last_message_at: "2026-12-01T10:0#{i}:00Z",
+            title: "Older session #{i}",
+            model_name: "claude-sonnet-4-6",
+            provider_name: "native",
+            messages: [
+              {:user, "Check #{if i == 6, do: "oauth token refresh", else: "misc #{i}"}"}
+            ],
+            continuation: MingaAgent.Session.Continuation.new(),
+            usage: MingaAgent.TurnUsage.new()
+          },
+          dir
+        )
+      end
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state(content: "def hello, do: :world\n")
+      orig_win = base.workspace.windows.active
+      orig_buf = base.workspace.buffers.active
+
+      opened = SessionsSidebarWorkflow.open(base, config_dir: dir)
+      s1 = SessionsSidebarWorkflow.state(opened)
+      assert s1.visible?
+      assert s1.focused?
+      assert is_list(s1.saved_sessions_cache)
+      assert [_, _, _, _, _, _] = s1.saved_sessions_cache
+
+      # Collapsible Earlier header is keyboard-selectable when >5 items collapse it by default.
+      idx_collapsed =
+        SessionsSidebarBuilder.index(
+          opened,
+          s1,
+          MingaEditor.Agent.TaskWorkflow.task_time(opened),
+          s1.saved_sessions_cache
+        )
+
+      assert "section:earlier" in idx_collapsed.selectable_keys
+
+      # Multi-word search matches message body (preview / recent_messages) and auto-expands Earlier.
+      filtering =
+        opened
+        |> SessionsSidebarWorkflow.run(:sessions_filter)
+        |> SessionsSidebarWorkflow.append_filter_char("oauth")
+        |> SessionsSidebarWorkflow.append_filter_char(" ")
+        |> SessionsSidebarWorkflow.append_filter_char("ref")
+
+      sf = SessionsSidebarWorkflow.state(filtering)
+
+      idx_filtered =
+        SessionsSidebarBuilder.index(
+          filtering,
+          sf,
+          MingaEditor.Agent.TaskWorkflow.task_time(filtering),
+          sf.saved_sessions_cache
+        )
+
+      assert Enum.any?(idx_filtered.entries, &(&1.session_id == "old-6"))
+      refute Enum.any?(idx_filtered.entries, &(&1.session_id == "old-1"))
+
+      # Ctrl+W deletes trailing word while keeping filter open.
+      {:handled, after_ctrl_w} =
+        MingaEditor.Input.SessionsSidebar.handle_key(filtering, ?w, MingaEditor.Input.mod_ctrl())
+
+      assert SessionsSidebarWorkflow.state(after_ctrl_w).query == "oauth "
+      assert SessionsSidebarWorkflow.state(after_ctrl_w).filter_open?
+
+      # finish_filter (e.g. focus blur or Enter in filter) exits filter editing without committing or closing.
+      after_blur = SessionsSidebarWorkflow.finish_filter(after_ctrl_w)
+      assert SessionsSidebarWorkflow.state(after_blur).visible?
+      assert SessionsSidebarWorkflow.state(after_blur).focused?
+      refute SessionsSidebarWorkflow.state(after_blur).filter_open?
+      assert SessionsSidebarWorkflow.state(after_blur).query == "oauth "
+
+      # Ctrl+. from filter opens Act Menu on the selected match without discarding query.
+      {:handled, with_menu} =
+        MingaEditor.Input.SessionsSidebar.handle_key(filtering, ?., MingaEditor.Input.mod_ctrl())
+
+      assert MingaEditor.Shell.Traditional.ActMenuWorkflow.current(with_menu) != nil
+      assert SessionsSidebarWorkflow.state(with_menu).query == "oauth ref"
+
+      # Closing without committing restores the opening buffer and drops ephemeral peeks.
+      closed = SessionsSidebarWorkflow.close(filtering)
+      refute SessionsSidebarWorkflow.state(closed).visible?
+      assert SessionsSidebarWorkflow.state(closed).saved_sessions_cache == nil
+      assert closed.workspace.windows.active == orig_win
+      assert {:buffer, ^orig_buf} = closed.workspace.windows.map[orig_win].content
+      assert :error = MingaEditor.State.Conversations.fetch(closed, "old-6")
+    end
+
+    @tag :tmp_dir
+    test "ephemeral saved-session preview emits calm :conversation lifecycle with preview pill in AgentChatBuilder",
+         %{tmp_dir: dir} do
+      MingaAgent.SessionStore.save(
+        %{
+          id: "calm-preview",
+          timestamp: "2026-12-27T11:00:00Z",
+          last_message_at: "2026-12-27T11:00:00Z",
+          title: "Calm preview session",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "Hello"}, {:assistant, "World"}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
+        |> SessionsSidebarWorkflow.open(config_dir: dir)
+        |> SessionsSidebarWorkflow.run(:sessions_peek, config_dir: dir)
+
+      assert {:ok,
+              %MingaEditor.State.Conversation{session: nil, ui: %{chat_lifecycle: :unavailable}}} =
+               MingaEditor.State.Conversations.fetch(state, "calm-preview")
+
+      input =
+        state
+        |> MingaEditor.RenderPipeline.Input.from_editor_state()
+        |> MingaEditor.Layout.put()
+
+      {_contents, _cursor, input} =
+        MingaEditor.RenderPipeline.Content.build_agent_chat_content(
+          input,
+          MingaEditor.Layout.get(input)
+        )
+
+      emit_ctx = MingaEditor.Frontend.Emit.Context.from_input(input)
+      chat = MingaEditor.RenderModel.UI.AgentChatBuilder.build(emit_ctx)
+      assert chat.visible?
+      assert chat.lifecycle == :conversation
+      assert chat.lifecycle_headline == ""
+      assert chat.draft_note == ""
+      assert chat.model_pill == "Preview · ↩ to open"
+    end
+
+    @tag :tmp_dir
+    test "SessionStore.load_preview/2 reads a saved record without side effects", %{tmp_dir: dir} do
+      MingaAgent.SessionStore.save(
+        %{
+          id: "preview-only",
+          timestamp: "2026-12-27T11:00:00Z",
+          last_message_at: "2026-12-27T11:00:00Z",
+          title: "Preview only",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "Hello preview"}, {:assistant, "Hi there"}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      assert {:ok,
+              %{
+                id: "preview-only",
+                messages: [{:user, "Hello preview"}, {:assistant, "Hi there"}]
+              }} =
+               MingaAgent.SessionStore.load_preview("preview-only", dir)
+
+      assert {:error, :enoent} = MingaAgent.SessionStore.load_preview("does-not-exist", dir)
+    end
+
+    test "unattached remote sessions render inline with calm preview and attach-only actions" do
+      remote_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(remote_pid), do: Process.exit(remote_pid, :kill) end)
+
+      now_ms = 1_700_000_000_000
+
+      remote_sessions = [
+        %{
+          server_name: "prod-box",
+          session_id: "rem-1",
+          pid: remote_pid,
+          token: "tok-1",
+          details:
+            {:available,
+             %{
+               title: "Fix deploy pipeline\nextra line",
+               model_name: "claude-sonnet-4-6",
+               status: :working,
+               last_message_at: now_ms - 60_000
+             }}
+        },
+        %{
+          server_name: "prod-box",
+          session_id: "rem-unavail",
+          pid: remote_pid,
+          token: "tok-2",
+          details: {:unavailable, :timeout}
+        }
+      ]
+
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+
+      scheduler =
+        start_supervised!(
+          {MingaEditor.EffectScheduler, task_supervisor: task_supervisor, observer: self()}
+        )
+
+      :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+
+      base =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(
+          content: "code\n",
+          effect_scheduler: scheduler
+        )
+
+      opened =
+        SessionsSidebarWorkflow.open(base,
+          saved_sessions: [],
+          remote_sessions: remote_sessions,
+          now: now_ms
+        )
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(opened, true, saved_sessions: [], now: now_ms)
+
+      rem_row = Enum.find(list.rows, &(&1.title == "Fix deploy pipeline"))
+      assert rem_row != nil
+      assert rem_row.icon == "server.rack"
+      assert rem_row.subtitle == "Sonnet 4.6 · on prod-box"
+      assert Enum.map(rem_row.actions, & &1.action_id) == ["act_menu"]
+
+      unavail_row = Enum.find(list.rows, &(&1.title == "rem-unavail"))
+      assert unavail_row != nil
+      assert unavail_row.icon == "server.rack"
+      assert unavail_row.subtitle == "Metadata unavailable · on prod-box"
+
+      # Deduplicated when a live local conversation already owns the same session_id.
+      attached_conv =
+        MingaEditor.State.Conversation.new("rem-1", MingaEditor.Agent.UIState.new(nil))
+        |> MingaEditor.State.Conversation.attach(remote_pid)
+
+      with_attached = MingaEditor.State.Conversations.open(base, attached_conv)
+
+      dedup_idx =
+        SessionsSidebarBuilder.index(
+          with_attached,
+          SessionsSidebarWorkflow.state(opened),
+          now_ms,
+          [],
+          remote_sessions
+        )
+
+      assert Enum.count(dedup_idx.entries, &(&1.session_id == "rem-1")) == 1
+
+      # Moving onto the unattached remote row shows a calm ephemeral preview without attaching.
+      peeked =
+        SessionsSidebarWorkflow.run(opened, :sessions_peek, saved_sessions: [], now: now_ms)
+
+      peek_id = "remote-peek:prod-box:rem-1"
+
+      assert {:ok,
+              %MingaEditor.State.Conversation{session: nil, ui: %{chat_lifecycle: :unavailable}}} =
+               MingaEditor.State.Conversations.fetch(peeked, peek_id)
+
+      input =
+        peeked
+        |> MingaEditor.RenderPipeline.Input.from_editor_state()
+        |> MingaEditor.Layout.put()
+
+      {_contents, _cursor, input} =
+        MingaEditor.RenderPipeline.Content.build_agent_chat_content(
+          input,
+          MingaEditor.Layout.get(input)
+        )
+
+      emit_ctx = MingaEditor.Frontend.Emit.Context.from_input(input)
+      chat = MingaEditor.RenderModel.UI.AgentChatBuilder.build(emit_ctx)
+      assert chat.visible?
+      assert chat.lifecycle == :conversation
+      assert chat.model_pill == "Remote · ↩ to attach"
+
+      # Act menu exposes only "Attach remote session".
+      with_menu =
+        SessionsSidebarWorkflow.open_act_menu(peeked, "remote:prod-box:rem-1", saved_sessions: [])
+
+      menu = MingaEditor.Shell.Traditional.ActMenuWorkflow.current(with_menu)
+      assert menu != nil
+
+      assert Enum.map(menu.lead, fn {row, _action} -> row.label end) == [
+               "Attach remote session"
+             ]
+
+      assert menu.rows == []
+
+      # Commit clears the ephemeral peek, releases sidebar focus, and schedules remote attachment.
+      committed =
+        SessionsSidebarWorkflow.run(peeked, :sessions_open, saved_sessions: [], now: now_ms)
+
+      assert SessionsSidebarWorkflow.state(committed).visible?
+      refute SessionsSidebarWorkflow.state(committed).focused?
+      assert :error = MingaEditor.State.Conversations.fetch(committed, peek_id)
+      assert match?({{_lane, _ref}, %{key: {"rem-1", "prod-box"}}}, committed.remote.pending_open)
+
+      closed = SessionsSidebarWorkflow.close(committed)
+      assert SessionsSidebarWorkflow.state(closed).remote_sessions_cache == nil
+    end
+
+    test "clicking an unattached remote row via visit schedules remote attach and clears ephemeral peeks" do
+      remote_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(remote_pid), do: Process.exit(remote_pid, :kill) end)
+      now_ms = 1_700_000_000_000
+
+      remote_sessions = [
+        %{
+          server_name: "prod-box",
+          session_id: "rem-click",
+          pid: remote_pid,
+          token: "tok-click",
+          details:
+            {:available,
+             %{title: "Click attach target", model_name: "claude-sonnet-4-6", status: :idle}}
+        }
+      ]
+
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+
+      scheduler =
+        start_supervised!(
+          {MingaEditor.EffectScheduler, task_supervisor: task_supervisor, observer: self()}
+        )
+
+      :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+
+      base =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(
+          content: "code\n",
+          effect_scheduler: scheduler
+        )
+
+      opened =
+        SessionsSidebarWorkflow.open(base,
+          saved_sessions: [],
+          remote_sessions: remote_sessions,
+          now: now_ms
+        )
+
+      peeked =
+        SessionsSidebarWorkflow.run(opened, :sessions_peek, saved_sessions: [], now: now_ms)
+
+      assert MapSet.member?(
+               SessionsSidebarWorkflow.state(peeked).ephemeral_peeks,
+               "remote-peek:prod-box:rem-click"
+             )
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(peeked, true, saved_sessions: [], now: now_ms)
+
+      row = Enum.find(list.rows, &(&1.title == "Click attach target"))
+
+      clicked =
+        SessionsSidebarWorkflow.handle_surface_action(
+          peeked,
+          list.offer,
+          "visit",
+          row.id,
+          saved_sessions: [],
+          now: now_ms
+        )
+
+      assert :error =
+               MingaEditor.State.Conversations.fetch(clicked, "remote-peek:prod-box:rem-click")
+
+      assert MapSet.size(SessionsSidebarWorkflow.state(clicked).ephemeral_peeks) == 0
+
+      assert match?(
+               {{_lane, _ref}, %{key: {"rem-click", "prod-box"}}},
+               clicked.remote.pending_open
+             )
+    end
+
+    test "committing a cross-project preview clears ephemeral_peeks and closes other peeks" do
+      now_ms = 1_700_000_000_000
+
+      saved = [
+        %{
+          id: "other-peek",
+          timestamp: "2026-12-27T09:00:00Z",
+          last_message_at: "2026-12-27T09:00:00Z",
+          title: "Other peek",
+          archived?: false,
+          project_path: nil
+        },
+        %{
+          id: "cross-commit",
+          timestamp: "2026-12-27T10:00:00Z",
+          last_message_at: "2026-12-27T10:00:00Z",
+          title: "Cross project commit",
+          archived?: false,
+          project_path: "/other/project"
+        }
+      ]
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
+
+      opened =
+        SessionsSidebarWorkflow.open(base,
+          saved_sessions: saved,
+          remote_sessions: [],
+          now: now_ms
+        )
+        |> SessionsSidebarWorkflow.run(:sessions_toggle_projects,
+          saved_sessions: saved,
+          now: now_ms
+        )
+
+      idx =
+        SessionsSidebarBuilder.index(
+          opened,
+          SessionsSidebarWorkflow.state(opened),
+          now_ms,
+          saved,
+          []
+        )
+
+      other_entry = Map.fetch!(idx.by_key, "session:other-peek")
+      cross_entry = Map.fetch!(idx.by_key, "session:cross-commit")
+
+      with_peeks =
+        opened
+        |> then(fn s ->
+          conv1 =
+            MingaEditor.State.Conversation.new("other-peek", MingaEditor.Agent.UIState.new(nil))
+
+          conv2 =
+            MingaEditor.State.Conversation.new("cross-commit", MingaEditor.Agent.UIState.new(nil))
+
+          s =
+            s
+            |> MingaEditor.State.Conversations.open(conv1)
+            |> MingaEditor.State.Conversations.open(conv2)
+
+          shell = s.shell_runtime.state
+
+          next_sb =
+            shell
+            |> MingaEditor.Shell.Traditional.State.sessions_sidebar()
+            |> SessionsSidebar.record_ephemeral_peek("other-peek")
+            |> SessionsSidebar.record_ephemeral_peek("cross-commit")
+
+          next_shell = MingaEditor.Shell.Traditional.State.put_sessions_sidebar(shell, next_sb)
+
+          %{
+            s
+            | shell_runtime:
+                MingaEditor.Shell.Runtime.install_traditional_state(s.shell_runtime, next_shell)
+          }
+        end)
+
+      assert Map.has_key?(with_peeks.conversations, other_entry.session_id)
+
+      committed =
+        SessionsSidebarWorkflow.commit_entry(with_peeks, cross_entry,
+          saved_sessions: saved,
+          now: now_ms
+        )
+
+      refute Map.has_key?(committed.conversations, "other-peek")
+
+      refute MapSet.member?(
+               SessionsSidebarWorkflow.state(committed).ephemeral_peeks,
+               "cross-commit"
+             )
+
+      refute MapSet.member?(
+               SessionsSidebarWorkflow.state(committed).ephemeral_peeks,
+               "other-peek"
+             )
+    end
+
+    @tag :tmp_dir
+    test "previewing a legacy saved session after opening from a live local session still resolves origin for import",
+         %{tmp_dir: dir} do
+      live_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(live_pid), do: Process.exit(live_pid, :kill) end)
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
+      live_ui = MingaEditor.Agent.UIState.new(nil)
+
+      live_conv =
+        MingaEditor.State.Conversation.new("live-origin", live_ui)
+        |> MingaEditor.State.Conversation.attach(live_pid)
+
+      with_live =
+        base
+        |> MingaEditor.State.Conversations.open(live_conv)
+        |> MingaEditor.State.Conversations.remember("live-origin")
+        |> MingaEditor.State.Conversations.open_in_split("live-origin")
+
+      legacy_entry = %{
+        key: "session:legacy-1",
+        kind: :session,
+        row_id: 1,
+        title: "Legacy chat",
+        project: "minga",
+        project_path: nil,
+        cross_project?: false,
+        read_only?: false,
+        archived?: false,
+        legacy_import?: true,
+        state: :idle,
+        session_id: "legacy-1",
+        pid: nil,
+        approval: nil,
+        approval_offer: 0,
+        unreviewed?: false,
+        child_count: 0,
+        parent_key: nil,
+        depth: 0,
+        subtitle: "Legacy import",
+        detail: "",
+        meta: "1d",
+        icon: "",
+        bucket: :yesterday,
+        sort_at: 0
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open(with_live,
+          config_dir: dir,
+          saved_sessions: [],
+          remote_sessions: []
+        )
+
+      peeked = SessionsSidebarWorkflow.peek_entry(opened, legacy_entry, config_dir: dir)
+      assert MingaEditor.State.Conversations.focused_id(peeked) == "legacy-1"
+
+      # Commit closes the peek and its window, and restores the live origin.
+      committed = SessionsSidebarWorkflow.commit_entry(peeked, legacy_entry, config_dir: dir)
+      refute Map.has_key?(committed.conversations, "legacy-1")
+
+      assert MingaEditor.State.Windows.find_conversation(committed.workspace.windows, "legacy-1") ==
+               nil
+
+      assert MingaEditor.State.Conversations.focused_id(committed) == "live-origin"
+
+      refute (committed.shell_runtime.state.notice && committed.shell_runtime.state.notice.message) ==
+               "Open a local session, then reopen Sessions."
+    end
+
+    @tag :tmp_dir
+    test "filtering skips project headers and Escape on an empty filter does not preview", %{
+      tmp_dir: dir
+    } do
+      now_ms = 1_700_000_000_000
+
+      saved = [
+        %{
+          id: "proj-a-1",
+          timestamp: "2026-12-27T10:00:00Z",
+          last_message_at: "2026-12-27T10:00:00Z",
+          title: "Alpha feature",
+          archived?: false,
+          project_path: "/alpha"
+        }
+      ]
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
+      orig_win = base.workspace.windows.active
+      orig_buf = base.workspace.buffers.active
+
+      opened =
+        SessionsSidebarWorkflow.open(base,
+          config_dir: dir,
+          saved_sessions: saved,
+          remote_sessions: [],
+          now: now_ms
+        )
+        |> SessionsSidebarWorkflow.run(:sessions_toggle_projects,
+          saved_sessions: saved,
+          now: now_ms
+        )
+        |> SessionsSidebarWorkflow.append_filter_char("alpha",
+          saved_sessions: saved,
+          now: now_ms
+        )
+
+      idx =
+        SessionsSidebarBuilder.index(
+          opened,
+          SessionsSidebarWorkflow.state(opened),
+          now_ms,
+          saved,
+          []
+        )
+
+      refute Enum.any?(idx.selectable_keys, &String.starts_with?(&1, "project:"))
+      assert "session:proj-a-1" in idx.selectable_keys
+
+      # Open filter and press Escape while query is empty: should NOT preview or change main pane.
+      clean_open =
+        SessionsSidebarWorkflow.open(base,
+          config_dir: dir,
+          saved_sessions: saved,
+          remote_sessions: [],
+          now: now_ms
+        )
+        |> SessionsSidebarWorkflow.run(:sessions_filter, saved_sessions: saved, now: now_ms)
+
+      after_esc =
+        SessionsSidebarWorkflow.run(clean_open, :sessions_escape,
+          saved_sessions: saved,
+          now: now_ms
+        )
+
+      refute SessionsSidebarWorkflow.state(after_esc).filter_open?
+      refute SessionsSidebarWorkflow.state(after_esc).previewed?
+      assert after_esc.workspace.windows.active == orig_win
+      assert {:buffer, ^orig_buf} = after_esc.workspace.windows.map[orig_win].content
+    end
+
+    @tag :tmp_dir
+    test "committing a saved session opened with custom config_dir passes session_store_dir", %{
+      tmp_dir: dir
+    } do
+      now_ms = 1_700_000_000_000
+
+      MingaAgent.SessionStore.save(
+        %{
+          id: "custom-dir-save",
+          timestamp: "2026-12-27T11:00:00Z",
+          last_message_at: "2026-12-27T11:00:00Z",
+          title: "Custom store session",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "hello"}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+
+      scheduler =
+        start_supervised!(
+          {MingaEditor.EffectScheduler, task_supervisor: task_supervisor, observer: self()}
+        )
+
+      :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+
+      base =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(
+          content: "code\n",
+          effect_scheduler: scheduler
+        )
+
+      opened = SessionsSidebarWorkflow.open(base, config_dir: dir, now: now_ms)
+      assert SessionsSidebarWorkflow.state(opened).config_dir == dir
+
+      peeked = SessionsSidebarWorkflow.run(opened, :sessions_peek, now: now_ms)
+      committed = SessionsSidebarWorkflow.run(peeked, :sessions_open, now: now_ms)
+      refute SessionsSidebarWorkflow.state(committed).focused?
+      assert {:ok, _} = MingaEditor.State.Conversations.fetch(committed, "custom-dir-save")
+    end
+
+    @tag :tmp_dir
+    test "refocusing an already visible sidebar after commit captures a fresh origin so q restores the committed chat",
+         %{tmp_dir: dir} do
+      live_a = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(live_a), do: Process.exit(live_a, :kill) end)
+
+      MingaAgent.SessionStore.save(
+        %{
+          id: "chat-b",
+          timestamp: "2026-12-27T11:00:00Z",
+          last_message_at: "2026-12-27T11:00:00Z",
+          title: "Chat B",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "hello B"}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      now_ms = 1_700_000_000_000
+
+      conv_a =
+        MingaEditor.State.Conversation.new("chat-a", MingaEditor.Agent.UIState.new(nil))
+        |> MingaEditor.State.Conversation.attach(live_a)
+
+      base =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
+        |> MingaEditor.State.Conversations.open(conv_a)
+        |> MingaEditor.State.Conversations.remember("chat-a")
+
+      saved_b = [
+        %{
+          id: "chat-b",
+          timestamp: "2026-12-27T11:00:00Z",
+          last_message_at: "2026-12-27T11:00:00Z",
+          title: "Chat B",
+          archived?: false,
+          project_path: nil
+        }
+      ]
+
+      opened =
+        SessionsSidebarWorkflow.open(base,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          remote_sessions: [],
+          now: now_ms
+        )
+
+      idx =
+        SessionsSidebarBuilder.index(
+          opened,
+          SessionsSidebarWorkflow.state(opened),
+          now_ms,
+          saved_b,
+          []
+        )
+
+      entry_a = Map.fetch!(idx.by_key, "session:chat-a")
+      entry_b = Map.fetch!(idx.by_key, "session:chat-b")
+
+      committed_a =
+        SessionsSidebarWorkflow.commit_entry(opened, entry_a,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          now: now_ms
+        )
+
+      assert SessionsSidebarWorkflow.state(committed_a).visible?
+      refute SessionsSidebarWorkflow.state(committed_a).focused?
+      assert SessionsSidebarWorkflow.state(committed_a).origin == nil
+      assert MingaEditor.State.Conversations.focused_id(committed_a) == "chat-a"
+
+      # Path 1: refocus via open/2 captures chat-a as the new origin.
+      refocused =
+        SessionsSidebarWorkflow.open(committed_a,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          remote_sessions: [],
+          now: now_ms
+        )
+
+      assert SessionsSidebarWorkflow.state(refocused).origin.conversation_id == "chat-a"
+
+      peeked_b =
+        SessionsSidebarWorkflow.peek_entry(refocused, entry_b,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          now: now_ms
+        )
+
+      assert MingaEditor.State.Conversations.focused_id(peeked_b) == "chat-b"
+      closed = SessionsSidebarWorkflow.close(peeked_b)
+      assert MingaEditor.State.Conversations.focused_id(closed) == "chat-a"
+      assert :error = MingaEditor.State.Conversations.fetch(closed, "chat-b")
+
+      # Path 2: previewing directly while origin is nil also captures chat-a before switching.
+      direct_peek_b =
+        SessionsSidebarWorkflow.peek_entry(committed_a, entry_b,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          now: now_ms
+        )
+
+      assert SessionsSidebarWorkflow.state(direct_peek_b).origin.conversation_id == "chat-a"
+      closed_direct = SessionsSidebarWorkflow.close(direct_peek_b)
+      assert MingaEditor.State.Conversations.focused_id(closed_direct) == "chat-a"
+      assert :error = MingaEditor.State.Conversations.fetch(closed_direct, "chat-b")
+    end
   end
 end
