@@ -62,9 +62,11 @@ defmodule MingaEditor.Agent.SemanticUI.BundledStatusNoteTest do
     entries = BundledStatusNote.entries()
 
     :ok = Registry.register_many(table, source, entries)
+    assert_received {:agent_semantic_ui_changed, ^table}
     assert [_note] = Registry.transcript_enrichments(table)
 
     assert :ok = Registry.unregister_source(table, source)
+    assert_received {:agent_semantic_ui_changed, ^table}
     assert Registry.transcript_enrichments(table) == []
 
     state = base_state(table)

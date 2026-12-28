@@ -11,7 +11,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
 
   setup do
     options = start_supervised!({Minga.Config.Options, name: nil})
-    %{tmp_dir: Minga.Test.TempDir.create!(), options: options}
+    %{options: options}
   end
 
   test "switching back with a summary carries the abandoned work into the branch moved to", ctx do
@@ -19,7 +19,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     for n <- 1..3, do: run_turn(session, "task #{n}", "done #{n}")
     first_answer = turn_index(session, "task 1")
 
-    # Branching without a summary moves at once and saves the whole conversation as branch 1.
+    # Branching without a summary moves at once and keeps the whole conversation as branch 1.
     assert {:ok, 0} =
              Session.branch_leaving(session, {:turn, length(Session.messages(session)) - 1})
 
@@ -41,7 +41,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     assert prompt =~ "Additional focus: the approach"
     await_settled(session)
 
-    # The branch moved to is the saved one, with the summary appended at its end.
+    # The original branch is restored with the summary appended at its end.
     model = continuation_messages(session)
     assert [_t1, _d1, _t2, _d2, _t3, _d3, summary] = model
     assert %{"summary" => text, "from_hook" => false} = BranchSummary.entry(summary)
@@ -113,8 +113,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
       start_test_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()] ++ provider_opts,
-        persist?: true,
-        session_store_dir: ctx.tmp_dir,
+        hooks_enabled?: false,
         options_server: ctx.options
       )
 

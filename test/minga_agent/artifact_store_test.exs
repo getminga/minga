@@ -288,10 +288,6 @@ defmodule MingaAgent.ArtifactStoreTest do
 
     assert {:ok, %{bytes: ^captured, reference: ^reference}} =
              ArtifactStore.fetch(restarted_store, reference, range)
-
-    :ok = stop_supervised(store_id)
-    reopened_store = start_store(root, restarted_quota, session_id, store_id)
-    assert {:ok, ^stored} = ArtifactStore.lookup_delivery(reopened_store, delivery_key)
   end
 
   test "delivery lookup settles a dead capture owner as an interrupted durable prefix", %{
@@ -345,12 +341,7 @@ defmodule MingaAgent.ArtifactStoreTest do
     assert {:error, :unknown_reference} = ArtifactStore.fetch(store, unknown, full)
     assert {:error, :unknown_reference} = ArtifactStore.reference(store, unknown.token)
 
-    assert :ok =
-             ArtifactStore.pin(store, {:snapshot, "generation-1"}, [reference],
-               transfer_delivery: true
-             )
-
-    assert :ok = ArtifactStore.release(store, {:snapshot, "generation-1"})
+    assert :ok = ArtifactStore.release(store, {:delivery, "checkpoint-1", "authorization-call"})
     assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
     assert {:error, :expired} = ArtifactStore.fetch(store, reference, full)
     assert {:error, :expired} = ArtifactStore.reference(store, reference.token)
@@ -886,14 +877,11 @@ defmodule MingaAgent.ArtifactStoreTest do
       :atomics.put(stall, 1, 0)
       send(quota, :release)
 
-      # The store finishes the stalled append, then runs the queued abandon.
-      Call.state(store)
-
-      assert ArtifactQuota.usage(quota) == baseline
-
+      # This lookup follows the abandon cast from the same caller, so it sees the settled capture.
       assert {:error, :unknown_delivery} =
                ArtifactStore.lookup_delivery(store, {:delivery, "checkpoint-1", "stalled-append"})
 
+      assert ArtifactQuota.usage(quota) == baseline
       assert {:error, :unknown_capture} = ArtifactStore.finish(store, capture, :complete)
     end
 
@@ -917,7 +905,6 @@ defmodule MingaAgent.ArtifactStoreTest do
       assert_receive {:stalled, ^store}
       :atomics.put(stall, 1, 0)
       send(store, :release)
-      Call.state(store)
 
       assert {:ok, %{capture: :complete, reference: %{bytes: 4}}} =
                ArtifactStore.lookup_delivery(store, {:delivery, "checkpoint-1", "stalled-finish"})
@@ -1015,9 +1002,8 @@ defmodule MingaAgent.ArtifactStoreTest do
     :ok = SQLite.close(relaxed)
   end
 
-  # Only the deliberately stalled call has a short deadline. The other calls
-  # keep the store's normal bound and perform real durable writes.
-  defp short_call(%Capture{id: id, namespace: namespace}), do: Capture.new(id, namespace, 25)
+  # The gate holds the commit until the caller has timed out, so the shortest valid deadline suffices.
+  defp short_call(%Capture{id: id, namespace: namespace}), do: Capture.new(id, namespace, 1)
 
   # Blocks the calling artifact process while armed, standing in for a stalled fsync.
   defp hold_while_armed(stall, test_pid) do

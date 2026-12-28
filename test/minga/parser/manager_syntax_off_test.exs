@@ -318,7 +318,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       late = Task.async(fn -> Manager.subscribe(server) && receive(do: (message -> message)) end)
       assert Task.await(late, wait_timeout()) == {:minga_highlight, {:parser_unavailable, 0}}
 
-      File.cp!(System.find_executable("cat"), path)
+      File.ln_s!(System.find_executable("cat"), path)
       assert_waits_for_manual_restart(server)
 
       assert :ok = Manager.restart(server)
@@ -330,24 +330,25 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       File.rm!(path)
       assert Manager.restart(server) == {:error, :binary_not_found}
       assert_receive {:minga_highlight, {:parser_unavailable, 0}}
-      File.cp!(System.find_executable("cat"), path)
+      File.ln_s!(System.find_executable("cat"), path)
       assert_waits_for_manual_restart(server)
     end
 
     test "a restart that finds it gone does not retry after the executable comes back", ctx do
       path = Path.join(ctx.tmp_dir, "minga-parser")
-      File.cp!(System.find_executable("cat"), path)
+      File.ln_s!(System.find_executable("cat"), path)
       server = start_manager(ctx, parser_path: path)
       a = register(server, "lib/a.ex")
       parse_round(server, a, 1)
 
       File.rm!(path)
       die(server, 1)
+      send(server, :restart_parser)
       assert_receive {:minga_highlight, {:parser_crashed, 0, _buffers}}
       assert_receive {:minga_highlight, {:parser_unavailable, 0}}
       refute Manager.available?(server)
 
-      File.cp!(System.find_executable("cat"), path)
+      File.ln_s!(System.find_executable("cat"), path)
       assert_waits_for_manual_restart(server)
 
       assert :ok = Manager.restart(server)
@@ -819,7 +820,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
     test "a parser that stops answering after a budget_exceeded is restarted, and the buffer is announced once",
          ctx do
-      server = start_manager(ctx, stall_timeout_ms: 300, parse_budget_ms: 20_000)
+      server = start_manager(ctx, stall_timeout_ms: 10, parse_budget_ms: 60_000)
       a = register(server, "lib/a.ex")
       %{port: %{os_pid: os_pid}} = Call.state(server)
       {token, :full} = await_snapshot(a)

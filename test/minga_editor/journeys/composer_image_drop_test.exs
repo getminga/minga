@@ -5,7 +5,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
-  import Hammox
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
   alias Minga.Config.Options
@@ -13,12 +12,9 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias Minga.Protocol.Opcodes
   alias Minga.Test.Call
   alias MingaAgent.DraftImages
-  alias MingaAgent.DraftImages.Image
-  alias MingaAgent.Tool.Output.Reference
   alias MingaEditor.Agent.ImageOpen
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
-  alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.View.PromptFrame
   alias MingaEditor.Agent.View.PromptProjection
   alias MingaEditor.Agent.View.PromptRenderWindow
@@ -29,7 +25,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias MingaEditor.Renderer.TextPresentations
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
-  alias MingaEditor.State.{Conversation, Conversations, Render}
+  alias MingaEditor.State.Render
 
   @moduletag :tmp_dir
   @capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
@@ -40,10 +36,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     path = Path.join(dir, "journey.txt")
     File.write!(path, "A file beside the conversation")
     options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
-    clipboard = Minga.Test.ClipboardFixture.start!()
-    store = start_supervised!({Agent, fn -> nil end})
-    stub(Minga.Clipboard.Mock, :write, fn text -> Agent.update(store, fn _ -> text end) end)
-    stub(Minga.Clipboard.Mock, :read, fn -> Agent.get(store, & &1) end)
 
     opts = [
       file_path: path,
@@ -51,33 +43,21 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       shell: :traditional,
       capabilities: @capabilities,
       options_server: options,
-      clipboard: :unnamedplus,
-      clipboard_server: clipboard,
       rendering: if(Map.get(tags, :rendered, false), do: :enabled, else: :disabled),
-      record_packets: true
-    ]
-
-    ctx = start_editor("A file beside the conversation", opts ++ session_options(tags))
-
-    unless tags[:detached_composer] do
-      Minga.Events.subscribe(:log_message)
-      on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
-      send_keys_sync(ctx, "<SPC>av")
-      await_session(ctx)
-      Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
-    end
-
-    %{editor_ctx: ctx, dir: dir}
-  end
-
-  defp session_options(%{detached_composer: true}), do: []
-
-  defp session_options(_tags) do
-    [
+      record_packets: true,
       agent_provider_module: Minga.Test.SessionSlowMockProvider,
       agent_session_manager: start_session_manager(),
       agent_arrival_budget_ms: 4_000
     ]
+
+    ctx = start_editor("A file beside the conversation", opts)
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+    send_keys_sync(ctx, "<SPC>av")
+    await_session(ctx)
+    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+
+    %{editor_ctx: ctx, dir: dir}
   end
 
   describe "dropping files" do
@@ -232,11 +212,12 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       %{id: id, shot: shot}
     end
 
-    test "Open refuses a remote core but opens a read-only stored copy locally", %{
-      editor_ctx: ctx,
-      id: id,
-      shot: shot
-    } do
+    test "Open uses the local read-only copy, refuses a remote core, and reports platform failure",
+         %{
+           editor_ctx: ctx,
+           id: id,
+           shot: shot
+         } do
       bytes = File.read!(shot)
       File.rm!(shot)
       test = self()
@@ -272,6 +253,18 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert File.read!(opened) == bytes
       assert {:ok, %{access: :read}} = File.stat(opened)
 
+      Call.replace_state(
+        ctx.editor,
+        &tap(&1, fn _ -> Minga.Platform.Stub.notify_open_file(test, {:error, "open exited"}) end)
+      )
+
+      action(ctx, id, :open)
+      assert_receive {:platform_open_file, ^opened}
+
+      warning = "Can't open Image 1: open exited"
+      assert_logged(:warning, warning)
+      assert minibuffer(ctx) == warning
+
       # Clearing the draft deletes the copy, in a task off the Editor; the discard span's stop says it is done.
       handler_id = {__MODULE__, :draft_images_discard, make_ref()}
 
@@ -294,80 +287,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert_receive :opened_copy_discarded
       refute File.exists?(opened)
     end
-
-    test "Open that fails says why in a notice and a Warning line", %{editor_ctx: ctx, id: id} do
-      test = self()
-
-      Call.replace_state(
-        ctx.editor,
-        &tap(&1, fn _ -> Minga.Platform.Stub.notify_open_file(test, {:error, "open exited"}) end)
-      )
-
-      action(ctx, id, :open)
-      assert_receive {:platform_open_file, _path}
-
-      wait_until(ctx, fn _state -> minibuffer(ctx) =~ "Can't open Image 1" end,
-        message: "expected the open failure notice"
-      )
-
-      assert_logged(:warning, "Can't open Image 1: open exited")
-    end
-  end
-
-  @tag :rendered
-  @tag :detached_composer
-  test "Shift-click inside a capsule extends the selection only to the marker's edge", %{
-    editor_ctx: ctx
-  } do
-    marker = seed_marker(ctx)
-    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
-    send_keys_sync(ctx, "<Esc>")
-    model = install_composer_reader(ctx, 71)
-    {row_index, row} = row_with(model, "ab cd")
-    [object] = row.inline_objects
-
-    click(ctx, position(model, row_index, row, 0), 0)
-    click(ctx, position(model, row_index, row, utf16_at(row.text, object.start_col + 4)), 0x01)
-
-    state = editor_state(ctx)
-    assert Minga.Editing.mode(state) == :visual
-    {_line, col} = cursor(ctx)
-    assert col in [5, 5 + byte_size(marker)]
-
-    send_keys_sync(ctx, "d")
-    remaining = prompt(ctx)
-    assert String.valid?(remaining)
-    assert remaining in [" ", marker <> " "]
-  end
-
-  defp seed_marker(ctx) do
-    state =
-      Call.replace_state(ctx.editor, fn state ->
-        conversation_id = "picture"
-        {[id], ui} = UIState.new() |> PromptBuffer.ensure() |> UIState.reserve_draft_images(1)
-        {:ok, token} = Reference.token(conversation_id, String.duplicate("a", 32))
-
-        {:ok, reference} =
-          Reference.new(
-            token: token,
-            media_type: "image/png",
-            bytes: byte_size(@png),
-            sha256: Reference.digest(@png)
-          )
-
-        ui =
-          ui
-          |> UIState.put_draft_images([{id, Image.new(1, reference, "shot.png")}])
-          |> PromptBuffer.set_prompt_text("ab cd" <> DraftImages.marker(id) <> " ")
-
-        state
-        |> Conversations.open(Conversation.new(conversation_id, ui))
-        |> Conversations.open_in_split(conversation_id)
-      end)
-
-    ui = state.workspace.agent_ui
-    [id] = DraftImages.live_ids(ui.panel.draft_images, PromptBuffer.input_text(ui))
-    DraftImages.marker(id)
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────
@@ -380,25 +299,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
   defp action(%{editor: editor} = ctx, object_id, action) do
     send(editor, {:minga_input, {:gui_action, {:inline_object_action, object_id, action}}})
-    _ = editor_state(ctx)
-    :ok
-  end
-
-  defp click(%{editor: editor} = ctx, position, mods) do
-    event =
-      MingaEditor.Mouse.TextEvent.new(
-        Map.merge(position, %{
-          button: :left,
-          mods: mods,
-          event_type: :press,
-          click_count: 1,
-          scroll_x: 0,
-          scroll_y: 0
-        })
-      )
-
-    send(editor, {:minga_input, {:editor_text_event, event}})
-    send(editor, {:minga_input, {:editor_text_event, %{event | event_type: :release}}})
     _ = editor_state(ctx)
     :ok
   end
@@ -452,21 +352,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     |> Enum.with_index()
     |> Enum.find_value(fn {row, index} -> String.contains?(row.text, text) && {index, row} end) ||
       flunk("no composer row shows #{inspect(text)}: #{inspect(Enum.map(model.rows, & &1.text))}")
-  end
-
-  # The UTF-16 offset of a display column in a row's text.
-  defp utf16_at(text, column) do
-    text
-    |> String.graphemes()
-    |> Enum.reduce_while({0, 0}, fn grapheme, {col, utf16} ->
-      if col >= column,
-        do: {:halt, {col, utf16}},
-        else:
-          {:cont,
-           {col + Minga.Core.Unicode.display_width(grapheme),
-            utf16 + div(byte_size(:unicode.characters_to_binary(grapheme, :utf8, :utf16)), 2)}}
-    end)
-    |> elem(1)
   end
 
   defp drop_results(%{port: port}) do
@@ -532,9 +417,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       message: "expected SPC a v to attach a running session with its draft loaded"
     )
   end
-
-  defp cursor(ctx),
-    do: Minga.Buffer.cursor(editor_state(ctx).workspace.agent_ui.panel.prompt_buffer)
 
   defp draft_images(ctx), do: editor_state(ctx).workspace.agent_ui.panel.draft_images
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)

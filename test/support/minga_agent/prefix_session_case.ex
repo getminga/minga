@@ -78,9 +78,12 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     events = unique_name("Events", suffix)
     start_supervised!({Registry, name: events, keys: :duplicate})
     options_name = unique_name("Options", suffix)
-    options_opts = [name: options_name, events_registry: events]
-    options_child = {:options, suffix}
-    options = start_supervised!({Options, options_opts}, id: options_child)
+
+    options =
+      start_supervised!({Options, name: options_name, events_registry: events},
+        id: {:options, suffix}
+      )
+
     assert {:ok, :none} = Options.set(options_name, :agent_tool_approval, :none)
 
     registry =
@@ -104,8 +107,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       journal: journal,
       options: options,
       options_name: options_name,
-      options_opts: options_opts,
-      options_child: options_child,
       resolver_opts: resolver_opts,
       credential_opts: credential_opts,
       store_dir: Path.join(dir, "records"),
@@ -260,6 +261,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       provider: Native,
       model_name: model,
       persist?: true,
+      start_job_owner?: context[:start_job_owner?] != false,
       session_store_dir: context.store_dir,
       artifact_runtime: context.runtime,
       event_log_server: context.journal,
