@@ -53,7 +53,7 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
   def task_summary(brief) when is_binary(brief) do
     assignment =
       case Regex.split(
-             ~r/^[ \t]*[#]{1,6}[ \t]+(?:task|objective|goal)[ \t]*:?[ \t]*\r?$/im,
+             ~r/^[ \t]*[#]{1,6}[ \t]+(?:task|objective|goal)(?:[ \t]*:[ \t]*|[ \t]*(?=\r?$))/im,
              brief,
              parts: 2
            ) do

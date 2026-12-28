@@ -21,6 +21,7 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
           entry_id: pos_integer() | nil,
           title: String.t(),
           brief: String.t(),
+          kickoff: String.t() | nil,
           host: String.t() | nil,
           state: state(),
           started_at: integer(),
@@ -29,23 +30,26 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
         }
 
   @enforce_keys [:id, :pid, :title, :state, :started_at, :changed_at]
-  defstruct @enforce_keys ++ [:call, :entry_id, :result, host: nil, brief: ""]
+  defstruct @enforce_keys ++ [:call, :entry_id, :result, :kickoff, host: nil, brief: ""]
 
   @doc "Views a child entry, finding the parent transcript row its `task` call drew."
   @spec from_entry(Entry.t(), Entry.t()) :: t()
-  def from_entry(%Entry{spawn: %{child_id: id} = spawn} = child, %Entry{task_calls: calls}) do
+  def from_entry(%Entry{spawn: %{child_id: id} = spawn} = child, %Entry{} = parent) do
+    request = Map.get(parent.child_activity, id)
+
     %__MODULE__{
       id: id,
       pid: child.pid,
       call: spawn.call,
-      entry_id: Map.get(calls, spawn.call),
+      entry_id: Map.get(parent.task_calls, spawn.call),
       title: Entry.title(child),
       brief: spawn.brief,
+      kickoff: Map.get(spawn, :kickoff),
       host: child.host,
-      state: state(Entry.state(child)),
+      state: if(request, do: request_state(request.status), else: state(Entry.state(child))),
       started_at: child.started_at,
       changed_at: child.changed_at,
-      result: spawn.result
+      result: if(request, do: request.result)
     }
   end
 
@@ -76,6 +80,13 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
   @spec group(t()) :: Invocation.key() | {:child, String.t()}
   defp group(%__MODULE__{call: nil, id: id}), do: {:child, id}
   defp group(%__MODULE__{call: call}), do: call
+
+  @doc "The parent ledger decides when a child request has actually ended."
+  @spec request_state(MingaAgent.Session.ChildLedger.Record.status()) :: state()
+  def request_state({:ended, :completed}), do: :done
+  def request_state({:ended, :failed}), do: :failed
+  def request_state({:ended, :cancelled}), do: :stopped
+  def request_state(status) when status in [:queued, :running], do: :working
 
   # A child waiting on you, on a retry or on its limit is still working, as far as its parent is concerned.
   @spec state(Entry.state() | nil) :: state()

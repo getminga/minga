@@ -715,6 +715,7 @@ defmodule MingaAgent.Session do
   @typedoc "Snapshot of session state needed by the editor for rendering."
   @type editor_snapshot :: %{
           optional(:conversation_title) => String.t() | nil,
+          optional(:child_activity) => Children.activity(),
           created_at: DateTime.t() | nil,
           status: status(),
           display_status: TurnExecution.display_status(),
@@ -3398,8 +3399,11 @@ defmodule MingaAgent.Session do
 
   defp session_call({:spawn_children, context, tasks}, _from, state) do
     case Children.spawn(state.children, context, tasks, DateTime.utc_now()) do
-      {:ok, records, children} -> {:reply, {:ok, records}, %{state | children: children}}
-      {:error, _reason} = error -> {:reply, error, state}
+      {:ok, records, children} ->
+        {:reply, {:ok, records}, publish_child_activity(state, children)}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -3417,15 +3421,18 @@ defmodule MingaAgent.Session do
 
   defp session_call({:message_child, id, text}, _from, state) do
     case Children.message(state.children, id, text, DateTime.utc_now()) do
-      {:ok, children} -> {:reply, :ok, %{state | children: children}}
+      {:ok, children} -> {:reply, :ok, publish_child_activity(state, children)}
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
   defp session_call({:stop_child, id}, _from, state) do
     case Children.stop(state.children, id, DateTime.utc_now()) do
-      {:ok, children} -> {:reply, :ok, wake_for_job_notices(%{state | children: children})}
-      {:error, _reason} = error -> {:reply, error, state}
+      {:ok, children} ->
+        {:reply, :ok, state |> publish_child_activity(children) |> wake_for_job_notices()}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -7617,11 +7624,11 @@ defmodule MingaAgent.Session do
   def handle_info({:child_agent_event, id, runner, event}, state) when is_pid(runner) do
     case Children.event(state.children, id, runner, event, DateTime.utc_now()) do
       {:settled, record, children} ->
-        state = announce_child_settled(%{state | children: children}, record)
+        state = state |> publish_child_activity(children) |> announce_child_settled(record)
         {:noreply, wake_for_job_notices(state)}
 
       {:ok, children} ->
-        {:noreply, %{state | children: children}}
+        {:noreply, publish_child_activity(state, children)}
 
       :stale ->
         {:noreply, state}
@@ -7635,7 +7642,7 @@ defmodule MingaAgent.Session do
   def handle_info({:DOWN, ref, :process, _pid, reason}, state)
       when is_map_key(state.children.refs, ref) do
     children = Children.runner_down(state.children, ref, reason, DateTime.utc_now())
-    {:noreply, wake_for_job_notices(%{state | children: children})}
+    {:noreply, state |> publish_child_activity(children) |> wake_for_job_notices()}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{job_admissions: admissions} = state)
@@ -12686,6 +12693,7 @@ defmodule MingaAgent.Session do
     %{
       status: TurnExecution.status(state.turn_execution),
       conversation_title: state.custom_title,
+      child_activity: Children.activity(state.children),
       created_at: state.created_at,
       display_status: TurnExecution.display_status(state.turn_execution),
       stop_target: active_turn_target(state),
@@ -14402,7 +14410,21 @@ defmodule MingaAgent.Session do
         )
   end
 
-  # Tells the editor a child's request ended, with its final answer, once the ledger has taken the report.
+  # A child may settle before it has a session to attach, and a follow-up can change a previous outcome back to working.
+  @spec publish_child_activity(state(), Children.t()) :: state()
+  defp publish_child_activity(%{children: children} = state, children), do: state
+
+  defp publish_child_activity(state, children) do
+    previous = Children.activity(state.children)
+    updated = %{state | children: children}
+
+    case Children.activity(children) do
+      ^previous -> updated
+      activity -> broadcast(updated, {:child_activity, state.session_id, activity})
+    end
+  end
+
+  # Announces each settled request to subscribers that need a distinct completion event.
   @spec announce_child_settled(state(), ChildRecord.t()) :: state()
   defp announce_child_settled(state, %ChildRecord{
          session_id: session_id,

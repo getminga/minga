@@ -382,7 +382,8 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
       |> Enum.reduce(state, &State.observe_agent_task_event(&2, child, &1, 2))
       |> State.observe_agent_task_event(
         self(),
-        {:child_agent_settled, "session-" <> key, :completed, "the original report"},
+        {:child_activity, "parent",
+         %{key => child_request(key, {:ended, :completed}, "the original report")}},
         2
       )
 
@@ -395,6 +396,11 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     assert model.pane.result == "the original report"
     refute model.pane.brief_open?
 
+    assert {%{pane: %{brief_open?: true, brief: brief}}, _} =
+             opened |> press(?z) |> press(?a) |> SubagentPeekBuilder.capture()
+
+    assert brief =~ "Shared context for the original assignment"
+
     # Beside the file, the conversation sits under its one-row label; the peek has its own header and no label.
     {row, parent_col, parent_width, _} = model.parent_rect
     {peek_row, child_col, _, _} = model.peek_rect
@@ -404,33 +410,60 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     refute AgentChatBuilder.build(ctx).input_focused
   end
 
-  test "activity reports the child outcome while a mixed batch remains working" do
-    keys = ["failed:one", "stopped:one", "batch:failed", "batch:working"]
-    state = with_conversation(keys)
+  test "the parent outcome wins over an idle reviewer, and a batch includes children without sessions" do
+    state = with_conversation(["failed:one", "stopped:one", "batch:working"])
+
+    %Subagent{pid: reviewer} =
+      Tasks.subagent(state.agent_connection.tasks, {"parent", "failed:one"})
+
+    activity = %{
+      "failed:one" => child_request("failed:one", {:ended, :failed}, "Invalid review result"),
+      "stopped:one" => child_request("stopped:one", {:ended, :cancelled}, "Stopped"),
+      "batch:failed" => child_request("batch:failed", {:ended, :failed}, "Could not attach"),
+      "batch:cancelled" =>
+        child_request("batch:cancelled", {:ended, :cancelled}, "Never started"),
+      "batch:working" => child_request("batch:working", :running),
+      "unattached:one" => child_request("unattached:one", {:ended, :failed}, "Could not attach")
+    }
+
+    event = %ToolStart{
+      tool_call_id: "task-unattached",
+      invocation_key: call("unattached"),
+      entry_id: 4,
+      name: "task",
+      args: %{}
+    }
 
     state =
-      Enum.reduce(
-        [{"failed:one", :failed}, {"stopped:one", :stopped}, {"batch:failed", :failed}],
-        state,
-        fn {key, outcome}, acc ->
-          %Subagent{pid: child} = Tasks.subagent(acc.agent_connection.tasks, {"parent", key})
-
-          event =
-            if outcome == :stopped, do: {:status_changed, :stopped}, else: {:error, "No report"}
-
-          acc
-          |> State.observe_agent_task_event(child, {:status_changed, :thinking}, 1)
-          |> State.observe_agent_task_event(child, event, 2)
-        end
-      )
+      state
+      |> State.observe_agent_task_event(reviewer, {:status_changed, :thinking}, 1)
+      |> State.observe_agent_task_event(reviewer, {:status_changed, :idle}, 2)
+      |> State.observe_agent_task_event(self(), {:tool_started, event}, 2)
+      |> State.observe_agent_task_event(self(), {:child_activity, "parent", activity}, 3)
 
     assert {%{
               steps: [
                 {1, _, "identical brief", "Failed"},
                 {2, _, "identical brief", "Stopped"},
-                {3, _, "2 subagents", "Working · 0 of 2 reports in · 1 failed"}
+                {3, batch, "3 subagents", "Working · 0 of 3 reports in · 1 failed · 1 stopped"},
+                {4, "", "identical brief", "Failed"}
               ]
             }, nil} = SubagentPeekBuilder.capture(state)
+
+    assert batch == Subagent.action_token({"parent", "batch:working"})
+
+    assert {%{pane: %{state: :failed, result: "Invalid review result"}}, _} =
+             state |> Peek.open(2, {"parent", "failed:one"}) |> SubagentPeekBuilder.capture()
+
+    completed = %{
+      "batch:working" => child_request("batch:working", {:ended, :completed}, "Report")
+    }
+
+    next =
+      State.observe_agent_task_event(state, self(), {:child_activity, "parent", completed}, 4)
+
+    assert {%{steps: steps}, nil} = SubagentPeekBuilder.capture(next)
+    assert {3, batch, "3 subagents", "Failed · 1 of 3 reports in · 1 failed · 1 stopped"} in steps
   end
 
   test "a delayed sibling click cannot retarget a peek that no longer shows its source" do
@@ -669,6 +702,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
           pid: pid,
           parent_pid: parent,
           task: "identical brief",
+          kickoff: "Shared context for the original assignment\n\n## Task\n\nidentical brief",
           call: call(batch(child)),
           child_id: child
         )
@@ -676,6 +710,9 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
       TaskWorkflow.follow_subagent(acc, handle)
     end)
   end
+
+  defp child_request(key, status, result \\ nil),
+    do: %{call: call(batch(key)), task: "identical brief", status: status, result: result}
 
   defp batch(child), do: child |> String.split(":") |> hd()
   defp call(batch), do: {"request", batch, "task-" <> batch}

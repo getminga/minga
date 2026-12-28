@@ -249,6 +249,25 @@ defmodule MingaAgent.Session.Children do
     %{retired | ledger: ChildLedger.new()}
   end
 
+  @typedoc "The retained members and outcomes needed by the parent's transcript, without runner or routing state."
+  @type activity :: %{
+          Record.id() => %{
+            call: MingaAgent.Tool.Invocation.key() | nil,
+            task: String.t(),
+            status: Record.status(),
+            result: String.t() | nil
+          }
+        }
+
+  @doc "Projects the authoritative child requests for the parent conversation's activity rows."
+  @spec activity(t()) :: activity()
+  def activity(%__MODULE__{} = children) do
+    Map.new(list(children), fn record ->
+      {record.id,
+       %{call: record.call, task: record.task, status: record.status, result: record.output}}
+    end)
+  end
+
   @doc "Returns every retained child, oldest first."
   @spec list(t()) :: [Record.t()]
   def list(%__MODULE__{ledger: ledger}), do: ChildLedger.list(ledger)

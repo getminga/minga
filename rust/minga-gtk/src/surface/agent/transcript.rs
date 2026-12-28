@@ -595,6 +595,16 @@ pub fn segment_transcript_with_details<'a>(
     peek_entry_ids: &HashSet<u32>,
     show_working_tail: bool,
 ) -> SegmentationResult {
+    segment_transcript_layout(messages, details, peek_entry_ids, show_working_tail, false)
+}
+
+fn segment_transcript_layout<'a>(
+    messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
+    details: &[Option<Details>],
+    peek_entry_ids: &HashSet<u32>,
+    show_working_tail: bool,
+    mut fold_kickoff: bool,
+) -> SegmentationResult {
     let entries: Vec<&Arc<TranscriptMessage>> = messages.into_iter().collect();
     let total = entries.len();
 
@@ -669,6 +679,10 @@ pub fn segment_transcript_with_details<'a>(
     };
 
     for (idx, msg) in entries.into_iter().enumerate() {
+        if fold_kickoff && matches!(msg.body, MessageBody::User { .. }) {
+            fold_kickoff = false;
+            continue;
+        }
         last_message = Some(msg);
         let entry_occurred_at_ms = details
             .get(idx)
@@ -1282,6 +1296,7 @@ pub struct TranscriptView {
     last_show_working_tail: Cell<bool>,
     last_actions_enabled: Cell<bool>,
     is_compact: Cell<bool>,
+    fold_kickoff: Cell<bool>,
     rendered_turns: RefCell<Vec<RenderedTurn>>,
     rail_states: Rc<RefCell<HashMap<u32, RailState>>>,
     rail_scroll_states: Rc<RefCell<HashMap<u32, RailScrollState>>>,
@@ -1451,6 +1466,7 @@ impl TranscriptView {
             last_show_working_tail: Cell::new(false),
             last_actions_enabled: Cell::new(true),
             is_compact: Cell::new(false),
+            fold_kickoff: Cell::new(false),
             rendered_turns: RefCell::new(Vec::new()),
             rail_states: Rc::new(RefCell::new(HashMap::new())),
             rail_scroll_states: Rc::new(RefCell::new(HashMap::new())),
@@ -1519,6 +1535,11 @@ impl TranscriptView {
             );
             view.last_theme_generation.set(view.theme_generation.get());
         }
+    }
+
+    /// The peek shows its first child prompt separately in Brief. Later messages still belong here.
+    pub(super) fn fold_kickoff_prompt(&self) {
+        self.fold_kickoff.set(true);
     }
 
     /// Configures this transcript for embedding inside a compact pane such as Subagent Peek.
@@ -2203,11 +2224,12 @@ impl TranscriptView {
             .map(|state| state.by_entry_id.keys().copied().collect())
             .unwrap_or_default();
         let details_slice: Vec<Option<Details>> = transcript.details().iter().cloned().collect();
-        let seg = segment_transcript_with_details(
+        let seg = segment_transcript_layout(
             transcript.messages(),
             &details_slice,
             &peek_ids,
             show_working_tail,
+            self.fold_kickoff.get() && !transcript.truncated(),
         );
         let turns = seg.turns;
         let next_active_user = seg.active_user_id.zip(seg.active_user_text);
@@ -3505,12 +3527,25 @@ fn build_subagent_step_row(
         .unwrap_or_default();
     let label_text = checked_text(&step.label);
     let report_text = checked_text(&step.report);
-    let (word, progress) = report_text
-        .split_once(" · ")
-        .unwrap_or((report_text.as_ref(), ""));
+    let mut details = report_text.split(" · ");
+    let word = details.next().unwrap_or_default();
     let spine = SpineState::ALL
         .iter()
         .find(|state| state.token().word == word);
+    let details = if spine.is_some() {
+        details
+    } else {
+        report_text.split(" · ")
+    };
+    let mut progress = None;
+    let mut exceptions = Vec::new();
+    for detail in details {
+        if detail.ends_with(" reports in") {
+            progress = Some(detail);
+        } else if detail.ends_with(" failed") || detail.ends_with(" stopped") {
+            exceptions.push(detail);
+        }
+    }
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -3542,7 +3577,7 @@ fn build_subagent_step_row(
             .css_classes(["minga-text-body"])
             .build(),
     );
-    if !progress.is_empty() {
+    if let Some(progress) = progress {
         btn_content.append(
             &gtk::Label::builder()
                 .label(progress)
@@ -3554,17 +3589,45 @@ fn build_subagent_step_row(
     }
     if let Some(&spine) = spine {
         btn_content.append(&build_state_mark(spine, MARK_SIZE_PX));
+        btn_content.append(
+            &gtk::Label::builder()
+                .label(word)
+                .css_classes(["minga-text-small"])
+                .build(),
+        );
     }
-    btn_content.append(
-        &gtk::Label::builder()
-            .label(word)
-            .css_classes(["minga-text-small"])
-            .build(),
+
+    if !step.token.is_empty() {
+        btn_content.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    }
+    let content = gtk::Box::new(
+        gtk::Orientation::Vertical,
+        metrics::spacing::HAIRLINE as i32,
     );
-    btn_content.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    content.append(&btn_content);
+    if !exceptions.is_empty() {
+        content.append(
+            &gtk::Label::builder()
+                .label(exceptions.join(" · "))
+                .halign(gtk::Align::End)
+                .css_classes(["minga-text-small", "minga-muted"])
+                .build(),
+        );
+    }
+
+    let accessible = [role.as_ref(), label_text.as_ref(), report_text.as_ref()]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if step.token.is_empty() {
+        content.set_tooltip_text(Some(&accessible));
+        row.append(&content);
+        return row.upcast();
+    }
 
     let btn = gtk::Button::builder()
-        .child(&btn_content)
+        .child(&content)
         .hexpand(true)
         .focus_on_click(false)
         .can_focus(false)
@@ -3572,11 +3635,6 @@ fn build_subagent_step_row(
         .css_classes(["minga-agent-started-btn"])
         .build();
     btn.set_cursor_from_name(Some("pointer"));
-    let accessible = [role.as_ref(), label_text.as_ref(), report_text.as_ref()]
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
     btn.set_tooltip_text(Some(&format!("Inspect: {accessible}")));
     btn.update_property(&[gtk::accessible::Property::Label(&accessible)]);
     let target = step.token.clone();

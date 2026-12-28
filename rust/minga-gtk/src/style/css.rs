@@ -1932,10 +1932,14 @@ button.minga-agent-help-close-btn:hover {{ background-color: alpha(@minga_text, 
 .minga-agent-help-card:backdrop .minga-agent-help-desc {{ color: alpha(@minga_text, 0.80); }}
 
 .minga-subagent-peek {{
-  padding: {lg}px 0;
-  background-color: {raised_card};
+  padding: 0 0 {lg}px;
+  background-color: @minga_surface;
   color: @minga_text;
   border-left: 1px solid alpha(@minga_border, 0.45);
+}}
+.minga-subagent-header {{
+  padding: {md}px {xl}px;
+  background-color: {raised_card};
 }}
 .minga-subagent-peek.minga-subagent-peek-focused {{
   border-left: 1px solid alpha(@minga_focus, 0.55);
@@ -1996,14 +2000,12 @@ button.minga-subagent-section-btn {{
   color: @minga_text;
 }}
 button.minga-subagent-section-btn:hover {{ background-color: alpha(@minga_text, 0.06); }}
-.minga-subagent-secondary {{
-  color: alpha(@minga_text, 0.78);
-  line-height: 20px;
-}}
+button.minga-subagent-brief-btn {{ background-color: {raised_card}; }}
+.minga-subagent-secondary {{ color: alpha(@minga_text, 0.86); }}
 .minga-subagent-result-card {{
-  border-radius: {radius_md}px;
-  background-color: alpha(@minga_done, 0.12);
-  border-left: {hairline}px solid alpha(@minga_done, 0.60);
+  border-radius: {radius_lg}px;
+  background-color: {raised_card};
+  border: 1px solid alpha(@minga_border, 0.65);
 }}
 .minga-subagent-composer {{
   padding: {md}px;

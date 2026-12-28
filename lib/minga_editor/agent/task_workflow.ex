@@ -124,7 +124,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
       call: handle.call,
       session_id: handle.session_id,
       brief: handle.task,
-      result: nil
+      kickoff: handle.kickoff
     }
   end
 

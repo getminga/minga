@@ -26,32 +26,44 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
 
     with task_id when is_binary(task_id) <- UIState.task_id(ui),
          {:ok, %Entry{} = entry} <- Tasks.fetch(connection.tasks, pid, task_id),
-         [_ | _] = subagents <- Tasks.subagents(connection.tasks, entry),
          {parent, peek} <- windows_for(windows, task_id),
          {:ok, %Window{content: {:agent_chat, _conversation_id}}} <-
            Windows.fetch(windows, parent) do
-      {pane, source} =
-        pane_for(
-          peek,
-          windows.active,
-          {entry, subagents},
-          connection,
-          TaskWorkflow.task_time(state)
-        )
+      subagents = Tasks.subagents(connection.tasks, entry)
+      steps = steps(entry, subagents)
 
-      model = %SubagentPeek{
-        parent_window_id: parent,
-        steps: steps(entry.task_id, subagents),
-        pane: pane
-      }
-
-      {model, source}
+      if steps == [] and subagents == [] do
+        {nil, nil}
+      else
+        capture_peek(state, entry, subagents, steps, parent, peek)
+      end
     else
       _not_visible -> {nil, nil}
     end
   end
 
   def capture(%State{}), do: {nil, nil}
+
+  @spec capture_peek(
+          State.t(),
+          Entry.t(),
+          [Subagent.t()],
+          [SubagentPeek.step()],
+          Window.id(),
+          Window.t() | nil
+        ) :: {SubagentPeek.t(), TranscriptProjection.t() | nil}
+  defp capture_peek(state, entry, subagents, steps, parent, peek) do
+    {pane, source} =
+      pane_for(
+        peek,
+        state.workspace.windows.active,
+        {entry, subagents},
+        state.agent_connection,
+        TaskWorkflow.task_time(state)
+      )
+
+    {%SubagentPeek{parent_window_id: parent, steps: steps, pane: pane}, source}
+  end
 
   @doc "Places parent and child using the existing window tree's pane rectangles."
   @spec build(Context.t()) :: SubagentPeek.t()
@@ -135,7 +147,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
                {token, SubagentPeek.task_summary(sibling.brief), sibling.state}
              end),
            index: index + 1,
-           brief: selected.brief,
+           brief: if(brief_open?, do: selected.kickoff || selected.brief, else: ""),
            brief_open?: brief_open?,
            result: selected.result,
            prompt: prompt,
@@ -157,23 +169,43 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
 
   defp child_source(_reader, _identity), do: {nil, false}
 
-  # One step per `task` call. The activity row opens that call's first child.
-  @spec steps(String.t(), [Subagent.t()]) :: [SubagentPeek.step()]
-  defp steps(task, subagents) do
-    for [%Subagent{entry_id: id} = first | _] = siblings <- Subagent.calls(subagents),
-        is_integer(id),
-        do: {id, Subagent.action_token({task, first.id}), step_label(siblings), report(siblings)}
+  # A call includes queued children and children that never acquired a session. Only attached children are targets.
+  @spec steps(Entry.t(), [Subagent.t()]) :: [SubagentPeek.step()]
+  defp steps(entry, subagents) do
+    admitted = Enum.group_by(Map.values(entry.child_activity), & &1.call)
+    attached = Enum.group_by(subagents, & &1.call)
+
+    for {call, id} <- Enum.sort_by(entry.task_calls, &elem(&1, 1)),
+        requests = Map.get(admitted, call, []),
+        targets = Map.get(attached, call, []),
+        requests != [] or targets != [] do
+      token =
+        case targets do
+          [first | _] -> Subagent.action_token({entry.task_id, first.id})
+          [] -> ""
+        end
+
+      {label, states} = step_activity(requests, targets)
+      {id, token, label, report(states)}
+    end
   end
 
-  @spec step_label([Subagent.t(), ...]) :: String.t()
-  defp step_label([%Subagent{brief: brief}]), do: SubagentPeek.task_summary(brief)
-  defp step_label(siblings), do: "#{length(siblings)} subagents"
+  @spec step_activity([map()], [Subagent.t()]) :: {String.t(), [Subagent.state(), ...]}
+  defp step_activity([], [_ | _] = targets),
+    do: {step_label(targets, & &1.brief), Enum.map(targets, & &1.state)}
 
-  @spec report([Subagent.t(), ...]) :: String.t()
-  defp report([%Subagent{state: state}]), do: Tokens.state_word(state)
+  defp step_activity([_ | _] = requests, _targets),
+    do: {step_label(requests, & &1.task), Enum.map(requests, &Subagent.request_state(&1.status))}
 
-  defp report(siblings) do
-    counts = Enum.frequencies_by(siblings, & &1.state)
+  @spec step_label([member, ...], (member -> String.t())) :: String.t() when member: var
+  defp step_label([member], brief), do: SubagentPeek.task_summary(brief.(member))
+  defp step_label(members, _brief), do: "#{length(members)} subagents"
+
+  @spec report([Subagent.state(), ...]) :: String.t()
+  defp report([state]), do: Tokens.state_word(state)
+
+  defp report(states) do
+    counts = Enum.frequencies(states)
     working = Map.get(counts, :working, 0)
     failed = Map.get(counts, :failed, 0)
     stopped = Map.get(counts, :stopped, 0)
@@ -188,7 +220,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
       end
 
     details =
-      ["#{done} of #{length(siblings)} reports in"] ++
+      ["#{done} of #{length(states)} reports in"] ++
         if(failed > 0, do: ["#{failed} failed"], else: []) ++
         if(stopped > 0, do: ["#{stopped} stopped"], else: [])
 

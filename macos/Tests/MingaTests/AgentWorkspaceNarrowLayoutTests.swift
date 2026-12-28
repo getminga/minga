@@ -68,6 +68,39 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(state.frame.maxX <= width)
     }
 
+    @Test("Mixed outcomes remain fully visible in the narrow activity row")
+    func mixedSubagentOutcomesFitNarrowRow() throws {
+        let exceptions = "1 failed · 1 stopped"
+        let row = SubagentActivityRow(role: "", summary: "4 subagents", report: "Working · 1 of 4 reports in · \(exceptions)", selected: false, activate: {})
+        let recorder = AnatomyPartRecorder()
+        let host = NSHostingView(rootView: row
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
+        let width: CGFloat = 195
+        host.frame = CGRect(x: 0, y: 0, width: width, height: 54)
+        host.layoutSubtreeIfNeeded()
+
+        let state = try #require(recorder.frames.first { $0.name == "subagentActivity.state" })
+        let outcomes = try #require(recorder.frames.first { $0.name == "subagentActivity.exceptions" })
+        let font = NSFont.systemFont(ofSize: Typography.Step.small.rawValue)
+        #expect(outcomes.frame.width >= (exceptions as NSString).size(withAttributes: [.font: font]).width - 1)
+        #expect(outcomes.frame.maxX <= width)
+        #expect(state.frame.maxX <= width)
+        #expect(outcomes.frame.minY >= state.frame.maxY)
+    }
+
+    @Test("Legacy report counts do not masquerade as a state")
+    func legacySubagentReportDoesNotInventState() throws {
+        let row = SubagentActivityRow(role: "", summary: "Started 4 subagents", report: "1 of 4 reports in", selected: false, activate: {})
+        let recorder = AnatomyPartRecorder()
+        let host = NSHostingView(rootView: row.environment(\.anatomyPartRecorder, recorder))
+        host.frame = CGRect(x: 0, y: 0, width: 330, height: 44)
+        host.layoutSubtreeIfNeeded()
+
+        #expect(!recorder.frames.contains { $0.name == "subagentActivity.state" })
+        #expect(try row.inspect().find(text: "1 of 4 reports in").string() == "1 of 4 reports in")
+    }
+
     @Test("Conversation uses the native viewport edge and leaves one device pixel for the split",
           arguments: [(CGFloat(1), CGFloat(182.5)), (2, 182)])
     func conversationAtViewportEdge(scale: CGFloat, left: CGFloat) {

@@ -57,7 +57,7 @@ public final class SubagentPeekState {
     public func selectNextVisibleStep() -> Bool {
         var first: String?
         var passedSelection = visibleSelectedStep == nil
-        for step in metadata.steps where visibleSteps.contains(step.token) {
+        for step in metadata.steps where !step.token.isEmpty && visibleSteps.contains(step.token) {
             if first == nil { first = step.token }
             if passedSelection {
                 selectedStep = step.token
@@ -79,15 +79,36 @@ struct SubagentActivityRow: View {
     @Environment(\.themeColors) private var theme
     @State private var hovered = false
 
+    private var label: String { [role, summary, report].filter { !$0.isEmpty }.joined(separator: ", ") }
+
     var body: some View {
-        let separator = report.range(of: " · ")
-        let word = separator.map { String(report[..<$0.lowerBound]) } ?? report
-        let progress = separator.map { String(report[$0.upperBound...]) } ?? ""
-        let state = SpineState.allCases.first { $0.word == word }
-        let label = [role, summary, report].filter { !$0.isEmpty }.joined(separator: ", ")
+        Group {
+            if let activate {
+                Button(action: activate) { content }
+                    .buttonStyle(.plain)
+                    .focusable()
+                    .onKeyPress(.return) { activate(); return .handled }
+                    .onHover { hovered = $0 }
+                    .pointingHandCursor()
+                    .help("Inspect: \(label) (↩)")
+                    .accessibilityHint("Opens the subagent peek")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+            } else {
+                content.accessibilityElement(children: .ignore)
+            }
+        }
+        .accessibilityLabel(label)
+    }
+
+    private var content: some View {
+        let parts = report.components(separatedBy: " · ")
+        let state = SpineState.allCases.first { $0.word == parts.first }
+        let details = state == nil ? [report] : Array(parts.dropFirst())
+        let exceptions = details.filter { $0.hasSuffix(" failed") || $0.hasSuffix(" stopped") }.joined(separator: " · ")
+        let progress = details.first { $0.hasSuffix(" reports in") } ?? ""
         let shape = RoundedRectangle(cornerRadius: Radius.md)
 
-        Button { activate?() } label: {
+        return VStack(alignment: .trailing, spacing: Spacing.hairline) {
             HStack(spacing: Spacing.sm) {
                 if !role.isEmpty {
                     Text(role)
@@ -111,44 +132,44 @@ struct SubagentActivityRow: View {
                         Color.clear.frame(width: 0, height: 0)
                     }
                 }
-                HStack(spacing: Spacing.xs) {
-                    if let state {
+                if let state {
+                    HStack(spacing: Spacing.xs) {
                         StateMark(state: state)
                             .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
+                        Text(state.word)
+                            .font(Typography.font(.small, weight: .semibold))
+                            .foregroundStyle(theme.agentTextFg)
+                            .anatomyPart("subagentActivity.state", text: state.word, font: .small)
                     }
-                    Text(word)
-                        .font(Typography.font(.small, weight: .semibold))
-                        .foregroundStyle(theme.agentTextFg)
-                        .anatomyPart("subagentActivity.state", text: word, font: .small)
+                    .fixedSize()
                 }
-                .fixedSize()
-                Image(systemName: "chevron.right")
-                    .font(Typography.font(.symbol, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.textMuted))
-                    .accessibilityHidden(true)
+                if activate != nil {
+                    Image(systemName: "chevron.right")
+                        .font(Typography.font(.symbol, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .accessibilityHidden(true)
+                }
             }
-            .padding(.horizontal, Spacing.sm)
             .frame(minHeight: ConversationMetrics.toolStepMinHeight)
-            .background {
-                if selected {
-                    shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
-                    shape.strokeBorder(theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity), lineWidth: Spacing.pixel)
-                } else if hovered {
-                    shape.fill(theme.roleColor(.surfaceRaised))
-                }
+
+            if !exceptions.isEmpty {
+                Text(exceptions)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .padding(.bottom, Spacing.xs)
+                    .anatomyPart("subagentActivity.exceptions", text: exceptions, font: .small)
             }
-            .contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .disabled(activate == nil)
-        .focusable()
-        .onKeyPress(.return) { activate?(); return .handled }
-        .onHover { hovered = $0 }
-        .pointingHandCursor()
-        .help("Inspect: \(label) (↩)")
-        .accessibilityLabel(label)
-        .accessibilityHint("Opens the subagent peek")
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .padding(.horizontal, Spacing.sm)
+        .background {
+            if selected {
+                shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                shape.strokeBorder(theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity), lineWidth: Spacing.pixel)
+            } else if hovered {
+                shape.fill(theme.roleColor(.surfaceRaised))
+            }
+        }
+        .contentShape(shape)
         .anatomyPart("subagentActivity.row")
     }
 }
@@ -204,7 +225,7 @@ struct SubagentPeekView: View {
                     .padding(.top, Spacing.sm)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                AgentConversationList(state: transcript, sendAction: nil, followStreamingRevisions: true, foldKickoffPrompt: !pane.briefOpen)
+                AgentConversationList(state: transcript, sendAction: nil, followStreamingRevisions: true, foldKickoffPrompt: true)
                     .id(pane.token)
                     .layoutPriority(1)
             }

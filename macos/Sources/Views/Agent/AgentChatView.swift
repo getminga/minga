@@ -1119,11 +1119,13 @@ struct AgentConversationList: View {
         }
         return SubagentActivityRow(
             role: role, summary: step.label, report: step.report, selected: state.selectedStep == step.token,
-            activate: sendAction.map { send in
+            activate: step.token.isEmpty ? nil : sendAction.map { send in
                 { send(.subagentPeek(.started, windowID: window, displayed: "", target: step.token, row: 0, column: 0)) }
             }
         )
-        .onScrollVisibilityChange(threshold: 0.75) { state.setVisible(step.token, $0) }
+        .onScrollVisibilityChange(threshold: 0.75) { visible in
+            if !step.token.isEmpty { state.setVisible(step.token, visible) }
+        }
         .onDisappear { state.setVisible(step.token, false) }
     }
 

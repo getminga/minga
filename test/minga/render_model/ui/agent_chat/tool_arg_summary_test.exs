@@ -86,6 +86,13 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummaryTest do
 
       assert ToolArgSummary.summarize(
                "task",
+               args.(
+                 "## Task: Review the remote-host indicator\nReturn findings with file references."
+               )
+             ) == "Review the remote-host indicator"
+
+      assert ToolArgSummary.summarize(
+               "task",
                args.("You are a scout. Work only on the task below.")
              ) ==
                "Delegated task"
