@@ -13,14 +13,20 @@ defmodule MingaEditor.State.SessionsSidebar do
   @typedoc "Whether the sidebar lists only the active project or all projects."
   @type project_scope :: :current | :all
 
+  @typedoc "Parent split shape captured for an open chat pane so preview unwinding preserves its orientation."
+  @type chat_split ::
+          {MingaEditor.WindowTree.direction(), MingaEditor.WindowTree.size(), :first | :second}
+
   @typedoc "Window and buffer/conversation location captured when opening the sidebar."
   @type origin :: %{
-          window: MingaEditor.Window.id(),
-          content: MingaEditor.Window.Content.t(),
-          buffer: pid() | nil,
-          cursor: Minga.Buffer.Cursor.checkpoint() | nil,
-          conversation_id: String.t() | nil,
-          had_chat_window?: boolean()
+          :window => MingaEditor.Window.id(),
+          :content => MingaEditor.Window.Content.t(),
+          :buffer => pid() | nil,
+          :cursor => Minga.Buffer.Cursor.checkpoint() | nil,
+          :conversation_id => String.t() | nil,
+          :had_chat_window? => boolean(),
+          optional(:chat_split) => chat_split() | nil,
+          optional(:chat_fills_editor?) => boolean()
         }
 
   @type t :: %__MODULE__{
