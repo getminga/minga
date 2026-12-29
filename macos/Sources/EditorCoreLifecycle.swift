@@ -144,7 +144,7 @@ package final class EditorCoreLifecycle {
     }
 
     /// Claims startup failures and pending quits before the process manager applies its restart policy.
-    package func coreDidExit() -> Bool {
+    package func coreDidExit(status: Int32) -> Bool {
         guard state != .terminated, state != .awaitingQuitConfirmation else { return true }
         if isStarting {
             failStartup(message: terminalFailure ?? "The editor core exited before the first frame.")
@@ -157,7 +157,10 @@ package final class EditorCoreLifecycle {
             awaitCoreTermination(message: "The editor core exited before it confirmed quit.")
             return true
         }
-        if disposition == .noPendingQuit, let terminalFailure {
+        // Final writes can race an intentional quit or restart. The child's
+        // explicit decision wins until we have actually retired its transport.
+        if disposition == .noPendingQuit, let terminalFailure,
+           status != BEAMProcessManager.quitExitCode, status != BEAMProcessManager.restartExitCode {
             failTransport(message: terminalFailure)
             return true
         }

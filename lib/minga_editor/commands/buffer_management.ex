@@ -92,6 +92,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @application_quit_retry_ms 10
   @restart_exit_code 75
+  # BEAMProcessManager owns the connected child. Socket EOF also stops the VM
+  # cleanly with status 0, so only an editor quit may return this status.
+  @connected_quit_exit_code 76
 
   @spec execute(state(), Mode.command()) :: state()
 
@@ -3207,9 +3210,18 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
 
     shutdown_fn = Application.get_env(:minga, :shutdown_fn, &System.stop/1)
-    shutdown_fn.(exit_status)
+    shutdown_fn.(editor_exit_status(exit_status))
     state
   end
+
+  @spec editor_exit_status(0 | 1 | 75) :: 0 | 1 | 75 | 76
+  defp editor_exit_status(0) do
+    if Application.get_env(:minga, :port_mode) == :connected,
+      do: @connected_quit_exit_code,
+      else: 0
+  end
+
+  defp editor_exit_status(status), do: status
 
   # A quit is the user's decision about every open buffer: its changes are saved, or given up.
   # The supervisor stops buffers without running their `terminate/2`, so their swap files are released here.

@@ -143,7 +143,7 @@ struct EditorCoreLifecycleTests {
     func managedExitBeforeFirstFrame() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         fixture.lifecycle.waitForFirstFrame { fixture.events.startupTimeouts += 1 }
         manager.handleTermination(status: 1, reason: .exit)
         waitPastDeadline()
@@ -153,19 +153,27 @@ struct EditorCoreLifecycleTests {
         #expect(manager.exitIntent != .restartScheduled)
     }
 
-    @Test("managed core-initiated clean quit uses normal exit without a native handshake")
-    func managedCoreInitiatedQuit() throws {
+    @Test("only a deliberate editor quit closes the app when final writes race exit",
+          arguments: [false, true], [Int32(0), BEAMProcessManager.quitExitCode])
+    func managedCoreExit(exitFirst: Bool, status: Int32) throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         manager.onNormalExit = { fixture.events.terminations += 1 }
+        manager.onCrash = { fixture.events.coreStops += 1 }
+        fixture.lifecycle.waitForFirstFrame { Issue.record("Unexpected timeout") }
+        #expect(fixture.lifecycle.firstFrameDidCommit() == .committed)
+        if exitFirst { manager.handleTermination(status: status, reason: .exit) }
+        fixture.lifecycle.transportDidFail(message: "EPIPE")
         fixture.lifecycle.readerDidClose()
-        manager.handleTermination(status: 0, reason: .exit)
+        if !exitFirst { manager.handleTermination(status: status, reason: .exit) }
         waitPastDeadline()
-        #expect(fixture.events.terminations == 1)
+
+        let deliberate = status == BEAMProcessManager.quitExitCode
+        #expect(fixture.events.terminations == (deliberate ? 1 : 0))
+        #expect(fixture.events.failures.count + fixture.events.coreStops == (deliberate ? 0 : 1))
         #expect(fixture.events.retirements == 1)
         #expect(fixture.events.replies.isEmpty)
-        #expect(fixture.events.failures.isEmpty)
         #expect(manager.exitIntent != .restartScheduled)
     }
 
@@ -173,7 +181,7 @@ struct EditorCoreLifecycleTests {
     func unexpectedCrashRetainsRestartPolicy() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         defer { manager.beginAppShutdown() }
         manager.handleTermination(status: 1, reason: .exit)
         #expect(manager.exitIntent == .restartScheduled)
@@ -186,7 +194,7 @@ struct EditorCoreLifecycleTests {
     func missingFinalApprovalDeadline() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         #expect(fixture.quit.begin() == .pending)
         manager.handleTermination(status: 1, reason: .exit)
         runLifecycleModalLoop(until: { !fixture.events.replies.isEmpty })
@@ -222,7 +230,7 @@ struct EditorCoreLifecycleTests {
     func approvedNonzeroExitThenLateFailure() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         #expect(fixture.quit.begin() == .pending)
         fixture.lifecycle.receive(approval)
         fixture.lifecycle.readerDidClose()
@@ -241,7 +249,7 @@ struct EditorCoreLifecycleTests {
     func exitBeforeApproval() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         #expect(fixture.quit.begin() == .pending)
         manager.handleTermination(status: 1, reason: .exit)
         fixture.lifecycle.transportDidFail(message: "late writer")
@@ -341,7 +349,7 @@ struct EditorCoreLifecycleTests {
         )
         manager.onTermination = { status in
             events.append("exit \(status)")
-            return lifecycle.coreDidExit()
+            return lifecycle.coreDidExit(status: status)
         }
         manager.onNormalExit = { events.append("quit") }
         lifecycle.waitForFirstFrame { Issue.record("Startup timed out") }
@@ -431,7 +439,7 @@ struct EditorCoreLifecycleTests {
     func quitRacingFailure(exitFirst: Bool, outcome: ApplicationQuitResponse.Outcome) throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         manager.onNormalExit = { fixture.events.terminations += 1 }
         #expect(fixture.quit.begin() == .pending)
         fixture.lifecycle.transportDidFail(message: "socket broke")

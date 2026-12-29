@@ -58,9 +58,10 @@ struct ModalTerminationDeliveryTests {
         )
         #expect(coordinator.begin() == .pending)
         coordinator.receive(ApplicationQuitResponse(requestID: 1, outcome: .proceeding, dirtyCount: 0, bufferName: "", detail: ""))
-        manager.onNormalExit = {
+        manager.onTermination = { _ in
             MainActor.assertIsolated()
             #expect(coordinator.coreDidExit() == .approvedTermination)
+            return true
         }
         manager.start(configuration: BEAMLaunchConfiguration(
             executableURL: URL(fileURLWithPath: "/usr/bin/true"),
@@ -97,7 +98,7 @@ struct ModalTerminationDeliveryTests {
             presentCoreStopped: { Issue.record("Unexpected stopped core") },
             terminateApplication: { Issue.record("AppKit handshake should resolve termination") }
         )
-        manager.onTermination = { _ in lifecycle.coreDidExit() }
+        manager.onTermination = { lifecycle.coreDidExit(status: $0) }
         // The quit response reaches the lifecycle as the shared core's effect, the production path.
         let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: GUIState(), frameAuthority: core, applicationEffectSink: { _ in })
         dispatcher.onApplicationQuitResponse = { response in

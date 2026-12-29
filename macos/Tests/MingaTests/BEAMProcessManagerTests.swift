@@ -328,9 +328,11 @@ struct BEAMProcessManagerProtocolSocketTests {
 
         let manager = BEAMProcessManager()
         let (exits, exit) = AsyncStream<Void>.makeStream()
-        manager.onNormalExit = {
+        manager.onTermination = { status in
+            #expect(status == 0)
             exit.yield()
             exit.finish()
+            return true
         }
         manager.start(configuration: BEAMLaunchConfiguration(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
@@ -378,9 +380,11 @@ struct BEAMProcessManagerProtocolSocketTests {
     func closingAppHandlesSendsEOF() async throws {
         let manager = BEAMProcessManager()
         let (exits, exit) = AsyncStream<Void>.makeStream()
-        manager.onNormalExit = {
+        manager.onTermination = { status in
+            #expect(status == 0)
             exit.yield()
             exit.finish()
+            return true
         }
         manager.start(configuration: BEAMLaunchConfiguration(
             executableURL: URL(fileURLWithPath: "/bin/cat"), arguments: [],
@@ -399,7 +403,7 @@ struct BEAMProcessManagerProtocolSocketTests {
 struct BEAMProcessManagerTerminationTests {
     // MARK: - Pure decision function
 
-    @Test("retired child cannot choose quit or relaunch", arguments: [Int32(0), 1, BEAMProcessManager.restartExitCode])
+    @Test("retired child cannot choose quit or relaunch", arguments: [Int32(0), 1, BEAMProcessManager.restartExitCode, BEAMProcessManager.quitExitCode])
     func retiredExit(status: Int32) {
         for intent in [BEAMProcessManager.ExitIntent.appShutdown, .startupFailed, .transportFailed] {
             #expect(BEAMProcessManager.terminationOutcome(
@@ -408,12 +412,12 @@ struct BEAMProcessManagerTerminationTests {
         }
     }
 
-    @Test("clean exit code resolves to a normal exit")
-    func cleanExitIsNormalExit() {
+    @Test("an unrequested clean exit cannot choose Quit or an automatic restart")
+    func cleanExitNeedsRecovery() {
         let outcome = BEAMProcessManager.terminationOutcome(
             status: 0, exitIntent: .running, recentRestartCount: 2, maxRestarts: 3
         )
-        #expect(outcome == .normalExit)
+        #expect(outcome == .giveUp)
     }
 
     @Test("crash within budget schedules a backoff restart")
@@ -561,15 +565,15 @@ struct BEAMProcessManagerTerminationTests {
         #expect(manager.exitIntent == .restartScheduled)
     }
 
-    @Test("clean exit routes to normal exit, not recovery")
-    @MainActor func cleanExitRoutesToNormalExit() {
+    @Test("an explicit editor quit routes to normal exit, not recovery")
+    @MainActor func editorQuitRoutesToNormalExit() {
         let manager = BEAMProcessManager()
         var recoveryPresented = false
         var normalExited = false
         manager.onCrash = { recoveryPresented = true }
         manager.onNormalExit = { normalExited = true }
 
-        manager.handleTermination(status: 0, reason: .exit)
+        manager.handleTermination(status: BEAMProcessManager.quitExitCode, reason: .exit)
 
         #expect(normalExited == true)
         #expect(recoveryPresented == false)

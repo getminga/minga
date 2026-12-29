@@ -66,7 +66,11 @@ package final class BEAMProcessManager {
     /// Exit code returned by the BEAM when the user explicitly requests a fresh-process restart (`SPC q r` / `:restart`).
     package nonisolated static let restartExitCode: Int32 = 75
 
-    /// Called when the BEAM exits normally (exit code 0).
+    /// BufferManagement reserves this status for deliberate quit. Socket EOF
+    /// stops the same child with status zero, independently of user intent.
+    package nonisolated static let quitExitCode: Int32 = 76
+
+    /// Called when the editor explicitly quit, without a pending native handshake.
     package var onNormalExit: (@MainActor () -> Void)?
 
     /// Called when the BEAM exits with `restartExitCode` to request an intentional fresh BEAM process.
@@ -393,13 +397,13 @@ package final class BEAMProcessManager {
     package enum TerminationOutcome: Equatable {
         /// Releasing an already retired child never authorizes termination or relaunch.
         case retired
-        /// Expected exit (graceful shutdown or user quit): let the app close.
+        /// Deliberate editor quit: let the app close.
         case normalExit
         /// Explicit editor restart request (`SPC q r` / `:restart`): respawn immediately without spending crash budget.
         case intentionalRestart
         /// Unexpected crash within the restart budget: respawn after `delay`.
         case restart(delay: TimeInterval)
-        /// Unexpected crash past the restart budget: surface recovery to the user.
+        /// Unrequested clean exit or exhausted crash budget: let the user decide.
         case giveUp
     }
 
@@ -414,7 +418,8 @@ package final class BEAMProcessManager {
     ) -> TerminationOutcome {
         guard exitIntent == .running else { return .retired }
         if status == restartExitCode { return .intentionalRestart }
-        if status == 0 { return .normalExit }
+        if status == quitExitCode { return .normalExit }
+        if status == 0 { return .giveUp }
         if recentRestartCount >= maxRestarts { return .giveUp }
 
         let attempt = recentRestartCount + 1
@@ -459,7 +464,7 @@ package final class BEAMProcessManager {
         endBackgroundActivity()
 
         let message = "BEAM exited (status \(status), reason \(reason.rawValue))"
-        let level: PortLogger.Level = status == 0 ? .info : .warning
+        let level: PortLogger.Level = status == 0 || status == Self.quitExitCode ? .info : .warning
 
         if let retry = pendingReplacement {
             PortLogger.report(level, message, to: beamLog)
@@ -502,7 +507,8 @@ package final class BEAMProcessManager {
 
         case .giveUp:
             exitIntent = .running
-            PortLogger.report(.error, "Too many BEAM crashes (\(maxRestarts) in \(windowSeconds)s), giving up", to: beamLog)
+            let reason = status == 0 ? "BEAM exited without an editor quit" : "Too many BEAM crashes (\(maxRestarts) in \(windowSeconds)s), giving up"
+            PortLogger.report(.error, reason, to: beamLog)
             // Recovery is presented by onCrash; it must not block the main actor.
             onCrash?()
 

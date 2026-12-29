@@ -785,11 +785,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.appState.compilingExtension = name
             }
 
-            manager.onTermination = { [weak self] _ in
+            manager.onTermination = { [weak self] status in
                 guard let self else { return false }
                 if let encoder = self.encoder { PortLogger.clearEncoder(encoder) }
                 self.coreConnectionIsLive = false
-                return self.coreLifecycle?.coreDidExit() ?? false
+                return self.coreLifecycle?.coreDidExit(status: status) ?? false
             }
             manager.onCrash = { [weak self] in
                 self?.presentEditorCoreStoppedRecovery()
