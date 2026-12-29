@@ -21,6 +21,8 @@ defmodule MingaEditor.Effect.Request do
     :source,
     :timeout_ms,
     :peer,
+    :destination,
+    :session_origin,
     :activity
   ]
 
@@ -40,6 +42,8 @@ defmodule MingaEditor.Effect.Request do
           source: ContributionCleanup.contribution_source() | nil,
           timeout_ms: pos_integer() | nil,
           peer: node() | nil,
+          destination: Minga.Distribution.ConnectionManager.destination() | nil,
+          session_origin: {pid(), pid() | nil} | nil,
           activity: atom() | nil
         }
 
@@ -108,14 +112,38 @@ defmodule MingaEditor.Effect.Request do
   defp validate_activity(activity) when is_atom(activity), do: activity
 
   @doc "Charges this request, including queued and unclaimed results, to the peer instead of local capacity."
-  @spec remote(t(), node()) :: t()
+  @spec remote(t(), Minga.Distribution.Work.target()) :: t()
+  def remote(request, %{node: peer} = row), do: %{remote(request, peer) | destination: row}
   def remote(%__MODULE__{} = request, peer) when is_atom(peer) and not is_nil(peer),
     do: %{request | peer: peer, timeout_ms: request.timeout_ms || 20_000}
 
+  @doc "Pins session work to the driver endpoint that offered it, not just to the peer node."
+  @spec for_session(t(), pid(), MingaEditor.Remote.SessionClient.Attachment.t() | nil) :: t()
+  def for_session(request, session, driver) do
+    request = remote(request, MingaEditor.Remote.SessionClient.target(driver, session))
+    %{request | session_origin: {session, if(driver, do: driver.pid)}}
+  end
+
+  @spec current?(t(), MingaEditor.State.t()) :: boolean()
+  def current?(%{session_origin: nil}, _), do: true
+
+  def current?(%{session_origin: {session, endpoint}, destination: destination}, state) do
+    driver = MingaEditor.Remote.SessionClient.driver(state, session)
+
+    endpoint == if(driver, do: driver.pid) and
+      (is_nil(destination) or Minga.Distribution.Work.current?(destination))
+  end
+
   @doc "Runs the request through its domain handler."
   @spec run(t()) :: {:ok, term()} | {:error, term()}
-  def run(%__MODULE__{handler: handler, effect: effect}) do
-    handler.run(effect)
+  def run(%__MODULE__{handler: handler, effect: effect, destination: nil}),
+    do: handler.run(effect)
+
+  def run(%__MODULE__{handler: handler, effect: effect, destination: row}) do
+    with :ok <- Minga.Distribution.Work.authorize(row),
+         result = handler.run(effect),
+         :ok <- Minga.Distribution.Work.authorize(row),
+         do: result
   end
 
   @doc "Combines two queued requests through their shared domain handler."

@@ -144,6 +144,19 @@ defmodule Minga.Distribution.ConnectionManager do
     end
   end
 
+  @doc "Checks the captured entry against the registry on an isolated worker, never an Editor or Buffer owner."
+  @spec revalidate(destination()) :: boolean()
+  def revalidate(row) do
+    with false <- Minga.SafeMode.active?(),
+         {:ok, source, check} <- GenServer.call(row.owner, {:operation_check, row}) do
+      Config.with_registry_lock(source, fn _ -> check.() == :ok and offered?(row) end) == true
+    else
+      _ -> false
+    end
+  catch
+    :exit, _ -> false
+  end
+
   @doc "Validates an inventory offer, including a disconnected SSH destination, without resolving its alias again."
   @spec offered?(destination()) :: boolean()
   def offered?(row), do: row in destinations(row.owner)
@@ -160,6 +173,24 @@ defmodule Minga.Distribution.ConnectionManager do
 
   @spec cancel(term(), GenServer.server()) :: :ok
   def cancel(tag, manager), do: GenServer.cast(manager, {:cancel, {self(), tag}})
+
+  @doc "Checks a provisional attachment against its exact pending editor offer on a worker."
+  @spec authorize_attachment(destination(), {pid(), pos_integer()}) ::
+          :ok | {:error, :destination_changed}
+  def authorize_attachment(row, client) do
+    message = {:registry_check, row, client}
+
+    with false <- Minga.SafeMode.active?(),
+         {:ok, source, check} <- GenServer.call(row.owner, message),
+         :ok <- Config.with_registry_lock(source, fn _ -> check.() end),
+         {:ok, _, _} <- GenServer.call(row.owner, message) do
+      :ok
+    else
+      _ -> {:error, :destination_changed}
+    end
+  catch
+    :exit, _ -> {:error, :destination_changed}
+  end
 
   @doc "Reserves a single handoff under the registry fence, off both owner mailboxes."
   @spec reserve(destination(), {pid(), pos_integer()}, pid()) ::
@@ -503,6 +534,19 @@ defmodule Minga.Distribution.ConnectionManager do
       end)
 
     {:reply, rows, state}
+  end
+
+  def handle_call({:operation_check, row}, _from, state) do
+    host = state.servers[row.name]
+
+    if host != nil and destination(row.name, host) == row and
+         (host.status != :connected or (host.confirmed? and live?(host, row))) do
+      load = sensitive(state.ops.load)
+      entry = %{name: row.name, node: host.node, cookie: host.cookie}
+      {:reply, {:ok, state.source, fn -> check_entry(load, entry) end}, state}
+    else
+      {:reply, :stale, state}
+    end
   end
 
   def handle_call({:verify, row, entry}, _from, state) do

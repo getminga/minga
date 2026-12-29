@@ -277,7 +277,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
                  {:composer_draft_result, session, id, correlation,
                   remote_result(operation, result)}
                )
-             end, failure: failure) do
+             end,
+             failure: failure
+           ) do
       :ok
     else
       nil -> {:error, :not_driver}
@@ -2204,7 +2206,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
                  )
 
                send(editor, message)
-             end, failure: failure) do
+             end,
+             failure: failure
+           ) do
       state
     else
       _unavailable ->

@@ -168,7 +168,12 @@ defmodule MingaEditor.Agent.ConnectionAction do
     request =
       if node(target.session) == node(),
         do: request,
-        else: Request.remote(request, node(target.session))
+        else:
+          Request.for_session(
+            request,
+            target.session,
+            MingaEditor.Remote.SessionClient.driver(state, target.session)
+          )
 
     admit(state, request, state.effect_scheduler)
   end

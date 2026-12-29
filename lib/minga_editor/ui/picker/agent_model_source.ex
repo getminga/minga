@@ -58,7 +58,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def open(state) do
     with {:ok, conversation_id, connection} <- ConnectionAction.origin(state),
          {:ok, ui} <- ConnectionAction.owner(state, connection.target) do
-      Session.request_model_discovery(connection.target.session)
+      if node(connection.target.session) == node(),
+        do: Session.request_model_discovery(connection.target.session)
 
       origin = %{
         target: connection.target,
@@ -832,6 +833,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
           | {:error, term()}
   defp fetch_models(session, origin)
        when node(session) != node() or is_map_key(origin, :remote_revision) do
+    if node(session) != node(), do: Session.request_model_discovery(session)
     # minga:allow-blocking — remote reads run exclusively in the picker fetch worker.
     case Session.remote_cached_available_models(session) do
       {:ok, models, notice, revision} ->

@@ -18,6 +18,7 @@ defmodule MingaEditor.Remote.SessionClient do
   @type remote_node :: node()
   @type session_id :: String.t()
   @type token :: String.t()
+  @type dispatch :: {pid(), Minga.Distribution.Work.target(), pid(), String.t()} | nil
 
   @doc "Returns the transient driver for the exact attached remote Session."
   @spec driver(MingaEditor.State.t(), pid()) :: Attachment.t() | nil
@@ -54,7 +55,9 @@ defmodule MingaEditor.Remote.SessionClient do
           non_neg_integer(),
           Attachment.t() | nil,
           {String.t(), Remote.attach_request(), Attachment.t() | nil} | nil,
-          Minga.Distribution.Work.target() | nil
+          Minga.Distribution.Work.target()
+          | {:attaching, Minga.Distribution.ConnectionManager.destination(), pos_integer()}
+          | nil
         ) ::
           {:ok, Attachment.t(), RemoteAPI.attach_result()} | {:error, term()}
   def attach_editor(
@@ -86,13 +89,44 @@ defmodule MingaEditor.Remote.SessionClient do
     end
   end
 
-  def attach_editor(editor, id, session, token, cursor, _replaced, request, destination) do
-    with {:ok, token} <- attachment_token(token, id, session, request),
+  def attach_editor(editor, id, session, token, cursor, _replaced, request, target) do
+    {destination, offer} =
+      case target do
+        {:attaching, row, offer} -> {row, offer}
+        destination -> {destination, nil}
+      end
+
+    authorize = fn -> authorize_attach(destination, session, editor, offer) end
+
+    with :ok <- authorize.(),
+         {:ok, token} <- attachment_token(token, id, session, request),
+         :ok <- authorize.(),
          :ok <- fence(request, token),
          {:ok, driver} <- Attachment.start(editor, id, session) do
-      attach_new_driver(editor, %{driver | destination: destination}, token, cursor, request)
+      attach_new_driver(
+        editor,
+        %{driver | destination: destination},
+        token,
+        cursor,
+        request,
+        authorize
+      )
     end
   end
+
+  defp authorize_attach(nil, _session, _editor, nil), do: :ok
+
+  defp authorize_attach(%{node: peer} = row, session, editor, offer)
+       when peer == node(session) and is_integer(offer),
+       do: Minga.Distribution.ConnectionManager.authorize_attachment(row, {editor, offer})
+
+  defp authorize_attach(%{node: peer} = row, session, _, nil) when peer == node(session),
+    do: Minga.Distribution.Work.authorize(row)
+
+  defp authorize_attach(peer, session, _, nil) when peer == node(session),
+    do: Minga.Distribution.Work.authorize(peer)
+
+  defp authorize_attach(_, _, _, _), do: {:error, :destination_changed}
 
   @spec attachment_token(token() | nil, String.t(), pid(), term()) ::
           {:ok, token() | nil} | {:error, term()}
@@ -124,17 +158,22 @@ defmodule MingaEditor.Remote.SessionClient do
 
   defp fence(_request, _token), do: :ok
 
-  @spec attach_new_driver(pid(), Attachment.t(), token() | nil, non_neg_integer(), term()) ::
+  @spec attach_new_driver(pid(), Attachment.t(), token() | nil, non_neg_integer(), term(), (-> :ok
+                                                                                               | {:error,
+                                                                                                  term()})) ::
           {:ok, Attachment.t(), RemoteAPI.attach_result()} | {:error, term()}
   defp attach_new_driver(
          editor,
          %Attachment{pid: endpoint, id: id, session: session} = driver,
          token,
          cursor,
-         request
+         request,
+         authorize
        ) do
-    with {:ok, prepared} <- prepare(driver, token, request),
+    with :ok <- authorize.(),
+         {:ok, prepared} <- prepare(driver, token, request),
          :ok <- stage(editor, request, prepared),
+         :ok <- authorize.(),
          {:ok, result} <-
            attach_snapshot(endpoint, id, session, token, cursor, prepared.reservation),
          :ok <- Attachment.bind(prepared, result.pid, Map.get(result, :token)) do
@@ -327,37 +366,54 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   @doc "Sends a prompt through the remote broker as the attached driver."
-  @spec send_prompt(pid(), String.t() | [ReqLLM.Message.ContentPart.t()], pid()) ::
+  @spec send_prompt(pid(), String.t() | [ReqLLM.Message.ContentPart.t()], pid(), dispatch()) ::
           :ok | {:queued, :steering} | {:error, term()}
-  def send_prompt(remote_pid, prompt, client_pid \\ self())
+  def send_prompt(remote_pid, prompt, client_pid \\ self(), dispatch \\ nil)
       when is_pid(remote_pid) and is_pid(client_pid) and (is_binary(prompt) or is_list(prompt)) do
-    with {:ok, session_id, token} <- credentials_for_pid(remote_pid) do
+    with {:ok, session_id, token} <- driver_credentials(remote_pid, dispatch) do
       erpc(node(remote_pid), :send_prompt, [session_id, token, client_pid, prompt], 10_000)
     end
   end
 
   @doc "Continues the exact stopped request through the broker using the captured driver receipt."
-  @spec continue_stopped(pid(), {String.t(), String.t()}, {pid(), binary()}) ::
+  @spec continue_stopped(pid(), {String.t(), String.t()}, {pid(), binary()}, dispatch()) ::
           :ok | {:error, term()}
-  def continue_stopped(session, {id, _request} = target, {driver, receipt} = authority)
+  def continue_stopped(
+        session,
+        {id, _request} = target,
+        {driver, receipt} = authority,
+        dispatch \\ nil
+      )
       when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) do
     remote_node = node(session)
 
-    with {:ok, token} <- session_token(remote_node, id) do
+    with {:ok, token} <- driver_token(remote_node, id, dispatch) do
       erpc(remote_node, :continue_stopped, [session, token, authority, target], 10_000)
     end
   end
 
   @doc "Recalls volatile queued input idempotently through the broker using the captured driver receipt."
-  @spec recall_volatile({pid(), String.t()}, {pid(), binary()}, reference(), reference()) ::
+  @spec recall_volatile(
+          {pid(), String.t()},
+          {pid(), binary()},
+          reference(),
+          reference(),
+          dispatch()
+        ) ::
           {:ok, reference(), [String.t() | [ReqLLM.Message.ContentPart.t()]]}
           | {:error, term()}
-  def recall_volatile({session, id}, {driver, receipt} = authority, conversation, recall_ref)
+  def recall_volatile(
+        {session, id},
+        {driver, receipt} = authority,
+        conversation,
+        recall_ref,
+        dispatch \\ nil
+      )
       when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) and
              is_reference(conversation) and is_reference(recall_ref) do
     remote_node = node(session)
 
-    with {:ok, token} <- session_token(remote_node, id) do
+    with {:ok, token} <- driver_token(remote_node, id, dispatch) do
       erpc(
         remote_node,
         :recall_volatile,
@@ -368,14 +424,26 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   @doc "Acknowledges a remote volatile recall receipt through the broker after installation."
-  @spec ack_volatile_recall({pid(), String.t()}, {pid(), binary()}, reference(), reference()) ::
+  @spec ack_volatile_recall(
+          {pid(), String.t()},
+          {pid(), binary()},
+          reference(),
+          reference(),
+          dispatch()
+        ) ::
           :ok | {:error, term()}
-  def ack_volatile_recall({session, id}, {driver, receipt} = authority, conversation, recall_ref)
+  def ack_volatile_recall(
+        {session, id},
+        {driver, receipt} = authority,
+        conversation,
+        recall_ref,
+        dispatch \\ nil
+      )
       when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) and
              is_reference(conversation) and is_reference(recall_ref) do
     remote_node = node(session)
 
-    with {:ok, token} <- session_token(remote_node, id) do
+    with {:ok, token} <- driver_token(remote_node, id, dispatch) do
       erpc(
         remote_node,
         :ack_volatile_recall,
@@ -386,13 +454,18 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   @doc "Runs an exact saved-composer operation through the authenticated original remote Session."
-  @spec composer({pid(), String.t()}, {pid(), binary()}, Session.remote_composer_operation()) ::
+  @spec composer(
+          {pid(), String.t()},
+          {pid(), binary()},
+          Session.remote_composer_operation(),
+          dispatch()
+        ) ::
           Session.composer_result()
-  def composer({session, id}, {driver, receipt} = authority, operation)
+  def composer({session, id}, {driver, receipt} = authority, operation, dispatch \\ nil)
       when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) do
     remote_node = node(session)
 
-    with {:ok, token} <- session_token(remote_node, id) do
+    with {:ok, token} <- driver_token(remote_node, id, dispatch) do
       erpc(remote_node, :composer, [id, token, session, authority, operation], 10_000)
     end
   catch
@@ -404,13 +477,14 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   @doc "Responds to a remote tool approval as the attached driver."
-  @spec approve(pid(), Session.approval_target(), Session.approval_decision(), pid()) ::
+  @spec approve(pid(), Session.approval_target(), Session.approval_decision(), pid(), dispatch()) ::
           :ok | {:error, term()}
   def approve(
         remote_pid,
         %MingaAgent.ToolApproval.Target{} = target,
         decision,
-        client_pid \\ self()
+        client_pid \\ self(),
+        dispatch \\ nil
       )
       when is_pid(remote_pid) and
              decision in [
@@ -422,7 +496,7 @@ defmodule MingaEditor.Remote.SessionClient do
                :reject
              ] and
              is_pid(client_pid) do
-    with {:ok, session_id, token} <- credentials_for_pid(remote_pid) do
+    with {:ok, session_id, token} <- driver_credentials(remote_pid, dispatch) do
       erpc(
         node(remote_pid),
         :approve,
@@ -437,12 +511,19 @@ defmodule MingaEditor.Remote.SessionClient do
           pid(),
           MingaAgent.Question.Target.t(),
           MingaAgent.Question.response(),
-          {pid(), binary()}
+          {pid(), binary()},
+          dispatch()
         ) ::
           :ok | {:error, term()}
-  def respond_to_question(remote_pid, target, response, {driver, receipt} = authority)
+  def respond_to_question(
+        remote_pid,
+        target,
+        response,
+        {driver, receipt} = authority,
+        dispatch \\ nil
+      )
       when is_pid(remote_pid) and is_pid(driver) and is_binary(receipt) do
-    with {:ok, session_id, token} <- credentials_for_pid(remote_pid) do
+    with {:ok, session_id, token} <- driver_credentials(remote_pid, dispatch) do
       erpc(
         node(remote_pid),
         :respond_to_question,
@@ -453,21 +534,27 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   @doc "Detaches a client from a remote session by id."
-  @spec detach(remote_node(), session_id(), pid() | {pid(), binary()}) :: :ok | {:error, term()}
-  def detach(remote_node, session_id, authority \\ self())
+  @spec detach(remote_node(), session_id(), pid() | {pid(), binary()}, dispatch()) ::
+          :ok | {:error, term()}
+  def detach(remote_node, session_id, authority \\ self(), dispatch \\ nil)
       when is_atom(remote_node) and is_binary(session_id) do
-    with {:ok, token} <- session_token(remote_node, session_id) do
+    with {:ok, token} <- driver_token(remote_node, session_id, dispatch) do
       erpc(remote_node, :detach, [session_id, token, authority], 5_000)
     end
   end
 
   @doc "Stops a remote session by pid."
   @spec stop_session_pid(pid()) :: :ok | {:error, term()}
-  def stop_session_pid(remote_pid) when is_pid(remote_pid) do
+  def stop_session_pid(remote_pid) when is_pid(remote_pid),
+    do: stop_session_pid(remote_pid, node(remote_pid))
+
+  @spec stop_session_pid(pid(), Minga.Distribution.Work.target()) :: :ok | {:error, term()}
+  def stop_session_pid(remote_pid, target) when is_pid(remote_pid) do
     peer = node(remote_pid)
 
     with {:ok, entries} <- list_sessions(peer),
-         %{session_id: id, token: token} <- Enum.find(entries, &(&1.pid == remote_pid)) do
+         %{session_id: id, token: token} <- Enum.find(entries, &(&1.pid == remote_pid)),
+         :ok <- Minga.Distribution.Work.authorize(target) do
       erpc(peer, :stop_session, [id, token], 5_000)
     else
       nil -> {:error, :not_found}
@@ -502,20 +589,20 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   @doc "Begins a server-side manual OAuth flow for a remote attached driver."
-  @spec begin_oauth(pid(), pid()) :: {:ok, String.t(), String.t()} | {:error, term()}
-  def begin_oauth(remote_pid, client_pid \\ self())
+  @spec begin_oauth(pid(), pid(), dispatch()) :: {:ok, String.t(), String.t()} | {:error, term()}
+  def begin_oauth(remote_pid, client_pid \\ self(), dispatch \\ nil)
       when is_pid(remote_pid) and is_pid(client_pid) do
-    with {:ok, session_id, token} <- credentials_for_pid(remote_pid) do
+    with {:ok, session_id, token} <- driver_credentials(remote_pid, dispatch) do
       erpc(node(remote_pid), :begin_oauth, [session_id, token, client_pid], 10_000)
     end
   end
 
   @doc "Completes a server-side manual OAuth flow for a remote attached driver."
-  @spec complete_oauth(pid(), String.t(), String.t(), pid()) ::
+  @spec complete_oauth(pid(), String.t(), String.t(), pid(), dispatch()) ::
           {:ok, :openai} | {:error, term()}
-  def complete_oauth(remote_pid, ref, pasted, client_pid \\ self())
+  def complete_oauth(remote_pid, ref, pasted, client_pid \\ self(), dispatch \\ nil)
       when is_pid(remote_pid) and is_binary(ref) and is_binary(pasted) and is_pid(client_pid) do
-    with {:ok, session_id, token} <- credentials_for_pid(remote_pid) do
+    with {:ok, session_id, token} <- driver_credentials(remote_pid, dispatch) do
       erpc(
         node(remote_pid),
         :complete_oauth,
@@ -526,11 +613,12 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   @doc "Adds a system message through the broker for a remote attached driver."
-  @spec add_system_message(pid(), String.t(), :info | :error, pid()) :: :ok | {:error, term()}
-  def add_system_message(remote_pid, message, level, client_pid \\ self())
+  @spec add_system_message(pid(), String.t(), :info | :error, pid(), dispatch()) ::
+          :ok | {:error, term()}
+  def add_system_message(remote_pid, message, level, client_pid \\ self(), dispatch \\ nil)
       when is_pid(remote_pid) and is_binary(message) and level in [:info, :error] and
              is_pid(client_pid) do
-    with {:ok, session_id, token} <- credentials_for_pid(remote_pid) do
+    with {:ok, session_id, token} <- driver_credentials(remote_pid, dispatch) do
       erpc(
         node(remote_pid),
         :add_system_message,
@@ -622,6 +710,27 @@ defmodule MingaEditor.Remote.SessionClient do
       end)
     end
   end
+
+  # A lookup may take longer than its owning request. Never use an earlier check
+  # to authorize a mutation after the broker has finally answered.
+  defp driver_credentials(session, nil), do: credentials_for_pid(session)
+
+  defp driver_credentials(session, {caller, target, session, id}) do
+    with {:ok, ^id, token} <- credentials_for_pid(session),
+         :ok <- Minga.Distribution.Work.authorize(target) do
+      if Process.alive?(caller), do: {:ok, id, token}, else: {:error, :not_driver}
+    else
+      _ -> {:error, :not_driver}
+    end
+  end
+
+  defp driver_token(peer, id, nil), do: session_token(peer, id)
+
+  defp driver_token(peer, id, {_, _, session, id} = dispatch) when node(session) == peer do
+    with {:ok, ^id, token} <- driver_credentials(session, dispatch), do: {:ok, token}
+  end
+
+  defp driver_token(_, _, _), do: {:error, :not_driver}
 
   @spec erpc(remote_node(), atom(), [term()], pos_integer()) :: term() | {:error, term()}
   defp erpc(remote_node, function, args, timeout)

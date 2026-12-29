@@ -1482,7 +1482,9 @@ defmodule MingaEditor.Commands.Agent do
       session,
       fn ->
         Session.restart_provider(session)
-      end, key: {:restart, session})
+      end,
+      key: {:restart, session}
+    )
   end
 
   defp do_restart_agent_provider(state, session) do

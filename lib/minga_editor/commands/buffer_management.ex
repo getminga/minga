@@ -47,6 +47,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.State.Frontend, as: FrontendState
   alias MingaEditor.State.Interaction
   alias MingaEditor.State.QuitPrompt
+  alias MingaEditor.State.Remote
   alias MingaEditor.State.Session, as: SessionState
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
@@ -703,27 +704,9 @@ defmodule MingaEditor.Commands.BufferManagement do
     save_quit_target(state, buffer, target)
   end
 
-  def execute(state, {:execute_ex_command, {action, []}})
-      when action in [:save_all, :save_quit_all] do
-    case require_onboarding_save_idle(state) do
-      {:ok, state} ->
-        after_review_inventory(state, action, fn current ->
-          cond do
-            Enum.any?(BufferRegistry.buffer_inventory(current), &(not Process.alive?(&1))) ->
-              NoticeWorkflow.publish_failure(current, "Save cancelled: a buffer closed")
+  def execute(state, {:execute_ex_command, {:save_all, []}}),
+    do: save_every_buffer(state, :save_all)
 
-            action == :save_quit_all ->
-              save_quit_buffers(current, :editor, [])
-
-            true ->
-              save_all_buffers(current, dirty_quit_buffers(current))
-          end
-        end)
-
-      {:blocked, state} ->
-        state
-    end
-  end
 
   def execute(state, {:execute_ex_command, {:edit, file_path}}) do
     state
@@ -3152,6 +3135,26 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
+  defp save_every_buffer(state, action) do
+    case require_onboarding_save_idle(state) do
+      {:ok, state} -> after_review_inventory(state, action, &save_inventory(&1, action))
+      {:blocked, state} -> state
+    end
+  end
+
+  defp save_inventory(state, action) do
+    cond do
+      Enum.any?(BufferRegistry.buffer_inventory(state), &(not Process.alive?(&1))) ->
+        NoticeWorkflow.publish_failure(state, "Save cancelled: a buffer closed")
+
+      action == :save_quit_all ->
+        save_quit_buffers(state, :editor, [])
+
+      true ->
+        save_all_buffers(state, dirty_quit_buffers(state))
+    end
+  end
+
   defp save_all_buffers(state, []) do
     if dirty_quit_buffers(state) == [],
       do: NoticeWorkflow.publish(state, "Saved all files"),
@@ -4755,12 +4758,12 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp remote_reply(state, buf, {:save_as, _intent}, :ok) do
     remote = state.remote
 
-    case Enum.find(MingaEditor.State.Remote.all_buffers(remote), fn {_, _, pid} -> pid == buf end) do
+    case Enum.find(Remote.all_buffers(remote), fn {_, _, pid} -> pid == buf end) do
       {server, _, _} ->
         next =
           remote
-          |> MingaEditor.State.Remote.retire_buffer(buf)
-          |> MingaEditor.State.Remote.put_buffer(server, Buffer.file_path(buf), buf)
+          |> Remote.retire_buffer(buf)
+          |> Remote.put_buffer(server, Buffer.file_path(buf), buf)
 
         remote_reply(%{state | remote: next}, buf, :save, :ok)
 

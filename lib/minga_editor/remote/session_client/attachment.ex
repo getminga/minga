@@ -57,7 +57,8 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
   def commit(attachment), do: post(attachment, :commit)
 
   @spec catch_up(t(), String.t() | nil, non_neg_integer()) :: term()
-  def catch_up(attachment, token, cursor), do: control(attachment, {:catch_up, token, cursor})
+  def catch_up(attachment, token, cursor),
+    do: control(attachment, {:catch_up, token, cursor, attachment.destination})
 
   @spec release(t(), String.t(), reference()) :: :ok
   def release(attachment, server, completion),
@@ -68,7 +69,7 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
 
   @spec run(t(), operation()) :: term()
   def run(attachment, operation) do
-    case control(attachment, {:run, operation}) do
+    case control(attachment, {:run, operation, attachment.destination}) do
       {:error, :attachment_unavailable} -> {:error, :not_driver}
       result -> result
     end
@@ -117,7 +118,7 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
     receive do
       {:attachment_control, {caller, _tag} = from, {^capability, operation}}
       when is_pid(caller) and node(caller) == node() ->
-        case handle_control(operation, state) do
+        case dispatch(caller, operation, state) do
           {:reply, result, state} ->
             :gen.reply(from, result)
             {:noreply, state}
@@ -162,8 +163,8 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
     {:reply, result, state}
   end
 
-  defp handle_control({:run, operation}, %{phase: :live} = state) do
-    result = perform(state, operation, state.receipt)
+  defp handle_control({:run, operation, dispatch}, %{phase: :live} = state) do
+    result = perform(state, operation, state.receipt, dispatch)
 
     case {operation, result} do
       {:detach, :ok} -> {:detach, :ok}
@@ -171,8 +172,29 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
     end
   end
 
-  defp handle_control({:run, _operation}, state), do: {:reply, {:error, :not_driver}, state}
+  defp handle_control({:run, _operation, _dispatch}, state),
+    do: {:reply, {:error, :not_driver}, state}
+
   defp handle_control(_operation, state), do: {:reply, {:error, :stale_attachment}, state}
+
+  # A control can wait behind another request. An expired worker must not start a
+  # mutation when the preceding reply finally arrives.
+  defp dispatch(caller, {:run, operation, destination}, state) do
+    target = destination || node(state.session)
+
+    if Minga.Distribution.Work.authorized?(target) and Process.alive?(caller),
+      do: handle_control({:run, operation, {caller, target, state.session, state.id}}, state),
+      else: {:reply, {:error, :not_driver}, state}
+  end
+
+  defp dispatch(caller, {:catch_up, token, cursor, destination}, state) do
+    if Minga.Distribution.Work.authorized?(destination || node(state.session)) and
+         Process.alive?(caller),
+       do: handle_control({:catch_up, token, cursor}, state),
+       else: {:reply, {:error, :stale_attachment}, state}
+  end
+
+  defp dispatch(_, operation, state), do: handle_control(operation, state)
 
   defp handle_lifecycle(:commit, %{phase: :pending} = state) do
     Process.cancel_timer(state.deadline)
@@ -273,47 +295,61 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
 
   defp ready(_state), do: :ok
 
-  defp perform(%{session: session}, {:prompt, content}, _receipt),
-    do: SessionClient.send_prompt(session, content, self())
+  defp perform(%{session: session}, {:prompt, content}, _receipt, dispatch),
+    do: SessionClient.send_prompt(session, content, self(), dispatch)
 
-  defp perform(%{session: session}, {:stop, target}, _receipt),
+  defp perform(%{session: session}, {:stop, target}, _receipt, _dispatch),
     do: MingaAgent.Session.stop_turn(session, target)
 
-  defp perform(%{session: session}, {:volatile_follow_up, content}, _receipt),
+  defp perform(%{session: session}, {:volatile_follow_up, content}, _receipt, _dispatch),
     do: MingaAgent.Session.queue_follow_up(session, content)
 
-  defp perform(%{session: session}, {:approve, target, decision}, _receipt),
-    do: SessionClient.approve(session, target, decision, self())
+  defp perform(%{session: session}, {:approve, target, decision}, _receipt, dispatch),
+    do: SessionClient.approve(session, target, decision, self(), dispatch)
 
-  defp perform(%{session: session, id: id}, :detach, receipt),
-    do: SessionClient.detach(node(session), id, if(receipt, do: {self(), receipt}, else: self()))
+  defp perform(%{session: session, id: id}, :detach, receipt, dispatch),
+    do:
+      SessionClient.detach(
+        node(session),
+        id,
+        if(receipt, do: {self(), receipt}, else: self()),
+        dispatch
+      )
 
-  defp perform(%{session: session}, :begin_oauth, _receipt),
-    do: SessionClient.begin_oauth(session, self())
+  defp perform(%{session: session}, :begin_oauth, _receipt, dispatch),
+    do: SessionClient.begin_oauth(session, self(), dispatch)
 
-  defp perform(%{session: session}, {:complete_oauth, ref, pasted}, _receipt),
-    do: SessionClient.complete_oauth(session, ref, pasted, self())
+  defp perform(%{session: session}, {:complete_oauth, ref, pasted}, _receipt, dispatch),
+    do: SessionClient.complete_oauth(session, ref, pasted, self(), dispatch)
 
-  defp perform(%{session: session}, {:system_message, message, level}, _receipt),
-    do: SessionClient.add_system_message(session, message, level, self())
+  defp perform(%{session: session}, {:system_message, message, level}, _receipt, dispatch),
+    do: SessionClient.add_system_message(session, message, level, self(), dispatch)
 
-  defp perform(%{session: session, id: id}, {:composer, operation}, receipt)
+  defp perform(%{session: session, id: id}, {:composer, operation}, receipt, dispatch)
        when is_binary(receipt),
-       do: SessionClient.composer({session, id}, {self(), receipt}, operation)
+       do: SessionClient.composer({session, id}, {self(), receipt}, operation, dispatch)
 
   defp perform(
          %{session: session, id: id},
          {:recall_volatile, conversation, recall_ref},
-         receipt
+         receipt,
+         dispatch
        )
        when is_binary(receipt) and is_reference(conversation) and is_reference(recall_ref),
        do:
-         SessionClient.recall_volatile({session, id}, {self(), receipt}, conversation, recall_ref)
+         SessionClient.recall_volatile(
+           {session, id},
+           {self(), receipt},
+           conversation,
+           recall_ref,
+           dispatch
+         )
 
   defp perform(
          %{session: session, id: id},
          {:ack_volatile_recall, conversation, recall_ref},
-         receipt
+         receipt,
+         dispatch
        )
        when is_binary(receipt) and is_reference(conversation) and is_reference(recall_ref),
        do:
@@ -321,16 +357,18 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
            {session, id},
            {self(), receipt},
            conversation,
-           recall_ref
+           recall_ref,
+           dispatch
          )
 
-  defp perform(%{session: session}, {:continue, target}, receipt)
+  defp perform(%{session: session}, {:continue, target}, receipt, dispatch)
        when is_binary(receipt),
-       do: SessionClient.continue_stopped(session, target, {self(), receipt})
+       do: SessionClient.continue_stopped(session, target, {self(), receipt}, dispatch)
 
-  defp perform(%{session: session}, {:question, target, response}, receipt)
+  defp perform(%{session: session}, {:question, target, response}, receipt, dispatch)
        when is_binary(receipt),
-       do: SessionClient.respond_to_question(session, target, response, {self(), receipt})
+       do:
+         SessionClient.respond_to_question(session, target, response, {self(), receipt}, dispatch)
 
-  defp perform(_state, _operation, _receipt), do: {:error, :not_driver}
+  defp perform(_state, _operation, _receipt, _dispatch), do: {:error, :not_driver}
 end

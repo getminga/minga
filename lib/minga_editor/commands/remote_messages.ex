@@ -38,10 +38,16 @@ defmodule MingaEditor.Commands.RemoteMessages do
   @doc "Opens `[<server-name>] *Messages*` for a named remote server."
   @spec open(state(), String.t(), keyword()) :: state()
   def open(%EditorState{} = state, server_name, opts \\ []) when is_binary(server_name) do
-    node_for_server_fun =
-      Keyword.get(opts, :node_for_server_fun, &ConnectionManager.node_for_server/1)
+    resolve =
+      Keyword.get(
+        opts,
+        :node_for_server_fun,
+        &ConnectionManager.resolve(&1, state.remote.manager)
+      )
 
-    case node_for_server_fun.(server_name) do
+    case resolve.(server_name) do
+      {:ok, %{node: peer} = row} ->
+        open_on_node(state, server_name, peer, Keyword.put(opts, :destination, row))
       {:ok, remote_node} ->
         open_on_node(state, server_name, remote_node, opts)
 
@@ -63,9 +69,29 @@ defmodule MingaEditor.Commands.RemoteMessages do
   @spec open_on_node(state(), String.t(), node(), keyword()) :: state()
   def open_on_node(%EditorState{} = state, server_name, remote_node, opts \\ [])
       when is_binary(server_name) and is_atom(remote_node) do
+    row =
+      Keyword.get_lazy(opts, :destination, fn ->
+        ConnectionManager.connected(server_name, state.remote.manager)
+      end)
+
+    cond do
+      is_map(row) and
+          (row.node != remote_node or row.name != server_name or row.status != :connected or
+             not ConnectionManager.offered?(row)) ->
+        NoticeWorkflow.publish_failure(state, "Remote destination changed. Refresh Remote Hosts.")
+
+      is_nil(row) and not Keyword.has_key?(opts, :subscribe_fun) ->
+        NoticeWorkflow.publish_failure(state, "Remote server #{server_name} is disconnected")
+
+      true ->
+        open_destination(state, server_name, remote_node, Keyword.put(opts, :destination, row))
+    end
+  end
+
+  defp open_destination(state, server_name, remote_node, opts) do
     buffer_name = buffer_name(server_name)
 
-    case existing_buffer(state, server_name) do
+    case existing_buffer(state, server_name, opts[:destination]) do
       pid when is_pid(pid) ->
         BufferManagement.show_special_buffer(state, buffer_name, pid)
 
@@ -83,9 +109,9 @@ defmodule MingaEditor.Commands.RemoteMessages do
     execute: &open/1
   )
 
-  @spec existing_buffer(state(), String.t()) :: pid() | nil
-  defp existing_buffer(state, server_name) do
-    case Remote.messages_buffer(state.remote, server_name) do
+  @spec existing_buffer(state(), String.t(), ConnectionManager.destination() | nil) :: pid() | nil
+  defp existing_buffer(state, server_name, row) do
+    case Remote.messages_buffer(state.remote, server_name, row) do
       pid when is_pid(pid) ->
         if BufferRegistry.buffer_tracked?(state, pid), do: pid, else: nil
 
@@ -117,10 +143,7 @@ defmodule MingaEditor.Commands.RemoteMessages do
             server_name: server_name,
             remote_node: remote_node,
             manager: state.remote.manager,
-            destination:
-              Keyword.get_lazy(opts, :destination, fn ->
-                Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager)
-              end),
+            destination: opts[:destination],
             events_registry: events_registry
           ] ++ Keyword.take(opts, [:snapshot_fun, :subscribe_fun, :unsubscribe_fun])
 
@@ -128,7 +151,13 @@ defmodule MingaEditor.Commands.RemoteMessages do
 
         state = %{
           state
-          | remote: Remote.put_messages_buffer(state.remote, server_name, buffer_pid)
+          | remote:
+              Remote.put_messages_buffer(
+                state.remote,
+                server_name,
+                buffer_pid,
+                opts[:destination]
+              )
         }
 
         BufferManagement.show_special_buffer(state, buf_name, buffer_pid)
@@ -145,26 +174,18 @@ defmodule MingaEditor.Commands.RemoteMessages do
   defp resolve_target_server(state) do
     case Conversations.session(state) do
       pid when is_pid(pid) and node(pid) != node() ->
-        case ConnectionManager.server_name_for_node(node(pid)) do
-          {:ok, server_name} -> {:ok, server_name}
-          {:error, :not_found} -> connected_server_choice()
+        case ConnectionManager.connected(node(pid), state.remote.manager) do
+          %{name: server_name} -> {:ok, server_name}
+          nil -> {:error, "Remote session is disconnected"}
         end
 
       _other ->
-        connected_server_choice()
-    end
-  end
-
-  @spec connected_server_choice() :: {:ok, String.t()} | :pick | {:error, String.t()}
-  defp connected_server_choice do
-    connected =
-      ConnectionManager.connected_nodes()
-      |> Enum.filter(fn {_name, _node, status} -> status == :connected end)
-
-    case connected do
-      [] -> {:error, "No connected remote servers"}
-      [{server_name, _node, :connected}] -> {:ok, server_name}
-      _many -> :pick
+        rows = ConnectionManager.destinations(state.remote.manager)
+        case Enum.filter(rows, &(&1.status == :connected)) do
+          [] -> {:error, "No connected remote servers"}
+          [%{name: server_name}] -> {:ok, server_name}
+          _many -> :pick
+        end
     end
   end
 end

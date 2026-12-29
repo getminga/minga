@@ -2955,7 +2955,13 @@ defmodule MingaEditor do
 
   @spec apply_effect_outcome(state(), Outcome.t()) :: {state(), Outcome.t()}
   defp apply_effect_outcome(state, %Outcome{request: %Request{handler: handler}} = outcome) do
-    handler.apply(state, outcome)
+    if Request.current?(outcome.request, state) do
+      handler.apply(state, outcome)
+    else
+      # Let the handler retire any loading state, without publishing a stale value.
+      {state, _} = handler.apply(state, Outcome.failed(outcome.request, :destination_changed))
+      {state, Outcome.stale(outcome, :destination_changed)}
+    end
   end
 
   @spec maybe_render_effect_outcome(state(), Outcome.t()) :: state()

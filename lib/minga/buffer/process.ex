@@ -93,6 +93,8 @@ defmodule Minga.Buffer.Process do
           | {:buffer_name, String.t()}
           | {:buffer_type, BufState.buffer_type()}
           | {:storage, BufState.storage()}
+          | {:remote_destination, Minga.Distribution.ConnectionManager.destination()}
+          | {:remote_load, {:ok, String.t(), Persistence.metadata(), nil}}
           | {:allow_missing, boolean()}
           | {:open_policy, :allow_duplicate | :exact_path | :backing_file}
           | {:persistence_file_system, module()}
@@ -5341,7 +5343,7 @@ defmodule Minga.Buffer.Process do
     {:reply, state.decorations.version, state}
   end
 
-  defp remote_request(%{remote_io: pending} = state, _, _) when not is_nil(pending),
+  defp remote_request(%{remote_io: %{}} = state, _, _),
     do: {:reply, {:error, :busy}, state}
 
   defp remote_request(state, from, {:prepare_save_as, path, overwrite}),
@@ -5572,14 +5574,15 @@ defmodule Minga.Buffer.Process do
     do: skip_auto_save(state, path, inspect(reason))
 
   defp finish_remote_io(state, %{from: {:reject, from, offer}} = pending, result) do
+    identity = file_snapshot_identity(state)
     reply =
       with :ok <- result,
-           true <- pending.snapshot == file_snapshot_identity(state),
+           ^identity <- pending.snapshot,
            {:ok, target} <- reissue_task_reject(state, offer) do
         {:ok, task_reject_offer(state, target, false)}
       else
-        false -> {:error, :stale_review}
-        error -> error
+        {:error, _} = error -> error
+        _ -> {:error, :stale_review}
       end
 
     finish_remote_io(state, %{pending | from: from}, reply)

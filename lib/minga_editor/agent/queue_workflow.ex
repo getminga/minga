@@ -562,7 +562,10 @@ defmodule MingaEditor.Agent.QueueWorkflow do
          effect = %__MODULE__{origin: origin, authority: authority, operation: operation},
          request = Request.new(effect, resource, policy, timeout_ms: 35_000),
          request =
-           if(node(session) == node(), do: request, else: Request.remote(request, node(session))),
+           if(node(session) == node(),
+             do: request,
+             else: Request.for_session(request, session, authority)
+           ),
          {:ok, _id, _disposition} <- EffectScheduler.schedule(scheduler, request) do
       :ok
     end

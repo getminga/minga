@@ -32,7 +32,20 @@ defmodule MingaEditor.Agent.SlashModelCompletion do
   @spec admit(EditorState.t(), Request.t()) :: :ok | :error
   def admit(%EditorState{effect_scheduler: nil}, _request), do: :error
 
-  def admit(%EditorState{effect_scheduler: scheduler}, request) do
+  def admit(%EditorState{effect_scheduler: scheduler} = state, request) do
+    request =
+      if request.effect.remote? do
+        session = request.effect.session
+
+        Request.for_session(
+          request,
+          session,
+          MingaEditor.Remote.SessionClient.driver(state, session)
+        )
+      else
+        request
+      end
+
     case EffectScheduler.schedule(scheduler, request) do
       {:ok, _id, _disposition} -> :ok
       {:error, _reason} -> :error

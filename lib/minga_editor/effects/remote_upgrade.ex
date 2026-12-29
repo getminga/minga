@@ -68,7 +68,7 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
 
   defp dispatch_request(state, server_name, auto?, bootstrap, row) do
     with %{name: ^server_name, status: :connected} <- row,
-         true <- Minga.Distribution.ConnectionManager.offered?(row),
+         :ok <- Minga.Distribution.Work.offered(row),
          request =
            Request.new(
              %__MODULE__{
@@ -79,7 +79,7 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
              },
              {:remote_upgrade, server_name},
              Policy.fifo(0), timeout_ms: @request_timeout_ms)
-           |> Request.remote(row.node),
+           |> Request.remote(row),
          {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
       state = MingaEditor.Remote.Operation.track_effect(state, request, row)
 

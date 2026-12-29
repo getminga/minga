@@ -1,0 +1,176 @@
+defmodule Minga.Distribution.WorkTest do
+  @moduledoc "Exercises the actual admission boundary, independent of network timing."
+  use Minga.Test.EditorCase, async: true
+
+  alias Minga.Distribution.{ConnectionManager, Work}
+  alias Minga.Test.Call
+  alias MingaEditor.Effect.{Outcome, Policy, Request}
+  alias MingaEditor.Effects.{RemoteCredentialTransfer, RemoteStatusCheck, RemoteUpgrade}
+  alias MingaEditor.Remote.Operation
+  alias MingaEditor.State.Feedback
+
+  @primary %{name: "studio", node: :studio@work_test, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+  @other %{name: "other", node: :other@work_test, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+  setup do
+    ctx = start_editor("local")
+    source = start_supervised!({Agent, fn -> [@primary, @other] end})
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         events_registry: ctx.events_registry,
+         load_fun: fn -> {:ok, Agent.get(source, & &1)} end,
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end,
+         disconnect_fun: fn _ -> true end}
+      )
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, rows}}
+    row = dial(manager, Enum.find(rows, &(&1.name == "studio")))
+    state = Call.state(ctx.editor)
+
+    %{
+      state: %{state | remote: %{state.remote | manager: manager}},
+      manager: manager,
+      row: row,
+      source: source
+    }
+  end
+
+  defp dial(manager, row) do
+    ConnectionManager.connect(row, :dial, manager)
+    assert_receive {:remote_hosts, :dial, {:connected, current}}
+    current
+  end
+
+  defp hold(row) do
+    test = self()
+
+    assert {:ok, ref} =
+             Work.start(row, :held, fn ->
+               send(test, {:entered, self()})
+
+               receive do
+                 :release -> :finished
+               end
+             end)
+
+    assert_receive {:entered, pid}
+    {ref, pid}
+  end
+
+  test "all slots held at one host still admit another connection and its first operation", %{
+    row: row,
+    manager: manager
+  } do
+    running = for _ <- 1..Work.capacity(), do: hold(row)
+    assert {:error, :remote_busy} = Work.start(row, :excess, &self/0)
+    assert {:error, :disconnected} = ConnectionManager.resolve("other", manager)
+    offer = Enum.find(ConnectionManager.destinations(manager), &(&1.name == "other"))
+    other = dial(manager, offer)
+    assert :independent == Work.run(other, fn -> :independent end)
+
+    for {ref, pid} <- running do
+      send(pid, :release)
+      assert_receive {:remote_result, ^ref, :held, :finished}
+    end
+  end
+
+  test "timeout, owner loss and manager shutdown retire the held worker and release its admission",
+       %{row: row, manager: manager} do
+    {ref, worker} = hold(row)
+    send(Work, {:timeout, worker})
+    assert_receive {{:remote_failed, :held}, ^ref, :process, ^worker, :killed}
+    test = self()
+
+    owner =
+      spawn(fn ->
+        send(test, {:owned, hold(row)})
+
+        receive do
+          :done -> :ok
+        end
+      end)
+
+    assert_receive {:owned, {_, owned}}
+    monitor = Process.monitor(owned)
+    send(owner, :done)
+    assert_receive {:DOWN, ^monitor, :process, ^owned, _}
+    {ref, worker} = hold(row)
+    GenServer.stop(manager)
+    assert_receive {{:remote_failed, :held}, ^ref, :process, ^worker, _}
+    assert {:error, :disconnected} = Work.start(row, :stale, &self/0)
+  end
+
+  test "private credential rotation with unchanged name and peer denies both dispatch and a late success",
+       %{row: row, source: source} do
+    {ref, first} = hold(row)
+
+    Agent.update(source, fn _ ->
+      [%{@primary | cookie: :abcdefghijklmnopqrstuvwxyz654321}, @other]
+    end)
+
+    send(first, :release)
+    assert_receive {{:remote_failed, :held}, ^ref, :process, ^first, :disconnected}
+    test = self()
+    assert {:error, :disconnected} = Work.run(row, fn -> send(test, :mutated) end)
+    refute_received :mutated
+  end
+
+  test "an expired status, upgrade or credential offer cannot change a replacement row, even on failure",
+       %{state: state, manager: manager, row: row, source: source} do
+    requests =
+      [
+        {%RemoteStatusCheck{server_name: row.name, remote_node: row.node, destination: row},
+         {:remote_status_check, row.name}},
+        {%RemoteUpgrade{server_name: row.name, destination: row}, {:remote_upgrade, row.name}},
+        {%RemoteCredentialTransfer{
+           operation: {:prepare, :send, row.name, "openai"},
+           opts: [destination: row]
+         }, :remote_credential_prepare}
+      ]
+      |> Enum.map(fn {effect, key} ->
+        Request.new(effect, key, Policy.fifo(0)) |> Request.remote(row)
+      end)
+
+    Agent.update(source, fn _ -> [%{@primary | node: :replacement@work_test}, @other] end)
+    ConnectionManager.lookup(:again, manager)
+    assert_receive {:remote_hosts, :again, {:ok, offers}}
+    replacement = dial(manager, Enum.find(offers, &(&1.name == row.name)))
+
+    for previous <- requests do
+      assert {:error, :destination_changed} = Request.run(previous)
+
+      fresh =
+        Request.new(previous.effect, previous.resource, Policy.fifo(0))
+        |> Request.remote(replacement)
+
+      next =
+        state
+        |> Operation.track_effect(previous, row)
+        |> Operation.track_effect(fresh, replacement)
+
+      for outcome <- [
+            Outcome.completed(previous, %{active_tasks: 0, version: "0.0.1"}),
+            Outcome.failed(previous, :failed)
+          ] do
+        assert {^next, %Outcome{value: {:stale, :superseded}}} =
+                 previous.handler.apply(next, outcome)
+      end
+    end
+
+    upgrade = Enum.at(requests, 1)
+    {:ok, feedback} = Feedback.begin_remote_upgrade(state.feedback, row.name)
+    pending = Operation.track_effect(%{state | feedback: feedback}, upgrade, row)
+
+    assert {settled, %Outcome{value: {:stale, :disconnected}}} =
+             RemoteUpgrade.apply(pending, Outcome.completed(upgrade, %{version: "1.0.0"}))
+
+    refute Feedback.remote_upgrade_in_flight?(settled.feedback, row.name)
+    assert settled.feedback.remote_versions == state.feedback.remote_versions
+    assert settled.remote.effects == %{}
+  end
+end

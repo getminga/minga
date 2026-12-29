@@ -1259,13 +1259,14 @@ defmodule MingaEditor.Commands.AgentSession do
   end
 
   defp stop_remote_session(state, session) do
+    target = SessionClient.target(SessionClient.driver(state, session), session)
     Operation.session(
       state,
       session,
       __MODULE__,
       {:stop, session},
       fn ->
-        SessionClient.stop_session_pid(session)
+        SessionClient.stop_session_pid(session, target)
       end, key: {:stop, session})
   end
 

@@ -54,7 +54,14 @@ defmodule Minga.Distribution.Work do
     key = Keyword.get_lazy(opts, :key, &make_ref/0)
     timeout = Keyword.get(opts, :timeout, 17_000)
     failure = if opts[:failure], do: {self(), opts[:failure]}
-    GenServer.call(__MODULE__, {:admit, target, key, timeout, failure, opts[:cleanup] == true})
+
+    if current?(target),
+      do:
+        GenServer.call(
+          __MODULE__,
+          {:admit, target, key, timeout, failure, opts[:cleanup] == true}
+        ),
+      else: {:error, :disconnected}
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -72,6 +79,18 @@ defmodule Minga.Distribution.Work do
 
   @spec retire(ConnectionManager.destination()) :: :ok
   def retire(row), do: GenServer.cast(__MODULE__, {:retire, row})
+
+  @doc "Worker-only dispatch check. A file-backed grant must still name the same private registry entry."
+  @spec authorized?(target()) :: boolean()
+  def authorized?(%{} = row), do: ConnectionManager.revalidate(row)
+  def authorized?(peer), do: current?(peer)
+
+  @spec authorize(target()) :: :ok | {:error, :destination_changed}
+  def authorize(target),
+    do: if(authorized?(target), do: :ok, else: {:error, :destination_changed})
+
+  @spec offered(target()) :: :ok | {:error, :disconnected}
+  def offered(target), do: if(current?(target), do: :ok, else: {:error, :disconnected})
 
   @spec current?(target()) :: boolean()
   def current?(%{} = row), do: ConnectionManager.offered?(row)
@@ -165,8 +184,9 @@ defmodule Minga.Distribution.Work do
 
     receive do
       {:run, ref, tag, work} ->
-        unless current?(target), do: exit(:disconnected)
+        unless authorized?(target), do: exit(:disconnected)
         result = work.()
+        if is_reference(ref) and not authorized?(target), do: exit(:disconnected)
         :ok = GenServer.call(coordinator, :completed)
         if ref, do: send(ref, {:remote_result, ref, tag, result})
     end

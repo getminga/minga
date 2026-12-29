@@ -32,6 +32,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   alias Minga.Distribution.Config
   alias Minga.Distribution.ConnectionManager
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
+  alias Minga.Distribution.Work
   alias Minga.Session.{BufferEntry, Pane, Snapshot}
   alias Minga.Test.Call
   alias Minga.Test.ReceiveTrace
@@ -970,6 +971,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         :detach,
         :listing,
         :open,
+        :save,
+        :path,
+        :approval_task,
+        :approval_card,
         :viewer,
         :ingest
       ] do
@@ -1004,10 +1009,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       File.write!(remote, "remote\n")
 
       session =
-        if action in [:attach, :stop, :detach, :viewer, :ingest] do
+        if action in [:attach, :stop, :detach, :approval_task, :approval_card, :viewer, :ingest] do
           {:ok, record} = SessionClient.start_session(server, provider: @stub)
 
-          if action in [:stop, :detach] do
+          if action in [:stop, :detach, :approval_task, :approval_card] do
             assert :ok =
                      Call.call(
                        ctx.editor,
@@ -1028,7 +1033,17 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         end)
       end
 
-      name = if action in [:listing, :open], do: :file_server_2, else: SessionManager
+      if action in [:save, :path] do
+        launch_held(:open, ctx, row, nil, remote)
+
+        wait_until(ctx, &(MingaEditor.State.Remote.buffer(&1.remote, row.name, remote) != nil),
+          message: "expected the peer file before suspending its owner"
+        )
+      end
+
+      name =
+        if action in [:listing, :open, :save, :path], do: :file_server_2, else: SessionManager
+
       owner = :erpc.call(server, Process, :whereis, [name])
       trace = ReceiveTrace.start(owner)
       :ok = :sys.suspend(owner, Call.timeout())
@@ -1046,12 +1061,16 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
         if action in [:sidebar, :listing], do: send_keys_sync(ctx, "<Esc>")
 
-        if action == :connected do
-          pending = Call.state(ctx.editor).remote.session_lists["fixture"]
-          assert pending.phase == :pending
-          Call.replace_state(ctx.editor, &MingaEditor.Remote.Discovery.refresh/1)
-          assert Call.state(ctx.editor).remote.session_lists["fixture"].id == pending.id
-        end
+        held =
+          if action == :connected do
+            pending = Call.state(ctx.editor).remote.session_lists["fixture"]
+            assert pending.phase == :pending
+            Call.replace_state(ctx.editor, &MingaEditor.Remote.Discovery.refresh/1)
+            assert Call.state(ctx.editor).remote.session_lists["fixture"].id == pending.id
+            saturate(row)
+          else
+            []
+          end
 
         assert :ok = MingaEditor.open_file(ctx.editor, path)
         assert Buffer.file_path(active_buffer(ctx)) == path
@@ -1063,12 +1082,72 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         assert File.read!(path) == "Saved local\n"
         still_held!(ctx, action, owner)
         send_keys_sync(ctx, "<Space>qq")
+        if action == :save do
+          assert %{unsaved: 1} = Call.state(ctx.editor).session.pending_quit
+          send_keys_sync(ctx, "<Esc>")
+          still_held!(ctx, action, owner)
+          send_keys_sync(ctx, "<Space>qqd")
+        end
         assert_receive {:shutdown, 0}
         still_held!(ctx, action, owner)
+        for pid <- held, do: assert(Process.alive?(pid))
       after
         :ok = :sys.resume(owner, Call.timeout())
       end
     end
+  end
+
+  defp saturate(row) do
+    parent = self()
+
+    jobs =
+      for _ <- 1..(Work.capacity() - 1)//1 do
+        assert {:ok, _} =
+                 Work.start(row, :load, fn ->
+                   send(parent, {:admitted, self()})
+                   SessionClient.list_sessions(row.node)
+                 end)
+
+        assert_receive {:admitted, worker}
+        worker
+      end
+
+    assert {:error, :remote_busy} = Work.start(row, :excess, &self/0)
+    jobs
+  end
+
+  defp launch_held(:save, ctx, _, _, _) do
+    send_keys_sync(ctx, "iSending <Esc>:w<CR>")
+  end
+
+  defp launch_held(:path, ctx, _, _, _) do
+    change = %MingaEditor.Agent.FileChange{
+      path: "remote.txt",
+      before_content: "remote\n",
+      after_content: "new\n",
+      tool_call_id: "write",
+      tool_name: "edit"
+    }
+
+    Call.replace_state(ctx.editor, &MingaEditor.Agent.FileEventWorkflow.changed(&1, change))
+  end
+
+  defp launch_held(action, ctx, _, record, _) when action in [:approval_card, :approval_task] do
+    target = MingaAgent.ToolApproval.Target.new(record.session_id, "request-1", "call-1")
+    preview = MingaAgent.ToolApproval.Preview.new(:diff, "Edit lib/a.ex +2", [])
+    approval = MingaAgent.ToolApproval.Public.new(target, "edit", %{}, preview)
+    driver = SessionClient.driver(Call.state(ctx.editor), record.pid)
+    send(ctx.editor, {:remote_agent_event, driver.pid, record.pid, {:approval_pending, approval}})
+
+    Call.replace_state(ctx.editor, fn state ->
+      case action do
+        :approval_task ->
+          MingaEditor.Agent.TaskWorkflow.answer_presented(state, record.pid, target, :approve)
+
+        :approval_card ->
+          MingaEditor.Commands.AgentSubStates.respond_to_tool_approval(state, target, :approve)
+      end
+    end)
   end
 
   defp launch_held(:connected, ctx, row, _, _) do
@@ -1132,10 +1211,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       :start ->
         match?({:start_session, _}, request)
 
-      kind when kind in [:attach, :detach, :ingest, :viewer] ->
+      kind when kind in [:attach, :ingest, :viewer] ->
         match?({:session_token, _}, request) or match?({:get_session, _}, request)
 
-      kind when kind in [:listing, :open] ->
+      kind when kind in [:listing, :open, :save, :path] ->
         true
 
       _ ->

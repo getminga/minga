@@ -19,6 +19,10 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
   @type reference_key :: {String.t(), String.t() | nil}
   @type context :: %{
+          optional(:destination) =>
+            Minga.Distribution.Work.target()
+            | {:attaching, ConnectionManager.destination(), pos_integer()}
+            | nil,
           manager: GenServer.server(),
           remote_manager: GenServer.server(),
           editor: pid(),
@@ -420,11 +424,11 @@ defmodule MingaEditor.Agent.ConversationRestore do
          activation: %RemoteSession{activation: {:attaching, row}} = remote,
          context: context
        }) do
-    with :ok <- verify_connection(row),
+    with :ok <- ConnectionManager.authorize_attachment(row, {context.editor, remote.offer}),
          {:ok, session} <- SessionClient.session_pid(row.node, remote.session_id),
          :ok <- verify_peer(row, session) do
       acquire_remote(
-        context,
+        Map.put(context, :destination, {:attaching, row, remote.offer}),
         remote.session_id,
         row.name,
         session,
@@ -441,9 +445,6 @@ defmodule MingaEditor.Agent.ConversationRestore do
          reload_local?: reload?
        }),
        do: acquire(context, key, cursor, reload?)
-
-  defp verify_connection(row),
-    do: if(ConnectionManager.current?(row), do: :ok, else: {:error, :disconnected})
 
   defp verify_peer(row, session) do
     if node(session) == row.node and ConnectionManager.current?(row),
@@ -483,12 +484,12 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
     peer = if is_map(target), do: target.node, else: target
 
-    with true <- not is_nil(peer) and Minga.Distribution.Work.current?(target),
-         {:ok, session} <- SessionClient.session_pid(peer, id),
-         true <- node(session) == peer and Minga.Distribution.Work.current?(target) do
+    with :ok <- Minga.Distribution.Work.offered(target),
+         {:ok, session} when node(session) == peer <- SessionClient.session_pid(peer, id),
+         :ok <- Minga.Distribution.Work.authorize(target) do
       acquire_remote(Map.put(context, :destination, target), id, server, session, nil, last_seen)
     else
-      false -> {:error, :disconnected}
+      {:ok, _changed} -> {:error, :disconnected}
       error -> error
     end
   end

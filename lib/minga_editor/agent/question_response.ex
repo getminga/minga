@@ -146,7 +146,9 @@ defmodule MingaEditor.Agent.QuestionResponse do
       pending.offer,
       fn ->
         respond(pending, response, driver)
-      end, key: {:question, session, pending.offer})
+      end,
+      key: {:question, session, pending.offer}
+    )
   end
 
   def submit(%State{effect_scheduler: scheduler} = state, pending, response) do

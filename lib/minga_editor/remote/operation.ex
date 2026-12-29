@@ -33,8 +33,7 @@ defmodule MingaEditor.Remote.Operation do
   @doc "Registers the one admitted candidate for a host resource, including the endpoint that authorized it."
   @spec track_effect(State.t(), Request.t(), Work.target()) :: State.t()
   def track_effect(state, request, target) do
-    effects = Map.put(state.remote.effects, request.resource, {request.id, target})
-    %{state | remote: %{state.remote | effects: effects}}
+    %{state | remote: Remote.put_effect(state.remote, request.resource, request.id, target)}
   end
 
   @spec finish_effect(State.t(), Outcome.t(), (State.t() -> State.t())) ::
@@ -43,14 +42,8 @@ defmodule MingaEditor.Remote.Operation do
     case state.remote.effects[key] do
       {^id, target} ->
         if Outcome.terminal?(outcome) do
-          next = %{
-            state
-            | remote: %{state.remote | effects: Map.delete(state.remote.effects, key)}
-          }
-
-          if Work.current?(target),
-            do: {install.(next), outcome},
-            else: {next, Outcome.stale(outcome, :disconnected)}
+          next = %{state | remote: Remote.finish_effect(state.remote, key)}
+          finish_current(next, outcome, target, install)
         else
           {state, outcome}
         end
@@ -59,6 +52,19 @@ defmodule MingaEditor.Remote.Operation do
         {state, Outcome.stale(outcome, :superseded)}
     end
   end
+
+  defp finish_current(state, outcome, target, install) do
+    if Work.current?(target),
+      do: {install.(state), outcome},
+      else:
+        {retire_effect(state, outcome.request.resource), Outcome.stale(outcome, :disconnected)}
+  end
+
+  defp retire_effect(state, {:remote_upgrade, name}) do
+    %{state | feedback: MingaEditor.State.Feedback.finish_remote_upgrade(state.feedback, name)}
+  end
+
+  defp retire_effect(state, _), do: state
 
   @spec complete(State.t(), reference(), term()) :: State.t()
   def complete(state, ref, result) do

@@ -36,7 +36,7 @@ defmodule MingaEditor.State.Remote do
           sessions: %{String.t() => [remote_session_entry()]},
           server_status: %{String.t() => remote_connection_status()},
           buffers: %{remote_file_key() => pid()},
-          messages_buffers: %{String.t() => pid()},
+          messages_buffers: %{String.t() => {pid(), term()}},
           pending_attachments: %{term() => {reference(), [pending_endpoint()]}},
           confirmations: %{reference() => MingaEditor.Effect.Outcome.t()},
           pending_open: {attach_request(), open_intent()} | nil,
@@ -60,6 +60,28 @@ defmodule MingaEditor.State.Remote do
             pending_open: nil,
             terminal_wait: nil,
             withdrawing: %{}
+
+  @spec put_file_listing(t(), map()) :: t()
+  def put_file_listing(remote, listing), do: %{remote | file_listing: listing}
+
+  @spec put_file_open(t(), reference() | nil) :: t()
+  def put_file_open(remote, request), do: %{remote | file_open: request}
+
+  @spec put_effect(t(), term(), reference(), Minga.Distribution.Work.target()) :: t()
+  def put_effect(remote, key, id, target),
+    do: %{remote | effects: Map.put(remote.effects, key, {id, target})}
+
+  @spec finish_effect(t(), term()) :: t()
+  def finish_effect(remote, key), do: %{remote | effects: Map.delete(remote.effects, key)}
+
+  @doc "Submitted remote approvals no longer own keystrokes while their receipts are pending."
+  @spec answering?(t(), MingaEditor.Agent.PendingApproval.t()) :: boolean()
+  def answering?(remote, %{session_pid: session, approval: %{target: target}}) do
+    Enum.any?(remote.requests, fn
+      {_, {MingaEditor.Remote.Operation, {^session, _, _, {_, ^target}}, _}} -> true
+      _ -> false
+    end)
+  end
 
   @doc "Keeps continuations local to this Editor generation, never in the worker."
   @spec track(t(), reference(), module(), term(), Minga.Distribution.Work.target() | nil) :: t()
@@ -410,22 +432,41 @@ defmodule MingaEditor.State.Remote do
       remote
       | buffers: Map.reject(remote.buffers, fn {_key, pid} -> pid == buffer end),
         messages_buffers:
-          Map.reject(remote.messages_buffers, fn {_server, pid} -> pid == buffer end)
+          Map.reject(remote.messages_buffers, fn {_server, {pid, _}} -> pid == buffer end)
     }
   end
 
   @doc "Tracks the read-only `[host] *Messages*` buffer pid for a server."
-  @spec put_messages_buffer(t(), String.t(), pid()) :: t()
-  def put_messages_buffer(%__MODULE__{} = remote, server_name, buffer)
+  @spec put_messages_buffer(t(), String.t(), pid(), map() | nil) :: t()
+  def put_messages_buffer(%__MODULE__{} = remote, server_name, buffer, row \\ nil)
       when is_binary(server_name) and is_pid(buffer) do
-    %{remote | messages_buffers: Map.put(remote.messages_buffers, server_name, buffer)}
+    %{
+      remote
+      | messages_buffers:
+          Map.put(remote.messages_buffers, server_name, {buffer, messages_origin(row)})
+    }
   end
 
   @doc "Returns the tracked `[host] *Messages*` buffer pid for a server, if any."
   @spec messages_buffer(t(), String.t()) :: pid() | nil
   def messages_buffer(%__MODULE__{} = remote, server_name) when is_binary(server_name) do
-    Map.get(remote.messages_buffers, server_name)
+    case remote.messages_buffers[server_name] do
+      {buffer, _} -> buffer
+      nil -> nil
+    end
   end
+
+  @spec messages_buffer(t(), String.t(), map() | nil) :: pid() | nil
+  def messages_buffer(remote, name, row) do
+    origin = messages_origin(row)
+    case remote.messages_buffers[name] do
+      {buffer, ^origin} -> buffer
+      _ -> nil
+    end
+  end
+
+  defp messages_origin(nil), do: nil
+  defp messages_origin(row), do: {row.owner, row.revision, row.node}
 
   @doc "Finds an open buffer for a remote file."
   @spec buffer(t(), String.t(), String.t()) :: pid() | nil

@@ -254,8 +254,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     remote_entries =
       remote_sessions
-      |> Enum.reject(&Map.has_key?(&1, :status))
-      |> Enum.reject(&MapSet.member?(live_session_ids, Map.get(&1, :session_id)))
+      |> Enum.reject(
+        &(Map.has_key?(&1, :status) or MapSet.member?(live_session_ids, Map.get(&1, :session_id)))
+      )
       |> Enum.map(&remote_to_entry(&1, now))
 
     saved_entries =
@@ -602,20 +603,17 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     states = for %{status: phase, host: name} <- entries, do: {name, phase}
 
     if states != [] do
-      text =
-        Enum.map_join(states, " · ", fn {name, phase} ->
-          case phase do
-            :pending -> "#{name}: checking…"
-            :empty -> "#{name}: no active sessions"
-            :unavailable -> "#{name}: unavailable"
-            :stale -> "#{name}: last known sessions"
-          end
-        end)
+      text = Enum.map_join(states, " · ", &remote_status/1)
 
       caution = Enum.any?(states, fn {_, phase} -> phase in [:stale, :unavailable] end)
       %Banner{id: 1, tone: if(caution, do: :warning, else: :info), message: text}
     end
   end
+
+  defp remote_status({name, :pending}), do: "#{name}: checking…"
+  defp remote_status({name, :empty}), do: "#{name}: no active sessions"
+  defp remote_status({name, :unavailable}), do: "#{name}: unavailable"
+  defp remote_status({name, :stale}), do: "#{name}: last known sessions"
 
   @spec peek_banner(EditorState.t(), SessionsSidebar.t(), index()) :: Banner.t() | nil
   defp peek_banner(state, %SessionsSidebar{} = sidebar, idx) do

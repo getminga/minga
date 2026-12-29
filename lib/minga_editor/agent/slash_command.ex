@@ -918,6 +918,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec active_provider_mcp_status(pid()) :: {:ok, [map()]} | :error
   defp active_provider_mcp_status(session) do
+    # minga:allow-blocking — remote MCP inspection runs on a peer worker; local inspection is a one-shot user action.
     with provider when is_pid(provider) <- Session.get_provider(session),
          {:ok, %{mcp_status: status}} <- MingaAgent.Providers.Native.get_state(provider) do
       {:ok, status}
@@ -1460,6 +1461,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     root = detect_project_root()
 
     session_action(state, fn session ->
+      # minga:allow-blocking — session_action isolates the remote transcript read from the Editor.
       messages = Session.messages(session)
       model = export_model_identity(session)
 
@@ -1512,6 +1514,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     case remote_skills_target(state) do
       {_, session} when node(session) != node() ->
         MingaEditor.Remote.Operation.session(state, session, __MODULE__, {:skills, session}, fn ->
+          # minga:allow-blocking — the peer worker owns this call, not the Editor or Ingest.
           Session.list_skills(session)
         end)
 
@@ -1803,10 +1806,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_branches(state) do
     case require_unmoving_session(state) do
       {:ok, session} ->
-        session_action(state, session, fn current ->
-          with {:ok, listing} <- Session.list_branches(current),
-               do: {:message, "Branches:\n#{listing}"}
-        end)
+        session_action(state, session, &branch_listing/1)
 
       {:error, "No active agent session"} ->
         {:ok, emit_system_message(state, "No active agent session")}
@@ -1814,6 +1814,11 @@ defmodule MingaEditor.Agent.SlashCommand do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp branch_listing(session) do
+    # minga:allow-blocking — session_action runs a remote /branches request on its admitted peer worker.
+    with {:ok, listing} <- Session.list_branches(session), do: {:message, "Branches:\n#{listing}"}
   end
 
   @spec do_switch_branch(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
@@ -1832,6 +1837,7 @@ defmodule MingaEditor.Agent.SlashCommand do
           {:ok, state()} | {:error, String.t()}
   defp offer_branch_move(state, target, focus) do
     session_action(state, fn session ->
+      # minga:allow-blocking — session_action runs the remote branch offer on its admitted peer worker.
       case Session.branch_leaving(session, target) do
         _ when is_binary(focus) ->
           branch_result(session, target, summarize: true, instructions: focus)
@@ -1919,7 +1925,9 @@ defmodule MingaEditor.Agent.SlashCommand do
        session,
        __MODULE__,
        {:action, session},
-       fn -> work.(session) end, key: {:command, session})}
+       fn -> work.(session) end,
+       key: {:command, session}
+     )}
   end
 
   @spec remote_result(state(), term(), term()) :: state()
@@ -1936,19 +1944,18 @@ defmodule MingaEditor.Agent.SlashCommand do
           apply_skills_report(state, session, result)
 
         {:action, result} ->
-          case action_reply(state, result) do
-            {:ok, next} ->
-              next
-
-            {:error, reason} when is_binary(reason) ->
-              NoticeWorkflow.publish_failure(state, reason)
-
-            {:error, _} ->
-              NoticeWorkflow.publish_failure(state, "Remote command unavailable")
-          end
+          apply_remote_action(state, result)
       end
     else
       state
+    end
+  end
+
+  defp apply_remote_action(state, result) do
+    case action_reply(state, result) do
+      {:ok, next} -> next
+      {:error, reason} when is_binary(reason) -> NoticeWorkflow.publish_failure(state, reason)
+      {:error, _} -> NoticeWorkflow.publish_failure(state, "Remote command unavailable")
     end
   end
 

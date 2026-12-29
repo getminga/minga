@@ -1170,10 +1170,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   @spec handle_node_disconnected(EditorState.t(), NodeDisconnectedEvent.t()) :: EditorState.t()
   defp handle_node_disconnected(state, %{server_name: server_name} = event) do
+    state = MingaEditor.Commands.RemoteFiles.disconnect(state, event.destination)
     case Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager) do
       %{node: peer} = row
       when peer != event.node or (event.destination != nil and row != event.destination) ->
-        state
+        # A replacement may already be current. Only retire the previous attempt's drivers.
+        if event.destination, do: disconnect_remote_conversations(state, event), else: state
 
       _ ->
         retire_node(state, event)
@@ -1237,6 +1239,8 @@ defmodule MingaEditor.Handlers.EventDispatcher do
        }},
       acc
       when is_pid(session) and node(session) == peer and
+             (is_nil(driver) or is_nil(driver.destination) or is_nil(event.destination) or
+                driver.destination == event.destination) and
              (remote.connection_status == :connected or
                 remote.retry_revision == :awaiting_nodedown) ->
         # Session DOWN and the manager's nodedown can arrive in either order.

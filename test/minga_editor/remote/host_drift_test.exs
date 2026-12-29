@@ -15,6 +15,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
   alias MingaEditor.Remote.Operation
 
   defmodule UpgradeTransport do
+    @spec upgrade(String.t(), keyword()) :: {:ok, map()}
     def upgrade(_, _), do: {:ok, %{version: "0.2.0"}}
   end
 

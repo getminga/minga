@@ -800,7 +800,10 @@ defmodule MingaEditor.EffectSchedulerTest do
     finalize_once(scheduler, receive_candidate(scheduler, right.id, :completed))
   end
 
-  test "a full remote host cannot consume another host's allowance or local capacity" do
+  @tag :tmp_dir
+  test "a full remote host cannot consume another host's allowance or local capacity", %{
+    tmp_dir: dir
+  } do
     scheduler = start_scheduler(max_admitted: 1)
     policy = Policy.latest_wins()
 
@@ -833,6 +836,8 @@ defmodule MingaEditor.EffectSchedulerTest do
 
       finalize_once(scheduler, receive_candidate(scheduler, request.id, :completed))
     end
+
+    exercise_local_clients(scheduler, dir)
 
     for {request, worker} <- held do
       assert Process.alive?(worker)
@@ -1066,6 +1071,68 @@ defmodule MingaEditor.EffectSchedulerTest do
     name = :"effect_scheduler_events_#{System.unique_integer([:positive])}"
     start_supervised!({Minga.Events, name: name})
     name
+  end
+
+  defp exercise_local_clients(scheduler, dir) do
+    state = MingaEditor.RenderPipeline.TestHelpers.base_state(content: "sample")
+    buffer = state.workspace.buffers.active
+    identity = Minga.Buffer.file_sync_revision(buffer)
+    format = MingaEditor.Effects.ExternalFormat.request(buffer, identity, "tr a-z A-Z", 1)
+    assert %{content: "SAMPLE"} = run_local(scheduler, format)
+
+    path = Path.join(dir, "lookup.txt")
+    File.write!(path, "visible file")
+    registry = :"held_project_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    Minga.Events.subscribe(:project_rebuilt, registry)
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil, events_registry: registry, subscribe: false, command_frecency: %{}}
+      )
+
+    {:ok, root} = Root.directory(dir)
+    {:ok, _} = Minga.Project.activate(project, root)
+    assert_receive {:minga_event, :project_rebuilt, _}
+    context = MingaEditor.UI.Picker.Context.from_editor_state(state)
+
+    search =
+      MingaEditor.UI.Picker.FetchEffect.request(
+        MingaEditor.UI.Picker.FileSource,
+        nil,
+        %{context | project_server: project},
+        make_ref()
+      )
+
+    assert {:ok, items, _, _} = run_local(scheduler, search)
+    assert Enum.any?(items, &(&1.label == "lookup.txt"))
+
+    opts = [session_dir: dir, project_root: dir]
+
+    snapshot = %Minga.Session.Snapshot{
+      version: 1,
+      buffers: [%Minga.Session.BufferEntry{file: path}],
+      active_file: path,
+      clean_shutdown: true
+    }
+
+    assert :ok = Minga.Session.save(snapshot, opts)
+    recovery = MingaEditor.Session.Recovery.request(state, [swap_dir: nil], opts, false, true)
+    assert {:resume, %{snapshot: ^snapshot}} = run_local(scheduler, recovery)
+
+    ingest = start_supervised!({MingaEditor.Agent.Ingest, editor: self()})
+    session = self()
+    send(ingest, {:agent_event, session, {:text_delta, "local"}})
+    assert_receive {:agent_stream_batch, ^session, [{:text_delta, "local"}]}
+  end
+
+  defp run_local(scheduler, request) do
+    assert {:ok, _, :running} = EffectScheduler.schedule(scheduler, request)
+    outcome = receive_candidate(scheduler, request.id, :completed)
+    finalize_once(scheduler, outcome)
+    {:completed, value} = outcome.value
+    value
   end
 
   @spec start_scheduler(keyword()) :: pid()

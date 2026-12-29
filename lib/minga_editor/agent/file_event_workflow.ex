@@ -85,10 +85,24 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
       candidates =
         for {server, _, buf} <- files, do: {server, buf, Buffer.file_sync_revision(buf)}
 
-      next =
-        Operation.start(state, target, __MODULE__, {target, candidates, bytes}, fn ->
-          :erpc.call(target.node, Path, :expand, [path], 5_000)
+      # Resolve one relative name once. If the agent edits it again before the
+      # answer arrives, keep the latest post-image and its own buffer snapshots.
+      request =
+        Enum.find(state.remote.requests, fn
+          {_, {__MODULE__, {{^target, ^path}, _, _}, ^target}} -> true
+          _ -> false
         end)
+
+      context = {{target, path}, candidates, bytes}
+
+      next =
+        case request do
+          {ref, _} ->
+            %{state | remote: Remote.track(state.remote, ref, __MODULE__, context, target)}
+
+          nil ->
+            resolve_remote(state, target, context, path)
+        end
 
       {next, notices}
     end
@@ -96,9 +110,15 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
     :exit, _ -> {state, [{:error, "Failed to reload remote file #{path}"} | notices]}
   end
 
+  defp resolve_remote(state, target, context, path) do
+    Operation.start(state, target, __MODULE__, context, fn ->
+      :erpc.call(target.node, Path, :expand, [path], 5_000)
+    end)
+  end
+
   @impl true
   @spec remote_result(EditorState.t(), term(), term()) :: EditorState.t()
-  def remote_result(state, {target, candidates, bytes}, path) when is_binary(path) do
+  def remote_result(state, {{target, _relative}, candidates, bytes}, path) when is_binary(path) do
     {next, notices} = apply_post_image(state, target, candidates, path, bytes, [])
     log_reload_notices(next, notices)
   end
@@ -108,29 +128,29 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
   defp apply_post_image(state, target, candidates, path, bytes, notices) do
     Enum.reduce(candidates, {state, notices}, fn {server, buf, snapshot}, {current, notices} ->
       if Remote.buffer(current.remote, server, path) == buf do
-        case Minga.Buffer.Process.accept_remote_content(buf, snapshot, target, bytes) do
-          :ok ->
-            {current, [{:info, "Agent updated #{Path.basename(path)}"} | notices]}
-
-          :stale ->
-            {current, notices}
-
-          :dirty ->
-            next =
-              MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-                current,
-                "Agent modified this file. Review agent changes or keep editing. Save will check for conflicts."
-              )
-
-            {next,
-             [{:warning, "Agent modified dirty remote file #{Path.basename(path)}"} | notices]}
-        end
+        result = Minga.Buffer.Process.accept_remote_content(buf, snapshot, target, bytes)
+        report_post_image(current, result, path, notices)
       else
         {current, notices}
       end
     end)
   catch
     :exit, _ -> {state, [{:error, "Failed to reload remote file #{path}"} | notices]}
+  end
+
+  defp report_post_image(state, :ok, path, notices),
+    do: {state, [{:info, "Agent updated #{Path.basename(path)}"} | notices]}
+
+  defp report_post_image(state, :stale, _, notices), do: {state, notices}
+
+  defp report_post_image(state, :dirty, path, notices) do
+    next =
+      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        state,
+        "Agent modified this file. Review agent changes or keep editing. Save will check for conflicts."
+      )
+
+    {next, [{:warning, "Agent modified dirty remote file #{Path.basename(path)}"} | notices]}
   end
 
   @spec log_reload_notices(EditorState.t(), [reload_notice()]) :: EditorState.t()

@@ -292,6 +292,54 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert Buffer.dirty?(buffer)
   end
 
+  for operation <- [:force_save, :save_as] do
+    test "#{operation} keeps the original revision dirty while metadata and local writes progress",
+         %{tmp_dir: root} do
+      {ctx, buffer, original} = held_remote_buffer(root, :stop)
+      target = if unquote(operation) == :save_as, do: Path.join(root, "copy.txt"), else: original
+      :ok = Buffer.insert_text(buffer, "Sent ")
+
+      writer =
+        Task.async(fn ->
+          if unquote(operation) == :save_as,
+            do: BufferProcess.save_as(buffer, target),
+            else: BufferProcess.force_save(buffer)
+        end)
+
+      assert_receive {:held_file, worker, ^buffer}
+      assert Buffer.file_path(buffer) == original
+      assert Buffer.dirty?(buffer)
+      assert File.read!(target) == "Sent before\n"
+      assert :ok = Buffer.insert_text(buffer, "newer ")
+      local_disk_save(ctx, root)
+      send_keys_sync(ctx, "<Space>qq")
+      assert %QuitPrompt{unsaved: 1} = pending_quit(ctx)
+      send_keys_sync(ctx, "<Esc>")
+      release_file(worker)
+      assert :ok = Task.await(writer, wait_timeout())
+      assert Buffer.file_path(buffer) == target
+      assert Buffer.dirty?(buffer)
+      assert Buffer.content(buffer) =~ "newer"
+      assert File.read!(target) == "Sent before\n"
+      refute_received {:shutdown, _}
+    end
+  end
+
+  test "an interrupted worker cannot clear dirty state or close the editor after an explicit quit save",
+       %{tmp_dir: root} do
+    {ctx, buffer, path} = held_remote_buffer(root, :start)
+    send_keys_sync(ctx, "iRemote <Esc><Space>qqs")
+    assert_receive {:held_file, worker, ^buffer}
+    assert %QuitPrompt{saving: ref} = pending_quit(ctx)
+    assert is_reference(ref)
+    send(Minga.Distribution.Work, {:timeout, worker})
+    await_settled(ctx, buffer)
+    assert Buffer.dirty?(buffer)
+    assert BufferProcess.save_conflict_blocked?(buffer)
+    assert File.read!(path) == "before\n"
+    refute_received {:shutdown, _}
+  end
+
   defp held_remote_buffer(root, stage) do
     path = Path.join(root, "there.txt")
     File.write!(path, "before\n")

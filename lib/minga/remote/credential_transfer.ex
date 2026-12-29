@@ -434,10 +434,8 @@ defmodule Minga.Remote.CredentialTransfer do
         :ok
 
       {:ok, row} when is_map(row) ->
-        with {:ok, %Target{server_entry: ^entry}} <-
-               Target.resolve(entry.name, opts[:config_path]) do
-          ConnectionManager.verify(row, entry)
-        else
+        case Target.resolve(entry.name, opts[:config_path]) do
+          {:ok, %Target{server_entry: ^entry}} -> ConnectionManager.verify(row, entry)
           _ -> {:error, :destination_changed}
         end
 

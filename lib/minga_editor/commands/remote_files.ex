@@ -66,11 +66,11 @@ defmodule MingaEditor.Commands.RemoteFiles do
 
     listing = %{row: row, phase: :pending, items: items, id: make_ref()}
 
-    %{state | remote: %{state.remote | file_listing: listing}}
+    %{state | remote: Remote.put_file_listing(state.remote, listing)}
     |> PickerUI.open(RemoteFileSource, listing)
     |> Operation.start(row, __MODULE__, {:listing, listing.id}, fn ->
       with {:ok, root} <- remote_cwd(row.node),
-           true <- ConnectionManager.current?(row),
+           :ok <- Minga.Distribution.Work.authorize(row),
            {:ok, paths} <- Minga.Distribution.File.list_files(row.node, root) do
         {:ok, RemoteFileSource.items(row, root, paths)}
       else
@@ -138,7 +138,7 @@ defmodule MingaEditor.Commands.RemoteFiles do
   defp load_offered_file(state, row, path) do
     id = make_ref()
     origin = origin(state)
-    state = %{state | remote: %{state.remote | file_open: id}}
+    state = %{state | remote: Remote.put_file_open(state.remote, id)}
 
     state
     |> NoticeWorkflow.publish("Opening #{Path.basename(path)} on #{row.name}…")
@@ -156,6 +156,14 @@ defmodule MingaEditor.Commands.RemoteFiles do
     {if(tab, do: tab.id), state.workspace.windows.active, state.workspace.buffers.active}
   end
 
+  @doc "Retires only the listing fetched through the disconnected attempt."
+  @spec disconnect(state(), ConnectionManager.destination() | nil) :: state()
+  def disconnect(%{remote: %{file_listing: %{row: row, id: id}}} = state, row) do
+    remote_result(state, {:listing, id}, {:error, :disconnected})
+  end
+
+  def disconnect(state, _row), do: state
+
   @impl true
   @spec remote_result(state(), term(), term()) :: state()
   def remote_result(
@@ -169,7 +177,7 @@ defmodule MingaEditor.Commands.RemoteFiles do
         _ -> %{listing | phase: if(listing.items == [], do: :unavailable, else: :stale)}
       end
 
-    state = %{state | remote: %{state.remote | file_listing: next}}
+    state = %{state | remote: Remote.put_file_listing(state.remote, next)}
 
     case state.shell_runtime.state.modal do
       {:picker, %{picker_ui: %{source: RemoteFileSource, context: %{id: ^id}}}} ->
@@ -183,7 +191,7 @@ defmodule MingaEditor.Commands.RemoteFiles do
   end
 
   def remote_result(%{remote: %{file_open: id}} = state, {:open, id, target, row, path}, result) do
-    state = %{state | remote: %{state.remote | file_open: nil}}
+    state = %{state | remote: Remote.put_file_open(state.remote, nil)}
 
     if origin(state) == target and state.session.pending_quit == nil do
       case result do

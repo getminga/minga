@@ -133,7 +133,7 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
     }
 
     with %{name: ^server} <- row,
-         true <- ConnectionManager.offered?(row),
+         :ok <- Minga.Distribution.Work.offered(row),
          req = transfer_request(effect, resource, row),
          {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, req) do
       state |> Operation.track_effect(req, row) |> NoticeWorkflow.publish(notice)
@@ -154,14 +154,14 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
       Request.new(effect, :remote_credential_prepare, Policy.latest_wins(),
         timeout_ms: @request_timeout_ms
       )
-      |> Request.remote(row.node)
+      |> Request.remote(row)
 
   defp transfer_request(effect, {:remote_credential_execute, _, name, provider}, row),
     do:
       Request.new(effect, {:remote_credential_execute, name, provider}, Policy.fifo(0),
         timeout_ms: @request_timeout_ms
       )
-      |> Request.remote(row.node)
+      |> Request.remote(row)
 
   @spec apply_outcome(EditorState.t(), t(), Outcome.value()) :: EditorState.t()
   defp apply_outcome(

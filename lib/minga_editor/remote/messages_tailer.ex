@@ -34,6 +34,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
            subscription: LogSubscriber.subscription() | nil,
            sub_monitor: reference() | nil,
            loaded?: boolean(),
+           pending_count: non_neg_integer(),
            manager: GenServer.server(),
            destination: Work.target() | nil,
            request: reference() | nil,
@@ -74,6 +75,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
       subscription: nil,
       sub_monitor: nil,
       loaded?: false,
+      pending_count: 0,
       pending_events: []
     }
 
@@ -114,15 +116,28 @@ defmodule MingaEditor.Remote.MessagesTailer do
         %{request: request} = state
       )
       when is_reference(request) do
-    {:noreply, %{state | pending_events: [{ref, event} | state.pending_events]}}
+    if state.pending_count < 1_024 do
+      {:noreply,
+       %{
+         state
+         | pending_events: [{ref, event} | state.pending_events],
+           pending_count: state.pending_count + 1
+       }}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info(
         {:remote_log_message, ref, %LogMessageEvent{} = event},
         %{loaded?: true, subscription: %{ref: ref}} = state
       ) do
-    append_event(state.buffer, event)
-    {:noreply, state}
+    if Work.current?(state.destination) do
+      append_event(state.buffer, event)
+      {:noreply, state}
+    else
+      {:noreply, clear_subscription(state, notify_remote?: false)}
+    end
   end
 
   def handle_info({:remote_log_message, _ref, _event}, state), do: {:noreply, state}
@@ -149,7 +164,8 @@ defmodule MingaEditor.Remote.MessagesTailer do
       ) do
     target = event.destination || if(state.destination == node(), do: node())
 
-    if same_destination?(state.destination, target, peer) and Work.current?(target) do
+    if same_destination?(state.destination, target, peer) and Work.current?(target) and
+         not (state.destination == target and (state.request != nil or state.subscription != nil)) do
       next = clear_subscription(state, notify_remote?: true)
       next = %{next | remote_node: peer, destination: target, request: nil, pending_events: []}
       {:noreply, start_load(next, if(state.loaded?, do: :resume, else: :initial))}
@@ -189,6 +205,9 @@ defmodule MingaEditor.Remote.MessagesTailer do
   defp same_destination?(origin, target, _) when origin == node() and target == node(), do: true
   defp same_destination?(_, _, _), do: false
 
+  defp start_load(%{pending_count: n} = state, kind) when n > 0,
+    do: start_load(%{state | pending_count: 0}, kind)
+
   defp start_load(%{destination: nil} = state, _), do: unavailable(state)
 
   defp start_load(
@@ -206,7 +225,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
            sub = subscribe.(peer, tailer, filter: :all)
 
            {sub,
-            if(kind == :initial and Work.current?(target),
+            if(kind == :initial and Work.authorized?(target),
               do: snapshot.(peer),
               else: {:error, :disconnected}
             )}

@@ -127,7 +127,7 @@ defmodule Minga.Buffer.RemoteIO do
   end
 
   defp authorize(target) do
-    if Work.current?(target), do: :ok, else: {:error, :disconnected}
+    if Work.authorized?(target), do: :ok, else: {:error, :disconnected}
   end
 
   defp policy(
