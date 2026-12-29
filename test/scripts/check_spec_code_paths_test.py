@@ -46,11 +46,17 @@ class CheckSpecCodePathsTest(unittest.TestCase):
     def test_changing_the_source_list_is_a_spec_change(self):
         self.assertEqual({"specs/frame": ["lib/renderer.ex"]}, self.conflicts("specs/frame/sources.txt", "lib/renderer.ex"))
 
-    def test_a_listed_file_that_is_not_elixir_or_rust_is_not_checked_code(self):
-        self.assertEqual({}, self.conflicts("specs/frame/Frame.tla", "docs/PROTOCOL.md", "macos/Sources/A.swift"))
+    def test_a_spec_with_listed_documentation_is_fine(self):
+        self.assertEqual({}, self.conflicts("specs/frame/Frame.tla", "docs/PROTOCOL.md"))
+
+    def test_a_spec_with_the_swift_code_it_lists_fails(self):
+        self.assertEqual({"specs/frame": ["macos/Sources/A.swift"]}, self.conflicts("specs/frame/Frame.tla", "macos/Sources/A.swift"))
+
+    def test_listed_swift_code_alone_is_fine(self):
+        self.assertEqual({}, self.conflicts("macos/Sources/A.swift"))
 
     def test_code_the_spec_does_not_list_is_fine(self):
-        self.assertEqual({}, self.conflicts("specs/frame/Frame.tla", "lib/unrelated.ex", "rust/wire/src/lib.rs"))
+        self.assertEqual({}, self.conflicts("specs/frame/Frame.tla", "lib/unrelated.ex", "rust/wire/src/lib.rs", "macos/Sources/B.swift"))
 
     def test_a_spec_without_a_source_list_checks_nothing(self):
         self.assertEqual({}, self.conflicts("specs/bare/Bare.tla", "lib/renderer.ex"))
@@ -77,11 +83,13 @@ class CheckSpecCodePathsTest(unittest.TestCase):
         git("init", "-q", "-b", "main")
         git("add", "-A")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
-        self.write("specs/frame/sources.txt", "lib/other.ex\n")
-        self.assertEqual({}, check.conflicts(["specs/frame/sources.txt", "lib/renderer.ex"], self.root))
-        self.assertEqual({"specs/frame": ["lib/renderer.ex"]}, check.conflicts(["specs/frame/sources.txt", "lib/renderer.ex"], self.root, "HEAD"))
+        dropped = ["lib/renderer.ex", "macos/Sources/A.swift"]
+        changed = ["specs/frame/sources.txt", *dropped, "macos/Sources/B.swift"]
+        self.write("specs/frame/sources.txt", "macos/Sources/B.swift\n")
+        self.assertEqual({"specs/frame": ["macos/Sources/B.swift"]}, self.conflicts(*changed))
+        self.assertEqual({"specs/frame": [*dropped, "macos/Sources/B.swift"]}, check.conflicts(changed, self.root, "HEAD"))
         (self.root / "specs/frame/sources.txt").unlink()
-        self.assertEqual({"specs/frame": ["lib/renderer.ex"]}, check.conflicts(["specs/frame/Frame.tla", "lib/renderer.ex"], self.root, "HEAD"))
+        self.assertEqual({"specs/frame": dropped}, check.conflicts(changed, self.root, "HEAD"))
 
     def test_the_rust_fallback_covers_workspace_root_files(self):
         self.assertEqual({"rust/proofs/model": ["rust/build.rs"]}, self.conflicts("rust/proofs/model/Store.lean", "rust/build.rs"))
