@@ -17,19 +17,49 @@ defmodule Minga.Editing do
   # ── Cursor motions ─────────────────────────────────────────────────────
   # Each motion takes readable text and a cursor position, then returns the new position.
 
+  @typep readable :: Minga.Editing.Text.Readable.t()
+  @typep position :: Minga.Buffer.Document.position()
+
+  @spec line_start(readable(), position()) :: position()
   defdelegate line_start(readable, pos), to: Minga.Editing.Motion
+
+  @spec line_end(readable(), position()) :: position()
   defdelegate line_end(readable, pos), to: Minga.Editing.Motion
+
+  @spec first_non_blank(readable(), position()) :: position()
   defdelegate first_non_blank(readable, pos), to: Minga.Editing.Motion
+
+  @spec word_forward(readable(), position()) :: position()
   defdelegate word_forward(readable, pos), to: Minga.Editing.Motion
+
+  @spec word_backward(readable(), position()) :: position()
   defdelegate word_backward(readable, pos), to: Minga.Editing.Motion
+
+  @spec word_end(readable(), position()) :: position()
   defdelegate word_end(readable, pos), to: Minga.Editing.Motion
+
+  @spec word_forward_big(readable(), position()) :: position()
   defdelegate word_forward_big(readable, pos), to: Minga.Editing.Motion
+
+  @spec word_backward_big(readable(), position()) :: position()
   defdelegate word_backward_big(readable, pos), to: Minga.Editing.Motion
+
+  @spec word_end_big(readable(), position()) :: position()
   defdelegate word_end_big(readable, pos), to: Minga.Editing.Motion
+
+  @spec document_start(readable()) :: position()
   defdelegate document_start(readable), to: Minga.Editing.Motion
+
+  @spec document_end(readable()) :: position()
   defdelegate document_end(readable), to: Minga.Editing.Motion
+
+  @spec match_bracket(readable(), position()) :: position()
   defdelegate match_bracket(readable, pos), to: Minga.Editing.Motion
+
+  @spec paragraph_forward(readable(), position()) :: position()
   defdelegate paragraph_forward(readable, pos), to: Minga.Editing.Motion
+
+  @spec paragraph_backward(readable(), position()) :: position()
   defdelegate paragraph_backward(readable, pos), to: Minga.Editing.Motion
 
   @spec find_char(
@@ -41,15 +71,28 @@ defmodule Minga.Editing do
           Minga.Editing.Motion.Char.search_kind()
         ) :: Minga.Editing.Motion.position() | :no_motion
   defdelegate find_char(readable, pos, direction, char, count, kind), to: Minga.Editing.Motion
+
+  @spec find_char_forward(readable(), position(), String.t()) :: position() | :no_motion
   defdelegate find_char_forward(readable, pos, char), to: Minga.Editing.Motion
+
+  @spec find_char_backward(readable(), position(), String.t()) :: position() | :no_motion
   defdelegate find_char_backward(readable, pos, char), to: Minga.Editing.Motion
+
+  @spec till_char_forward(readable(), position(), String.t()) :: position() | :no_motion
   defdelegate till_char_forward(readable, pos, char), to: Minga.Editing.Motion
+
+  @spec till_char_backward(readable(), position(), String.t()) :: position() | :no_motion
   defdelegate till_char_backward(readable, pos, char), to: Minga.Editing.Motion
 
   # ── Text operations (operators) ────────────────────────────────────────
 
+  @spec delete(GenServer.server(), position(), position()) :: {:ok, :deleted}
   defdelegate delete(buf, start_pos, end_pos), to: Minga.Editing.Operator
+
+  @spec change(GenServer.server(), position(), position()) :: {:ok, :changed}
   defdelegate change(buf, start_pos, end_pos), to: Minga.Editing.Operator
+
+  @spec yank(GenServer.server(), position(), position()) :: {:ok, String.t()}
   defdelegate yank(buf, start_pos, end_pos), to: Minga.Editing.Operator
 
   # ── Visual line motions ──────────────────────────────────────────────
@@ -120,21 +163,32 @@ defmodule Minga.Editing do
 
   # ── Text objects ───────────────────────────────────────────────────────
 
+  @spec select_inner_word(readable(), position()) :: {position(), position()}
   defdelegate select_inner_word(readable, pos), to: Minga.Editing.TextObject, as: :inner_word
+
+  @spec select_around_word(readable(), position()) :: Minga.Editing.TextObject.range()
   defdelegate select_around_word(readable, pos), to: Minga.Editing.TextObject, as: :a_word
 
+  @spec select_inner_quotes(readable(), position(), String.t()) ::
+          Minga.Editing.TextObject.range()
   defdelegate select_inner_quotes(readable, pos, quote_char),
     to: Minga.Editing.TextObject,
     as: :inner_quotes
 
+  @spec select_around_quotes(readable(), position(), String.t()) ::
+          Minga.Editing.TextObject.range()
   defdelegate select_around_quotes(readable, pos, quote_char),
     to: Minga.Editing.TextObject,
     as: :a_quotes
 
+  @spec select_inner_parens(readable(), position(), String.t(), String.t()) ::
+          Minga.Editing.TextObject.range()
   defdelegate select_inner_parens(readable, pos, open, close),
     to: Minga.Editing.TextObject,
     as: :inner_parens
 
+  @spec select_around_parens(readable(), position(), String.t(), String.t()) ::
+          Minga.Editing.TextObject.range()
   defdelegate select_around_parens(readable, pos, open, close),
     to: Minga.Editing.TextObject,
     as: :a_parens
@@ -171,10 +225,14 @@ defmodule Minga.Editing do
     to: Minga.Editing.TextObject,
     as: :a_sentence
 
+  @spec select_structural_inner(Minga.Editing.TextObject.tree_range()) ::
+          Minga.Editing.TextObject.range()
   defdelegate select_structural_inner(tree_data),
     to: Minga.Editing.TextObject,
     as: :structural_inner
 
+  @spec select_structural_around(Minga.Editing.TextObject.tree_range()) ::
+          Minga.Editing.TextObject.range()
   defdelegate select_structural_around(tree_data),
     to: Minga.Editing.TextObject,
     as: :structural_around
@@ -182,9 +240,13 @@ defmodule Minga.Editing do
   # ── Bracket matching ───────────────────────────────────────────────────
 
   @doc "Insert a character, auto-inserting the matching bracket when appropriate."
+  @spec insert_with_pairs(Minga.Buffer.Document.t(), position(), String.t()) ::
+          Minga.Editing.AutoPair.insert_action()
   defdelegate insert_with_pairs(buf, pos, char), to: Minga.Editing.AutoPair, as: :on_insert
 
   @doc "Backspace, removing the matching bracket when the cursor is between a pair."
+  @spec backspace_with_pairs(Minga.Buffer.Document.t(), position()) ::
+          Minga.Editing.AutoPair.backspace_action()
   defdelegate backspace_with_pairs(buf, pos), to: Minga.Editing.AutoPair, as: :on_backspace
 
   @doc "Returns the closing keyword for language-owned block-pair metadata and line text, or nil."
@@ -196,14 +258,20 @@ defmodule Minga.Editing do
   # ── Comment toggling ───────────────────────────────────────────────────
 
   @doc "Compute comment toggle edits for the given lines (pure, no Buffer I/O)."
+  @spec compute_comment_edits([String.t()], String.t(), non_neg_integer()) :: [
+          Minga.Editing.Comment.edit()
+        ]
   defdelegate compute_comment_edits(lines, prefix, start_line),
     to: Minga.Editing.Comment,
     as: :compute_toggle_edits
 
   @doc "Resolve comment prefix with nil fallback."
+  @spec comment_prefix(String.t() | nil) :: String.t()
   defdelegate comment_prefix(token), to: Minga.Editing.Comment
 
   @doc "Resolve comment prefix in an embedded language region."
+  @spec comment_prefix_in(String.t() | nil, String.t() | nil, (atom() -> String.t() | nil)) ::
+          String.t()
   defdelegate comment_prefix_in(default_token, language, token_for_lang),
     to: Minga.Editing.Comment
 
@@ -241,6 +309,7 @@ defmodule Minga.Editing do
     do: Minga.Editing.Search.find_all_in_range(readable, pattern, range, opts)
 
   @doc "Returns the word under the cursor, or nil."
+  @spec word_under_cursor(Minga.Buffer.Document.t(), position()) :: String.t() | nil
   defdelegate word_under_cursor(readable, pos),
     to: Minga.Editing.Search,
     as: :word_at_cursor
@@ -295,34 +364,45 @@ defmodule Minga.Editing do
   # ── Scroll state ───────────────────────────────────────────────────────
 
   @doc "Creates a new scroll state with default values."
+  @spec new_scroll() :: Minga.Editing.Scroll.t()
   defdelegate new_scroll(), to: Minga.Editing.Scroll, as: :new
 
   @doc "Resolve a scroll target given total content lines and visible height."
+  @spec resolve_scroll(Minga.Editing.Scroll.t(), non_neg_integer(), pos_integer()) ::
+          non_neg_integer()
   defdelegate resolve_scroll(scroll, total_lines, visible_height),
     to: Minga.Editing.Scroll,
     as: :resolve
 
   @doc "Scroll up by the given number of lines."
+  @spec scroll_up(Minga.Editing.Scroll.t(), non_neg_integer()) :: Minga.Editing.Scroll.t()
   defdelegate scroll_up(scroll, amount), to: Minga.Editing.Scroll
 
   @doc "Scroll down by the given number of lines."
+  @spec scroll_down(Minga.Editing.Scroll.t(), non_neg_integer()) :: Minga.Editing.Scroll.t()
   defdelegate scroll_down(scroll, amount), to: Minga.Editing.Scroll
 
   @doc "Pin scroll to the bottom of content."
+  @spec pin_to_bottom(Minga.Editing.Scroll.t()) :: Minga.Editing.Scroll.t()
   defdelegate pin_to_bottom(scroll), to: Minga.Editing.Scroll
 
   @doc "Set the scroll pin flag without moving the offset."
+  @spec set_pinned(Minga.Editing.Scroll.t(), boolean()) :: Minga.Editing.Scroll.t()
   defdelegate set_pinned(scroll, pinned), to: Minga.Editing.Scroll
 
   @doc "Scroll to the top of content."
+  @spec scroll_to_top(Minga.Editing.Scroll.t()) :: Minga.Editing.Scroll.t()
   defdelegate scroll_to_top(scroll), to: Minga.Editing.Scroll
 
   @doc "Set the scroll offset directly."
+  @spec set_scroll_offset(Minga.Editing.Scroll.t(), non_neg_integer()) :: Minga.Editing.Scroll.t()
   defdelegate set_scroll_offset(scroll, offset), to: Minga.Editing.Scroll, as: :set_offset
 
   # ── Formatting ─────────────────────────────────────────────────────────
 
   @doc "Resolve the formatter spec for a filetype and file path."
+  @spec resolve_formatter(atom(), String.t() | nil) ::
+          Minga.Editing.Formatter.formatter_spec() | nil
   defdelegate resolve_formatter(filetype, file_path), to: Minga.Editing.Formatter
 
   @doc "Format content using a formatter command string."
@@ -336,6 +416,7 @@ defmodule Minga.Editing do
   defdelegate format(content, command_string, directory), to: Minga.Editing.Formatter
 
   @doc "Apply save-time transforms (trim trailing whitespace, final newline)."
+  @spec apply_save_transforms(String.t(), boolean(), boolean()) :: String.t()
   defdelegate apply_save_transforms(content, trim, final_newline), to: Minga.Editing.Formatter
 
   # ── Editing model queries ────────────────────────────────────────────────

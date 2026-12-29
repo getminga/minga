@@ -789,16 +789,25 @@ defmodule Minga.Buffer.Document do
   @spec lines(t(), non_neg_integer(), non_neg_integer()) :: [String.t()]
   defdelegate lines(buf, start, count), to: Lines, as: :slice
 
+  @spec move(t(), direction()) :: t()
   defdelegate move(buf, direction), to: Cursor, as: :move
+
+  @spec move_to(t(), position()) :: t()
   defdelegate move_to(buf, target), to: Cursor, as: :place
 
+  @spec position_to_offset(t(), position()) :: Position.point()
   defdelegate position_to_offset(buf, target), to: Position, as: :point_for
+
+  @spec offset_to_position(t(), Position.point()) :: position()
   defdelegate offset_to_position(doc, offset), to: Position, as: :from_point
+
+  @spec grapheme_col(t(), position()) :: non_neg_integer()
   defdelegate grapheme_col(buf, value), to: Position, as: :display_column
 
   @spec content_on_lines(t(), non_neg_integer(), non_neg_integer()) :: String.t()
   defdelegate content_on_lines(buf, start_line, end_line), to: Selection, as: :line_contents
 
+  @spec clear_line(t(), non_neg_integer()) :: {String.t(), t()}
   defdelegate clear_line(buf, line_num), to: Selection
 end
 

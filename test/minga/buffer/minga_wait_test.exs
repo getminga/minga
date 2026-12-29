@@ -110,6 +110,38 @@ defmodule Minga.Buffer.MingaWaitTest do
       refute Buffer.dirty?(buffer)
     end
 
+    for {reason, outside} <- [
+          {"replaced", "one\noutside\nthree\n"},
+          {"duplicated", "one\ntwo\ntwo\nthree\n"}
+        ] do
+      test "reload refuses a #{reason} target without stranding the next parked writer", ctx do
+        buffer = start_buffer(ctx)
+        user_edit(buffer, {0, 0}, 3, "ONE")
+        first = start_mutation(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+        assert_waiting(first, buffer)
+        next = EditSource.minga("other task", "next")
+        second = start_mutation(buffer, ctx.path, {:edit, [{"three", "3"}]}, next)
+        assert_waiting(second, buffer)
+
+        outside = unquote(outside)
+        File.write!(ctx.path, outside)
+        assert :ok = BufferProcess.reload(buffer)
+
+        assert {:error, :changed_while_waiting} = Task.await(first, wait_timeout())
+        expected = String.replace(outside, "three", "3")
+
+        assert {:ok, %Receipt{before: ^outside, after: ^expected, waited?: true}} =
+                 Task.await(second, wait_timeout())
+
+        assert Buffer.content(buffer) == expected
+        assert File.read!(ctx.path) == expected
+        assert {:ok, target, {:minga, "other task"}, 1} = Buffer.prepare_review(buffer, :latest)
+        assert {:ok, [_]} = Buffer.decide_review(buffer, target, :reject)
+        assert Buffer.content(buffer) == outside
+        assert :empty = Buffer.prepare_review(buffer, :latest)
+      end
+    end
+
     test "a whole-file write applies only while the text is the text Minga read", ctx do
       buffer = start_buffer(ctx)
       user_edit(buffer, {0, 0}, 3, "ONE")

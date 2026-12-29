@@ -167,6 +167,37 @@ defmodule MingaAgent.SessionJobNoticeTest do
       assert Session.get_queued_messages(session) == {[], ["then test it"]}
     end
 
+    test "a completed job awaiting its turn boundary survives a session stop exactly once" do
+      dir = Minga.Test.TempDir.create!()
+      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+      first = start_persistent_session(dir, runtime)
+      id = Session.session_id(first)
+      assert :ok = Session.send_prompt(first, "build it")
+      assert_receive {:continuation_request, _held}
+
+      record = run_background(first, "make build")
+      await_notice(first, record.id, :pending)
+      send(first, :save_session)
+      assert {:ok, %Record{notice: :pending}} = Session.job(first, record.id)
+      assert saved_status(dir, runtime, id, record.id) == {:terminal, :failed, 3}
+      stop_session(first)
+
+      second = start_persistent_session(dir, runtime)
+      assert :ok = Session.load_session(second, id)
+      assert_receive {:continuation_request, request}
+      assert [notice] = Enum.filter(request.messages, &JobNotice.notice?/1)
+      assert notice.metadata.job_ids == [record.id]
+      assert [%{text: text}] = notice.content
+      assert text =~ "finished: failed, exit 3."
+      assert {:ok, %Record{notice: :delivered}} = Session.job(second, record.id)
+      stop_session(second)
+
+      third = start_persistent_session(dir, runtime)
+      assert :ok = Session.load_session(third, id)
+      assert {:ok, %Record{notice: :delivered}} = Session.job(third, record.id)
+      refute_received {:continuation_request, _duplicate}
+    end
+
     test "a delivered notice is not delivered again after save and load" do
       dir = Minga.Test.TempDir.create!()
       runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
