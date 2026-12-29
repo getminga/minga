@@ -46,7 +46,7 @@ defmodule Minga.Protocol.RoundtripFuzz do
     {output, status} =
       System.cmd(
         "cargo",
-        ~w(test --locked -p minga-wire --lib golden_tests::roundtrip::beam_roundtrip -- --exact --ignored --nocapture),
+        ~w(test --locked -p minga-wire --lib roundtrip_tests::beam_roundtrip -- --exact --ignored --nocapture),
         cd: Path.join(@root, "rust"),
         env: [{"MINGA_WIRE_FUZZ_DIR", dir}],
         stderr_to_stdout: true

@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use super::{encode_outbound, hand_golden};
 use crate::generated::opcodes::{self, framing_of};
+use crate::golden_tests::{encode_outbound, hand_golden};
 use crate::test_support::{Json, matches, opcode_of, parse_json, payload_of};
 use crate::{
     Command, Cursor, EncodeErrorKind, ErrorKind, Framing, MAX_PACKET_BYTES, decode_command,
