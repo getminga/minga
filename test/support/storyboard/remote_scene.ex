@@ -66,7 +66,8 @@ defmodule Minga.Test.Storyboard.RemoteScene do
                 %{
                   session_id: "audit",
                   pid: self(),
-                  details: {:available, %{title: "Review search indexing"}}
+                  details:
+                    {:available, %{title: "Review search indexing", status: :tool_executing}}
                 }
               ]
             else

@@ -706,9 +706,9 @@ journey = "start"
 title = "Saving remote changes before quitting"
 surfaces = ["minibuffer"]
 states = ["pending"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = true
 reached_by = "Save all and quit with an unsaved remote file."
 exits = [
@@ -2751,9 +2751,10 @@ exits = [
   { key = "p", click = "Cancel", to = "minga.hosts.list" },
   { key = "r", click = "Retry", to = "minga.hosts.list" },
   { key = "d", click = "Disconnect", to = "minga.hosts.list" },
+  { key = "/", click = "Filter", to = "minga.hosts.list", note = "Focus the query. Return keeps the filter. Esc clears it." },
   { key = "R", click = "Refresh", to = "minga.hosts.list" },
 ]
-notes = "Opening this list never contacts a host. Disconnect releases the client, not the server task."
+notes = "Opening this list never connects a host. Checking an online host can leave its status unavailable without disconnecting it. Disconnect releases the client, not the server task."
 
 [[scenario]]
 id = "minga.hosts.empty"
@@ -3053,9 +3054,9 @@ journey = "minga"
 title = "Remote sessions: checking"
 surfaces = ["sessions_sidebar"]
 states = ["pending"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = false
 list = true
 empty_state = "minga.remote_sessions.ready"
@@ -3070,9 +3071,9 @@ journey = "minga"
 title = "Remote sessions: empty result"
 surfaces = ["sessions_sidebar"]
 states = ["ready"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = false
 list = true
 empty_state = "minga.remote_sessions.ready"
@@ -3087,9 +3088,9 @@ journey = "minga"
 title = "Remote sessions: unavailable"
 surfaces = ["sessions_sidebar"]
 states = ["unavailable"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = false
 list = true
 empty_state = "minga.remote_sessions.ready"
@@ -3104,9 +3105,9 @@ journey = "minga"
 title = "Remote sessions: last known"
 surfaces = ["sessions_sidebar"]
 states = ["stale"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = false
 list = true
 empty_state = "minga.remote_sessions.ready"
@@ -3121,9 +3122,9 @@ journey = "minga"
 title = "Remote files: checking"
 surfaces = ["picker"]
 states = ["pending"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = true
 list = true
 empty_state = "minga.remote_files.ready"
@@ -3138,9 +3139,9 @@ journey = "minga"
 title = "Remote files: empty result"
 surfaces = ["picker"]
 states = ["ready"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = true
 list = true
 empty_state = "minga.remote_files.ready"
@@ -3155,9 +3156,9 @@ journey = "minga"
 title = "Remote files: unavailable"
 surfaces = ["picker"]
 states = ["unavailable"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = true
 list = true
 empty_state = "minga.remote_files.ready"
@@ -3172,9 +3173,9 @@ journey = "minga"
 title = "Remote files: last known"
 surfaces = ["picker"]
 states = ["stale"]
-frontends = ["macos"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Remote_Operation_States.dc.html" }
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
 transient = true
 list = true
 empty_state = "minga.remote_files.ready"

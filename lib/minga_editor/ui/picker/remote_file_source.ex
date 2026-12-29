@@ -27,7 +27,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
     status =
       if phase == :pending,
         do: Status.new(:checking, "Refreshing"),
-        else: Status.new(:error, "Last known")
+        else: Status.new(:neutral, "Last known")
 
     Enum.map(items, &%{&1 | id: {:retained, &1.id}, status: status})
   end
