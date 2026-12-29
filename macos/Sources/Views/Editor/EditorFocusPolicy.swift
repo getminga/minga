@@ -392,12 +392,18 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         clearActiveNativePanel()
         let focusedLocal = localTextField
         localTextFieldWantsFocus = false
-        if nativeModalDepth == 0,
-           let window = attachedWindow,
-           let focusedLocal,
-           hasFocus(focusedLocal, in: window) {
-            localTextField = nil
-            window.endEditing(for: focusedLocal)
+        if nativeModalDepth == 0, let window = attachedWindow {
+            if let focusedLocal, hasFocus(focusedLocal, in: window) {
+                localTextField = nil
+                window.endEditing(for: focusedLocal)
+            } else if decodedOwner?.responderKind == .editorView,
+                      NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder),
+                      let editorView, editorView.window === window {
+                applyingOwner = true
+                let applied = Self.applyFirstResponder(editorView, in: window)
+                applyingOwner = false
+                if applied { (editorView as? any EditorFocusReceiving)?.editorFocusDidApply() }
+            }
         }
         applyDecodedOwner()
     }
@@ -774,6 +780,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
             && PopoverCardView.isNativeDocumentResponder(window.firstResponder)
+        let nativeSelectionRetained = decodedOwner?.retainsNativeTextSelection == true
+            && NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder)
         return FocusResolution.resolve(
             committed: decodedOwner,
             lifecycle: FocusLifecycleState(
@@ -783,6 +791,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
                 windowIsKey: window.isKeyWindow || !window.isVisible,
                 nativeTextEditingActive: (editorView as? EditorNSView)?.hasMarkedText() == true
                     || (nativeTextEditingIsActive() && !alreadyFocused && !overlayFieldHandsOff && !hoverHandsOff)
+                    || nativeSelectionRetained
             )
         )
     }
