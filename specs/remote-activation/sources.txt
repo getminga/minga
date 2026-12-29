@@ -1,0 +1,13 @@
+lib/minga/buffer/process.ex
+lib/minga/cli.ex
+lib/minga/distribution/config.ex
+lib/minga/distribution/connection_manager.ex
+lib/minga/distribution/file.ex
+lib/minga/services/independent.ex
+lib/minga_editor/commands/buffer_management.ex
+lib/minga_editor/effect_scheduler.ex
+lib/minga_editor/handlers/event_dispatcher.ex
+lib/minga_editor/handlers/session_restore.ex
+lib/minga_editor/remote/session_client.ex
+lib/minga_editor/session/recovery.ex
+lib/minga_editor/state/remote.ex
