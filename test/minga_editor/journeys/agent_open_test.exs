@@ -715,6 +715,16 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
     assert is_nil(Traditional.State.agent(state.shell_runtime.state).pending_approval)
 
+    send_gui_action(ctx, {:execute_command, "toggle_file_tree"})
+    assert FocusOwner.derive(editor_state(ctx)).surface == :file_tree
+    returned = send_keys_sync(ctx, "<SPC>wl")
+    assert FocusOwner.derive(returned).surface == :agent
+    assert FocusOwner.buffer_edit_target(returned) == :none
+    send(ctx.editor, {:minga_input, {:paste_event, "after tree"}})
+    assert PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui) == "Remote draft"
+
+    generation = MingaEditor.State.FileTree.presentation_generation(returned.workspace.file_tree)
+    send_gui_action(ctx, {:execute_command, "tree_close:#{generation}"})
     source = send_keys_sync(ctx, "qiLocal <Esc>")
     assert FocusOwner.buffer_edit_target(source) == :document
     assert active_content(ctx) == "Local A file open before Agent starts"

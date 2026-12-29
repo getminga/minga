@@ -102,6 +102,36 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     assert ConnectionManager.current?(online)
   end
 
+  for phase <- [:scheduled, :reconnected] do
+    test "Disconnect from the last live row still wins when retry is #{phase}" do
+      entry = %{name: "desk", node: :"desk@127.0.0.1", cookie: :abcdefghijklmnopqrstuvwxyz123456}
+      {:ok, manager} = start_connection_manager([entry], start_events_registry())
+      connect(manager)
+      assert_receive {:remote_hosts, :dial, {:connected, displayed}}
+
+      send(manager, {:peer_result, displayed.name, displayed.attempt, :nodedown})
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+
+      if unquote(phase) == :reconnected do
+        send(manager, {:retry, retry.name, retry.attempt})
+
+        assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected, attempt: attempt}]}}
+                       when attempt != displayed.attempt
+      end
+
+      ConnectionManager.disconnect(displayed, manager)
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :disconnected} = offline]}}
+      send(manager, {:retry, retry.name, retry.attempt})
+      assert Call.call(manager, :connected_nodes) == [{"desk", entry.node, :disconnected}]
+      assert is_nil(retry_timer(manager, entry.name))
+
+      ConnectionManager.connect(offline, :new_demand, manager)
+      assert_receive {:remote_hosts, :new_demand, {:connected, fresh}}
+      ConnectionManager.disconnect(displayed, manager)
+      assert ConnectionManager.current?(fresh)
+    end
+  end
+
   test "status reads do not wait for an in-flight connect attempt" do
     test_pid = self()
     node = :"slow@127.0.0.1"
@@ -490,7 +520,53 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     refute_received {:closed, _}
   end
 
-  @spec start_connection_manager([Config.server_entry()], Minga.Events.registry()) :: {:ok, pid()}
+  @tag :tmp_dir
+  test "a dead or revoked grant cannot authorize a pane or block the next registry write", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "servers.exs")
+
+    entry = %{
+      name: "studio",
+      node: :"studio@127.0.0.1",
+      cookie: :abcdefghijklmnopqrstuvwxyz123456
+    }
+
+    assert :ok = Config.upsert(path, entry)
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         config_path: path,
+         events_registry: start_events_registry(),
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end}
+      )
+
+    ConnectionManager.lookup(:inventory, manager)
+    assert_receive {:remote_hosts, :inventory, {:ok, [offline]}}
+    pane = {:session, %{offer: 113}}
+    ConnectionManager.connect(offline, pane, manager)
+    assert_receive {:remote_hosts, ^pane, {:connected, online}}
+
+    assert {:ok, revoked} = ConnectionManager.reserve(online, {self(), 113}, self())
+    Minga.Distribution.AttachmentGrant.release(revoked)
+    refute ConnectionManager.accept(online, 113, revoked)
+
+    assert {:ok, {holder, _} = grant} = ConnectionManager.reserve(online, {self(), 113}, self())
+    monitor = Process.monitor(holder)
+    Process.exit(holder, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^holder, :killed}
+    assert :ok = Config.upsert(path, %{entry | node: :"moved@127.0.0.1"})
+    refute ConnectionManager.accept(online, 113, grant)
+
+    assert {:error, :destination_changed} =
+             ConnectionManager.reserve(online, {self(), 113}, self())
+
+    assert {:error, :not_authorized} = ConnectionManager.grant(entry, manager)
+  end
+
   test "the last canceled pane retires an unaccepted handshake, but not an accepted lease" do
     entry = %{
       name: "studio",
@@ -505,9 +581,10 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     ConnectionManager.connect(offline, pane, manager)
     assert_receive {:remote_hosts, ^pane, {:connected, provisional}}
     assert {:error, :not_authorized} = ConnectionManager.grant(entry, manager)
+    assert {:ok, canceled} = ConnectionManager.reserve(provisional, {self(), 101}, self())
     ConnectionManager.cancel(pane, manager)
     refute ConnectionManager.current?(provisional)
-    refute ConnectionManager.accept(provisional, 101)
+    refute ConnectionManager.accept(provisional, 101, canceled)
     assert_receive {:remote_hosts, :changed, {:ok, [%{status: :disconnected} = fresh]}}
     second = {:session, %{offer: 102}}
     third = {:session, %{offer: 103}}
@@ -515,7 +592,10 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     assert_receive {:remote_hosts, ^second, {:connected, online}}
     ConnectionManager.connect(online, third, manager)
     assert_receive {:remote_hosts, ^third, {:connected, ^online}}
-    assert ConnectionManager.accept(online, 102)
+    assert {:ok, grant} = ConnectionManager.reserve(online, {self(), 102}, self())
+    refute ConnectionManager.accept(online, 103, grant)
+    assert ConnectionManager.accept(online, 102, grant)
+    refute ConnectionManager.accept(online, 102, grant)
     ConnectionManager.cancel(third, manager)
     assert ConnectionManager.current?(online)
     assert {:ok, ^online} = ConnectionManager.grant(entry, manager)
@@ -578,6 +658,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     end
   end
 
+  @spec start_connection_manager([Config.server_entry()], Minga.Events.registry()) :: {:ok, pid()}
   defp start_connection_manager(servers, registry) do
     start_supervised(
       {ConnectionManager,

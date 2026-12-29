@@ -114,7 +114,7 @@ defmodule MingaEditor.Commands.RemoteHosts do
       {id,
        %{remote_session: %RemoteSession{retry_revision: ^revision, server_name: ^name} = remote}},
       acc ->
-        if pane_visible?(acc, id) and remote.endpoint == Atom.to_string(row.node),
+        if Conversations.mounted?(acc, id) and remote.endpoint == Atom.to_string(row.node),
           do: connect(acc, remote, row),
           else: acc
 

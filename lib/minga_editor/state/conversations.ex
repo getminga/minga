@@ -20,6 +20,30 @@ defmodule MingaEditor.State.Conversations do
   @spec fetch(EditorState.t(), Conversation.id()) :: {:ok, Conversation.t()} | :error
   def fetch(%EditorState{conversations: conversations}, id), do: Map.fetch(conversations, id)
 
+  @doc "A disconnected pane presents a transcript but never its retained composer."
+  @spec disconnected?(EditorState.t(), Conversation.id() | nil) :: boolean()
+  def disconnected?(state, id),
+    do: match?({:ok, %{remote_session: %{connection_status: :disconnected}}}, fetch(state, id))
+
+  @doc "Includes background tabs, but never a stale snapshot of the live workspace."
+  @spec mounted?(EditorState.t(), Conversation.id()) :: boolean()
+  def mounted?(state, id) do
+    Windows.find_conversation(state.workspace.windows, id) != nil or
+      in_background_tab?(MingaEditor.Shell.Runtime.traditional_tab_bar(state.shell_runtime), id)
+  end
+
+  defp in_background_tab?(nil, _id), do: false
+
+  defp in_background_tab?(%{tabs: tabs, active_id: active}, id) do
+    Enum.any?(tabs, fn
+      %{id: tab, context: %{windows: %Windows{} = windows}} when tab != active ->
+        Windows.find_conversation(windows, id) != nil
+
+      _ ->
+        false
+    end)
+  end
+
   @doc "The conversation `step` places from `id` in the order they were opened, wrapping at either end."
   @spec neighbor(EditorState.t(), Conversation.id(), 1 | -1) :: Conversation.id()
   def neighbor(%EditorState{conversations: conversations}, id, step) do

@@ -8,6 +8,7 @@ defmodule Minga.Distribution.ConnectionManager do
 
   use GenServer
 
+  alias Minga.Distribution.AttachmentGrant
   alias Minga.Distribution.Config
   alias Minga.Distribution.Events.NodeConnectedEvent
   alias Minga.Distribution.Events.NodeDisconnectedEvent
@@ -74,6 +75,7 @@ defmodule Minga.Distribution.ConnectionManager do
           node_to_server: %{node() => String.t()},
           events_registry: Minga.Events.registry(),
           ops: Peer.operations(),
+          source: Config.source(),
           timeout: pos_integer(),
           startup: Task.t() | nil,
           starters: [GenServer.from()],
@@ -118,38 +120,45 @@ defmodule Minga.Distribution.ConnectionManager do
   @spec cancel(term(), GenServer.server()) :: :ok
   def cancel(tag, manager), do: GenServer.cast(manager, {:cancel, {self(), tag}})
 
-  @doc "Checks the current registry after the broker wait, in the attachment worker."
-  @spec revalidate(destination()) :: :ok | {:error, :destination_changed}
-  def revalidate(row) do
-    if Minga.SafeMode.active?() do
-      {:error, :destination_changed}
+  @doc "Reserves a single handoff under the registry fence, off both owner mailboxes."
+  @spec reserve(destination(), {pid(), pos_integer()}, pid()) ::
+          {:ok, AttachmentGrant.t()} | {:error, term()}
+  def reserve(row, client, driver) do
+    with false <- Minga.SafeMode.active?(),
+         {:ok, source, check} <- GenServer.call(row.owner, {:registry_check, row, client}) do
+      AttachmentGrant.acquire(source, check, {row, client}, driver)
     else
-      case GenServer.call(row.owner, {:registry_check, row}) do
-        {:ok, check} -> check.()
-        :stale -> {:error, :destination_changed}
-      end
+      _ -> {:error, :destination_changed}
     end
   catch
     :exit, _ -> {:error, :destination_changed}
   end
 
-  @doc "Accepts the provisional connection only after the requesting pane has acquired its driver."
-  @spec accept(destination(), pos_integer()) :: boolean()
-  def accept(row, offer) do
-    not Minga.SafeMode.active?() and GenServer.call(row.owner, {:accept, row, {self(), offer}})
+  @doc "Consumes the exact staged offer, never a queued observation about the registry."
+  @spec accept(destination(), pos_integer(), AttachmentGrant.t()) :: boolean()
+  def accept(row, offer, grant) do
+    not Minga.SafeMode.active?() and GenServer.call(row.owner, {:accept, row, offer, grant})
   catch
     :exit, _ -> false
   end
 
-  @doc "Checks a freshly resolved private entry against the exact live, accepted lease."
+  @doc "Checks a private entry and the live, accepted lease in the calling remote worker."
   @spec grant(Config.server_entry(), GenServer.server()) ::
           {:ok, destination()} | {:error, :not_authorized}
   def grant(entry, manager \\ __MODULE__) do
-    if Minga.SafeMode.active?(),
-      do: {:error, :not_authorized},
-      else: GenServer.call(manager, {:grant, entry})
+    with false <- Minga.SafeMode.active?(),
+         {:ok, row, source, load} <- GenServer.call(manager, {:grant, entry}),
+         :ok <- Config.with_registry_lock(source, fn _ -> verify_grant(row, load, entry) end) do
+      {:ok, row}
+    else
+      _ -> {:error, :not_authorized}
+    end
   catch
     :exit, _ -> {:error, :not_authorized}
+  end
+
+  defp verify_grant(row, load, entry) do
+    with :ok <- check_entry(load, entry), true <- current?(row), do: :ok
   end
 
   @doc "Starts the connection manager."
@@ -325,11 +334,12 @@ defmodule Minga.Distribution.ConnectionManager do
     injected = Keyword.has_key?(opts, :connect_fun)
     entries = Keyword.get(opts, :servers, [])
 
-    load =
+    {source, load} =
       cond do
-        Keyword.has_key?(opts, :servers) -> fn -> {:ok, entries} end
-        path = opts[:config_path] -> fn -> Config.load(path) end
-        true -> &Config.load/0
+        Keyword.has_key?(opts, :servers) -> {:memory, fn -> {:ok, entries} end}
+        path = opts[:config_path] -> {path, fn -> Config.load(path) end}
+        Keyword.has_key?(opts, :load_fun) -> {:memory, opts[:load_fun]}
+        true -> {:default, &Config.load/0}
       end
 
     ops = %{
@@ -362,6 +372,7 @@ defmodule Minga.Distribution.ConnectionManager do
       servers: %{},
       node_to_server: %{},
       ops: ops,
+      source: source,
       events_registry: Keyword.get(opts, :events_registry, Minga.Events.default_registry()),
       timeout: Keyword.get(opts, :timeout, 15_000),
       startup: nil,
@@ -396,29 +407,31 @@ defmodule Minga.Distribution.ConnectionManager do
 
     if same?(host, entry) and host.confirmed? and host.status == :connected and
          Process.alive?(host.lease) do
-      {:reply, {:ok, destination(entry.name, host)}, state}
+      {:reply, {:ok, destination(entry.name, host), state.source, state.ops.load}, state}
     else
       {:reply, {:error, :not_authorized}, state}
     end
   end
 
-  def handle_call({:registry_check, row}, _from, state) do
+  def handle_call({:registry_check, row, client}, _from, state) do
     host = state.servers[row.name]
 
-    if live?(host, row) do
+    if live?(host, row) and MapSet.member?(host.pending, client) do
       load = sensitive(state.ops.load)
       entry = %{name: row.name, node: host.node, cookie: host.cookie}
 
-      {:reply, {:ok, fn -> check_entry(load, entry) end}, state}
+      {:reply, {:ok, state.source, fn -> check_entry(load, entry) end}, state}
     else
       {:reply, :stale, state}
     end
   end
 
-  def handle_call({:accept, row, client}, _from, state) do
+  def handle_call({:accept, row, offer, grant}, {editor, _}, state) do
     host = state.servers[row.name]
+    client = {editor, offer}
 
-    if live?(host, row) and MapSet.member?(host.pending, client) do
+    if live?(host, row) and MapSet.member?(host.pending, client) and
+         AttachmentGrant.consume(grant, {row, client}) do
       accepted = %{host | confirmed?: true, pending: MapSet.delete(host.pending, client)}
       {:reply, true, put_server(state, row.name, accepted)}
     else
@@ -533,7 +546,9 @@ defmodule Minga.Distribution.ConnectionManager do
 
   def handle_cast({:disconnect, row}, state) do
     case state.servers[row.name] do
-      %{attempt: attempt} = host when attempt == row.attempt ->
+      %{revision: revision} = host
+      when row.owner == self() and revision == row.revision and
+             (host.attempt == row.attempt or row.status == :connected) ->
         retire(state, row.name, host, :disconnected)
         {:noreply, publish(state, row.name, new_host(host))}
 
@@ -855,7 +870,9 @@ defmodule Minga.Distribution.ConnectionManager do
     do: failed(state, name, host, :failed, :unreachable)
 
   defp lost(state, name, host) do
-    retry = new_host(host)
+    # An automatic retry is a new dial, not new consent. A Disconnect
+    # clicked on the last live row must still withdraw this same grant.
+    retry = %{new_host(host) | revision: host.revision}
     retire(state, name, host, :nodedown, retry.revision)
     timer = Process.send_after(self(), {:retry, name, retry.attempt}, backoff_ms(0))
     publish(state, name, %{retry | status: :reconnecting, retry_timer: timer, confirmed?: true})

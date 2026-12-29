@@ -310,6 +310,9 @@ defmodule Minga.Remote.CLI do
   defp format_error({kind, _} = reason) when kind in [:malformed_config, :unreadable_config],
     do: Minga.Distribution.Config.message(reason)
 
+  defp format_error(:registry_busy),
+    do: "Cannot lock servers.exs. Check directory permissions and retry."
+
   defp format_error(:safe_mode), do: Minga.Distribution.Config.message(:safe_mode)
   defp format_error(:invalid_url), do: "expected ssh://[user@]host[:port][/path]"
   defp format_error(:missing_path), do: "remote session URL requires a server-side path"

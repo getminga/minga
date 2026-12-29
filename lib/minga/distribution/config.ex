@@ -10,6 +10,10 @@ defmodule Minga.Distribution.Config do
       ]
   """
 
+  alias Exqlite.Sqlite3
+
+  @type source :: :default | :memory | String.t()
+
   @type server_entry :: %{
           name: String.t(),
           node: node(),
@@ -106,11 +110,42 @@ defmodule Minga.Distribution.Config do
   @doc "Atomically inserts or updates a host entry in `path` with mode `0600` without clobbering existing hosts."
   @spec upsert(String.t(), server_entry()) :: :ok | {:error, term()}
   def upsert(path, entry) when is_binary(path) do
-    with {:ok, normalized_entry} <- validate_single_entry(entry) do
-      lock_id = {{__MODULE__, :upsert, Path.expand(path)}, self()}
+    with {:ok, normalized_entry} <- validate_single_entry(entry),
+         false <- Minga.SafeMode.active?(),
+         :ok <- File.mkdir_p(Path.dirname(path)) do
+      with_registry_lock(path, fn _ -> upsert_locked(path, normalized_entry) end)
+    else
+      true -> {:error, :safe_mode}
+      error -> error
+    end
+  end
 
-      # shortcut: :global.trans serializes read-modify-write within one BEAM node; cross-OS-process locking is out of scope for onboarding
-      :global.trans(lock_id, fn -> upsert_locked(path, normalized_entry) end, [node()])
+  @doc """
+  Orders final authorization against supported writes, including from other VMs.
+  Only explicit workers and writers enter this fence. Ordinary reads never need
+  write permission. The sibling is stable across rename and stores no host data.
+  """
+  @spec with_registry_lock(source(), (term() -> result)) :: result | {:error, :registry_busy}
+        when result: var
+  def with_registry_lock(:memory, action), do: action.(nil)
+  def with_registry_lock(:default, action), do: with_registry_lock(default_path(), action)
+
+  def with_registry_lock(path, action) when is_binary(path) do
+    case Sqlite3.open(path <> ".lock") do
+      {:ok, db} ->
+        try do
+          with :ok <- Sqlite3.set_busy_timeout(db, 3_000),
+               :ok <- Sqlite3.execute(db, "BEGIN EXCLUSIVE") do
+            action.(db)
+          else
+            _ -> {:error, :registry_busy}
+          end
+        after
+          Sqlite3.close(db)
+        end
+
+      {:error, _} ->
+        {:error, :registry_busy}
     end
   end
 
@@ -156,11 +191,9 @@ defmodule Minga.Distribution.Config do
 
   @spec write_atomic_private(String.t(), String.t()) :: :ok | {:error, term()}
   defp write_atomic_private(path, content) do
-    dir = Path.dirname(path)
-    tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+    tmp = "#{path}.#{System.pid()}.#{System.unique_integer([:positive])}.tmp"
 
-    with :ok <- File.mkdir_p(dir),
-         :ok <- File.write(tmp, ""),
+    with :ok <- File.write(tmp, ""),
          :ok <- File.chmod(tmp, 0o600),
          :ok <- File.write(tmp, content),
          :ok <- File.rename(tmp, path) do

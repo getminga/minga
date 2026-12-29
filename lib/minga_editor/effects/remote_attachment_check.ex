@@ -9,17 +9,24 @@ defmodule MingaEditor.Effects.RemoteAttachmentCheck do
   alias MingaEditor.State
   alias MingaEditor.State.Remote
 
-  @enforce_keys [:row]
-  defstruct [:row]
+  @enforce_keys [:row, :client, :driver]
+  defstruct @enforce_keys
 
-  @type t :: %__MODULE__{row: ConnectionManager.destination()}
+  @type t :: %__MODULE__{
+          row: ConnectionManager.destination(),
+          client: {pid(), pos_integer()},
+          driver: pid()
+        }
 
   @spec schedule(State.t(), Outcome.t(), ConnectionManager.destination()) ::
           {:ok, State.t()} | :error
   def schedule(state, candidate, row) do
+    {:completed, {%{remote_driver: %{pid: driver}}, _}} = candidate.value
+    client = {self(), candidate.request.effect.activation.offer}
+
     request =
       Request.new(
-        %__MODULE__{row: row},
+        %__MODULE__{row: row, client: client, driver: driver},
         {:confirm, candidate.request.resource},
         Policy.latest_wins(),
         timeout_ms: 5_000
@@ -37,10 +44,9 @@ defmodule MingaEditor.Effects.RemoteAttachmentCheck do
   end
 
   @impl true
-  @spec run(t()) :: {:ok, :current} | {:error, :destination_changed}
-  def run(%__MODULE__{row: row}) do
-    with :ok <- ConnectionManager.revalidate(row), do: {:ok, :current}
-  end
+  @spec run(t()) :: {:ok, Minga.Distribution.AttachmentGrant.t()} | {:error, term()}
+  def run(%__MODULE__{row: row, client: client, driver: driver}),
+    do: ConnectionManager.reserve(row, client, driver)
 
   @impl true
   @spec apply(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}
@@ -49,8 +55,7 @@ defmodule MingaEditor.Effects.RemoteAttachmentCheck do
       {candidate, remote} = Remote.take_confirmation(state.remote, outcome.request.id)
       state = %{state | remote: remote}
 
-      {ConversationRestore.confirm(state, candidate, outcome.value == {:completed, :current}),
-       outcome}
+      {ConversationRestore.confirm(state, candidate, outcome.value), outcome}
     else
       {state, outcome}
     end

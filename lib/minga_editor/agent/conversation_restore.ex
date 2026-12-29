@@ -605,7 +605,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
     case check do
       {:ok, pending} -> {pending, outcome}
-      :error -> {confirm(state, outcome, false), outcome}
+      :error -> {confirm(state, outcome, {:failed, :unavailable}), outcome}
     end
   end
 
@@ -638,18 +638,22 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
   defp await_authority(state, from, _), do: terminal_reply(state, from, {:error, :unavailable})
 
-  defp fail_activation(state, nil), do: state
+  defp fail_activation(state, remote, reason \\ :unavailable)
+  defp fail_activation(state, nil, _reason), do: state
 
-  defp fail_activation(state, %RemoteSession{activation: {:attaching, row}} = remote) do
+  defp fail_activation(state, %RemoteSession{activation: {:attaching, row}} = remote, reason) do
     ConnectionManager.cancel({:session, remote}, row.owner)
 
     Conversations.update(state, remote.session_id, fn
       %Conversation{remote_session: ^remote} = entry ->
-        failure =
-          RemoteSession.activation(
-            remote,
-            {:failed, "Session #{remote.session_id} is unavailable on #{remote.server_name}."}
-          )
+        message =
+          case reason do
+            :registry_busy -> "Cannot lock servers.exs. Check directory permissions and retry."
+            :destination_changed -> "Check the destination in Remote Hosts and retry."
+            _ -> "Session #{remote.session_id} is unavailable on #{remote.server_name}."
+          end
+
+        failure = RemoteSession.activation(remote, {:failed, message})
 
         Conversation.set_remote_session(entry, failure)
 
@@ -659,16 +663,23 @@ defmodule MingaEditor.Agent.ConversationRestore do
   end
 
   @doc "Adopts only the driver still staged for this pane after the fresh registry check."
-  @spec confirm(State.t(), Outcome.t(), boolean()) :: State.t()
-  def confirm(state, %Outcome{value: {:completed, attachment}} = outcome, verified?) do
+  @spec confirm(State.t(), Outcome.t(), Outcome.value()) :: State.t()
+  def confirm(state, %Outcome{value: {:completed, attachment}} = outcome, result) do
     %RemoteSession{activation: {:attaching, row}} = remote = outcome.request.effect.activation
 
     updated =
-      if verified? and current_candidate?(state, remote, outcome.request, attachment) and
-           ConnectionManager.accept(row, remote.offer) do
+      with {:completed, grant} <- result,
+           true <- current_candidate?(state, remote, outcome.request, attachment),
+           true <- ConnectionManager.accept(row, remote.offer, grant) do
         state |> register(attachment) |> present(attachment)
       else
-        fail_activation(state, remote)
+        false ->
+          {:completed, grant} = result
+          Minga.Distribution.AttachmentGrant.release(grant)
+          fail_activation(state, remote, :destination_changed)
+
+        {_, reason} ->
+          fail_activation(state, remote, reason)
       end
 
     SessionClient.finish_attachment(updated, outcome)
@@ -676,6 +687,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
   defp current_candidate?(state, remote, request, attachment) do
     match?({:ok, %{remote_session: ^remote}}, Conversations.fetch(state, remote.session_id)) and
+      Conversations.mounted?(state, remote.session_id) and
       current_attachment?(state, request, attachment)
   end
 
