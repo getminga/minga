@@ -43,20 +43,24 @@ struct AgentTranscriptCopyTests {
         fixture.window.update()
         #expect(fixture.window.firstResponder === targetView)
 
-        // Blocking overlays (picker, search, prompt, act menu) immediately reclaim focus.
-        let blockingOwners: [Wire.FocusOwner] = [
-            Wire.FocusOwner(responder: 0, surface: Wire.FocusOwner.actMenuSurface, windowID: 1, generation: 3),
-            Wire.FocusOwner(responder: 0, surface: Wire.FocusOwner.promptSurface, windowID: 1, generation: 4),
+        // Non-chat surfaces (editor, file tree, drawers) and blocking overlays immediately reclaim focus.
+        let handoffOwners: [Wire.FocusOwner] = [
+            Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 3),
+            Wire.FocusOwner(responder: 0, surface: 1, windowID: 1, generation: 4),
+            Wire.FocusOwner(responder: 0, surface: Wire.FocusOwner.tasksSurface, windowID: 1, generation: 5),
+            Wire.FocusOwner(responder: 0, surface: Wire.FocusOwner.actMenuSurface, windowID: 1, generation: 6),
+            Wire.FocusOwner(responder: 0, surface: Wire.FocusOwner.promptSurface, windowID: 1, generation: 7),
         ]
-        for blocking in blockingOwners {
+        for (index, owner) in handoffOwners.enumerated() {
+            fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: UInt32(10 + index)))
             _ = try await selectTranscriptText(in: fixture)
             #expect(fixture.window.firstResponder === targetView)
-            fixture.policy.focusOwnerDidChange(blocking)
-            #expect(fixture.window.firstResponder === fixture.editor)
+            fixture.policy.focusOwnerDidChange(owner)
+            #expect(fixture.window.firstResponder === fixture.editor, "surface \(owner.surface) must reclaim focus from transcript selection")
         }
 
         // Clicking back into the editor or composer returns focus to EditorNSView so editor Cmd+C works again.
-        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: 5))
+        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: 20))
         _ = try await selectTranscriptText(in: fixture)
         #expect(fixture.window.firstResponder === targetView)
         fixture.policy.pointerReturnedToEditor()
@@ -75,6 +79,55 @@ struct AgentTranscriptCopyTests {
             fallbackCount += 1
         }
         #expect(fallbackCount == 1)
+    }
+
+    @Test("Deselecting transcript text or pressing Escape or ordinary typing keys returns focus to the editor while Cmd+C yields")
+    func transcriptSelectionReleasesOnKeyAndDeselect() async throws {
+        let scope = try await FocusTestApplicationScope("transcript_copy_release")
+        defer { scope.close() }
+
+        let fixture = try await makeFixture(scenario: .idlePlain, scope: scope)
+        defer { fixture.close() }
+
+        // Deselecting with a single click releases first responder back to the editor.
+        let targetView = try await selectTranscriptText(in: fixture)
+        #expect(fixture.window.firstResponder === targetView)
+        let rect = targetView.convert(targetView.bounds, to: nil)
+        let clearPoint = NSPoint(x: rect.minX + 6, y: rect.midY)
+        let now = ProcessInfo.processInfo.systemUptime
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: clearPoint, modifierFlags: [], timestamp: now, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 30, clickCount: 1, pressure: 1)))
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: clearPoint, modifierFlags: [], timestamp: now + 0.02, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 31, clickCount: 1, pressure: 0)))
+        fixture.window.update()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(fixture.window.firstResponder === fixture.editor)
+
+        // Cmd+C yields without reclaiming focus so Edit > Copy handles the selection.
+        _ = try await selectTranscriptText(in: fixture)
+        #expect(fixture.window.firstResponder === targetView)
+        let cmdC = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.window.windowNumber,
+            context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
+        ))
+        #expect(fixture.policy.routeNativeSelectionKeyEvent(cmdC) === cmdC)
+        #expect(fixture.window.firstResponder === targetView)
+        #expect(fixture.editor.receivedKeys.isEmpty)
+
+        // Escape and ordinary keys (i, j, k, space) immediately return focus to the editor and forward the key event.
+        let keys: [(String, UInt16)] = [("\u{1b}", 53), ("i", 34), ("j", 38), ("k", 40), (" ", 49)]
+        for (chars, keyCode) in keys {
+            _ = try await selectTranscriptText(in: fixture)
+            #expect(fixture.window.firstResponder === targetView)
+            fixture.editor.receivedKeys.removeAll()
+            let keyEvent = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.window.windowNumber,
+                context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
+            ))
+            #expect(fixture.policy.routeNativeSelectionKeyEvent(keyEvent) == nil)
+            #expect(fixture.window.firstResponder === fixture.editor)
+            #expect(fixture.editor.receivedKeys.map(\.keyCode) == [keyCode])
+        }
     }
 
     private enum Scenario {
@@ -170,18 +223,22 @@ struct AgentTranscriptCopyTests {
         #expect(shortcutCopied != "CMD-C-SEED")
         #expect(encoderActions.withLock { $0.isEmpty })
 
-        // Single-clicking to clear the selection disables Copy and never falls back to overwrite the clipboard.
+        // Single-clicking to clear the selection releases focus back to the editor.
         let clearPoint = NSPoint(x: rect.minX + 6, y: rect.midY)
         let now = ProcessInfo.processInfo.systemUptime
         fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: clearPoint, modifierFlags: [], timestamp: now, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 20, clickCount: 1, pressure: 1)))
         fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: clearPoint, modifierFlags: [], timestamp: now + 0.02, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 21, clickCount: 1, pressure: 0)))
+        fixture.window.update()
         try await Task.sleep(for: .milliseconds(30))
 
-        #expect(!NativeMenuTextRouter.isAvailable(.copy, encoder: encoder, startupResponder: nil))
+        #expect(fixture.window.firstResponder === fixture.editor)
+        #expect(!NativeMenuTextRouter.isAvailable(.copy, encoder: nil, responder: targetView) { selector, responder in
+            NSApp.target(forAction: selector, to: responder, from: nil)
+        })
         pasteboard.clearContents()
         pasteboard.setString("EMPTY-SELECTION-SEED", forType: .string)
-        NativeMenuTextRouter.perform(.copy, encoder: encoder, startupResponder: nil) { _ in
-            Issue.record("Empty transcript selection Cmd+C must not fall back to the BEAM editor copy command")
+        NativeMenuTextRouter.perform(.copy, encoder: encoder, fallbackAllowed: false, startupResponder: nil) { _ in
+            Issue.record("Disallowed empty-selection Copy must not fall back")
         }
         #expect(pasteboard.string(forType: .string) == "EMPTY-SELECTION-SEED")
         #expect(encoderActions.withLock { $0.isEmpty })
@@ -300,6 +357,10 @@ struct AgentTranscriptCopyTests {
     }
 
     private final class DummyEditorView: NSView {
+        var receivedKeys: [NSEvent] = []
         override var acceptsFirstResponder: Bool { true }
+        override func keyDown(with event: NSEvent) {
+            receivedKeys.append(event)
+        }
     }
 }

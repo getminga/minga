@@ -343,6 +343,6 @@ public extension Wire.FocusOwner {
     /// An unfocused hover leaves keyboard ownership in the editor. A focused hover still routes through the editor view.
     var retainsNativeHoverSelection: Bool { responderKind == .editorView && (surface == 0 || surface == 12) }
 
-    /// Non-overlay editor surfaces retain a read-only native text selection (such as SwiftUI `.textSelection(.enabled)`) until focus changes or the pointer returns to the editor.
-    var retainsNativeTextSelection: Bool { responderKind == .editorView && !ownsBlockingOverlay }
+    /// Agent chat (and its subagent peek) retains a read-only native text selection while a copyable selection exists, until focus moves to another surface or the pointer returns to the editor.
+    var retainsNativeTextSelection: Bool { responderKind == .editorView && ownsAgentConversation }
 }

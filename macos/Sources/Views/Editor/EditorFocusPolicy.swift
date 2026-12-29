@@ -24,6 +24,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var deferredReclaimTask: Task<Void, Never>?
     private var windowEventMonitor: Any?
     private var nativeModalDepth = 0
+    private var leftMouseDownActive = false
     private var presentationFocusRequested = false
     private var firstResponderEventCount = 0
     package let focusOwnerState: FocusOwnerState
@@ -365,6 +366,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         removeWindowEventMonitor()
         attachedWindow = nil
         activeNativePanel = nil
+        leftMouseDownActive = false
         presentationFocusRequested = false
     }
 
@@ -501,6 +503,28 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         else { return false }
         applyDecodedOwner()
         return decodedResponderHasFocus()
+    }
+
+    /// Returns focus from a read-only native text selection to the editor on Escape or ordinary keys so Vim/CUA typing never gets trapped.
+    package func routeNativeSelectionKeyEvent(_ event: NSEvent) -> NSEvent? {
+        guard nativeModalDepth == 0,
+              event.type == .keyDown,
+              let window = attachedWindow,
+              event.windowNumber == window.windowNumber,
+              decodedOwner?.retainsNativeTextSelection == true,
+              NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder),
+              !shouldYieldShortcut(event),
+              let editorView, editorView.window === window
+        else {
+            return event
+        }
+        leftMouseDownActive = false
+        applyingOwner = true
+        let applied = Self.applyFirstResponder(editorView, in: window)
+        applyingOwner = false
+        if applied { (editorView as? any EditorFocusReceiving)?.editorFocusDidApply() }
+        editorView.keyDown(with: event)
+        return nil
     }
 
     /// Routes one overlay event through the editor's existing responder methods when policy permits.
@@ -764,6 +788,13 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         focusOwnerState.publishPromptSuspended(!composing)
     }
 
+    private func hasAvailableNativeCopySelection(_ responder: NSResponder?) -> Bool {
+        guard let responder else { return false }
+        return NativeTextCommandRouter.isAvailable(.copy, to: responder) { selector, target in
+            NSApp.target(forAction: selector, to: target, from: nil)
+        }
+    }
+
     private func resolvedKind(in window: NSWindow) -> Wire.FocusOwner.Responder? {
         let alreadyFocused = responderForDecodedOwner().map { hasFocus($0, in: window) } ?? false
         // A mounted picker or search toolbar field (Find or Replace) can hand focus to the Act menu.
@@ -780,8 +811,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
             && PopoverCardView.isNativeDocumentResponder(window.firstResponder)
+        let dragInProgress = leftMouseDownActive || (NSEvent.pressedMouseButtons & 1) != 0
         let nativeSelectionRetained = decodedOwner?.retainsNativeTextSelection == true
             && NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder)
+            && (dragInProgress || hasAvailableNativeCopySelection(window.firstResponder))
         return FocusResolution.resolve(
             committed: decodedOwner,
             lifecycle: FocusLifecycleState(
@@ -811,9 +844,31 @@ package final class EditorFocusPolicy: EditorFocusControlling {
                    self.handleModalKeyDown(event) {
                     return nil
                 }
-                return self.routeAgentOverlayEvent(event)
+                guard let forwarded = self.routeNativeSelectionKeyEvent(event) else {
+                    return nil
+                }
+                return self.routeAgentOverlayEvent(forwarded)
             case .keyUp, .flagsChanged:
                 return self.routeAgentOverlayEvent(event)
+            case .leftMouseDown:
+                if let window = self.attachedWindow, event.window === window {
+                    self.leftMouseDownActive = true
+                    if editorView?.window === window {
+                        editorView?.retireEarlyKeyOffer()
+                    }
+                }
+                return event
+            case .leftMouseUp:
+                if let window = self.attachedWindow, event.window === window {
+                    self.leftMouseDownActive = false
+                    if NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder) {
+                        self.scheduleDeferredReclaim()
+                    }
+                    if editorView?.window === window {
+                        editorView?.retireEarlyKeyOffer()
+                    }
+                }
+                return event
             default:
                 // Native chrome shares this window but does not call the editor's mouse handlers.
                 // Fence real pointer input before either surface can emit unsequenced work.

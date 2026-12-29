@@ -28,6 +28,7 @@ ORDINARY_TARGET = "MingaTests"
 HOSTED_TARGET = "MingaHostedTests"
 POLICY = "EditorFocusPolicyTests"
 REPLAY = "FocusReplayWindowTests"
+TRANSCRIPT_COPY = "AgentTranscriptCopyTests"
 ALLOWED_PLAN_TARGETS = {ORDINARY_TARGET, HOSTED_TARGET}
 BARE_ACTIONS = {"ordinary", "isolated-layout"}
 # These suites stay within their own test state and mounted views without taking application focus or touching the system clipboard.
@@ -43,7 +44,16 @@ PACKAGE_TEST_SUITES = {
     "Render performance comparator", "Semantic Protocol Types", "Core committed state",
     "Inbound framer and settlement", "Prepared packets", "MingaRustCore integration",
 }
-SUITE_NAMES = {POLICY: "Editor focus policy", REPLAY: "Focus corpus in a production window"}
+SUITE_NAMES = {
+    POLICY: "Editor focus policy",
+    REPLAY: "Focus corpus in a production window",
+    TRANSCRIPT_COPY: "Agent transcript copy routing",
+}
+TRANSCRIPT_COPY_FUNCTIONS = {
+    "transcriptCopyMatchesContextMenu",
+    "transcriptSelectionHandsOffCleanly",
+    "transcriptSelectionReleasesOnKeyAndDeselect",
+}
 REPLAY_CASES = {
     "picker_open_close", "search_open_close", "rename_confirm", "rename_cancel",
     "agent_toggle", "reattach_keyframe", "hover_and_empty",
@@ -133,7 +143,7 @@ def validate_action(name, summary, tests, log, exit_code):
             if missing := PACKAGE_TEST_SUITES - passed_suites:
                 errors.append(f"Missing passed Swift package suites: {sorted(missing)}")
         label = "Ordinary" if name == "ordinary" else "Isolated layout"
-        if any(belongs_to(ancestors, suite) for _, ancestors in nodes for suite in (POLICY, REPLAY)):
+        if any(belongs_to(ancestors, suite) for _, ancestors in nodes for suite in (POLICY, REPLAY, TRANSCRIPT_COPY)):
             errors.append(f"{label} action included an isolated focus suite")
         if any(HOSTED_TARGET in node_text(node) for _, ancestors in nodes for node in ancestors):
             errors.append(f"{label} action included MingaHostedTests")
@@ -141,13 +151,19 @@ def validate_action(name, summary, tests, log, exit_code):
             errors.append(f"{label} action launched a focus application scope")
         return errors, pids
 
-    suite = POLICY if name == "focus-policy" else REPLAY
+    hosted_suites = {
+        "focus-policy": POLICY,
+        "focus-replay": REPLAY,
+        "transcript-copy": TRANSCRIPT_COPY,
+    }
+    suite = hosted_suites[name]
     selected = [node for node, ancestors in nodes if belongs_to(ancestors, suite)]
     if not selected:
         errors.append(f"Selected suite was not enumerated: {suite}")
-    other = REPLAY if suite == POLICY else POLICY
-    if any(belongs_to(ancestors, other) for _, ancestors in nodes):
-        errors.append(f"Focus action included the other isolated suite: {other}")
+    others = set(hosted_suites.values()) - {suite}
+    for other in sorted(others):
+        if any(belongs_to(ancestors, other) for _, ancestors in nodes):
+            errors.append(f"Focus action included the other isolated suite: {other}")
     if any(
         node.get("name") == ORDINARY_TARGET or f"{ORDINARY_TARGET}/" in node_text(node)
         for node, _ in nodes
@@ -170,6 +186,16 @@ def validate_action(name, summary, tests, log, exit_code):
                 errors.append("Policy contains an unrelated execution identifier: " + node_text(node))
         if observed != POLICY_FUNCTIONS:
             errors.append(f"Policy requires every own passed function; missing={sorted(POLICY_FUNCTIONS - observed)}, unexpected={sorted(observed - POLICY_FUNCTIONS)}")
+    elif suite == TRANSCRIPT_COPY:
+        observed = set()
+        for node in passed:
+            match = re.search(r"(?:^|/)AgentTranscriptCopyTests/([A-Za-z0-9_]+)\(\)$", node.get("nodeIdentifier", ""))
+            if node.get("nodeType") == "Test Case" and match:
+                observed.add(match.group(1))
+            elif node.get("nodeType") == "Test Case":
+                errors.append("Transcript copy contains an unrelated execution identifier: " + node_text(node))
+        if observed != TRANSCRIPT_COPY_FUNCTIONS:
+            errors.append(f"Transcript copy requires every own passed function; missing={sorted(TRANSCRIPT_COPY_FUNCTIONS - observed)}, unexpected={sorted(observed - TRANSCRIPT_COPY_FUNCTIONS)}")
     else:
         enumerated = any("corpusIsEnumerated" in node_text(node) or "focus scenarios are enumerated for both consumers" in node_text(node) for node in passed)
         replayed = any("replay(" in node_text(node) or "same shared frames establish responder and AX identity" in node_text(node) for node in passed)
@@ -419,12 +445,15 @@ def prepare_unit_build(common, products, run, cwd):
             ordinary_path = run / "ordinary.xctestrun"
             layout_path = run / "isolated-layout.xctestrun"
             policy_path = run / "focus-policy.xctestrun"
+            transcript_copy_path = run / "transcript-copy.xctestrun"
             pin_ordinary_plan(plan, products, ordinary_path)
             pin_ordinary_plan(plan, products, layout_path, parallel=True)
             policy_plan = pin_focus_plan(plan, products, policy_path, POLICY)
+            pin_focus_plan(plan, products, transcript_copy_path, TRANSCRIPT_COPY)
             receipt["ordinary_plan"] = str(ordinary_path.relative_to(run.parent))
             receipt["isolated_layout_plan"] = str(layout_path.relative_to(run.parent))
             receipt["policy_plan"] = str(policy_path.relative_to(run.parent))
+            receipt["transcript_copy_plan"] = str(transcript_copy_path.relative_to(run.parent))
     except (ValueError, OSError) as error:
         errors.append(str(error))
     return settings, receipt, errors, policy_plan
@@ -866,7 +895,7 @@ def save_results(output, actions, started, build_receipt=None):
     geometry_ready = geometry.get("summary") is None and geometry.get("tests") is None and all(
         geometry.get(key) == list(GEOMETRY_WIDTHS) for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths")
     )
-    required_actions = BARE_ACTIONS | {"focus-policy", "focus-replay", "approval-geometry"}
+    required_actions = BARE_ACTIONS | {"focus-policy", "focus-replay", "transcript-copy", "approval-geometry"}
     result = {
         "actions": actions,
         "total_passed_tests": total("passedTests"),
@@ -1055,6 +1084,7 @@ def main():
         ],
         [("focus-policy", [f"-only-testing:{HOSTED_TARGET}/{POLICY}"])],
         [("focus-replay", [f"-only-testing:{HOSTED_TARGET}/{REPLAY}"])],
+        [("transcript-copy", [f"-only-testing:{HOSTED_TARGET}/{TRANSCRIPT_COPY}"])],
     ]
     started = time.monotonic()
     actions = []
