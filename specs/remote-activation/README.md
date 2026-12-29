@@ -25,7 +25,7 @@ The additional configurations check separate bounds, not the cross product of al
 | `RemoteActivation.cfg` | 218,566 | All bounded local and activation orders, including silence before and after dialing. |
 | `checks/success.cfg` | 17 | A scheduled path through those same actions: deadline on A, physical cleanup, retry A, successful dial and attachment of session `one`. Only this witness schedules replies. It must reach the final connection, so disabling successful work fails the check. |
 | `checks/capacity.cfg` | 148 | One slot represents a full budget for each authorized peer and local effects. A stalled peer cannot disable the other lanes or the local editor's actions. |
-| `checks/save.cfg` | 112 | A remote write of revision A, edit B, acknowledgment of A, failure, cancellation or lost reply. Inventory can run during a write. Choosing Save may wait, but Cancel remains available. Only explicit discard can close with an unacknowledged revision. |
+| `checks/save.cfg` | 112 | A remote write of revision A, edit B, acknowledgment of A, failure, cancellation or lost reply. Inventory can run during a write. Choosing Save may wait, but `CancelAvailable` checks that Cancel stays enabled until the write resolves. Only explicit discard can close with an unacknowledged revision. |
 
 ## Verification
 
@@ -34,7 +34,7 @@ TLC_WORKERS=3 TLC_JOBS=3 scripts/tlc --models remote-activation macos-core-lifec
 python3 scripts/check_spec_code_paths.py --base origin/main
 ```
 
-The unabridged run passed both main configurations and all four slices. The 30 remote controls, seven native controls and four [native findings](../macos-core-lifecycle/README.md) each violated their exact `\* expect:` rule. For temporal counterexamples TLC reports no name, so each such configuration lists only its expected property. The separation check reported `No pull request changes a spec and the code it checks.` At the model baseline, #6471 owns Swift enforcement. Separation checks file paths, not model behavior.
+The unabridged run passed both main configurations and all four slices. The 31 remote controls, nine native controls and four [native findings](../macos-core-lifecycle/README.md) each violated their exact `\* expect:` rule. For temporal counterexamples TLC reports no name, so each such configuration lists only its expected property. The separation check reported `No pull request changes a spec and the code it checks.` At the model baseline, #6471 owns Swift enforcement. Separation checks file paths, not model behavior.
 
 The remote `bugs/` configurations deliberately switch on bad rules. They cover launch and input gates, implicit networking, unsafe reads, mistaken grants, stale publication and teardown, missing deadlines and cleanup, shared capacity, dirty tracking, replay and quit. They do not claim that each mutation is a product bug. The action table maps the target to the source boundaries, including the existing eager launch and service paths in #6467 and the discovery wait in #6470.
 

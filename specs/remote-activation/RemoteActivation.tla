@@ -211,6 +211,7 @@ Inventory ==
     /\ file' = [file EXCEPT !.quit = IF file.dirty /\ Defect # "silent-discard" THEN "decide" ELSE "closed"]
 Decide(choice) ==
     /\ file.quit = "decide" \/ (file.quit = "saving" /\ choice = "cancel")
+    /\ ~(Defect = "wait-cancel" /\ file.quit = "saving" /\ file.write = "pending" /\ choice = "cancel")
     /\ file' = [file EXCEPT !.quit = CASE choice = "cancel" -> "canceled"
                                       [] choice = "discard" -> "closed"
                                       [] OTHER -> "saving",
@@ -267,6 +268,7 @@ RequestSettles == \A i \in Ids : (i \in Issued /\ requests[i].phase \in Pending)
 CleanupSettles == \A i \in Ids : (i \in physical /\ ~Active(i)) ~> (i \notin physical)
 IsolatedCapacity == Running => \A l \in Lanes \ slots : ENABLED Admit(l)
 InventoryAvailable == file.quit \in {"idle", "canceled"} => ENABLED Inventory
+CancelAvailable == file.quit = "saving" => ENABLED Decide("cancel")
 DirtyExact == file.dirty = (file.ack # file.rev)
 NoReplay == file.write # "resent"
 NoDataLoss == file.quit = "closed" => file.discarded \/ file.ack = file.rev

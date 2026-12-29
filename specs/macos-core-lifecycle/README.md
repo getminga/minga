@@ -19,7 +19,9 @@ These configurations reproduce rules in the source at that revision, not observa
 | `clean-exit.cfg` | Install, FrameCommitted, WriterFailed, TimerFires, CleanExit | The stopped lifecycle declines the exit. `terminationOutcome` routes zero to `onNormalExit`. `QuitAuthority` fails. |
 | `unbounded-stop.cfg` | Install, FrameCommitted, transport failure, TimerFires, Restart, then stuttering | `restartTransportAfterFailure` requests termination but has no stop deadline. A child that never exits leaves `RestartSettles` false indefinitely. |
 
-The seven `bugs/` controls deliberately break rules in the target design. They start a replacement early, trust installation alone, accept an old frame, writer failure or output, honor a queued reset probe after retirement of the **same** generation, or skip draining a pending cancellation. They are not seven additional claims about production.
+The nine `bugs/` controls deliberately break rules in the target design. They start a replacement early, trust installation alone, accept an old frame, writer failure or output, honor a queued reset probe after retirement of the **same** generation, skip draining a pending cancellation, or falsely approve a quit. They are not additional claims about production.
+
+`QuitAuthority` checks the transition into termination. `forge-approval.cfg` routes a clean exit after retirement through `Approve` without a prior handshake. `approve-live.cfg` does have a pending handshake but treats a transport timeout as evidence of process exit. Neither an approval label nor a quit request alone suffices.
 
 ## Boundary and evidence
 
@@ -31,4 +33,4 @@ One delayed callback can outlive retirement or cross two launches. A transcript 
 
 Weak fairness covers local deadline delivery, the stop deadline, scheduled launch and draining an already queued answer. There is no fairness for child exit, a successful frame, a response from the core or a user decision. `CHECK_DEADLOCK FALSE` permits terminal states and idle prompts. Progress properties check waits where the app owes an outcome.
 
-Run `scripts/tlc --models remote-activation macos-core-lifecycle` without `--quick` for the complete gate. TLC reached 15,930 distinct states with two generations and 45,696 with three (`checks/repeated.cfg`). Both passed. All seven controls and four findings violated exactly their `expect` lines. The exploratory 5,152-state model did not have these bounds and callback, transcript and quit races. Counts describe this run, not a threshold. See the [companion verification notes](../remote-activation/README.md) for the separation check. Actual process termination, clock bounds and presentation still need the native checks in #6468 and #6469.
+Run `scripts/tlc --models remote-activation macos-core-lifecycle` without `--quick` for the complete gate. TLC reached 15,930 distinct states with two generations and 45,696 with three (`checks/repeated.cfg`). Both passed. All nine controls and four findings violated exactly their `expect` lines. The exploratory 5,152-state model did not have these bounds and callback, transcript and quit races. Counts describe this run, not a threshold. See the [companion verification notes](../remote-activation/README.md) for the separation check. Actual process termination, clock bounds and presentation still need the native checks in #6468 and #6469.

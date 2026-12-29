@@ -97,7 +97,7 @@ CancelRequest == IF Awaiting \/ quit.phase = "proceeding" THEN [InitialQuit EXCE
 Deadline ==
     /\ core.phase \in {"launch", "installed", "closing", "drain", "sync", "keyframe"}
     /\ quit.final = "none"
-    /\ IF core.phase = "drain" THEN Approve
+    /\ IF core.phase = "drain" \/ (Defect = "approve-live" /\ Awaiting /\ core.eof) THEN Approve
        ELSE /\ core' = Failure(CASE core.best = "none" -> "timeout"
                                  [] Defect = "writer-timer" /\ ~Committed -> core.timer
                                  [] OTHER -> core.best)
@@ -110,6 +110,7 @@ Exit(status) ==
     /\ Gen \in live /\ core.phase # "terminated"
     /\ live' = live \ {Gen}
     /\ CASE core.phase = "stop" -> /\ core' = [core EXCEPT !.phase = "delay"] /\ UNCHANGED quit
+         [] Retired /\ status = 0 /\ Committed /\ core.timer # "none" /\ Defect = "forge-approval" -> Approve
          [] Retired -> /\ core' = IF Defect = "clean-exit" /\ status = 0 /\ Committed /\ core.timer # "none"
                                   THEN Termination ELSE core
                        /\ UNCHANGED quit
@@ -214,7 +215,15 @@ FairSpec == Spec /\ WF_vars(TimerFires) /\ WF_vars(StopDeadline) /\ WF_vars(Laun
 
 SingleChild == Cardinality(live) <= 1
 MatchingCommit == core.phase = "ready" => Committed /\ Gen \in live
-QuitAuthority == core.phase = "terminated" => quit.phase \in {"approved", "direct", "editor"}
+\* A label written by Approve is not evidence. Check the prior handshake
+\* and whether this child just exited or its observed exit is draining.
+ApprovalEvidence ==
+    /\ ~Retired /\ Committed /\ Gen \notin live'
+    /\ Gen \in live \/ core.phase = "drain"
+    /\ quit.phase \in {"pending", "deciding", "proceeding"}
+    /\ quit.phase = "pending" => IF core.phase = "drain" THEN quit.final # "canceled" ELSE core.eof
+QuitAuthority == [][core.phase # "terminated" /\ core'.phase = "terminated" =>
+                         QuitNow \/ NormalQuit \/ (quit'.phase = "approved" /\ ApprovalEvidence)]_vars
 RecoveryQuitAvailable == Retired /\ core.phase # "terminated" => ENABLED QuitNow
 SpecificReason == core.best = "protocol" /\ core.phase = "prompt" => core.reason = "protocol"
 OwnTranscript == transcript \subseteq {Gen}
