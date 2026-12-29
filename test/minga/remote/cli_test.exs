@@ -9,6 +9,7 @@ defmodule Minga.Remote.CLITest do
 
   alias Minga.Remote.Bootstrap
   alias Minga.Remote.CLI
+  alias Minga.Remote.ControlEndpoint
 
   defmodule StubEditor do
     use GenServer
@@ -20,8 +21,8 @@ defmodule Minga.Remote.CLITest do
     def init(parent), do: {:ok, parent}
 
     @impl GenServer
-    def handle_call({:api_execute_command, command}, _from, parent) do
-      send(parent, {:api_execute_command, command})
+    def handle_call({:terminal_attach, _, _, _} = command, _from, parent) do
+      send(parent, command)
       {:reply, :ok, parent}
     end
   end
@@ -156,25 +157,21 @@ defmodule Minga.Remote.CLITest do
 
     assert :ok = CLI.connect_pending_editor_attach()
 
-    assert_receive {:api_execute_command,
-                    {:connect_remote_session,
-                     %{
-                       server_name: "devbox",
-                       session_id: "session-work",
-                       pid: pid,
-                       token: "token"
-                     }}}
-
+    assert_receive {:terminal_attach, {"session-work", "devbox"}, pid, "token"}
     assert pid == self()
     refute Application.get_env(:minga, :pending_remote_attach)
   end
 
-  test "detach uses the local control endpoint to reach the running editor node" do
+  defp start_control_node do
     unless Node.alive?() do
       {_output, 0} = System.cmd("epmd", ["-daemon"])
     end
 
-    :ok = ensure_local_node()
+    ensure_local_node()
+  end
+
+  test "detach uses the local control endpoint to reach the running editor node" do
+    :ok = start_control_node()
 
     peer_name = :"minga_editor_control_#{System.unique_integer([:positive])}@127.0.0.1"
     {:ok, peer} = start_peer_node(peer_name)
@@ -194,6 +191,36 @@ defmodule Minga.Remote.CLITest do
     output = capture_io(fn -> assert :ok = CLI.detach() end)
     assert output =~ "Detached local frontend"
     assert_receive :detached
+  end
+
+  @tag :tmp_dir
+  test "an older editor cannot remove a replacement VM's endpoint", %{tmp_dir: dir} do
+    :ok = start_control_node()
+    name = :"minga_replacement_#{System.unique_integer([:positive])}@127.0.0.1"
+    {:ok, peer} = start_peer_node(name)
+    on_exit(fn -> stop_peer_node(peer) end)
+    file = Path.join(dir, "control.node")
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    Application.put_env(:minga, :local_control_endpoint_path, file)
+
+    :ok =
+      :erpc.call(peer.node, Application, :put_env, [:minga, :local_control_endpoint_path, file])
+
+    assert :ok = ControlEndpoint.publish_current_node()
+    assert :ok = :erpc.call(peer.node, ControlEndpoint, :publish_current_node, [])
+    assert :ok = ControlEndpoint.clear_current_node()
+    assert ControlEndpoint.read_node() == {:ok, peer.node}
+    assert :ok = :erpc.call(peer.node, ControlEndpoint, :clear_current_node, [])
+    assert {:error, :not_found} = ControlEndpoint.read_node()
+
+    # Separate port mappers can host the very same node name. A replacement
+    # with that name is still a different publisher.
+    assert :ok = ControlEndpoint.publish_current_node()
+    replacement = "#{node()}\n#{Base.encode16(:crypto.strong_rand_bytes(16))}\n"
+    File.write!(file, replacement)
+    assert :ok = ControlEndpoint.clear_current_node()
+    assert File.read!(file) == replacement
+    assert ControlEndpoint.read_node() == {:ok, node()}
   end
 
   test "detach reports a clear error when no local control endpoint exists" do

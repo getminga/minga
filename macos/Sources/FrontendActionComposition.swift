@@ -40,6 +40,8 @@ nonisolated public enum FrontendActionComposition {
         case .reviewChanges(let target): .agentReviewOpen(target)
         case .continueTurn(let target): .agentContinueTurn(target)
         case .startRemedy(let kind): .agentStartRemedy(kind)
+        case .activateRemote(let offer):
+            .surfaceAction(surface: .singleton(.remoteConversation), offer: offer, actionID: "activate_remote", rowID: 0)
         case .chatScrolledAwayFromBottom: .chatScrolledAwayFromBottom
         case .chatReturnedToBottom: .chatReturnedToBottom
         case .chatVisibleAnchor(let epoch, let entryID, let blockIndex):

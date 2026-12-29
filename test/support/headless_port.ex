@@ -2028,7 +2028,7 @@ defmodule Minga.Test.HeadlessPort do
   defp decode_agent_chat_section(
          0x0F,
          <<kind, reason_size::16, reason::binary-size(reason_size), _remedy, label_size::16,
-           _label::binary-size(label_size), hint_size::16, _hint::binary-size(hint_size),
+           label::binary-size(label_size), hint_size::16, hint::binary-size(hint_size),
            headline_size::16, _headline::binary-size(headline_size), note_size::16,
            _note::binary-size(note_size)>>,
          result
@@ -2037,6 +2037,7 @@ defmodule Minga.Test.HeadlessPort do
       1 -> Map.put(result, :lifecycle, :starting)
       2 -> Map.put(result, :lifecycle, {:failed, reason})
       3 -> Map.put(result, :lifecycle, :unavailable)
+      4 -> Map.merge(result, %{lifecycle: {:disconnected, reason, label}, key_hint: hint})
       _other -> result
     end
   end

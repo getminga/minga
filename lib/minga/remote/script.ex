@@ -284,17 +284,9 @@ defmodule Minga.Remote.Script do
       "id_like" => Map.get(probe, :os_id_like) || ""
     }
 
-    fallback_cmd =
-      if os == "macos" do
-        "Update Minga via your package manager and restart com.minga.headless"
-      else
-        "Update #{if(package_kind == :desktop, do: "minga", else: "minga-headless")} via your package manager && systemctl --user restart minga-headless.service"
-      end
-
     %{
       package: package_kind,
-      command:
-        UpdateCheck.remote_package_upgrade_command(os, os_release, package_kind) || fallback_cmd,
+      command: UpdateCheck.remote_package_upgrade_command(os, os_release, package_kind) || "",
       remove_command: UpdateCheck.package_remove_command(os, os_release, package_kind),
       os: os
     }
@@ -619,6 +611,33 @@ defmodule Minga.Remote.Script do
       launchctl bootout "gui/$uid/com.minga.headless" >/dev/null 2>&1 || true
     else
       systemctl --user stop minga-headless.service
+    fi
+    """
+  end
+
+  @doc "Starts the staged release only when the service manager confirms the old daemon has exited."
+  @spec start_if_stopped_script(String.t()) :: String.t()
+  def start_if_stopped_script("linux") do
+    """
+    set -eu
+    state=$(systemctl --user show --property=ActiveState --value minga-headless.service)
+    case "$state" in
+      inactive|failed) systemctl --user start minga-headless.service ;;
+      *) echo 'Daemon still running or draining. Check remote status before retrying.' >&2; exit 1 ;;
+    esac
+    """
+  end
+
+  def start_if_stopped_script("macos") do
+    """
+    set -eu
+    service="gui/$(id -u)/com.minga.headless"
+    status=$(launchctl print "$service")
+    if printf '%s\\n' "$status" | grep -Eq '^[[:space:]]*state = (not running|exited|waiting)$'; then
+      launchctl kickstart "$service"
+    else
+      echo 'Daemon still running or draining. Check remote status before retrying.' >&2
+      exit 1
     fi
     """
   end

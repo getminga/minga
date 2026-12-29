@@ -110,7 +110,8 @@ defmodule MingaEditor.Input.AgentMouse do
     state = state |> maybe_focus_window(win_id) |> QueueWorkflow.blur()
     content_rect = window_content_rect(layout, win_id)
 
-    if click_in_prompt?(content_rect, row, state) do
+    if is_nil(MingaEditor.Commands.RemoteHosts.disconnected(state)) and
+         click_in_prompt?(content_rect, row, state) do
       {:handled, handle_prompt_click(state, content_rect, row, col)}
     else
       # Chat content click: unfocus prompt, passthrough to ModeFSM

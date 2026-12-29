@@ -692,7 +692,7 @@ impl AgentChatSurface {
                 self.frame.set_visible(false);
                 self.frame.set_can_target(false);
                 self.pane_label.update(0, "", None, None, 0);
-                self.lifecycle.update(None);
+                self.lifecycle.update(None, 0);
                 self.transcript.clear();
             }
             self.transcript.set_peek_steps(None);
@@ -715,7 +715,8 @@ impl AgentChatSurface {
             pane_target,
             available_width_px,
         );
-        self.lifecycle.update(chat.lifecycle.as_ref());
+        self.lifecycle
+            .update(chat.lifecycle.as_ref(), chat.prompt_presentation);
 
         let turn_active = has_active_turn(chat.status);
         let show_working_tail =

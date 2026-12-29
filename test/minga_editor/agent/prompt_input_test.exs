@@ -1030,9 +1030,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
     rejected_again = PromptInput.submit_displayed(state, 201, nil, submit)
 
-    assert length(
-             :binary.matches(PromptBuffer.input_text(rejected_again.workspace.agent_ui), "!")
-           ) == 1
+    assert [_] = :binary.matches(PromptBuffer.input_text(rejected_again.workspace.agent_ui), "!")
   end
 
   test "Send and Queue reject a presentation after edit+undo aliases Buffer.version" do
@@ -1235,6 +1233,25 @@ defmodule MingaEditor.Agent.PromptInputTest do
       |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
 
     {state, state.shell_runtime, connection, ui}
+  end
+
+  test "a delayed native focus cannot reclaim a disconnected conversation's retained draft" do
+    {state, _} = prompt_state("retained draft")
+    {state, _output, model, _lease, registry} = present(state, 8, 101)
+    pointer = event(model, 0, hd(model.rows).row_id, 0)
+    assert {:ok, target} = Reader.resolve(TextPresentations.reader(registry), pointer)
+    id = state.last_conversation
+    remote = MingaEditor.State.Conversation.RemoteSession.new("studio", id, :disconnected)
+
+    state =
+      state
+      |> Conversations.update(id, &Conversation.set_remote_session(&1, remote))
+      |> MingaEditor.Commands.Agent.scope_unfocus_input()
+
+    assert PromptInput.focus_presentation(state, 65_534, 101) == state
+    assert {:error, :target_mismatch} = PromptInput.focus(state, target)
+    refute PromptInput.current_source?(state, target)
+    assert PromptBuffer.input_text(state.workspace.agent_ui) == "retained draft"
   end
 
   test "both prompt focus paths reclaim agent keybindings from a focused tree without replacing the draft" do

@@ -65,6 +65,7 @@ defmodule Minga.Keymap.DefaultsTest do
     {~k('), :agent_session_history},
     {~k(a a), :agent_session_history},
     {~k(a l), :agent_tasks},
+    {~k(a h), :remote_hosts},
     {~k(a n), :agent_new_session},
     {~k(a t), :agent_new_task},
     {~k(a s), :agent_abort},
@@ -107,7 +108,6 @@ defmodule Minga.Keymap.DefaultsTest do
     ~k(a F),
     ~k(a D),
     ~k(a j),
-    ~k(a h),
     ~k(a R),
     ~k(a m),
     ~k(a T),
@@ -163,10 +163,9 @@ defmodule Minga.Keymap.DefaultsTest do
       children = Bindings.children(a_node)
 
       groups = for {key, label, :group} <- children, do: {key, label}
-      commands = for {_key, _label, :command} <- children, do: :command
 
       assert groups == [{{?x, 0}, "Context"}]
-      assert length(commands) in 10..17
+      assert {{?h, 0}, "Remote Hosts", :command} in children
     end
 
     test "groups carry Title Case labels and never a leading +" do

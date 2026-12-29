@@ -503,7 +503,7 @@ defmodule Minga.Remote.CredentialTransferTest do
                CredentialScript.preflight_script("anthropic; rm -rf /")
     end
 
-    test "disconnected-server execute connects with per-server cookie to reload daemon, and removal preserves unrelated & local keys with revocation guidance",
+    test "an authorized connection is reused to reload daemon, and removal preserves unrelated & local keys with revocation guidance",
          %{tmp_dir: dir} do
       env = setup_env(dir)
       test_pid = self()
@@ -515,12 +515,7 @@ defmodule Minga.Remote.CredentialTransferTest do
           config_path: env.servers_path,
           known_hosts_path: env.known_hosts,
           ssh_fun: local_sh_ssh_fun(env.remote_home, env.remote_xdg),
-          set_cookie_fun: fn n, c ->
-            send(test_pid, {:set_cookie, n, c})
-            true
-          end,
-          connect_fun: fn n ->
-            send(test_pid, {:node_connect, n})
+          authorized?: fn %{name: "devbox", node: :"minga_server@100.64.0.12", cookie: @cookie} ->
             true
           end,
           erpc_fun: fn
@@ -551,8 +546,6 @@ defmodule Minga.Remote.CredentialTransferTest do
         ]
 
       assert {:ok, plan} = CredentialTransfer.prepare("devbox", "anthropic", connect_opts)
-      assert_receive {:set_cookie, :"minga_server@100.64.0.12", @cookie}
-      assert_receive {:node_connect, :"minga_server@100.64.0.12"}
       assert_receive {:erpc_status, :"minga_server@100.64.0.12"}
 
       assert {:ok, confirmed} = Plan.confirm(plan)
@@ -641,8 +634,9 @@ defmodule Minga.Remote.CredentialTransferTest do
 
       mismatch_rm_preflight_opts =
         transfer_opts(env,
-          set_cookie_fun: fn _n, _c -> true end,
-          connect_fun: fn _n -> true end,
+          authorized?: fn %{name: "devbox", node: :"minga_server@100.64.0.12", cookie: @cookie} ->
+            true
+          end,
           erpc_fun: fn _n, MingaAgent.RemoteAPI, :credential_status, ["anthropic"], _ ->
             RemoteAPI.credential_status("anthropic", daemon_opts)
           end

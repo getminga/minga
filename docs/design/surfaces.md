@@ -353,12 +353,15 @@ On macOS the raised header, Brief, Result, activity heading, and composer share 
 
 ## Remote hosts
 
-`SPC a h` opens `*minga-hosts*` as a bottom drawer. Connected, healthy, or offline hosts never add a permanent pill to the resting modeline; only an API-incompatible host (`:upgrade_required`) or a host that drops mid-task takes the persistent problem slot in the modeline ("⊗ dev-gpu: upgrade required"), and clicking that segment opens `*minga-hosts*` on that host. Optional version drift fires one dismissible `NotificationCenter` notice per version pair and appears as muted text inside `*minga-hosts*`. The boards are `Batch10_minga_hosts`, `Batch10_minga_hosts_empty`, and `Batch10_minga_hosts_tasks`.
+A saved address never requests a connection. Opening Remote Hosts lists names and destinations. Each row offers one connection action: Connect `c`, Cancel `p` while connecting, Retry `r` on failure, or Disconnect `d` online. Return runs the selected action. Closing the drawer does not run it. A registry error names `servers.exs` and how to repair it, instead of showing an empty list.
 
-- **Order:** Hosts needing attention (`upgrade required`) first, then `working`, `online`, `draining` / `reconnecting` / `upgrading`, then `offline`.
-- **States reuse existing tokens:** `done` dot for Online, `working` orbit (`◐`) in `minga` for Working, `waiting` hollow dot (`○`) for Draining, `working` orbit in `waiting` for Reconnecting or Upgrading (static under Reduce Motion), muted hollow dot (`○`) for Offline, and `failure` mark (`⊗`) for Upgrade required. `needs_you` stays reserved for "Minga needs you".
-- **Row actions:** `u` Upgrade (stages side-by-side release, drains active work, restarts), `m` Messages (opens read-only `[host] *Messages*` and tails live entries), `d` Disconnect (confirms `y/n` in the minibuffer when tasks are running and states that remote tasks keep running), `c` Connect (on offline hosts), `x` Stop daemon (always confirms `y/n`), and `s` Setup host… (opens a `"Setup remote host ›"` minibuffer prompt). `g.` or right-click opens the standard act menu with the same actions and written consequences.
-- **Empty state:** "No remote hosts configured.", one muted explanation line, and a preselected action list starting with `s` Setup a remote host… and `h` Read remote setup guide. `q` or `esc` closes the drawer and returns focus.
+A restored remote conversation shows the disconnected notice in `Chrome_Chat_Disconnected` in place of the composer. Connect `c` requests that session only. If its destination has changed or was never recorded, Choose destination `c` opens Remote Hosts for that conversation. Show the full address before the choice. Cancellation and failure leave the saved conversation in place.
+
+`SPC a h` opens Remote Hosts as a bottom drawer. Show the registered name, destination, status and action together. Move the selection with `j/k`; `R` refreshes the list. Disconnect leaves remote work running. Healthy or offline hosts never add a permanent pill to the resting modeline.
+
+- **Empty state:** “No remote hosts configured.”, instructions to run `minga remote setup user@host` in a terminal and Retry `r`. `q` or `Esc` returns focus without connecting.
+- **Registry error:** show the reason and recovery step, with Retry `r`. Never echo a registry entry or cookie.
+- **Boards:** `Batch10_minga_hosts`, `Batch10_minga_hosts_empty` and `Chrome_Chat_Disconnected`. `Batch10_minga_hosts_tasks` covers remote task attribution separately.
 
 ## Notifications and background
 

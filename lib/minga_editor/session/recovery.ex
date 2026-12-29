@@ -187,12 +187,11 @@ defmodule MingaEditor.Session.Recovery do
           %{ConversationRestore.reference_key() => ConversationRestore.attachment()}
   defp recover_conversations(context, %Snapshot{layout: layout})
        when layout != nil and context != nil do
-    for %Pane{session_id: id, server_name: server, last_seen_event_id: recorded} <-
+    for %Pane{session_id: id, server_name: nil} <-
           Minga.Session.Layout.panes(layout),
         is_binary(id),
-        key = {id, server},
-        cursor = recorded || 0,
-        {:ok, attachment} <- [ConversationRestore.acquire(context, key, cursor)],
+        key = {id, nil},
+        {:ok, attachment} <- [ConversationRestore.acquire(context, key)],
         into: %{},
         do: {key, attachment}
   end

@@ -446,7 +446,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
           state()
   def handle_remote_bootstrap_result(state, host_id, {:ok, info}) when is_binary(host_id) do
     node_label = Map.get(info, :node, "remote node")
-    message = "Connected remote host #{host_id} (#{node_label})."
+    message = "Registered remote host #{host_id} (#{node_label})."
     Minga.Log.info(:distribution, message)
     Minga.API.message(message)
     NoticeWorkflow.publish(state, message)

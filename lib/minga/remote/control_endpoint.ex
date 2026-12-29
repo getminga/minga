@@ -1,6 +1,8 @@
 defmodule Minga.Remote.ControlEndpoint do
   @moduledoc false
 
+  alias Exqlite.Sqlite3
+
   @default_dir "minga-control"
   @default_file "control.node"
 
@@ -14,9 +16,24 @@ defmodule Minga.Remote.ControlEndpoint do
   @spec publish_current_node() :: :ok | {:error, term()}
   def publish_current_node do
     if Node.alive?() do
-      write_node(Node.self())
+      publish(path())
     else
-      clear_current_node()
+      {:error, :distribution_not_started}
+    end
+  end
+
+  defp publish(file) do
+    with :ok <- ensure_endpoint_dir(Path.dirname(file)) do
+      with_endpoint_lock(file, fn -> publish_locked(file) end)
+    end
+  end
+
+  defp publish_locked(file) do
+    publisher = :crypto.strong_rand_bytes(16) |> Base.encode16()
+    record = "#{node()}\n#{publisher}\n"
+
+    with :ok <- write_endpoint_file(file, record) do
+      :persistent_term.put(__MODULE__, {file, record})
     end
   end
 
@@ -25,7 +42,11 @@ defmodule Minga.Remote.ControlEndpoint do
   def read_node do
     with :ok <- validate_regular_user_file(path()),
          {:ok, contents} <- File.read(path()) do
-      parse_node(String.trim(contents))
+      case String.split(String.trim(contents), "\n") do
+        [name, publisher] when byte_size(publisher) == 32 -> parse_node(name)
+        [name] -> parse_node(name)
+        _ -> {:error, :invalid_node_name}
+      end
     else
       {:error, :enoent} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
@@ -35,32 +56,34 @@ defmodule Minga.Remote.ControlEndpoint do
   @doc "Deletes the endpoint only when this VM published it."
   @spec clear_current_node() :: :ok
   def clear_current_node do
-    case read_node() do
-      {:ok, node} -> clear_matching_node(node, Node.self())
-      _other -> :ok
+    case :persistent_term.get(__MODULE__, nil) do
+      nil ->
+        :ok
+
+      {file, owner} ->
+        :persistent_term.erase(__MODULE__)
+
+        _ = with_endpoint_lock(file, fn -> clear_locked(file, owner) end)
+        :ok
     end
   end
 
-  @spec clear_matching_node(node(), node()) :: :ok
-  defp clear_matching_node(node, node), do: clear()
-  defp clear_matching_node(_node, _current), do: :ok
-
-  @doc "Deletes the published local control endpoint, if present."
-  @spec clear() :: :ok
-  def clear do
-    case File.rm(path()) do
-      {:error, :enoent} -> :ok
-      _ -> :ok
-    end
+  defp clear_locked(file, owner) do
+    if file == path() and File.read(file) == {:ok, owner}, do: File.rm(file)
   end
 
-  @spec write_node(node()) :: :ok | {:error, term()}
-  defp write_node(node_name) when is_atom(node_name) do
-    file = path()
-
-    case ensure_endpoint_dir(Path.dirname(file)) do
-      :ok -> write_endpoint_file(file, Atom.to_string(node_name) <> "\n")
-      {:error, reason} -> {:error, reason}
+  # SQLite's OS file lock is released even if a publisher dies. Never unlink the
+  # lock file: concurrent VMs must contend on the same inode through rename/rm.
+  defp with_endpoint_lock(file, action) do
+    with {:ok, db} <- Sqlite3.open(file <> ".lock") do
+      try do
+        with :ok <- Sqlite3.set_busy_timeout(db, 5_000),
+             :ok <- Sqlite3.execute(db, "BEGIN EXCLUSIVE") do
+          action.()
+        end
+      after
+        Sqlite3.close(db)
+      end
     end
   end
 
@@ -74,7 +97,7 @@ defmodule Minga.Remote.ControlEndpoint do
 
   @spec write_endpoint_file(String.t(), String.t()) :: :ok | {:error, term()}
   defp write_endpoint_file(file, contents) do
-    tmp = "#{file}.#{System.unique_integer([:positive])}.tmp"
+    tmp = "#{file}.#{System.pid()}.#{System.unique_integer([:positive])}.tmp"
 
     with :ok <- File.write(tmp, contents),
          :ok <- File.chmod(tmp, 0o600),

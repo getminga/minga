@@ -158,6 +158,7 @@ pub struct LifecycleBanner {
     root: gtk::Box,
     sink: IntentSink,
     last_lifecycle: RefCell<Option<ChatLifecycle>>,
+    remote_offer: Cell<u64>,
 }
 
 impl LifecycleBanner {
@@ -174,6 +175,7 @@ impl LifecycleBanner {
             root,
             sink,
             last_lifecycle: RefCell::new(None),
+            remote_offer: Cell::new(0),
         }
     }
 
@@ -185,8 +187,11 @@ impl LifecycleBanner {
         self.root.is_visible()
     }
 
-    pub fn update(&self, lifecycle: Option<&ChatLifecycle>) {
-        let same = self.last_lifecycle.borrow().as_ref() == lifecycle;
+    pub fn update(&self, lifecycle: Option<&ChatLifecycle>, presentation: u64) {
+        let remote = lifecycle.is_some_and(|lc| lc.kind == LifecycleKind::Disconnected);
+        let offer = if remote { presentation } else { 0 };
+        let same = self.remote_offer.replace(offer) == offer
+            && self.last_lifecycle.borrow().as_ref() == lifecycle;
         if same {
             return;
         }
@@ -199,6 +204,9 @@ impl LifecycleBanner {
         };
 
         let glyph: gtk::Widget = match lc.kind {
+            LifecycleKind::Disconnected => {
+                build_state_mark(SpineState::Waiting, MARK_SIZE_PX).upcast()
+            }
             LifecycleKind::Starting => build_state_mark(SpineState::Working, MARK_SIZE_PX).upcast(),
             LifecycleKind::Failed | LifecycleKind::Unavailable => {
                 build_state_mark(SpineState::Failed, MARK_SIZE_PX).upcast()
@@ -217,6 +225,7 @@ impl LifecycleBanner {
         let headline = checked_text(&lc.headline);
         let headline_text = if headline.is_empty() {
             match lc.kind {
+                LifecycleKind::Disconnected => "Remote conversation disconnected",
                 LifecycleKind::Starting => "Starting Agent",
                 LifecycleKind::Failed | LifecycleKind::Unavailable => "Agent unavailable",
             }
@@ -244,7 +253,8 @@ impl LifecycleBanner {
             col.append(&reason_lbl);
         }
 
-        if let Some(remedy_action) = wire_remedy(lc.remedy) {
+        let remedy = wire_remedy(lc.remedy);
+        if (remote && offer != 0) || (!remote && remedy.is_some()) {
             let action_row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::SM as i32)
@@ -252,9 +262,10 @@ impl LifecycleBanner {
                 .build();
             let action_label = checked_text(&lc.action_label);
             let label_text = if action_label.is_empty() {
-                match remedy_action {
-                    StartRemedy::Retry => "Retry",
-                    StartRemedy::SetUpProvider => "Set up provider",
+                match remedy {
+                    Some(StartRemedy::Retry) => "Retry",
+                    Some(StartRemedy::SetUpProvider) => "Set up provider",
+                    None => "Connect",
                 }
             } else {
                 action_label.as_ref()
@@ -294,9 +305,16 @@ impl LifecycleBanner {
             btn.set_cursor_from_name(Some("pointer"));
             let sink = self.sink.clone();
             btn.connect_clicked(move |_| {
-                sink.action(GuiAction::AgentStartRemedy {
-                    remedy: remedy_action,
-                });
+                if remote {
+                    sink.action(GuiAction::SurfaceAction {
+                        surface_id: minga_wire::outbound::SURFACE_REMOTE_CONVERSATION,
+                        offer,
+                        action_id: b"activate_remote".to_vec(),
+                        row_id: 0,
+                    });
+                } else if let Some(remedy) = remedy {
+                    sink.action(GuiAction::AgentStartRemedy { remedy });
+                }
             });
             action_row.append(&btn);
             col.append(&action_row);

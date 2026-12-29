@@ -344,7 +344,7 @@ defmodule MingaEditor.ProjectSessionTest do
     assert Minga.Buffer.cursor(source) == {70, 2}
   end
 
-  test "a missing remote conversation does not take another session or prevent source restore",
+  test "an unknown host restores a disconnected conversation beside its original source",
        ctx do
     id = "session-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
@@ -352,13 +352,27 @@ defmodule MingaEditor.ProjectSessionTest do
       save_source_and_conversation(ctx, %Pane{session_id: id, server_name: "absent test server"})
 
     editor = open_project(ctx)
-    state = wait_until(editor, &(length(&1.workspace.buffers.list) == 1))
+    state = wait_until(editor, &(Conversations.focused_id(&1) == id))
 
-    assert :error = Conversations.fetch(state, id)
-    assert is_nil(Conversations.focused_id(state))
-    assert WindowTree.count(state.workspace.windows.tree) == 1
-    assert Minga.Buffer.file_path(state.workspace.buffers.active) == ctx.lib_a
-    assert Minga.Buffer.cursor(state.workspace.buffers.active) == {40, 2}
+    assert {:ok,
+            %{
+              session: nil,
+              remote_driver: nil,
+              remote_session: %{
+                session_id: ^id,
+                server_name: "absent test server",
+                connection_status: :disconnected,
+                activation: :idle
+              }
+            }} = Conversations.fetch(state, id)
+
+    assert WindowTree.count(state.workspace.windows.tree) == 2
+    closed = send_keys_sync(editor, "q")
+    assert is_nil(Conversations.focused_id(closed))
+    assert WindowTree.count(closed.workspace.windows.tree) == 1
+    source = active_window_buffer(editor)
+    assert Buffer.file_path(source) == ctx.lib_a
+    assert Buffer.cursor(source) == {40, 2}
   end
 
   test "a conversation filling the editor restores full-view while keeping its hidden split",

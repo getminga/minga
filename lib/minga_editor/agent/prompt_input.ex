@@ -339,11 +339,16 @@ defmodule MingaEditor.Agent.PromptInput do
     do: Reader.source(reader, 65_534, generation)
 
   @spec agent_window(state()) :: {:ok, pos_integer()} | {:error, :target_mismatch}
-  defp agent_window(%State{last_conversation: id, workspace: %{windows: windows}})
+  defp agent_window(%State{last_conversation: id, workspace: %{windows: windows}} = state)
        when is_binary(id) do
     case Windows.find_conversation(windows, id) do
-      {window, _} -> {:ok, window}
-      nil -> {:error, :target_mismatch}
+      {window, _} ->
+        if Conversations.disconnected?(state, id),
+          do: {:error, :target_mismatch},
+          else: {:ok, window}
+
+      nil ->
+        {:error, :target_mismatch}
     end
   end
 

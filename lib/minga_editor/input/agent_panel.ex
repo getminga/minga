@@ -147,6 +147,7 @@ defmodule MingaEditor.Input.AgentPanel do
   def keymap_context(state) do
     [
       keymap_server: state.interaction.keymap_server,
+      disconnected_chat: MingaEditor.Commands.RemoteHosts.disconnected(state) != nil,
       agent_start_remedy: UIState.start_remedy(state.workspace.agent_ui),
       chat_enter_sends:
         Minga.Config.Options.get(state.interaction.options_server, :chat_enter_sends) != false

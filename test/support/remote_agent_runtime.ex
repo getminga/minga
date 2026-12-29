@@ -17,6 +17,10 @@ defmodule Minga.Test.RemoteAgentRuntime do
     {:ok, events} = Registry.start_link(keys: :duplicate, name: Minga.Events.default_registry())
     {:ok, ets_table_registry} = Registry.start_link(keys: :unique, name: Minga.EtsTableRegistry)
     {:ok, buffer_registry} = Registry.start_link(keys: :unique, name: Minga.Buffer.Registry)
+
+    {:ok, cancellation_registry} =
+      Registry.start_link(keys: :duplicate, name: Minga.Buffer.CancellationGate.Registry)
+
     {:ok, options} = Minga.Config.Options.start_link([])
     {:ok, cleanup} = Minga.Extension.ContributionCleanup.start_link([])
     {:ok, provider_registry} = MingaAgent.ProviderRegistry.start_link([])
@@ -30,6 +34,7 @@ defmodule Minga.Test.RemoteAgentRuntime do
        events: events,
        ets_table_registry: ets_table_registry,
        buffer_registry: buffer_registry,
+       cancellation_registry: cancellation_registry,
        options: options,
        cleanup: cleanup,
        provider_registry: provider_registry,

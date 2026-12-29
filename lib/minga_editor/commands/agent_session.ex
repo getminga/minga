@@ -1024,23 +1024,36 @@ defmodule MingaEditor.Commands.AgentSession do
   @doc "Detaches from the current remote agent session without stopping it."
   @spec detach_current_remote_session(state()) :: state()
   def detach_current_remote_session(state) do
-    case MingaEditor.State.Conversations.session(state) do
-      session when is_pid(session) and node(session) != node() ->
-        detach_remote_session(state, session)
-
-      _other ->
+    case detach_terminal(state) do
+      {{:error, :not_attached}, _} ->
         case MingaEditor.Agent.ConversationRestore.cancel_open(state) do
           {:ok, state} -> NoticeWorkflow.publish(state, "Canceled remote conversation open")
           :none -> NoticeWorkflow.publish(state, "No attached remote session")
         end
+
+      {_result, next} ->
+        next
+    end
+  end
+
+  @doc "Detaches only an installed driver; a pending open isn't an attached session."
+  @spec detach_terminal(state()) :: {:ok | {:error, :not_attached | :detach_failed}, state()}
+  def detach_terminal(state) do
+    case MingaEditor.State.Conversations.session(state) do
+      session when is_pid(session) and node(session) != node() ->
+        detach_remote_session(state, session)
+
+      _ ->
+        {{:error, :not_attached}, state}
     end
   catch
-    :exit, reason ->
-      NoticeWorkflow.publish(
-        state,
-        "Failed to detach remote session: #{inspect(reason)}"
-      )
+    :exit, _ -> detach_failed(state)
   end
+
+  defp detach_failed(state),
+    do:
+      {{:error, :detach_failed},
+       NoticeWorkflow.publish_failure(state, "Failed to detach remote session")}
 
   @doc "Stops the current agent session, routing remote sessions to their remote manager."
   @spec stop_current_session(state()) :: state()
@@ -1168,33 +1181,31 @@ defmodule MingaEditor.Commands.AgentSession do
     end
   end
 
-  @spec detach_remote_session(state(), pid()) :: state()
+  @spec detach_remote_session(state(), pid()) ::
+          {:ok | {:error, :detach_failed | :not_attached}, state()}
   defp detach_remote_session(%EditorState{last_conversation: id} = state, session) do
     with {:ok, %Conversation{session: ^session, remote_session: %RemoteSession{} = remote}} <-
            Conversations.fetch(state, id),
          :ok <- SessionClient.drive(SessionClient.driver(state, session), :detach) do
-      state
-      |> MingaEditor.Agent.ConversationRestore.cancel_remote({id, remote.server_name})
-      |> MingaEditor.Agent.TaskWorkflow.stopped(session)
-      |> MingaEditor.Agent.SessionEventWorkflow.session_unreachable(session, :unavailable)
-      |> Conversations.ended(id, :idle)
-      |> Conversations.update(
-        id,
-        &Conversation.set_remote_session(
-          &1,
-          RemoteSession.set_connection_status(remote, :unavailable)
+      next =
+        state
+        |> MingaEditor.Agent.ConversationRestore.cancel_remote({id, remote.server_name})
+        |> MingaEditor.Agent.TaskWorkflow.stopped(session)
+        |> MingaEditor.Agent.SessionEventWorkflow.session_unreachable(session, :unavailable)
+        |> Conversations.ended(id, :idle)
+        |> Conversations.update(
+          id,
+          &Conversation.set_remote_session(
+            &1,
+            RemoteSession.set_connection_status(remote, :unavailable)
+          )
         )
-      )
-      |> NoticeWorkflow.publish("Detached remote session #{id}")
-    else
-      {:error, reason} ->
-        NoticeWorkflow.publish_failure(
-          state,
-          "Failed to detach remote session: #{inspect(reason)}"
-        )
+        |> NoticeWorkflow.publish("Detached remote session #{id}")
 
-      _gone ->
-        NoticeWorkflow.publish(state, "Remote session id is unavailable")
+      {:ok, next}
+    else
+      {:error, _reason} -> detach_failed(state)
+      _gone -> {{:error, :not_attached}, state}
     end
   end
 

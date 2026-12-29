@@ -2,15 +2,18 @@ defmodule Minga.Distribution.ConnectionManager do
   @moduledoc """
   Owns Erlang distribution connections to configured remote Minga servers.
 
-  The manager reads `Minga.Distribution.Config`, connects to each node, monitors node health, retries failed connections with exponential backoff, and broadcasts connection events through `Minga.Events`.
+  The manager starts empty. Explicit inventory reads publish non-secret offers.
+  Only a current offer can start or retire a peer lease.
   """
 
   use GenServer
 
+  alias Minga.Distribution.AttachmentGrant
   alias Minga.Distribution.Config
   alias Minga.Distribution.Events.NodeConnectedEvent
   alias Minga.Distribution.Events.NodeDisconnectedEvent
   alias Minga.Distribution.Events.NodeUpgradeRequiredEvent
+  alias Minga.Distribution.Peer
   alias Minga.Distribution.WorkerCapabilities
 
   @type public_connection_status :: :connected | :disconnected | :upgrade_required
@@ -41,28 +44,123 @@ defmodule Minga.Distribution.ConnectionManager do
           status: public_connection_status(),
           capabilities: WorkerCapabilities.t() | nil
         }
+  @type destination :: %{
+          name: String.t(),
+          node: node(),
+          owner: pid(),
+          revision: reference(),
+          attempt: reference(),
+          status:
+            :connected | :disconnected | :connecting | :upgrade_required | :failed | :reconnecting,
+          error: term()
+        }
   @type server_state :: %{
           node: node(),
           cookie: atom(),
-          status: :connected | :disconnected | :connecting | :upgrade_required,
-          upgrade_required?: boolean(),
-          retry_count: non_neg_integer(),
+          revision: reference(),
+          attempt: reference(),
+          status: atom(),
+          error: term(),
+          lease: pid() | nil,
+          timer: reference() | nil,
           retry_timer: reference() | nil,
-          monitored?: boolean(),
-          connected_at: DateTime.t() | nil,
-          capabilities: WorkerCapabilities.t() | nil
+          retry_count: non_neg_integer(),
+          capabilities: WorkerCapabilities.t() | nil,
+          previous_attempt: reference() | nil,
+          confirmed?: boolean(),
+          pending: MapSet.t({pid(), pos_integer()}),
+          waiting: [{pid(), term()}]
         }
   @type state :: %{
           servers: %{String.t() => server_state()},
           node_to_server: %{node() => String.t()},
           events_registry: Minga.Events.registry(),
-          connect_fun: connect_fun(),
-          disconnect_fun: disconnect_fun(),
-          version_check_fun: version_check_fun(),
-          capabilities_fun: capabilities_fun(),
-          monitor_fun: monitor_fun(),
-          set_cookie_fun: set_cookie_fun()
+          ops: Peer.operations(),
+          source: Config.source(),
+          timeout: pos_integer(),
+          startup: Task.t() | nil,
+          starters: [GenServer.from()],
+          lookup: Task.t() | nil,
+          readers: [{pid(), term()}],
+          timer: reference() | nil,
+          observers: %{pid() => reference()}
         }
+
+  @spec lookup(term(), GenServer.server()) :: :ok
+  def lookup(tag, manager \\ __MODULE__), do: request(manager, {:lookup, {self(), tag}})
+
+  @spec connect(destination(), term(), GenServer.server()) :: :ok
+  def connect(row, tag, manager \\ __MODULE__),
+    do: request(manager, {:connect, {self(), tag}, row})
+
+  @spec disconnect(destination(), GenServer.server()) :: :ok
+  def disconnect(row, manager \\ __MODULE__), do: GenServer.cast(manager, {:disconnect, row})
+
+  defp request(manager, action) do
+    client = elem(action, 1)
+
+    cond do
+      Minga.SafeMode.active?() -> reply(client, {:error, :safe_mode})
+      is_nil(GenServer.whereis(manager)) -> reply(client, {:error, :unavailable})
+      true -> GenServer.cast(manager, action)
+    end
+  end
+
+  defp reply({pid, tag}, result) do
+    send(pid, {:remote_hosts, tag, result})
+    :ok
+  end
+
+  @spec current?(destination()) :: boolean()
+  def current?(row) do
+    not Minga.SafeMode.active?() and GenServer.call(row.owner, {:authorized, row})
+  catch
+    :exit, _ -> false
+  end
+
+  @spec cancel(term(), GenServer.server()) :: :ok
+  def cancel(tag, manager), do: GenServer.cast(manager, {:cancel, {self(), tag}})
+
+  @doc "Reserves a single handoff under the registry fence, off both owner mailboxes."
+  @spec reserve(destination(), {pid(), pos_integer()}, pid()) ::
+          {:ok, AttachmentGrant.t()} | {:error, term()}
+  def reserve(row, client, driver) do
+    with false <- Minga.SafeMode.active?(),
+         {:ok, source, check} <- GenServer.call(row.owner, {:registry_check, row, client}) do
+      AttachmentGrant.acquire(source, check, {row, client}, driver)
+    else
+      _ -> {:error, :destination_changed}
+    end
+  catch
+    :exit, _ -> {:error, :destination_changed}
+  end
+
+  @doc "Consumes the exact staged offer, never a queued observation about the registry."
+  @spec accept(destination(), pos_integer(), AttachmentGrant.t()) :: boolean()
+  def accept(row, offer, grant) do
+    not Minga.SafeMode.active?() and GenServer.call(row.owner, {:accept, row, offer, grant})
+  catch
+    :exit, _ -> false
+  end
+
+  @doc "Checks a private entry and the live, accepted lease in the calling remote worker."
+  @spec grant(Config.server_entry(), GenServer.server()) ::
+          {:ok, destination()} | {:error, :not_authorized}
+  def grant(entry, manager \\ __MODULE__) do
+    with false <- Minga.SafeMode.active?(),
+         {:ok, row, source, load} <- GenServer.call(manager, {:grant, entry}),
+         :ok <- Config.with_registry_lock(source, fn _ -> verify_grant(row, load, entry) end) do
+      {:ok, row}
+    else
+      _ -> {:error, :not_authorized}
+    end
+  catch
+    :exit, _ -> {:error, :not_authorized}
+  end
+
+  defp verify_grant(row, load, entry) do
+    if check_entry(load, entry) == :ok and current?(row), do: :ok, else: {:error, :not_authorized}
+  end
 
   @doc "Starts the connection manager."
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -233,38 +331,115 @@ defmodule Minga.Distribution.ConnectionManager do
   @impl GenServer
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
-    servers = Keyword.get_lazy(opts, :servers, fn -> load_servers(opts) end)
-    custom_connect? = Keyword.has_key?(opts, :connect_fun)
+    Process.flag(:sensitive, true)
+    injected = Keyword.has_key?(opts, :connect_fun)
+    entries = Keyword.get(opts, :servers, [])
 
-    default_version_check =
-      if custom_connect?, do: fn _node -> :ok end, else: &check_remote_api_version/1
+    {source, load} =
+      cond do
+        Keyword.has_key?(opts, :servers) -> {:memory, fn -> {:ok, entries} end}
+        path = opts[:config_path] -> {path, fn -> Config.load(path) end}
+        Keyword.has_key?(opts, :load_fun) -> {:memory, opts[:load_fun]}
+        true -> {:default, &Config.load/0}
+      end
 
-    default_capabilities =
-      if custom_connect?, do: fn _node -> {:ok, nil} end, else: &fetch_worker_capabilities/1
+    ops = %{
+      load: Keyword.get(opts, :load_fun, load),
+      start:
+        Keyword.get(opts, :start_fun, if(injected, do: fn -> :ok end, else: &Peer.start_client/0)),
+      connect: Keyword.get(opts, :connect_fun, &Node.connect/1),
+      disconnect:
+        Keyword.get(
+          opts,
+          :disconnect_fun,
+          if(injected, do: fn _ -> true end, else: &Node.disconnect/1)
+        ),
+      version:
+        Keyword.get(
+          opts,
+          :version_check_fun,
+          if(injected, do: fn _ -> :ok end, else: &check_remote_api_version/1)
+        ),
+      capabilities:
+        Keyword.get(
+          opts,
+          :capabilities_fun,
+          if(injected, do: fn _ -> {:ok, nil} end, else: &fetch_worker_capabilities/1)
+        ),
+      set_cookie: Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
+    }
 
-    default_disconnect =
-      if custom_connect?, do: fn _node -> true end, else: &Node.disconnect/1
+    state = %{
+      servers: %{},
+      node_to_server: %{},
+      ops: ops,
+      source: source,
+      events_registry: Keyword.get(opts, :events_registry, Minga.Events.default_registry()),
+      timeout: Keyword.get(opts, :timeout, 15_000),
+      startup: nil,
+      starters: [],
+      lookup: nil,
+      readers: [],
+      timer: nil,
+      observers: %{}
+    }
 
-    state =
-      new_state(
-        servers,
-        Keyword.get(opts, :events_registry, Minga.Events.default_registry()),
-        Keyword.get(opts, :connect_fun, &Node.connect/1),
-        Keyword.get(opts, :disconnect_fun, default_disconnect),
-        Keyword.get(opts, :version_check_fun, default_version_check),
-        Keyword.get(opts, :capabilities_fun, default_capabilities),
-        Keyword.get(opts, :monitor_fun, &Node.monitor/2),
-        Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
-      )
-
-    if map_size(state.servers) > 0 and Keyword.get(opts, :connect_on_init, true) do
-      send(self(), :connect_all)
-    end
-
-    {:ok, state}
+    {:ok, reconcile(state, entries)}
   end
 
   @impl GenServer
+  def handle_call({:current, name, attempt}, _from, state) do
+    {:reply, match?(%{attempt: ^attempt, status: :connecting}, state.servers[name]), state}
+  end
+
+  def handle_call({:start, name, attempt}, from, state) do
+    if match?(%{attempt: ^attempt, status: :connecting}, state.servers[name]) do
+      {:noreply, begin_start(%{state | starters: [from | state.starters]})}
+    else
+      {:reply, {:error, :cancelled}, state}
+    end
+  end
+
+  def handle_call({:authorized, row}, _from, state),
+    do: {:reply, live?(state.servers[row.name], row), state}
+
+  def handle_call({:grant, entry}, _from, state) do
+    host = state.servers[entry.name]
+
+    if same?(host, entry) and host.confirmed? and host.status == :connected and
+         Process.alive?(host.lease) do
+      {:reply, {:ok, destination(entry.name, host), state.source, state.ops.load}, state}
+    else
+      {:reply, {:error, :not_authorized}, state}
+    end
+  end
+
+  def handle_call({:registry_check, row, client}, _from, state) do
+    host = state.servers[row.name]
+
+    if live?(host, row) and MapSet.member?(host.pending, client) do
+      load = sensitive(state.ops.load)
+      entry = %{name: row.name, node: host.node, cookie: host.cookie}
+
+      {:reply, {:ok, state.source, fn -> check_entry(load, entry) end}, state}
+    else
+      {:reply, :stale, state}
+    end
+  end
+
+  def handle_call({:accept, row, offer, grant}, {editor, _}, state) do
+    host = state.servers[row.name]
+    client = {editor, offer}
+
+    if live?(host, row) and MapSet.member?(host.pending, client) and
+         AttachmentGrant.consume(grant, {row, client}) do
+      accepted = %{host | confirmed?: true, pending: MapSet.delete(host.pending, client)}
+      {:reply, true, put_server(state, row.name, accepted)}
+    else
+      {:reply, false, state}
+    end
+  end
+
   def handle_call(:connected_nodes, _from, state) do
     nodes =
       Enum.map(state.servers, fn {server_name, server} ->
@@ -325,28 +500,435 @@ defmodule Minga.Distribution.ConnectionManager do
     {:noreply, mark_server_draining(state, target)}
   end
 
+  def handle_cast({:lookup, {pid, _} = client}, state) do
+    if Minga.SafeMode.active?() do
+      reply(client, {:error, :safe_mode})
+      {:noreply, state}
+    else
+      observers = Map.put_new_lazy(state.observers, pid, fn -> Process.monitor(pid) end)
+      {:noreply, begin_lookup(%{state | observers: observers, readers: [client | state.readers]})}
+    end
+  end
+
+  def handle_cast({:connect, client, row}, state) do
+    host = state.servers[row.name]
+
+    cond do
+      Minga.SafeMode.active?() ->
+        reply(client, {:error, :safe_mode})
+        {:noreply, state}
+
+      row.owner != self() or
+          not match?(
+            %{revision: rev, node: peer} when rev == row.revision and peer == row.node,
+            host
+          ) ->
+        reply(client, {:error, :destination_changed})
+        {:noreply, state}
+
+      host.status == :connected and host.attempt == row.attempt ->
+        reply(client, {:connected, destination(row.name, host)})
+        {:noreply, put_server(state, row.name, remember(client, host))}
+
+      host.status == :connecting and row.attempt in [host.attempt, host.previous_attempt] ->
+        {:noreply, put_server(state, row.name, %{host | waiting: [client | host.waiting]})}
+
+      host.attempt != row.attempt ->
+        reply(client, {:error, :cancelled})
+        {:noreply, state}
+
+      true ->
+        {:noreply, start_attempt(state, row.name, %{host | waiting: [client]})}
+    end
+  end
+
+  def handle_cast({:cancel, {pid, {:session, %{offer: offer}}}}, state),
+    do: {:noreply, withdraw(state, pid, offer)}
+
+  def handle_cast({:disconnect, row}, state) do
+    case state.servers[row.name] do
+      %{revision: revision} = host
+      when row.owner == self() and revision == row.revision and
+             (host.attempt == row.attempt or
+                row.status in [:connected, :connecting, :reconnecting]) ->
+        retire(state, row.name, host, :disconnected)
+        {:noreply, publish(state, row.name, new_host(host))}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   @impl GenServer
-  def handle_info(:connect_all, state) do
-    {:noreply, connect_all(state)}
+  def handle_info({ref, result}, %{startup: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, complete_start(state, result)}
   end
 
-  def handle_info({:reconnect, server_name}, state) do
-    {:noreply, connect_to_server(state, server_name)}
+  def handle_info({:DOWN, ref, :process, _, _}, %{startup: %Task{ref: ref}} = state),
+    do: {:noreply, complete_start(state, {:error, :distribution_failed})}
+
+  def handle_info({ref, result}, %{lookup: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, complete_lookup(state, result)}
   end
 
-  def handle_info({:connect_result, server_name, node, result}, state) do
-    {:noreply, handle_connect_result(state, server_name, node, result)}
+  def handle_info({:lookup_timeout, ref}, %{lookup: %Task{ref: ref} = task} = state) do
+    Process.exit(task.pid, :kill)
+    {:noreply, complete_lookup(state, {:error, :timeout})}
   end
 
-  def handle_info({:nodedown, node}, state) do
-    {:noreply, handle_node_down(state, node, :nodedown)}
+  def handle_info({:DOWN, ref, :process, _, _}, %{lookup: %Task{ref: ref}} = state),
+    do: {:noreply, complete_lookup(state, {:error, :unavailable})}
+
+  def handle_info({:DOWN, _ref, :process, pid, _}, state) do
+    case Enum.find(state.servers, fn {_, host} -> Map.get(host, :lease) == pid end) do
+      {name, host} ->
+        {:noreply, finish(state, name, host, {:error, :unavailable})}
+
+      nil ->
+        {:noreply, withdraw(%{state | observers: Map.delete(state.observers, pid)}, pid, :all)}
+    end
   end
 
-  def handle_info({:nodedown, node, info}, state) do
-    {:noreply, handle_node_down(state, node, info)}
+  def handle_info({:peer_result, name, attempt, result}, state) do
+    case state.servers[name] do
+      %{attempt: ^attempt, status: :connecting} = host ->
+        {:noreply, finish(state, name, host, result)}
+
+      %{attempt: ^attempt, status: :connected} = host when result == :nodedown ->
+        {:noreply, lost(state, name, host)}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
-  def handle_info(_msg, state), do: {:noreply, state}
+  def handle_info({:retry, name, attempt}, state) do
+    case state.servers[name] do
+      %{attempt: ^attempt, status: :reconnecting} = host ->
+        {:noreply, start_attempt(state, name, host)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_, state), do: {:noreply, state}
+
+  defp live?(%{status: :connected} = host, row) do
+    row.owner == self() and host.attempt == row.attempt and host.revision == row.revision and
+      host.node == row.node and Process.alive?(host.lease)
+  end
+
+  defp live?(_, _), do: false
+
+  defp remember({pid, {:session, %{offer: offer}}}, host),
+    do: %{host | pending: MapSet.put(host.pending, {pid, offer})}
+
+  defp remember(_, host), do: %{host | confirmed?: true}
+
+  defp withdraw(state, pid, offer) do
+    Enum.reduce(state.servers, state, fn {name, host}, acc ->
+      waiting = Enum.reject(host.waiting, &request?(&1, pid, offer))
+
+      pending =
+        MapSet.reject(host.pending, fn {owner, token} ->
+          owner == pid and offer in [:all, token]
+        end)
+
+      cond do
+        waiting == host.waiting and pending == host.pending ->
+          acc
+
+        waiting == [] and MapSet.size(pending) == 0 and not host.confirmed? ->
+          retire(acc, name, host, :cancelled)
+          publish(acc, name, new_host(host))
+
+        true ->
+          put_server(acc, name, %{host | waiting: waiting, pending: pending})
+      end
+    end)
+  end
+
+  defp request?({pid, {:session, %{offer: token}}}, pid, offer), do: offer in [:all, token]
+  defp request?(_, _, _), do: false
+
+  defp begin_start(%{startup: nil} = state) do
+    start = state.ops.start
+
+    task =
+      Task.Supervisor.async_nolink(
+        Minga.Distribution.Tasks,
+        fn ->
+          :global.trans({{Peer, :startup}, self()}, start, [node()])
+        end,
+        shutdown: :brutal_kill
+      )
+
+    %{state | startup: task}
+  end
+
+  defp begin_start(state), do: state
+
+  defp complete_start(state, result) do
+    Enum.each(state.starters, &GenServer.reply(&1, result))
+    %{state | startup: nil, starters: []}
+  end
+
+  defp check_entry(load, expected) do
+    case load.() do
+      {:ok, entries} -> if expected in entries, do: :ok, else: {:error, :destination_changed}
+      {:error, _} -> {:error, :destination_changed}
+    end
+  end
+
+  defp sensitive(load) do
+    fn ->
+      Process.flag(:sensitive, true)
+      load.()
+    end
+  end
+
+  defp begin_lookup(%{lookup: nil} = state) do
+    task =
+      Task.Supervisor.async_nolink(Minga.Distribution.Tasks, sensitive(state.ops.load),
+        shutdown: :brutal_kill
+      )
+
+    timer = Process.send_after(self(), {:lookup_timeout, task.ref}, state.timeout)
+    %{state | lookup: task, timer: timer}
+  end
+
+  defp begin_lookup(state), do: state
+
+  defp complete_lookup(state, result) do
+    Process.cancel_timer(state.timer)
+
+    {state, response} =
+      case result do
+        {:ok, entries} ->
+          updated = reconcile(state, entries)
+          {updated, {:ok, inventory(updated)}}
+
+        {:error, _} ->
+          {state, result}
+      end
+
+    Enum.each(state.readers, &reply(&1, response))
+    %{state | lookup: nil, readers: [], timer: nil}
+  end
+
+  defp reconcile(state, entries) do
+    by_name = Map.new(entries, &{&1.name, &1})
+
+    Enum.each(state.servers, fn {name, host} ->
+      unless same?(host, by_name[name]), do: retire(state, name, host, :destination_changed)
+    end)
+
+    servers =
+      Map.new(entries, fn entry ->
+        old = state.servers[entry.name]
+        {entry.name, if(same?(old, entry), do: old, else: new_host(entry))}
+      end)
+
+    aliases =
+      Enum.reduce(servers, %{}, fn {name, host}, acc ->
+        if host.status == :connected,
+          do: Map.put(acc, host.node, name),
+          else: Map.put_new(acc, host.node, name)
+      end)
+
+    %{state | servers: servers, node_to_server: aliases}
+  end
+
+  defp same?(%{node: n, cookie: c}, %{node: n, cookie: c}), do: true
+  defp same?(_, _), do: false
+
+  defp new_host(entry) do
+    %{
+      node: entry.node,
+      cookie: entry.cookie,
+      revision: make_ref(),
+      previous_attempt: nil,
+      attempt: make_ref(),
+      status: :disconnected,
+      error: nil,
+      lease: nil,
+      timer: nil,
+      retry_timer: nil,
+      retry_count: 0,
+      capabilities: nil,
+      confirmed?: false,
+      pending: MapSet.new(),
+      waiting: []
+    }
+  end
+
+  defp destination(name, host),
+    do: %{
+      name: name,
+      owner: self(),
+      node: host.node,
+      revision: host.revision,
+      attempt: host.attempt,
+      status: host.status,
+      error: host.error
+    }
+
+  defp inventory(state),
+    do:
+      state.servers
+      |> Enum.map(fn {name, host} -> destination(name, host) end)
+      |> Enum.sort_by(& &1.name)
+
+  defp publish(state, name, host) do
+    updated = put_server(state, name, host)
+    rows = inventory(updated)
+    Enum.each(state.observers, fn {pid, _} -> reply({pid, :changed}, {:ok, rows}) end)
+    updated
+  end
+
+  defp start_attempt(state, name, host) do
+    owner = self()
+    attempt = make_ref()
+    entry = %{name: name, node: host.node, cookie: host.cookie}
+    ops = state.ops
+
+    {:ok, pid} =
+      Task.Supervisor.start_child(
+        Minga.Distribution.Tasks,
+        fn -> Peer.run(owner, attempt, entry, ops) end,
+        shutdown: :brutal_kill
+      )
+
+    Process.monitor(pid)
+
+    timer =
+      Process.send_after(owner, {:peer_result, name, attempt, {:error, :timeout}}, state.timeout)
+
+    publish(state, name, %{
+      host
+      | status: :connecting,
+        attempt: attempt,
+        previous_attempt: host.attempt,
+        timer: timer,
+        retry_timer: nil,
+        lease: pid,
+        error: nil
+    })
+  end
+
+  defp finish(state, name, host, {:connected, caps}) do
+    Process.cancel_timer(host.timer)
+
+    ready = %{
+      host
+      | status: :connected,
+        capabilities: caps,
+        timer: nil,
+        waiting: [],
+        retry_count: 0
+    }
+
+    online = Enum.reduce(host.waiting, ready, &remember/2)
+
+    Minga.Events.broadcast(
+      :node_connected,
+      %NodeConnectedEvent{
+        server_name: name,
+        node: host.node,
+        connected_at: DateTime.utc_now(),
+        resumed: if(host.confirmed?, do: destination(name, online)),
+        capabilities: caps
+      },
+      state.events_registry
+    )
+
+    Enum.each(host.waiting, &reply(&1, {:connected, destination(name, online)}))
+
+    publish(
+      %{state | node_to_server: Map.put(state.node_to_server, host.node, name)},
+      name,
+      online
+    )
+  end
+
+  defp finish(state, name, host, {:upgrade_required, reason}) do
+    Minga.Events.broadcast(
+      :node_upgrade_required,
+      %NodeUpgradeRequiredEvent{server_name: name, node: host.node, reason: reason},
+      state.events_registry
+    )
+
+    failed(state, name, host, :upgrade_required, :upgrade_required)
+  end
+
+  # Only transport failures on an already authorized retry are transient.
+  # Changed registry entries, Safe Mode and failed compatibility checks end it.
+  defp finish(state, name, %{confirmed?: true} = host, {:error, reason})
+       when reason in [:unreachable, :timeout, :busy, {:erpc, :noconnection}, {:erpc, :timeout}],
+       do: schedule_retry(state, name, host, reason)
+
+  defp finish(state, name, host, {:error, reason}), do: failed(state, name, host, :failed, reason)
+
+  defp failed(state, name, host, status, reason) do
+    error =
+      case reason do
+        atom when is_atom(atom) -> atom
+        {kind, _} when kind in [:malformed_config, :unreadable_config] -> reason
+        _ -> :unreachable
+      end
+
+    retire(state, name, host, error)
+    publish(state, name, %{new_host(host) | status: status, error: error})
+  end
+
+  defp lost(state, name, %{confirmed?: false} = host),
+    do: failed(state, name, host, :failed, :unreachable)
+
+  defp lost(state, name, host), do: schedule_retry(state, name, host, :nodedown)
+
+  defp schedule_retry(state, name, host, reason) do
+    # An automatic retry is a new dial, not new consent. A Disconnect
+    # clicked on the last live row must still withdraw this same grant.
+    retire(state, name, host, reason, host.revision)
+    retry = new_host(host)
+    delay = backoff_ms(host.retry_count)
+    timer = Process.send_after(self(), {:retry, name, retry.attempt}, delay)
+
+    publish(state, name, %{
+      retry
+      | status: :reconnecting,
+        revision: host.revision,
+        confirmed?: true,
+        retry_timer: timer,
+        retry_count: host.retry_count + 1
+    })
+  end
+
+  defp retire(state, name, host, reason, retry_revision \\ nil) do
+    if host.timer, do: Process.cancel_timer(host.timer)
+    if host.retry_timer, do: Process.cancel_timer(host.retry_timer)
+    if host.lease, do: send(host.lease, {:retire, host.attempt})
+    Enum.each(host.waiting, &reply(&1, {:error, reason}))
+
+    if host.status == :connected do
+      Minga.Events.broadcast(
+        :node_disconnected,
+        %NodeDisconnectedEvent{
+          server_name: name,
+          node: host.node,
+          reason: reason,
+          retry_revision: retry_revision,
+          disconnected_at: DateTime.utc_now()
+        },
+        state.events_registry
+      )
+    end
+
+    :ok
+  end
 
   @spec call_or_default(term(), term()) :: term()
   defp call_or_default(request, default) do
@@ -366,68 +948,9 @@ defmodule Minga.Distribution.ConnectionManager do
     end
   end
 
-  @spec load_servers(keyword()) :: [Config.server_entry()]
-  defp load_servers(opts) do
-    case Keyword.fetch(opts, :config_path) do
-      {:ok, path} -> Config.load(path)
-      :error -> Config.load()
-    end
-  end
-
-  @spec new_state(
-          [Config.server_entry()],
-          Minga.Events.registry(),
-          connect_fun(),
-          disconnect_fun(),
-          version_check_fun(),
-          capabilities_fun(),
-          monitor_fun(),
-          set_cookie_fun()
-        ) :: state()
-  defp new_state(
-         entries,
-         events_registry,
-         connect_fun,
-         disconnect_fun,
-         version_check_fun,
-         capabilities_fun,
-         monitor_fun,
-         set_cookie_fun
-       ) do
-    servers =
-      Map.new(entries, fn %{name: name, node: node, cookie: cookie} ->
-        {name,
-         %{
-           node: node,
-           cookie: cookie,
-           status: :disconnected,
-           upgrade_required?: false,
-           retry_count: 0,
-           retry_timer: nil,
-           monitored?: false,
-           connected_at: nil,
-           capabilities: nil
-         }}
-      end)
-
-    node_to_server = Map.new(entries, fn %{name: name, node: node} -> {node, name} end)
-
-    %{
-      servers: servers,
-      node_to_server: node_to_server,
-      events_registry: events_registry,
-      connect_fun: connect_fun,
-      disconnect_fun: disconnect_fun,
-      version_check_fun: version_check_fun,
-      capabilities_fun: capabilities_fun,
-      monitor_fun: monitor_fun,
-      set_cookie_fun: set_cookie_fun
-    }
-  end
-
   @spec public_status(server_state()) :: public_connection_status()
   defp public_status(%{status: :connected}), do: :connected
-  defp public_status(%{upgrade_required?: true}), do: :upgrade_required
+  defp public_status(%{status: :upgrade_required}), do: :upgrade_required
   defp public_status(_server), do: :disconnected
 
   @spec node_for_server_result(state(), String.t()) ::
@@ -435,7 +958,7 @@ defmodule Minga.Distribution.ConnectionManager do
   defp node_for_server_result(%{servers: servers}, server_name) do
     case Map.fetch(servers, server_name) do
       {:ok, %{node: node, status: :connected}} -> {:ok, node}
-      {:ok, %{upgrade_required?: true}} -> {:error, :upgrade_required}
+      {:ok, %{status: :upgrade_required}} -> {:error, :upgrade_required}
       {:ok, _server} -> {:error, :disconnected}
       :error -> {:error, :not_found}
     end
@@ -457,309 +980,13 @@ defmodule Minga.Distribution.ConnectionManager do
     end
   end
 
-  @spec connect_all(state()) :: state()
-  defp connect_all(state) do
-    state.servers
-    |> Map.keys()
-    |> Enum.reduce(state, &connect_to_server(&2, &1))
-  end
-
-  @spec connect_to_server(state(), String.t()) :: state()
-  defp connect_to_server(%{servers: servers} = state, server_name) do
-    case Map.fetch(servers, server_name) do
-      {:ok, %{status: :connected}} -> state
-      {:ok, %{status: :connecting}} -> state
-      {:ok, server} -> start_connect_task(state, server_name, mark_connecting(server))
-      :error -> state
-    end
-  end
-
-  @spec start_connect_task(state(), String.t(), server_state()) :: state()
-  defp start_connect_task(state, server_name, server) do
-    manager = self()
-    connect_fun = state.connect_fun
-    disconnect_fun = state.disconnect_fun
-    version_check_fun = state.version_check_fun
-    capabilities_fun = state.capabilities_fun
-    set_cookie_fun = state.set_cookie_fun
-    node = server.node
-    cookie = server.cookie
-
-    Task.start(fn ->
-      send(
-        manager,
-        {:connect_result, server_name, node,
-         run_connect(
-           set_cookie_fun,
-           connect_fun,
-           disconnect_fun,
-           version_check_fun,
-           capabilities_fun,
-           node,
-           cookie
-         )}
-      )
-    end)
-
-    put_server(state, server_name, server)
-  end
-
-  @spec run_connect(
-          set_cookie_fun(),
-          connect_fun(),
-          disconnect_fun(),
-          version_check_fun(),
-          capabilities_fun(),
-          node(),
-          atom()
-        ) :: connect_result()
-  defp run_connect(
-         set_cookie_fun,
-         connect_fun,
-         disconnect_fun,
-         version_check_fun,
-         capabilities_fun,
-         node,
-         cookie
-       ) do
-    set_cookie_fun.(node, cookie)
-
-    case connect_fun.(node) do
-      true ->
-        verify_remote_api(node, disconnect_fun, version_check_fun, capabilities_fun)
-
-      other ->
-        other
-    end
-  rescue
-    error -> {:error, error}
-  catch
-    :exit, reason -> {:error, {:exit, reason}}
-    :throw, value -> {:error, {:throw, value}}
-  end
-
-  @spec verify_remote_api(node(), disconnect_fun(), version_check_fun(), capabilities_fun()) ::
-          connect_result()
-  defp verify_remote_api(node, disconnect_fun, version_check_fun, capabilities_fun) do
-    case version_check_fun.(node) do
-      :ok ->
-        caps =
-          case capabilities_fun.(node) do
-            {:ok, capabilities} -> capabilities
-            {:error, _reason} -> nil
-          end
-
-        {:connected, caps}
-
-      {:upgrade_required, reason} ->
-        disconnect_fun.(node)
-        {:upgrade_required, reason}
-
-      {:error, reason} ->
-        disconnect_fun.(node)
-        {:error, reason}
-    end
-  end
-
-  @spec mark_connecting(server_state()) :: server_state()
-  defp mark_connecting(server) do
-    %{server | status: :connecting, retry_timer: nil}
-  end
-
-  @spec handle_connect_result(state(), String.t(), node(), connect_result()) :: state()
-  defp handle_connect_result(%{servers: servers} = state, server_name, node, result) do
-    case Map.fetch(servers, server_name) do
-      {:ok, %{node: ^node, status: :connecting} = server} ->
-        finish_connect_attempt(state, server_name, server, result)
-
-      _ ->
-        state
-    end
-  end
-
-  @spec finish_connect_attempt(state(), String.t(), server_state(), connect_result()) :: state()
-  defp finish_connect_attempt(state, server_name, server, {:connected, caps}),
-    do: mark_connected(state, server_name, server, caps)
-
-  defp finish_connect_attempt(state, server_name, server, true),
-    do: mark_connected(state, server_name, server, nil)
-
-  defp finish_connect_attempt(state, server_name, server, {:upgrade_required, reason}),
-    do: mark_upgrade_required(state, server_name, server, reason)
-
-  defp finish_connect_attempt(state, server_name, server, _result),
-    do:
-      schedule_retry(state, server_name, %{server | upgrade_required?: false, capabilities: nil})
-
-  @spec mark_connected(state(), String.t(), server_state(), WorkerCapabilities.t() | nil) ::
-          state()
-  defp mark_connected(state, server_name, server, capabilities) do
-    monitor_node(state, server.node, server.monitored?)
-    connected_at = DateTime.utc_now()
-
-    server = %{
-      server
-      | status: :connected,
-        upgrade_required?: false,
-        retry_count: 0,
-        retry_timer: nil,
-        monitored?: true,
-        connected_at: connected_at,
-        capabilities: capabilities
-    }
-
-    Minga.Log.info(:distribution, "Connected to #{server_name} (#{server.node})")
-
-    Minga.Events.broadcast(
-      :node_connected,
-      %NodeConnectedEvent{
-        server_name: server_name,
-        node: server.node,
-        connected_at: connected_at,
-        capabilities: capabilities
-      },
-      state.events_registry
-    )
-
-    put_server(state, server_name, server)
-  end
-
-  @spec monitor_node(state(), node(), boolean()) :: :ok
-  defp monitor_node(_state, _node, true), do: :ok
-
-  defp monitor_node(state, node, false) do
-    state.monitor_fun.(node, true)
-    :ok
-  end
-
-  @spec mark_upgrade_required(state(), String.t(), server_state(), term()) :: state()
-  defp mark_upgrade_required(state, server_name, server, reason) do
-    unless server.upgrade_required? do
-      Minga.Log.warning(
-        :distribution,
-        "Remote node #{server_name} (#{server.node}) requires an upgrade: #{inspect(reason)}"
-      )
-
-      Minga.Events.broadcast(
-        :node_upgrade_required,
-        %NodeUpgradeRequiredEvent{
-          server_name: server_name,
-          node: server.node,
-          reason: reason
-        },
-        state.events_registry
-      )
-    end
-
-    delay = backoff_ms(5)
-    timer = Process.send_after(self(), {:reconnect, server_name}, delay)
-
-    server = %{
-      server
-      | status: :upgrade_required,
-        upgrade_required?: true,
-        retry_count: 5,
-        retry_timer: timer,
-        monitored?: false,
-        connected_at: nil,
-        capabilities: nil
-    }
-
-    put_server(state, server_name, server)
-  end
-
-  @spec schedule_retry(state(), String.t(), server_state()) :: state()
-  defp schedule_retry(state, server_name, %{retry_timer: timer} = server)
-       when is_reference(timer) do
-    put_server(state, server_name, %{server | status: :disconnected})
-  end
-
-  defp schedule_retry(state, server_name, server) do
-    delay = backoff_ms(server.retry_count)
-    timer = Process.send_after(self(), {:reconnect, server_name}, delay)
-
-    Minga.Log.debug(:distribution, fn ->
-      "Failed to connect to #{server_name} (#{server.node}); retrying in #{delay}ms"
-    end)
-
-    server = %{
-      server
-      | status: :disconnected,
-        retry_count: server.retry_count + 1,
-        retry_timer: timer
-    }
-
-    put_server(state, server_name, server)
-  end
-
-  @spec handle_node_down(state(), node(), term()) :: state()
-  defp handle_node_down(state, node, reason) do
-    case Map.fetch(state.node_to_server, node) do
-      {:ok, server_name} -> mark_disconnected(state, server_name, reason)
-      :error -> state
-    end
-  end
-
-  @spec mark_disconnected(state(), String.t(), term()) :: state()
-  defp mark_disconnected(%{servers: servers} = state, server_name, reason) do
-    case Map.fetch(servers, server_name) do
-      {:ok, %{status: :disconnected, retry_timer: timer}} when is_reference(timer) ->
-        state
-
-      {:ok, %{status: :disconnected} = server} ->
-        schedule_retry(state, server_name, server)
-
-      {:ok, %{status: :connecting} = server} ->
-        schedule_retry(state, server_name, server)
-
-      {:ok, server} ->
-        broadcast_disconnected(state, server_name, server, reason)
-
-      :error ->
-        state
-    end
-  end
-
-  @spec broadcast_disconnected(state(), String.t(), server_state(), term()) :: state()
-  defp broadcast_disconnected(state, server_name, server, reason) do
-    disconnected_at = DateTime.utc_now()
-
-    Minga.Log.warning(
-      :distribution,
-      "Disconnected from #{server_name} (#{server.node}): #{inspect(reason)}"
-    )
-
-    Minga.Events.broadcast(
-      :node_disconnected,
-      %NodeDisconnectedEvent{
-        server_name: server_name,
-        node: server.node,
-        reason: reason,
-        disconnected_at: disconnected_at
-      },
-      state.events_registry
-    )
-
-    server = %{
-      server
-      | status: :disconnected,
-        retry_count: 0,
-        retry_timer: nil,
-        monitored?: false,
-        connected_at: nil,
-        capabilities: nil
-    }
-
-    schedule_retry(state, server_name, server)
-  end
-
   @spec worker_capabilities_result(state(), String.t()) ::
           {:ok, WorkerCapabilities.t() | nil}
           | {:error, :not_found | :disconnected | :upgrade_required}
   defp worker_capabilities_result(%{servers: servers}, server_name) do
     case Map.fetch(servers, server_name) do
       {:ok, %{status: :connected, capabilities: caps}} -> {:ok, caps}
-      {:ok, %{upgrade_required?: true}} -> {:error, :upgrade_required}
+      {:ok, %{status: :upgrade_required}} -> {:error, :upgrade_required}
       {:ok, _server} -> {:error, :disconnected}
       :error -> {:error, :not_found}
     end

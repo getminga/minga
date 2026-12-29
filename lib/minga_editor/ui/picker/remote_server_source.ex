@@ -3,13 +3,15 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
-  alias Minga.Distribution.Config
   alias Minga.Distribution.ConnectionManager
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Commands.AgentSession
   alias MingaEditor.Commands.RemoteCredentials
   alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.Effects.RemoteUpgrade
+  alias MingaEditor.Remote.HostDrift
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Item.Status
@@ -49,7 +51,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
       intent when intent in [:send_credentials, :remove_credentials] ->
         transfer_opts = Map.get(picker_ctx, :transfer_opts, [])
 
-        registered_nodes(nodes, picker_ctx)
+        nodes
         |> Enum.map(fn {name, node, status} ->
           item = remote_item({intent, name}, name, node, status, ctx)
           %{item | meta: Map.put(item.meta, :transfer_opts, transfer_opts)}
@@ -74,6 +76,21 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   @impl true
   @spec on_select(Item.t(), term()) :: term()
   def on_select(%Item{id: :local}, state), do: Agent.new_agent_session(state)
+
+  def on_select(%Item{id: {:remote, name}, meta: %{status: :upgrade_required, node: node}}, state) do
+    package = Feedback.remote_package_managed(state.feedback, name, node)
+
+    case HostDrift.terminal_upgrade_command(name, package) do
+      nil ->
+        NoticeWorkflow.publish(
+          state,
+          Minga.Remote.Bootstrap.format_package_managed_error(package)
+        )
+
+      command ->
+        NoticeWorkflow.publish(state, "Run in a terminal: #{command}")
+    end
+  end
 
   def on_select(%Item{id: {:remote, server_name}}, state) do
     AgentSession.start_remote_session(state, server_name)
@@ -100,11 +117,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   def actions(%Item{id: :local}), do: [{"Start agent session", :start_agent}]
 
   def actions(%Item{id: {:remote, _server_name}, meta: %{status: :upgrade_required}}) do
-    [
-      {"Upgrade remote host", :upgrade},
-      {"Send provider credentials…", :send_credentials},
-      {"Remove remote provider credential…", :remove_credentials}
-    ]
+    [{"Show upgrade instructions", :show_upgrade_instructions}]
   end
 
   def actions(%Item{id: {:remote, _server_name}}) do
@@ -133,6 +146,13 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @impl true
   @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(
+        _action,
+        %Item{id: {:remote, _}, meta: %{status: :upgrade_required}} = item,
+        state
+      ),
+      do: on_select(item, state)
+
   def on_action(:start_agent, %Item{id: :local}, state), do: Agent.new_agent_session(state)
 
   def on_action(:start_agent, %Item{id: {:remote, server_name}}, state) do
@@ -170,22 +190,6 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   def action_disposition(:upgrade, _item), do: :stay_open
   def action_disposition(_action, _item), do: :close
 
-  @spec registered_nodes([ConnectionManager.connected_node()], map()) :: [
-          ConnectionManager.connected_node()
-        ]
-  defp registered_nodes(nodes, %{nodes: _explicit}), do: nodes
-
-  defp registered_nodes(nodes, _picker_ctx) do
-    known_names = MapSet.new(nodes, &elem(&1, 0))
-
-    extra =
-      Config.load()
-      |> Enum.reject(&MapSet.member?(known_names, &1.name))
-      |> Enum.map(fn %{name: name, node: node} -> {name, node, :disconnected} end)
-
-    nodes ++ extra
-  end
-
   @spec picker_context(Context.t()) :: map()
   defp picker_context(%Context{picker_ui: %{context: context}}) when is_map(context), do: context
   defp picker_context(%Context{}), do: %{}
@@ -209,7 +213,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
       description: Atom.to_string(node),
       status: chip,
       search_text: search_text,
-      meta: %{status: status}
+      meta: %{status: status, node: node}
     }
   end
 

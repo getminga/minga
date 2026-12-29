@@ -431,7 +431,13 @@ fn an_unknown_lifecycle_kind_or_remedy_is_refused_at_its_byte() {
         gui_agent_chat::LifecycleRemedy::SetUpProvider
     );
     // The section body starts at byte 5: opcode, count, id and a u16 length.
-    for kind in [0, 4, 0xFF] {
+    let remote = chat_sections(&chat_command(&[(0x0F, &lifecycle(4, 0))]));
+    let AgentChatSection::Lifecycle(saved) = &remote[0] else {
+        panic!("{remote:?}")
+    };
+    assert_eq!(saved.kind, gui_agent_chat::LifecycleKind::Disconnected);
+    assert_eq!(saved.remedy, gui_agent_chat::LifecycleRemedy::None);
+    for kind in [0, 5, 0xFF] {
         let command = chat_command(&[(0x0F, &lifecycle(kind, 0))]);
         assert_eq!(decode_error(&command), (ErrorKind::UnknownEnumValue, 5));
     }

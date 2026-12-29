@@ -80,6 +80,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     home_open_files: %{},
     home_git_status_available?: false,
     conversation_title: nil,
+    disconnected_chat: nil,
     minga_tasks: %{},
     task_titles: %{},
     transcript_source_scope: nil,
@@ -176,6 +177,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           agent_stop_key_hint: String.t() | nil,
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
+          disconnected_chat: MingaEditor.State.Conversation.RemoteSession.t() | nil,
           minga_tasks: %{String.t() => String.t()},
           task_titles: %{String.t() => String.t()},
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
@@ -358,6 +360,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       home_open_files: home.open_files,
       home_git_status_available?: home.git_status_available?,
       conversation_title: conversation_title(state),
+      disconnected_chat: disconnected_chat(state),
       minga_tasks: minga_tasks(state),
       task_titles: task_titles(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
@@ -588,6 +591,13 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     do: MingaEditor.Frontend.TerminalReport.status(report, :kitty_keyboard) == :detected
 
   defp kitty_keyboard?(nil), do: false
+
+  defp disconnected_chat(state) do
+    case Map.get(state.conversations, state.last_conversation) do
+      %Conversation{remote_session: %{connection_status: :disconnected} = remote} -> remote
+      _ -> nil
+    end
+  end
 
   @spec conversation_title(EditorState.t()) :: String.t() | nil
   defp conversation_title(%EditorState{last_conversation: id, agent_connection: connection})

@@ -3,9 +3,9 @@ defmodule Minga.Distribution.ConfigTest do
 
   alias Minga.Distribution.Config
 
-  test "load/1 returns [] when file is missing" do
+  test "load/1 treats a missing registry as empty" do
     path = Path.join(System.tmp_dir!(), "missing-#{System.unique_integer([:positive])}.exs")
-    assert Config.load(path) == []
+    assert Config.load(path) == {:ok, []}
   end
 
   test "load/1 accepts valid server entries" do
@@ -16,23 +16,24 @@ defmodule Minga.Distribution.ConfigTest do
       ]
       """)
 
-    assert [
-             %{
-               name: "home",
-               node: :"minga_server@home.test",
-               cookie: :abcdefghijklmnopqrstuvwxyz123456
-             }
-           ] = Config.load(path)
+    assert {:ok,
+            [
+              %{
+                name: "home",
+                node: :"minga_server@home.test",
+                cookie: :abcdefghijklmnopqrstuvwxyz123456
+              }
+            ]} = Config.load(path)
   end
 
   test "load/1 rejects malformed entries" do
     path = temp_file("bad_servers.exs", "[%{name: :bad, node: :node, cookie: :cookie}]")
-    assert Config.load(path) == []
+    assert {:error, {:malformed_config, _}} = Config.load(path)
   end
 
   test "load/1 rejects weak cookies" do
     path = temp_file("weak_servers.exs", ~s([%{name: "home", node: :node, cookie: :short}]))
-    assert Config.load(path) == []
+    assert {:error, {:malformed_config, _}} = Config.load(path)
   end
 
   test "load/1 rejects cookies with unsupported characters" do
@@ -42,17 +43,41 @@ defmodule Minga.Distribution.ConfigTest do
         ~s([%{name: "home", node: :node, cookie: :abcdefghijklmnopqrstuvwxyz12345/}])
       )
 
-    assert Config.load(path) == []
+    assert {:error, {:malformed_config, _}} = Config.load(path)
   end
 
-  test "load/1 returns [] when config evaluation raises" do
+  test "load/1 rejects executable expressions" do
     path = temp_file("raising_servers.exs", ~s(raise "boom"))
-    assert Config.load(path) == []
+    assert {:error, {:malformed_config, _}} = Config.load(path)
   end
 
-  test "load/1 returns [] when config has a syntax error" do
+  test "load/1 reports syntax errors" do
     path = temp_file("syntax_error_servers.exs", "[")
-    assert Config.load(path) == []
+    assert {:error, {:malformed_config, _}} = Config.load(path)
+  end
+
+  @tag :tmp_dir
+  test "empty, unreadable and executable registries stay distinct on read and update", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "servers.exs")
+    File.write!(path, "[]")
+    assert {:ok, []} = Config.load(path)
+    assert {:error, {:unreadable_config, _}} = Config.load(dir)
+    sentinel = Path.join(dir, "executed")
+    source = ~s|File.touch!(#{inspect(sentinel)}); []|
+    File.write!(path, source)
+    assert {:error, {:malformed_config, _}} = Config.load(path)
+
+    assert {:error, {:malformed_config, _}} =
+             Config.upsert(path, %{
+               name: "host",
+               node: :server@host,
+               cookie: :abcdefghijklmnopqrstuvwxyz123456
+             })
+
+    assert File.read!(path) == source
+    refute File.exists?(sentinel)
   end
 
   describe "upsert/2" do
@@ -83,10 +108,11 @@ defmodule Minga.Distribution.ConfigTest do
                  cookie: cookie2
                })
 
-      assert [
-               %{name: "host-a", node: :"minga_server@100.64.0.1", cookie: ^cookie1},
-               %{name: "host-b", node: :"minga_server@100.64.0.2", cookie: ^cookie2}
-             ] = Config.load(path)
+      assert {:ok,
+              [
+                %{name: "host-a", node: :"minga_server@100.64.0.1", cookie: ^cookie1},
+                %{name: "host-b", node: :"minga_server@100.64.0.2", cookie: ^cookie2}
+              ]} = Config.load(path)
 
       # Updating host-a updates in place without clobbering host-b.
       assert :ok =
@@ -96,10 +122,11 @@ defmodule Minga.Distribution.ConfigTest do
                  cookie: cookie3
                })
 
-      assert [
-               %{name: "host-a", node: :"minga_server@100.64.0.10", cookie: ^cookie3},
-               %{name: "host-b", node: :"minga_server@100.64.0.2", cookie: ^cookie2}
-             ] = Config.load(path)
+      assert {:ok,
+              [
+                %{name: "host-a", node: :"minga_server@100.64.0.10", cookie: ^cookie3},
+                %{name: "host-b", node: :"minga_server@100.64.0.2", cookie: ^cookie2}
+              ]} = Config.load(path)
     end
 
     test "refuses to clobber malformed existing config" do
@@ -141,7 +168,8 @@ defmodule Minga.Distribution.ConfigTest do
         |> Task.await_many(5_000)
 
       assert results == [:ok, :ok]
-      loaded_names = path |> Config.load() |> Enum.map(& &1.name) |> MapSet.new()
+      {:ok, loaded} = Config.load(path)
+      loaded_names = MapSet.new(loaded, & &1.name)
       assert loaded_names == MapSet.new(["dev@box:22", "dev@box:2222"])
     end
   end

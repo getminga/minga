@@ -251,6 +251,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :cursor_animate,
                :dirty_paths,
                :dirty_paths_rev,
+               :disconnected_chat,
                :editing_model,
                :extension_surfaces,
                :face_override_registries,

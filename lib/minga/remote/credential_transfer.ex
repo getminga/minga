@@ -627,28 +627,17 @@ defmodule Minga.Remote.CredentialTransfer do
   end
 
   @spec ensure_node_connected?(Target.t(), keyword()) :: boolean()
-  defp ensure_node_connected?(%Target{server_entry: %{node: remote_node, cookie: cookie}}, opts) do
-    cond do
-      remote_node == node() ->
-        true
+  defp ensure_node_connected?(%Target{server_entry: entry}, opts) do
+    case Target.resolve(entry.name, opts[:config_path]) do
+      {:ok, %Target{server_entry: ^entry}} ->
+        Keyword.get(opts, :authorized?, &authorized?/1).(entry)
 
-      remote_node in Node.list() or connected_via_manager?(remote_node) ->
-        true
-
-      Keyword.has_key?(opts, :connect_fun) or Node.alive?() ->
-        Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2).(remote_node, cookie)
-        Keyword.get(opts, :connect_fun, &Node.connect/1).(remote_node) == true
-
-      true ->
+      _ ->
         false
     end
   end
 
-  @spec connected_via_manager?(node()) :: boolean()
-  defp connected_via_manager?(remote_node) do
-    case ConnectionManager.server_name_for_node(remote_node) do
-      {:ok, name} -> ConnectionManager.connected?(name)
-      {:error, :not_found} -> false
-    end
+  defp authorized?(entry) do
+    match?({:ok, _}, ConnectionManager.grant(entry)) and entry.node in Node.list(:connected)
   end
 end

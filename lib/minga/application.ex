@@ -177,7 +177,15 @@ defmodule Minga.Application do
         Minga.Log.MessagesBuffer
       ] ++
         if minimal? do
-          []
+          # The editor reads these local tables on the first frame and uses
+          # them to dispatch edits and writes. No project or agent services.
+          [
+            Minga.Diagnostics,
+            {Registry, keys: :unique, name: Minga.Session.ReviewIndex.Registry},
+            Minga.Command.Registry,
+            Minga.Clipboard,
+            {Task.Supervisor, name: Minga.Eval.TaskSupervisor}
+          ]
         else
           [
             {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},

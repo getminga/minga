@@ -15,6 +15,8 @@ pub const SURFACE_NEW_PROJECT_MODAL: u8 = 193;
 pub const SURFACE_ONBOARDING: u8 = 194;
 /// Surface id for opening stored image copies from sent transcript or queued messages (`surface_action_payload`).
 pub const SURFACE_MESSAGE_IMAGES: u8 = 195;
+/// Exact displayed connection action of a saved remote conversation.
+pub const SURFACE_REMOTE_CONVERSATION: u8 = 196;
 /// Singleton offer id carried by singleton surfaces (`192`, `193`, `194`, `195`).
 pub const SINGLETON_OFFER: u64 = 1;
 

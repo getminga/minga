@@ -1,8 +1,8 @@
 """Batch 10: remote hosts drawer, empty/confirm lifecycle, and remote task attribution (#5334).
 
 Writes three paired macOS + TUI boards:
-  - Batch10_minga_hosts.dc.html: *minga-hosts* drawer (SPC a h) showing upgrade-required, working, draining, and offline hosts.
-  - Batch10_minga_hosts_empty.dc.html: empty state (setup action preselected) and busy-host disconnect confirmation prompt.
+  - Batch10_minga_hosts.dc.html: *minga-hosts* drawer (SPC a h) showing one explicit action per destination.
+  - Batch10_minga_hosts_empty.dc.html: empty state with setup guidance and refresh action.
   - Batch10_minga_hosts_tasks.dc.html: *minga-tasks* with quiet remote host attribution, mixed Linux/macOS subagents, optional update notice, and calm resting modeline.
 """
 import os as _os
@@ -37,132 +37,55 @@ def modeline_hosts(mode="NORMAL", file="chrome_state.ex", minga=None, problem=No
 
 # ===== 1. Batch10_minga_hosts: *minga-hosts* drawer (SPC a h)
 def gen_hosts_drawer():
-    row1 = f'''<div style="background:#312529;box-shadow:inset 2.5px 0 0 {R};padding:8px 16px 9px 14px;border-bottom:1px solid rgba(255,255,255,0.05)">
-      <div style="display:flex;align-items:center;gap:10px">
-        {st_host("Failed", 14)}
-        <span style="font-weight:600;color:#ecebe8;width:110px">dev-gpu</span>
-        <span style="color:#8f8d88;font-size:12px;width:170px">linux x86_64 · 16 cores</span>
-        <span style="color:{R};font-weight:600;font-size:12px">Upgrade required</span>
-        <span style="color:#a5a39e;font-size:12px">· API v1 (local expects v2)</span>
-        <span style="flex:1"></span>
-        <span style="font-family:ui-monospace,monospace;font-size:11.5px;color:#8f8d88">0.1.0-dev.138</span>
-      </div>
-      <div style="margin-top:6px;padding-left:24px;font-size:12px;display:flex;align-items:center">
-        {k("u", "Upgrade to 0.1.0-dev.143", R)}{k("m", "Messages", "#c9c7c2")}{k("d", "Disconnect", "#c9c7c2")}{k("x", "Stop daemon", "#8f8d88")}
-      </div>
-    </div>'''
-
-    row2 = f'''<div style="padding:8px 16px 8px 14px;border-bottom:1px solid rgba(255,255,255,0.04);display:flex;align-items:center;gap:10px">
-      {st_host("Working", 14)}
-      <span style="font-weight:600;color:#ecebe8;width:110px">basement</span>
-      <span style="color:#8f8d88;font-size:12px;width:170px">linux x86_64 · 32 cores</span>
-      <span style="color:{P};font-size:12px">Working · 2 tasks</span>
-      <span style="color:#8f8d88;font-size:11.5px">· Update available (0.1.0-dev.143)</span>
-      <span style="flex:1"></span>
-      <span style="font-size:12px;margin-right:18px"><span style="font-family:ui-monospace,monospace;font-weight:700;color:#c9c7c2">u</span> <span style="color:#8f8d88">Upgrade</span></span>
-      <span style="font-size:12px;margin-right:18px"><span style="font-family:ui-monospace,monospace;font-weight:700;color:#c9c7c2">m</span> <span style="color:#8f8d88">Messages</span></span>
-      <span style="font-family:ui-monospace,monospace;font-size:11.5px;color:#8f8d88">0.1.0-dev.142</span>
-    </div>'''
-
-    row3 = f'''<div style="padding:8px 16px 8px 14px;border-bottom:1px solid rgba(255,255,255,0.04);display:flex;align-items:center;gap:10px">
-      {st_host("Waiting", 14)}
-      <span style="font-weight:600;color:#ecebe8;width:110px">build-arm</span>
-      <span style="color:#8f8d88;font-size:12px;width:170px">linux aarch64 · 16 cores</span>
-      <span style="color:{GR};font-size:12px">Draining · finishing 1 task before restart</span>
-      <span style="flex:1"></span>
-      <span style="font-size:12px;margin-right:18px"><span style="font-family:ui-monospace,monospace;font-weight:700;color:#c9c7c2">m</span> <span style="color:#8f8d88">Messages</span></span>
-      <span style="font-family:ui-monospace,monospace;font-size:11.5px;color:#8f8d88">0.1.0-dev.142</span>
-    </div>'''
-
-    row4 = f'''<div style="padding:8px 16px 8px 14px;display:flex;align-items:center;gap:10px;opacity:0.78">
-      {st_host("Offline", 14)}
-      <span style="font-weight:500;color:#c9c7c2;width:110px">studio-mac</span>
-      <span style="color:#7a7c85;font-size:12px;width:170px">macos aarch64 · 24 cores</span>
-      <span style="color:#7a7c85;font-size:12px">Offline · last seen 2h ago</span>
-      <span style="flex:1"></span>
-      <span style="font-size:12px;margin-right:18px"><span style="font-family:ui-monospace,monospace;font-weight:700;color:#c9c7c2">c</span> <span style="color:#8f8d88">Connect</span></span>
-      <span style="font-family:ui-monospace,monospace;font-size:11.5px;color:#7a7c85">0.1.0-dev.142</span>
-    </div>'''
-
-    counts = f'<span style="color:{R};font-size:11.5px">⊗ 1 upgrade</span><span style="color:{P};font-size:11.5px">◐ 1 working</span><span style="color:{GR};font-size:11.5px">○ 1 draining</span><span style="color:#7a7c85;font-size:11.5px">○ 1 offline</span>'
-    hints = " &nbsp; ".join([hint("j/k", "move"), hint("s", "setup host"), hint("g.", "act"), hint("q", "close")])
-    drw = drawer(("*minga-hosts*", "Remote Hosts"), counts, hints, row1 + row2 + row3 + row4, h=206, focus=True)
-
-    ml = modeline_hosts(
-        minga=f'{B.st("Working", 13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">working on basement</span><span style="color:#8f8d88">2/3</span>',
-        problem=f'<span style="color:{R}">⊗ dev-gpu: upgrade required</span>',
-    )
-    mac = macwin(editor_area(code(8, minga="pending", dim=True)) + drw + ml, h=398)
-
+    hosts = [
+        ("build", "Offline", "c", "Connect"),
+        ("notebook", "Connecting", "p", "Cancel"),
+        ("studio", "Online", "d", "Disconnect"),
+        ("basement", "Failed · Check the address and retry.", "r", "Retry"),
+    ]
+    hints = " &nbsp; ".join([hint("R", "Refresh"), hint("q", "close"), hint("j/k", "move"), hint("c", "Connect")])
+    rows = ""
     g = G.Grid(128, 20)
-    tcode(g, 19, minga="pending", dim=True)
-    d = G.Grid(118, 15, bg=G.SURF)
-    d.box(0, 0, 15, 118, G.FOCUS, G.SURF,
-          title=[("*minga-hosts*", G.SUB), ("  Remote Hosts", G.TXT, "b")],
-          right=[("⊗ 1 upgrade", G.RED), ("  ", G.SUB), ("◐ 1 working", G.PURPLE), ("  ", G.SUB), ("○ 1 draining", G.SUB), ("  ", G.SUB), ("○ 1 offline", G.DIM)],
-          bottom=[("j/k", G.TXT), (" move  ", G.DIM), ("s", G.TXT), (" setup  ", G.DIM), ("g.", G.TXT), (" act  ", G.DIM), ("q", G.TXT), (" close", G.DIM)],
-          bottom_right=[("SPC a h", G.FAINT)])
-    SEL = "#312529"
-    for y in (2, 3, 4):
-        d.bgrow(y, 1, 116, SEL)
-        d.put(y, 1, "▌", G.RED, SEL)
-    d.segs(2, 3, [("⊗ ", G.RED), ("dev-gpu     ", G.TXT, None, "b"), ("linux x86_64 · 16c   ", G.DIM), ("Upgrade required", G.RED, None, "b"), (" · API v1", G.SUB)])
-    d.put(2, 103, "0.1.0-dev.138", G.DIM, SEL)
-    d.segs(4, 5, [("u", G.RED, None, "b"), (" Upgrade     ", G.TXT), ("m", G.TXT, None, "b"), (" Messages     ", G.SUB), ("d", G.TXT, None, "b"), (" Disconnect     ", G.SUB), ("x", G.SUB, None, "b"), (" Stop daemon", G.DIM)])
-
-    d.segs(6, 3, [("◐ ", G.PURPLE), ("basement    ", G.TXT, None, "b"), ("linux x86_64 · 32c   ", G.DIM), ("Working · 2 tasks", G.PURPLE), (" · update avail", G.DIM)])
-    d.segs(6, 87, [("u", G.TXT, None, "b"), (" upg  ", G.SUB), ("m", G.TXT, None, "b"), (" msg", G.SUB)])
-    d.put(6, 103, "0.1.0-dev.142", G.DIM)
-    d.put(7, 3, "─" * 112, "#2c2d34")
-
-    d.segs(8, 3, [("○ ", G.SUB), ("build-arm   ", G.TXT), ("linux aarch64 · 16c  ", G.DIM), ("Draining · finishing 1 task", G.SUB)])
-    d.put(8, 103, "0.1.0-dev.142", G.DIM)
-    d.put(9, 3, "─" * 112, "#2c2d34")
-
-    d.segs(10, 3, [("○ ", G.DIM), ("studio-mac  ", G.SUB), ("macos aarch64 · 24c  ", G.FAINT), ("Offline · last seen 2h ago", G.DIM)])
-    d.segs(10, 87, [("c", G.TXT, None, "b"), (" connect", G.SUB)])
-    d.put(10, 103, "0.1.0-dev.142", G.FAINT)
-
-    g.blit(d, 3, 5); g.shadow(3, 5, 15, 118)
-    tmode(g, 19, "NORMAL", [
-        (" *minga-hosts* ", G.TXT, "#30313a", "b"),
-        (" ◐ Minga on basement 2/3 ", G.PURPLE, "#25262c"),
-        (" ⊗ dev-gpu: upgrade required ", G.RED, "#3a2328", "b"),
-    ], right=" 1:1 ")
-    tui = tterm(g, "TUI: *minga-hosts* drawer", "same state order, tokens, and single-letter actions on 128 cols")
+    tcode(g, 19, minga="none", dim=True)
+    d = G.Grid(118, 12, bg=G.SURF)
+    d.box(0, 0, 12, 118, G.FOCUS, G.SURF, title=[("Remote Hosts", G.TXT, "b")],
+          bottom=[("R", G.TXT), (" Refresh  ", G.DIM), ("q", G.TXT), (" close", G.DIM)])
+    for n, (name, status, key, action) in enumerate(hosts):
+        endpoint = "minga@" + name + ".example"
+        bg = "background:#263444" if n == 0 else ""
+        rows += (f'<div style="display:flex;align-items:center;padding:9px 17px;{bg}">'
+                 f'<b style="width:190px">{name}</b><span style="flex:1;color:#a5a39e">{endpoint}</span>'
+                 f'<span style="margin-right:24px">{status}</span>{k(key, action, "#c9c7c2")}</div>')
+        d.segs(2+n*2, 4, [(f"{name:<18} {endpoint:<32} {status:<40}", G.TXT), (f"{key} {action}", G.BLUE)])
+    drw = drawer(("", "Remote Hosts"), "", hints, rows, h=234, focus=True)
+    mac = macwin(editor_area(code(7, minga="none", dim=True)) + drw + modeline_hosts(), h=425)
+    g.blit(d, 4, 5); g.shadow(4, 5, 12, 118)
+    tmode(g, 19, "NORMAL", [(" Remote Hosts ", G.TXT, "#30313a", "b")], right=" 1:1 ")
+    tui = tterm(g, "TUI: Remote Hosts drawer", "same selected host and keys")
 
     write("Batch10_minga_hosts.dc.html", board(
         "Batch 10: *minga-hosts* drawer",
-        ("macOS · SPC a h", "*minga-hosts* drawer: problems first, inline actions on the selected row"),
+        ("macOS · SPC a h", "Remote Hosts: select a destination, then connect. Closing the drawer never connects."),
         mac,
         ("TUI · SPC a h", "same layout on a cell grid"),
         tui,
-        [("u", "Stage release, drain, restart"), ("m", "Open [host] *Messages*"), ("d", "Disconnect (confirms if busy)"), ("c", "Reconnect offline host"), ("x", "Stop daemon (confirms)"), ("s", "Setup new host via SSH"), ("q / esc", "edit.plain")],
-        "Healthy or offline hosts never add a modeline pill. Only API-incompatible or mid-task disconnects take the persistent problem slot.",
+        [("c", "Connect"), ("p", "Cancel"), ("r", "Retry"), ("d", "Disconnect"), ("q / esc", "Close")],
+        "Disconnect leaves work running on the server.",
     ))
 
 
-# ===== 2. Batch10_minga_hosts_empty: empty state + disconnect confirmation
+# ===== 2. Batch10_minga_hosts_empty: empty state and setup guidance
 def gen_hosts_empty():
     es = es_body(
         "No remote hosts configured.",
-        "Connect a Linux or macOS machine over SSH to run Minga agents on its hardware.",
-        [("s", "Setup a remote host…"), ("h", "Read remote setup guide")],
+        "Run minga remote setup user@host in a terminal, then refresh.",
+        [("r", "Retry")],
     )
-    hints = " &nbsp; ".join([hint("s", "setup host"), hint("q", "close")])
+    hints = " &nbsp; ".join([hint("R", "Refresh"), hint("q", "close")])
     drw = drawer(("*minga-hosts*", "Remote Hosts"), '<span style="color:#7a7c85;font-size:11.5px">0 hosts</span>', hints, es, h=176, focus=True)
 
-    confirm_bar = minibuf(
-        '<span style="color:#ecebe8;font-weight:600">Disconnect basement?</span>'
-        '<span style="color:#a5a39e">2 remote tasks will keep running on basement.</span>'
-        '<span style="flex:1"></span>'
-        '<span style="padding:2px 9px;border-radius:5px;background:#2c3e57;color:#6cb8f5;font-size:12px"><b style="font-family:ui-monospace,monospace">y</b> Disconnect</span>'
-        '<span style="padding:2px 9px;border-radius:5px;background:rgba(255,255,255,0.06);color:#dcdce2;font-size:12px"><b style="font-family:ui-monospace,monospace">n</b> Keep connected</span>'
-        '<span style="padding:2px 9px;border-radius:5px;background:rgba(255,255,255,0.04);color:#8f8d88;font-size:12px"><b style="font-family:ui-monospace,monospace">esc</b> Cancel</span>',
-        h=34,
-    )
     ml = modeline_hosts(file="chrome_state.ex", minga=None, problem=None)
-    mac = macwin(editor_area(code(7, minga="none", dim=True)) + drw + confirm_bar + ml, h=398)
+    mac = macwin(editor_area(code(7, minga="none", dim=True)) + drw + ml, h=398)
 
     g = G.Grid(128, 20)
     tcode(g, 19, minga="none", dim=True)
@@ -170,34 +93,21 @@ def gen_hosts_empty():
     d.box(0, 0, 12, 118, G.FOCUS, G.SURF,
           title=[("*minga-hosts*", G.SUB), ("  Remote Hosts", G.TXT, "b")],
           right=[("0 hosts", G.DIM)],
-          bottom=[("s", G.TXT), (" setup  ", G.DIM), ("q", G.TXT), (" close", G.DIM)],
+          bottom=[("R", G.TXT), (" refresh  ", G.DIM), ("q", G.TXT), (" close", G.DIM)],
           bottom_right=[("SPC a h", G.FAINT)])
     d.segs(2, 4, [("No remote hosts configured.", G.TXT, None, "b")])
-    d.segs(3, 4, [("Connect a Linux or macOS machine over SSH to run Minga agents on its hardware.", G.SUB)])
+    d.segs(3, 4, [("Run minga remote setup user@host in a terminal, then refresh.", G.SUB)])
     d.bgrow(5, 4, 42, "#2c3e57")
-    d.segs(5, 5, [("s", "#12304a", G.BLUE, "b"), ("   Setup a remote host…", G.TXT, "#2c3e57")])
-    d.segs(6, 5, [("h", G.PURPLE, None, "b"), ("   Read remote setup guide", G.SUB)])
+    d.segs(5, 5, [("r", "#12304a", G.BLUE, "b"), ("   Retry", G.TXT, "#2c3e57")])
     g.blit(d, 4, 5); g.shadow(4, 5, 12, 118)
-
-    g.fill(18, 0, 128, "#1b1c21")
-    g.segs(18, 1, [
-        ("Disconnect basement? ", G.TXT, "#1b1c21", "b"),
-        ("2 remote tasks will keep running.   ", G.SUB, "#1b1c21"),
-        (" y ", "#12304a", G.BLUE, "b"), (" Disconnect  ", G.TXT, "#1b1c21"),
-        (" n ", G.TXT, "#30313a", "b"), (" Keep connected  ", G.SUB, "#1b1c21"),
-        (" esc ", G.SUB, "#25262c"), (" Cancel", G.DIM, "#1b1c21"),
-    ])
     tmode(g, 19, "NORMAL", [(" *minga-hosts* ", G.TXT, "#30313a", "b")], right=" 1:1 ")
-    tui = tterm(g, "TUI: empty state + disconnect prompt", "same empty-state anatomy and minibuffer confirmation chips")
-
+    tui = tterm(g, "TUI: empty state", "same setup guidance")
     write("Batch10_minga_hosts_empty.dc.html", board(
-        "Batch 10: *minga-hosts* empty and disconnect confirm",
-        ("macOS · Empty state + Disconnect prompt", "Empty state follows surfaces.md; disconnecting a busy host names the consequence"),
-        mac,
-        ("TUI · Empty state + Disconnect prompt", "same action list and minibuffer chips"),
-        tui,
-        [("s / ↩", "Setup remote host prompt"), ("y", "Confirm disconnect (remote tasks keep running)"), ("n / esc", "minga.hosts.list"), ("q", "edit.plain")],
-        "Empty state preselects 's Setup a remote host…'. Disconnect never silently kills remote work; the prompt explicitly states that remote tasks stay alive.",
+        "Batch 10: Remote Hosts empty state",
+        ("macOS · Empty state", "Set up a host in a terminal, then refresh."), mac,
+        ("TUI · Empty state", "same setup guidance"), tui,
+        [("r / ↩", "Read the registry again"), ("q / esc", "Close")],
+        "A registry error gives recovery steps instead of claiming the list is empty.",
     ))
 
 

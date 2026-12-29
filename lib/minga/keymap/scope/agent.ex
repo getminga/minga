@@ -53,8 +53,9 @@ defmodule Minga.Keymap.Scope.Agent do
   @spec keymap(Minga.Keymap.Scope.vim_state(), Minga.Keymap.Scope.context()) ::
           Bindings.node_t()
   def keymap(:normal, context) do
-    normal_trie()
-    |> merge_trie(start_remedy_keymap(:chat, context))
+    if Keyword.get(context, :disconnected_chat),
+      do: disconnected_trie(),
+      else: merge_trie(normal_trie(), start_remedy_keymap(:chat, context))
   end
 
   def keymap(:insert, context), do: insert_trie(enter_sends?(context))
@@ -67,11 +68,22 @@ defmodule Minga.Keymap.Scope.Agent do
       )
 
   def keymap(:cua, context) do
-    cua_trie()
-    |> merge_trie(start_remedy_keymap(:cua, context))
+    if Keyword.get(context, :disconnected_chat),
+      do: disconnected_trie(),
+      else: merge_trie(cua_trie(), start_remedy_keymap(:cua, context))
   end
 
   def keymap(_state, _context), do: Bindings.new()
+
+  # There is no composer on this surface. AgentNav still owns transcript
+  # movement and consumes unbound text rather than editing the file behind it.
+  defp disconnected_trie do
+    Bindings.new()
+    |> Bindings.bind(~k(c), :connect_saved_conversation, "Remote conversation")
+    |> Bindings.bind(~k(q), :agent_close, "Return to editor")
+    |> Bindings.bind(~k(ESC), :agent_dismiss_or_noop, "Dismiss/cancel")
+    |> Bindings.bind(~k(g g), :agent_nav_top, "Go to top")
+  end
 
   @typedoc "The remedy a failed Agent start offers, passed as the `:agent_start_remedy` context."
   @type start_remedy :: :retry | :set_up_provider

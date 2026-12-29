@@ -95,6 +95,18 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       when is_pid(session) or not is_nil(remote) ->
         install_and_arrive(state, id, session, ui, remote, arrival)
 
+      # A source-only tab keeps last_conversation, but an attachment that
+      # recovered behind it has not presented its ordered replay yet.
+      {:fetch, _, nil,
+       {:ok,
+        %Conversation{
+          session: session,
+          ui: ui,
+          remote_session: %{connection_status: :connected} = remote,
+          pending_catchup_events: [_ | _]
+        }}} ->
+        install_and_arrive(state, id, session, ui, remote, arrival)
+
       _already_active ->
         state
         |> ProjectMove.retire_confirm_prompt()
@@ -174,8 +186,13 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
           EditorState.t()
   defp close_conversation(%EditorState{} = state, id, intent) when is_binary(id) do
     case Windows.find_conversation(state.workspace.windows, id) do
-      {window_id, window} -> close_window(state, window_id, window.launched_from, intent)
-      nil -> state
+      {window_id, window} ->
+        state
+        |> MingaEditor.Commands.RemoteHosts.abandon(id)
+        |> close_window(window_id, window.launched_from, intent)
+
+      nil ->
+        state
     end
   end
 

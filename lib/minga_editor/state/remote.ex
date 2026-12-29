@@ -26,22 +26,54 @@ defmodule MingaEditor.State.Remote do
   @type withdrawals :: %{attachment_key() => withdrawal()}
 
   @type t :: %__MODULE__{
+          manager: GenServer.server(),
+          manager_monitor: {pid(), reference()} | nil,
           sessions: %{String.t() => [remote_session_entry()]},
           server_status: %{String.t() => remote_connection_status()},
           buffers: %{remote_file_key() => pid()},
           messages_buffers: %{String.t() => pid()},
           pending_attachments: %{term() => {reference(), [pending_endpoint()]}},
+          confirmations: %{reference() => MingaEditor.Effect.Outcome.t()},
           pending_open: {attach_request(), open_intent()} | nil,
+          terminal_wait: {attach_request() | pid(), GenServer.from()} | nil,
           withdrawing: withdrawals()
         }
 
-  defstruct sessions: %{},
+  defstruct manager: Minga.Distribution.ConnectionManager,
+            manager_monitor: nil,
+            sessions: %{},
             server_status: %{},
             buffers: %{},
             messages_buffers: %{},
             pending_attachments: %{},
+            confirmations: %{},
             pending_open: nil,
+            terminal_wait: nil,
             withdrawing: %{}
+
+  @doc "Keeps a broker candidate private until the destination check completes."
+  @spec await_confirmation(t(), reference(), MingaEditor.Effect.Outcome.t()) :: t()
+  def await_confirmation(remote, ref, candidate),
+    do: %{remote | confirmations: Map.put(remote.confirmations, ref, candidate)}
+
+  @spec take_confirmation(t(), reference()) :: {MingaEditor.Effect.Outcome.t(), t()}
+  def take_confirmation(remote, ref) do
+    {candidate, remaining} = Map.pop!(remote.confirmations, ref)
+    {candidate, %{remote | confirmations: remaining}}
+  end
+
+  @doc "Tracks the terminal waiter from admission until the exact broker endpoint is ready."
+  @spec wait_for_terminal(t(), attach_request() | pid(), GenServer.from()) :: t()
+  def wait_for_terminal(%__MODULE__{} = remote, identity, from),
+    do: %{remote | terminal_wait: {identity, from}}
+
+  @spec finish_terminal(t()) :: t()
+  def finish_terminal(%__MODULE__{} = remote), do: %{remote | terminal_wait: nil}
+
+  @doc "Tracks the owner incarnation for in-flight host and conversation requests."
+  @spec put_manager_monitor(t(), {pid(), reference()} | nil) :: t()
+  def put_manager_monitor(%__MODULE__{} = remote, monitor),
+    do: %{remote | manager_monitor: monitor}
 
   @doc "Starts a request and returns the endpoints its same-lane predecessor had not committed."
   @spec begin_attach(t(), attach_request()) :: {t(), [pending_endpoint()]}

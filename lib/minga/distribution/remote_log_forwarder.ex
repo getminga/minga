@@ -361,7 +361,7 @@ defmodule Minga.Distribution.RemoteLogForwarder do
 
   @spec default_unsubscribe_remote(node(), LogSubscriber.subscription()) :: :ok
   defp default_unsubscribe_remote(remote_node, sub) do
-    if remote_node in Node.list() do
+    if remote_node in Node.list(:connected) do
       :erpc.call(remote_node, MingaAgent.RemoteAPI, :unsubscribe_messages, [sub], 5_000)
     else
       :ok

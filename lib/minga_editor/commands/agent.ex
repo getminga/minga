@@ -2165,12 +2165,16 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Focuses the input field and transitions to insert mode."
   @spec scope_focus_input(state()) :: state()
   def scope_focus_input(state) do
-    state =
+    if Commands.RemoteHosts.disconnected(state) do
       state
-      |> Commands.FileTree.leave_focus()
-      |> update_agent_ui(&PromptBuffer.set_input_focused(&1, true))
+    else
+      state =
+        state
+        |> Commands.FileTree.leave_focus()
+        |> update_agent_ui(&PromptBuffer.set_input_focused(&1, true))
 
-    %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :insert)}
+      %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :insert)}
+    end
   end
 
   @doc "Unfocuses the input field and transitions to normal mode."

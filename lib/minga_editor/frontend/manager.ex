@@ -257,7 +257,7 @@ defmodule MingaEditor.Frontend.Manager do
       conn_epoch: Keyword.get(opts, :conn_epoch, 0)
     }
 
-    result = {:ok, start_port(state, port_opener)}
+    result = {:ok, start_port(state, port_opener, opts[:backend])}
 
     # The editor authorizes each needs-you alert; the frontend delivers its selected presentation.
     if Keyword.get(opts, :backend) in [:gui, :gtk] do
@@ -742,8 +742,8 @@ defmodule MingaEditor.Frontend.Manager do
     ArgumentError -> :ok
   end
 
-  @spec start_port(state(), fun()) :: state()
-  defp start_port(%{port_mode: :connected} = state, port_opener) do
+  @spec start_port(state(), fun(), backend() | nil) :: state()
+  defp start_port(%{port_mode: :connected} = state, port_opener, _backend) do
     # Connected mode: the GUI parent passed one end of a socketpair as stdin.
     # Read and write the protocol on fd 0 only, with the same {:packet, 4}
     # framing used in spawn mode. Stdout is not the protocol, because Mix,
@@ -767,17 +767,21 @@ defmodule MingaEditor.Frontend.Manager do
     updated_state
   end
 
-  defp start_port(state, port_opener) do
+  defp start_port(state, port_opener, backend) do
     # Spawn mode: we're the parent. Launch the GUI binary as a child process.
     if File.exists?(state.renderer_path) do
       # The environment is built at each start, so a restarted renderer gets the current `:terminal_features`.
       # Connected mode has no such moment: something else started the frontend.
       env = tty_env(state.tty_path) ++ state.renderer_env.()
 
+      # A terminal attach can spawn the executable inside Minga.app. That
+      # renderer serves this core over stdio; it must not boot another one.
+      args = if backend == :gui, do: [{:args, [~c"--minga-stdio-renderer"]}], else: []
+
       port =
         port_opener.(
           {:spawn_executable, state.renderer_path},
-          [:binary, :exit_status, {:packet, 4}, :use_stdio, {:env, env}]
+          [:binary, :exit_status, {:packet, 4}, :use_stdio, {:env, env} | args]
         )
 
       %{state | port: port}

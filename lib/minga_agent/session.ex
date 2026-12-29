@@ -1740,7 +1740,7 @@ defmodule MingaAgent.Session do
     do: ModelDiscovery.request(session)
 
   def request_model_discovery(session) when is_pid(session),
-    do: GenServer.cast({ModelDiscovery, node(session)}, {:request, session, false})
+    do: cast_if_connected({ModelDiscovery, node(session)}, {:request, session, false})
 
   def request_model_discovery(_session), do: :ok
 
@@ -2055,7 +2055,7 @@ defmodule MingaAgent.Session do
   @doc "Appends a system message to the conversation and notifies subscribers."
   @spec add_system_message(GenServer.server(), String.t(), Message.system_level()) :: :ok
   def add_system_message(session, text, level \\ :info) do
-    GenServer.cast(session, {:add_system_message, text, level})
+    cast_if_connected(session, {:add_system_message, text, level})
   end
 
   @doc "Appends a system message only when the session still has the expected identity."
@@ -2066,7 +2066,20 @@ defmodule MingaAgent.Session do
           Message.system_level()
         ) :: :ok
   def add_system_message_for_id(session, expected_session_id, text, level) do
-    GenServer.cast(session, {:add_system_message_for_id, expected_session_id, text, level})
+    cast_if_connected(session, {:add_system_message_for_id, expected_session_id, text, level})
+  end
+
+  defp cast_if_connected({name, peer} = target, message)
+       when is_atom(name) and is_atom(peer) and peer != node(), do: send_cast(target, message)
+
+  defp cast_if_connected(target, message) when is_pid(target) and node(target) != node(),
+    do: send_cast(target, message)
+
+  defp cast_if_connected(target, message), do: GenServer.cast(target, message)
+
+  defp send_cast(target, message) do
+    :erlang.send(target, {:"$gen_cast", message}, [:noconnect, :nosuspend])
+    :ok
   end
 
   @doc """

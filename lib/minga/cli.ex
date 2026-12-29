@@ -88,7 +88,8 @@ defmodule Minga.CLI do
         target = startup_target_for_main(nil, flags)
         store_startup_flags(flags, target)
 
-        with :ok <- maybe_start_debug_log(flags),
+        with :ok <- allow_remote(flags),
+             :ok <- maybe_start_debug_log(flags),
              :ok <- maybe_start_remote_distribution(flags),
              {:ok, _result} <- CLI.attach(url) do
           launch(flags, target)
@@ -98,7 +99,8 @@ defmodule Minga.CLI do
         end
 
       {:sessions, url, flags} ->
-        with :ok <- maybe_start_debug_log(flags),
+        with :ok <- allow_remote(flags),
+             :ok <- maybe_start_debug_log(flags),
              :ok <- maybe_start_terminal_distribution(flags),
              :ok <- CLI.sessions(url) do
           System.stop(0)
@@ -107,16 +109,17 @@ defmodule Minga.CLI do
         end
 
       {:detach, flags} ->
-        with :ok <- maybe_start_debug_log(flags),
-             :ok <- maybe_start_terminal_distribution(flags),
-             :ok <- CLI.detach() do
+        with :ok <- allow_remote(flags),
+             :ok <- maybe_start_debug_log(flags),
+             :ok <- CLI.detach(&start_detach_distribution(flags, &1)) do
           System.stop(0)
         else
           {:error, message} -> abort_startup(message)
         end
 
       {:kill_session, url, flags} ->
-        with :ok <- maybe_start_debug_log(flags),
+        with :ok <- allow_remote(flags),
+             :ok <- maybe_start_debug_log(flags),
              :ok <- maybe_start_terminal_distribution(flags),
              :ok <- CLI.kill_session(url) do
           System.stop(0)
@@ -137,7 +140,8 @@ defmodule Minga.CLI do
         run_mcp_bridge(mcp_args)
 
       {:remote, action, flags} ->
-        with :ok <- maybe_start_debug_log(flags),
+        with :ok <- allow_remote(flags),
+             :ok <- maybe_start_debug_log(flags),
              :ok <- maybe_start_remote_action_distribution(action, flags),
              :ok <- CLI.remote(action) do
           System.stop(0)
@@ -424,8 +428,9 @@ defmodule Minga.CLI do
     if minimal_launch?(), do: :off, else: configured_mcp_server_option(options_server)
   end
 
+  @doc "Whether this editor launched without optional services or a configuration loader."
   @spec minimal_launch?() :: boolean()
-  defp minimal_launch? do
+  def minimal_launch? do
     startup_flags().minimal or Application.get_env(:minga, :minimal_mode, false) or
       minimal_args?(argv())
   end
@@ -1007,15 +1012,7 @@ defmodule Minga.CLI do
     end
   end
 
-  defp launch(%{headless: false}, target) do
-    case publish_local_control_endpoint() do
-      :ok ->
-        log_startup(target)
-
-      {:error, message} ->
-        abort_startup(message)
-    end
-  end
+  defp launch(%{headless: false}, target), do: log_startup(target)
 
   @spec log_startup(startup_target()) :: :ok
   defp log_startup(nil), do: Minga.Log.debug(:editor, "Starting with empty buffer")
@@ -1084,20 +1081,21 @@ defmodule Minga.CLI do
 
   @spec maybe_start_distribution(flags()) :: :ok | {:error, String.t()}
   defp maybe_start_distribution(%{headless: true} = flags) do
-    case ensure_distribution_started(:server, flags) do
-      :ok ->
-        :ok
-
+    with :ok <- allow_remote(flags), :ok <- ensure_distribution_started(:server, flags) do
+      :ok
+    else
       {:error, reason} ->
         {:error, "Failed to start Erlang distribution for headless mode: #{reason}"}
     end
   end
 
-  defp maybe_start_distribution(flags) do
-    case Minga.Distribution.Config.load() do
-      [] -> :ok
-      servers -> maybe_start_configured_distribution(:client, flags, servers)
-    end
+  defp maybe_start_distribution(%{headless: false}), do: :ok
+
+  @spec allow_remote(flags()) :: :ok | {:error, String.t()}
+  defp allow_remote(flags) do
+    if flags.safe_mode or Minga.SafeMode.active?(),
+      do: {:error, "Remote hosts are disabled in safe mode."},
+      else: :ok
   end
 
   @spec maybe_start_remote_action_distribution(CLI.remote_action(), flags()) ::
@@ -1105,84 +1103,13 @@ defmodule Minga.CLI do
   defp maybe_start_remote_action_distribution({action, _target, _opts}, flags)
        when action in [:status, :upgrade] do
     case Minga.Distribution.Config.load() do
-      [] ->
-        case distribution_cookie(flags) do
-          {:ok, _cookie} -> maybe_start_terminal_distribution(flags)
-          {:error, _reason} -> :ok
-        end
-
-      servers ->
-        maybe_start_configured_distribution(:control, flags, servers)
+      {:error, reason} -> {:error, Minga.Distribution.Config.message(reason)}
+      {:ok, []} when action == :status -> :ok
+      {:ok, _} -> maybe_start_terminal_distribution(flags, :launcher)
     end
   end
 
   defp maybe_start_remote_action_distribution(_action, _flags), do: :ok
-
-  @spec maybe_start_configured_distribution(
-          :client | :control,
-          flags(),
-          [Minga.Distribution.Config.server_entry()]
-        ) :: :ok | {:error, String.t()}
-  defp maybe_start_configured_distribution(role, flags, servers) do
-    case distribution_cookie(flags) do
-      {:ok, _cookie} ->
-        ensure_distribution_started(role, flags)
-
-      {:error, _reason} ->
-        start_configured_distribution_fallback(role, flags, servers)
-    end
-  end
-
-  @spec start_configured_distribution_fallback(
-          :client | :control,
-          flags(),
-          [Minga.Distribution.Config.server_entry()]
-        ) :: :ok | {:error, String.t()}
-  defp start_configured_distribution_fallback(role, flags, servers) do
-    name = distribution_node_name(role, flags)
-    mode = if flags.short_name, do: :shortnames, else: :longnames
-
-    cond do
-      System.get_env("MINGA_RANDOM_RELEASE_COOKIE") == "1" and
-          Cookie.valid?(System.get_env("RELEASE_COOKIE") || "") ->
-        cookie = System.fetch_env!("RELEASE_COOKIE")
-        start_configured_node(name, mode, cookie, true)
-
-      :init.get_argument(:setcookie) == :error ->
-        cookie = servers |> hd() |> Map.fetch!(:cookie) |> Atom.to_string()
-        start_configured_node(name, mode, cookie, false)
-
-      true ->
-        {:error,
-         "Erlang distribution requires an explicit strong MINGA_COOKIE, RELEASE_COOKIE, or --cookie-file"}
-    end
-  end
-
-  @spec start_configured_node(atom(), :shortnames | :longnames, String.t(), boolean()) ::
-          :ok | {:error, String.t()}
-  defp start_configured_node(name, mode, cookie, preloaded?) do
-    result =
-      if preloaded? do
-        start_node_with_cookie(name, mode, cookie)
-      else
-        case start_node_if_needed(name, mode) do
-          :ok -> :ok
-          {:ok, _pid} = ok -> ok
-          error -> error
-        end
-      end
-
-    case result do
-      :ok ->
-        :ok
-
-      {:ok, _pid} ->
-        :ok
-
-      {:error, reason} ->
-        {:error, "Failed to start Erlang distribution node #{name}: #{inspect(reason)}"}
-    end
-  end
 
   @spec maybe_start_remote_distribution(flags()) :: :ok | {:error, String.t()}
   defp maybe_start_remote_distribution(flags) do
@@ -1195,9 +1122,10 @@ defmodule Minga.CLI do
     end
   end
 
-  @spec maybe_start_terminal_distribution(flags()) :: :ok | {:error, String.t()}
-  defp maybe_start_terminal_distribution(flags) do
-    case ensure_distribution_started(:control, flags) do
+  @spec maybe_start_terminal_distribution(flags(), :explicit | :launcher) ::
+          :ok | {:error, String.t()}
+  defp maybe_start_terminal_distribution(flags, source \\ :explicit) do
+    case ensure_distribution_started(:control, flags, source) do
       :ok ->
         :ok
 
@@ -1206,14 +1134,14 @@ defmodule Minga.CLI do
     end
   end
 
-  @spec ensure_distribution_started(:server | :client | :control, flags()) ::
+  @spec ensure_distribution_started(:server | :client | :control, flags(), :explicit | :launcher) ::
           :ok | {:error, String.t()}
-  defp ensure_distribution_started(role, flags) do
+  defp ensure_distribution_started(role, flags, source \\ :explicit) do
     name = distribution_node_name(role, flags)
     mode = if flags.short_name, do: :shortnames, else: :longnames
 
     with :ok <- maybe_pin_dist_interface(role),
-         {:ok, cookie} <- distribution_cookie(flags) do
+         {:ok, cookie} <- distribution_cookie(flags, source) do
       case start_node_with_cookie(name, mode, cookie) do
         :ok ->
           log_distribution_result(:ok, name)
@@ -1263,6 +1191,28 @@ defmodule Minga.CLI do
     end
   end
 
+  @doc "Verifies the outbound client's preloaded cookie, including a launcher's random cookie."
+  @spec client_cookie_ready?(flags()) :: boolean()
+  def client_cookie_ready?(flags) do
+    with {:ok, value} <- distribution_cookie(flags, :launcher),
+         {:ok, cookie} <- validate_distribution_cookie(value) do
+      distribution_cookie_preloaded(cookie) == :ok
+    else
+      _ -> false
+    end
+  end
+
+  @spec distribution_cookie(flags(), :launcher | :explicit) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp distribution_cookie(%{cookie_file: nil} = flags, :launcher) do
+    if System.get_env("MINGA_RANDOM_RELEASE_COOKIE") == "1" and
+         is_nil(System.get_env("MINGA_COOKIE")),
+       do: explicit_release_distribution_cookie(),
+       else: distribution_cookie(flags)
+  end
+
+  defp distribution_cookie(flags, _source), do: distribution_cookie(flags)
+
   @spec distribution_cookie_preloaded(atom()) :: :ok | {:error, String.t()}
   defp distribution_cookie_preloaded(cookie) do
     if Node.alive?() do
@@ -1297,14 +1247,10 @@ defmodule Minga.CLI do
 
   @spec maybe_pin_dist_interface(:server | :client | :control) :: :ok | {:error, String.t()}
   defp maybe_pin_dist_interface(:server) do
-    case System.get_env("MINGA_DIST_INTERFACE") do
-      nil -> :ok
-      "" -> :ok
-      ip -> pin_dist_interface_ip(ip)
-    end
+    pin_dist_interface_ip(System.get_env("MINGA_DIST_INTERFACE", "127.0.0.1"))
   end
 
-  defp maybe_pin_dist_interface(_role), do: :ok
+  defp maybe_pin_dist_interface(_role), do: pin_dist_interface_ip("127.0.0.1")
 
   @spec pin_dist_interface_ip(String.t()) :: :ok | {:error, String.t()}
   defp pin_dist_interface_ip(ip) do
@@ -1316,8 +1262,12 @@ defmodule Minga.CLI do
         {:error, "MINGA_DIST_INTERFACE must be a private IP, not ::"}
 
       {:ok, tuple} ->
-        :application.set_env(:kernel, :inet_dist_use_interface, tuple)
-        :ok
+        if Node.alive?() do
+          {:error, "Cannot verify the interface of an existing distribution listener"}
+        else
+          :application.set_env(:kernel, :inet_dist_use_interface, tuple)
+          :application.set_env(:kernel, :dist_auto_connect, :never)
+        end
 
       {:error, :einval} ->
         {:error, "MINGA_DIST_INTERFACE is not a valid IP address: #{ip}"}
@@ -1330,35 +1280,37 @@ defmodule Minga.CLI do
     if Node.alive?(), do: :ok, else: Node.start(name, name_domain: mode)
   end
 
-  @spec distribution_node_name(:server | :client | :control, flags()) :: atom()
-  defp distribution_node_name(_role, %{node_name: name}) when is_binary(name) do
-    distribution_atom(name)
+  # A separate detach process must use the naming domain of the editor,
+  # even when the user only supplied --sname to the original attach.
+  defp start_detach_distribution(flags, target) do
+    short_name = String.ends_with?(Atom.to_string(target), "@localhost")
+    maybe_start_terminal_distribution(%{flags | short_name: short_name})
   end
+
+  @spec distribution_node_name(:server | :client | :control, flags()) :: atom()
+  defp distribution_node_name(:server, %{node_name: name}) when is_binary(name),
+    do: distribution_atom(name)
 
   defp distribution_node_name(role, flags) do
+    # A control listener is always private. Keep the requested alive name
+    # but advertise the same loopback address the listener actually binds.
     prefix =
-      case role do
-        :server -> "minga_server"
-        :client -> "minga_client"
-        :control -> "minga_control_#{:os.getpid()}"
+      case {role, flags.node_name} do
+        {:server, nil} -> "minga_server"
+        {:client, nil} -> "minga_client"
+        {:control, nil} -> "minga_control_#{:os.getpid()}"
+        {_, name} -> name |> String.split("@", parts: 2) |> hd()
       end
 
-    hostname = hostname(flags.short_name)
+    hostname =
+      cond do
+        flags.short_name -> "localhost"
+        role == :server -> System.get_env("MINGA_DIST_INTERFACE", "127.0.0.1")
+        true -> "127.0.0.1"
+      end
+
     distribution_atom("#{prefix}@#{hostname}")
   end
-
-  @spec hostname(boolean()) :: String.t()
-  defp hostname(short_name?) do
-    {:ok, name} = :inet.gethostname()
-    format_hostname(name, short_name?)
-  rescue
-    error in MatchError ->
-      abort_startup("Failed to resolve local hostname: #{inspect(error.term)}")
-  end
-
-  @spec format_hostname(charlist(), boolean()) :: String.t()
-  defp format_hostname(name, true), do: name |> List.to_string() |> String.split(".") |> hd()
-  defp format_hostname(name, false), do: List.to_string(name)
 
   @spec distribution_cookie(flags()) :: {:ok, String.t()} | {:error, String.t()}
   def distribution_cookie(%{cookie_file: path}) when is_binary(path), do: read_cookie_file(path)
@@ -1512,9 +1464,11 @@ defmodule Minga.CLI do
 
   @spec finish_remote_attach() :: :ok | no_return()
   defp finish_remote_attach do
-    case CLI.connect_pending_editor_attach() do
-      :ok -> :ok
-      :none -> :ok
+    with :ok <- CLI.connect_pending_editor_attach(),
+         :ok <- publish_local_control_endpoint() do
+      :ok
+    else
+      :none -> abort_startup("No pending remote conversation to attach")
       {:error, message} -> abort_startup(message)
     end
   end

@@ -256,6 +256,7 @@ defmodule Minga.Test.Storyboard.Session do
         restored_opts(Keyword.get(opts, :restored, false), root, file) ++
         Keyword.merge(conversation_opts, Keyword.take(opts, [:agent_task_clock]))
 
+    {host_opts, host_children} = fixture_hosts(opts[:remote_hosts], root)
     {option_opts, option_children} = fixture_options(opts)
     {command_opts, command_children} = fixture_commands(opts[:git_status], opts[:input_command])
     {extension_opts, extension_children} = extension_registry(Keyword.get(opts, :extensions))
@@ -303,7 +304,7 @@ defmodule Minga.Test.Storyboard.Session do
             :editing_model,
             :keymap_server
           ]) ++
-          option_opts ++ project_opts ++ command_opts ++ extension_opts
+          host_opts ++ option_opts ++ project_opts ++ command_opts ++ extension_opts
       )
 
     relay = start_relay(ctx, parser)
@@ -311,7 +312,7 @@ defmodule Minga.Test.Storyboard.Session do
     staged = if restored?, do: nil, else: stage_cursor(ctx, file, cursor)
 
     # Outside a project nothing restores at start; the saved session waits for the project to be opened.
-    await_restore!(ctx, place != :outside and restored?)
+    await_restore!(ctx, place != :outside and restored? != false)
     settle_highlights(ctx, parser)
 
     if entries = Keyword.get(opts, :terminal_report) do
@@ -343,6 +344,7 @@ defmodule Minga.Test.Storyboard.Session do
       staged: staged,
       children:
         relay ++
+          host_children ++
           option_children ++
           project_children ++
           conversation_children ++
@@ -356,7 +358,16 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_review_neighbor(session, Keyword.get(opts, :review_neighbor))
     session = seed_review_created(session, Keyword.get(opts, :review_created))
     session = seed_review_keep(session, Keyword.get(opts, :review_keep, []))
-    session = %{session | home_window: launcher || EditorCase.active_window_id(ctx)}
+    # Restoring the split starts in chat. Its way out is the source pane,
+    # just like a conversation opened from the editor with SPC a v.
+    home_window =
+      cond do
+        launcher -> launcher
+        restored? == :remote -> Windows.first_ordinary(Call.state(ctx.editor).workspace.windows)
+        true -> EditorCase.active_window_id(ctx)
+      end
+
+    session = %{session | home_window: home_window}
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     session = seed_home_fixture(session, opts[:home_fixture])
     session = seed_home_composer_image(session, opts[:home_composer_image])
@@ -2390,21 +2401,60 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # A saved session for the project: the file in a vertical split, with its cursor where the default start leaves it.
-  @spec restored_opts(boolean(), Path.t(), Path.t()) :: keyword()
+  defp fixture_hosts(nil, _root), do: {[], []}
+
+  defp fixture_hosts(names, root) do
+    child = {:storyboard_hosts, make_ref()}
+    path = Path.join(root, ".storyboard-servers.exs")
+
+    entries =
+      Enum.map(names, fn name ->
+        %{
+          name: name,
+          node: :"minga@#{name}.example",
+          cookie: :storyboard_private_cookie_0123456789
+        }
+      end)
+
+    File.write!(path, inspect(entries))
+
+    manager =
+      ExUnit.Callbacks.start_supervised!(
+        {Minga.Distribution.ConnectionManager, name: nil, config_path: path},
+        id: child
+      )
+
+    {[connection_manager: manager], [child]}
+  end
+
+  @spec restored_opts(boolean() | :remote, Path.t(), Path.t()) :: keyword()
   defp restored_opts(false, _root, _file), do: []
 
-  defp restored_opts(true, root, file) do
+  defp restored_opts(mode, root, file) do
     sessions = Path.join(root, ".storyboard-sessions-#{System.unique_integer([:positive])}")
     {line, col} = @default_cursor
     pane = %Minga.Session.Pane{file: file, cursor_line: line, cursor_col: col}
+
+    other =
+      if mode == :remote do
+        %Minga.Session.Pane{
+          session_id: "plan-limit",
+          server_name: "studio",
+          endpoint: "minga@studio.example",
+          launcher_pane: 0,
+          last_seen_event_id: 37
+        }
+      else
+        %{pane | cursor_line: 0}
+      end
 
     snapshot = %Minga.Session.Snapshot{
       version: Minga.Session.Snapshot.current_version(),
       project_root: root,
       buffers: [%Minga.Session.BufferEntry{file: file, cursor_line: line, cursor_col: col}],
       active_file: file,
-      layout: {:split, :vertical, {:pane, pane}, {:pane, %{pane | cursor_line: 0}}, 0},
-      active_pane: 0
+      layout: {:split, :vertical, {:pane, pane}, {:pane, other}, 0},
+      active_pane: if(mode == :remote, do: 1, else: 0)
     }
 
     :ok = Minga.Session.save(snapshot, session_dir: sessions, project_root: root)
@@ -3063,6 +3113,20 @@ defmodule Minga.Test.Storyboard.Session do
         state = await_answered_approval!(ctx, state, approval)
         await_sent_messages!(ctx, state, mark)
       end)
+
+    if match?(
+         %{loading?: true},
+         MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(EditorCase.editor_state(ctx))
+       ) do
+      EditorCase.wait_until(
+        ctx,
+        &(not match?(
+            %{loading?: true},
+            MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(&1)
+          )),
+        message: "expected Remote Hosts to settle"
+      )
+    end
 
     await_picker_fetch!(ctx)
     await_queue_edit!(ctx)

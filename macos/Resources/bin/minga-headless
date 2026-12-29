@@ -81,7 +81,7 @@ exec_mcp() {
   exec "$mcp_bin" "$@"
 }
 
-unset MINGA_LAUNCH_BACKEND
+unset MINGA_LAUNCH_BACKEND MINGA_PORT_MODE
 if [ "${script_dir##*/}" = launchers ]; then
   . "$script_dir/frontend.sh"
   case "${1:-}" in

@@ -2849,6 +2849,8 @@ private extension AgentChatLifecycle {
             self = .failed(reason: lifecycle.reason, remedy: remedy, notice: notice)
         case 3:
             self = .unavailable(notice: notice)
+        case 4:
+            self = .disconnected(reason: lifecycle.reason, label: lifecycle.actionLabel, key: lifecycle.keyHint, notice: notice)
         default:
             self = .conversation
         }

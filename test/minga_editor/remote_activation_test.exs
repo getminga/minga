@@ -1,0 +1,126 @@
+defmodule MingaEditor.RemoteActivationTest do
+  use ExUnit.Case, async: true
+
+  import Minga.Test.EditorCase,
+    only: [start_editor: 2, send_keys_sync: 2, send_gui_action_sync: 2, wait_until: 3]
+
+  alias Minga.Distribution.ConnectionManager
+  alias Minga.Session.{BufferEntry, Pane, Snapshot}
+  alias MingaEditor.Commands.RemoteHosts
+  alias MingaEditor.Session.Capture
+  alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+
+  @host %{name: "build", node: :"build@remote.example", cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+  @tag :tmp_dir
+  test "Retry after setup lists the newly registered host without connecting", %{tmp_dir: dir} do
+    path = Path.join(dir, "servers.exs")
+    manager = start_supervised!({ConnectionManager, name: nil, config_path: path})
+    editor = start_editor("", connection_manager: manager, rendering: :disabled)
+    send_keys_sync(editor, "<Space>ah")
+    assert %{rows: [], error: nil} = wait_for_drawer(editor)
+
+    assert :ok = Minga.Distribution.Config.upsert(path, @host)
+    send_keys_sync(editor, "r")
+
+    assert [%{name: "build", status: :disconnected, actions: [{"Connect", "connect_host"}]}] =
+             wait_for_drawer(editor).rows
+  end
+
+  for endpoint <- [nil, "previous@remote.example"] do
+    @tag :tmp_dir
+    test "#{inspect(endpoint)} is not consent to dial a reused alias", %{tmp_dir: dir} do
+      caller = self()
+
+      manager =
+        start_supervised!(
+          {ConnectionManager,
+           name: nil,
+           load_fun: fn ->
+             send(caller, :read_registry)
+             {:ok, [@host]}
+           end,
+           set_cookie_fun: fn _, _ -> true end,
+           connect_fun: fn node ->
+             send(caller, {:dial, node})
+             false
+           end}
+        )
+
+      path = Path.join(dir, "source.txt")
+      File.write!(path, "source\n")
+
+      pane = %Pane{
+        session_id: "my-session",
+        server_name: "build",
+        endpoint: unquote(endpoint),
+        last_seen_event_id: 45,
+        launcher_pane: 0
+      }
+
+      opts = [project_root: dir, session_dir: Path.join(dir, "sessions")]
+
+      snapshot = %Snapshot{
+        version: Snapshot.current_version(),
+        project_root: dir,
+        active_pane: 1,
+        active_file: path,
+        buffers: [%BufferEntry{file: path}],
+        layout: {:split, :vertical, {:pane, %Pane{file: path}}, {:pane, pane}, 0}
+      }
+
+      :ok = Minga.Session.save(snapshot, opts)
+
+      editor =
+        start_editor("", opts ++ [empty: true, connection_manager: manager, rendering: :disabled])
+
+      state =
+        wait_until(editor, &Map.has_key?(&1.conversations, "my-session"),
+          message: "expected the saved pane"
+        )
+
+      assert RemoteHosts.disconnected(state)
+      send_keys_sync(editor, "q")
+      closed = Minga.Test.Call.state(editor.editor)
+
+      assert is_nil(
+               MingaEditor.State.Windows.find_conversation(closed.workspace.windows, "my-session")
+             )
+
+      send_keys_sync(editor, "<Space>av")
+      reopened = Minga.Test.Call.state(editor.editor)
+      assert MingaEditor.State.Conversations.focused_id(reopened) == "my-session"
+      remote = RemoteHosts.disconnected(reopened)
+      assert remote.endpoint == unquote(endpoint)
+      assert remote.last_seen_event_id == 45
+      refute_received :read_registry
+      send_gui_action_sync(editor, {:surface_action, 196, remote.offer, "activate_remote", 0})
+      first = wait_for_drawer(editor)
+      assert_receive :read_registry
+      assert [%{node: :"build@remote.example"}] = first.rows
+      refute_received {:dial, _}
+      send_keys_sync(editor, "q")
+      send_keys_sync(editor, "c")
+      current = wait_for_drawer(editor)
+      [row] = current.rows
+      send_gui_action_sync(editor, {:surface_action, 3, first.offer, "connect_session", row.id})
+      refute_received {:dial, _}
+      send_gui_action_sync(editor, {:surface_action, 3, current.offer, "connect_session", row.id})
+      assert_receive {:dial, :"build@remote.example"}
+
+      failed =
+        wait_until(editor, &match?(%{activation: {:failed, _}}, RemoteHosts.disconnected(&1)),
+          message: "expected a scoped error"
+        )
+
+      assert pane in Minga.Session.Layout.panes(Capture.snapshot(failed).layout)
+    end
+  end
+
+  defp wait_for_drawer(ctx) do
+    wait_until(ctx, &match?(%{loading?: false}, HostsDrawerWorkflow.shown(&1)),
+      message: "expected the host list"
+    )
+    |> HostsDrawerWorkflow.shown()
+  end
+end

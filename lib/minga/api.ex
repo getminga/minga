@@ -257,6 +257,12 @@ defmodule Minga.API do
     GenServer.call(editor, {:api_execute_command, command})
   end
 
+  @doc "Detaches this editor from the active remote conversation without stopping it on the server. Returns `{:error, :not_attached}` if no remote conversation is attached."
+  @doc minga_help: :command
+  @spec detach_remote_session(editor()) :: :ok | {:error, :not_attached | :detach_failed}
+  def detach_remote_session(editor \\ @default_editor),
+    do: GenServer.call(editor, :terminal_detach, 10_000)
+
   # ── Fold operations ─────────────────────────────────────────────────────────
 
   @doc """

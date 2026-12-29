@@ -115,7 +115,7 @@ defmodule Minga.Remote.SetupUpgradeTest do
       mode = File.stat!(config_path).mode |> Bitwise.band(0o777)
       assert mode == 0o600
 
-      assert [%{name: "alice@devbox", node: :"minga_server@100.64.0.12"}] =
+      assert {:ok, [%{name: "alice@devbox", node: :"minga_server@100.64.0.12"}]} =
                Config.load(config_path)
     end
 
@@ -196,6 +196,16 @@ defmodule Minga.Remote.SetupUpgradeTest do
              0}
         end
       end
+
+      assert {:error, :not_authorized} =
+               Bootstrap.upgrade("devbox",
+                 config_path: config_path,
+                 http_get: fn _url -> {:ok, release_json} end,
+                 ssh_fun: ssh_fun
+               )
+
+      refute_received :staged_release
+      refute_received :restarted_service
 
       assert {:ok, %{drained?: true, version: "0.1.0-dev.3450"}} =
                Bootstrap.upgrade("devbox",
@@ -429,6 +439,27 @@ defmodule Minga.Remote.SetupUpgradeTest do
                )
 
       assert desktop_info.package == :desktop
+
+      entry = %{
+        name: "devbox",
+        node: :"minga_server@100.64.0.12",
+        cookie: :abcdefghijklmnopqrstuvwxyz123456
+      }
+
+      :ok = Config.upsert(config_path, entry)
+
+      assert {:error, {:package_managed_host, %{node: :"minga_server@100.64.0.12"}}} =
+               Bootstrap.upgrade("devbox",
+                 config_path: config_path,
+                 ssh_fun: ssh_for.(desktop_probe)
+               )
+
+      unknown = String.replace(headless_probe, "os_id=fedora", "os_id=unrecognized")
+
+      assert {:error, {:package_managed_host, %{command: ""} = unknown_info}} =
+               Bootstrap.upgrade("devbox", config_path: config_path, ssh_fun: ssh_for.(unknown))
+
+      assert Bootstrap.format_package_managed_error(unknown_info) =~ "package manager and restart"
 
       assert desktop_info.command ==
                "sudo dnf upgrade minga && systemctl --user restart minga-headless.service"

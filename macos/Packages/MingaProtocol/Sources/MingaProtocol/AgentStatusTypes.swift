@@ -6,12 +6,14 @@ public enum AgentChatLifecycle: Equatable, Sendable {
     /// A failed start: one plain sentence about the cause and the one action that can fix it, if any.
     case failed(reason: String, remedy: AgentStartRemedy?, notice: AgentLifecycleNotice)
     case unavailable(notice: AgentLifecycleNotice)
+    /// The displayed presentation authorizes this exact saved conversation action.
+    case disconnected(reason: String, label: String, key: String, notice: AgentLifecycleNotice)
 
     /// The notice shown instead of a live conversation, or nil during a conversation.
     public var notice: AgentLifecycleNotice? {
         switch self {
         case .conversation: nil
-        case .starting(let notice), .failed(_, _, let notice), .unavailable(let notice): notice
+        case .starting(let notice), .failed(_, _, let notice), .unavailable(let notice), .disconnected(_, _, _, let notice): notice
         }
     }
 }

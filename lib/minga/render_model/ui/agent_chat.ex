@@ -156,6 +156,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           :conversation
           | :starting
           | {:failed, String.t(), StartRemedy.t() | nil}
+          | {:disconnected, String.t(), String.t()}
           | :unavailable
 
   @typedoc "One-shot transcript scroll command carried in `transcript_focus`."

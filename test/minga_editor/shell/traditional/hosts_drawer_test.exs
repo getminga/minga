@@ -1,6 +1,7 @@
 defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Distribution.ConnectionManager
   alias Minga.RenderModel.UI.StructuredList
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.HostsDrawer, as: HostsDrawerInput
@@ -25,6 +26,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     sample_feedback()
     |> Feedback.report_remote_upgrade_required("basement", :version_mismatch)
     |> Feedback.report_remote_version("devbox", "0.4.2", "0.5.0", 1,
+      remote_node: :"minga_server@100.64.0.18",
       install_kind: :package_manager,
       package_kind: :headless,
       package_manager: :dnf
@@ -53,7 +55,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     assert basement.glyph == :failed
     assert basement.tone == :error
     assert basement.edge_mark?
-    assert basement.actions == [{"Upgrade", "upgrade_host"}]
+    assert basement.actions == [{"Copy cmd", "copy_upgrade_cmd"}]
+    assert basement.upgrade_command == "minga remote upgrade 'basement'"
 
     assert devbox.group == :upgrade_required
     assert devbox.glyph == :warning
@@ -98,12 +101,99 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
            ]
   end
 
+  test "displayed Cancel withdraws only the original grant after an automatic retry reorders rows" do
+    {manager, a, b} = connected_hosts()
+    ctx = start_editor("source", connection_manager: manager)
+    state = open_drawer(ctx, [a, b], sample_feedback())
+    disconnect = displayed_action(state, "a", "Disconnect")
+    send(manager, {:peer_result, a.name, a.attempt, :nodedown})
+    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry, ^b]}}
+    waiting = HostsDrawerWorkflow.receive_result(state, :changed, {:ok, [retry, b]})
+
+    {:surface_action, 3, offer, receipt, old_id} =
+      cancel = displayed_action(waiting, "a", "Cancel")
+
+    send(manager, {:retry, retry.name, retry.attempt})
+
+    assert_receive {:remote_hosts, :changed,
+                    {:ok, [%{status: :connected, attempt: next} = online, ^b]}}
+                   when next != a.attempt
+
+    ready = HostsDrawerWorkflow.receive_result(waiting, :changed, {:ok, [online, b]})
+    assert %{name: "b"} = HostsDrawer.entry_by_id(HostsDrawerWorkflow.shown(ready), old_id)
+
+    GuiActionHandler.dispatch(ready, {:surface_action, 3, offer + 1, receipt, old_id})
+    GuiActionHandler.dispatch(ready, {:surface_action, 3, offer, receipt, old_id - 2})
+    GuiActionHandler.dispatch(ready, {:surface_action, 3, offer, receipt <> "x", old_id})
+    GuiActionHandler.dispatch(HostsDrawerWorkflow.set_filter(ready, :connected), cancel)
+
+    reopened =
+      ready |> HostsDrawerWorkflow.close() |> HostsDrawerWorkflow.open(nodes: [online, b])
+
+    GuiActionHandler.dispatch(reopened, cancel)
+    assert ConnectionManager.current?(online)
+    assert ConnectionManager.current?(b)
+
+    GuiActionHandler.dispatch(ready, cancel)
+    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :disconnected} = offline, ^b]}}
+    refute ConnectionManager.current?(online)
+    assert ConnectionManager.current?(b)
+
+    ConnectionManager.connect(offline, :again, manager)
+    assert_receive {:remote_hosts, :again, {:connected, fresh}}
+    replaced = HostsDrawerWorkflow.receive_result(ready, :changed, {:ok, [fresh, b]})
+    GuiActionHandler.dispatch(replaced, cancel)
+    GuiActionHandler.dispatch(replaced, disconnect)
+    assert ConnectionManager.current?(fresh)
+    assert ConnectionManager.current?(b)
+    GuiActionHandler.dispatch(replaced, displayed_action(replaced, "a", "Disconnect"))
+    refute ConnectionManager.current?(fresh)
+    assert ConnectionManager.current?(b)
+  end
+
+  defp connected_hosts do
+    cookie = :abcdefghijklmnopqrstuvwxyz123456
+
+    entries = [
+      %{name: "a", node: :"a@drawer.test", cookie: cookie},
+      %{name: "b", node: :"b@drawer.test", cookie: cookie}
+    ]
+
+    registry = :"hosts_drawer_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: entries,
+         events_registry: registry,
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end}
+      )
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [first, second]}}
+    ConnectionManager.connect(first, :first, manager)
+    assert_receive {:remote_hosts, :first, {:connected, a}}
+    ConnectionManager.connect(second, :second, manager)
+    assert_receive {:remote_hosts, :second, {:connected, b}}
+    {manager, a, b}
+  end
+
+  defp displayed_action(state, title, label) do
+    list = StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(state), true)
+    row = Enum.find(list.rows, &(&1.title == title))
+    control = Enum.find(row.actions, &(&1.label == label))
+    {:surface_action, 3, list.offer, control.action_id, row.id}
+  end
+
   test "empty drawer shows setup guidance" do
     drawer = HostsDrawer.snapshot(1, [], sample_feedback())
     list = StructuredListBuilder.build_hosts(drawer, true)
 
     assert list.empty != nil
-    assert list.empty.title == "No remote hosts connected."
+    assert list.empty.title == "No remote hosts configured."
     assert list.empty.why =~ "minga remote setup user@host"
   end
 
@@ -206,15 +296,28 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
         {:surface_action, 3, drawer.offer, "upgrade_host", devbox.id}
       )
 
+    basement = Enum.find(drawer.rows, &(&1.name == "basement"))
+    copied = HostsDrawerWorkflow.upgrade_host(state, basement.id)
+    refute Feedback.remote_upgrade_in_flight?(copied.feedback, "basement")
+    assert_receive {:copied, "minga remote upgrade 'basement'"}
     refute Feedback.remote_upgrade_in_flight?(updated.feedback, "devbox")
 
     assert_receive {:copied,
                     "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"}
   end
 
-  test "upgrade_host marks a tarball host as upgrading and refreshes the drawer in place" do
+  test "upgrade_host marks a connected tarball host as upgrading and refreshes the drawer in place" do
     ctx = start_editor("hello")
-    state = open_drawer(ctx)
+
+    connected =
+      List.keyreplace(
+        sample_nodes(),
+        "basement",
+        0,
+        {"basement", :"minga_server@100.64.0.12", :connected}
+      )
+
+    state = open_drawer(ctx, connected)
     drawer = HostsDrawerWorkflow.shown(state)
     basement = Enum.find(drawer.rows, &(&1.name == "basement"))
 
@@ -223,7 +326,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
 
     assert Feedback.remote_upgrade_in_flight?(updated.feedback, "basement")
 
-    refreshed = HostsDrawerWorkflow.refresh_if_shown(updated, nodes: sample_nodes())
+    refreshed = HostsDrawerWorkflow.refresh_if_shown(updated, nodes: connected)
     row = Enum.find(HostsDrawerWorkflow.shown(refreshed).rows, &(&1.name == "basement"))
     assert row.status == :upgrading
     assert row.meta == "upgrading..."

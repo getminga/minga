@@ -23,6 +23,7 @@ defmodule MingaEditor.State.Feedback do
   @type remote_package_info :: %{
           required(:package) => :desktop | :headless,
           required(:command) => String.t(),
+          optional(:node) => node() | nil,
           optional(:remove_command) => String.t() | nil,
           optional(:os) => String.t() | nil
         }
@@ -223,6 +224,7 @@ defmodule MingaEditor.State.Feedback do
     normalized = %{
       package: Map.get(info, :package, :headless),
       command: Map.get(info, :command, ""),
+      node: Map.get(info, :node),
       remove_command: Map.get(info, :remove_command),
       os: Map.get(info, :os)
     }
@@ -248,6 +250,15 @@ defmodule MingaEditor.State.Feedback do
   def remote_package_managed(%__MODULE__{remote_package_managed: managed}, server_name)
       when is_binary(server_name) do
     Map.get(managed, server_name)
+  end
+
+  @doc "A reused host alias must not inherit a different endpoint's package instructions."
+  @spec remote_package_managed(t(), String.t(), node()) :: remote_package_info() | nil
+  def remote_package_managed(feedback, server_name, remote_node) do
+    case remote_package_managed(feedback, server_name) do
+      %{node: ^remote_node} = info when remote_node != nil -> info
+      _ -> nil
+    end
   end
 
   @doc "Updates known remote Minga version state for a connected host and clears any prior incompatibility."
@@ -280,7 +291,8 @@ defmodule MingaEditor.State.Feedback do
         server_name,
         install_kind,
         package_kind,
-        package_manager
+        package_manager,
+        Keyword.get(opts, :remote_node)
       )
 
     if remote_version == local_version do
@@ -308,27 +320,33 @@ defmodule MingaEditor.State.Feedback do
           String.t(),
           :tarball | :package_manager | nil,
           :desktop | :headless | nil,
-          UpdateCheck.package_manager() | nil
+          UpdateCheck.package_manager() | nil,
+          node() | nil
         ) :: t()
   defp update_package_managed_from_status(
          feedback,
          server_name,
          :package_manager,
          package_kind,
-         package_manager
+         package_manager,
+         remote_node
        ) do
     pkg = package_kind || :headless
 
     # Always synthesize the command locally from allowlisted metadata; never trust command strings from a remote daemon.
     cmd = UpdateCheck.remote_package_upgrade_command_for(package_manager, pkg) || ""
 
-    report_remote_package_managed(feedback, server_name, %{package: pkg, command: cmd})
+    report_remote_package_managed(feedback, server_name, %{
+      package: pkg,
+      command: cmd,
+      node: remote_node
+    })
   end
 
-  defp update_package_managed_from_status(feedback, server_name, :tarball, _pkg, _pm),
+  defp update_package_managed_from_status(feedback, server_name, :tarball, _pkg, _pm, _node),
     do: clear_remote_package_managed(feedback, server_name)
 
-  defp update_package_managed_from_status(feedback, _server_name, _kind, _pkg, _pm),
+  defp update_package_managed_from_status(feedback, _server_name, _kind, _pkg, _pm, _node),
     do: feedback
 
   @spec allowlisted_package_kind(term()) :: :desktop | :headless | nil

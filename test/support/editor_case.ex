@@ -254,6 +254,7 @@ defmodule Minga.Test.EditorCase do
       Keyword.take(opts, [
         :project_server,
         :agent_session_manager,
+        :connection_manager,
         :file_tree_duplicate_backend,
         :keymap_server,
         :command_registry,

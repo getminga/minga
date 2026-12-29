@@ -154,6 +154,7 @@ defmodule Minga.Keymap.Defaults do
     {~k('), :agent_session_history, "Sessions"},
     {~k(a a), :agent_session_history, "Sessions"},
     {~k(a l), :agent_tasks, "Sessions"},
+    {~k(a h), :remote_hosts, "Remote Hosts"},
     {~k(a i), :agent_inspect_subagent, "Inspect subagent"},
     {~k(a n), :agent_new_session, "New agent"},
     {~k(a t), :agent_new_task, "New background agent"},

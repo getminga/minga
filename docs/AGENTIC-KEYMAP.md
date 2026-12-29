@@ -144,6 +144,7 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 | `SPC a a` / `SPC '` | Open and focus the left [Sessions sidebar](#in-the-sessions-sidebar) |
 | `SPC a l` | Open the left [Sessions sidebar](#in-the-sessions-sidebar), or close it when it has the keyboard |
 | `SPC a v` | Open the [agent split](#in-the-agent-split) beside your file, or close the focused agent view. With no file in front, such as on the project home, the agent view fills the window, and closing it returns to the home. From a source jump, reopen the same agent and its unsent draft |
+| `SPC a h` | Open [Hosts](#in-hosts) to check destinations or connect to a remote host |
 | `SPC a i` | Inspect the subagents of the agent's latest `task` call beside it |
 | `SPC a n` | New agent: a new, empty agent with the composer focused. It always fills the window; a file behind it shows again when you close it. With no file in front, `SPC a v` does the same |
 | `SPC a t` | New background agent: start beside what you are doing, with any Visual selection captured as context |
@@ -380,6 +381,8 @@ Use `:Minga review` to put the unreviewed changes in the shared quickfix list an
 Press `SPC a v` to open the agent beside your source. The split shows the agent's name, transcript and composer. While you read the transcript, single letters are commands. Press `?` to see the keys that apply there.
 
 Click the underlined filename in a completed edit, or use `gf` from Normal mode in the transcript to choose an exact edit step. To open another local file, use [Find file in project](PROJECTS.md#open-a-project-file-from-an-agent) (`SPC p f`). From the file, `SPC a v` returns to this agent and its draft.
+
+A restored remote conversation starts disconnected. Press `c` or choose **Connect** to resume just this conversation. If Minga asks you to choose a destination, check the address in [Hosts](#in-hosts) before connecting. Press `c` again during connection to cancel.
 
 ### Reading the agent transcript
 
@@ -628,6 +631,22 @@ Click the card, or its Messages button, to open Messages on that error. A failed
 ## In a list or picker
 
 You are here when Minga shows rows to choose from: a picker with a query line, the file tree, or the Git status list.
+
+### In Hosts
+
+Press `SPC a h` or run `:remote-hosts`. Listing a host does not connect to it. Check the address beside its name before connecting.
+
+| Keys | Action |
+|------|--------|
+| `j` / `k` | Select the next or previous host |
+| `c` / `p` | Connect to the selected destination or cancel a pending connection |
+| `r` / `R` | Retry a failed connection or refresh the host list. If the list is empty or could not load, `r` reads it again |
+| `d` | Disconnect this client. Work on the server keeps running |
+| `1` / `2` / `3` | Show all hosts, hosts that need an upgrade or connected hosts. `Tab` cycles the filters |
+| `/` | Filter by text. `↩` keeps the filter, `Esc` clears it |
+| `u` | Upgrade a connected host, or copy the terminal command for a package install or incompatible host |
+| `m` / `s` | Read messages or start an agent on a connected host |
+| `q` / `Esc` | Close Hosts |
 
 ### Pickers
 

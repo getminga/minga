@@ -220,6 +220,7 @@ public struct AgentChatView: View {
         case continueTurn(AgentStopTarget)
         /// Runs the remedy a failed start offers, as sent by the BEAM.
         case startRemedy(AgentStartRemedy.Kind)
+        case activateRemote(offer: UInt64)
         case chatScrolledAwayFromBottom
         case chatReturnedToBottom
         case chatVisibleAnchor(epoch: UInt32, entryID: UInt32, blockIndex: Int32)
@@ -370,7 +371,7 @@ public struct AgentChatView: View {
                 if let remedy = lifecycleRemedy {
                     HStack(spacing: Spacing.sm) {
                         Button(remedy.label) {
-                            sendAction?(.startRemedy(remedy.kind))
+                            sendAction?(remedy.action)
                         }
                         .disabled(sendAction == nil)
                         .fixedSize()
@@ -395,7 +396,7 @@ public struct AgentChatView: View {
         .accessibilityElement(children: .combine)
         .accessibilityActions {
             if let remedy = lifecycleRemedy, sendAction != nil {
-                Button(remedy.label) { sendAction?(.startRemedy(remedy.kind)) }
+                Button(remedy.label) { sendAction?(remedy.action) }
             }
         }
     }
@@ -406,6 +407,11 @@ public struct AgentChatView: View {
         case .starting:
             ProgressView()
                 .controlSize(.small)
+        case .disconnected:
+            Image(systemName: "circle")
+                .font(Typography.font(.emphasis))
+                .foregroundStyle(theme.agentSecondaryFg)
+                .accessibilityHidden(true)
         case .failed, .unavailable:
             Image(systemName: "exclamationmark.triangle")
                 .font(Typography.font(.emphasis, weight: .semibold))
@@ -420,12 +426,19 @@ public struct AgentChatView: View {
 
     private var lifecycleReason: String? {
         if case .failed(let reason, _, _) = state.lifecycle { return reason }
+        if case .disconnected(let reason, _, _, _) = state.lifecycle { return reason }
         return nil
     }
 
-    private var lifecycleRemedy: AgentStartRemedy? {
-        if case .failed(_, let remedy, _) = state.lifecycle { return remedy }
-        return nil
+    private var lifecycleRemedy: (label: String, keyHint: String, action: Action)? {
+        switch state.lifecycle {
+        case .failed(_, let remedy?, _):
+            (remedy.label, remedy.keyHint, .startRemedy(remedy.kind))
+        case .disconnected(_, let label, let key, _) where state.promptPresentation != 0:
+            (label, key, .activateRemote(offer: state.promptPresentation))
+        default:
+            nil
+        }
     }
 
     private func childAction<ChildAction: Sendable>(_ translate: @escaping @Sendable (ChildAction) -> Action) -> ViewActionHandler<ChildAction>? {

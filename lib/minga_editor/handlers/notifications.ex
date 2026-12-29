@@ -108,7 +108,7 @@ defmodule MingaEditor.Handlers.Notifications do
   @spec offer_config_reload(state(), String.t()) :: state()
   def offer_config_reload(%EditorState{feedback: %{config_problem: nil}} = state, path)
       when is_binary(path) do
-    if Path.expand(path) in config_sources(state) do
+    if not Minga.CLI.minimal_launch?() and Path.expand(path) in config_sources(state) do
       put_notification(
         state,
         Notification.new(

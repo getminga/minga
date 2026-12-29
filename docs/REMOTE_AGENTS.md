@@ -23,6 +23,18 @@ minga remote logs devbox [-n 100] [-f] # Tail remote daemon logs over SSH
 4. Writes `~/.config/systemd/user/minga-headless.service` (on Linux, with `TimeoutStopSec=30` and `loginctl enable-linger`) or `~/Library/LaunchAgents/com.minga.headless.plist` (on macOS), starts the service, and emits a JSON handshake (`node`, `cookie`, `version`, `remote_api_version`).
 5. Atomically upserts the host entry into local `~/.config/minga/servers.exs` with mode `0600` without clobbering existing hosts.
 
+### Connect from the editor
+
+Setup registers the host. Opening a local file or restoring a workspace does not read `servers.exs` or contact a server. Safe mode disables remote access.
+
+Press `SPC a h` or run `:remote-hosts` to list registered hosts without connecting. Check the address next to the name. Move with `j` and `k`, then click the row action or press its key: `c` Connect, `p` Cancel, `r` Retry or `d` Disconnect. `R` reads the list again. `q` or `Esc` closes the list. Disconnect leaves work running on the server.
+
+A restored remote pane remembers the host, session and replay position. Choose **Connect** in that pane to resume just that conversation. If the address changed or an older workspace saved only a host name, check the destination before choosing Connect. If the session no longer exists, Minga keeps the reference rather than starting a replacement.
+
+An empty list means no hosts are registered. If Minga cannot read the list, check the owner and permissions of `$XDG_CONFIG_HOME/minga/servers.exs` (normally `~/.config/minga/servers.exs`). The file must be a literal list of maps with `name`, `node` and `cookie` fields. Code, variables and interpolated values are not evaluated. Keep a private backup, move an invalid file aside, and run `minga remote setup` for each trusted host to rebuild it. Never paste the file into a bug report.
+
+The editor opens an outbound connection only. It needs access to the server’s port mapper (EPMD), not one on your laptop. This connection does not create a terminal control endpoint. Use `minga detach` only for a session opened with `minga attach` and the same preloaded cookie.
+
 ### Private-interface binding
 
 The generated service pins both EPMD (`ERL_EPMD_ADDRESS`) and Erlang distribution (`-kernel inet_dist_use_interface` and `MINGA_DIST_INTERFACE`) to the remote host's private network IP (such as its Tailscale address) and starts the node as `minga_server@<private-ip>`. Wildcard binds (`0.0.0.0` or `::`) are rejected so distribution ports are never exposed on a public interface.
@@ -127,7 +139,7 @@ Connecting to a remote server, attaching to a session, or retrying a prompt neve
 - **Authenticated, encrypted channel:** Secrets never cross unencrypted Erlang distribution. `Minga.Remote.CredentialTransfer` re-verifies the pinned `known_hosts` SHA-256 fingerprints immediately before execution, refuses any changed or untrusted host identity without reading the secret, and streams a single JSON line (`{"provider": ..., "key": ...}\n`) over SSH **stdin** from a process marked `Process.flag(:sensitive, true)` using `MingaAgent.Credentials.Secret`.
 - **No secret leakage:** Secrets never appear in command arguments, shell strings, environment variables, temp files in `/tmp`, logs, transcripts, tool output, or UI telemetry.
 - **Protected single-key storage on the destination:** The remote script verifies `user`, `hostname`, and `config_dir` still match preflight, ensures `$XDG_CONFIG_HOME/minga` (or `~/.config/minga`) has mode `0700`, follows any final symlink on `credentials.json`, merges only the one selected provider key into the existing JSON object (rejecting corrupt JSON rather than clobbering), writes exclusively to a mode-`0600` temp file in the same directory, calls `fsync`, and atomically replaces `credentials.json`. Whole config files, `oauth.json`, and keychain files are never copied.
-- **Live daemon verification without reinstalling:** After atomic storage succeeds, Minga calls secret-free `MingaAgent.RemoteAPI.reload_credentials/1` on the running daemon to invalidate `MingaAgent.ModelDiscovery`, refresh all live sessions via `Session.refresh_credentials/1`, and confirm the daemon's canonical `credentials.json` path matches the file SSH just updated. If the paths match, Minga reports whether the daemon can immediately use the credential (including if a remote environment variable overrides `credentials.json`); if the daemon reads a different config directory, cannot confirm its path, or is unreachable, Minga reports only what was written or removed. A successful transfer never changes your local login and never automatically resubmits your draft prompt.
+- **Live daemon verification without reinstalling:** When the exact destination is already connected, after atomic storage succeeds Minga calls secret-free `MingaAgent.RemoteAPI.reload_credentials/1` on the running daemon to invalidate `MingaAgent.ModelDiscovery`, refresh all live sessions via `Session.refresh_credentials/1`, and confirm the daemon's canonical `credentials.json` path matches the file SSH just updated. If the paths match, Minga reports whether the daemon can immediately use the credential (including if a remote environment variable overrides `credentials.json`); if the daemon reads a different config directory, cannot confirm its path, or is unreachable, Minga reports only what was written or removed. A successful transfer never changes your local login and never automatically resubmits your draft prompt.
 
 ### Provider-by-provider export policy
 
