@@ -10,7 +10,8 @@ EXTENDS Naturals, Sequences
  *
  * Action             | Current anchors and #6446 cutover boundary
  * -------------------+-------------------------------------------------------
- * Reorder,           | HostsDrawerWorkflow.receive_result / refresh_if_shown -> HostsDrawer.refresh and GroupedDrawer.assign_wire_ids. Automatic completion of a reconnect can keep the same grant while changing the advertised button.
+ * Reorder            | HostsDrawerWorkflow.receive_result / refresh_if_shown -> HostsDrawer.refresh and GroupedDrawer.assign_wire_ids.
+ * AutomaticStart,   | ConnectionManager publishes retry start and completion; HostsDrawer refreshes the rows without retiring the still-visible grant or its eligible withdrawals.
  * AutomaticComplete  |
  * ChangeHost         | ConnectionManager publishes a changed grant or status; HostsDrawerWorkflow receives the new inventory and HostsDrawer rebuilds shown rows and actions.
  * ChangeScope        | HostsDrawerWorkflow.refresh / set_filter / set_query / clear_filter; explicitly retire receipts rather than taking the automatic projection path.
@@ -87,13 +88,16 @@ Reorder ==
     /\ ed.occupant = "hosts"
     /\ EditorChange(Swap(ed))
 
-(* Like the live Cancel regression: A is reconnecting, then the automatic
- * retry completes under the same grant. A now shows Disconnect, but the
- * previously issued Cancel still withdraws that grant. Only Disconnect is
- * issued from the new projection. *)
-AutomaticComplete ==
-    /\ ed.occupant = "hosts" /\ Eligible(ed, "A", "cancel") /\ ed.hosts["A"].verb = "cancel"
-    /\ EditorChange(Swap([ed EXCEPT !.hosts["A"].verb = "disconnect", !.hosts["A"].eligible = Verbs]))
+(* Only these two automatic transitions preserve an already eligible
+ * withdrawal when A's advertised button changes under the same grant. The
+ * new projection issues only its current button. ChangeHost below models
+ * revocation, not a retry that retains the original withdrawal. *)
+RetryTransition(from, to) ==
+    /\ ed.occupant = "hosts" /\ Eligible(ed, "A", from) /\ ed.hosts["A"].verb = from
+    /\ EditorChange(Swap([ed EXCEPT !.hosts["A"].verb = to, !.hosts["A"].eligible = Verbs]))
+
+AutomaticStart == RetryTransition("disconnect", "cancel")
+AutomaticComplete == RetryTransition("cancel", "disconnect")
 
 ChangeHost(host, change) ==
     LET old == ed.hosts[host]
@@ -252,7 +256,8 @@ EligibleWithdrawalIsHonored == checks.availability
 Init == \E verb \in Verbs : Initial(verb, "hosts") /\ scenario = "explore"
 Next ==
     /\ step < MaxSteps
-    /\ \/ Reorder \/ AutomaticComplete \/ Emit \/ Commit \/ Reset \/ Reconnect \/ Deliver
+    /\ \/ Reorder \/ AutomaticStart \/ AutomaticComplete
+       \/ Emit \/ Commit \/ Reset \/ Reconnect \/ Deliver
        \/ \E h \in Hosts : CaptureReceipt(h) \/ ChangeHost(h, "replacement")
        \/ \E field \in Alterations : AlterReceipt(field)
        \/ \E occupant \in Occupants : Show(occupant)
@@ -274,6 +279,8 @@ Scripts == [
     cancelAutoCompletion |-> <<"capture", "automaticComplete">> \o Publish
                              \o <<"rowMoved", "showsDisconnect">> \o Send \o ObserveA,
     disconnectReordered |-> Held \o Publish \o <<"rowMoved">> \o Send \o ObserveA,
+    disconnectAutoStart |-> <<"capture", "automaticStart">> \o Publish
+                            \o <<"rowMoved", "showsCancel">> \o Send \o ObserveA,
     wrongOffer |-> Held \o <<"offer">> \o Reject, zeroOffer |-> Bad("zeroOffer"),
     wrongRow |-> Bad("row"), zeroRow |-> Bad("zeroRow"), header |-> Bad("header"),
     wrongAction |-> Bad("peerAction"), unissuedAction |-> Bad("unissued"),
@@ -281,7 +288,9 @@ Scripts == [
     replacementGrant |-> HeldThrough(<<"replaceGrant">> \o Publish),
     removed |-> HeldThrough(<<"removed">>), disabled |-> HeldThrough(<<"disabled">>),
     reenabled |-> HeldThrough(<<"disabled", "visible">> \o Publish),
-    changedVerb |-> HeldThrough(<<"flipVerb">>), filtered |-> HeldThrough(<<"filterOut">>),
+    changedVerb |-> HeldThrough(<<"flipVerb">>),
+    changedDisconnectVerb |-> HeldThrough(<<"flipVerb">>),
+    filtered |-> HeldThrough(<<"filterOut">>),
     filterRestored |-> HeldThrough(<<"filterOut", "scopeRefresh">> \o Publish),
     explicitRefresh |-> HeldThrough(<<"scopeRefresh">> \o Publish) \o <<"capture">> \o Send \o ObserveA,
     duplicate |-> Held \o Send \o ObserveA \o <<"capture">> \o Reject,
@@ -303,11 +312,16 @@ Scripts == [
     installerStaleClose |-> <<"captureClose", "reoffer", "deliver", "installerClosed">>
 ]
 
-StartVerb == IF scenario = "disconnectReordered" THEN "disconnect" ELSE "cancel"
+StartVerb ==
+    IF scenario \in {"disconnectReordered", "disconnectAutoStart", "changedDisconnectVerb"}
+    THEN "disconnect" ELSE "cancel"
 Observe(mark) ==
     /\ CASE mark = "inert" -> effect = NoEffect
          [] mark = "rowMoved" -> pending.offer # ed.offer /\ pending.row = Row(ed, "B") /\ screen.view = ed
-         [] mark = "showsDisconnect" -> \E r \in screen.receipts : r.grant.host = "A" /\ r.verb = "disconnect"
+         [] mark \in {"showsDisconnect", "showsCancel"} ->
+              \E r \in screen.receipts :
+                  /\ r.grant = Host("A", StartVerb).grant
+                  /\ r.verb = (IF mark = "showsDisconnect" THEN "disconnect" ELSE "cancel")
          [] mark = "oldPresentation" -> ed.delta # screen.view.delta /\ screen.view.occupant = "hosts" /\ frame = NoFrame
          [] mark = "transportChanged" -> pending.transport # ed.transport /\ ed.presentation = 2
          [] mark = "originalEffect" -> effect = [kind |-> StartVerb, grant |-> Host("A", StartVerb).grant]
@@ -323,10 +337,11 @@ Run(mark) ==
     CASE mark = "capture" -> CaptureReceipt("A")
       [] mark \in Alterations -> AlterReceipt(mark)
       [] mark = "reorder" -> Reorder
+      [] mark = "automaticStart" -> AutomaticStart
       [] mark = "automaticComplete" -> AutomaticComplete
       [] mark = "replaceGrant" -> ChangeHost("A", "replacement")
       [] mark \in {"removed", "disabled", "visible"} -> ChangeHost("A", mark)
-      [] mark = "flipVerb" -> ChangeHost("A", "disconnect")
+      [] mark = "flipVerb" -> ChangeHost("A", IF StartVerb = "cancel" THEN "disconnect" ELSE "cancel")
       [] mark = "offerConnect" -> ChangeHost("A", "connect")
       [] mark = "offerRetry" -> ChangeHost("A", "retry")
       [] mark = "filterOut" -> ChangeScope("filtered")
