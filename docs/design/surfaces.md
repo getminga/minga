@@ -2,6 +2,16 @@
 
 The resting screen has three parts: a plain title bar, your text, and the modeline. Everything else is a buffer that appears when you ask for it, in a bottom drawer or a split, and goes away with `q` or `esc`. The same surfaces exist on macOS and in the TUI. This file says what each surface contains and how it behaves; [anatomy.md](anatomy.md) gives every part's measurements in tokens on both frontends.
 
+## Startup recovery on macOS
+
+If the core fails before its first frame, there is no Messages buffer or editor theme yet. The [startup board](../../design/boards/Startup_Recovery.dc.html) uses bundled Frappé in both macOS appearances, without changing the theme the editor will load. Centre one column on `surface` with `panel` insets. Pair the `minga` wordmark (`illustration`) with the circled X and **Failed** in `failure`. Give the reason its own wrapping `emphasis` line below, then leave `xxl` before the log.
+
+Show the **Startup log** immediately. It scrolls and selects like native text, in `body` monospace with `lg` insets on `surface_bar`. Show the end of this launch's output or say there was none. Beside the label, offer **Open Full Log** only if this launch wrote to a readable log, and always offer **Report Bug**. Use 24 pt controls here. Leave `xl` below the log, then put **Retry Startup** (Return) on the left and **Restart in Safe Mode** and **Quit Minga** (⌘Q) on the right. Use 28 pt controls with `md` gaps. Stack controls before a label clips. Omit Safe Mode when already in it. Quit never waits for Retry.
+
+**Report Bug** opens a local sheet. Tell the reader to remove private details before opening GitHub. Return inserts a newline. Cancel discards the draft and restores log focus. **Open GitHub** opens the new issue form, never submits it. If a credential remains or the link would exceed 7,000 bytes, keep the text intact and explain what to remove.
+
+Check this board with a disposable signed Debug app and a private driver profile. Replace the copy's `Contents/Resources/release/bin/minga_macos` with an executable that prints an exception and exits, then sign the copy again. Capture the failure and sheet at wide and narrow sizes through the [native driver](../../macos/AGENTS.md#driving-many-instances). Repeat with the executable missing. Storyboard replay starts with a running editor, so neither a failed agent conversation nor recovery after a committed frame can show this screen.
+
 ## Title bar
 
 No rule is drawn under the title bar or above the modeline on macOS. The bar surface is a different tone from the editor, and that is the separation. Lines stay between panes and drawers, where both sides share a surface.
