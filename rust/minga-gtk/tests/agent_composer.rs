@@ -338,6 +338,19 @@ fn child() {
         true
     });
 
+    // A preview can outlive its composer. Keep the widget tree alive so a dangling parent cannot mask a missed detach.
+    {
+        let composer = AgentComposer::new(sink.clone());
+        let _root = composer.widget();
+        let preview = Rc::clone(composer.preview_popover());
+        let model_hover = composer.model_hover_popover().clone();
+        assert!(preview.popover().parent().is_some());
+        assert!(model_hover.parent().is_some());
+        drop(composer);
+        assert!(preview.popover().parent().is_none());
+        assert!(model_hover.parent().is_none());
+    }
+
     let composer = AgentComposer::new(sink.clone());
     let completion = CompletionPopup::new(sink.clone());
 
