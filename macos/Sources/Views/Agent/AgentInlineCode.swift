@@ -590,8 +590,8 @@ enum AgentInlineCode {
 
     private static func boldWeight(from baseWeight: Font.Weight) -> Font.Weight {
         switch baseWeight {
-        case .bold, .heavy, .black: baseWeight
-        default: .semibold
+        case .ultraLight, .thin, .light, .regular, .medium: .semibold
+        default: baseWeight
         }
     }
 
