@@ -93,7 +93,8 @@ VARIABLES
     queuedClick,
     clicks,
     clickMismatch,
-    faults
+    faults,
+    publication
 
 vars == <<
     storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
@@ -972,7 +973,38 @@ Fairness ==
            /\ WF_vars(FrameApplied(f))
            /\ WF_vars(EditorHandleClick(f))
 
-Spec == Init /\ [][Next]_vars /\ Fairness
+\* The publication checks use the same entry module for the runner but keep the two transition graphs independent.
+Publication == INSTANCE ExtensionPublication
+AllVars == <<vars, publication>>
+Spec == (Init /\ publication = 0) /\ [][Next /\ UNCHANGED publication]_AllVars /\ Fairness
+
+ExtensionInit == Init /\ Publication!PublicationInit
+
+ExtensionNext(slice) ==
+    /\ UNCHANGED vars
+    /\ IF slice \in {"activation", "owner"}
+       THEN Publication!LifecycleNext(slice)
+       ELSE Publication!ProjectionNext(slice)
+
+ExtensionProjection == ExtensionInit /\ [][ExtensionNext("batch")]_AllVars /\ Publication!RenderFairness
+ExtensionControls == ExtensionInit /\ [][ExtensionNext("controls")]_AllVars /\ Publication!RenderFairness
+ExtensionVisibility == ExtensionInit /\ [][ExtensionNext("visibility")]_AllVars /\ Publication!RenderFairness
+ExtensionActivation == ExtensionInit /\ [][ExtensionNext("activation")]_AllVars /\ Publication!RenderFairness
+ExtensionOwner == ExtensionInit /\ [][ExtensionNext("owner")]_AllVars /\ Publication!RenderFairness
+
+ExtensionExactSemanticReplacement == Publication!ExactSemanticReplacement
+ExtensionRejectedBatchPreservesPublication == Publication!RejectedBatchPreservesPublication
+ExtensionNoTornProjection == Publication!NoTornProjection
+ExtensionNativePresentationPreservesCards == Publication!NativePresentationPreservesCards
+ExtensionExactClick == Publication!ExactClick
+ExtensionOfferedClickAdmitted == Publication!OfferedClickAdmitted
+ExtensionCallbackStartsExactTarget == Publication!CallbackStartsExactTarget
+ExtensionLateSourceIsInert == Publication!LateSourceIsInert
+ExtensionLateResultIsInert == Publication!LateResultIsInert
+ExtensionChildRestartKeepsRows == Publication!ChildRestartKeepsRows
+ExtensionEditorIsolation == Publication!EditorIsolation
+ExtensionOwnerLossIsClean == Publication!OwnerLossIsClean
+ExtensionIdleConvergence == Publication!IdleConvergence
 
 \* ---------------------------------------------------------------------------
 \* Safety invariants & action properties
