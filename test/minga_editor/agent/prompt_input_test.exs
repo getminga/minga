@@ -1734,6 +1734,20 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
       assert PromptBuffer.input_text(wrapped.workspace.agent_ui) == "before\n\"\0PASTE:0\""
     end
+
+    test "pasting digits right after a collapsed paste falls back without emitting an out-of-range inline object id" do
+      state = pasted_prompt_state("", "one\ntwo\nthree", "5551234567")
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "\0PASTE:05551234567"
+
+      {_state, _output, model, _lease, _registry} = present(state, 80, 702)
+      assert [row] = model.rows
+      assert row.text == "󰆏 [pasted 0 lines]"
+      assert row.inline_objects == []
+
+      # Encoding the rendered window must succeed without overflowing the 32-bit inline_object_id field.
+      {commands, _cache} = GUI.encode_windows([model], Caches.new())
+      assert commands != []
+    end
   end
 
   defp pasted_prompt_state(prefix, paste, suffix \\ nil) do

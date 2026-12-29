@@ -331,7 +331,6 @@ defmodule MingaEditor.Agent.View.PromptProjection do
         count = UIState.paste_block_line_count(panel.pasted_blocks, index)
         count_label = Plural.count(count, "line", "lines")
         text = "󰆏 [pasted #{count_label}]"
-        width = Unicode.display_width(text)
 
         {_id, decorations} =
           Decorations.add_conceal(
@@ -341,19 +340,30 @@ defmodule MingaEditor.Agent.View.PromptProjection do
             replacement: text
           )
 
-        object = %{
-          kind: :paste,
-          source_col: 0,
-          start_col: 0,
-          end_col: width,
-          object_id: @paste_object_id_base + index,
-          label: text,
-          accessibility_label: "Pasted #{count_label}"
-        }
+        {objects, unbreakable} =
+          if stored_paste_block?(panel.pasted_blocks, index) do
+            object = %{
+              kind: :paste,
+              source_col: 0,
+              start_col: 0,
+              end_col: Unicode.display_width(text),
+              object_id: @paste_object_id_base + index,
+              label: text,
+              accessibility_label: "Pasted #{count_label}"
+            }
 
-        {text, SourceOffsetMap.new(source, text, decorations, line), true, [object],
-         [{0, byte_size(text)}]}
+            {[object], [{0, byte_size(text)}]}
+          else
+            {[], []}
+          end
+
+        {text, SourceOffsetMap.new(source, text, decorations, line), true, objects, unbreakable}
     end
+  end
+
+  @spec stored_paste_block?([Panel.paste_block()], non_neg_integer()) :: boolean()
+  defp stored_paste_block?(blocks, index) when is_list(blocks) and is_integer(index) do
+    @paste_object_id_base + index <= 0xFFFFFFFF and Enum.at(blocks, index) != nil
   end
 
   # A marker character is concealed behind its label, so cursor placement and click
