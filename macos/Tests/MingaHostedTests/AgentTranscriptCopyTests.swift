@@ -15,11 +15,23 @@ struct AgentTranscriptCopyTests {
         defer { scope.close() }
 
         let pasteboard = NSPasteboard.general
-        let savedClipboard = pasteboard.string(forType: .string)
-        defer {
-            pasteboard.clearContents()
-            if let savedClipboard { pasteboard.setString(savedClipboard, forType: .string) }
-        }
+        let savedClipboard = PasteboardSnapshot(capturing: pasteboard)
+        defer { savedClipboard.restore(to: pasteboard) }
+
+        // Prove PasteboardSnapshot preserves non-string payloads (e.g. copied images) on an isolated pasteboard.
+        let isolatedBoard = NSPasteboard.withUniqueName()
+        defer { isolatedBoard.releaseGlobally() }
+        let imageData = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let imageItem = NSPasteboardItem()
+        imageItem.setData(imageData, forType: .png)
+        isolatedBoard.clearContents()
+        isolatedBoard.writeObjects([imageItem])
+        let isolatedSnapshot = PasteboardSnapshot(capturing: isolatedBoard)
+        isolatedBoard.clearContents()
+        isolatedBoard.setString("overwritten", forType: .string)
+        isolatedSnapshot.restore(to: isolatedBoard)
+        #expect(isolatedBoard.data(forType: .png) == imageData)
+        #expect(isolatedBoard.string(forType: .string) == nil)
 
         for scenario in [Scenario.idlePlain, .streamingPlain, .idleMarkdown] {
             try await verifyTranscriptCopy(scenario: scenario, scope: scope, pasteboard: pasteboard)
@@ -101,7 +113,7 @@ struct AgentTranscriptCopyTests {
         try await Task.sleep(for: .milliseconds(30))
         #expect(fixture.window.firstResponder === fixture.editor)
 
-        // Cmd+C yields without reclaiming focus so Edit > Copy handles the selection.
+        // Cmd+C (with and without Caps Lock) yields without reclaiming focus so Edit > Copy handles the selection.
         _ = try await selectTranscriptText(in: fixture)
         #expect(fixture.window.firstResponder === targetView)
         let cmdC = try #require(NSEvent.keyEvent(
@@ -109,9 +121,16 @@ struct AgentTranscriptCopyTests {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.window.windowNumber,
             context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
         ))
-        #expect(fixture.policy.routeNativeSelectionKeyEvent(cmdC) === cmdC)
-        #expect(fixture.window.firstResponder === targetView)
-        #expect(fixture.editor.receivedKeys.isEmpty)
+        let cmdCCapsLock = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .capsLock],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.window.windowNumber,
+            context: nil, characters: "c", charactersIgnoringModifiers: "C", isARepeat: false, keyCode: 8
+        ))
+        for event in [cmdC, cmdCCapsLock] {
+            #expect(fixture.policy.routeNativeSelectionKeyEvent(event) === event)
+            #expect(fixture.window.firstResponder === targetView)
+            #expect(fixture.editor.receivedKeys.isEmpty)
+        }
 
         // Escape and ordinary keys (i, j, k, space) immediately return focus to the editor and forward the key event.
         let keys: [(String, UInt16)] = [("\u{1b}", 53), ("i", 34), ("j", 38), ("k", 40), (" ", 49)]
@@ -165,7 +184,7 @@ struct AgentTranscriptCopyTests {
         }
         #expect(fixture.window.firstResponder === targetView)
 
-        // Cmd+C yields from EditorFocusPolicy so it reaches Edit > Copy in both Vim and CUA modes.
+        // Cmd+C yields from EditorFocusPolicy so it reaches Edit > Copy in both Vim and CUA modes, including with Caps Lock on.
         let cmdC = try #require(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
@@ -178,9 +197,22 @@ struct AgentTranscriptCopyTests {
             isARepeat: false,
             keyCode: 8
         ))
+        let cmdCCapsLock = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .capsLock],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: fixture.window.windowNumber,
+            context: nil,
+            characters: "c",
+            charactersIgnoringModifiers: "C",
+            isARepeat: false,
+            keyCode: 8
+        ))
         #expect(EditorFocusPolicy.shouldYieldSystemCommandShortcut(cmdC))
+        #expect(EditorFocusPolicy.shouldYieldSystemCommandShortcut(cmdCCapsLock))
 
-        // Compare right-click context-menu Copy with NativeMenuTextRouter Cmd+C from distinct clipboard seeds.
+        // Compare right-click context-menu Copy with real Cmd+C menu-equivalent dispatch from distinct clipboard seeds.
         let rect = targetView.convert(targetView.bounds, to: nil)
         let rclick = try #require(NSEvent.mouseEvent(
             with: .rightMouseDown,
@@ -213,15 +245,33 @@ struct AgentTranscriptCopyTests {
             return .rejected(.disconnected)
         }
         #expect(NativeMenuTextRouter.isAvailable(.copy, encoder: encoder, startupResponder: nil))
-        pasteboard.clearContents()
-        pasteboard.setString("CMD-C-SEED", forType: .string)
-        NativeMenuTextRouter.perform(.copy, encoder: encoder, startupResponder: nil) { _ in
-            Issue.record("Transcript Cmd+C must not fall back to the BEAM editor copy command")
+
+        let editMenu = NSMenu(title: "Edit")
+        let menuTarget = CopyMenuTarget {
+            NativeMenuTextRouter.perform(.copy, encoder: encoder, startupResponder: nil) { _ in
+                Issue.record("Transcript Cmd+C must not fall back to the BEAM editor copy command")
+            }
         }
-        let shortcutCopied = try #require(pasteboard.string(forType: .string))
-        #expect(shortcutCopied == contextCopied)
-        #expect(shortcutCopied != "CMD-C-SEED")
-        #expect(encoderActions.withLock { $0.isEmpty })
+        let editCopyItem = NSMenuItem(title: "Copy", action: #selector(CopyMenuTarget.performCopy(_:)), keyEquivalent: "c")
+        editCopyItem.keyEquivalentModifierMask = .command
+        editCopyItem.target = menuTarget
+        editMenu.addItem(editCopyItem)
+
+        for (label, event, seed) in [("Cmd+C", cmdC, "CMD-C-SEED"), ("Cmd+C+CapsLock", cmdCCapsLock, "CMD-C-CAPS-SEED")] {
+            fixture.editor.receivedKeys.removeAll()
+            pasteboard.clearContents()
+            pasteboard.setString(seed, forType: .string)
+            // Real event-monitor routing must yield the shortcut without reclaiming focus or calling editor.keyDown.
+            #expect(fixture.policy.routeNativeSelectionKeyEvent(event) === event, "\(label) must yield")
+            #expect(fixture.window.firstResponder === targetView, "\(label) must keep selection responder")
+            #expect(fixture.editor.receivedKeys.isEmpty, "\(label) must not forward to editor.keyDown")
+            // Dispatch through the menu key equivalent path, matching AppKit's Edit > Copy shortcut handling.
+            #expect(editMenu.performKeyEquivalent(with: event), "\(label) must match Edit > Copy")
+            let shortcutCopied = try #require(pasteboard.string(forType: .string))
+            #expect(shortcutCopied == contextCopied, "\(label) must match context-menu Copy")
+            #expect(shortcutCopied != seed)
+            #expect(encoderActions.withLock { $0.isEmpty })
+        }
 
         // Single-clicking to clear the selection releases focus back to the editor.
         let clearPoint = NSPoint(x: rect.minX + 6, y: rect.midY)
@@ -361,6 +411,47 @@ struct AgentTranscriptCopyTests {
         override var acceptsFirstResponder: Bool { true }
         override func keyDown(with event: NSEvent) {
             receivedKeys.append(event)
+        }
+    }
+
+    @MainActor
+    private final class CopyMenuTarget: NSObject {
+        private let action: @MainActor () -> Void
+
+        init(action: @escaping @MainActor () -> Void) {
+            self.action = action
+        }
+
+        @objc func performCopy(_ sender: Any?) {
+            action()
+        }
+    }
+
+    private struct PasteboardSnapshot {
+        private let items: [[(NSPasteboard.PasteboardType, Data)]]
+
+        init(capturing pasteboard: NSPasteboard) {
+            items = (pasteboard.pasteboardItems ?? []).map { item in
+                item.types.compactMap { type in
+                    guard let data = item.data(forType: type) else { return nil }
+                    return (type, data)
+                }
+            }
+        }
+
+        func restore(to pasteboard: NSPasteboard) {
+            pasteboard.clearContents()
+            guard !items.isEmpty else { return }
+            let restored = items.compactMap { entries -> NSPasteboardItem? in
+                guard !entries.isEmpty else { return nil }
+                let item = NSPasteboardItem()
+                for (type, data) in entries {
+                    item.setData(data, forType: type)
+                }
+                return item
+            }
+            guard !restored.isEmpty else { return }
+            pasteboard.writeObjects(restored)
         }
     }
 }

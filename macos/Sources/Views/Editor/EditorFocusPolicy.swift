@@ -564,15 +564,16 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// responder. Keep yielding actual application and window commands to AppKit.
     func shouldYieldShortcut(_ event: NSEvent) -> Bool {
         if decodedOwner?.ownsActMenu == true {
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+            let key = event.charactersIgnoringModifiers?.lowercased()
             if modifiers == .command {
-                switch event.charactersIgnoringModifiers {
+                switch key {
                 case "a", "c", "v", "x", "z": return false
                 default: break
                 }
             } else if modifiers == [.command, .shift] {
-                switch event.charactersIgnoringModifiers {
-                case "z", "Z": return false
+                switch key {
+                case "z": return false
                 default: break
                 }
             }
@@ -582,10 +583,11 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Returns true for shortcuts that AppKit or the menu bar must handle.
     package static func shouldYieldSystemCommandShortcut(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        let key = event.charactersIgnoringModifiers?.lowercased()
 
         if modifiers == .command {
-            switch event.charactersIgnoringModifiers {
+            switch key {
             // "[" and "]" are the Go menu's Back and Forward, the macOS aliases of ⌃O and ⌃I.
             case "q", "h", "m", "n", "o", "p", "s", "w", "z", "x", "c", "v", "a", "f", "b", ",", "=", "+", "-", "0", "[", "]":
                 return true
@@ -595,8 +597,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
 
         if modifiers == [.command, .shift] {
-            switch event.charactersIgnoringModifiers {
-            case "n", "N", "p", "P", "r", "R", "s", "S", "z", "Z", "=", "+":
+            switch key {
+            case "n", "p", "r", "s", "z", "=", "+":
                 return true
             default:
                 return false
@@ -604,7 +606,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
 
         if modifiers == [.command, .control] {
-            return event.charactersIgnoringModifiers == "f"
+            return key == "f"
         }
 
         return false
