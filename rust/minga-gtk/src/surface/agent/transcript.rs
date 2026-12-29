@@ -3184,7 +3184,8 @@ impl TranscriptView {
                 }
             }
             MessageBody::System { level, text } => {
-                build_system_message(*level, &checked_text(text)).upcast()
+                build_system_message(*level, &checked_text(text), actions_enabled, &self.sink)
+                    .upcast()
             }
             MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
@@ -3558,23 +3559,32 @@ pub(super) fn build_brain_icon() -> gtk::DrawingArea {
     area
 }
 
-fn build_system_message(level: SystemLevel, text: &str) -> gtk::Box {
+/// Exact copy from `MingaAgent.WorkingFolder.notice({:scratch, _})` so the notice exposes a direct Move to Project action.
+pub const SCRATCH_FOLDER_NOTICE: &str =
+    "Minga is working in a scratch folder. Move it to a project anytime with SPC m p.";
+
+/// Returns whether `text` is the BEAM's scratch-folder notice.
+pub fn is_scratch_folder_notice(text: &str) -> bool {
+    text == SCRATCH_FOLDER_NOTICE
+}
+
+fn build_system_message(
+    level: SystemLevel,
+    text: &str,
+    actions_enabled: bool,
+    sink: &IntentSink,
+) -> gtk::Box {
     let is_error = level == SystemLevel::Error;
-    let row = gtk::Box::builder()
+    let info_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(metrics::spacing::SM as i32)
         .hexpand(true)
-        .css_classes([if is_error {
-            "minga-agent-system-error"
-        } else {
-            "minga-agent-system"
-        }])
         .build();
 
     let icon = build_system_icon(is_error);
     icon.set_valign(gtk::Align::Start);
     icon.set_margin_top(2);
-    row.append(&icon);
+    info_row.append(&icon);
 
     let lbl = gtk::Label::builder()
         .label(text)
@@ -3584,8 +3594,44 @@ fn build_system_message(level: SystemLevel, text: &str) -> gtk::Box {
         .selectable(true)
         .hexpand(true)
         .build();
-    row.append(&lbl);
-    row
+    info_row.append(&lbl);
+
+    if !is_error && is_scratch_folder_notice(text) {
+        let wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::XS as i32)
+            .hexpand(true)
+            .css_classes(["minga-agent-system"])
+            .build();
+        wrap.append(&info_row);
+
+        let btn = gtk::Button::builder()
+            .label("Move to Project…")
+            .halign(gtk::Align::Start)
+            .can_focus(true)
+            .focus_on_click(false)
+            .sensitive(actions_enabled)
+            .tooltip_text("Move chat to project (SPC m p)")
+            .css_classes(["minga-agent-earlier-btn"])
+            .build();
+        btn.set_cursor_from_name(Some("pointer"));
+        btn.update_property(&[gtk::accessible::Property::Label("Move to Project")]);
+        let sink = sink.clone();
+        btn.connect_clicked(move |_| {
+            sink.action(GuiAction::ExecuteCommand {
+                name: b"agent_move_to_project".to_vec(),
+            });
+        });
+        wrap.append(&btn);
+        wrap
+    } else {
+        info_row.add_css_class(if is_error {
+            "minga-agent-system-error"
+        } else {
+            "minga-agent-system"
+        });
+        info_row
+    }
 }
 
 fn build_system_icon(is_error: bool) -> gtk::DrawingArea {
@@ -4026,6 +4072,18 @@ mod tests {
             seg.turns[2].items.as_slice(),
             [DisplayItem::Single { msg, .. }] if msg.id == 44
         ));
+    }
+
+    #[test]
+    fn scratch_folder_notice_matches_exact_copy_and_exceeds_milestone_cap() {
+        assert!(is_scratch_folder_notice(SCRATCH_FOLDER_NOTICE));
+        assert!(
+            SCRATCH_FOLDER_NOTICE.chars().count() > metrics::conversation::MILESTONE_MAX_LENGTH
+        );
+        assert!(!is_scratch_folder_notice(
+            "Minga is working in ~/notes. No project was detected there."
+        ));
+        assert!(!is_scratch_folder_notice("Session started"));
     }
 
     #[test]

@@ -2435,6 +2435,58 @@ struct AgentChatViewTests {
         #expect(!strings.contains("Minga"))
     }
 
+    @Test("Scratch folder notice renders Move to Project button and dispatches command")
+    @MainActor func scratchFolderNoticeDispatchesMoveToProject() throws {
+        let recorder = LocalActionRecorder<AgentChatView.Action>()
+        let state = AgentChatState()
+        state.visible = true
+        state.model = "test-model"
+        state.seed(messages: [.system(id: 0, text: AgentConversationList.scratchFolderNoticeText, isError: false)])
+
+        let sut = AgentConversationList(state: state, sendAction: recorder.handler)
+            .environment(\.themeColors, ThemeColors())
+        let button = try sut.inspect().find(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Move to Project"
+        }
+
+        try button.tap()
+
+        #expect(recorder.actions == [.executeCommand(name: "agent_move_to_project")])
+    }
+
+    @Test("Scratch folder notice disables Move to Project button without an action handler")
+    @MainActor func scratchFolderNoticeDisablesMoveButtonWhenReadOnly() throws {
+        let state = AgentChatState()
+        state.visible = true
+        state.model = "test-model"
+        state.seed(messages: [.system(id: 0, text: AgentConversationList.scratchFolderNoticeText, isError: false)])
+
+        let sut = AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let button = try sut.inspect().find(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Move to Project"
+        }
+
+        #expect(button.isDisabled())
+    }
+
+    @Test("Non-scratch info system message omits Move to Project button")
+    @MainActor func nonScratchSystemMessageOmitsMoveButton() throws {
+        let recorder = LocalActionRecorder<AgentChatView.Action>()
+        let state = AgentChatState()
+        state.visible = true
+        state.model = "test-model"
+        state.seed(messages: [.system(id: 0, text: "Minga is working in ~/notes. No project was detected there.", isError: false)])
+
+        let sut = AgentConversationList(state: state, sendAction: recorder.handler)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Move to Project"
+        }
+
+        #expect(buttons.isEmpty)
+    }
+
     @Test("Insert mode shows typing placeholder")
     @MainActor func insertMode() throws {
         let state = AgentChatState()

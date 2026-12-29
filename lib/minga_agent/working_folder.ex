@@ -630,6 +630,7 @@ defmodule MingaAgent.WorkingFolder do
   def notice({:folder, root}),
     do: "Minga is working in #{UserPaths.collapse_home(root)}. No project was detected there."
 
+  # Keep this exact copy in sync with the Move to Project notice button matchers in AgentChatView.swift and transcript.rs.
   def notice({:scratch, _dir}),
     do: "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
 

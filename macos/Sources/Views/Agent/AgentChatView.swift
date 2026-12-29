@@ -1732,6 +1732,9 @@ struct AgentConversationList: View {
         text.split(whereSeparator: \.isNewline).suffix(count).joined(separator: "\n")
     }
 
+    /// Exact copy from `MingaAgent.WorkingFolder.notice({:scratch, _})` so the notice exposes a direct Move to Project action.
+    static let scratchFolderNoticeText = "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
+
     @ViewBuilder
     private func systemMessage(_ text: String, isError: Bool) -> some View {
         if isError {
@@ -1750,19 +1753,54 @@ struct AgentConversationList: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(theme.roleColor(.failure).opacity(0.075), in: shape)
             .overlay(shape.strokeBorder(theme.roleColor(.failure).opacity(0.28), lineWidth: Spacing.pixel))
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                Image(systemName: "info.circle")
-                    .font(Typography.font(.caption))
-                Text(text)
-                    .font(Typography.font(.small))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+        } else if text == Self.scratchFolderNoticeText {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                systemInfoRow(text)
+                scratchMoveToProjectButton
             }
-            .foregroundStyle(theme.roleColor(.textMuted))
             .padding(.horizontal, Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            systemInfoRow(text)
+                .padding(.horizontal, Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func systemInfoRow(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+            Image(systemName: "info.circle")
+                .font(Typography.font(.caption))
+            Text(text)
+                .font(Typography.font(.small))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(theme.roleColor(.textMuted))
+    }
+
+    private var scratchMoveToProjectButton: some View {
+        Button {
+            sendAction?(.executeCommand(name: "agent_move_to_project"))
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "folder.badge.plus")
+                    .font(Typography.font(.caption))
+                Text("Move to Project…")
+                    .font(Typography.font(.small, weight: .medium))
+            }
+            .foregroundStyle(theme.agentSecondaryFg)
+            .padding(.horizontal, Spacing.md)
+            .padding(.vertical, Spacing.xs)
+            .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(0.75)))
+            .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.agentCodeBorder.opacity(0.25), lineWidth: Spacing.pixel))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .disabled(sendAction == nil)
+        .help("Move chat to project (SPC m p)")
+        .accessibilityLabel("Move to Project")
+        .accessibilityHint("Moves this chat into a new or existing project (SPC m p)")
     }
 
     // MARK: - Follow output pill
