@@ -997,6 +997,48 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert row.description =~ "Select to re-check."
       assert row.search_text =~ "Use Claude subscription"
     end
+
+    test "empty-catalog gateway without a token preserves its Connect gateway_token setup action",
+         %{registry: registry} do
+      {:ok, gateway} =
+        MingaAgent.ModelGateway.new("corp", base_url: "https://gw.corp.example/v1")
+
+      {:ok, reporter} =
+        InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:bundle, :model_gateways},
+            id: "gateway-corp",
+            module: FixtureInferenceRoute,
+            display_name: "Corp Gateway",
+            short_name: "Corp",
+            setup_action: %{
+              label: "Connect Corp Gateway",
+              description: "Enter an API token for Corp Gateway."
+            }
+          ],
+          config: [
+            models: [FixtureInferenceRoute.model(display_name: "Corp Model")],
+            model_gateway: gateway
+          ]
+        )
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          reporter,
+          {:unavailable, :not_signed_in, "Missing gateway token."}
+        )
+
+      session = start_supervised!({ModelPickerSession, {[], registry}})
+      conn = connection(session)
+
+      assert {:ok, items, _meta} = AgentModelSource.async_fetch(context(conn, 1))
+      rows = Enum.filter(items, &(&1.id == {:route_setup, "gateway-corp"}))
+      assert [row] = rows
+      assert row.label == "Connect Corp Gateway"
+      assert %{intent: {:connect, {:gateway_token, ^gateway}}} = row.meta
+    end
   end
 
   describe "subscription route setup and plan usage" do

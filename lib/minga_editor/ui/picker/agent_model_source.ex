@@ -496,13 +496,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
         providers = external_provider_items(origin)
         active_notice = active_hidden_route_notice(origin.connection, hidden_routes)
-        hidden_ids = MapSet.new(hidden_routes, &elem(&1, 0))
 
         {:ok,
          items ++
            providers ++
-           hidden_route_items(origin, hidden_routes) ++
-           connection_items(origin, visible_models, hidden_ids),
+           chat_connection_section(origin, visible_models, hidden_routes),
          target.session
          |> discovery_meta(active_notice || notice, validity, origin.connection)
          |> Map.put(:group_notices, group_notices)}
@@ -510,12 +508,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       {:error, _reason} ->
         providers = external_provider_items(origin)
         hidden_routes = hidden_route_entries(origin, [], [])
-        hidden_ids = MapSet.new(hidden_routes, &elem(&1, 0))
 
         {:ok,
          providers ++
-           hidden_route_items(origin, hidden_routes) ++
-           connection_items(origin, [], hidden_ids),
+           chat_connection_section(origin, [], hidden_routes),
          %{
            status: "Model catalog is unavailable. Connection actions are still available.",
            group_notices: []
@@ -702,18 +698,33 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     end
   end
 
-  defp connection_items(origin, models, hidden_ids) do
-    if Enum.any?(models, &usable_model?/1) do
-      connected = connected_credentials(models)
-      AgentConnectionSource.pending_items(origin) ++ connect_another_item(origin, connected)
-    else
-      setup =
-        origin
-        |> AgentConnectionSource.setup_items(connected_credentials(models))
-        |> Enum.reject(&duplicate_hidden_route_item?(&1, hidden_ids))
+  @spec chat_connection_section(map(), [ModelCandidate.t()], [tuple()]) :: [Item.t()]
+  defp chat_connection_section(origin, visible_models, hidden_routes) do
+    if Enum.any?(visible_models, &usable_model?/1) do
+      connected = connected_credentials(visible_models)
 
-      connection_problems_only(setup) ++ AgentConnectionSource.pending_items(origin)
+      hidden_route_items(origin, hidden_routes) ++
+        AgentConnectionSource.pending_items(origin) ++
+        connect_another_item(origin, connected)
+    else
+      setup = AgentConnectionSource.setup_items(origin, connected_credentials(visible_models))
+      action_ids = setup_action_route_ids(setup)
+      recheck_routes = Enum.reject(hidden_routes, &MapSet.member?(action_ids, elem(&1, 0)))
+      recheck_ids = MapSet.new(recheck_routes, &elem(&1, 0))
+      kept_setup = Enum.reject(setup, &duplicate_hidden_route_item?(&1, recheck_ids))
+
+      hidden_route_items(origin, recheck_routes) ++
+        connection_problems_only(kept_setup) ++
+        AgentConnectionSource.pending_items(origin)
     end
+  end
+
+  @spec setup_action_route_ids([Item.t()]) :: MapSet.t(String.t())
+  defp setup_action_route_ids(setup_items) do
+    for %Item{id: {:route_setup, route_id}, meta: %{intent: intent}} <- setup_items,
+        not match?({:check_route, _id, _short}, intent),
+        into: MapSet.new(),
+        do: route_id
   end
 
   @spec duplicate_hidden_route_item?(Item.t(), MapSet.t(String.t())) :: boolean()
