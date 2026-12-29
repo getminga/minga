@@ -223,7 +223,8 @@ defmodule Minga.Help.SearchTest do
           "build an extension that adds images, graphs, and interactive elements to assistant replies",
           "inject a graph into an assistant reply",
           "add interactive widgets to chat responses",
-          "render charts inside agent messages"
+          "render charts inside agent messages",
+          "put an interactive chart in an assistant's reply"
         ] do
       assert {:unsupported, reason} = Search.query(reference, query, 3), query
       assert reason =~ "assistant reply"
@@ -237,6 +238,18 @@ defmodule Minga.Help.SearchTest do
       assert reason =~ "ADR-0003"
       assert reason =~ "read-only"
     end
+
+    assert {:matches, [%{"id" => @extension_picker} | _]} =
+             Search.query(
+               reference,
+               "show charts in an extension picker for assistant messages",
+               3
+             )
+
+    refute match?(
+             {:unsupported, _},
+             Search.query(reference, "how do I attach images to chat messages?", 3)
+           )
   end
 
   test "stable IDs break ties and prose fragments cannot cross fields" do

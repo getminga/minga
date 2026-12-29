@@ -240,18 +240,51 @@ defmodule Minga.Help.Search do
     rich_content? =
       Enum.any?(
         words,
-        &(&1 in ~w(chart charts diagram diagrams graph graphs image images interactive plot plots ui widget widgets))
+        &(&1 in ~w(chart charts diagram diagrams graph graphs image images interactive plot plots widget widgets))
       )
 
-    reply_target? =
-      Enum.any?(words, &(&1 in ~w(assistant agent chat))) and
-        Enum.any?(
-          words,
-          &(&1 in ~w(message messages reply replies response responses transcript))
-        )
-
-    rich_content? and reply_target?
+    rich_content? and not composer_attachment?(words) and targets_reply_body?(words)
   end
+
+  @spec composer_attachment?([String.t()]) :: boolean()
+  defp composer_attachment?(words) do
+    Enum.any?(words, &(&1 in ~w(attach attached attaching upload uploaded uploading))) and
+      not Enum.any?(words, &(&1 in ~w(assistant assistants reply replies response responses)))
+  end
+
+  @spec targets_reply_body?([String.t()]) :: boolean()
+  defp targets_reply_body?(words) do
+    speakers = ~w(assistant assistants agent agents chat)
+    nouns = ~w(message messages reply replies response responses transcript)
+    prepositions = ~w(in inside into onto to within)
+    determiners = ~w(a an each every individual specific that the this)
+
+    targets_reply_body?(words, prepositions, determiners, speakers, nouns)
+  end
+
+  @spec targets_reply_body?(
+          [String.t()],
+          [String.t()],
+          [String.t()],
+          [String.t()],
+          [String.t()]
+        ) :: boolean()
+  defp targets_reply_body?([prep | rest], prepositions, determiners, speakers, nouns) do
+    if prep in prepositions and
+         reply_phrase?(Enum.drop_while(rest, &(&1 in determiners)), speakers, nouns) do
+      true
+    else
+      targets_reply_body?(rest, prepositions, determiners, speakers, nouns)
+    end
+  end
+
+  defp targets_reply_body?([], _prepositions, _determiners, _speakers, _nouns), do: false
+
+  @spec reply_phrase?([String.t()], [String.t()], [String.t()]) :: boolean()
+  defp reply_phrase?([speaker, noun | _rest], speakers, nouns),
+    do: speaker in speakers and noun in nouns
+
+  defp reply_phrase?(_words, _speakers, _nouns), do: false
 
   @spec publication_request?([String.t()]) :: boolean()
   defp publication_request?(words) do
