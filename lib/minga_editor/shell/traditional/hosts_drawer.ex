@@ -55,6 +55,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   @type t :: %__MODULE__{
           offer: pos_integer(),
+          withdrawal_keys: %{reference() => binary()},
           loading?: boolean(),
           error: String.t() | nil,
           conversation: RemoteSession.t() | nil,
@@ -68,8 +69,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
           rows: [row_entry()]
         }
 
+  @derive {Inspect, except: [:withdrawal_keys]}
   @enforce_keys [:offer]
   defstruct offer: 1,
+            withdrawal_keys: %{},
             loading?: false,
             error: nil,
             conversation: nil,
@@ -98,6 +101,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
     %__MODULE__{
       offer: offer,
+      withdrawal_keys: withdrawal_keys(rows, Keyword.get(opts, :withdrawal_keys, %{})),
       sources: nodes,
       conversation: conversation,
       filter_offer: filter_offer,
@@ -115,6 +119,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   def refresh(%__MODULE__{} = drawer, offer, nodes, %Feedback{} = feedback)
       when is_integer(offer) and offer > 0 and is_list(nodes) do
     snapshot(offer, nodes, feedback,
+      withdrawal_keys: drawer.withdrawal_keys,
       conversation: drawer.conversation,
       filter: drawer.filter,
       query: drawer.query,
@@ -124,6 +129,62 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     )
   end
 
+  # A retry can move a row across another host before its displayed Cancel
+  # arrives. Sign the original coordinates, never reinterpret an old row ID.
+  # Only visible grants retain a key, not an ever-growing history of offers.
+  @withdrawals ["cancel_host", "disconnect_host"]
+
+  defp withdrawal_keys(rows, previous) do
+    for %{destination: %{revision: revision}, actions: [{_, verb} | _]} <- rows,
+        verb in @withdrawals,
+        into: %{} do
+      {revision, Map.get_lazy(previous, revision, fn -> :crypto.strong_rand_bytes(32) end)}
+    end
+  end
+
+  @doc "Issues a receipt only for an advertised withdrawal, leaving other actions unchanged."
+  @spec wire_action(t(), row_entry(), String.t()) :: String.t()
+  def wire_action(drawer, row, verb) when verb in @withdrawals do
+    "withdraw:" <> verb <> ":" <> sign(drawer, row.destination, drawer.offer, row.id, verb)
+  end
+
+  def wire_action(_, _, verb), do: verb
+
+  @doc "Resolves an original button against the same still-visible grant, not its old position."
+  @spec withdrawal(t(), pos_integer(), pos_integer(), binary()) ::
+          ConnectionManager.destination() | nil
+  def withdrawal(drawer, offer, row_id, receipt) do
+    case :binary.split(receipt, ":") do
+      [verb, mac] when verb in @withdrawals and byte_size(mac) == 43 ->
+        find_grant(drawer, offer, row_id, verb, mac)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp find_grant(drawer, offer, row_id, verb, mac) do
+    Enum.find_value(drawer.rows, fn
+      %{destination: %{revision: revision} = destination}
+      when is_map_key(drawer.withdrawal_keys, revision) ->
+        expected = sign(drawer, destination, offer, row_id, verb)
+        if :crypto.hash_equals(mac, expected), do: destination
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp sign(drawer, destination, offer, row_id, verb) do
+    %{owner: owner, revision: revision, name: name, node: node} = destination
+    key = Map.fetch!(drawer.withdrawal_keys, revision)
+    message = :erlang.term_to_binary({owner, revision, name, node, offer, row_id, verb})
+    :crypto.mac(:hmac, :sha256, key, message) |> Base.url_encode64(padding: false)
+  end
+
+  defp refilter(%{offer: offer}, %{offer: offer} = next), do: next
+  defp refilter(_, next), do: %{next | withdrawal_keys: withdrawal_keys(next.rows, %{})}
+
   @doc "Changes the active filter (`:all`, `:upgrade_required`, `:connected`) and bumps `offer`."
   @spec set_filter(t(), pos_integer(), filter()) :: t()
   def set_filter(%__MODULE__{filter: filter} = drawer, _offer, filter), do: drawer
@@ -132,7 +193,15 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       when filter in [:all, :upgrade_required, :connected] and is_integer(offer) and offer > 0 do
     rows = apply_filters(drawer.all_rows, filter, drawer.query)
     selected = GroupedDrawer.keep_selection(rows, drawer.selected)
-    %{drawer | offer: offer, filter_offer: nil, filter: filter, rows: rows, selected: selected}
+
+    refilter(drawer, %{
+      drawer
+      | offer: offer,
+        filter_offer: nil,
+        filter: filter,
+        rows: rows,
+        selected: selected
+    })
   end
 
   @doc "Cycles the active filter forward: `:all -> :upgrade_required -> :connected -> :all`."
@@ -149,17 +218,21 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @doc "Sets the filter query string, bumping `offer` while preserving the source offer for rapid filter edits."
   @spec set_query(t(), pos_integer(), String.t(), pos_integer() | nil) :: t()
   def set_query(drawer, offer, query, source_offer \\ nil),
-    do: GroupedDrawer.set_query(drawer, offer, query, source_offer, &apply_filters/3)
+    do:
+      refilter(
+        drawer,
+        GroupedDrawer.set_query(drawer, offer, query, source_offer, &apply_filters/3)
+      )
 
   @doc "Activates or deactivates keyboard focus on the query filter input."
   @spec set_query_active(t(), pos_integer(), boolean()) :: t()
   def set_query_active(drawer, offer, active),
-    do: GroupedDrawer.set_query_active(drawer, offer, active)
+    do: refilter(drawer, GroupedDrawer.set_query_active(drawer, offer, active))
 
   @doc "Clears the query string and deactivates query focus."
   @spec clear_query(t(), pos_integer()) :: t()
   def clear_query(drawer, offer),
-    do: GroupedDrawer.clear_query(drawer, offer, &apply_filters/3)
+    do: refilter(drawer, GroupedDrawer.clear_query(drawer, offer, &apply_filters/3))
 
   @doc "Moves selection one row up or down."
   @spec move(t(), :next | :previous) :: t()

@@ -1,6 +1,7 @@
 defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Distribution.ConnectionManager
   alias Minga.RenderModel.UI.StructuredList
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.HostsDrawer, as: HostsDrawerInput
@@ -97,6 +98,93 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
              "Connected",
              "studio"
            ]
+  end
+
+  test "displayed Cancel withdraws only the original grant after an automatic retry reorders rows" do
+    {manager, a, b} = connected_hosts()
+    ctx = start_editor("source", connection_manager: manager)
+    state = open_drawer(ctx, [a, b], sample_feedback())
+    disconnect = displayed_action(state, "a", "Disconnect")
+    send(manager, {:peer_result, a.name, a.attempt, :nodedown})
+    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry, ^b]}}
+    waiting = HostsDrawerWorkflow.receive_result(state, :changed, {:ok, [retry, b]})
+
+    {:surface_action, 3, offer, receipt, old_id} =
+      cancel = displayed_action(waiting, "a", "Cancel")
+
+    send(manager, {:retry, retry.name, retry.attempt})
+
+    assert_receive {:remote_hosts, :changed,
+                    {:ok, [%{status: :connected, attempt: next} = online, ^b]}}
+                   when next != a.attempt
+
+    ready = HostsDrawerWorkflow.receive_result(waiting, :changed, {:ok, [online, b]})
+    assert %{name: "b"} = HostsDrawer.entry_by_id(HostsDrawerWorkflow.shown(ready), old_id)
+
+    GuiActionHandler.dispatch(ready, {:surface_action, 3, offer + 1, receipt, old_id})
+    GuiActionHandler.dispatch(ready, {:surface_action, 3, offer, receipt, old_id - 2})
+    GuiActionHandler.dispatch(ready, {:surface_action, 3, offer, receipt <> "x", old_id})
+    GuiActionHandler.dispatch(HostsDrawerWorkflow.set_filter(ready, :connected), cancel)
+
+    reopened =
+      ready |> HostsDrawerWorkflow.close() |> HostsDrawerWorkflow.open(nodes: [online, b])
+
+    GuiActionHandler.dispatch(reopened, cancel)
+    assert ConnectionManager.current?(online)
+    assert ConnectionManager.current?(b)
+
+    GuiActionHandler.dispatch(ready, cancel)
+    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :disconnected} = offline, ^b]}}
+    refute ConnectionManager.current?(online)
+    assert ConnectionManager.current?(b)
+
+    ConnectionManager.connect(offline, :again, manager)
+    assert_receive {:remote_hosts, :again, {:connected, fresh}}
+    replaced = HostsDrawerWorkflow.receive_result(ready, :changed, {:ok, [fresh, b]})
+    GuiActionHandler.dispatch(replaced, cancel)
+    GuiActionHandler.dispatch(replaced, disconnect)
+    assert ConnectionManager.current?(fresh)
+    assert ConnectionManager.current?(b)
+    GuiActionHandler.dispatch(replaced, displayed_action(replaced, "a", "Disconnect"))
+    refute ConnectionManager.current?(fresh)
+    assert ConnectionManager.current?(b)
+  end
+
+  defp connected_hosts do
+    cookie = :abcdefghijklmnopqrstuvwxyz123456
+
+    entries = [
+      %{name: "a", node: :"a@drawer.test", cookie: cookie},
+      %{name: "b", node: :"b@drawer.test", cookie: cookie}
+    ]
+
+    registry = :"hosts_drawer_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: entries,
+         events_registry: registry,
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end}
+      )
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [first, second]}}
+    ConnectionManager.connect(first, :first, manager)
+    assert_receive {:remote_hosts, :first, {:connected, a}}
+    ConnectionManager.connect(second, :second, manager)
+    assert_receive {:remote_hosts, :second, {:connected, b}}
+    {manager, a, b}
+  end
+
+  defp displayed_action(state, title, label) do
+    list = StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(state), true)
+    row = Enum.find(list.rows, &(&1.title == title))
+    control = Enum.find(row.actions, &(&1.label == label))
+    {:surface_action, 3, list.offer, control.action_id, row.id}
   end
 
   test "empty drawer shows setup guidance" do

@@ -328,6 +328,14 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
       else: state
   end
 
+  defp dispatch_if_allowed(state, drawer, offer, "withdraw:" <> receipt, row_id)
+       when row_id > 0 and offer > 0 do
+    if destination = HostsDrawer.withdrawal(drawer, offer, row_id, receipt),
+      do: ConnectionManager.disconnect(destination, state.remote.manager)
+
+    state
+  end
+
   defp dispatch_if_allowed(state, %HostsDrawer{offer: offer}, offer, action_id, row_id),
     do: dispatch_click(state, action_id, row_id)
 
@@ -349,8 +357,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
        when id in [
               "connect_host",
               "connect_session",
-              "cancel_host",
-              "disconnect_host",
               "retry_host"
             ] and row_id > 0 do
     case target_entry(state, row_id) do

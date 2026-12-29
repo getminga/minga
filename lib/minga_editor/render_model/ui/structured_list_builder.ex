@@ -224,8 +224,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     end
   end
 
-  @spec build_grouped_rows([map()], (atom() -> String.t())) :: [StructuredList.Row.t()]
-  defp build_grouped_rows(entries, group_label_fn) do
+  @spec build_grouped_rows([map()], (atom() -> String.t()), (map(), String.t() -> String.t())) ::
+          [StructuredList.Row.t()]
+  defp build_grouped_rows(entries, group_label_fn, wire_action \\ fn _, action -> action end) do
     {rows, _last_group} =
       Enum.reduce(entries, {[], nil}, fn entry, {acc, last_group} ->
         acc =
@@ -259,7 +260,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
               %Control{
                 kind: :row_action,
                 label: label,
-                action_id: action_id,
+                action_id: wire_action.(entry, action_id),
                 accessibility_label: "#{label} #{entry.title}"
               }
             end)
@@ -631,7 +632,13 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   def build_hosts(%HostsDrawer{} = drawer, focused?) do
     {total, upgrade_required, connected} = HostsDrawer.counts(drawer)
     {status, status_label, subtitle} = hosts_summary(drawer, total, upgrade_required, connected)
-    rows = build_grouped_rows(drawer.rows, &hosts_group_label/1)
+
+    rows =
+      build_grouped_rows(
+        drawer.rows,
+        &hosts_group_label/1,
+        &HostsDrawer.wire_action(drawer, &1, &2)
+      )
 
     %StructuredList{
       surface_id: :install_output,
