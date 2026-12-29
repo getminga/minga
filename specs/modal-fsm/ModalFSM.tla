@@ -28,10 +28,10 @@
 \*   RailShow, RailSDKFocus, RailSDKBlur, RailHide, RailWithdraw: sdk/lib/minga_editor/extension/sidebar.ex (focus, set_focused, set_visible, unregister); lib/minga_editor/extension/sidebar.ex; lib/minga_editor/extension/source_finalizer.ex (finalize); lib/minga_editor/shell/traditional/sidebar_workflow.ex; lib/minga_editor/shell/traditional/sessions_sidebar_workflow.ex; lib/minga_editor/sidebar/builtin_surfaces.ex; lib/minga_editor/file_tree/feature.ex (sync_sidebar).
 \*   RailPickerSelect: lib/minga_editor/input/picker.ex and lib/minga_editor/picker_ui.ex (close before on_select); lib/minga_editor/ui/picker/sidebar_source.ex (on_select); lib/minga_editor/extension/sidebar.ex (select); lib/minga_editor/sidebar/builtin_surfaces.ex (built-in actions); lib/minga_editor/shell/traditional/sessions_sidebar_workflow.ex (toggle closes only when focused).
 \*   RailPointerFocus: lib/minga_editor/input/router.ex (dispatch_mouse); lib/minga_editor/focus_tree.ex (left sidebar hit path); lib/minga_editor/input/sidebar.ex (extension mouse handler); lib/minga_editor/handlers/gui_action_handler.ex and lib/minga_editor/handlers/gui_action_handler/admission.ex (admitted built-in GUI actions).
-\*   RailPointerBlur: lib/minga_editor/mouse.ex (focus_target for raw document clicks).
+\*   RailPointerBlur, RailReleaseDocument: lib/minga_editor/mouse.ex (focus_target for raw document clicks); lib/minga_editor/commands/file_tree.ex (leave_focus); lib/minga_editor/shell/traditional/sessions_sidebar_workflow.ex (release); lib/minga_editor/extension/sidebar.ex (leave_extension_focus preserves Observatory).
 \*   RailPickerWindowBlur: lib/minga_editor/handlers/gui_action_handler/admission.ex (picker_background); lib/minga_editor/handlers/gui_action_handler.ex (focus_window); lib/minga_editor/window_focus.ex (focus_result for the active window).
 \*   RailTakeFocus: lib/minga_editor/commands/file_tree.ex (focus_tree and leave_text_entry); lib/minga_editor/shell/traditional/sessions_sidebar_workflow.ex (open and leave_text_entry); lib/minga_editor/completion_handling.ex (dismiss); lib/minga_editor/session/state.ex (transition_mode).
-\*   RailEffectiveOwner, RailSpaceOwner, RailScope, RailLayout: lib/minga_editor/focus_owner.ex; lib/minga_editor/input/router.ex; lib/minga_editor/input/sidebar.ex; lib/minga_editor/input/sessions_sidebar.ex; lib/minga_editor/input/file_tree_handler.ex (browse); lib/minga_editor/state/file_tree.ex; lib/minga_editor/focus_tree.ex; lib/minga_editor/render_model/ui/builder.ex (sidebar projection).
+\*   RailKeyOwner, RailScope, RailLayout: lib/minga_editor/focus_owner.ex; lib/minga_editor/input/router.ex; lib/minga_editor/input/completion.ex (completion keys and passthrough); lib/minga_editor/input/sidebar.ex (Space and leader passthrough); lib/minga_editor/input/sessions_sidebar.ex; lib/minga_editor/input/file_tree_handler.ex (browse and lazy scope reconciliation); lib/minga_editor/state/file_tree.ex; lib/minga_editor/focus_tree.ex; lib/minga_editor/render_model/ui/builder.ex (sidebar projection).
 
 EXTENDS ModalConformance
 
@@ -1143,9 +1143,9 @@ RailIDs == RailBuiltins \cup {"extension"}
 RailLeaveInsertOnFocus == {"file_tree", "sessions"}
 Rail == conformance
 
-RailInit == Rail = [admitted |-> RailIDs, visible |-> {}, selected |-> "none", saved |-> "none"]
+RailInit == Rail = [admitted |-> RailIDs, visible |-> {}, selected |-> "none", fileTreeScope |-> FALSE, saved |-> "none"]
 
-\* Layout uses the focused selection when present and the first visible candidate otherwise. File Tree's browse flag and workspace scope follow the underlying selection, even while modal or leader routing covers it. Sessions uses its own handler scope; the owner values here name input destinations without prescribing a wire enum.
+\* Layout uses the registry selection when present and the first visible candidate otherwise. File Tree's workspace browse flag and scope change together in this slice, but are independent of the registry selection. The intended Editor transition reconciles them together, even under modal cover.
 RailLayout ==
     CASE Rail.selected # "none" -> Rail.selected
       [] "file_tree" \in Rail.visible -> "file_tree"
@@ -1154,20 +1154,24 @@ RailLayout ==
       [] "extension" \in Rail.visible -> "extension"
       [] OTHER -> "none"
 
-RailFileTreeFocused == Rail.selected = "file_tree"
-RailScope ==
-    IF RailFileTreeFocused \/ (Fault = "rail_stale_file_tree_scope" /\ Rail.selected = "extension" /\ "file_tree" \in Rail.visible)
-    THEN "file_tree" ELSE "editor"
+RailFileTreeFocused == Rail.fileTreeScope
+RailScope == IF RailFileTreeFocused THEN "file_tree" ELSE "editor"
 
-RailEffectiveOwner ==
-    IF (focus_owner # "editor" /\ Fault # "rail_bypasses_modal") \/ leader_depth > 0 \/ Rail.selected = "none"
-    THEN focus_owner ELSE Rail.selected
+\* A ready completion claims its own keys (for example Tab), then passes other keys through. The browse-key example is j. In Normal, unmodified Space can start the leader; this fixture has a File Tree buffer in browse mode without a Space binding. Exclusive modal owners still claim the keys in this slice.
+RailKeyOwner(key) ==
+    CASE focus_owner = "completion" /\ (key = "completion_key" \/ Fault = "rail_completion_owns_space") -> "completion"
+      [] focus_owner \notin {"editor", "completion"} /\ Fault # "rail_bypasses_modal" -> focus_owner
+      [] leader_depth > 0 \/ (key = "space" /\ mode = "normal") -> "editor"
+      [] Rail.selected # "none" -> Rail.selected
+      [] OTHER -> RailScope
 
-\* Unmodified Space in Normal can start the leader when no modal owns input. The File Tree fixture is in browse mode with a buffer and no Space binding. Native tree editing, help, filters and extension callbacks are outside this slice.
-RailSpaceOwner == IF focus_owner = "editor" /\ mode = "normal" THEN "editor" ELSE RailEffectiveOwner
+RailEffectiveOwner == RailKeyOwner("completion_key")
+RailSpaceOwner == RailKeyOwner("space")
+RailBrowseOwner == RailKeyOwner("browse_key")
 
-RailSelect(rail, id) == [rail EXCEPT !.visible = @ \cup {id}, !.selected = id]
-RailClear(rail, id) == [rail EXCEPT !.selected = IF @ = id THEN "none" ELSE @]
+RailSelect(rail, id) == [rail EXCEPT !.visible = @ \cup {id}, !.selected = id, !.fileTreeScope = (id = "file_tree")]
+RailClear(rail, id) == [rail EXCEPT !.selected = IF @ = id THEN "none" ELSE @,
+                                  !.fileTreeScope = IF id = "file_tree" THEN FALSE ELSE @]
 RailRemove(rail, id) == [RailClear(rail, id) EXCEPT !.visible = @ \ {id}]
 
 RailShow(id) ==
@@ -1176,7 +1180,11 @@ RailShow(id) ==
     /\ UNCHANGED vars
 
 RailSDKFocus ==
-    /\ Rail' = IF "extension" \in Rail.admitted THEN RailSelect(Rail, "extension") ELSE Rail
+    /\ LET selection == RailSelect(Rail, "extension") IN
+       Rail' = IF "extension" \notin Rail.admitted THEN Rail
+               ELSE IF Fault = "rail_stale_file_tree_scope" /\ modal_overlay = "picker"
+                    THEN [selection EXCEPT !.fileTreeScope = Rail.fileTreeScope]
+               ELSE selection
     /\ UNCHANGED vars
 
 RailSDKBlur ==
@@ -1226,17 +1234,21 @@ RailPointerFocus(id) ==
     /\ id = RailLayout
     /\ RailTakeFocus(id, UNCHANGED vars)
 
-\* Raw document clicks can release focus when the editor owns input.
+\* The document releases File Tree scope and other sidebar selections while leaving Observatory selected.
+RailReleaseDocument ==
+    [Rail EXCEPT !.selected = IF @ = "observatory" /\ Fault # "rail_pointer_blurs_observatory" THEN @ ELSE "none",
+                 !.fileTreeScope = FALSE]
+
 RailPointerBlur ==
     /\ focus_owner = "editor"
-    /\ Rail' = [Rail EXCEPT !.selected = "none"]
+    /\ Rail' = RailReleaseDocument
     /\ UNCHANGED vars
 
 \* The picker admits a semantic focus_window for the current document as background input. It releases the rail's keyboard selection and leaves the picker open.
 RailPickerWindowBlur ==
     /\ modal_overlay = "picker"
-    /\ Rail.selected \in {"file_tree", "sessions", "extension"}
-    /\ Rail' = RailClear(Rail, Rail.selected)
+    /\ Rail.selected \in {"file_tree", "sessions", "extension"} \/ RailFileTreeFocused
+    /\ Rail' = RailReleaseDocument
     /\ UNCHANGED vars
 
 RailCover ==
@@ -1282,20 +1294,33 @@ RailSelectionVisible ==
     /\ RailLayout = "none" <=> Rail.visible = {}
 
 RailInputPrecedence ==
-    /\ (focus_owner # "editor" => RailEffectiveOwner = focus_owner /\ RailSpaceOwner = focus_owner)
+    /\ (focus_owner \notin {"editor", "completion"} => RailEffectiveOwner = focus_owner /\ RailSpaceOwner = focus_owner /\ RailBrowseOwner = focus_owner)
     /\ (focus_owner = "editor" /\ (leader_depth > 0 \/ Rail.selected = "none") => RailEffectiveOwner = "editor")
     /\ (focus_owner = "editor" /\ leader_depth = 0 /\ Rail.selected # "none" => RailEffectiveOwner = RailLayout)
     /\ (focus_owner = "editor" /\ mode = "normal" => RailSpaceOwner = "editor")
 
 RailFileTreeScopeMatches ==
-    /\ (RailScope = "file_tree" <=> RailFileTreeFocused)
+    /\ (RailFileTreeFocused <=> Rail.selected = "file_tree")
     /\ (RailFileTreeFocused => RailLayout = "file_tree")
 
+RailCompletionPassesSpace ==
+    focus_owner = "completion" =>
+        /\ RailEffectiveOwner = "completion"
+        /\ (Rail.selected = "extension" => RailSpaceOwner = "extension")
+
+RailDocumentClickKeepsObservatory ==
+    [][(RailPointerBlur /\ Rail.selected = "observatory") => Rail.selected' = "observatory"]_AllVars
+
+\* #6458: after File Tree, picker, SDK extension focus and withdrawal, the first browse key belongs to the document. Before the Editor owns this transition the SDK can leave the workspace in File Tree scope while the picker covers the registry change.
+RailPickerWithdrawReturnsDocument ==
+    [][(RailDismiss /\ modal_overlay = "picker" /\ "extension" \notin Rail.admitted /\ Rail.selected = "none" /\ focus_owner' = "editor")
+        => RailBrowseOwner' = "editor"]_AllVars
+
 RailCoverPreservesSelection ==
-    [][RailCover => UNCHANGED <<Rail.admitted, Rail.visible, Rail.selected>>]_AllVars
+    [][RailCover => UNCHANGED <<Rail.admitted, Rail.visible, Rail.selected, Rail.fileTreeScope>>]_AllVars
 
 RailDismissUsesCurrentSelection ==
-    [][RailDismiss => UNCHANGED <<Rail.admitted, Rail.visible, Rail.selected>>]_AllVars
+    [][RailDismiss => UNCHANGED <<Rail.admitted, Rail.visible, Rail.selected, Rail.fileTreeScope>>]_AllVars
 
 RailSDKFocusSelectsAdmitted ==
     [][RailSDKFocus =>
