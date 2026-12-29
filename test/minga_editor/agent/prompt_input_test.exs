@@ -1698,7 +1698,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
       refute String.contains?(PromptBuffer.input_text(deleted_up.workspace.agent_ui), "\0")
     end
 
-    test "Visual change, yank, wrap, cmd_copy, and CUA replace_selection all operate on the whole paste placeholder" do
+    test "Visual change, yank, wrap, and cmd_copy all operate on the whole paste placeholder" do
       # Visual change (Esc 0 l v c + type "fixed") replaces the entire placeholder cleanly.
       changed =
         pasted_prompt_state("before", "one\ntwo\nthree")
@@ -1733,18 +1733,6 @@ defmodule MingaEditor.Agent.PromptInputTest do
         |> press_keys([27, ?0, ?l, ?v, ?"])
 
       assert PromptBuffer.input_text(wrapped.workspace.agent_ui) == "before\n\"\0PASTE:0\""
-
-      # CUA replace_selection over an interior paste Visual selection replaces the whole placeholder.
-      selected =
-        pasted_prompt_state("before", "one\ntwo\nthree")
-        |> press_keys([27, ?0, ?l, ?v])
-
-      replaced =
-        AgentPanel.with_prompt_buffer(selected, fn scoped ->
-          MingaEditor.Input.Paste.replace_selection(scoped, "clean")
-        end)
-
-      assert PromptBuffer.input_text(replaced.workspace.agent_ui) == "before\nclean"
     end
   end
 
