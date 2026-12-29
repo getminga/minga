@@ -257,7 +257,7 @@ defmodule Minga.Test.Storyboard.Model do
   @doc """
   True when any transient surface is open.
 
-  The quickfix drawer stays on screen after `↩` jumps to an item, with the keyboard back in the file. The design calls that state plain editing (`search.quickfix` exits to `edit.plain`), so only a drawer that has the keyboard counts as open here.
+  Quickfix stays on screen after a jump. Sessions stays on screen after opening a chat and returning to the file. Neither list holds the keyboard in that resting view.
   """
   @spec transient_open?(t()) :: boolean()
   def transient_open?(%__MODULE__{surfaces: surfaces} = model),
@@ -267,6 +267,9 @@ defmodule Minga.Test.Storyboard.Model do
   defp resting?(%__MODULE__{ui: %{structured_lists: lists}}, :quickfix_drawer)
        when is_list(lists),
        do: match?(%{focused?: false}, Enum.find(lists, &(&1.surface_id == :quickfix)))
+
+  defp resting?(%__MODULE__{} = model, :sessions_sidebar),
+    do: match?(%{focused?: false}, sessions_sidebar(model))
 
   defp resting?(%__MODULE__{}, _surface), do: false
 

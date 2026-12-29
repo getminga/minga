@@ -99,7 +99,7 @@ exits = [
   { key = "SPC p a", click = "Add project", to = "start.project_switcher" },
   { key = "SPC p r", click = "Recent file", to = "start.recent_files" },
   { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
-  { key = "SPC ' (planned)", click = "All sessions (planned)", to = "minga.session_resume" },
+  { key = "SPC '", click = "All sessions", to = "minga.sessions_sidebar" },
   { key = "SPC f f (planned)", click = "Switch file (planned)", to = "files.switcher" },
   { key = "SPC ,", click = "Switch file", to = "files.switcher" },
   { key = "SPC h T", click = "Tutorial", to = "settings.tutorial" },
@@ -140,7 +140,7 @@ home = true
 reached_by = "pressing i or clicking the composer on Outside Home"
 exits = [
   { key = "esc", click = "click outside composer", to = "start.empty", back = true },
-  { key = "↩", click = "Send button", to = "minga.conversation" },
+  { key = "↩", click = "Send button", to = "minga.conversation.whole_window" },
   { key = "", click = "model chip", to = "start.empty.model_picker" },
 ]
 notes = "Focused Vim composer in INSERT mode with draft text, clickable model chip, active Send button, and inline legend (↩ send to Scratch, ⌥↩ newline, esc list)."
@@ -197,8 +197,8 @@ list = true
 empty_state = "files.switcher.no_match"
 reached_by = "clicking the model chip on Home (including while Checking models… is active)"
 exits = [
-  { key = "↩ ↩", click = "row", to = "start.empty.checking_models", note = "Choosing a multi-level model opens Thinking levels first; confirming a level returns to Home with that choice recorded (single-level models return on the first Return)." },
-  { key = "esc", click = "click outside", to = "start.empty.checking_models", back = true },
+  { key = "↩ ↩", click = "row", to = "start.empty", note = "Choosing a multi-level model opens Thinking levels first; confirming a level returns to Home with that choice recorded (single-level models return on the first Return)." },
+  { key = "esc", click = "click outside", to = "start.empty", back = true },
 ]
 notes = "Opens the provider-grouped Models and connections chooser over Home, including while initial model discovery shows Checking models…, so users can pick a model and thinking level before sending the first prompt. Healthy rows have no badge or reserved badge space. An unavailable row keeps its badge and remedy, while the current model keeps its own dot."
 
@@ -252,19 +252,34 @@ boards = { macos = "Chrome_Home.dc.html", tui = "Batch6_start_open_dir_home.dc.h
 home = true
 reached_by = "minga . (or minga with no arguments) inside a project with no saved session"
 exits = [
-  { key = "1-9", click = "recent file row", to = "edit.plain" },
-  { key = "↩", click = "file row", to = "edit.plain" },
+  { key = "1-9", click = "recent file row", to = "edit.working" },
+  { key = "↩", click = "file row", to = "edit.working" },
   { key = "↩ on a task row", click = "task row", to = "minga.conversation" },
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
-  { key = "SPC a r", click = "Review 2 files", to = "minga.review.buffer" },
+  { key = "SPC a r", click = "Review Minga's Edits", to = "start.open_dir.home.review_unavailable" },
   { key = "SPC a t", click = "New background agent", to = "minga.task.new.empty" },
   { key = "SPC a n", click = "mode pill › Agent › New agent", to = "minga.conversation.whole_window" },
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
   { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
-  { key = "SPC ' (planned)", click = "All sessions (planned)", to = "minga.session_resume" },
+  { key = "SPC '", click = "All sessions", to = "minga.sessions_sidebar" },
 ]
 notes = "*home*: a local project with recorded file visits, a changed file on main, and an associated working agent; project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga agents with state glyphs, next actions as an action list. The modeline names Home without filetype or source coordinates. A resting view: q does nothing. SPC p h returns here from anywhere."
+
+[[scenario]]
+id = "start.open_dir.home.review_unavailable"
+journey = "start"
+title = "Project Home explains how to open Review"
+surfaces = ["home", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "existing-only"
+reached_by = "asking for Review from Home without an open task and source file"
+exits = [
+  { key = "esc", click = "", to = "start.open_dir.home", back = true },
+  { key = "↩", click = "recent file row", to = "edit.working" },
+]
+notes = "Recent chats can show a working agent even when no task is open. Review tells you to open a task and a file first."
 
 [[scenario]]
 id = "start.open_dir.home.cua"
@@ -281,7 +296,7 @@ reached_by = "opening a project with :editing_model set to :cua"
 exits = [
   { key = "⌘P", click = "Find a file", to = "files.project_find" },
   { key = "⌘B", click = "File tree", to = "files.tree" },
-  { key = "⇧⌘R", click = "Review 2 files", to = "minga.review.buffer" },
+  { key = "⇧⌘R", click = "Review Minga's Edits", to = "start.open_dir.home.review_unavailable" },
 ]
 notes = "Project Home in CUA mode. macOS displays 2 pt spaced ⌘ chords; Linux displays ⌃ chords with zero ⌘ glyphs."
 
@@ -338,7 +353,7 @@ exits = [
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
   { key = "SPC p a", click = "Add as project", to = "start.project_switcher" },
   { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
-  { key = "SPC ' (planned)", click = "All sessions (planned)", to = "minga.session_resume" },
+  { key = "SPC '", click = "All sessions", to = "minga.sessions_sidebar" },
   { key = "SPC a t", click = "New background agent", to = "minga.task.new.empty" },
 ]
 notes = "Opens with the directory itself as the root; the home buffer carries a one-line note and the file tree action."
@@ -586,7 +601,8 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 reached_by = "a non-save task failing during Finish on Step 5"
 transient = true
 exits = [
-  { key = "↩", click = "Continue to Home", to = "start.empty", back = true },
+  { key = "↩", click = "Retry failed", to = "start.onboarding.extras.failed", note = "Retry checks the saved setup first. If the file disappeared, setup stays open and explains why it cannot retry." },
+  { key = "esc", click = "Continue to Home", to = "start.empty", back = true },
 ]
 notes = "Deterministic desktop-only capture of Step 5 after a partial failure: shows inline task failure text, 1 step failed, Retry failed, and Continue to Home (#6179, #6180)."
 
@@ -809,7 +825,7 @@ transient = true
 exits = [
   { key = "j / k, ⌃D / ⌃U", click = "scroll", to = "edit.modeline.inspect" },
   { key = "TAB / ⇧TAB", to = "edit.modeline.inspect", keyboard_only = "click activates the visible fact" },
-  { key = "TAB TAB TAB ↩", click = "filename link", to = "files.switcher" },
+  { key = "TAB TAB ↩", click = "filename link", to = "files.switcher" },
   { key = "q", to = "edit.modeline.essential", keyboard_only = "esc does the same" },
   { key = "esc", click = "click outside", to = "edit.modeline.essential" },
 ]
@@ -953,7 +969,8 @@ exits = [
   { key = "SPC a r (with an agent and its source file)", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "SPC a ?", click = "mode pill › Agent › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
   { key = "SPC a e", click = "mode pill › Agent › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
-  { key = "SPC '", click = "mode pill › Agent › Sessions (macOS: also the menu bar)", to = "minga.session_resume" },
+  { key = "SPC '", click = "mode pill › Agent › Sessions (macOS: also the menu bar)", to = "minga.sessions_sidebar" },
+  { key = "SPC a a", click = "All sessions", to = "minga.sessions_sidebar" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
   { key = "SPC o T", click = "mode pill › Open › A terminal in the current window (macOS: also the menu bar)", to = "terminal.window" },
   { key = "SPC w v", click = "mode pill › Windows › Two splits side by side (macOS: also the menu bar)", to = "windows.split" },
@@ -2057,6 +2074,8 @@ exits = [
   { key = "esc esc SPC m k", click = "mode pill › Agent › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
   { key = "esc esc SPC m h", click = "mode pill › Agent › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
   { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
+  { key = "⌃C", click = "Stop", to = "minga.conversation.stopped" },
+  { key = "esc SPC a v (after Continue)", click = "close split", to = "edit.working", note = "Continue leaves the composer in Normal mode, so one Escape returns focus to the transcript." },
   { key = "esc esc SPC a r", click = "2 files changed · review", to = "minga.review.buffer" },
   { key = "Tab then ↩ on a subagent activity row", click = "Subagent activity row", to = "minga.subagent.peek" },
   { key = "esc esc SPC a i (with subagents)", click = "", to = "minga.subagent.peek", note = "The peek fixture seeds a real fan-out and exercises this path; this conversation fixture has no children." },
@@ -2654,8 +2673,8 @@ notes = "The goal becomes the agent's title. The current selection is captured a
 [[scenario]]
 id = "minga.task.new.empty"
 journey = "minga"
-title = "New background agent › with nothing attached (c in the agents drawer without a selection)"
-surfaces = ["drawer:tasks", "minibuffer"]
+title = "New background agent › with nothing attached (SPC a t from a file)"
+surfaces = ["editor", "minibuffer"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
@@ -2663,7 +2682,7 @@ boards = { macos = "Batch1_minga_task_new.dc.html", tui = "Batch1_minga_task_new
 transient = true
 exits = [
   { key = "↩", click = "Start", to = "minga.conversation", note = "An accepted goal opens its named agent beside source." },
-  { key = "esc", click = "Cancel", to = "minga.sessions_sidebar", note = "Returns to the agents drawer with its selection unchanged." },
+  { key = "esc", click = "Cancel", to = "edit.plain", note = "Returns to the file where the prompt opened." },
   { key = "@", click = "Add context", to = "minga.task.new.context", note = "Opens the attachment chooser; Escape returns to the unchanged goal." },
 ]
 notes = "The context line says nothing is attached, so Start admits only the goal. @ attaches a file, buffer or diagnostics snapshot."
@@ -2857,7 +2876,7 @@ exits = [
 [[scenario]]
 id = "minga.session_resume"
 journey = "minga"
-title = "SPC a a / SPC ': switch sessions"
+title = "Preview a session without leaving the Sessions sidebar"
 surfaces = ["sessions_sidebar"]
 states = []
 frontends = ["macos"]
@@ -2867,7 +2886,8 @@ transient = true
 list = true
 empty_state = "minga.sessions_sidebar"
 exits = [
-  { key = "j/k", click = "", to = "minga.session_resume", keyboard_only = "clicking a row opens that session" },
+  { key = "j", click = "", to = "minga.session_resume", keyboard_only = "clicking a row opens that session" },
+  { key = "k", click = "", to = "minga.session_resume", keyboard_only = "clicking a row opens that session" },
   { key = "↩", click = "row", to = "minga.conversation" },
   { key = "esc", click = "header close", to = "edit.plain" },
 ]
@@ -2885,12 +2905,14 @@ transient = false
 list = true
 empty_state = "minga.sessions_sidebar"
 exits = [
-  { key = "j/k", click = "", to = "minga.sessions_sidebar" },
-  { key = "Space", click = "row", to = "minga.conversation" },
+  { key = "j", click = "", to = "minga.sessions_sidebar" },
+  { key = "j k", click = "", to = "minga.session_resume" },
+  { key = "o", click = "row actions › Peek", to = "minga.session_resume" },
   { key = "↩", click = "row", to = "minga.conversation" },
-  { key = "F", click = "All projects button", to = "minga.sessions_sidebar" },
+  { key = "F", click = "All projects button", to = "minga.sessions_sidebar_all_projects" },
   { key = "⌃. / g.", click = "row actions / right-click", to = "minga.act_menu" },
   { key = "q", click = "header close", to = "edit.plain" },
+  { key = "q (while Minga edits this file)", click = "header close", to = "edit.working" },
 ]
 
 [[scenario]]
@@ -2908,9 +2930,10 @@ empty_state = "minga.sessions_sidebar"
 exits = [
   { key = "y", click = "Allow once", to = "minga.sessions_sidebar" },
   { key = "n", click = "Deny", to = "minga.sessions_sidebar" },
-  { key = "j/k", click = "", to = "minga.sessions_sidebar" },
+  { key = "j", click = "", to = "minga.sessions_sidebar" },
+  { key = "j k", click = "", to = "minga.session_resume" },
   { key = "F", click = "All projects button", to = "minga.sessions_sidebar_all_projects" },
-  { key = "q", click = "header close", to = "edit.plain" },
+  { key = "q", click = "header close", to = "edit.working" },
 ]
 
 [[scenario]]
@@ -3387,7 +3410,7 @@ frontends = ["macos", "tui"]
 status = "existing-only"
 home = true
 exits = [
-  { key = "SPC w d", click = "mode pill › Windows › Close window (macOS: also the menu bar)", to = "edit.plain" },
+  { key = "SPC w d", click = "mode pill › Windows › Close window (macOS: also the menu bar)", to = "edit.plain", back = true },
   { key = "SPC w h/l", click = "click a split", to = "windows.split" },
 ]
 notes = "Needs a close click path (a split's close affordance or menu)."
@@ -3557,7 +3580,7 @@ transient = true
 list = true
 empty_state = "files.switcher.no_match"
 exits = [
-  { key = "Minga.Config.command/3 ↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
+  { key = "/3 ↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
 notes = "The picker aligns callable IDs, summaries and symbol kinds. Supported configuration, supported extensions and general symbols have distinct section headings. Picking either callable arity opens its canonical Help page."
@@ -3590,8 +3613,8 @@ list = true
 empty_state = "files.switcher.no_match"
 exits = [
   { key = "↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
-  { key = "⌃j ↩", click = "Minga.Extension.Editor.command/3 row", to = "settings.extension_command_reference" },
-  { key = "describe_bindings ↩", click = "Describe bindings row", to = "settings.live_command_help" },
+  { key = "⌃j ⌃j ↩", click = "Minga.Extension.Editor.command/3 row", to = "settings.extension_command_reference" },
+  { key = "⌃u describe_bindings ↩", click = "Describe bindings row", to = "settings.live_command_help" },
   { key = "esc", click = "click outside", to = "edit.plain", back = true },
 ]
 notes = "The blank query lists commands, options, then supported operations. Once you type, supported operations come first. Config, Custom command, and Extension identify the authoring contexts, and the first extension hit shows the shared restart prerequisite. Command rows show their action and effective shortcut in the pane that opened Help. Option rows show the option name and value. An exact callable name or alias selects its canonical Help entry."
@@ -3672,7 +3695,7 @@ exits = [
   { key = "↩ on an installing, ready or failed row", click = "the row", to = "settings.extensions.install_output" },
   { key = "o", click = "o output in the drawer toolbar", to = "settings.extensions.install_output" },
   { key = "r on a failed row", click = "r retry in the drawer toolbar", to = "settings.extensions.installing", note = "re-runs only that extension's install; its row goes back to Resolving" },
-  { key = "e", click = "e config in the drawer toolbar", to = "edit.plain", note = "opens your config" },
+  { key = "e", click = "e config in the drawer toolbar", to = "edit.modeline.extensions_installing", note = "opens your config while the installs continue" },
   { key = "q", click = "q close in the drawer toolbar", to = "edit.modeline.extensions_installing" },
   { key = "esc", click = "q close in the drawer toolbar", to = "edit.modeline.extensions_installing" },
 ]

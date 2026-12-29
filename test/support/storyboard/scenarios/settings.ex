@@ -111,7 +111,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
         reach: "1 SPC h c describe_bindings ↩",
         click_reach:
           List.replace_at(apropos_clicks, -1, {:gui_action, {:which_key_press, "SPC h", ?c, 0}}) ++
-            [{:picker_item, "Describe bindings"}],
+            [{:picker_query, "describe_bindings"}, {:picker_item, "Describe bindings"}],
         recognize: fn
           %Model{help_text: "# Command: describe_bindings\n" <> _rest} -> true
           _ -> false
@@ -184,8 +184,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
             script: ExtensionFixtures.installing_script()
           ]
         ],
-        # The failure's card was dismissed (esc), as the list is where you see each install's stage.
-        reach: "1 esc SPC h e l",
+        # Dismiss the failure card, then select that install in the list for Output and Retry.
+        reach: "1 esc SPC h e l j j",
         recognize: &(extensions_list?(&1) and installing_rows?(&1)),
         checks: [
           Check.new(

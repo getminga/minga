@@ -21,7 +21,8 @@ defmodule Minga.Storyboard.JourneysTest do
           "review and keep a change",
           "recover from a rate limit",
           "a failing test, then Minga fixes it, then review",
-          "open a file across a multi-file change"
+          "open a file across a multi-file change",
+          "step between subagents and return to their conversation"
         ] do
       assert name in names, "journey #{inspect(name)} is not scripted"
     end
@@ -95,6 +96,23 @@ defmodule Minga.Storyboard.JourneysTest do
                          false
                      end),
                      "#{frame.scenario}: approval must keep both agents working without dropping Update the usage limit"
+            end
+          end
+
+          if @name == "recover from a rate limit" do
+            assert [waiting, stopped, resumed, editing] = frames
+            assert stopped.model.conversation.status == :stopped
+            assert resumed.model.conversation.status == :thinking
+            assert resumed.model.focus.window_id == waiting.model.focus.window_id
+
+            for {frame, expected} <- [
+                  {waiting, "1 waiting"},
+                  {resumed, "1 working"},
+                  {editing, "1 working"}
+                ] do
+              assert Enum.any?(Model.modeline_segments(frame.model), fn segment ->
+                       segment.id == :minga and segment.text == expected
+                     end)
             end
           end
 

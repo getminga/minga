@@ -93,6 +93,7 @@ defmodule Minga.Test.Storyboard.Session do
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
           | {:sessions_row, String.t()}
+          | {:picker_query, String.t()}
           | {:picker_item, String.t()}
           | {:queue_row, String.t()}
           | {:queue_hint, Minga.RenderModel.UI.Queue.action()}
@@ -259,15 +260,21 @@ defmodule Minga.Test.Storyboard.Session do
     {command_opts, command_children} = fixture_commands(opts[:git_status], opts[:input_command])
     {extension_opts, extension_children} = extension_registry(Keyword.get(opts, :extensions))
 
+    options = Keyword.fetch!(option_opts, :options_server)
+
     {project_opts, project_children} =
-      if private_edit? or opts[:home_fixture] == true or opts[:project_inventory] == true do
-        isolated_project(root, Minga.Project.FileFind)
-      else
-        project_opts(
-          Keyword.get(opts, :directory_workspace, false) or is_list(inventory),
-          place,
-          root
-        )
+      cond do
+        private_edit? or opts[:home_fixture] == true or opts[:project_inventory] == true ->
+          isolated_project(root, Minga.Project.FileFind, options)
+
+        Keyword.get(opts, :directory_workspace, false) or is_list(inventory) ->
+          isolated_project(root, Minga.Project.SlowFileFind, options)
+
+        place == :outside ->
+          isolated_project(nil, Minga.Project.FileFind, options)
+
+        true ->
+          {[], []}
       end
 
     editor_opts =
@@ -1459,13 +1466,8 @@ defmodule Minga.Test.Storyboard.Session do
     :ok
   end
 
-  @spec project_opts(boolean(), atom(), Path.t()) :: {keyword(), [term()]}
-  defp project_opts(true, _place, root), do: isolated_project(root, Minga.Project.SlowFileFind)
-  defp project_opts(false, :outside, _root), do: isolated_project(nil, Minga.Project.FileFind)
-  defp project_opts(false, _place, _root), do: {[], []}
-
-  @spec isolated_project(Path.t() | nil, module()) :: {keyword(), [term()]}
-  defp isolated_project(root, file_find_module) do
+  @spec isolated_project(Path.t() | nil, module(), pid()) :: {keyword(), [term()]}
+  defp isolated_project(root, file_find_module, options) do
     id = make_ref()
     name = :"storyboard_project_#{System.unique_integer([:positive])}"
 
@@ -1474,6 +1476,7 @@ defmodule Minga.Test.Storyboard.Session do
         {Minga.Project,
          name: name,
          subscribe: false,
+         options_server: options,
          command_frecency: %{},
          startup_directory: root,
          file_find_module: file_find_module},
@@ -3091,6 +3094,11 @@ defmodule Minga.Test.Storyboard.Session do
 
       pending? =
         match?(%MingaEditor.Agent.PendingQuestion{submitting: true}, agent.pending_question) or
+          match?({:new_project, %{submitting?: true}}, state.shell_runtime.state.modal) or
+          Enum.any?(state.agent_connection.turn_requests, fn
+            {_, %{work: {action, _}}} when action in [:stop, :continue] -> true
+            _other -> false
+          end) or
           state.interaction.command_findings != nil or
           TaskReviewWorkflow.pending?(state) or
           EffectScheduler.active?(scheduler, ActMenuReviewDiff) or
@@ -3310,6 +3318,13 @@ defmodule Minga.Test.Storyboard.Session do
   def click(%__MODULE__{} = session, :talk_review) do
     %{ui: %{agent_chat: %{pane_target: {window, generation}}}} = model(session)
     click(session, {:gui_action, {:execute_command, "task_review_open:#{window}:#{generation}"}})
+  end
+
+  def click(%__MODULE__{} = session, {:picker_query, query}) do
+    await_picker_fetch!(session.ctx)
+    %{ui: %{picker: %{visible?: true} = picker}} = model(session)
+    next = picker.acknowledged_query_edit_seq + 1
+    click(session, {:gui_action, {:picker_query_changed, picker.query_generation, next, query}})
   end
 
   def click(%__MODULE__{} = session, {:picker_item, label}) do
@@ -3842,10 +3857,29 @@ defmodule Minga.Test.Storyboard.Session do
   @spec window_id(t()) :: pos_integer()
   def window_id(%__MODULE__{ctx: ctx}), do: EditorCase.active_window_id(ctx)
 
+  # AppKit consumes these key equivalents before the editor sees a key event.
+  @menu_actions (for {command, {mac, _linux}} <-
+                       Minga.Keymap.ShortcutDisplay.cua_desktop_shortcuts(),
+                     command != :find_file,
+                     into: %{} do
+                   [key] = Keys.parse!(mac)
+
+                   action =
+                     case command do
+                       :toggle_file_tree -> {:toggle_panel, 0}
+                       _ -> {:execute_command, Atom.to_string(command)}
+                     end
+
+                   {key, action}
+                 end)
+
   @spec press_step(t(), MingaEditor.State.t(), Keys.step()) :: MingaEditor.State.t()
   defp press_step(%__MODULE__{ctx: ctx} = session, state, {:key, codepoint, mods} = key) do
     action =
       case MingaEditor.FocusOwner.derive(state).surface do
+        :empty_state when is_map_key(@menu_actions, key) ->
+          Map.fetch!(@menu_actions, key)
+
         :tasks ->
           offer = model(session).ui.tasks_drawer.key_offer
           {:tasks_drawer_action, {:key, codepoint, mods}, {offer, offer != 0}}
@@ -3911,6 +3945,20 @@ defmodule Minga.Test.Storyboard.Session do
   @spec step(EditorCase.editor_ctx(), Keys.step()) :: map()
   defp step(ctx, {:key, 13, 0}) do
     case EditorCase.editor_state(ctx) do
+      %{shell_runtime: %{state: %{modal: {:onboarding, %{finish: %{can_retry?: true}}}}}} ->
+        EditorCase.send_key_sync(ctx, 13, 0)
+
+        EditorCase.wait_until(
+          ctx,
+          fn state ->
+            not match?(
+              {:onboarding, %{finish: %{phase: :running}}},
+              state.shell_runtime.state.modal
+            )
+          end,
+          message: "expected Retry failed to finish checking the saved setup"
+        )
+
       %{
         shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{kind: :new_task, text: text}}}}}
       } = state ->
@@ -4169,7 +4217,14 @@ defmodule Minga.Test.Storyboard.Session do
   defp start_options(values) do
     # A scenario's edits must still be unsaved when it is captured. The default one-second autosave would save them
     # on a slow machine before the capture, so the tab drops its [+] and themes draw different grids.
-    values = Keyword.put_new(values, :auto_save_delay_ms, 0)
+    # A setup reload can change the application's persistence settings mid-run.
+    values =
+      values
+      |> Keyword.put_new(:auto_save_delay_ms, 0)
+      |> Keyword.put_new(:clipboard, :none)
+      |> Keyword.put_new(:persist_known_projects, false)
+      |> Keyword.put_new(:persist_recent_files, false)
+
     events = :"minga_storyboard_events_#{System.unique_integer([:positive])}"
     ExUnit.Callbacks.start_supervised!({Minga.Events, name: events}, id: events)
     options_id = {:storyboard_options, events}

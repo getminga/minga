@@ -507,6 +507,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     {"Rename the queue buffer", :stopped}
   ]
 
+  # Preview and Open need a conversation attached to the selected failed task.
+  @sidebar_tasks Enum.map(@settled_tasks, fn
+                   {title, :failed} -> {title, :failed_output}
+                   task -> task
+                 end)
+
   @new_task_start [tasks: @settled_tasks, new_task?: true]
   @new_task_reach "1 v l l SPC a t f i x"
 
@@ -799,7 +805,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.sessions_sidebar",
-        start: [tasks: @settled_tasks],
+        start: [tasks: @sidebar_tasks],
         reach: "1 SPC a l",
         recognize: &sessions_sidebar_list?/1,
         checks: [
@@ -1733,7 +1739,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp sessions_sidebar_needs_you?(%Model{} = model) do
     case Model.sessions_sidebar(model) do
-      %{offer: offer, focused?: true, selected_id: sel, rows: rows} when offer > 0 ->
+      %{offer: offer, focused?: true, selected_id: sel, rows: rows, title: title}
+      when offer > 0 and title != "All projects" ->
         Enum.any?(rows, &(&1.id == sel and &1.glyph == :waiting and &1.tone == :warning))
 
       _ ->

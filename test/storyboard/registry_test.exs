@@ -281,6 +281,37 @@ defmodule Minga.Storyboard.RegistryTest do
     end)
   end
 
+  @tag scenario: "files.switcher"
+  test "opening the same file in a split and closing it restores the original window" do
+    Explorer.with_session(fn -> Registry.drive("files.switcher") end, fn session ->
+      original = Minga.Test.EditorCase.active_window_buffer(session.ctx)
+      split = session |> Session.press("⌃V") |> Session.model()
+      assert [_] = split.ui.split_separators.verticals
+      assert split.focus.surface == :editor
+      refute split.focus.window_id == session.home_window
+      assert Minga.Test.EditorCase.active_window_buffer(session.ctx) == original
+
+      returned = session |> Session.press("SPC w d") |> Session.model()
+      assert returned.ui.split_separators.verticals == []
+      assert Explorer.resting_in_home_window?(session, returned)
+    end)
+  end
+
+  @tag scenario: "start.onboarding.extras.failed"
+  test "Retry failed explains a missing saved setup without dismissing the wizard" do
+    Explorer.with_session(
+      fn -> Registry.drive("start.onboarding.extras.failed") end,
+      fn session ->
+        model = session |> Session.press("↩") |> Session.model()
+        finish = model.ui.onboarding.finish
+        assert finish.status_text == "Saved file changed before retry"
+        assert finish.recovery_text =~ "Could not read saved"
+        refute finish.can_retry?
+        assert finish.can_continue_to_home?
+      end
+    )
+  end
+
   @tag scenario: "files.project_find"
   test "Enter and a row click open the exact project file offered by the finder" do
     entry = Registry.fetch!("files.project_find")

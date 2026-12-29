@@ -55,6 +55,23 @@ defmodule Minga.Test.Storyboard.Journeys do
         ],
         review_start()
       ),
+      journey(
+        "recover from a rate limit",
+        "minga.conversation",
+        [
+          {"⌃C", "minga.conversation.stopped"},
+          {"↩ (composer)", "minga.conversation", press: "↩"},
+          {"esc SPC a v (after Continue)", "edit.working", press: "esc SPC a v"}
+        ],
+        conversation: [
+          prompt: "Explain the retry delay",
+          open?: true,
+          turn: :working,
+          turn_events: [
+            %MingaAgent.Event.RetryScheduled{attempt: 1, delay_ms: 40_000, reason: "HTTP 429"}
+          ]
+        ]
+      ),
       journey("a failing test, then Minga fixes it, then review", "edit.working", [
         {"SPC o t", "terminal.drawer"},
         {"↩ on a failed block (Normal)", "terminal.failed_block.menu", press: "↩"},
