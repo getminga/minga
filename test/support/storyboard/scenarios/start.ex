@@ -56,8 +56,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         ]
       ),
       Entry.built("start.empty.composer",
-        reach: "i",
-        start: [place: :outside, home_fixture: :outside],
+        reach: "iExplain SPC this SPC project",
+        start: [place: :outside, home_fixture: :outside, new_task?: true],
         recognize: fn model ->
           cua_home?(model, :outside) and action_chord(model, "Switch project") != "" and
             model.ui.empty_state.composer_images == []
@@ -237,6 +237,22 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             ])
           ),
           Check.new("the modeline names the home", &assert_buffer_name/1)
+        ]
+      ),
+      Entry.built("start.open_dir.home.review_unavailable",
+        reach: "SPC a r",
+        start: [home_fixture: true],
+        click_reach: [{:gui_action, {:execute_command, "task_review"}}],
+        recognize: fn model ->
+          home_view?(model, :project) and
+            model.echo == "Open a task and a file to review its changes"
+        end,
+        checks: [
+          Check.new("Review explains what is missing without leaving Project Home", fn model ->
+            assert model.focus.surface == :empty_state
+            assert is_nil(model.review_text)
+            model
+          end)
         ]
       ),
       Entry.built("start.open_dir.home.cua",

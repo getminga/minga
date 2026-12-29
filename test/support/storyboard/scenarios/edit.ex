@@ -347,10 +347,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         start: rich_start(:config, @inspection_file),
         reach: "esc g g ] h z z SPC h m",
         recognize: fn model ->
-          # Selection and scrolling may move the heading off screen. Unlike a code hover, this focused inline-only offer has no footer actions.
+          # Selection and scrolling may move the heading off screen. Unlike Show diff, this offer has inline links.
           case Model.popover_card(model, :hover) do
-            %{focused?: true, actions: [], offer: offer} when offer > 0 -> true
-            _ -> false
+            %{focused?: true, actions: [], offer: offer, blocks: blocks} when offer > 0 ->
+              Enum.any?(blocks, fn block -> Enum.any?(block.spans, &(&1.link_id > 0)) end)
+
+            _ ->
+              false
           end
         end,
         checks: [

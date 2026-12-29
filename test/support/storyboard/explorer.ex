@@ -15,11 +15,13 @@ defmodule Minga.Test.Storyboard.Explorer do
 
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
+  alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Inventory
   alias Minga.Test.Storyboard.Keys
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
+  alias Minga.Test.Storyboard.Scenarios.Edit
   alias Minga.Test.Storyboard.Session
 
   @skipped %{
@@ -129,6 +131,22 @@ defmodule Minga.Test.Storyboard.Explorer do
   @spec check_way_out(Session.t(), (-> Session.t()), Model.t(), (Model.t() ->
                                                                    String.t() | :unknown)) ::
           :ok | {:stranded, String.t()}
+  # Finish deliberately locks navigation while writing. Observe the running frame before
+  # waiting for this save to answer, then count every key from the resulting wizard.
+  defp check_way_out(
+         session,
+         replay,
+         %Model{ui: %{onboarding: %{visible?: true, finish: %{phase: :running}}}},
+         classify
+       ) do
+    state =
+      EditorCase.wait_until(session.ctx, fn state ->
+        not match?({:onboarding, %{finish: %{phase: :running}}}, state.shell_runtime.state.modal)
+      end)
+
+    check_way_out(session, replay, Session.model(session, state), classify)
+  end
+
   defp check_way_out(session, replay, model, classify) do
     with {:error, by_esc} <- escape(session, "esc", 3, model, classify),
          {:error, by_q} <- with_session(replay, &escape(&1, "q", 3, nil, classify)) do
@@ -211,7 +229,7 @@ defmodule Minga.Test.Storyboard.Explorer do
           silent_errors: silent_errors(model),
           to: classify.(model),
           signature: Model.signature(model),
-          way_out: check_way_out(session, replay, model, classify)
+          way_out: edge_way_out(session, replay, baseline, model, classify)
         })
 
       {edge, baseline}
@@ -222,6 +240,39 @@ defmodule Minga.Test.Storyboard.Explorer do
     :exit, reason ->
       {Map.merge(base, %{to: :crashed, signature: Exception.format_exit(reason)}), baseline}
   end
+
+  # A file picker can open a durable split. Only a new file window gets this inverse:
+  # neither a transient pane nor focus moving to an existing split qualifies.
+  defp edge_way_out(
+         session,
+         _replay,
+         %Model{focus: %{surface: :picker}, ui: %{split_separators: %{verticals: []}}},
+         %Model{
+           focus: %{surface: :editor, window_id: id},
+           ui: %{split_separators: %{verticals: [_]}}
+         } = model,
+         classify
+       )
+       when id != session.home_window do
+    exits = Inventory.exits(Inventory.fetch!("windows.split"))
+    back = Enum.find(exits, &(&1["to"] == "edit.plain" and Inventory.back?(&1)))
+
+    with true <- Edit.home?(model),
+         %{"key" => keys} <- back,
+         {:ok, steps} when length(steps) <= 3 <- Keys.parse(keys),
+         returned <- session |> Session.press(steps) |> Session.model(),
+         true <- returned.ui.split_separators.verticals == [],
+         true <- resting_in_home_window?(session, returned, classify) do
+      :ok
+    else
+      _ ->
+        {:stranded,
+         "windows.split did not close back to window #{session.home_window} in three keys"}
+    end
+  end
+
+  defp edge_way_out(session, replay, _baseline, model, classify),
+    do: check_way_out(session, replay, model, classify)
 
   @spec silent_errors(Model.t()) :: [String.t()]
   defp silent_errors(%Model{ui: %{notifications: %{items: items}}}),
