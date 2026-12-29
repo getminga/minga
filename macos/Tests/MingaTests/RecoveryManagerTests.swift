@@ -53,7 +53,7 @@ struct RecoveryManagerTests {
         var restarts = 0
         var quits = 0
         let manager = RecoveryManager(
-            transportFailurePresenter: { message, canRestart, decision in
+            transportFailurePresenter: { _, message, canRestart, decision in
                 presentedMessages.append(message)
                 canRestartValues.append(canRestart)
                 completion = decision
@@ -85,7 +85,7 @@ struct RecoveryManagerTests {
         #expect(quits == 0)
         #expect(manager.transportFailureMessage != nil)
 
-        manager.transportDidReconnect()
+        manager.dismissRecovery()
         #expect(manager.transportFailureMessage == nil)
         #expect(manager.keysSinceLastRender == 1)
         #expect(manager.isShowingAlert == false)
@@ -97,7 +97,7 @@ struct RecoveryManagerTests {
         var completion: ((RecoveryManager.TransportFailureDecision) -> Void)?
         var quits = 0
         let manager = RecoveryManager(
-            transportFailurePresenter: { _, canRestart, decision in
+            transportFailurePresenter: { _, _, canRestart, decision in
                 canRestartValues.append(canRestart)
                 completion = decision
                 return {}
@@ -122,7 +122,7 @@ struct RecoveryManagerTests {
         var dismissals = 0
         var restarts = 0
         let manager = RecoveryManager(
-            transportFailurePresenter: { _, _, decision in
+            transportFailurePresenter: { _, _, _, decision in
                 completion = decision
                 return { dismissals += 1 }
             }
@@ -132,7 +132,7 @@ struct RecoveryManagerTests {
             message: OutboundTransportFailure.peerDisconnected.userFacingMessage,
             restartAction: { restarts += 1 }
         )
-        manager.transportDidReconnect()
+        manager.dismissRecovery()
         let staleCompletion = try #require(completion)
         staleCompletion(.restart)
 
@@ -140,6 +140,33 @@ struct RecoveryManagerTests {
         #expect(restarts == 0)
         #expect(manager.transportFailureMessage == nil)
         #expect(manager.isShowingAlert == false)
+    }
+
+    @Test("Quit invalidates either pending choice before nested completion, including after a failed retry", arguments: [true, false])
+    func quitPreemptsRecovery(stopped: Bool) throws {
+        var completion: ((RecoveryManager.TransportFailureDecision) -> Void)?
+        var decisions: [String] = []
+        let manager = RecoveryManager(
+            transportFailurePresenter: { _, _, _, decide in
+                completion = decide
+                return { decide(.restart) }
+            },
+            quitAction: { decisions.append("quit") }
+        )
+        if stopped {
+            manager.presentEditorCoreStopped { decisions.append("restart") }
+        } else {
+            manager.presentTransportFailure(message: "socket closed") { decisions.append("restart") }
+        }
+        let original = try #require(completion)
+        original(.restart)
+        manager.presentTransportFailure(message: "stop timed out") { decisions.append("retry") }
+        original(.quit)
+        #expect(manager.isShowingAlert)
+        manager.dismissRecovery()
+        completion?(.quit)
+        #expect(!manager.isShowingAlert)
+        #expect(decisions == ["restart"])
     }
 
     @Test("a dismissed pending transport alert never begins presentation")

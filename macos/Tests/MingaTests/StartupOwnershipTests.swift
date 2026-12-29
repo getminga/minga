@@ -77,10 +77,12 @@ struct StartupOwnershipTests {
     func abortOwnedLaunch() async throws {
         let manager = BEAMProcessManager()
         let (exits, continuation) = AsyncStream<Bool>.makeStream()
-        manager.onNormalExit = {
+        manager.onTermination = { _ in
             continuation.yield(true)
             continuation.finish()
+            return false
         }
+        manager.onNormalExit = { Issue.record("An aborted child cannot authorize quit") }
         manager.start(configuration: catConfiguration())
         #expect(manager.hasLiveProcess)
         let readFD = try #require(manager.readHandle).fileDescriptor
@@ -100,10 +102,12 @@ struct StartupOwnershipTests {
     func abortAfterHandoff() async throws {
         let manager = BEAMProcessManager()
         let (exits, continuation) = AsyncStream<Bool>.makeStream()
-        manager.onNormalExit = {
+        manager.onTermination = { _ in
             continuation.yield(true)
             continuation.finish()
+            return false
         }
+        manager.onNormalExit = { Issue.record("An aborted child cannot authorize quit") }
         manager.start(configuration: catConfiguration())
         let readHandle = try #require(manager.readHandle)
         let writeHandle = try #require(manager.writeHandle)

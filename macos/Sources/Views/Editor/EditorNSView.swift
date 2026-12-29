@@ -62,6 +62,9 @@ package final class EditorNSView: MTKView {
     /// BEAM connection from sending its drag or release to another.
     var inputConnectionGeneration: UInt64 = 0
     var inputEnabled = true
+    /// Until the first commit, only grid and foreground facts can cross the new transport.
+    private var handshakeEncoder: OutboundActionEncoding?
+    private var gridEncoder: OutboundActionEncoding { handshakeEncoder ?? encoder }
     var leftMousePressActive = false
     var rightMousePressActive = false
     var middleMousePressActive = false
@@ -1002,6 +1005,7 @@ package final class EditorNSView: MTKView {
     package func invalidateConnection() {
         self.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
         inputEnabled = false
+        handshakeEncoder = nil
         pendingKeyEcho = nil
         suspendPresentation(reason: .hidden)
         readySent = false
@@ -1049,8 +1053,15 @@ package final class EditorNSView: MTKView {
         resetInlineObjectInteraction()
     }
 
-    /// Enables input only after replacement transport construction succeeds.
+    /// Starts a handshake while keeping user input on the disconnected encoder.
+    package func beginHandshake(with encoder: OutboundActionEncoding) {
+        handshakeEncoder = encoder
+        announceReadyIfLaidOut()
+    }
+
+    /// Enables input once the replacement has committed its first frame.
     package func installConnectionEncoder(_ encoder: OutboundActionEncoding) {
+        handshakeEncoder = nil
         self.encoder = encoder
         inputEnabled = true
         refreshPresentationAvailability()
@@ -1545,20 +1556,20 @@ package final class EditorNSView: MTKView {
     /// Sends the current grid dimensions to the BEAM after an external display change.
     private func sendCurrentGridSize(reason: String) {
         guard frame.width > 0, frame.height > 0 else { return }
-        guard inputEnabled else { return }
+        guard inputEnabled || handshakeEncoder != nil else { return }
 
         let grid = currentGridDimensions()
         dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
 
         if readySent {
             reportedTextInset = grid.textInset
-            encoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
+            gridEncoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
         } else {
             let connEpoch = pendingReadyEpoch
             pendingReadyEpoch = nil
             readySent = true
             reportedTextInset = grid.textInset
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset, connEpoch: connEpoch))
+            gridEncoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset, connEpoch: connEpoch))
             sendForeground()
         }
 
@@ -1690,7 +1701,7 @@ package final class EditorNSView: MTKView {
     /// Tells the BEAM whether the app is in the foreground. The BEAM learns it once after `ready` and on every change,
     /// and decides what follows (for example, whether a "needs you" turns into a notification).
     private func sendForeground() {
-        encoder.send(.frontendForeground(NSApp.isActive))
+        gridEncoder.send(.frontendForeground(NSApp.isActive))
     }
 
     @objc private func applicationActiveStateDidChange(_ notification: Notification) {
@@ -1824,7 +1835,7 @@ package final class EditorNSView: MTKView {
             invalidatePresentationGeometry()
         }
 
-        guard inputEnabled, newSize.width > 0, newSize.height > 0 else { return }
+        guard inputEnabled || handshakeEncoder != nil, newSize.width > 0, newSize.height > 0 else { return }
 
         let grid = gridDimensions(width: newSize.width, height: newSize.height)
 
@@ -1836,7 +1847,7 @@ package final class EditorNSView: MTKView {
             readySent = true
             dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
             reportedTextInset = grid.textInset
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset, connEpoch: connEpoch))
+            gridEncoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset, connEpoch: connEpoch))
             sendForeground()
             os_signpost(.event, log: startupLog, name: "ReadySent", "%{public}dx%{public}d", grid.cols, grid.rows)
             PortLogger.info("Window ready: \(grid.cols)x\(grid.rows) rows (\(Int(newSize.width))x\(Int(newSize.height))pt)")
@@ -1952,7 +1963,7 @@ package final class EditorNSView: MTKView {
     /// Commits a debounced live-resize grid: updates local frame metadata and notifies the BEAM.
     private func sendLiveResize(cols: UInt16, rows: UInt16) {
         dispatcher.applyViewportResize(newCols: cols, newRows: rows)
-        encoder.send(.resize(cols: cols, rows: rows, textInset: reportedTextInset))
+        gridEncoder.send(.resize(cols: cols, rows: rows, textInset: reportedTextInset))
         PortLogger.debug("Window resized (debounced): \(cols)x\(rows) rows")
     }
 
@@ -2001,7 +2012,7 @@ package final class EditorNSView: MTKView {
     private func sendResize(_ grid: GridDimensions) {
         dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
         reportedTextInset = grid.textInset
-        encoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
+        gridEncoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
     }
 
     // MARK: - Tracking area

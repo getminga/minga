@@ -2881,8 +2881,9 @@ struct ContentViewTests {
         dispatcher.replaceConnection(with: 2)
         view.invalidateConnection()
         let secondConnection = SpyEncoder()
-        view.installConnectionEncoder(secondConnection)
-        view.announceReadyIfLaidOut()
+        view.beginHandshake(with: secondConnection)
+        #expect(!view.interactionSnapshot.inputEnabled)
+        #expect(!view.encoder.send(.executeCommand(name: "quit")).wasAccepted)
 
         let ready = try #require(secondConnection.readyCalls.first)
         #expect(secondConnection.readyCalls.count == 1)
@@ -2891,7 +2892,9 @@ struct ContentViewTests {
         #expect(ready.textInset == normal.textInset)
 
         // A new BEAM that repeats the configured spacing does not re-fit the grid.
+        dispatcher.onFirstRender = { view.installConnectionEncoder(secondConnection) }
         try commitSpacedGutterFrame(dispatcher, spacing: spacing)
+        #expect(view.interactionSnapshot.inputEnabled)
         view.lineSpacingChanged(spacing)
         #expect(secondConnection.resizeCalls.isEmpty)
 
@@ -2903,6 +2906,33 @@ struct ContentViewTests {
             height: resizedHeight, cellHeight: view.cellHeight, lineSpacing: spacing))
         #expect(resized.cols == fullCols)
         #expect(resized.textInset == inset)
+    }
+
+    @Test("drag end reports the final grid to a replacement before its first frame")
+    func dragEndDuringReplacementHandshake() throws {
+        let gui = GUIState()
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
+        dispatcher.replaceConnection(with: 1)
+        let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: SpyEncoder())
+        view.setFrameSize(NSSize(width: 960, height: 640))
+        dispatcher.replaceConnection(with: 2)
+        view.invalidateConnection()
+        let replacement = SpyEncoder()
+        view.beginHandshake(with: replacement)
+        let ready = try #require(replacement.readyCalls.first)
+        let committed = LiveResizeBookkeeping.Grid(cols: ready.cols, rows: ready.rows)
+        let dragged = LiveResizeBookkeeping.Grid(cols: ready.cols + 12, rows: ready.rows + 4)
+
+        view.viewWillStartLiveResize()
+        _ = view.resizeBookkeeping.onFrame(live: dragged, committed: committed, now: 0, config: .liveResize)
+        view.viewDidEndLiveResize()
+
+        #expect(replacement.resizeCalls.count == 1)
+        let resize = try #require(replacement.resizeCalls.first)
+        #expect(resize.cols == dragged.cols)
+        #expect(resize.rows == dragged.rows)
+        #expect(resize.textInset == ready.textInset)
+        #expect(!view.encoder.send(.executeCommand(name: "quit")).wasAccepted)
     }
 
     @Test("respondToResetProbe sends epoch-tagged ready even when readySent was already true")

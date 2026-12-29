@@ -1,5 +1,6 @@
 import MingaCore
 import MingaProtocol
+import MingaUI
 import AppKit
 import Foundation
 import Testing
@@ -12,7 +13,7 @@ struct EditorCoreLifecycleTests {
     func silentStartupWithPendingQuit() {
         let fixture = Fixture(managed: false)
         fixture.lifecycle.waitForFirstFrame { fixture.events.startupTimeouts += 1 }
-        #expect(ApplicationTerminationPolicy.reply(coreIsLive: true, waitingForFirstFrame: true, coordinator: fixture.quit) == .terminateLater)
+        #expect(fixture.quit.begin(waitingForFirstFrame: true) == .pending)
         runLifecycleModalLoop(until: { fixture.events.startupTimeouts == 1 })
 
         #expect(fixture.events.startupTimeouts == 1)
@@ -29,7 +30,7 @@ struct EditorCoreLifecycleTests {
     func startupFrameBeforeOrAfterDeadline(late: Bool) {
         let fixture = Fixture(managed: false)
         fixture.lifecycle.waitForFirstFrame { fixture.events.startupTimeouts += 1 }
-        #expect(ApplicationTerminationPolicy.reply(coreIsLive: true, waitingForFirstFrame: true, coordinator: fixture.quit) == .terminateLater)
+        #expect(fixture.quit.begin(waitingForFirstFrame: true) == .pending)
         #expect(fixture.events.quitRequests.isEmpty)
         if late { runLifecycleModalLoop(until: { fixture.events.startupTimeouts == 1 }) }
 
@@ -142,7 +143,7 @@ struct EditorCoreLifecycleTests {
     func managedExitBeforeFirstFrame() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         fixture.lifecycle.waitForFirstFrame { fixture.events.startupTimeouts += 1 }
         manager.handleTermination(status: 1, reason: .exit)
         waitPastDeadline()
@@ -152,19 +153,27 @@ struct EditorCoreLifecycleTests {
         #expect(manager.exitIntent != .restartScheduled)
     }
 
-    @Test("managed core-initiated clean quit uses normal exit without a native handshake")
-    func managedCoreInitiatedQuit() throws {
+    @Test("only a deliberate editor quit closes the app when final writes race exit",
+          arguments: [false, true], [Int32(0), BEAMProcessManager.quitExitCode])
+    func managedCoreExit(exitFirst: Bool, status: Int32) throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         manager.onNormalExit = { fixture.events.terminations += 1 }
+        manager.onCrash = { fixture.events.coreStops += 1 }
+        fixture.lifecycle.waitForFirstFrame { Issue.record("Unexpected timeout") }
+        #expect(fixture.lifecycle.firstFrameDidCommit() == .committed)
+        if exitFirst { manager.handleTermination(status: status, reason: .exit) }
+        fixture.lifecycle.transportDidFail(message: "EPIPE")
         fixture.lifecycle.readerDidClose()
-        manager.handleTermination(status: 0, reason: .exit)
+        if !exitFirst { manager.handleTermination(status: status, reason: .exit) }
         waitPastDeadline()
-        #expect(fixture.events.terminations == 1)
+
+        let deliberate = status == BEAMProcessManager.quitExitCode
+        #expect(fixture.events.terminations == (deliberate ? 1 : 0))
+        #expect(fixture.events.failures.count + fixture.events.coreStops == (deliberate ? 0 : 1))
         #expect(fixture.events.retirements == 1)
         #expect(fixture.events.replies.isEmpty)
-        #expect(fixture.events.failures.isEmpty)
         #expect(manager.exitIntent != .restartScheduled)
     }
 
@@ -172,7 +181,7 @@ struct EditorCoreLifecycleTests {
     func unexpectedCrashRetainsRestartPolicy() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         defer { manager.beginAppShutdown() }
         manager.handleTermination(status: 1, reason: .exit)
         #expect(manager.exitIntent == .restartScheduled)
@@ -185,7 +194,7 @@ struct EditorCoreLifecycleTests {
     func missingFinalApprovalDeadline() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         #expect(fixture.quit.begin() == .pending)
         manager.handleTermination(status: 1, reason: .exit)
         runLifecycleModalLoop(until: { !fixture.events.replies.isEmpty })
@@ -221,7 +230,7 @@ struct EditorCoreLifecycleTests {
     func approvedNonzeroExitThenLateFailure() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         #expect(fixture.quit.begin() == .pending)
         fixture.lifecycle.receive(approval)
         fixture.lifecycle.readerDidClose()
@@ -240,7 +249,7 @@ struct EditorCoreLifecycleTests {
     func exitBeforeApproval() throws {
         let fixture = Fixture(managed: true)
         let manager = try #require(fixture.manager)
-        manager.onTermination = { _ in fixture.lifecycle.coreDidExit() }
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
         #expect(fixture.quit.begin() == .pending)
         manager.handleTermination(status: 1, reason: .exit)
         fixture.lifecycle.transportDidFail(message: "late writer")
@@ -300,6 +309,158 @@ struct EditorCoreLifecycleTests {
         fixture.lifecycle.transportDidFail(message: "new connection")
         runLifecycleModalLoop(until: { !fixture.events.failures.isEmpty })
         #expect(fixture.events.failures == ["new connection"])
+    }
+
+    @Test("retiring a real socket after a committed frame cannot turn the child's clean EOF exit into Quit", arguments: [false, true])
+    func cleanExitAfterRetirement(writerFirst: Bool) throws {
+        let manager = BEAMProcessManager()
+        defer { manager.abortStartup() }
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        let payload = CoreFrameHarness.payload(CoreFrameHarness.keyframe(frameSeq: 1))
+        var length = UInt32(payload.count).bigEndian
+        let frame = withUnsafeBytes(of: &length) { Data($0) } + payload
+        let escaped = frame.map { String(format: "\\%03o", $0) }.joined()
+        // The newline releases the bad header. Only retirement of the socket
+        // releases the second read, just like a VM that exits zero on EOF.
+        manager.start(configuration: BEAMLaunchConfiguration(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "printf '\(escaped)' >&0; read -r x; printf 'oops' >&0; read -r x; exit 0"],
+            environment: [:], workingDirectoryURL: FileManager.default.temporaryDirectory
+        ))
+        let output = try #require(manager.writeHandle)
+        var connection: ProtocolConnection?
+        var events: [String] = []
+        let quit = ApplicationQuitCoordinator(
+            core: harness.core, sendRequest: { _ in false },
+            replyToAppKit: { _ in Issue.record("No quit in flight") },
+            presentFailure: { _ in }, restoreFocus: {}
+        )
+        let lifecycle = EditorCoreLifecycle(
+            quitCoordinator: quit, processManager: manager, closureTimeout: 0.25,
+            retireConnection: {
+                #expect(manager.exitIntent == .transportFailed)
+                dispatcher.retireConnection()
+                connection?.stop()
+            },
+            presentTransportFailure: { _ in events.append("choice") },
+            presentCoreStopped: { events.append("stopped") },
+            terminateApplication: { events.append("quit") }
+        )
+        manager.onTermination = { status in
+            events.append("exit \(status)")
+            return lifecycle.coreDidExit(status: status)
+        }
+        manager.onNormalExit = { events.append("quit") }
+        lifecycle.waitForFirstFrame { Issue.record("Startup timed out") }
+        dispatcher.replaceConnection(with: 1)
+        dispatcher.onFirstRender = {
+            #expect(lifecycle.firstFrameDidCommit() == .committed)
+            events.append("frame")
+        }
+        let fail: @MainActor @Sendable (OutboundTransportFailureReport) -> Void = { report in
+            events.append("writer")
+            lifecycle.transportDidFail(message: report.userFacingMessage)
+        }
+        connection = try ProtocolConnection(
+            connectionID: 1, readHandle: try #require(manager.readHandle), writeHandle: output,
+            isCurrent: { $0 == 1 }, consume: { dispatcher.dispatch($0, connectionID: $1) },
+            onTransportFailure: fail, onInputRejection: { _ in },
+            onReaderDisconnect: { _, _, reason in
+                events.append("reader")
+                lifecycle.readerDidClose(reason)
+            },
+            encoderFactory: { try ProtocolWriter(output: $0, maxBufferSize: 4, onTransportFailure: fail) }
+        )
+        manager.transferPipeOwnership()
+        let owned = try #require(connection)
+        defer { owned.stop(); connection = nil }
+        owned.start()
+        runLifecycleModalLoop { events.contains("frame") }
+        try #require(events == ["frame"])
+        if writerFirst {
+            #expect(!owned.encoder.send(.executeCommand(name: "edit")).wasAccepted)
+            runLifecycleModalLoop { events.contains("writer") }
+        }
+        try output.write(contentsOf: Data([10]))
+        runLifecycleModalLoop { events.contains("reader") }
+        if !writerFirst {
+            #expect(!owned.encoder.send(.executeCommand(name: "edit")).wasAccepted)
+        }
+        runLifecycleModalLoop { manager.process == nil }
+        let failures = writerFirst ? ["writer", "reader"] : ["reader", "writer"]
+        #expect(events == ["frame"] + failures + ["choice", "exit 0"])
+        #expect(!lifecycle.acceptsResetProbe)
+        #expect(lifecycle.firstFrameDidCommit() == .ignored)
+    }
+
+    @Test("reset probes and old frames do not finish a replacement or revive retirement")
+    func replacementRequiresCurrentCommit() {
+        let fixture = Fixture(managed: true)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        var commits: [UInt64] = []
+        var probes: [UInt32] = []
+        for id in UInt64(1)...3 {
+            dispatcher.replaceConnection(with: id)
+            fixture.lifecycle.replaceConnection()
+            fixture.lifecycle.waitForFirstFrame(isReplacement: id > 1) { Issue.record("Unexpected cold timeout") }
+            dispatcher.onFirstRender = {
+                if fixture.lifecycle.firstFrameDidCommit() == .committed { commits.append(id) }
+            }
+            dispatcher.onResetProbe = { epoch in
+                if fixture.lifecycle.acceptsResetProbe { probes.append(epoch) }
+            }
+            if id == 1 {
+                harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, connectionID: id)
+                harness.send([.resetProbe(epoch: 11)], to: dispatcher, connectionID: id)
+                fixture.lifecycle.transportDidFail(message: "retiring")
+                harness.send([.resetProbe(epoch: 12)], to: dispatcher, connectionID: id)
+            } else {
+                harness.send([.resetProbe(epoch: 13)], to: dispatcher, connectionID: id - 1)
+                harness.send(CoreFrameHarness.keyframe(frameSeq: 2), to: dispatcher, connectionID: id - 1)
+                harness.send([.resetProbe(epoch: UInt32(id))], to: dispatcher, connectionID: id)
+                #expect(commits.last == id - 1)
+                if id == 2 {
+                    harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, connectionID: id)
+                }
+            }
+        }
+        runLifecycleModalLoop { !fixture.events.failures.isEmpty }
+        #expect(commits == [1, 2])
+        #expect(probes == [11, 2, 3])
+        #expect(fixture.events.failures == ["The replacement editor core did not send its first frame in time."])
+        #expect(!fixture.lifecycle.acceptsResetProbe)
+        #expect(fixture.lifecycle.firstFrameDidCommit() == .ignored)
+    }
+
+    @Test("pending, canceled, deciding or approved quit uses Rust's disposition in either order",
+          arguments: [false, true], [ApplicationQuitResponse.Outcome.cancelled, .saveFailed, .needsDecision, .proceeding])
+    func quitRacingFailure(exitFirst: Bool, outcome: ApplicationQuitResponse.Outcome) throws {
+        let fixture = Fixture(managed: true)
+        let manager = try #require(fixture.manager)
+        manager.onTermination = { fixture.lifecycle.coreDidExit(status: $0) }
+        manager.onNormalExit = { fixture.events.terminations += 1 }
+        #expect(fixture.quit.begin() == .pending)
+        fixture.lifecycle.transportDidFail(message: "socket broke")
+        if exitFirst { manager.handleTermination(status: 0, reason: .exit) }
+        fixture.lifecycle.receive(ApplicationQuitResponse(
+            requestID: 1, outcome: outcome, dirtyCount: 1, bufferName: "dirty", detail: "failure"
+        ))
+        fixture.lifecycle.readerDidClose()
+        if !exitFirst { manager.handleTermination(status: 0, reason: .exit) }
+        #expect(fixture.events.terminations == 0)
+        #expect(fixture.events.retirements == 1)
+        if outcome == .cancelled || outcome == .saveFailed {
+            #expect(fixture.events.replies == [false])
+            #expect(fixture.events.failures.count + fixture.events.coreStops == 1)
+            #expect(!manager.isShuttingDown)
+        } else {
+            #expect(fixture.events.replies.last == true || fixture.events.appQuits == 1)
+            #expect(manager.isShuttingDown)
+            #expect(fixture.events.coreStops == 0)
+            #expect(fixture.events.failures.isEmpty)
+        }
     }
 
     private var approval: ApplicationQuitResponse {

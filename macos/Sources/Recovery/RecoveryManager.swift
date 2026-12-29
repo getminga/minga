@@ -51,6 +51,7 @@ package final class RecoveryManager {
     }
 
     package typealias TransportFailurePresenter = @MainActor (
+        _ title: String,
         _ message: String,
         _ canRestart: Bool,
         _ completion: @escaping @MainActor (TransportFailureDecision) -> Void
@@ -87,7 +88,11 @@ package final class RecoveryManager {
                 state = .finished
             case .presenting:
                 state = .finished
-                NSApp.abortModal()
+                if let parent = alert.window.sheetParent {
+                    parent.endSheet(alert.window, returnCode: .abort)
+                } else if NSApp.modalWindow === alert.window {
+                    NSApp.abortModal()
+                }
                 alert.window.orderOut(nil)
             case .finished:
                 break
@@ -104,7 +109,7 @@ package final class RecoveryManager {
     package private(set) var keysSinceLastRender: Int = 0
     package private(set) var isShowingAlert: Bool = false
     package private(set) var transportFailureMessage: String?
-    private var isShowingTransportFailure = false
+    private var choiceID: UInt64 = 0
     private var dismissTransportFailurePresentation: (@MainActor () -> Void)?
 
     package init(
@@ -124,7 +129,6 @@ package final class RecoveryManager {
     package func onRenderReceived() {
         lastFramePresentedTime = CFAbsoluteTimeGetCurrent()
         keysSinceLastRender = 0
-        isShowingAlert = false
     }
 
     /// Records that a key event was sent to the BEAM.
@@ -146,77 +150,52 @@ package final class RecoveryManager {
         return true
     }
 
-    /// Presents the recovery surface after the BEAM child process has exited and
-    /// automatic restart gave up.
-    ///
-    /// Non-blocking by contract: the alert is scheduled on the next main-actor
-    /// turn, so the caller (the process manager's termination handler) returns
-    /// immediately and the main actor is never blocked by the termination path
-    /// (#2698). The alert itself remains fully interactive and quittable.
+    /// Both terminal paths own one dismissible decision, including while the
+    /// presenter is still queued or a previous sheet is animating away.
     package func presentEditorCoreStopped(onRestart: @escaping @MainActor () -> Void) {
-        guard !isShowingAlert else { return }
-        isShowingAlert = true
-
-        Task { @MainActor in
-            defer { self.isShowingAlert = false }
-
-            let alert = NSAlert()
-            alert.alertStyle = .critical
-            alert.messageText = "Editor Core Stopped"
-            alert.informativeText = "The Minga editor core exited and could not be restarted automatically. Restart it to continue editing, or quit Minga."
-            alert.addButton(withTitle: "Restart Editor")
-            alert.addButton(withTitle: "Quit Minga")
-
-            switch alert.runModal() {
-            case .alertFirstButtonReturn:
-                onRestart()
-            default:
-                NSApp.terminate(nil)
-            }
-        }
+        presentChoice(
+            title: "Editor Core Stopped",
+            message: "The Minga editor core exited and could not be restarted automatically. Restart it to continue editing, or quit Minga.",
+            restartAction: onRestart
+        )
     }
 
-    /// Presents one actionable recovery choice for a terminal outbound transport.
-    /// The failure stays latched until AppDelegate installs a replacement connection.
     package func presentTransportFailure(
         message: String,
         restartAction: (@MainActor () -> Void)?
     ) {
-        guard !isShowingTransportFailure else { return }
+        presentChoice(title: "Editor Connection Failed", message: message, restartAction: restartAction)
+    }
+
+    private func presentChoice(title: String, message: String, restartAction: (@MainActor () -> Void)?) {
+        guard dismissTransportFailurePresentation == nil else { return }
         transportFailureMessage = message
         isShowingAlert = true
-        isShowingTransportFailure = true
-
+        choiceID &+= 1
+        let id = choiceID
         dismissTransportFailurePresentation = transportFailurePresenter(
-            message,
-            restartAction != nil
+            title, message, restartAction != nil
         ) { [weak self] decision in
-            guard let self, self.transportFailureMessage != nil else { return }
+            guard let self, self.choiceID == id else { return }
+            self.choiceID &+= 1
             self.dismissTransportFailurePresentation = nil
             self.isShowingAlert = false
-            self.isShowingTransportFailure = false
-            switch decision {
-            case .restart:
-                if let restartAction {
-                    restartAction()
-                } else {
-                    self.quitAction()
-                }
-            case .quit:
+            if decision == .restart, let restartAction {
+                restartAction()
+            } else {
                 self.quitAction()
             }
         }
     }
 
-    /// Clears only recoverable transport state after a replacement connection is installed.
-    package func transportDidReconnect() {
-        dismissTransportFailurePresentation?()
+    /// Invalidate the decision first: ending an AppKit sheet can call its completion.
+    package func dismissRecovery() {
+        choiceID &+= 1
+        let dismiss = dismissTransportFailurePresentation
         dismissTransportFailurePresentation = nil
         transportFailureMessage = nil
-        if isShowingTransportFailure {
-            isShowingTransportFailure = false
-            isShowingAlert = false
-        }
+        isShowingAlert = false
+        dismiss?()
     }
 
     /// Test helper for deterministic timeout checks.
@@ -253,6 +232,7 @@ package final class RecoveryManager {
     }
 
     package static func presentTransportFailureAlert(
+        title: String,
         message: String,
         canRestart: Bool,
         completion: @escaping @MainActor (TransportFailureDecision) -> Void
@@ -262,20 +242,26 @@ package final class RecoveryManager {
             guard presentation.beginPresentation() else { return }
             let alert = presentation.alert
             alert.alertStyle = .critical
-            alert.messageText = "Editor Connection Failed"
+            alert.messageText = title
             alert.informativeText = transportFailureInformativeText(
                 message: message,
                 canRestart: canRestart
             )
-            if canRestart {
-                alert.addButton(withTitle: "Restart Editor")
-                alert.addButton(withTitle: "Quit Minga")
-                let decision: TransportFailureDecision = alert.runModal() == .alertFirstButtonReturn ? .restart : .quit
-                if presentation.finish() { completion(decision) }
+            if canRestart { alert.addButton(withTitle: "Restart Editor") }
+            let quit = alert.addButton(withTitle: "Quit Minga")
+            quit.keyEquivalent = "q"
+            quit.keyEquivalentModifierMask = .command
+            // A critical sheet normally vetoes Dock Quit before the app delegate
+            // gets a chance to cancel the pending decision and shut down.
+            alert.window.preventsApplicationTerminationWhenModal = false
+            let finish: @MainActor (NSApplication.ModalResponse) -> Void = { result in
+                guard presentation.finish() else { return }
+                completion(canRestart && result == .alertFirstButtonReturn ? .restart : .quit)
+            }
+            if let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) {
+                alert.beginSheetModal(for: window, completionHandler: finish)
             } else {
-                alert.addButton(withTitle: "Quit Minga")
-                _ = alert.runModal()
-                if presentation.finish() { completion(.quit) }
+                finish(alert.runModal())
             }
         }
         return { presentation.dismiss() }

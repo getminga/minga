@@ -97,6 +97,14 @@ defmodule MingaEditor.SwapFilesTest do
   end
 
   describe "quitting" do
+    test "a connected editor distinguishes deliberate quit from socket EOF", ctx do
+      put_env(:port_mode, :connected)
+      editor = start_editor("", swap_dir: ctx.swap_dir)
+      open_file(editor, ctx.files.a)
+      send_ex_sync(editor, "q")
+      assert_receive {:shutdown, 76}
+    end
+
     test "discarding changes leaves no swap file for the next start", ctx do
       editor = start_editor("", swap_dir: ctx.swap_dir)
       open_file(editor, ctx.files.a)

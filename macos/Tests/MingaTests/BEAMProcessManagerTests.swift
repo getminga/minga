@@ -328,9 +328,11 @@ struct BEAMProcessManagerProtocolSocketTests {
 
         let manager = BEAMProcessManager()
         let (exits, exit) = AsyncStream<Void>.makeStream()
-        manager.onNormalExit = {
+        manager.onTermination = { status in
+            #expect(status == 0)
             exit.yield()
             exit.finish()
+            return true
         }
         manager.start(configuration: BEAMLaunchConfiguration(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
@@ -378,9 +380,11 @@ struct BEAMProcessManagerProtocolSocketTests {
     func closingAppHandlesSendsEOF() async throws {
         let manager = BEAMProcessManager()
         let (exits, exit) = AsyncStream<Void>.makeStream()
-        manager.onNormalExit = {
+        manager.onTermination = { status in
+            #expect(status == 0)
             exit.yield()
             exit.finish()
+            return true
         }
         manager.start(configuration: BEAMLaunchConfiguration(
             executableURL: URL(fileURLWithPath: "/bin/cat"), arguments: [],
@@ -397,29 +401,23 @@ struct BEAMProcessManagerProtocolSocketTests {
 
 @Suite("BEAMProcessManager Termination Handling")
 struct BEAMProcessManagerTerminationTests {
-    struct TransportRestartCase: Sendable {
-        let managedProcessPresent: Bool
-        let processIsRunning: Bool
-        let exitIntent: BEAMProcessManager.ExitIntent
-        let expected: BEAMProcessManager.TransportRestartDisposition
-    }
-
     // MARK: - Pure decision function
 
-    @Test("graceful shutdown resolves to a normal exit")
-    func gracefulShutdownIsNormalExit() {
-        let outcome = BEAMProcessManager.terminationOutcome(
-            status: 0, exitIntent: .appShutdown, recentRestartCount: 0, maxRestarts: 3
-        )
-        #expect(outcome == .normalExit)
+    @Test("retired child cannot choose quit or relaunch", arguments: [Int32(0), 1, BEAMProcessManager.restartExitCode, BEAMProcessManager.quitExitCode])
+    func retiredExit(status: Int32) {
+        for intent in [BEAMProcessManager.ExitIntent.appShutdown, .startupFailed, .transportFailed] {
+            #expect(BEAMProcessManager.terminationOutcome(
+                status: status, exitIntent: intent, recentRestartCount: 0, maxRestarts: 3
+            ) == .retired)
+        }
     }
 
-    @Test("clean exit code resolves to a normal exit")
-    func cleanExitIsNormalExit() {
+    @Test("an unrequested clean exit cannot choose Quit or an automatic restart")
+    func cleanExitNeedsRecovery() {
         let outcome = BEAMProcessManager.terminationOutcome(
             status: 0, exitIntent: .running, recentRestartCount: 2, maxRestarts: 3
         )
-        #expect(outcome == .normalExit)
+        #expect(outcome == .giveUp)
     }
 
     @Test("crash within budget schedules a backoff restart")
@@ -459,100 +457,19 @@ struct BEAMProcessManagerTerminationTests {
                 maxRestarts: 3
             ) == .intentionalRestart
         )
-        #expect(
-            BEAMProcessManager.terminationOutcome(
-                status: BEAMProcessManager.restartExitCode,
-                exitIntent: .appShutdown,
-                recentRestartCount: 0,
-                maxRestarts: 3
-            ) == .normalExit
-        )
-        #expect(
-            BEAMProcessManager.terminationOutcome(
-                status: BEAMProcessManager.restartExitCode,
-                exitIntent: .startupFailed,
-                recentRestartCount: 0,
-                maxRestarts: 3
-            ) == .normalExit
-        )
     }
 
-    @Test("intentional restart resets crash budget and invokes onIntentionalRestart")
-    @MainActor func intentionalRestartInvokesCallbackAndResetsBudget() {
+    @Test("an intentional restart that cannot launch returns to recovery instead of claiming a scheduled restart")
+    @MainActor func intentionalRestartReportsFailure() throws {
+        try #require(!BEAMProcessManager.isBundleMode)
         let manager = BEAMProcessManager()
         manager.primeRestartHistoryForTesting(count: 3)
-        var callbackCount = 0
-        var crashCount = 0
-        manager.onIntentionalRestart = { callbackCount += 1 }
-        manager.onCrash = { crashCount += 1 }
+        var events: [String] = []
+        manager.onIntentionalRestart = { events.append("restart") }
+        manager.onCrash = { events.append("failed") }
         manager.handleTermination(status: BEAMProcessManager.restartExitCode, reason: .exit)
-        #expect(callbackCount == 1)
-        #expect(crashCount == 0)
-    }
-
-    @Test("transport recovery disposition follows process and restart state", arguments: [
-        TransportRestartCase(
-            managedProcessPresent: true,
-            processIsRunning: true,
-            exitIntent: .running,
-            expected: .terminateForRestart
-        ),
-        TransportRestartCase(
-            managedProcessPresent: true,
-            processIsRunning: false,
-            exitIntent: .running,
-            expected: .awaitProcessTermination
-        ),
-        TransportRestartCase(
-            managedProcessPresent: false,
-            processIsRunning: false,
-            exitIntent: .running,
-            expected: .startImmediately
-        ),
-        TransportRestartCase(
-            managedProcessPresent: false,
-            processIsRunning: false,
-            exitIntent: .restartScheduled,
-            expected: .awaitScheduledRestart
-        ),
-        TransportRestartCase(
-            managedProcessPresent: true,
-            processIsRunning: true,
-            exitIntent: .restartScheduled,
-            expected: .awaitScheduledRestart
-        ),
-        TransportRestartCase(
-            managedProcessPresent: true,
-            processIsRunning: false,
-            exitIntent: .transportRestart,
-            expected: .awaitScheduledRestart
-        ),
-        TransportRestartCase(
-            managedProcessPresent: true,
-            processIsRunning: true,
-            exitIntent: .appShutdown,
-            expected: .rejectDuringShutdown
-        )
-    ])
-    func transportRecoveryDisposition(testCase: TransportRestartCase) {
-        let disposition = BEAMProcessManager.transportRestartDisposition(
-            managedProcessPresent: testCase.managedProcessPresent,
-            processIsRunning: testCase.processIsRunning,
-            exitIntent: testCase.exitIntent
-        )
-        #expect(disposition == testCase.expected)
-    }
-
-    @Test("user-confirmed transport restart replaces pipes even when termination exits zero")
-    func transportRestartIntentOverridesExitStatus() {
-        #expect(
-            BEAMProcessManager.terminationOutcome(
-                status: 0,
-                exitIntent: .transportRestart,
-                recentRestartCount: 3,
-                maxRestarts: 3
-            ) == .restart(delay: 0)
-        )
+        #expect(events == ["restart", "failed"])
+        #expect(manager.exitIntent != .restartScheduled)
     }
 
     @Test("approved quit claims nonzero process death before automatic restart")
@@ -648,15 +565,15 @@ struct BEAMProcessManagerTerminationTests {
         #expect(manager.exitIntent == .restartScheduled)
     }
 
-    @Test("clean exit routes to normal exit, not recovery")
-    @MainActor func cleanExitRoutesToNormalExit() {
+    @Test("an explicit editor quit routes to normal exit, not recovery")
+    @MainActor func editorQuitRoutesToNormalExit() {
         let manager = BEAMProcessManager()
         var recoveryPresented = false
         var normalExited = false
         manager.onCrash = { recoveryPresented = true }
         manager.onNormalExit = { normalExited = true }
 
-        manager.handleTermination(status: 0, reason: .exit)
+        manager.handleTermination(status: BEAMProcessManager.quitExitCode, reason: .exit)
 
         #expect(normalExited == true)
         #expect(recoveryPresented == false)
@@ -712,6 +629,84 @@ struct BEAMProcessManagerWatchdogTests {
         var iterator = exits.makeAsyncIterator()
         _ = await iterator.next()
         return process
+    }
+
+    @Test("post-frame Restart has a fresh deadline after each timeout and never overlaps a live child")
+    func boundedTransportRestart() async throws {
+        let clock = ManualClock()
+        let manager = BEAMProcessManager(clock: clock)
+        defer { manager.abortStartup() }
+        let core = try startUnresponsiveCore(manager)
+        let original = try #require(manager.process)
+        let (exits, exit) = AsyncStream<Int32>.makeStream()
+        manager.onTermination = { status in exit.yield(status); return false }
+        manager.onNormalExit = { Issue.record("The late clean exit was not a quit") }
+        var failures: [BEAMProcessManager.StartupFailure] = []
+        for attempt in 1...2 {
+            manager.restartAfterRecovery { failures.append($0) }
+            manager.restartAfterRecovery { _ in Issue.record("Duplicate request started another attempt") }
+            await clock.waitForSleepers(1)
+            let watchdog = try #require(manager.shutdownWatchdogTaskForTesting)
+            clock.advance(by: .seconds(3))
+            await watchdog.value
+            #expect(failures == Array(repeating: .previousCoreStopTimedOut, count: attempt))
+            #expect(manager.process === original)
+            #expect(manager.hasLiveProcess)
+            #expect(manager.exitIntent != .restartScheduled)
+        }
+        try core.release()
+        var observedExits = exits.makeAsyncIterator()
+        #expect(await observedExits.next() == 0)
+        #expect(manager.process == nil)
+        #expect(manager.exitIntent == .transportFailed)
+    }
+
+    @Test("a post-frame stop before the deadline reports a failed launch, not a scheduled replacement")
+    func postFrameExitBeforeDeadline() async throws {
+        try #require(!BEAMProcessManager.isBundleMode)
+        let clock = ManualClock()
+        let manager = BEAMProcessManager(clock: clock)
+        defer { manager.abortStartup() }
+        let core = try startUnresponsiveCore(manager)
+        let (results, report) = AsyncStream<BEAMProcessManager.StartupFailure>.makeStream()
+        manager.restartAfterRecovery { report.yield($0) }
+        await clock.waitForSleepers(1)
+        clock.advance(by: .milliseconds(2999))
+        try core.release()
+        var failures = results.makeAsyncIterator()
+        #expect(await failures.next() == .missingRelease)
+        #expect(clock.sleeperCount == 0)
+        #expect(manager.process == nil)
+        #expect(manager.exitIntent != .restartScheduled)
+    }
+
+    @Test("Quit preempts pending recovery and delayed crash replacement", arguments: [false, true])
+    func quitCancelsReplacement(delayed: Bool) async throws {
+        let clock = ManualClock()
+        let manager = BEAMProcessManager(clock: clock)
+        defer { manager.abortStartup() }
+        manager.onBEAMReady = { _, _ in Issue.record("Core relaunched after Quit") }
+        manager.onCrash = { Issue.record("Unexpected recovery after Quit") }
+        if delayed {
+            manager.handleTermination(status: 1, reason: .exit)
+            await clock.waitForSleepers(1)
+            manager.beginAppShutdown()
+        } else {
+            manager.onBEAMReady = nil
+            let core = try startUnresponsiveCore(manager)
+            let (results, report) = AsyncStream<Int32>.makeStream()
+            manager.onTermination = { status in report.yield(status); return false }
+            manager.restartAfterRecovery { _ in Issue.record("Stale replacement failure after Quit") }
+            await clock.waitForSleepers(1)
+            manager.beginAppShutdown()
+            try core.release()
+            var exits = results.makeAsyncIterator()
+            #expect(await exits.next() == 0)
+        }
+        clock.advance(by: .seconds(5))
+        #expect(clock.sleeperCount == 0)
+        #expect(manager.isShuttingDown)
+        #expect(manager.process == nil)
     }
 
     @Test("a genuinely unresponsive core times out exactly at the deadline and stays owned")
