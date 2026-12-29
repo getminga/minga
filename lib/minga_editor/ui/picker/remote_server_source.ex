@@ -9,6 +9,8 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   alias MingaEditor.Commands.RemoteCredentials
   alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.Effects.RemoteUpgrade
+  alias MingaEditor.Remote.HostDrift
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Item.Status
@@ -74,6 +76,13 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   @spec on_select(Item.t(), term()) :: term()
   def on_select(%Item{id: :local}, state), do: Agent.new_agent_session(state)
 
+  def on_select(%Item{id: {:remote, name}, meta: %{status: :upgrade_required}}, state) do
+    NoticeWorkflow.publish(
+      state,
+      "Run in a terminal: #{HostDrift.terminal_upgrade_command(name)}"
+    )
+  end
+
   def on_select(%Item{id: {:remote, server_name}}, state) do
     AgentSession.start_remote_session(state, server_name)
   end
@@ -99,11 +108,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   def actions(%Item{id: :local}), do: [{"Start agent session", :start_agent}]
 
   def actions(%Item{id: {:remote, _server_name}, meta: %{status: :upgrade_required}}) do
-    [
-      {"Upgrade remote host", :upgrade},
-      {"Send provider credentials…", :send_credentials},
-      {"Remove remote provider credential…", :remove_credentials}
-    ]
+    [{"Show terminal upgrade command", :show_upgrade_command}]
   end
 
   def actions(%Item{id: {:remote, _server_name}}) do
@@ -132,6 +137,13 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @impl true
   @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(
+        _action,
+        %Item{id: {:remote, _}, meta: %{status: :upgrade_required}} = item,
+        state
+      ),
+      do: on_select(item, state)
+
   def on_action(:start_agent, %Item{id: :local}, state), do: Agent.new_agent_session(state)
 
   def on_action(:start_agent, %Item{id: {:remote, server_name}}, state) do

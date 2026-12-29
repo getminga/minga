@@ -396,7 +396,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   defp upgrade_command(%{command: command}, _, _, _), do: command
 
   defp upgrade_command(nil, :upgrade_required, false, name),
-    do: "minga remote upgrade '" <> String.replace(name, "'", "'\"'\"'") <> "'"
+    do: MingaEditor.Remote.HostDrift.terminal_upgrade_command(name)
 
   defp upgrade_command(_, _, _, _), do: nil
 

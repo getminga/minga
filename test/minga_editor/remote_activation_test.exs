@@ -79,7 +79,18 @@ defmodule MingaEditor.RemoteActivationTest do
           message: "expected the saved pane"
         )
 
-      remote = RemoteHosts.disconnected(state)
+      assert RemoteHosts.disconnected(state)
+      send_keys_sync(editor, "q")
+      closed = Minga.Test.Call.state(editor.editor)
+
+      assert is_nil(
+               MingaEditor.State.Windows.find_conversation(closed.workspace.windows, "my-session")
+             )
+
+      send_keys_sync(editor, "<Space>av")
+      reopened = Minga.Test.Call.state(editor.editor)
+      assert MingaEditor.State.Conversations.focused_id(reopened) == "my-session"
+      remote = RemoteHosts.disconnected(reopened)
       assert remote.endpoint == unquote(endpoint)
       assert remote.last_seen_event_id == 45
       refute_received :read_registry

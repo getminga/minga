@@ -95,10 +95,25 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
              label: "old-box",
              meta: %{status: :upgrade_required}
            }) == [
-             {"Upgrade remote host", :upgrade},
-             {"Send provider credentials…", :send_credentials},
-             {"Remove remote provider credential…", :remove_credentials}
+             {"Show terminal upgrade command", :show_upgrade_command}
            ]
+  end
+
+  test "selecting an incompatible host shows its quoted terminal command instead of starting work" do
+    state = Call.state(start_editor("hello").editor)
+    context = picker_context(state, %{nodes: [{"old'box", :old_box@lan, :upgrade_required}]})
+    [_local, item] = RemoteServerSource.candidates(context)
+    [{_, action}] = RemoteServerSource.actions(item)
+
+    for updated <- [
+          RemoteServerSource.on_select(item, state),
+          RemoteServerSource.on_action(action, item, state)
+        ] do
+      assert updated.shell_runtime.state.notice.message ==
+               ~s(Run in a terminal: minga remote upgrade 'old'"'"'box')
+
+      assert MapSet.size(updated.feedback.remote_upgrades_in_flight) == 0
+    end
   end
 
   test "on_action(:upgrade, ...) schedules upgrade and avoids duplicate concurrent runs" do

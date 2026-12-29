@@ -132,6 +132,66 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     end
   end
 
+  test "a confirmed connection keeps its grant across failed retries and resets backoff on success" do
+    caller = self()
+
+    entry = %{
+      name: "desk",
+      node: :"outage@activation.test",
+      cookie: :abcdefghijklmnopqrstuvwxyz123456
+    }
+
+    registry = start_events_registry()
+    Events.subscribe(:node_connected, registry)
+
+    dial = fn _ ->
+      send(caller, {:dialing, self()})
+
+      receive do
+        {:finish, result} -> result
+      end
+    end
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [entry],
+         events_registry: registry,
+         set_cookie_fun: fn _, _ -> true end,
+         connect_fun: dial,
+         disconnect_fun: fn _ -> send(caller, :closed) end}
+      )
+
+    connect(manager)
+    assert_receive {:dialing, first}
+    send(first, {:finish, true})
+    assert_receive {:remote_hosts, :dial, {:connected, %{revision: revision} = live}}
+    send(manager, {:peer_result, live.name, live.attempt, :nodedown})
+    assert_receive :closed
+
+    for result <- [false, false, true] do
+      assert_receive {:remote_hosts, :changed,
+                      {:ok, [%{status: :reconnecting, revision: ^revision} = retry]}}
+
+      send(manager, {:retry, retry.name, retry.attempt})
+      assert_receive {:dialing, next}
+      send(next, {:finish, result})
+    end
+
+    assert_receive {:minga_event, :node_connected,
+                    %NodeConnectedEvent{resumed: %{revision: ^revision} = resumed}}
+
+    assert ConnectionManager.current?(resumed)
+    send(manager, {:peer_result, resumed.name, resumed.attempt, :nodedown})
+    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+    assert Process.read_timer(retry_timer(manager, "desk")) <= ConnectionManager.backoff_ms(0)
+    ConnectionManager.disconnect(live, manager)
+    send(manager, {:retry, retry.name, retry.attempt})
+    assert is_nil(retry_timer(manager, "desk"))
+    refute_received {:dialing, _}
+  end
+
   test "Cancel from Reconnecting crosses the retry timer but not a fresh Connect" do
     caller = self()
 

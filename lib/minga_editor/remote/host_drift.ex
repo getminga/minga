@@ -16,6 +16,11 @@ defmodule MingaEditor.Remote.HostDrift do
   alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Picker.RemoteServerSource
 
+  @doc "Terminal upgrade guidance for an incompatible host whose distribution lease has closed."
+  @spec terminal_upgrade_command(String.t()) :: String.t()
+  def terminal_upgrade_command(name),
+    do: "minga remote upgrade '" <> String.replace(name, "'", "'\"'\"'") <> "'"
+
   @doc "Seeds initial host compatibility state and schedules version checks for hosts already known to `ConnectionManager` at editor boot."
   @spec sync_initial(EditorState.t()) :: EditorState.t()
   def sync_initial(%EditorState{} = state) do

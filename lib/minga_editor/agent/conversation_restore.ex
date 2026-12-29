@@ -110,7 +110,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     case Conversations.fetch(state, id) do
       {:ok,
        %{remote_session: %RemoteSession{server_name: ^server, connection_status: :disconnected}}} ->
-        ConversationWorkflow.activate(state, id, :remote_snapshot)
+        ConversationWorkflow.open(state, id, :remote_snapshot)
 
       _ ->
         schedule_selection(state, key, call, source)

@@ -64,6 +64,7 @@ defmodule Minga.Distribution.ConnectionManager do
           lease: pid() | nil,
           timer: reference() | nil,
           retry_timer: reference() | nil,
+          retry_count: non_neg_integer(),
           capabilities: WorkerCapabilities.t() | nil,
           previous_attempt: reference() | nil,
           confirmed?: boolean(),
@@ -756,6 +757,7 @@ defmodule Minga.Distribution.ConnectionManager do
       lease: nil,
       timer: nil,
       retry_timer: nil,
+      retry_count: 0,
       capabilities: nil,
       confirmed?: false,
       pending: MapSet.new(),
@@ -819,7 +821,16 @@ defmodule Minga.Distribution.ConnectionManager do
 
   defp finish(state, name, host, {:connected, caps}) do
     Process.cancel_timer(host.timer)
-    ready = %{host | status: :connected, capabilities: caps, timer: nil, waiting: []}
+
+    ready = %{
+      host
+      | status: :connected,
+        capabilities: caps,
+        timer: nil,
+        waiting: [],
+        retry_count: 0
+    }
+
     online = Enum.reduce(host.waiting, ready, &remember/2)
 
     Minga.Events.broadcast(
@@ -853,6 +864,12 @@ defmodule Minga.Distribution.ConnectionManager do
     failed(state, name, host, :upgrade_required, :upgrade_required)
   end
 
+  # Only transport failures on an already authorized retry are transient.
+  # Changed registry entries, Safe Mode and failed compatibility checks end it.
+  defp finish(state, name, %{confirmed?: true} = host, {:error, reason})
+       when reason in [:unreachable, :timeout, :busy, {:erpc, :noconnection}, {:erpc, :timeout}],
+       do: schedule_retry(state, name, host, reason)
+
   defp finish(state, name, host, {:error, reason}), do: failed(state, name, host, :failed, reason)
 
   defp failed(state, name, host, status, reason) do
@@ -870,13 +887,24 @@ defmodule Minga.Distribution.ConnectionManager do
   defp lost(state, name, %{confirmed?: false} = host),
     do: failed(state, name, host, :failed, :unreachable)
 
-  defp lost(state, name, host) do
+  defp lost(state, name, host), do: schedule_retry(state, name, host, :nodedown)
+
+  defp schedule_retry(state, name, host, reason) do
     # An automatic retry is a new dial, not new consent. A Disconnect
     # clicked on the last live row must still withdraw this same grant.
-    retry = %{new_host(host) | revision: host.revision}
-    retire(state, name, host, :nodedown, retry.revision)
-    timer = Process.send_after(self(), {:retry, name, retry.attempt}, backoff_ms(0))
-    publish(state, name, %{retry | status: :reconnecting, retry_timer: timer, confirmed?: true})
+    retire(state, name, host, reason, host.revision)
+    retry = new_host(host)
+    delay = backoff_ms(host.retry_count)
+    timer = Process.send_after(self(), {:retry, name, retry.attempt}, delay)
+
+    publish(state, name, %{
+      retry
+      | status: :reconnecting,
+        revision: host.revision,
+        confirmed?: true,
+        retry_timer: timer,
+        retry_count: host.retry_count + 1
+    })
   end
 
   defp retire(state, name, host, reason, retry_revision \\ nil) do
