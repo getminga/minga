@@ -194,6 +194,67 @@ defmodule Minga.Help.SearchTest do
     refute Enum.any?(hits, &(&1["context"] == "extension"))
   end
 
+  test "plain-language extension queries resolve to the local extension starter", %{
+    reference: reference
+  } do
+    for query <- [
+          "create an extension",
+          "extensions",
+          "write a local extension",
+          "how do I build an extension?",
+          "load an extension from path",
+          "create an extension without restarting Minga"
+        ] do
+      assert {:entry, %{"id" => "Minga.Config.extension/2"} = entry} =
+               Search.query(reference, query, 3),
+             query
+
+      assert entry["examples"]["first_extension"] =~ "defmodule MingaHello"
+      assert entry["markdown"] =~ "~/code/minga_hello/extension.ex"
+      assert entry["markdown"] =~ ~s(extension :minga_hello, path: "~/code/minga_hello")
+    end
+
+    assert Search.query(reference, "Minga.Config.extension/9", 3) == :not_found
+  end
+
+  test "rich-reply extension queries distinguish separate surfaces from unsupported inline widgets",
+       %{reference: reference} do
+    for query <- [
+          "build an extension that adds images, graphs, and interactive elements to assistant replies",
+          "inject a graph into an assistant reply",
+          "add interactive widgets to chat responses",
+          "render charts inside agent messages",
+          "put an interactive chart in an assistant's reply"
+        ] do
+      assert {:unsupported, reason} = Search.query(reference, query, 3), query
+      assert reason =~ "assistant reply"
+      assert reason =~ "restarting Minga will not add that hook"
+      assert reason =~ "without a Minga source checkout"
+      assert reason =~ "Minga.Extension.Panel"
+      assert reason =~ "MingaEditor.Extension.Sidebar"
+      assert reason =~ "MingaEditor.Extension.VirtualBuffer"
+      assert reason =~ "MingaEditor.Extension.Picker"
+      assert reason =~ "Minga.Config.extension/2"
+      assert reason =~ "ADR-0003"
+      assert reason =~ "read-only"
+    end
+
+    for query <- [
+          "show charts in an extension picker for assistant messages",
+          "show charts in an extension picker next to assistant messages."
+        ] do
+      assert {:matches, [%{"id" => @extension_picker} | _]} = Search.query(reference, query, 3),
+             query
+    end
+
+    for query <- [
+          "how do I attach images to chat messages?",
+          "How do I paste an image into a chat message?"
+        ] do
+      refute match?({:unsupported, _}, Search.query(reference, query, 3)), query
+    end
+  end
+
   test "stable IDs break ties and prose fragments cannot cross fields" do
     version = to_string(Application.spec(:minga, :vsn))
     payload = Application.app_dir(:minga, "ebin") |> Builder.build!(version) |> JSON.decode!()

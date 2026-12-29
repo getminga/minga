@@ -27,6 +27,8 @@ defmodule Minga.Help.Search do
             integer(), String.t()}
 
   @unsupported "Config command findings can point to locations in the one buffer the command read."
+  @extension_entry "Minga.Config.extension/2"
+  @inline_reply_unsupported "This build does not support injecting images, graphs, or interactive widgets into a specific assistant reply; restarting Minga will not add that hook. You can still build a separate local extension without a Minga source checkout using `Minga.Extension.Panel`, `MingaEditor.Extension.Sidebar`, `MingaEditor.Extension.VirtualBuffer`, or `MingaEditor.Extension.Picker`. Look up `Minga.Config.extension/2` for a minimal local extension starter. Authoring source in scratch does not activate it, activating new or changed extension code requires restarting Minga rather than reloading config (ADR-0003), and Help is read-only and grants no permission to install or execute code."
 
   @doc """
   Finds an exact supported operation or the best supported matches up to the requested limit.
@@ -98,7 +100,16 @@ defmodule Minga.Help.Search do
     terms = task_terms(words, text)
 
     cond do
-      terms == [] or qualified_name?(text) ->
+      qualified_name?(text) ->
+        :not_found
+
+      requests_inline_reply_widget?(words) ->
+        {:unsupported, @inline_reply_unsupported}
+
+      extension_authoring_query?(words, terms) ->
+        extension_entry(reference)
+
+      terms == [] ->
         :not_found
 
       context == :config and requests_cross_file_publication?(words) ->
@@ -202,6 +213,103 @@ defmodule Minga.Help.Search do
 
     multiple_files? and publication_request?(words)
   end
+
+  @spec extension_entry(Reference.t()) :: result()
+  defp extension_entry(reference) do
+    case Reference.lookup(reference, @extension_entry) do
+      {:ok, entry} -> {:entry, entry}
+      :not_found -> :not_found
+    end
+  end
+
+  @spec extension_authoring_query?([String.t()], [String.t()]) :: boolean()
+  defp extension_authoring_query?(words, terms) do
+    mentions_extension? = Enum.any?(words, &(&1 in ["extension", "extensions"]))
+
+    only_extension_topic? =
+      Enum.all?(
+        terms,
+        &(&1 in ~w(author build define first load local minimal path starter write))
+      )
+
+    mentions_extension? and only_extension_topic?
+  end
+
+  @spec requests_inline_reply_widget?([String.t()]) :: boolean()
+  defp requests_inline_reply_widget?(words) do
+    rich_content? =
+      Enum.any?(
+        words,
+        &(&1 in ~w(chart charts diagram diagrams graph graphs image images interactive plot plots widget widgets))
+      )
+
+    rich_content? and not composer_attachment?(words) and targets_reply_body?(words)
+  end
+
+  @spec composer_attachment?([String.t()]) :: boolean()
+  defp composer_attachment?(words) do
+    Enum.any?(
+      words,
+      &(&1 in ~w(attach attached attaching drop dropped dropping paste pasted pasting upload uploaded uploading))
+    ) and
+      not Enum.any?(words, &(&1 in ~w(assistant assistants reply replies response responses)))
+  end
+
+  @spec targets_reply_body?([String.t()]) :: boolean()
+  defp targets_reply_body?(words) do
+    speakers = ~w(assistant assistants agent agents chat)
+    nouns = ~w(message messages reply replies response responses transcript)
+    prepositions = ~w(in inside into onto to within)
+    determiners = ~w(a an each every individual specific that the this)
+    relational_to_prefix = ~w(according adjacent close compared due near next relative up)
+
+    targets_reply_body?(
+      nil,
+      words,
+      prepositions,
+      determiners,
+      relational_to_prefix,
+      speakers,
+      nouns
+    )
+  end
+
+  @spec targets_reply_body?(
+          String.t() | nil,
+          [String.t()],
+          [String.t()],
+          [String.t()],
+          [String.t()],
+          [String.t()],
+          [String.t()]
+        ) :: boolean()
+  defp targets_reply_body?(
+         prev,
+         [prep | rest],
+         prepositions,
+         determiners,
+         prefixes,
+         speakers,
+         nouns
+       ) do
+    relational_to? = prep == "to" and prev in prefixes
+
+    if prep in prepositions and not relational_to? and
+         reply_phrase?(Enum.drop_while(rest, &(&1 in determiners)), speakers, nouns) do
+      true
+    else
+      targets_reply_body?(prep, rest, prepositions, determiners, prefixes, speakers, nouns)
+    end
+  end
+
+  defp targets_reply_body?(_prev, [], _prepositions, _determiners, _prefixes, _speakers, _nouns),
+    do: false
+
+  @spec reply_phrase?([String.t()], [String.t()], [String.t()]) :: boolean()
+  defp reply_phrase?([speaker, noun | _rest], speakers, nouns),
+    do: speaker in speakers and noun in nouns
+
+  defp reply_phrase?(_words, _speakers, _nouns), do: false
 
   @spec publication_request?([String.t()]) :: boolean()
   defp publication_request?(words) do

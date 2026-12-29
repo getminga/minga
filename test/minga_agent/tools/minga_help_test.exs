@@ -86,6 +86,79 @@ defmodule MingaAgent.Tools.MingaHelpTest do
     refute text =~ "Restart Minga"
   end
 
+  test "scratch/static Help returns the version-matched minimal local extension starter and stays bounded" do
+    assert {:ok, reference} = Reference.load()
+    assert {:ok, entry} = Reference.lookup(reference, "Minga.Config.extension/2")
+    context = Context.new(project_root: nil)
+
+    for query <- ["create an extension", "extensions", "Minga.Config.extension/2"] do
+      assert {:ok, %{"status" => "entry", "text" => text}} = answer(query)
+
+      assert {:ok, ^text} =
+               Executor.execute(
+                 "minga_help",
+                 %{"query" => query},
+                 MingaAgent.Tool.Registry,
+                 :plan,
+                 tool_context: context
+               )
+
+      assert text =~ "Minga host, build " <> Reference.build(reference)
+      assert text =~ "No attached editor pane is available to inspect."
+      assert text =~ fenced_example(entry["examples"]["first_extension"])
+      assert text =~ "~/code/minga_hello/extension.ex"
+      assert text =~ ~s(extension :minga_hello, path: "~/code/minga_hello")
+      assert text =~ "SPC o h"
+      assert text =~ "SPC b m"
+      assert text =~ "Writing source in scratch does not load or activate it."
+      assert text =~ "configuration reload alone does not do it (ADR-0003)"
+      assert text =~ "Help is read-only and does not grant permission to install or execute code."
+      assert String.valid?(text)
+      assert byte_size(text) <= 2_048
+      refute text =~ "More Help:"
+    end
+
+    assert {:ok, %{"status" => "entry", "text" => example}} =
+             answer("Minga.Config.extension/2#example")
+
+    assert example =~ fenced_example(entry["examples"]["first_extension"])
+    assert byte_size(example) <= 2_048
+  end
+
+  test "scratch/static Help explains unsupported inline reply widgets while offering separate surfaces" do
+    assert {:ok, reference} = Reference.load()
+    context = Context.new(project_root: nil)
+
+    query =
+      "build an extension that adds images, graphs, and interactive elements to assistant replies"
+
+    assert {:ok, %{"status" => "unsupported", "text" => text}} = answer(query)
+
+    assert {:ok, ^text} =
+             Executor.execute(
+               "minga_help",
+               %{"query" => query},
+               MingaAgent.Tool.Registry,
+               :plan,
+               tool_context: context
+             )
+
+    assert text =~ "Minga host, build " <> Reference.build(reference)
+    assert text =~ "No attached editor pane is available to inspect."
+    assert text =~ "does not support injecting images, graphs, or interactive widgets"
+    assert text =~ "restarting Minga will not add that hook"
+    assert text =~ "without a Minga source checkout"
+    assert text =~ "Minga.Extension.Panel"
+    assert text =~ "MingaEditor.Extension.Sidebar"
+    assert text =~ "MingaEditor.Extension.VirtualBuffer"
+    assert text =~ "MingaEditor.Extension.Picker"
+    assert text =~ "Minga.Config.extension/2"
+    assert text =~ "ADR-0003"
+    assert text =~ "read-only"
+    assert String.valid?(text)
+    assert byte_size(text) <= 2_048
+  end
+
   test "independent intent queries keep the first three supported Help rows in order" do
     assert {:ok, reference} = Reference.load()
 
