@@ -1,0 +1,571 @@
+//! Drag-and-drop handling and local drag feedback for the GTK4 agent conversation (#5300).
+//!
+//! Matches macOS `ConversationDropState.swift` and `ConversationDropOverlay.swift`:
+//! - Outlines ONLY the conversation (never editor panes beside or behind it) using GTK's
+//!   `:drop(active)` CSS state and theme classes (`@minga_focus` / `@minga_failure`).
+//! - Shows the caption pill at the composer's top edge ("Drop to attach shot.png",
+//!   "Drop to attach 2 images", "Attach 2 · skip 1", or error "Can't attach notes.txt · PNG, JPEG, GIF or WebP only").
+//! - Accepts both local file lists (`gdk::FileList` / `text/uri-list` -> `drop_files`) and raw
+//!   image data without a backing file (`image/png`, `image/webp`, `image/gif`, `image/jpeg`,
+//!   `gdk::Texture` -> `drop_image_data`, capped at 5 MB).
+//! - Flashes the outline once in the error colour when `gui_drop_result` reports `Refused`
+//!   (instant solid 300 ms flash when `gtk-enable-animations` is false) and announces the result
+//!   via GTK accessibility.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+use gtk4 as gtk;
+use minga_wire::hand::gui_drop_result::{DropOutcome, GuiDropResult};
+use minga_wire::outbound::MAX_DROP_IMAGE_BYTES;
+
+use crate::style::{self, metrics};
+
+/// Supported image file extensions (case-insensitive), matching macOS `DroppedFileCandidate.imageExtensions`.
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// Supported raw image MIME types in preference order (lossless / native formats first).
+pub const RAW_IMAGE_MIMES: [&str; 4] = ["image/png", "image/webp", "image/gif", "image/jpeg"];
+
+/// One dragged item as the drop preview judges it before release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DroppedCandidate {
+    pub name: Option<String>,
+    pub is_image: bool,
+}
+
+impl DroppedCandidate {
+    pub fn from_path(path: &Path) -> Self {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let is_image = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(is_image_extension);
+        Self { name, is_image }
+    }
+
+    pub fn raw_image(suggested_name: Option<String>) -> Self {
+        Self {
+            name: suggested_name.filter(|s| !s.is_empty()),
+            is_image: true,
+        }
+    }
+}
+
+/// Whether `ext` is one of the image file extensions the composer attaches.
+pub fn is_image_extension(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    IMAGE_EXTENSIONS.contains(&lower.as_str())
+}
+
+/// Whether `mime` is a raw image MIME type accepted by `drop_image_data`.
+pub fn is_image_mime(mime: &str) -> bool {
+    let lower = mime.to_ascii_lowercase();
+    RAW_IMAGE_MIMES.contains(&lower.as_str())
+}
+
+/// Extracts a clean filename from a `http://` / `https://` / `file://` URI, if present.
+pub fn suggested_name_from_uri(uri: &str) -> Option<String> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let last = without_query.rsplit('/').next().unwrap_or("");
+    let clean = last.trim();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+/// Formats a byte count in megabytes for size-cap refusal announcements (`"7.2 MB"`).
+pub fn format_megabytes(bytes: usize) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// Outcome of judging dragged items over the conversation before release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropVerdict {
+    /// Every item attaches.
+    Attach,
+    /// Some items attach and the rest are skipped.
+    Mixed,
+    /// Nothing attaches; releasing does nothing.
+    Refused,
+}
+
+/// Preview state rendered on the conversation drag overlay (`ConversationDropPreview` on macOS).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationDropPreview {
+    pub verdict: DropVerdict,
+    pub caption: String,
+    pub reason: String,
+}
+
+impl ConversationDropPreview {
+    pub fn from_candidates(candidates: &[DroppedCandidate]) -> Self {
+        let images: Vec<&DroppedCandidate> = candidates.iter().filter(|c| c.is_image).collect();
+        let skipped = candidates.len().saturating_sub(images.len());
+        if images.is_empty() {
+            let subject = if candidates.len() == 1 {
+                candidates[0]
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "this file".to_string())
+            } else {
+                format!("{} files", candidates.len())
+            };
+            Self {
+                verdict: DropVerdict::Refused,
+                caption: format!("Can't attach {subject}"),
+                reason: "\u{00b7} PNG, JPEG, GIF or WebP only".to_string(),
+            }
+        } else if skipped > 0 {
+            Self {
+                verdict: DropVerdict::Mixed,
+                caption: format!("Attach {}", images.len()),
+                reason: format!("\u{00b7} skip {skipped}"),
+            }
+        } else if images.len() == 1 {
+            let name = images[0]
+                .name
+                .clone()
+                .unwrap_or_else(|| "1 image".to_string());
+            Self {
+                verdict: DropVerdict::Attach,
+                caption: format!("Drop to attach {name}"),
+                reason: String::new(),
+            }
+        } else {
+            Self {
+                verdict: DropVerdict::Attach,
+                caption: format!("Drop to attach {} images", images.len()),
+                reason: String::new(),
+            }
+        }
+    }
+
+    pub fn from_paths<P: AsRef<Path>>(paths: &[P]) -> Self {
+        let candidates: Vec<DroppedCandidate> = paths
+            .iter()
+            .map(|p| DroppedCandidate::from_path(p.as_ref()))
+            .collect();
+        Self::from_candidates(&candidates)
+    }
+
+    pub fn raw_image(suggested_name: Option<String>) -> Self {
+        Self::from_candidates(&[DroppedCandidate::raw_image(suggested_name)])
+    }
+
+    pub fn attaches_anything(&self) -> bool {
+        self.verdict != DropVerdict::Refused
+    }
+}
+
+/// Visual drag feedback overlay mounted ONLY inside `AgentChatSurface`:
+/// - `outline_box`: 2 px inset border over the conversation body (never editor panes).
+/// - `caption_pill`: floating capsule at the composer's top edge.
+pub struct ConversationDropOverlay {
+    outline_box: gtk::Box,
+    caption_pill: gtk::Box,
+    caption_icon: gtk::Image,
+    caption_label: gtk::Label,
+    reason_label: gtk::Label,
+    state: Rc<RefCell<OverlayState>>,
+}
+
+#[derive(Default)]
+struct OverlayState {
+    preview: Option<ConversationDropPreview>,
+    flash_timer: Option<glib::SourceId>,
+    flashing: bool,
+    acceptable_drops: HashSet<u32>,
+    next_drop_id: u32,
+}
+
+impl ConversationDropOverlay {
+    pub fn new() -> Self {
+        let outline_box = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .can_target(false)
+            .focusable(false)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-drop-outline"])
+            .build();
+
+        let caption_pill = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::End)
+            .margin_bottom(metrics::spacing::SM as i32)
+            .can_target(false)
+            .focusable(false)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-drop-caption"])
+            .build();
+
+        let caption_icon = gtk::Image::builder()
+            .icon_name("image-x-generic-symbolic")
+            .pixel_size(12)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-muted"])
+            .build();
+        let caption_label = gtk::Label::builder()
+            .single_line_mode(true)
+            .css_classes(["minga-text-body"])
+            .build();
+        let reason_label = gtk::Label::builder()
+            .single_line_mode(true)
+            .visible(false)
+            .css_classes(["minga-text-body", "minga-muted"])
+            .build();
+        caption_pill.append(&caption_icon);
+        caption_pill.append(&caption_label);
+        caption_pill.append(&reason_label);
+
+        Self {
+            outline_box,
+            caption_pill,
+            caption_icon,
+            caption_label,
+            reason_label,
+            state: Rc::new(RefCell::new(OverlayState::default())),
+        }
+    }
+
+    /// Overlay box spanning the entire conversation split (mount on `AgentChatSurface`'s outer overlay).
+    pub fn outline_widget(&self) -> &gtk::Box {
+        &self.outline_box
+    }
+
+    /// Caption pill positioned directly above the composer's top edge (mount on `upper_overlay`).
+    pub fn caption_widget(&self) -> &gtk::Box {
+        &self.caption_pill
+    }
+
+    /// Allocates the next nonzero `drop_id` and records whether the preview considered it acceptable.
+    pub fn next_drop_id(&self, acceptable: bool) -> u32 {
+        let mut state = self.state.borrow_mut();
+        state.next_drop_id = state.next_drop_id.wrapping_add(1).max(1);
+        let id = state.next_drop_id;
+        if acceptable {
+            state.acceptable_drops.insert(id);
+        }
+        id
+    }
+
+    /// Current drag preview, if any.
+    pub fn preview(&self) -> Option<ConversationDropPreview> {
+        self.state.borrow().preview.clone()
+    }
+
+    /// Whether the error refusal flash is currently visible.
+    pub fn is_flashing(&self) -> bool {
+        self.state.borrow().flashing
+    }
+
+    /// Shows or updates the drag preview outline and caption.
+    pub fn show(&self, preview: ConversationDropPreview) {
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(timer) = state.flash_timer.take() {
+                timer.remove();
+            }
+            state.flashing = false;
+            if state.preview.as_ref() == Some(&preview) {
+                return;
+            }
+            state.preview = Some(preview.clone());
+        }
+        self.outline_box.remove_css_class("minga-drop-flash");
+        if preview.attaches_anything() {
+            self.outline_box
+                .remove_css_class("minga-drop-outline-error");
+            self.caption_pill
+                .remove_css_class("minga-drop-caption-error");
+            self.caption_icon.set_visible(true);
+        } else {
+            self.outline_box.add_css_class("minga-drop-outline-error");
+            self.caption_pill.add_css_class("minga-drop-caption-error");
+            self.caption_icon.set_visible(false);
+        }
+        self.caption_label.set_label(&preview.caption);
+        if preview.reason.is_empty() {
+            self.reason_label.set_label("");
+            self.reason_label.set_visible(false);
+        } else {
+            self.reason_label.set_label(&preview.reason);
+            self.reason_label.set_visible(true);
+        }
+        self.outline_box.set_visible(true);
+        self.caption_pill.set_visible(true);
+    }
+
+    /// Clears the active drag preview outline and caption.
+    pub fn clear(&self) {
+        let had = self.state.borrow_mut().preview.take().is_some();
+        if had {
+            self.caption_pill.set_visible(false);
+            if !self.state.borrow().flashing {
+                self.outline_box.set_visible(false);
+                self.outline_box
+                    .remove_css_class("minga-drop-outline-error");
+            }
+        }
+    }
+
+    /// Flashes the conversation outline once in the error colour (`ConversationDropOverlay.runRefusalFlash`).
+    /// When `gtk-enable-animations` is false (Reduce Motion), shows a steady outline with no CSS animation for 300 ms.
+    pub fn flash_refusal(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(timer) = state.flash_timer.take() {
+                timer.remove();
+            }
+            state.flashing = true;
+        }
+        self.outline_box.add_css_class("minga-drop-outline-error");
+        let reduced = style::reduce_motion();
+        if reduced {
+            self.outline_box.remove_css_class("minga-drop-flash");
+        } else {
+            self.outline_box.remove_css_class("minga-drop-flash");
+            self.outline_box.add_css_class("minga-drop-flash");
+        }
+        self.outline_box.set_visible(true);
+
+        let duration = if reduced {
+            Duration::from_millis(300)
+        } else {
+            Duration::from_millis(360)
+        };
+        let outline_weak = self.outline_box.downgrade();
+        let state_ref = Rc::clone(&self.state);
+        let timer = glib::timeout_add_local_once(duration, move || {
+            let mut st = state_ref.borrow_mut();
+            st.flash_timer = None;
+            st.flashing = false;
+            let keep_preview = st.preview.is_some();
+            drop(st);
+            if let Some(outline) = outline_weak.upgrade() {
+                outline.remove_css_class("minga-drop-flash");
+                if !keep_preview {
+                    outline.remove_css_class("minga-drop-outline-error");
+                    outline.set_visible(false);
+                }
+            }
+        });
+        self.state.borrow_mut().flash_timer = Some(timer);
+    }
+
+    /// Handles `Effect::DropResult`: flashes on unexpected refusal and announces the BEAM's sentence via Orca.
+    pub fn handle_drop_result(
+        &self,
+        announce_widget: &(impl IsA<gtk::Widget> + IsA<gtk::Accessible>),
+        result: &GuiDropResult,
+    ) {
+        let was_acceptable = self
+            .state
+            .borrow_mut()
+            .acceptable_drops
+            .remove(&result.drop_id);
+        if was_acceptable && result.outcome == DropOutcome::Refused {
+            self.flash_refusal();
+        }
+        let text = crate::editor::columns::checked_text(&result.announcement);
+        if !text.is_empty() {
+            announce_widget.announce(text.as_ref(), gtk::AccessibleAnnouncementPriority::High);
+        }
+    }
+
+    /// Clears pending drop state on reconnect.
+    pub fn reset(&self) {
+        self.clear();
+        let mut state = self.state.borrow_mut();
+        if let Some(timer) = state.flash_timer.take() {
+            timer.remove();
+        }
+        state.flashing = false;
+        state.acceptable_drops.clear();
+        self.outline_box.remove_css_class("minga-drop-flash");
+        self.outline_box
+            .remove_css_class("minga-drop-outline-error");
+        self.outline_box.set_visible(false);
+    }
+}
+
+impl Default for ConversationDropOverlay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Builds the `gdk::ContentFormats` accepted by the conversation drop target:
+/// `gdk::FileList`, `text/uri-list`, raw PNG/WebP/GIF/JPEG MIME types, and `gdk::Texture`.
+pub fn conversation_drop_formats() -> gdk::ContentFormats {
+    let mut builder = gdk::ContentFormatsBuilder::new()
+        .add_type(gdk::FileList::static_type())
+        .add_mime_type("text/uri-list");
+    for mime in RAW_IMAGE_MIMES {
+        builder = builder.add_mime_type(mime);
+    }
+    builder = builder.add_type(gdk::Texture::static_type());
+    builder.build()
+}
+
+/// Picks the best raw image MIME type offered by `formats`, in preference order.
+pub fn preferred_raw_image_mime(formats: &gdk::ContentFormats) -> Option<&'static str> {
+    RAW_IMAGE_MIMES
+        .iter()
+        .copied()
+        .find(|mime| formats.contain_mime_type(mime))
+}
+
+/// Reads up to `MAX_DROP_IMAGE_BYTES + 1` bytes asynchronously from `stream` without blocking the GTK main loop.
+pub fn read_stream_capped(
+    stream: gio::InputStream,
+    on_done: impl FnOnce(Result<Vec<u8>, glib::Error>) + 'static,
+) {
+    let cap = MAX_DROP_IMAGE_BYTES + 1;
+    let buf = Rc::new(RefCell::new(Vec::<u8>::new()));
+    let cb = Rc::new(RefCell::new(Some(on_done)));
+    read_next_chunk(stream, cap, buf, cb);
+}
+
+fn read_next_chunk<F: FnOnce(Result<Vec<u8>, glib::Error>) + 'static>(
+    stream: gio::InputStream,
+    cap: usize,
+    buf: Rc<RefCell<Vec<u8>>>,
+    cb: Rc<RefCell<Option<F>>>,
+) {
+    let remaining = cap.saturating_sub(buf.borrow().len());
+    if remaining == 0 {
+        if let Some(done) = cb.borrow_mut().take() {
+            done(Ok(std::mem::take(&mut *buf.borrow_mut())));
+        }
+        return;
+    }
+    let chunk_size = remaining.min(64 * 1024);
+    let stream_next = stream.clone();
+    stream.read_bytes_async(
+        chunk_size,
+        glib::Priority::DEFAULT,
+        None::<&gio::Cancellable>,
+        move |res| match res {
+            Ok(bytes) => {
+                if bytes.is_empty() {
+                    if let Some(done) = cb.borrow_mut().take() {
+                        done(Ok(std::mem::take(&mut *buf.borrow_mut())));
+                    }
+                    return;
+                }
+                buf.borrow_mut().extend_from_slice(bytes.as_ref());
+                if buf.borrow().len() >= cap {
+                    if let Some(done) = cb.borrow_mut().take() {
+                        done(Ok(std::mem::take(&mut *buf.borrow_mut())));
+                    }
+                } else {
+                    read_next_chunk(stream_next, cap, buf, cb);
+                }
+            }
+            Err(err) => {
+                if let Some(done) = cb.borrow_mut().take() {
+                    done(Err(err));
+                }
+            }
+        },
+    );
+}
+
+/// Checks whether `raw` fits within the 5 MB raw image drop limit, returning a user-facing refusal sentence if not.
+pub fn validate_raw_image_bytes(data: &[u8], suggested_name: &str) -> Result<(), String> {
+    if data.is_empty() {
+        return Err("Not attached: dropped image data is empty".to_string());
+    }
+    if data.len() > MAX_DROP_IMAGE_BYTES {
+        let name = if suggested_name.is_empty() {
+            "image"
+        } else {
+            suggested_name
+        };
+        return Err(format!(
+            "Not attached: {name} is {}, the limit is 5 MB",
+            format_megabytes(data.len())
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_captions_match_macos_for_single_multi_mixed_refused_and_raw() {
+        let single = ConversationDropPreview::from_paths(&["/tmp/shot.PNG"]);
+        assert_eq!(single.verdict, DropVerdict::Attach);
+        assert_eq!(single.caption, "Drop to attach shot.PNG");
+        assert!(single.reason.is_empty());
+
+        let multi = ConversationDropPreview::from_paths(&["/tmp/a.png", "/tmp/b.webp"]);
+        assert_eq!(multi.verdict, DropVerdict::Attach);
+        assert_eq!(multi.caption, "Drop to attach 2 images");
+
+        let mixed =
+            ConversationDropPreview::from_paths(&["/tmp/a.png", "/tmp/b.jpg", "/tmp/notes.txt"]);
+        assert_eq!(mixed.verdict, DropVerdict::Mixed);
+        assert_eq!(mixed.caption, "Attach 2");
+        assert_eq!(mixed.reason, "\u{00b7} skip 1");
+
+        let refused_one = ConversationDropPreview::from_paths(&["/tmp/notes.txt"]);
+        assert_eq!(refused_one.verdict, DropVerdict::Refused);
+        assert!(!refused_one.attaches_anything());
+        assert_eq!(refused_one.caption, "Can't attach notes.txt");
+        assert_eq!(refused_one.reason, "\u{00b7} PNG, JPEG, GIF or WebP only");
+
+        let refused_many = ConversationDropPreview::from_paths(&["/tmp/a.txt", "/tmp/b.pdf"]);
+        assert_eq!(refused_many.caption, "Can't attach 2 files");
+
+        let raw_unnamed = ConversationDropPreview::raw_image(None);
+        assert_eq!(raw_unnamed.verdict, DropVerdict::Attach);
+        assert_eq!(raw_unnamed.caption, "Drop to attach 1 image");
+
+        let raw_named = ConversationDropPreview::raw_image(Some("chart.png".into()));
+        assert_eq!(raw_named.caption, "Drop to attach chart.png");
+    }
+
+    #[test]
+    fn suggested_name_extracts_clean_filename_from_web_or_file_uri() {
+        assert_eq!(
+            suggested_name_from_uri("https://example.com/img/cat.png?v=2#top"),
+            Some("cat.png".into())
+        );
+        assert_eq!(suggested_name_from_uri("https://example.com/"), None);
+        assert_eq!(suggested_name_from_uri("   "), None);
+    }
+
+    #[test]
+    fn raw_image_size_validation_enforces_five_megabyte_cap() {
+        assert!(validate_raw_image_bytes(&[1, 2, 3], "a.png").is_ok());
+        assert!(validate_raw_image_bytes(&[], "a.png").is_err());
+        let oversized = vec![0u8; MAX_DROP_IMAGE_BYTES + 1];
+        let err = validate_raw_image_bytes(&oversized, "huge.png").unwrap_err();
+        assert!(err.contains("huge.png") && err.contains("5 MB"));
+    }
+}

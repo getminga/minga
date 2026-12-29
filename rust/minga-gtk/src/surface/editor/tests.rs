@@ -90,7 +90,7 @@ fn clicks_follow_the_drawn_frame_not_the_latest_commit() {
                     cell: view.cell_at(150.0, 1.0),
                     button: 1,
                     n_press: 1,
-                    modifiers: gtk::gdk::ModifierType::empty(),
+                    modifiers: gdk::ModifierType::empty(),
                 },
             );
         };

@@ -833,9 +833,23 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             target: match uint(v, "Target") {
                 0 => DropTarget::Text(text_position(v)),
                 1 => DropTarget::Transcript,
+                2 => DropTarget::Home(u64_of(v, "Offer")),
                 other => panic!("unknown drop Target {other}"),
             },
             paths: byte_list(v, "Paths"),
+        },
+        "drop_image_data" => GuiAction::DropImageData {
+            drop_id: u32_of(v, "DropID"),
+            target: match uint(v, "Target") {
+                0 => DropTarget::Text(text_position(v)),
+                1 => DropTarget::Transcript,
+                2 => DropTarget::Home(u64_of(v, "Offer")),
+                other => panic!("unknown drop Target {other}"),
+            },
+            media_type: bytes(v, "MediaType"),
+            suggested_name: bytes(v, "SuggestedName"),
+            source_label: bytes(v, "SourceLabel"),
+            data: bytes(v, "Data"),
         },
         "inline_object_action" => GuiAction::InlineObjectAction {
             object_id: u32_of(v, "ObjectID"),

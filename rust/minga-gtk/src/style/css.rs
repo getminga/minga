@@ -457,6 +457,10 @@ fn shell() -> String {
         "
 .minga-editor-area {{ background-color: @minga_surface; }}
 minga-editor:focus:focus-visible {{ outline: none; }}
+minga-editor.minga-editor-drop-active {{
+  outline: 2px solid @minga_focus;
+  outline-offset: -2px;
+}}
 .minga-fallback {{
   margin: {lg}px;
   padding: {panel}px {lg}px {panel}px {panel}px;
@@ -901,6 +905,92 @@ button.minga-completion-row.minga-completion-selected .minga-completion-detail {
 .minga-completion-popup:backdrop button.minga-completion-row.minga-completion-selected .minga-completion-detail {{ color: @minga_text_muted; }}
 .minga-completion-tag {{ color: @minga_text_muted; }}
 .minga-completion-note {{ min-height: {comp_row_h}px; padding: 0 {lg}px; color: @minga_text_muted; }}
+
+/* Conversation drag-and-drop overlay, image preview popover, and inline message image capsules. */
+.minga-agent-chat-overlay:drop(active) > .minga-agent-chat {{
+  box-shadow: inset 0 0 0 2px alpha(@minga_focus, 0.35);
+}}
+.minga-drop-outline {{
+  margin: {hairline}px;
+  border: 2px solid @minga_focus;
+  border-radius: {radius_lg}px;
+  background-color: alpha(@minga_focus, 0.06);
+}}
+.minga-drop-outline.minga-drop-outline-error {{
+  border-color: @minga_failure;
+  background-color: alpha(@minga_failure, 0.06);
+}}
+@keyframes minga-drop-refusal-flash {{
+  0% {{ opacity: 0.0; }}
+  11% {{ opacity: 1.0; }}
+  56% {{ opacity: 1.0; }}
+  100% {{ opacity: 0.0; }}
+}}
+.minga-drop-outline.minga-drop-flash {{
+  animation: minga-drop-refusal-flash 360ms ease-out forwards;
+}}
+.minga-drop-caption {{
+  padding: {xs}px {md}px;
+  border-radius: 999px;
+  background-color: @minga_surface_raised;
+  border: 1px solid @minga_focus;
+  color: @minga_text;
+}}
+.minga-drop-caption.minga-drop-caption-error {{
+  border-color: @minga_failure;
+}}
+
+popover.minga-image-preview-popover > contents {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border: 1px solid @minga_border;
+  border-radius: {radius_lg}px;
+  padding: {md}px {lg}px;
+  box-shadow: none;
+}}
+popover.minga-image-preview-popover.minga-image-preview-focused > contents {{
+  border-color: @minga_focus;
+}}
+.minga-image-preview-picture {{
+  border-radius: {radius_sm}px;
+}}
+button.minga-image-preview-action {{
+  min-height: 22px;
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: @minga_text;
+}}
+button.minga-image-preview-action:hover {{
+  background-color: alpha(@minga_focus, 0.14);
+}}
+button.minga-image-preview-action:focus {{
+  outline: 2px solid @minga_focus;
+  outline-offset: -2px;
+}}
+
+button.minga-message-image-capsule {{
+  min-height: 18px;
+  padding: 0 {sm}px;
+  border-radius: 999px;
+  background-color: mix(@minga_surface, @minga_text_muted, 0.28);
+  color: @minga_text;
+}}
+button.minga-message-image-capsule:hover {{
+  background-color: mix(@minga_surface, @minga_text_muted, 0.44);
+}}
+button.minga-message-image-capsule.minga-message-image-capsule-missing {{
+  background-color: alpha(@minga_border, 0.40);
+  color: @minga_text_muted;
+}}
+.minga-message-image-thumb {{
+  border-radius: {radius_sm}px;
+}}
+textview.minga-inline-message-view,
+textview.minga-inline-message-view text {{
+  background-color: transparent;
+  color: @minga_text;
+}}
 "
     )
 }

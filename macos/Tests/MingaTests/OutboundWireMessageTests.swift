@@ -33,7 +33,7 @@ struct OutboundWireMessageTests {
         case systemDidWake, systemWillUnmount, powerThermalState, commandCopy, commandCut, agentToolApproval, agentToolToggle
         case agentReadRetainedOutput, agentOpenTranscriptSource, agentFolderRecovery, agentComposerSubmit, agentComposerQueue
         case agentQueueAction, subagentPeek, agentQuestionAction, agentStopTurn, agentReviewOpen, agentContinueTurn, agentStartRemedy, executeCommand
-        case openFile, dropFiles, inlineObjectAction
+        case openFile, dropFiles, dropImageData, inlineObjectAction
         case spaceLeaderGesture, whichKeyPress
         case whichKeyBack, findPasteboardSearch, chatScrolledAwayFromBottom, chatReturnedToBottom, chatVisibleAnchor, scrollToLine, scrollToVisualRank
         case foldToggleAtLine, focusWindow, paneRowFit, configQuery, configUpdate, notificationDismiss, notificationAction
@@ -127,6 +127,7 @@ struct OutboundWireMessageTests {
             case .executeCommand: self = .executeCommand
             case .openFile: self = .openFile
             case .dropFiles: self = .dropFiles
+            case .dropImageData: self = .dropImageData
             case .inlineObjectAction: self = .inlineObjectAction
             case .spaceLeaderGesture: self = .spaceLeaderGesture
             case .whichKeyPress: self = .whichKeyPress
@@ -356,6 +357,36 @@ struct OutboundWireMessageTests {
         (.openFile(path: "/src/lib/café.ex"), .fixture("gui_action.open_file.typical")),
         (.dropFiles(dropID: 1, target: .text(textTarget), paths: ["/tmp/a λ.png", "/tmp/b.txt"]), .fixture("gui_action.drop_files.text_position")),
         (.dropFiles(dropID: UInt32.max, target: .agentTranscript, paths: ["/x"]), .fixture("gui_action.drop_files.transcript")),
+        (.dropImageData(
+            dropID: 1,
+            target: .text(textTarget),
+            image: DroppedImageData(
+                mediaType: "image/png",
+                suggestedName: "shot λ.png",
+                sourceLabel: "Firefox",
+                data: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+            )
+        ), .fixture("gui_action.drop_image_data.text_position")),
+        (.dropImageData(
+            dropID: UInt32.max,
+            target: .agentTranscript,
+            image: DroppedImageData(
+                mediaType: "",
+                suggestedName: "",
+                sourceLabel: "",
+                data: Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+            )
+        ), .fixture("gui_action.drop_image_data.transcript")),
+        (.dropImageData(
+            dropID: 4,
+            target: .homeComposer(offer: 91),
+            image: DroppedImageData(
+                mediaType: "image/webp",
+                suggestedName: "clip.webp",
+                sourceLabel: "Safari",
+                data: Data([0x52, 0x49, 0x46, 0x46, 0x01, 0x02, 0x03, 0x04, 0x57, 0x45, 0x42, 0x50])
+            )
+        ), .fixture("gui_action.drop_image_data.home")),
         (.inlineObjectAction(objectID: 7, intent: .open), .fixture("gui_action.inline_object_action.open")),
         (.inlineObjectAction(objectID: 7, intent: .remove), .fixture("gui_action.inline_object_action.remove")),
         (.inlineObjectAction(objectID: 7, intent: .actMenu), .fixture("gui_action.inline_object_action.menu")),

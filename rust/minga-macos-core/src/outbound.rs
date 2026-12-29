@@ -13,11 +13,11 @@ use minga_wire::outbound::{
     ApplicationQuitRequest, ApprovalDecision, ConfigValue, DropTarget, EditorTextEvent,
     EvidenceBoundary, FileDialogOutcome, FontSizeAdjustment, FrameApplied, FrameRejected,
     FrontendForeground, GuiAction, HorizontalPan, InlineObjectOperation, InputBarrier, KeyPress,
-    LogMessage, MouseEvent, NativeOutcome, NativePresentationObservation, OnboardingGatewayUpdate,
-    OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
-    QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
-    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER, SURFACE_EMPTY_STATE,
-    SURFACE_MESSAGE_IMAGES, SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING,
+    LogMessage, MAX_DROP_IMAGE_BYTES, MouseEvent, NativeOutcome, NativePresentationObservation,
+    OnboardingGatewayUpdate, OperationNativeResult, Outbound, PasteEvent, PresentationLifetime,
+    PromptProportionalMetrics, QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow,
+    QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER,
+    SURFACE_EMPTY_STATE, SURFACE_MESSAGE_IMAGES, SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING,
     SURFACE_REMOTE_CONVERSATION, ScrollBatch, ScrollDirection, SemanticActivation,
     SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand, TaskReviewDecision,
     TasksDrawerInput, TextCommit, TextPosition, TextPresentationState, WindowRefMiss,
@@ -40,7 +40,7 @@ pub struct OutboundSlots<'a> {
     pub i32s: [i32; 2],
     pub u32s: [u32; 6],
     pub u64s: [u64; 4],
-    pub bytes: [&'a [u8]; 3],
+    pub bytes: [&'a [u8]; 4],
     pub list: Vec<&'a [u8]>,
 }
 
@@ -1027,6 +1027,34 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             paths: s.list(),
         },
+        // drop_image_data: u32s[2] drop id; kind 0 a text position, 1 the transcript, 2 the Home offer (u64s[0]); bytes[0] media type, bytes[1] suggested name, bytes[2] source label, bytes[3] raw image bytes (1..=5 MiB).
+        op::GUI_ACTION_DROP_IMAGE_DATA => {
+            let media_type = s.bytes(0);
+            let suggested_name = s.bytes(1);
+            let source_label = s.bytes(2);
+            let data = s.bytes(3);
+            if data.is_empty()
+                || data.len() > MAX_DROP_IMAGE_BYTES
+                || media_type.len() > u16::MAX as usize
+                || suggested_name.len() > u16::MAX as usize
+                || source_label.len() > u16::MAX as usize
+            {
+                return None;
+            }
+            GuiAction::DropImageData {
+                drop_id: s.u32s[2],
+                target: match s.kind {
+                    0 => DropTarget::Text(s.text_position()),
+                    1 => DropTarget::Transcript,
+                    2 if s.u64s[0] != 0 => DropTarget::Home(s.u64s[0]),
+                    _ => return None,
+                },
+                media_type,
+                suggested_name,
+                source_label,
+                data,
+            }
+        }
         // inline_object_action: u32s[2] object; kind 0 open, 1 remove, 2 act menu, 3 move (the text position).
         op::GUI_ACTION_INLINE_OBJECT_ACTION => GuiAction::InlineObjectAction {
             object_id: s.u32s[2],
@@ -1249,7 +1277,7 @@ mod tests {
         let short_identity = OutboundSlots {
             opcode: op::GUI_ACTION,
             action: op::GUI_ACTION_AGENT_NOTIFICATION_OPEN,
-            bytes: [&[1, 2, 3], &[], &[]],
+            bytes: [&[1, 2, 3], &[], &[], &[]],
             ..OutboundSlots::default()
         };
         assert!(build(&short_identity).is_none());
@@ -1303,7 +1331,7 @@ mod tests {
             action: op::GUI_ACTION_AGENT_PROMPT_FIT,
             u16s: [65_534, 93, 8, 0],
             u64s: [9, 0, 0, 0],
-            bytes: [&metrics_bytes, &[], &[]],
+            bytes: [&metrics_bytes, &[], &[], &[]],
             ..OutboundSlots::default()
         };
         let prop_bytes = encoded(&prop);
@@ -1319,7 +1347,7 @@ mod tests {
         let truncated = OutboundSlots {
             opcode: op::GUI_ACTION,
             action: op::GUI_ACTION_AGENT_PROMPT_FIT,
-            bytes: [&metrics_bytes[..10], &[], &[]],
+            bytes: [&metrics_bytes[..10], &[], &[], &[]],
             ..OutboundSlots::default()
         };
         assert!(build(&truncated).is_none());
@@ -1330,7 +1358,7 @@ mod tests {
         let zeroed = OutboundSlots {
             opcode: op::GUI_ACTION,
             action: op::GUI_ACTION_AGENT_PROMPT_FIT,
-            bytes: [&zero_advance, &[], &[]],
+            bytes: [&zero_advance, &[], &[], &[]],
             ..OutboundSlots::default()
         };
         assert!(build(&zeroed).is_none());
@@ -1346,7 +1374,7 @@ mod tests {
             action: op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
             u8s: [SURFACE_EMPTY_STATE, 0, 0, 0],
             u64s: [SINGLETON_OFFER, u64::from(drop_id), offer, 0],
-            bytes: [action, &[], &[]],
+            bytes: [action, &[], &[], &[]],
             ..OutboundSlots::default()
         };
         let mut expected = vec![
@@ -1386,7 +1414,7 @@ mod tests {
             action: op::GUI_ACTION_SURFACE_ACTION,
             u8s: [surface_id, 0, 0, 0],
             u64s: [offer, 0, 0, 0],
-            bytes: [action_id, &[], &[]],
+            bytes: [action_id, &[], &[], &[]],
             ..OutboundSlots::default()
         };
         let with_payload =
@@ -1396,7 +1424,7 @@ mod tests {
                     action: op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
                     u8s: [surface_id, 0, 0, 0],
                     u64s: [offer, 0, 0, 0],
-                    bytes: [action_id, payload, &[]],
+                    bytes: [action_id, payload, &[], &[]],
                     ..OutboundSlots::default()
                 }
             };
@@ -1449,10 +1477,70 @@ mod tests {
             action: op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
             u8s: [surface_id, 0, 0, 0],
             u64s: [9, 0, 0, 0],
-            bytes: [b"commit", b"fix", &[]],
+            bytes: [b"commit", b"fix", &[], &[]],
             ..OutboundSlots::default()
         };
         assert!(build(&with_payload(6)).is_none());
         assert!(build(&with_payload(7)).is_some());
+    }
+
+    #[test]
+    fn drop_image_data_encodes_targets_and_enforces_size_bounds() {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\r";
+        let text_slots = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_DROP_IMAGE_DATA,
+            kind: 0,
+            u16s: [3, 0, 0, 0],
+            u32s: [10, 12, 1, 0, 0, 0],
+            u64s: [9, 11, 0, 0],
+            bytes: [b"image/png", "shot λ.png".as_bytes(), b"Firefox", png],
+            ..OutboundSlots::default()
+        };
+        let bytes = encoded(&text_slots);
+        assert_eq!(
+            &bytes[..2],
+            &[op::GUI_ACTION, op::GUI_ACTION_DROP_IMAGE_DATA]
+        );
+
+        let transcript_slots = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_DROP_IMAGE_DATA,
+            kind: 1,
+            u32s: [0, 0, 7, 0, 0, 0],
+            bytes: [b"", b"", b"", png],
+            ..OutboundSlots::default()
+        };
+        assert!(build(&transcript_slots).is_some());
+
+        let home_slots = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_DROP_IMAGE_DATA,
+            kind: 2,
+            u32s: [0, 0, 4, 0, 0, 0],
+            u64s: [91, 0, 0, 0],
+            bytes: [b"image/webp", b"clip.webp", b"Safari", png],
+            ..OutboundSlots::default()
+        };
+        assert!(build(&home_slots).is_some());
+
+        let zero_home = OutboundSlots {
+            u64s: [0, 0, 0, 0],
+            ..home_slots.clone()
+        };
+        assert!(build(&zero_home).is_none());
+
+        let empty_data = OutboundSlots {
+            bytes: [b"image/png", b"a.png", b"", b""],
+            ..transcript_slots.clone()
+        };
+        assert!(build(&empty_data).is_none());
+
+        let oversized = vec![0u8; MAX_DROP_IMAGE_BYTES + 1];
+        let too_big = OutboundSlots {
+            bytes: [b"image/png", b"big.png", b"", &oversized],
+            ..transcript_slots
+        };
+        assert!(build(&too_big).is_none());
     }
 }

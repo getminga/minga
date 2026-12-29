@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Linux GTK4 composer image attachments, thumbnails, preview popover, and decode fallback (#5300)</title>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+/* Catppuccin Frappé roles, matching Composer_Image.dc.html and Composer_Image_Preview.dc.html. */
+.board{
+  --crust:#232634; --mantle:#292C3C; --base:#303446; --surface0:#414559; --surface1:#51576D; --surface2:#626880;
+  --text:#C6D0F5; --subtext0:#A5ADCE; --overlay2:#949CBB; --overlay1:#838BA7; --overlay0:#737994;
+  --mauve:#CA9EE6; --blue:#8CAAEE; --yellow:#E5C890; --green:#A6D189; --red:#E78284; --rosewater:#F2D5CF;
+  --capsule:#4E5369; --capsule-hover:#60667E; --capsule-fg:#C6D0F5; --icon:#949CBB;
+  --cursor:#F2D5CF; --cursor-fg:#303446;
+  width:1440px; min-height:1680px; box-sizing:border-box; padding:28px 40px 36px; background:var(--crust); color:var(--text);
+  font-family:system-ui,-apple-system,'Cantarell','Inter',sans-serif; font-size:13px; line-height:19px; border-radius:12px; overflow:hidden;
+}
+.board h1{margin:0;font-size:15px;font-weight:600}
+.board h2{margin:24px 0 4px;font-size:13px;font-weight:600;color:var(--text)}
+.board .lede{color:var(--subtext0);max-width:1280px;margin:6px 0 0}
+.board .note{color:var(--overlay1);font-size:12px;margin:2px 0 10px;max-width:1280px}
+.board code{font-family:'JetBrains Mono',Menlo,ui-monospace,monospace;font-size:12px;color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(2,671px);gap:18px 18px;align-items:start}
+.cell .cap-line{color:var(--overlay1);font-size:12px;line-height:17px;margin-top:6px}
+.cell .cap-line b{color:var(--text);font-weight:600}
+.mono{font-family:'JetBrains Mono',Menlo,ui-monospace,monospace}
+
+/* GTK window split with conversation-only drag outline */
+.win{background:var(--crust);border:1px solid var(--surface0);border-radius:10px;overflow:hidden;position:relative}
+.win .tb{height:26px;background:var(--mantle);border-bottom:1px solid var(--surface0);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:11px;color:var(--overlay1)}
+.win .tb .wm{font-style:italic;color:var(--overlay1)}
+.win .tb .xbtn{width:18px;height:18px;border-radius:9px;background:rgba(198,208,245,0.10);display:inline-flex;align-items:center;justify-content:center;font-size:10px;color:var(--text)}
+.win .split{display:flex;height:212px}
+.win .ed{flex:0 0 210px;background:var(--base);border-right:1px solid var(--surface0);padding:8px 0;font-family:'JetBrains Mono',Menlo,ui-monospace,monospace;font-size:12px;line-height:16px;color:var(--subtext0);white-space:pre;overflow:hidden}
+.win .ed .gn{color:var(--overlay0);display:inline-block;width:3.5ch;text-align:right;padding-right:1ch}
+.win .conv{flex:1;display:flex;flex-direction:column;background:var(--base);position:relative;margin:0}
+.conv .tr{flex:1;padding:8px 12px;font-size:12.5px;line-height:17px;color:var(--text);overflow:hidden}
+.conv .tr .card{background:rgba(41,44,60,0.85);border:1px solid var(--surface0);border-radius:8px;padding:6px 10px;margin-bottom:6px}
+.conv .tr .reply{color:var(--subtext0);padding:0 2px}
+.conv .cmp{margin:0 10px 8px;border:1px solid var(--surface1);border-radius:10px;background:var(--mantle);position:relative}
+.conv .cmp .body{padding:8px 12px 4px;font-family:'JetBrains Mono',Menlo,ui-monospace,monospace;font-size:13px;line-height:18px;min-height:26px;color:var(--text)}
+.conv .cmp .ft{height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;color:var(--overlay1);font-size:11px}
+.conv .cmp .ft .send{width:18px;height:18px;border-radius:9px;background:var(--blue);color:var(--crust);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:10px}
+
+/* Drag outline (:drop(active) / .minga-drop-outline) and caption pill */
+.drop{position:absolute;inset:2px;border:2px solid var(--blue);border-radius:8px;pointer-events:none;background:rgba(140,170,238,0.06)}
+.drop.err{border-color:var(--red);background:rgba(231,130,132,0.06)}
+.caption{position:absolute;left:50%;transform:translateX(-50%);bottom:72px;display:flex;align-items:center;gap:6px;background:var(--mantle);border:1px solid var(--blue);border-radius:999px;padding:0 10px;height:22px;font-size:12px;color:var(--text);white-space:nowrap;z-index:3}
+.caption.err{border-color:var(--red)}
+.caption svg{width:12px;height:12px;color:var(--icon)}
+.caption .why{color:var(--overlay1)}
+.dcaret{display:inline-block;width:2px;height:18px;background:var(--blue);vertical-align:top;margin:0 -1px}
+
+/* Composer capsules */
+.comp{background:var(--mantle);border:1px solid var(--surface1);border-radius:12px;overflow:visible;position:relative}
+.comp .body{padding:10px 14px 6px;font-family:'JetBrains Mono',Menlo,ui-monospace,monospace;font-size:13px;line-height:18px;color:var(--text);position:relative}
+.ln{height:18px;white-space:pre;position:relative}
+.comp .ft{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;color:var(--overlay1);font-size:11px}
+.comp .ft .send{width:22px;height:22px;border-radius:11px;background:var(--blue);color:var(--crust);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:11px}
+.bar{display:inline-block;width:2px;height:16px;background:var(--cursor);vertical-align:-2px;margin-left:1px}
+.cp{display:inline-block;position:relative;height:18px;vertical-align:top;width:11ch}
+.cp .pl{position:absolute;left:0;right:0;top:1px;height:16px;border-radius:8px;background:var(--capsule);display:flex;align-items:center;color:var(--capsule-fg);line-height:16px}
+.cp.hover .pl{background:var(--capsule-hover)}
+.cp.cur .pl{background:var(--cursor);color:var(--cursor-fg)}
+.cp .ic{width:2ch;margin-left:1ch;flex:none;display:flex;align-items:center;justify-content:center;color:var(--icon)}
+.cp .ic svg{width:12px;height:12px;display:block}
+.th{width:12px;height:12px;border-radius:4px;display:block}
+.img1{background:linear-gradient(135deg,#8CAAEE 0%,#414559 55%,#E5C890 100%)}
+.img2{background:linear-gradient(135deg,#A6D189 0%,#303446 60%,#CA9EE6 100%)}
+.rm{width:12px;height:12px;border-radius:6px;display:block;background:no-repeat center/8px 8px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M1 1l6 6M7 1L1 7' stroke='%23C6D0F5' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")}
+.cp.onx .rm{background-color:var(--base)}
+
+/* GtkPopover preview */
+.pop-stage{min-height:264px;display:flex;flex-direction:column;justify-content:flex-end;gap:6px}
+.pop{position:relative;width:320px;box-sizing:border-box;background:var(--mantle);border:1px solid var(--surface0);border-radius:8px;padding:8px 12px}
+.pop.focused{border-color:var(--blue)}
+.pop .pv{width:296px;height:152px;border-radius:4px;margin-bottom:6px}
+.pop .nm{font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pop .mt{font-size:10px;color:var(--overlay1);margin-top:2px}
+.pop .ac{display:flex;gap:12px;margin-top:6px;font-size:11px;font-weight:500;color:var(--text)}
+.pop .ac kbd{font-family:'JetBrains Mono',Menlo,ui-monospace,monospace;font-size:10px;color:var(--overlay1)}
+
+/* Sent message + decode fallback */
+.panel{background:var(--base);border:1px solid var(--surface0);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.tcard{background:rgba(41,44,60,0.9);border:1px solid var(--surface0);border-radius:10px;padding:10px 14px;font-size:13px;line-height:22px;color:var(--text)}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;background:var(--capsule);color:var(--capsule-fg);font-size:11px;font-weight:500;line-height:16px;vertical-align:middle;margin:0 2px}
+.pill.missing{color:var(--overlay1);background:rgba(65,69,89,0.55)}
+.pill svg{width:12px;height:12px;color:var(--icon)}
+.tune{width:100%;border-collapse:collapse;margin-top:6px;font-size:12px}
+.tune th,.tune td{border-bottom:1px solid var(--surface0);padding:6px 8px;text-align:left;vertical-align:top}
+.tune th{color:var(--overlay1);font-weight:500}
+</style>
+</helmet>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="photo" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="5.5" cy="6" r="1.3" fill="currentColor"/><path d="M2.5 12l3.6-3.6 2.4 2.4 2.2-2.2 3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+    <symbol id="warn" viewBox="0 0 16 16"><path d="M8 2.2L14.2 13.5H1.8L8 2.2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.5v3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="11.5" r="0.8" fill="currentColor"/></symbol>
+  </defs>
+</svg>
+<div class="board" style="height:1680px">
+  <h1>Linux GTK4 composer image attachments, thumbnails, preview, and decode fallback <span style="color:var(--overlay1);font-weight:400">· #5300 · Linux</span></h1>
+  <p class="lede">On Linux, dragging image files from a file manager or raw image data straight from a browser onto the GTK4 agent conversation matches macOS: only the conversation split outlines, captions sit at the composer's top edge, decoded square thumbnails replace the icon slot without shifting width, <code>GtkPopover</code> + <code>GtkPicture</code> previews fit within 320 × 240 pt, and undecodable formats fall back cleanly to <code>image-x-generic-symbolic</code> without blocking sending.</p>
+
+  <h2>1. GTK4 drag and drop (<code>GtkDropTargetAsync</code> + <code>:drop(active)</code>)</h2>
+  <p class="note">Only the conversation overlay carries the drop target and outline; editor panes beside it remain untouched and keep their own file-open drop target (<code>drop_files</code> target <code>0</code>). Raw image drags without a file URI send <code>drop_image_data</code> (<code>0xB1</code>), capped at 5 MB.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="win">
+        <div class="tb"><span class="wm">minga</span><span>editor.ex · lib/minga</span><span class="xbtn">×</span></div>
+        <div class="split">
+          <div class="ed"><span class="gn">12</span>defp state(ws) do
+<span class="gn">13</span>  %{mode: ws.mode}
+<span class="gn">14</span>end</div>
+          <div class="conv">
+            <div class="tr"><div class="card">Why does the bar clip?</div><div class="reply">Share a screenshot and I will inspect it.</div></div>
+            <div class="cmp"><div class="body">Here is <span class="dcaret"></span>the bug</div><div class="ft"><span>claude-sonnet-4</span><span class="send">↑</span></div></div>
+            <div class="drop"></div>
+            <div class="caption"><svg><use href="#photo"/></svg>Drop to attach shot.png</div>
+          </div>
+        </div>
+      </div>
+      <div class="cap-line"><b>Composer drop with live caret.</b> Dragging over the composer moves a 2 px <code>@minga_focus</code> caret snapping to character boundaries and inline object edges.</div>
+    </div>
+
+    <div class="cell">
+      <div class="win">
+        <div class="tb"><span class="wm">minga</span><span>editor.ex · lib/minga</span><span class="xbtn">×</span></div>
+        <div class="split">
+          <div class="ed"><span class="gn">12</span>defp state(ws) do
+<span class="gn">13</span>  %{mode: ws.mode}
+<span class="gn">14</span>end</div>
+          <div class="conv">
+            <div class="tr"><div class="card">Why does the bar clip?</div><div class="reply">Share a screenshot and I will inspect it.</div></div>
+            <div class="cmp"><div class="body">Compare these <span class="dcaret"></span></div><div class="ft"><span>claude-sonnet-4</span><span class="send">↑</span></div></div>
+            <div class="drop"></div>
+            <div class="caption"><svg><use href="#photo"/></svg>Attach 2 <span class="why">· skip 1</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="cap-line"><b>Transcript drop and mixed selection.</b> Dragging over the transcript shows a static caret at the composer cursor; raw browser drops show <code>Drop to attach 1 image</code>.</div>
+    </div>
+
+    <div class="cell">
+      <div class="win">
+        <div class="tb"><span class="wm">minga</span><span>editor.ex · lib/minga</span><span class="xbtn">×</span></div>
+        <div class="split">
+          <div class="ed"><span class="gn">12</span>defp state(ws) do
+<span class="gn">13</span>  %{mode: ws.mode}
+<span class="gn">14</span>end</div>
+          <div class="conv">
+            <div class="tr"><div class="card">Why does the bar clip?</div><div class="reply">Share a screenshot and I will inspect it.</div></div>
+            <div class="cmp"><div class="body">Compare these <span class="dcaret"></span></div><div class="ft"><span>claude-sonnet-4</span><span class="send">↑</span></div></div>
+            <div class="drop"></div>
+            <div class="caption"><svg><use href="#photo"/></svg>Drop to attach 1 image</div>
+          </div>
+        </div>
+      </div>
+      <div class="cap-line"><b>Raw image data from a browser.</b> Drags with no backing file (<code>image/png</code>, <code>image/jpeg</code>, <code>image/gif</code>, <code>image/webp</code>, or <code>gdk::Texture</code>) send <code>drop_image_data</code> (<code>0xB1</code>), capped at 5 MB.</div>
+    </div>
+
+    <div class="cell">
+      <div class="win">
+        <div class="tb"><span class="wm">minga</span><span>editor.ex · lib/minga</span><span class="xbtn">×</span></div>
+        <div class="split">
+          <div class="ed"><span class="gn">12</span>defp state(ws) do
+<span class="gn">13</span>  %{mode: ws.mode}
+<span class="gn">14</span>end</div>
+          <div class="conv">
+            <div class="tr"><div class="card">Why does the bar clip?</div><div class="reply">Share a screenshot and I will inspect it.</div></div>
+            <div class="cmp"><div class="body">Compare these</div><div class="ft"><span>claude-sonnet-4</span><span class="send">↑</span></div></div>
+            <div class="drop err"></div>
+            <div class="caption err">Can't attach notes.txt <span class="why">· PNG, JPEG, GIF or WebP only</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="cap-line"><b>Refused file and refusal flash.</b> Unsupported files turn the outline to <code>@minga_failure</code> and releasing does nothing. Post-release refusals flash once (steady 300 ms when <code>gtk-enable-animations</code> is false) and announce via Orca.</div>
+    </div>
+  </div>
+
+  <h2>2. Capsules with thumbnails, hover ×, and <code>GtkPopover</code> preview</h2>
+  <p class="note">Assets stream over <code>asset_put</code> (<code>0xBF</code>) and decode off the main thread via <code>gdk-pixbuf</code> (EXIF orientation applied, GIF frame 0). Newly attached capsules fade in over 160 ms (instant when <code>gtk-enable-animations</code> is false).</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="pop-stage">
+        <div class="pop" style="margin-left:78px">
+          <div class="pv img1"></div>
+          <div class="nm">shot.png</div>
+          <div class="mt">1280 × 720 · PNG · 412 KB</div>
+          <div class="ac"><span>Open <kbd>↩</kbd></span><span>Remove <kbd>x</kbd></span></div>
+        </div>
+        <div class="comp">
+          <div class="body">
+            <div class="ln">The bar in <span class="cp hover onx"><span class="pl"><span class="ic"><span class="rm"></span></span><span>Image 1</span></span></span> clips beside <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span>Image 2</span></span></span> <span class="bar"></span></div>
+          </div>
+          <div class="ft"><span>claude-sonnet-4 · medium</span><span class="send">↑</span></div>
+        </div>
+      </div>
+      <div class="cap-line"><b>Thumbnail capsule, hover ×, and hover preview.</b> Resting the pointer for 400 ms opens the <code>GtkPopover</code> above the row without covering the caret line (150 ms leave grace). Hovering the 2-cell icon slot swaps the thumbnail for × with an armed circle backdrop and zero width shift.</div>
+    </div>
+
+    <div class="cell">
+      <div class="pop-stage">
+        <div class="pop focused" style="margin-left:78px">
+          <div class="pv img1"></div>
+          <div class="nm">shot.png</div>
+          <div class="mt">1280 × 720 · PNG · 412 KB</div>
+          <div class="ac"><span>Open <kbd>↩</kbd></span><span>Remove <kbd>x</kbd></span></div>
+        </div>
+        <div class="comp">
+          <div class="body">
+            <div class="ln">The bar in <span class="cp cur"><span class="pl"><span class="ic"><span class="th img1"></span></span><span>Image 1</span></span></span> clips beside <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span>Image 2</span></span></span></div>
+          </div>
+          <div class="ft"><span>K preview · g. actions</span><span class="send">↑</span></div>
+        </div>
+      </div>
+      <div class="cap-line"><b>Keyboard <code>K</code> focused preview.</b> Triggered by <code>gui_inline_object_preview</code> (<code>0xC2</code>) with a <code>@minga_focus</code> border: <code>Return</code> triggers Open (via <code>xdg-open</code>), <code>x</code> removes, and <code>Esc</code> dismisses back to the composer.</div>
+    </div>
+  </div>
+
+  <h2>3. Decode fallback, sent transcript capsules, and ownership</h2>
+  <p class="note">When a Linux system lacks a <code>gdk-pixbuf</code> loader (for example WebP) or image decoding fails, Minga keeps <code>image-x-generic-symbolic</code> in the 2-cell slot, displays format and byte size without pixel dimensions, and still lets you send or open the image.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="panel">
+        <div class="comp">
+          <div class="body">
+            <div class="ln">Check <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span>Image 1</span></span></span> (undecoded WebP) and <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span>Image 2</span></span></span></div>
+          </div>
+          <div class="ft"><span>Photo icon fallback · send enabled</span><span class="send">↑</span></div>
+        </div>
+        <div class="tcard">
+          Compare <span class="pill"><span class="th img1"></span>Image 1</span> with <span class="pill"><svg><use href="#photo"/></svg>Image 2</span> and <span class="pill missing"><svg><use href="#warn"/></svg>Image 3 (no longer available)</span>
+        </div>
+      </div>
+      <div class="cap-line"><b>Decode fallback and sent transcript.</b> Composer fallback uses <code>image-x-generic-symbolic</code>; sent transcript and queue messages share <code>AssetCache</code>, open via <code>surface_action_payload</code> on <code>surface_id = 195</code>, and degrade cleanly when a stored copy is missing.</div>
+    </div>
+
+    <div class="cell">
+      <table class="tune">
+        <tr><th>Concern</th><th>Linux GTK4 owner</th></tr>
+        <tr><td>Drop targets &amp; overlay</td><td><code>surface/agent/drop.rs</code>, <code>surface/agent/mod.rs</code> (<code>GtkDropTargetAsync</code> for <code>gdk::FileList</code> and raw image MIME / <code>gdk::Texture</code> -> <code>drop_image_data</code> <code>0xB1</code>), <code>surface/editor.rs</code> (editor pane file drops -> target <code>0</code>)</td></tr>
+        <tr><td>Asset decode &amp; fallback</td><td><code>assets.rs</code> (<code>AssetCache</code> background worker using <code>gdk-pixbuf</code>, EXIF orientation, GIF frame 0, clean fallback to <code>image-x-generic-symbolic</code> on decode error)</td></tr>
+        <tr><td>Capsules, popover &amp; Open</td><td><code>editor/{paint,widget,motion,accessible}.rs</code>, <code>surface/agent/image_preview.rs</code> (<code>GtkPopover</code> + <code>GtkPicture</code>), <code>Minga.Platform.System.open_file/1</code> (<code>xdg-open</code>)</td></tr>
+        <tr><td>Accessibility (Orca)</td><td>Per-capsule accessible child widgets with decoded pixel dimensions and <code>widget.announce(..., High)</code> for <code>gui_drop_result</code></td></tr>
+      </table>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

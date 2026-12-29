@@ -8,27 +8,31 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use minga_wire::generated::messages::{PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
-use minga_wire::outbound::{GuiAction, PresentationLifetime, ScrollBatch};
+use minga_wire::outbound::{
+    DropTarget, GuiAction, PresentationLifetime, ScrollBatch, TextPosition,
+};
 
 use super::agent_composer::PROMPT_WINDOW_ID;
 use super::pane_header::{PaneHeaderKind, SplitPaneHeader};
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::{
-    CellMetrics, EditorTheme, EditorView, FontSpec, GUTTER_LEFT_MARGIN, GUTTER_RIGHT_GAP, GridSize,
-    PointerEvent,
+    CellMetrics, EditorSource, EditorTheme, EditorView, FontSpec, GUTTER_LEFT_MARGIN,
+    GUTTER_RIGHT_GAP, GridSize, PointerEvent,
 };
 use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
 use crate::shell::scroll::VerticalScrollState;
 use crate::shell::source::ModelSource;
 use crate::style::metrics as style_metrics;
 
-type CaretCallback = dyn Fn(&EditorView, Option<gtk::gdk::Rectangle>);
+type CaretCallback = dyn Fn(&EditorView, Option<gdk::Rectangle>);
 pub type PixelRect = (f64, f64, f64, f64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +88,8 @@ struct State {
     active: Option<u16>,
     /// The window id currently rendered natively by `TaskReviewSurface`.
     suppressed_review_window: Option<u16>,
+    /// Counter for editor pane file drops (high bit set so IDs stay disjoint from conversation drops).
+    next_drop_id: u32,
 }
 
 /// The editor panes.
@@ -140,6 +146,7 @@ impl EditorSurface {
                 caret_callbacks: Vec::new(),
                 active: None,
                 suppressed_review_window: None,
+                next_drop_id: 0,
             })),
         });
         let weak = Rc::downgrade(&surface);
@@ -154,17 +161,14 @@ impl EditorSurface {
 
     /// Calls `callback` with the grid that fits the pane area, now if it is known and again whenever it changes.
     /// Calls `callback` with the active pane and its caret cell, in the pane's coordinates, whenever the caret moves or another pane becomes active.
-    pub fn connect_caret(
-        &self,
-        callback: impl Fn(&EditorView, Option<gtk::gdk::Rectangle>) + 'static,
-    ) {
+    pub fn connect_caret(&self, callback: impl Fn(&EditorView, Option<gdk::Rectangle>) + 'static) {
         self.state
             .borrow_mut()
             .caret_callbacks
             .push(Rc::new(callback));
     }
 
-    fn caret_moved(&self, window_id: u16, view: &EditorView, rect: Option<gtk::gdk::Rectangle>) {
+    fn caret_moved(&self, window_id: u16, view: &EditorView, rect: Option<gdk::Rectangle>) {
         let callbacks = {
             let state = self.state.borrow();
             if state.active != Some(window_id) {
@@ -291,6 +295,64 @@ impl EditorSurface {
         state.panes.get(&active).map(|p| p.view.clone())
     }
 
+    /// Drops local files onto editor pane `window_id` at widget point `(x, y)`, sending `drop_files`
+    /// with target `0` (`DropTarget::Text`) so the BEAM opens them as buffers (#5300 AC 5).
+    pub fn drop_files_on_pane(&self, window_id: u16, x: f64, y: f64, paths: &[&Path]) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let (drop_id, position) = {
+            let mut state = self.state.borrow_mut();
+            let seq = state.next_drop_id.wrapping_add(1) & 0x7FFF_FFFF;
+            state.next_drop_id = seq.max(1);
+            let drop_id = 0x8000_0000 | state.next_drop_id;
+            let position = state.panes.get(&window_id).map_or(
+                TextPosition {
+                    window_id,
+                    presentation_id: 0,
+                    row_index: 0,
+                    row_id: 0,
+                    utf16_offset: 0,
+                },
+                |pane| {
+                    let source = pane.drawn.as_ref().map(|(s, _)| s).or(pane.source.as_ref());
+                    let presentation_id = source.and_then(|s| s.presentation_id()).unwrap_or(0);
+                    let hit = source.and_then(|src| {
+                        let cell = pane.view.cell_at(x, y);
+                        let last = EditorSource::row_count(src.as_ref()).checked_sub(1)?;
+                        src.hit(cell.row.min(last), cell.col)
+                    });
+                    match hit {
+                        Some(h) => TextPosition {
+                            window_id,
+                            presentation_id,
+                            row_index: h.store_index,
+                            row_id: h.row_id,
+                            utf16_offset: h.utf16_offset,
+                        },
+                        None => TextPosition {
+                            window_id,
+                            presentation_id,
+                            row_index: 0,
+                            row_id: 0,
+                            utf16_offset: 0,
+                        },
+                    }
+                },
+            );
+            (drop_id, position)
+        };
+        let encoded: Vec<Vec<u8>> = paths
+            .iter()
+            .map(|p| p.as_os_str().as_encoded_bytes().to_vec())
+            .collect();
+        self.sink.action(GuiAction::DropFiles {
+            drop_id,
+            target: DropTarget::Text(position),
+            paths: encoded,
+        })
+    }
+
     fn new_pane(self: &Rc<Self>, window_id: u16, state: &State) -> Pane {
         let view = EditorView::new();
         view.set_font(state.font.clone());
@@ -320,6 +382,7 @@ impl EditorSurface {
                 surface.caret_moved(window_id, &view, rect);
             }
         });
+        install_editor_pane_drop_target(self, window_id, &view);
         let header = SplitPaneHeader::new(self.sink.clone());
         self.fixed.put(&view, 0.0, 0.0);
         self.fixed.put(&header.widget(), 0.0, 0.0);
@@ -460,7 +523,7 @@ impl EditorSurface {
                 ReadyIntent::Pointer(PointerIntent::PastePrimary) => {
                     let sink = self.sink.clone();
                     let clipboard = self.root.display().primary_clipboard();
-                    clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
+                    clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
                         if let Ok(Some(text)) = text
                             && !text.is_empty()
                         {
@@ -701,6 +764,75 @@ pub fn fit(width: f64, height: f64, metrics: &CellMetrics) -> GridSize {
             .floor()
             .clamp(1.0, f64::from(u16::MAX)) as u16,
     }
+}
+
+fn install_editor_pane_drop_target(surface: &Rc<EditorSurface>, window_id: u16, view: &EditorView) {
+    let formats = gdk::ContentFormatsBuilder::new()
+        .add_type(gdk::FileList::static_type())
+        .add_mime_type("text/uri-list")
+        .build();
+    let target = gtk::DropTargetAsync::new(Some(formats), gdk::DragAction::COPY);
+    target.connect_accept(|_, drop| {
+        let fmts = drop.formats();
+        fmts.contains_type(gdk::FileList::static_type()) || fmts.contain_mime_type("text/uri-list")
+    });
+    let view_enter = view.downgrade();
+    target.connect_drag_enter(move |_, _, _, _| {
+        if let Some(v) = view_enter.upgrade() {
+            v.add_css_class("minga-editor-drop-active");
+        }
+        gdk::DragAction::COPY
+    });
+    let view_motion = view.downgrade();
+    target.connect_drag_motion(move |_, _, _, _| {
+        if let Some(v) = view_motion.upgrade() {
+            v.add_css_class("minga-editor-drop-active");
+        }
+        gdk::DragAction::COPY
+    });
+    let view_leave = view.downgrade();
+    target.connect_drag_leave(move |_, _| {
+        if let Some(v) = view_leave.upgrade() {
+            v.remove_css_class("minga-editor-drop-active");
+        }
+    });
+    let view_drop = view.downgrade();
+    let surface_weak = Rc::downgrade(surface);
+    target.connect_drop(move |_, drop, x, y| {
+        if let Some(v) = view_drop.upgrade() {
+            v.remove_css_class("minga-editor-drop-active");
+        }
+        let Some(surface) = surface_weak.upgrade() else {
+            drop.finish(gdk::DragAction::empty());
+            return false;
+        };
+        let drop_clone = drop.clone();
+        drop.read_value_async(
+            gdk::FileList::static_type(),
+            glib::Priority::DEFAULT,
+            None::<&gio::Cancellable>,
+            move |res| {
+                let paths: Vec<PathBuf> = res
+                    .ok()
+                    .and_then(|v| v.get::<gdk::FileList>().ok())
+                    .map(|l| l.files().into_iter().filter_map(|f| f.path()).collect())
+                    .unwrap_or_default();
+                if paths.is_empty() {
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                }
+                let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+                let sent = surface.drop_files_on_pane(window_id, x, y, &refs);
+                drop_clone.finish(if sent {
+                    gdk::DragAction::COPY
+                } else {
+                    gdk::DragAction::empty()
+                });
+            },
+        );
+        true
+    });
+    view.add_controller(target);
 }
 
 #[cfg(test)]

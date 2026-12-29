@@ -1276,6 +1276,74 @@ struct EncoderDropFilesTests {
     }
 }
 
+@Suite("Encoder Binary: Drop Image Data")
+struct EncoderDropImageDataTests {
+    private let samplePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+
+    @Test("raw image drop on text carries id, target 0, text position, metadata, and raw bytes")
+    func textTarget() {
+        let image = DroppedImageData(mediaType: "image/png", suggestedName: "shot.png", sourceLabel: "Safari", data: samplePNG)
+        let payload = captureFrame {
+            _ = $0.send(.dropImageData(dropID: 0x0102_0304, target: .text(composerPosition), image: image))
+        }
+        #expect(payload[0] == OP_GUI_ACTION)
+        #expect(payload[1] == GUI_ACTION_DROP_IMAGE_DATA)
+        #expect(readU32(payload, 2) == 0x0102_0304)
+        #expect(payload[6] == 0)
+        expectPosition(payload, at: 7, composerPosition)
+        let (mediaType, next1) = readString16(payload, 33)
+        let (suggestedName, next2) = readString16(payload, next1)
+        let (sourceLabel, next3) = readString16(payload, next2)
+        #expect(mediaType == "image/png")
+        #expect(suggestedName == "shot.png")
+        #expect(sourceLabel == "Safari")
+        let dataLen = Int(readU32(payload, next3))
+        #expect(dataLen == samplePNG.count)
+        let dataStart = next3 + 4
+        #expect(payload[dataStart..<(dataStart + dataLen)] == samplePNG)
+        #expect(dataStart + dataLen == payload.count)
+    }
+
+    @Test("raw image drop on transcript and Home carries target 1 and target 2")
+    func transcriptAndHomeTargets() {
+        let image = DroppedImageData(mediaType: "image/webp", suggestedName: "clip.webp", sourceLabel: "", data: samplePNG)
+        let transcript = captureFrame {
+            _ = $0.send(.dropImageData(dropID: 9, target: .agentTranscript, image: image))
+        }
+        #expect(transcript[1] == GUI_ACTION_DROP_IMAGE_DATA)
+        #expect(readU32(transcript, 2) == 9)
+        #expect(transcript[6] == 1)
+
+        let home = captureFrame {
+            _ = $0.send(.dropImageData(dropID: 12, target: .homeComposer(offer: 91), image: image))
+        }
+        #expect(home[1] == GUI_ACTION_DROP_IMAGE_DATA)
+        #expect(readU32(home, 2) == 12)
+        #expect(home[6] == 2)
+        #expect(readU64(home, 7) == 91)
+    }
+
+    @Test("empty payload, missing target identity, or payload over 5 MB is rejected explicitly")
+    func rejectsInvalidOrOversized() {
+        let noWindow = EditorTextTarget(windowID: 0, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
+        let emptyImage = DroppedImageData(mediaType: "image/png", suggestedName: "a.png", sourceLabel: "Safari", data: Data())
+        let oversized = DroppedImageData(
+            mediaType: "image/png",
+            suggestedName: "huge.png",
+            sourceLabel: "Safari",
+            data: Data(repeating: 0xAA, count: DroppedImageData.maxBytes + 1)
+        )
+        let validImage = DroppedImageData(mediaType: "image/png", suggestedName: "ok.png", sourceLabel: "", data: samplePNG)
+        _ = captureWire {
+            #expect(!$0.send(.dropImageData(dropID: 1, target: .agentTranscript, image: emptyImage)).wasAccepted)
+            #expect(!$0.send(.dropImageData(dropID: 2, target: .text(noWindow), image: validImage)).wasAccepted)
+            #expect(!$0.send(.dropImageData(dropID: 3, target: .homeComposer(offer: 0), image: validImage)).wasAccepted)
+            let result = $0.send(.dropImageData(dropID: 4, target: .agentTranscript, image: oversized))
+            #expect(result == .rejected(.payloadTooLarge(limitBytes: DroppedImageData.maxBytes, attemptedBytes: DroppedImageData.maxBytes + 1)))
+        }
+    }
+}
+
 @Suite("Encoder Binary: Inline Object Action")
 struct EncoderInlineObjectActionTests {
     @Test("open, remove and act menu carry the object id and their action code", arguments: [

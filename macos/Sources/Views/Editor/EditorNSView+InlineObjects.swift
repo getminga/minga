@@ -126,9 +126,20 @@ enum EditorDropZone: Equatable {
 extension EditorNSView {
     static let composerWindowID: UInt16 = 65534
 
-    /// File URLs, and the file promises the screenshot thumbnail and other apps offer.
+    /// Raw image pasteboard types accepted when no file URL or file promise is present (e.g. drags from browsers or Photos).
+    package static let draggedImageTypes: [NSPasteboard.PasteboardType] = [
+        .png,
+        NSPasteboard.PasteboardType(UTType.webP.identifier),
+        NSPasteboard.PasteboardType(UTType.gif.identifier),
+        NSPasteboard.PasteboardType(UTType.jpeg.identifier),
+        .tiff,
+    ]
+
+    /// File URLs, file promises (screenshot thumbnail and other apps), and raw image pasteboard data.
     static var draggedFileTypes: [NSPasteboard.PasteboardType] {
-        [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        [.fileURL]
+            + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+            + draggedImageTypes
     }
 
     // MARK: Drag destination
@@ -150,45 +161,91 @@ extension EditorNSView {
     }
 
     package override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let files = Self.draggedFiles(sender.draggingPasteboard)
+        let payload = Self.draggedPayload(sender.draggingPasteboard)
         let zone = dropZone(at: convert(sender.draggingLocation, from: nil))
         endDragFeedback()
-        guard let files, let zone else { return false }
+        guard let payload, let zone else { return false }
 
-        if case .homeComposer(let offer) = zone {
-            guard files.candidates.allSatisfy(\.isImage) else { return false }
-            return sendDrop(files, target: .homeComposer(offer: offer), acceptable: false)
-        }
+        switch payload {
+        case .files(let files):
+            if case .homeComposer(let offer) = zone {
+                guard files.candidates.allSatisfy(\.isImage) else { return false }
+                return sendDrop(files, target: .homeComposer(offer: offer), acceptable: false)
+            }
 
-        if zone.onConversation {
-            let candidates = files.candidates
-            // Nothing in it attaches, so releasing does nothing (the preview said why).
-            guard ConversationDropPreview(files: candidates, caret: nil).attachesAnything else { return false }
-            let target: DropFilesTarget = if case .composer(let position, _) = zone { .text(position) } else { .agentTranscript }
-            // Focus and the composer's mode stay as they are: the BEAM attaches without moving either.
-            sendDrop(files, target: target, acceptable: true)
+            if zone.onConversation {
+                let candidates = files.candidates
+                // Nothing in it attaches, so releasing does nothing (the preview said why).
+                guard ConversationDropPreview(files: candidates, caret: nil).attachesAnything else { return false }
+                let target: DropFilesTarget = if case .composer(let position, _) = zone { .text(position) } else { .agentTranscript }
+                // Focus and the composer's mode stay as they are: the BEAM attaches without moving either.
+                sendDrop(files, target: target, acceptable: true)
+                return true
+            }
+
+            guard case .pane(let position, _) = zone else { return false }
+            if let position {
+                sendDrop(files, target: .text(position), acceptable: false)
+            } else {
+                // No pane is drawn (the project home): there is no text position to name, so open each file.
+                for url in files.urls { encoder.send(.openFile(path: url.path)) }
+                if files.urls.isEmpty { return false }
+            }
+            focusPolicy.fileDropDidComplete()
             return true
-        }
 
-        guard case .pane(let position, _) = zone else { return false }
-        if let position {
-            sendDrop(files, target: .text(position), acceptable: false)
-        } else {
-            // No pane is drawn (the project home): there is no text position to name, so open each file.
-            for url in files.urls { encoder.send(.openFile(path: url.path)) }
-            if files.urls.isEmpty { return false }
+        case .rawImage:
+            let target: DropFilesTarget
+            let acceptable: Bool
+            switch zone {
+            case .homeComposer(let offer):
+                target = .homeComposer(offer: offer)
+                acceptable = false
+            case .composer(let position, _):
+                target = .text(position)
+                acceptable = true
+            case .transcript:
+                target = .agentTranscript
+                acceptable = true
+            case .pane:
+                // Raw image bytes have no backing file on disk for an editor pane to open.
+                return false
+            }
+
+            let sourceLabel = Self.draggingSourceLabel(for: sender)
+            switch PasteboardImageDrop.extract(from: sender.draggingPasteboard, sourceLabel: sourceLabel) {
+            case .none:
+                return false
+            case .tooLarge(let byteCount, let suggestedName):
+                let name = suggestedName.isEmpty ? "image" : suggestedName
+                let megabytes = String(format: "%.1f MB", Double(byteCount) / (1024.0 * 1024.0))
+                if acceptable {
+                    dispatcher.guiState.conversationDropState.flashRefusal()
+                }
+                announce("Not attached: \(name) is \(megabytes), the limit is 5 MB")
+                return false
+            case .image(let image):
+                return sendRawImageDrop(image, target: target, acceptable: acceptable)
+            }
         }
-        focusPolicy.fileDropDidComplete()
-        return true
     }
 
     private func updateDrag(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard let files = Self.draggedFiles(sender.draggingPasteboard),
+        guard let payload = Self.draggedPayload(sender.draggingPasteboard),
               let zone = dropZone(at: convert(sender.draggingLocation, from: nil)) else {
             endDragFeedback()
             return []
         }
-        return showDragFeedback(files.candidates, zone: zone)
+        switch payload {
+        case .files(let files):
+            return showDragFeedback(files.candidates, zone: zone)
+        case .rawImage(let candidate):
+            if case .pane = zone {
+                endDragFeedback()
+                return []
+            }
+            return showDragFeedback([candidate], zone: zone)
+        }
     }
 
     private func showDragFeedback(_ candidates: [DroppedFileCandidate], zone: EditorDropZone) -> NSDragOperation {
@@ -231,12 +288,47 @@ extension EditorNSView {
         hidePaneHighlight()
     }
 
+    /// File URLs or file promises when present; otherwise raw image pasteboard data (from browsers, Photos, etc.).
+    private static func draggedPayload(_ pasteboard: NSPasteboard) -> DraggedPayload? {
+        if let files = draggedFiles(pasteboard) {
+            return .files(files)
+        }
+        if let candidate = PasteboardImageDrop.previewCandidate(from: pasteboard) {
+            return .rawImage(candidate)
+        }
+        return nil
+    }
+
     /// The dragged files: URLs when the drag has them, else the promises it offers. Nil when it carries no files.
     private static func draggedFiles(_ pasteboard: NSPasteboard) -> DraggedFiles? {
         let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if !urls.isEmpty { return DraggedFiles(urls: urls, promises: []) }
         let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver] ?? []
         return promises.isEmpty ? nil : DraggedFiles(urls: [], promises: promises)
+    }
+
+    /// Best-effort dragging application name when the drag originated outside Minga.
+    private static func draggingSourceLabel(for sender: NSDraggingInfo) -> String {
+        if sender.draggingSource != nil {
+            return "Minga"
+        }
+        guard !NSApp.isActive,
+              let front = NSWorkspace.shared.frontmostApplication,
+              front.bundleIdentifier != Bundle.main.bundleIdentifier,
+              let name = front.localizedName,
+              !name.isEmpty else {
+            return ""
+        }
+        return name
+    }
+
+    @discardableResult
+    private func sendRawImageDrop(_ image: DroppedImageData, target: DropFilesTarget, acceptable: Bool) -> Bool {
+        inlineObjectState.nextDropID &+= 1
+        if inlineObjectState.nextDropID == 0 { inlineObjectState.nextDropID = 1 }
+        let dropID = inlineObjectState.nextDropID
+        if acceptable { inlineObjectState.acceptableDrops.insert(dropID) }
+        return encoder.send(.dropImageData(dropID: dropID, target: target, image: image)).wasAccepted
     }
 
     /// Where a drop at `point` lands, judged from the frame on screen.
@@ -813,6 +905,104 @@ extension EditorNSView {
         let live = Set(objects.map(\.objectID))
         inlineObjectState.accessibilityElements = cache.filter { live.contains($0.key) }
         return elements
+    }
+}
+
+/// What a drag carries: local files/promises (preferred) or raw image bytes without a file URL.
+private enum DraggedPayload {
+    case files(DraggedFiles)
+    case rawImage(DroppedFileCandidate)
+}
+
+/// Result of extracting raw image bytes from an `NSPasteboard` when no file URL is present (#5300).
+package enum PasteboardImageExtraction: Equatable {
+    case none
+    case image(DroppedImageData)
+    case tooLarge(byteCount: Int, suggestedName: String)
+}
+
+/// Extracts raw image payloads (PNG, WebP, GIF, JPEG, or TIFF converted to PNG) from an `NSPasteboard`
+/// when no file URL or file promise is present.
+package enum PasteboardImageDrop {
+    private static let urlNameType = NSPasteboard.PasteboardType("public.url-name")
+    private static let maxUncompressedTiffBytes = 64 * 1024 * 1024
+
+    private static let directTypes: [(NSPasteboard.PasteboardType, String)] = [
+        (.png, "image/png"),
+        (NSPasteboard.PasteboardType(UTType.webP.identifier), "image/webp"),
+        (NSPasteboard.PasteboardType(UTType.gif.identifier), "image/gif"),
+        (NSPasteboard.PasteboardType(UTType.jpeg.identifier), "image/jpeg"),
+    ]
+
+    /// Lightweight preview candidate inspected during drag hover without reading full image bytes.
+    package static func previewCandidate(from pasteboard: NSPasteboard) -> DroppedFileCandidate? {
+        guard let types = pasteboard.types else { return nil }
+        let hasImage = EditorNSView.draggedImageTypes.contains { types.contains($0) }
+        guard hasImage else { return nil }
+        let name = suggestedImageName(from: pasteboard)
+        return DroppedFileCandidate(name: name.isEmpty ? nil : name, isImage: true)
+    }
+
+    /// Reads raw image bytes from `pasteboard` when no file URL is present, converting TIFF to PNG and enforcing the 5 MB cap.
+    package static func extract(from pasteboard: NSPasteboard, sourceLabel: String = "") -> PasteboardImageExtraction {
+        let suggestedName = suggestedImageName(from: pasteboard)
+        for (pbType, mediaType) in directTypes {
+            if let data = pasteboard.data(forType: pbType), !data.isEmpty {
+                if data.count > DroppedImageData.maxBytes {
+                    return .tooLarge(byteCount: data.count, suggestedName: suggestedName)
+                }
+                return .image(DroppedImageData(
+                    mediaType: mediaType,
+                    suggestedName: suggestedName,
+                    sourceLabel: sourceLabel,
+                    data: data
+                ))
+            }
+        }
+        if let tiffData = pasteboard.data(forType: .tiff), !tiffData.isEmpty {
+            if tiffData.count > maxUncompressedTiffBytes {
+                return .tooLarge(byteCount: tiffData.count, suggestedName: suggestedName)
+            }
+            guard let rep = NSBitmapImageRep(data: tiffData),
+                  let pngData = rep.representation(using: .png, properties: [:]),
+                  !pngData.isEmpty else {
+                return .none
+            }
+            if pngData.count > DroppedImageData.maxBytes {
+                return .tooLarge(byteCount: pngData.count, suggestedName: suggestedName)
+            }
+            return .image(DroppedImageData(
+                mediaType: "image/png",
+                suggestedName: suggestedName,
+                sourceLabel: sourceLabel,
+                data: pngData
+            ))
+        }
+        return .none
+    }
+
+    /// Best-effort filename from `public.url-name` or a non-file URL carried alongside dragged image data.
+    package static func suggestedImageName(from pasteboard: NSPasteboard) -> String {
+        if let rawName = pasteboard.string(forType: urlNameType) {
+            let cleaned = sanitizeName(rawName)
+            if !cleaned.isEmpty { return cleaned }
+        }
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
+            for url in urls where !url.isFileURL {
+                let candidate = sanitizeName(url.lastPathComponent)
+                if !candidate.isEmpty { return candidate }
+            }
+        }
+        return ""
+    }
+
+    private static func sanitizeName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "/" else { return "" }
+        let last = (trimmed as NSString).lastPathComponent
+        let clean = last.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean != "/", clean != "." else { return "" }
+        return clean
     }
 }
 

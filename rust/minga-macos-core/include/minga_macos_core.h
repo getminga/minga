@@ -311,7 +311,7 @@ typedef struct MingaOutboundMessage {
     int32_t i32_0, i32_1;
     uint32_t u32_0, u32_1, u32_2, u32_3, u32_4, u32_5;
     uint64_t u64_0, u64_1, u64_2, u64_3;
-    MingaBytes bytes_0, bytes_1, bytes_2;
+    MingaBytes bytes_0, bytes_1, bytes_2, bytes_3;
     const MingaBytes *list_ptr;
     size_t list_len;
 } MingaOutboundMessage;

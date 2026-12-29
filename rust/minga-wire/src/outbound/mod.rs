@@ -219,6 +219,17 @@ mod tests {
         });
         assert!(encode_outbound(&long_key, &mut out).is_err());
         assert!(out.is_empty());
+
+        let long_media_type = Outbound::GuiAction(GuiAction::DropImageData {
+            drop_id: 1,
+            target: DropTarget::Transcript,
+            media_type: vec![b'a'; 0x1_0000],
+            suggested_name: Vec::new(),
+            source_label: Vec::new(),
+            data: vec![1, 2, 3],
+        });
+        assert!(encode_outbound(&long_media_type, &mut out).is_err());
+        assert!(out.is_empty());
     }
 
     #[test]

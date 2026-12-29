@@ -174,6 +174,10 @@ pub struct Capsule {
     pub fg: Option<Rgb>,
     /// The shaped caption glyphs ("Image 1", "pasted 12 lines") positioned at their display columns so cursor, selection, hover and rest states can recolour them without reshaping.
     pub caption_runs: Vec<GlyphRun>,
+    /// Cleaned caption text ("Image 1", "pasted 12 lines") for popovers and fallback accessibility.
+    pub label: String,
+    /// Spoken accessibility description sent by the BEAM.
+    pub accessibility_label: String,
 }
 
 /// One row ready to draw in any theme.
@@ -356,6 +360,8 @@ pub fn shape_row(
             tint,
             fg,
             caption_runs,
+            label: crate::assets::caption_for_label(&object.label),
+            accessibility_label: object.accessibility_label.clone(),
         });
         for slot in &mut style_of[cluster_range(clusters, start, end)] {
             *slot = None;

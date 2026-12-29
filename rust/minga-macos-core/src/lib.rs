@@ -1025,6 +1025,7 @@ mod ffi_tests {
                 },
                 bytes_1: empty,
                 bytes_2: empty,
+                bytes_3: empty,
                 list_ptr: ptr::null(),
                 list_len: 0,
             };
@@ -2165,7 +2166,7 @@ mod ffi_tests {
                 i32s: [0; 2],
                 u32s: [0; 6],
                 u64s,
-                bytes: [action_id, &[], &[]],
+                bytes: [action_id, &[], &[], &[]],
                 list: Vec::new(),
             };
             crate::outbound::build(&slots).is_some()
@@ -2198,7 +2199,7 @@ mod ffi_tests {
                 i32s: [0; 2],
                 u32s: [0; 6],
                 u64s,
-                bytes: [action_id, &[], &[]],
+                bytes: [action_id, &[], &[], &[]],
                 list: Vec::new(),
             };
             crate::outbound::build(&slots).is_some()
@@ -2225,7 +2226,7 @@ mod ffi_tests {
                 i32s: [0; 2],
                 u32s: [0; 6],
                 u64s,
-                bytes: [action_id, payload, &[]],
+                bytes: [action_id, payload, &[], &[]],
                 list: Vec::new(),
             };
             crate::outbound::build(&slots).is_some()

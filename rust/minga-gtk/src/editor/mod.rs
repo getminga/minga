@@ -28,7 +28,10 @@ use gtk4 as gtk;
 pub use source::EditorSource;
 pub use text::{CellMetrics, FontSpec};
 pub use theme::EditorTheme;
-pub use widget::{EditorView, GUTTER_LEFT_MARGIN, GUTTER_RIGHT_GAP};
+pub use widget::{
+    EditorView, GUTTER_LEFT_MARGIN, GUTTER_RIGHT_GAP, HoveredCapsule, InlineObjectEvent,
+    PresentedCapsule,
+};
 pub use wire_source::WireSource;
 
 /// The rows and columns that fit the widget, which the app shell reports to the BEAM in `ready` and `resize`.

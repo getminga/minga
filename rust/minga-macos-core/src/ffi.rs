@@ -368,6 +368,7 @@ pub struct MingaOutboundMessage {
     pub bytes_0: MingaBytes,
     pub bytes_1: MingaBytes,
     pub bytes_2: MingaBytes,
+    pub bytes_3: MingaBytes,
     pub list_ptr: *const MingaBytes,
     pub list_len: usize,
 }
@@ -2406,10 +2407,11 @@ pub unsafe extern "C" fn minga_core_encode_outbound(
         // SAFETY: `message` was checked non-null and the caller guarantees it points to a valid descriptor.
         let m = unsafe { &*message };
         // SAFETY: Each `bytes_from_raw` validates the null/length invariant for the duration of this call.
-        let (Some(bytes_0), Some(bytes_1), Some(bytes_2)) = (
+        let (Some(bytes_0), Some(bytes_1), Some(bytes_2), Some(bytes_3)) = (
             unsafe { bytes_from_raw(m.bytes_0.ptr, m.bytes_0.len) },
             unsafe { bytes_from_raw(m.bytes_1.ptr, m.bytes_1.len) },
             unsafe { bytes_from_raw(m.bytes_2.ptr, m.bytes_2.len) },
+            unsafe { bytes_from_raw(m.bytes_3.ptr, m.bytes_3.len) },
         ) else {
             return false;
         };
@@ -2441,7 +2443,7 @@ pub unsafe extern "C" fn minga_core_encode_outbound(
             i32s: [m.i32_0, m.i32_1],
             u32s: [m.u32_0, m.u32_1, m.u32_2, m.u32_3, m.u32_4, m.u32_5],
             u64s: [m.u64_0, m.u64_1, m.u64_2, m.u64_3],
-            bytes: [bytes_0, bytes_1, bytes_2],
+            bytes: [bytes_0, bytes_1, bytes_2, bytes_3],
             list,
         };
         write_encoded(

@@ -1,9 +1,11 @@
 /// Tests for the conversation's drag preview and the inline object fade (#5297).
 
+import AppKit
 import MingaCore
 @testable import MingaUI
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 
 @Suite("Conversation drop preview")
 struct ConversationDropPreviewTests {
@@ -112,5 +114,113 @@ struct InlineObjectPreviewPlacementTests {
         let below = EditorNSView.inlineObjectPreviewAnchor(markerRect: markerOnLine2, caretRect: caretOnLine3)
         #expect(below.preferredEdge == .minY)
         #expect(below.rect == CGRect(x: 40, y: 120, width: 70, height: 32))
+    }
+}
+
+@Suite("Raw image pasteboard drops")
+struct RawImageDropTests {
+    private static func makePasteboard() -> NSPasteboard {
+        let pb = NSPasteboard.withUniqueName()
+        pb.clearContents()
+        return pb
+    }
+
+    private static func makeSampleTIFF() throws -> Data {
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 4,
+            pixelsHigh: 4,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            NSColor.systemBlue.setFill()
+            NSRect(x: 0, y: 0, width: 4, height: 4).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return try #require(rep.tiffRepresentation)
+    }
+
+    @Test("extracts PNG data with suggested name from public.url-name and source label")
+    @MainActor
+    func pngWithSuggestedNameAndSource() {
+        let pb = Self.makePasteboard()
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])
+        pb.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
+        pb.setData(png, forType: .png)
+        pb.setString("chart.png", forType: NSPasteboard.PasteboardType("public.url-name"))
+
+        let preview = PasteboardImageDrop.previewCandidate(from: pb)
+        #expect(preview == DroppedFileCandidate(name: "chart.png", isImage: true))
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Safari")
+        #expect(extracted == .image(DroppedImageData(
+            mediaType: "image/png",
+            suggestedName: "chart.png",
+            sourceLabel: "Safari",
+            data: png
+        )))
+    }
+
+    @Test("falls back to non-file URL filename when public.url-name is absent")
+    @MainActor
+    func suggestedNameFromWebURL() throws {
+        let pb = Self.makePasteboard()
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let jpegType = NSPasteboard.PasteboardType(UTType.jpeg.identifier)
+        pb.declareTypes([jpegType, .URL], owner: nil)
+        pb.setData(jpeg, forType: jpegType)
+        let webURL = try #require(NSURL(string: "https://example.com/assets/diagram.jpg"))
+        webURL.write(to: pb)
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "")
+        #expect(extracted == .image(DroppedImageData(
+            mediaType: "image/jpeg",
+            suggestedName: "diagram.jpg",
+            sourceLabel: "",
+            data: jpeg
+        )))
+    }
+
+    @Test("converts raw TIFF pasteboard data to PNG when no compressed image format is present")
+    @MainActor
+    func tiffConvertsToPNG() throws {
+        let pb = Self.makePasteboard()
+        let tiff = try Self.makeSampleTIFF()
+        pb.declareTypes([.tiff], owner: nil)
+        pb.setData(tiff, forType: .tiff)
+
+        let preview = PasteboardImageDrop.previewCandidate(from: pb)
+        #expect(preview == DroppedFileCandidate(name: nil, isImage: true))
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Photos")
+        guard case .image(let image) = extracted else {
+            Issue.record("expected converted PNG image, got \(extracted)")
+            return
+        }
+        #expect(image.mediaType == "image/png")
+        #expect(image.sourceLabel == "Photos")
+        #expect(image.suggestedName.isEmpty)
+        #expect(image.data.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+    }
+
+    @Test("refuses raw image payloads exceeding the 5 MB limit")
+    @MainActor
+    func refusesOverFiveMegabytes() {
+        let pb = Self.makePasteboard()
+        let huge = Data(repeating: 0x42, count: DroppedImageData.maxBytes + 1)
+        pb.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
+        pb.setData(huge, forType: .png)
+        pb.setString("huge.png", forType: NSPasteboard.PasteboardType("public.url-name"))
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Safari")
+        #expect(extracted == .tooLarge(byteCount: DroppedImageData.maxBytes + 1, suggestedName: "huge.png"))
     }
 }

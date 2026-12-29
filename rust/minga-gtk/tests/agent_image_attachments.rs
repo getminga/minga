@@ -1,0 +1,1429 @@
+//! Renders and exercises GTK4 image attachments end-to-end inside a real GTK4 window on a private Xvfb server (#5300).
+//!
+//! Covers:
+//! - Conversation file drops (`drop_files` on composer with live caret and on transcript with static caret), mixed drops, refused drops (releasing does nothing), and raw image data drops (`drop_image_data`, capped at 5 MB).
+//! - Editor pane file drops outside the conversation (`drop_files` target `0`, AC 5) without outlining editor panes during conversation drags.
+//! - `Effect::DropResult` refusal flash (both animated and steady under `gtk-enable-animations = false`) + accessibility announcement.
+//! - Multi-chunk `asset_put` reassembly, off-main-thread decode (PNG, downscale cap `<= 320x240`, never upscaled, EXIF orientation 6 rotation, animated GIF frame 0, decode fallback to `image-x-generic-symbolic` without blocking sending), and `asset_release`.
+//! - Composer image capsules: thumbnails in the 2-cell slot, hover lightening + `×` with zero width shift, `:paste` capsule preservation, mouse Open / Remove / Menu / Move intents, 160 ms fade-in (instant under Reduce Motion).
+//! - Preview popover (`GtkPopover` + `GtkPicture`), `K` keyboard focus (`Return` opens, `x` removes, `Escape` dismisses), anchor clear of cursor line, dismissal on key / scroll / marker removal.
+//! - Sent transcript and queued `MessageImages` inline capsules (`surface_action_payload` `surface_id = 195`) + `"(no longer available)"` fallback.
+//! - Orca accessibility descriptions including decoded pixel dimensions.
+//! - Visual PNG captures across AstroDark, Catppuccin Frappé, and Catppuccin Latte when `MINGA_CAPTURE_DIR` is set.
+
+#[path = "support/xserver.rs"]
+mod xserver;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gdk, gdk_pixbuf, glib, graphene};
+use gtk4 as gtk;
+use minga_gtk::assets::{
+    AssetCache, MAX_PREVIEW_HEIGHT, MAX_PREVIEW_WIDTH, MessageImageSurface, THUMBNAIL_PIXELS,
+};
+use minga_gtk::editor::source::{INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE};
+use minga_gtk::editor::text::CapsuleKind;
+use minga_gtk::editor::{EditorTheme, HoveredCapsule, InlineObjectEvent, PointerArea, PointerCell};
+use minga_gtk::shell::chrome::Chrome;
+use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::agent::drop::DropVerdict;
+use minga_gtk::surface::agent::image_preview::preview_anchor;
+use minga_gtk::surface::agent::{AgentSurface, SURFACE_ID_AGENT_CHAT_CONTENT};
+use minga_gtk::surface::agent_composer::PROMPT_WINDOW_ID;
+use minga_gtk::surface::editor::EditorSurface;
+use minga_gtk::surface::{Presented, Surface, SurfaceKind};
+use minga_model::design_tokens::ColorRole;
+use minga_model::{Frame, FrameEnd, Model};
+use minga_reference::bugs::text_window;
+use minga_reference::build::theme_slots;
+use minga_reference::frame::Frame as ReferenceFrame;
+use minga_reference::generate::{content_hash, full_window};
+use minga_reference::state::{Cursor, InlineObject, StoreMode};
+use minga_wire::Command;
+use minga_wire::generated::messages::{
+    AgentQueueRow, AssetPut, AssetRelease, EmptyList, GuiAgentChatHeader, GuiAgentChatModelPill,
+    GuiAgentChatPromptPresentation, GuiAgentQueue, GuiFocusOwner, GuiInlineObjectAssets,
+    GuiInlineObjectPreview, GuiMessageImages, GuiSurfaceLayout, GuiWindowContentGeometry,
+    InlineObjectAsset, MessageImage, MessageImageEntry, Rect, SurfacePlacement,
+};
+use minga_wire::hand::agent_conversation::{
+    MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
+};
+use minga_wire::hand::gui_agent_chat::{AgentChatSection, ChatPrompt, GuiAgentChat};
+use minga_wire::hand::gui_drop_result::{DropOutcome, GuiDropResult};
+use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
+use minga_wire::hand::gui_theme::GuiTheme;
+use minga_wire::outbound::{
+    DropTarget, GuiAction, InlineObjectOperation, MAX_DROP_IMAGE_BYTES, Outbound, SINGLETON_OFFER,
+    SURFACE_MESSAGE_IMAGES,
+};
+
+const CHILD: &str = "MINGA_AGENT_IMAGE_ATTACHMENTS_CHILD";
+const CAPTURE_ENV: &str = "MINGA_CAPTURE_DIR";
+
+fn main() {
+    if std::env::var_os(CHILD).is_some() {
+        child();
+        return;
+    }
+    let server = xserver::XServer::start();
+    let mut cmd = ProcessCommand::new(std::env::current_exe().expect("the test binary"));
+    cmd.env(CHILD, "1")
+        .env("DISPLAY", &server.display)
+        .env("GDK_BACKEND", "x11")
+        .env("GSK_RENDERER", "cairo")
+        .env("GDK_DISABLE", "gl,vulkan")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GTK_THEME", "Adwaita")
+        .env("GTK_A11Y", "none")
+        .env_remove("WAYLAND_DISPLAY");
+    if let Some(dir) = std::env::var_os(CAPTURE_ENV) {
+        cmd.env(CAPTURE_ENV, dir);
+    }
+    let output = cmd.output().expect("the child runs");
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "agent_image_attachments test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("test agent_image_attachments ... ok");
+}
+
+fn settle(widget: &impl IsA<gtk::Widget>) {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !widget.is_mapped() {
+        assert!(Instant::now() < deadline, "timed out waiting for map");
+        context.iteration(true);
+    }
+    let clock = widget.frame_clock().expect("mapped widget has frame clock");
+    let paints = Rc::new(Cell::new(0u32));
+    let counter = Rc::clone(&paints);
+    let handler = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+    clock.request_phase(gdk::FrameClockPhase::PAINT);
+    while paints.get() < 2 {
+        assert!(Instant::now() < deadline, "timed out waiting for paint");
+        context.iteration(true);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
+    }
+    clock.disconnect(handler);
+    while context.iteration(false) {}
+}
+
+fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let wake = glib::timeout_add_local(Duration::from_millis(20), || glib::ControlFlow::Continue);
+    while !cond() {
+        if Instant::now() >= deadline {
+            wake.remove();
+            panic!("timed out waiting for {desc}");
+        }
+        context.iteration(true);
+    }
+    wake.remove();
+    while context.iteration(false) {}
+}
+
+fn render_png(
+    window: &gtk::Window,
+    content: &gtk::Widget,
+    popover_overlay: Option<(&gtk::Popover, f32, f32)>,
+    width: i32,
+    height: i32,
+) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        settle(window);
+        if content.is_mapped() && content.width() > 0 && content.height() > 0 {
+            let renderer = window
+                .native()
+                .and_then(|n| n.renderer())
+                .expect("window has renderer");
+            let snapshot = gtk::Snapshot::new();
+            gtk::WidgetPaintable::new(Some(content)).snapshot(
+                &snapshot,
+                f64::from(width),
+                f64::from(height),
+            );
+            if let Some((pop, px, py)) = popover_overlay
+                && pop.is_visible()
+                && pop.width() > 0
+                && pop.height() > 0
+            {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(px, py));
+                gtk::WidgetPaintable::new(Some(pop)).snapshot(
+                    &snapshot,
+                    f64::from(pop.width()),
+                    f64::from(pop.height()),
+                );
+                snapshot.restore();
+            }
+            if let Some(node) = snapshot.to_node() {
+                let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+                let texture = renderer.render_texture(node, Some(&bounds));
+                return texture.save_to_png_bytes().to_vec();
+            }
+        }
+        assert!(Instant::now() < deadline, "timed out rendering PNG");
+    }
+}
+
+fn maybe_save(capture_dir: Option<&Path>, name: &str, bytes: &[u8]) {
+    if let Some(dir) = capture_dir {
+        std::fs::create_dir_all(dir).expect("creates capture dir");
+        std::fs::write(dir.join(name), bytes).expect("writes capture png");
+    }
+}
+
+fn make_gradient_png(
+    width: i32,
+    height: i32,
+    top_rgb: (u8, u8, u8),
+    bot_rgb: (u8, u8, u8),
+) -> Vec<u8> {
+    let pixbuf = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, width, height)
+        .expect("alloc pixbuf");
+    for y in 0..height {
+        let t = y as f64 / (height.max(1) - 1).max(1) as f64;
+        let r = ((1.0 - t) * f64::from(top_rgb.0) + t * f64::from(bot_rgb.0)) as u8;
+        let g = ((1.0 - t) * f64::from(top_rgb.1) + t * f64::from(bot_rgb.1)) as u8;
+        let b = ((1.0 - t) * f64::from(top_rgb.2) + t * f64::from(bot_rgb.2)) as u8;
+        for x in 0..width {
+            let accent = if (x > width / 8 && x < width * 7 / 8)
+                && (y > height / 4 && y < height / 4 + height / 10)
+            {
+                (235, 240, 255)
+            } else {
+                (r, g, b)
+            };
+            pixbuf.put_pixel(x as u32, y as u32, accent.0, accent.1, accent.2, 255);
+        }
+    }
+    pixbuf.save_to_bufferv("png", &[]).expect("encode test PNG")
+}
+
+/// Generates a minimal valid JPEG with EXIF Orientation=6 (rotate 90 CW) on a `64x32` bitmap.
+/// When decoded with `apply_embedded_orientation()`, its dimensions become `32x64`.
+fn make_exif_oriented_jpeg(width: i32, height: i32) -> Vec<u8> {
+    let pixbuf = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, width, height)
+        .expect("alloc jpeg pixbuf");
+    pixbuf.fill(0x8caa_eeff);
+    let raw_jpeg = pixbuf
+        .save_to_bufferv("jpeg", &[("quality", "85")])
+        .expect("encode test JPEG");
+    assert!(raw_jpeg.starts_with(&[0xFF, 0xD8]), "valid JPEG SOI");
+
+    // Minimal EXIF APP1 segment (big-endian TIFF header, 1 IFD0 entry: tag 0x0112 Orientation = 6).
+    let exif_payload: [u8; 32] = [
+        b'E', b'x', b'i', b'f', 0x00, 0x00, // Exif\0\0
+        b'M', b'M', 0x00, 0x2A, // Big-endian TIFF magic
+        0x00, 0x00, 0x00, 0x08, // IFD0 offset = 8
+        0x00, 0x01, // 1 IFD entry
+        0x01, 0x12, // Tag 0x0112 (Orientation)
+        0x00, 0x03, // Type SHORT (3)
+        0x00, 0x00, 0x00, 0x01, // Count = 1
+        0x00, 0x06, 0x00, 0x00, // Value = 6 (90 deg CW)
+        0x00, 0x00, 0x00, 0x00, // Next IFD = 0
+    ];
+    let seg_len = (exif_payload.len() + 2) as u16;
+    let mut out = Vec::with_capacity(raw_jpeg.len() + exif_payload.len() + 4);
+    out.extend_from_slice(&raw_jpeg[..2]); // SOI
+    out.push(0xFF);
+    out.push(0xE1); // APP1
+    out.extend_from_slice(&seg_len.to_be_bytes());
+    out.extend_from_slice(&exif_payload);
+    out.extend_from_slice(&raw_jpeg[2..]);
+    out
+}
+
+/// Minimal valid 2-frame animated GIF89a (`4x4`): frame 0 red, frame 1 green.
+fn make_animated_gif_4x4() -> Vec<u8> {
+    vec![
+        // Header
+        b'G', b'I', b'F', b'8', b'9', b'a',
+        // Logical screen descriptor (4x4, GCT 2 colors)
+        0x04, 0x00, 0x04, 0x00, 0x80, 0x00, 0x00,
+        // Global color table: [0]=red, [1]=green
+        0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00,
+        // Frame 0: GCE + image descriptor (4x4) + LZW (min code size 2)
+        0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+        0x04, 0x00, 0x00, 0x02, 0x05, 0x84, 0x1D, 0x81, 0x7A, 0x50, 0x00,
+        // Frame 1: GCE + image descriptor (4x4) + LZW
+        0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+        0x04, 0x00, 0x00, 0x02, 0x05, 0x84, 0x1D, 0x81, 0x7A, 0x50, 0x00, // Trailer
+        0x3B,
+    ]
+}
+
+fn find_buttons(root: &gtk::Widget, out: &mut Vec<gtk::Button>) {
+    if let Ok(btn) = root.clone().downcast::<gtk::Button>() {
+        out.push(btn);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        find_buttons(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+fn find_label_text(root: &gtk::Widget) -> String {
+    let mut parts = Vec::new();
+    collect_label_text(root, &mut parts);
+    parts.join(" ")
+}
+
+fn collect_label_text(root: &gtk::Widget, out: &mut Vec<String>) {
+    if let Ok(lbl) = root.clone().downcast::<gtk::Label>() {
+        let t = lbl.text().to_string();
+        if !t.is_empty() {
+            out.push(t);
+        }
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        collect_label_text(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+fn gui_theme_from_roles(roles: &RoleColors) -> GuiTheme {
+    let mut by_slot: HashMap<u8, (u8, u8, u8)> = ColorRole::ALL
+        .iter()
+        .map(|r| {
+            let c = roles.get(*r);
+            (r.slot(), (c.0, c.1, c.2))
+        })
+        .collect();
+    let bg = roles.get(ColorRole::Surface);
+    let fg = roles.get(ColorRole::Text);
+    let muted = roles.get(ColorRole::TextMuted);
+    let sel = EditorTheme::from_roles(roles).selection;
+    by_slot.insert(0x01, (bg.0, bg.1, bg.2));
+    by_slot.insert(0x02, (fg.0, fg.1, fg.2));
+    by_slot.insert(0x50, (muted.0, muted.1, muted.2));
+    by_slot.insert(0x5B, (sel.0, sel.1, sel.2));
+    let slots = theme_slots(1)
+        .into_iter()
+        .map(|mut s| {
+            if let Some(&(r, g, b)) = by_slot.get(&s.slot_id) {
+                s.r = r;
+                s.g = g;
+                s.b = b;
+            }
+            s
+        })
+        .collect();
+    GuiTheme { slots }
+}
+
+fn build_prompt_window(
+    text: &str,
+    inline_objects: Vec<InlineObject>,
+    cursor_col: u16,
+    vim_mode: u8,
+) -> minga_reference::state::Window {
+    let mut win = text_window(PROMPT_WINDOW_ID, 1, StoreMode::Windowed, &[text]);
+    win.rows[0].inline_objects = inline_objects;
+    win.rows[0].content_hash = content_hash(&win.rows[0]);
+    win.cursor = Cursor {
+        row: 0,
+        col: cursor_col,
+        shape: if vim_mode == 1 { 1 } else { 0 },
+        visible: true,
+    };
+    win
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_split_frame(
+    model: &mut Model,
+    chrome: &mut Chrome,
+    seq: u32,
+    roles: &RoleColors,
+    prompt_text: &str,
+    prompt_objects: Vec<InlineObject>,
+    cursor_col: u16,
+    vim_mode: u8,
+    transcript_messages: Vec<TranscriptMessage>,
+    queue: Option<GuiAgentQueue>,
+) {
+    let mut editor_win = text_window(
+        1,
+        1,
+        StoreMode::Windowed,
+        &[
+            "defmodule MingaEditor.Agent.ImageAttach do",
+            "  def attach(state, path, at) do",
+            "    {:ok, state}",
+            "  end",
+            "end",
+        ],
+    );
+    let editor_rect = Rect {
+        row: 0,
+        col: 0,
+        width: 48,
+        height: 28,
+    };
+    editor_win.geometry = Some(GuiWindowContentGeometry {
+        window_id: 1,
+        total_rect: editor_rect.clone(),
+        content_rect: editor_rect.clone(),
+        text_rect: editor_rect.clone(),
+        gutter_rect: Rect::default(),
+        clip_rect: editor_rect,
+        viewport_top: 0,
+        viewport_left: 0,
+        viewport_rows: 28,
+        viewport_cols: 48,
+        viewport_total_lines: 5,
+        viewport_visual_row_offset: 0,
+        viewport_total_visual_rows: 5,
+        line_number_width: 0,
+        sign_col_width: 0,
+        ..GuiWindowContentGeometry::default()
+    });
+
+    let prompt_win = build_prompt_window(prompt_text, prompt_objects, cursor_col, vim_mode);
+    let mut cmds = vec![
+        Command::GuiTheme(gui_theme_from_roles(roles)),
+        full_window(&editor_win),
+        full_window(&prompt_win),
+        Command::GuiTextPresentation(GuiTextPresentation {
+            window_id: 1,
+            presentation_id: 100 + u64::from(seq),
+        }),
+        Command::GuiTextPresentation(GuiTextPresentation {
+            window_id: PROMPT_WINDOW_ID,
+            presentation_id: 200 + u64::from(seq),
+        }),
+        Command::GuiSurfaceLayout(GuiSurfaceLayout {
+            placements: Some(vec![SurfacePlacement {
+                surface_id: SURFACE_ID_AGENT_CHAT_CONTENT,
+                rect: Rect {
+                    row: 0,
+                    col: 48,
+                    width: 72,
+                    height: 28,
+                },
+                z: 1,
+                hit_kind: 0,
+            }]),
+        }),
+        Command::GuiFocusOwner(GuiFocusOwner {
+            surface: 2,
+            responder: 0,
+            window_id: u32::from(PROMPT_WINDOW_ID),
+            generation: 200 + seq,
+        }),
+        Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![
+                AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 0,
+                }),
+                AgentChatSection::Model {
+                    model: b"anthropic:claude-sonnet-4".to_vec(),
+                },
+                AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                    label: b"claude-sonnet-4".to_vec(),
+                }),
+                AgentChatSection::InputFocused(true),
+                AgentChatSection::Prompt(ChatPrompt {
+                    prompt: prompt_text.as_bytes().to_vec(),
+                    cursor_line: 0,
+                    cursor_col,
+                    vim_mode,
+                    visible_rows: 2,
+                    line_count: 1,
+                }),
+                AgentChatSection::PromptPresentation(GuiAgentChatPromptPresentation {
+                    generation: 200 + u64::from(seq),
+                }),
+            ],
+        }),
+        Command::GuiAgentTranscript(Transcript {
+            epoch: 1,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: transcript_messages,
+        }),
+    ];
+    if let Some(q) = queue {
+        cmds.push(Command::GuiAgentQueue(q));
+    }
+
+    let rf = ReferenceFrame::committed(1, seq, 0, cmds);
+    let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+        unreachable!()
+    };
+    let frame = Frame {
+        begin: rf.begin(),
+        commands: rf.commands(),
+        end: FrameEnd::Commit(commit),
+    };
+    let (status, staged) = model.apply_staged(&frame, |next, f| chrome.stage(next, f));
+    assert!(matches!(status, Some(minga_model::Status::Applied(_))));
+    *chrome = staged.expect("frame staged").chrome;
+}
+
+fn char_col(s: &str, byte_idx: usize) -> u16 {
+    s[..byte_idx].chars().count() as u16
+}
+
+fn child() {
+    gtk::init().expect("gtk initializes under Xvfb");
+    let capture_dir = std::env::var_os(CAPTURE_ENV).map(PathBuf::from);
+    let themes = bundled_themes().expect("bundled themes load");
+    let frappe = themes
+        .iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("frappe theme")
+        .roles
+        .clone();
+
+    let display = gdk::Display::default().expect("display");
+    let sheet = Stylesheet::install(&display, &frappe);
+
+    let outbound: Rc<RefCell<Vec<Outbound>>> = Rc::new(RefCell::new(Vec::new()));
+    let outbound_sink = Rc::clone(&outbound);
+    let sink = IntentSink::new(move |msg| {
+        outbound_sink.borrow_mut().push(msg.clone());
+        true
+    });
+
+    let cache = AssetCache::new();
+    let editor_surface = EditorSurface::new(sink.clone());
+    editor_surface.set_theme(EditorTheme::from_roles(&frappe));
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink.clone());
+    agent_surface.set_theme(frappe.clone(), EditorTheme::from_roles(&frappe));
+    agent_surface.set_asset_cache(cache.clone());
+    let chat = agent_surface.as_chat().expect("agent chat surface").clone();
+
+    let root = gtk::Overlay::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["minga-surface"])
+        .build();
+    root.set_child(Some(&editor_surface.widget()));
+    root.add_overlay(&agent_surface.widget());
+
+    let window = gtk::Window::builder()
+        .default_width(980)
+        .default_height(560)
+        .child(&root)
+        .build();
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let mut seq = 1u32;
+
+    // Synthetic test images
+    let png_small = make_gradient_png(64, 32, (140, 170, 238), (229, 200, 144));
+    let png_large = make_gradient_png(640, 480, (140, 170, 238), (202, 158, 230));
+    let jpeg_exif = make_exif_oriented_jpeg(64, 32);
+    let gif_anim = make_animated_gif_4x4();
+    let bad_webp = b"RIFF\x10\x00\x00\x00WEBPVP8 \xde\xad\xbe\xef\x00\x01\x02\x03".to_vec();
+
+    // ── Test 5: Asset channel multi-chunk reassembly, EXIF orientation, GIF frame 0, decode fallback, AssetRelease ──
+    let sha_small = "1111111111111111111111111111111111111111111111111111111111111111";
+    let sha_large = "2222222222222222222222222222222222222222222222222222222222222222";
+    let sha_exif = "3333333333333333333333333333333333333333333333333333333333333333";
+    let sha_gif = "4444444444444444444444444444444444444444444444444444444444444444";
+    let sha_bad = "5555555555555555555555555555555555555555555555555555555555555555";
+    let sha_missing = "6666666666666666666666666666666666666666666666666666666666666666";
+
+    let split_at = png_small.len() / 2;
+    cache.put_chunk(&AssetPut {
+        sha256: sha_small.as_bytes().to_vec(),
+        total_bytes: png_small.len() as u32,
+        offset: 0,
+        media_type: b"image/png".to_vec(),
+        data: png_small[..split_at].to_vec(),
+    });
+    assert!(
+        cache.image(sha_small).is_none(),
+        "incomplete chunk not decoded"
+    );
+    cache.put_chunk(&AssetPut {
+        sha256: sha_small.as_bytes().to_vec(),
+        total_bytes: png_small.len() as u32,
+        offset: split_at as u32,
+        media_type: b"image/png".to_vec(),
+        data: png_small[split_at..].to_vec(),
+    });
+    cache.put_chunk(&AssetPut {
+        sha256: sha_large.as_bytes().to_vec(),
+        total_bytes: png_large.len() as u32,
+        offset: 0,
+        media_type: b"image/png".to_vec(),
+        data: png_large.clone(),
+    });
+    cache.put_chunk(&AssetPut {
+        sha256: sha_exif.as_bytes().to_vec(),
+        total_bytes: jpeg_exif.len() as u32,
+        offset: 0,
+        media_type: b"image/jpeg".to_vec(),
+        data: jpeg_exif,
+    });
+    cache.put_chunk(&AssetPut {
+        sha256: sha_gif.as_bytes().to_vec(),
+        total_bytes: gif_anim.len() as u32,
+        offset: 0,
+        media_type: b"image/gif".to_vec(),
+        data: gif_anim,
+    });
+    cache.put_chunk(&AssetPut {
+        sha256: sha_bad.as_bytes().to_vec(),
+        total_bytes: bad_webp.len() as u32,
+        offset: 0,
+        media_type: b"image/webp".to_vec(),
+        data: bad_webp,
+    });
+
+    wait_until("background asset decode completes", || {
+        cache.image(sha_small).is_some()
+            && cache.image(sha_large).is_some()
+            && cache.image(sha_exif).is_some()
+            && cache.image(sha_gif).is_some()
+            && cache.decode_failed(sha_bad)
+    });
+
+    let decoded_small = cache.image(sha_small).expect("small PNG decoded");
+    assert_eq!(
+        (decoded_small.pixel_width, decoded_small.pixel_height),
+        (64, 32)
+    );
+    assert_eq!(decoded_small.thumbnail.width(), THUMBNAIL_PIXELS);
+    assert_eq!(decoded_small.thumbnail.height(), THUMBNAIL_PIXELS);
+    assert_eq!(
+        (
+            decoded_small.preview.width(),
+            decoded_small.preview.height()
+        ),
+        (64, 32),
+        "small image must never be upscaled"
+    );
+
+    let decoded_large = cache.image(sha_large).expect("large PNG decoded");
+    assert_eq!(
+        (decoded_large.pixel_width, decoded_large.pixel_height),
+        (640, 480)
+    );
+    assert!(decoded_large.preview.width() <= MAX_PREVIEW_WIDTH);
+    assert!(decoded_large.preview.height() <= MAX_PREVIEW_HEIGHT);
+    assert_eq!(
+        (
+            decoded_large.preview.width(),
+            decoded_large.preview.height()
+        ),
+        (320, 240)
+    );
+
+    let decoded_exif = cache.image(sha_exif).expect("EXIF JPEG decoded");
+    assert_eq!(
+        (decoded_exif.pixel_width, decoded_exif.pixel_height),
+        (32, 64),
+        "EXIF orientation 6 rotates 64x32 to 32x64"
+    );
+
+    let decoded_gif = cache.image(sha_gif).expect("animated GIF frame 0 decoded");
+    assert_eq!((decoded_gif.pixel_width, decoded_gif.pixel_height), (4, 4));
+    assert!(cache.decode_failed(sha_bad) && cache.image(sha_bad).is_none());
+
+    // AssetRelease drops one entry while keeping others intact.
+    cache.release(&AssetRelease {
+        sha256: sha_gif.as_bytes().to_vec(),
+    });
+    assert!(cache.image(sha_gif).is_none());
+    assert!(cache.image(sha_large).is_some());
+
+    // ── Present split frame with composer image + paste capsules + transcript message images ──
+    let img_marker = "\u{F02E9} [Image 1]";
+    let paste_marker = "\u{F018F} [pasted 12 lines]";
+    let prompt_text = format!("Check {img_marker} and {paste_marker} here");
+    let img_byte = prompt_text.find(img_marker).unwrap();
+    let img_start = char_col(&prompt_text, img_byte);
+    let img_end = img_start + img_marker.chars().count() as u16;
+    let paste_byte = prompt_text.find(paste_marker).unwrap();
+    let paste_start = char_col(&prompt_text, paste_byte);
+    let paste_end = paste_start + paste_marker.chars().count() as u16;
+
+    let transcript_msg = "Compare [Image 1] with [Image 2]";
+    let t_img1_start = transcript_msg.find("[Image 1]").unwrap() as u32;
+    let t_img1_end = t_img1_start + "[Image 1]".len() as u32;
+    let t_img2_start = transcript_msg.find("[Image 2]").unwrap() as u32;
+    let t_img2_end = t_img2_start + "[Image 2]".len() as u32;
+
+    cache.set_bindings(&GuiInlineObjectAssets {
+        window_id: PROMPT_WINDOW_ID,
+        entries: vec![InlineObjectAsset {
+            object_id: 1,
+            sha256: sha_large.as_bytes().to_vec(),
+            media_type: b"image/png".to_vec(),
+            byte_size: png_large.len() as u32,
+            filename: b"shot.png".to_vec(),
+        }],
+    });
+    cache.set_message_images(&GuiMessageImages {
+        surface: MessageImageSurface::Transcript as u8,
+        entries: vec![MessageImageEntry {
+            message_id: 10,
+            images: vec![
+                MessageImage {
+                    start_byte: t_img1_start,
+                    end_byte: t_img1_end,
+                    sha256: sha_large.as_bytes().to_vec(),
+                    media_type: b"image/png".to_vec(),
+                    byte_size: png_large.len() as u32,
+                    filename: b"before.png".to_vec(),
+                    label: b"[Image 1]".to_vec(),
+                    available: 1,
+                },
+                MessageImage {
+                    start_byte: t_img2_start,
+                    end_byte: t_img2_end,
+                    sha256: sha_missing.as_bytes().to_vec(),
+                    media_type: b"image/png".to_vec(),
+                    byte_size: 4096,
+                    filename: b"after.png".to_vec(),
+                    label: b"[Image 2]".to_vec(),
+                    available: 0,
+                },
+            ],
+        }],
+    });
+    cache.set_message_images(&GuiMessageImages {
+        surface: MessageImageSurface::Queue as u8,
+        entries: vec![MessageImageEntry {
+            message_id: 99,
+            images: vec![MessageImage {
+                start_byte: 8,
+                end_byte: 17,
+                sha256: sha_small.as_bytes().to_vec(),
+                media_type: b"image/png".to_vec(),
+                byte_size: png_small.len() as u32,
+                filename: b"queued.png".to_vec(),
+                label: b"[Image 1]".to_vec(),
+                available: 1,
+            }],
+        }],
+    });
+
+    let queue_msg = GuiAgentQueue {
+        visible: 1,
+        focused: 0,
+        workspace_id: 1,
+        record_id: b"q1".to_vec(),
+        title: b"Queued".to_vec(),
+        summary: b"1 waiting".to_vec(),
+        selected_id: 0,
+        hints: Vec::new(),
+        empty: EmptyList {
+            glyph: Vec::new(),
+            title: Vec::new(),
+            why: Vec::new(),
+            selected: 0,
+            actions: Vec::new(),
+        },
+        pending: vec![AgentQueueRow {
+            id: 99,
+            revision: 1,
+            kind: 0,
+            label: b"1".to_vec(),
+            preview: b"Compare [Image 1] next".to_vec(),
+            more_lines: 0,
+            attachment_count: 0,
+            attachments: Vec::new(),
+            send_now: 1,
+        }],
+        removed_note: Vec::new(),
+        removed: Vec::new(),
+    };
+
+    stage_split_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        &frappe,
+        &prompt_text,
+        vec![
+            InlineObject {
+                start_col: img_start,
+                end_col: img_end,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 1,
+                label: img_marker.as_bytes().to_vec(),
+                accessibility_label: b"Image 1, shot.png".to_vec(),
+            },
+            InlineObject {
+                start_col: paste_start,
+                end_col: paste_end,
+                kind: INLINE_OBJECT_PASTE,
+                object_id: 2,
+                label: paste_marker.as_bytes().to_vec(),
+                accessibility_label: b"Pasted 12 lines".to_vec(),
+            },
+        ],
+        0,
+        1,
+        vec![
+            TranscriptMessage {
+                id: 10,
+                body: MessageBody::User {
+                    text: transcript_msg.as_bytes().to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 11,
+                body: MessageBody::Assistant {
+                    text: b"Share another screenshot or inspect Image 1 above.".to_vec(),
+                },
+            },
+        ],
+        Some(queue_msg),
+    );
+    seq += 1;
+
+    let presented = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    editor_surface.present(presented);
+    agent_surface.set_pane_metrics(editor_surface.cell_metrics(), editor_surface.grid());
+    agent_surface.present(presented);
+    settle(&window);
+
+    // ── Test 6: Composer capsules (thumbnail + :paste preserved + hover width invariance) ──
+    let capsules = chat.composer().editor_view().presented_capsules();
+    assert_eq!(capsules.len(), 2, "both image and paste capsules presented");
+    assert_eq!(capsules[0].object_id, 1);
+    assert_eq!(capsules[0].kind, CapsuleKind::Image);
+    assert_eq!(capsules[1].object_id, 2);
+    assert_eq!(capsules[1].kind, CapsuleKind::Paste);
+    let rest_bounds = chat
+        .composer()
+        .editor_view()
+        .capsule_bounds(1)
+        .expect("image capsule bounds");
+    chat.composer()
+        .editor_view()
+        .set_hovered_capsule(Some(HoveredCapsule {
+            row: 0,
+            object_id: 1,
+            kind: CapsuleKind::Image,
+            on_remove: true,
+        }));
+    settle(&window);
+    let hover_bounds = chat
+        .composer()
+        .editor_view()
+        .capsule_bounds(1)
+        .expect("hovered capsule bounds");
+    assert_eq!(
+        rest_bounds.width(),
+        hover_bounds.width(),
+        "hovering × must never change capsule width"
+    );
+    chat.composer().editor_view().set_hovered_capsule(None);
+
+    // ── Test 9: Orca accessibility includes decoded pixel dimensions ──
+    let a11y_items = chat.composer().editor_view().inline_object_accessibility();
+    assert_eq!(a11y_items.len(), 2);
+    assert!(
+        a11y_items[0].description.contains("640 by 480 pixels"),
+        "expected pixel dimensions in Orca description, got: {}",
+        a11y_items[0].description
+    );
+    assert!(
+        !a11y_items[1].description.contains("pixels"),
+        "paste capsule must not gain pixel dimensions"
+    );
+
+    // ── Test 1: Conversation file drops (live caret, static caret, captions, refused drop) ──
+    outbound.borrow_mut().clear();
+    let p_single = chat.preview_drop_paths(&[Path::new("/home/user/shot.png")], Some((50.0, 8.0)));
+    assert_eq!(p_single.verdict, DropVerdict::Attach);
+    assert_eq!(p_single.caption, "Drop to attach shot.png");
+    assert!(chat.drop_overlay().outline_widget().is_visible());
+    assert!(chat.drop_overlay().caption_widget().is_visible());
+    assert!(
+        !editor_surface
+            .active_view()
+            .is_some_and(|v| v.has_css_class("minga-editor-drop-active")),
+        "conversation drag must never outline editor panes"
+    );
+
+    let p_multi = chat.preview_drop_paths(&[Path::new("/a/1.png"), Path::new("/a/2.webp")], None);
+    assert_eq!(p_multi.caption, "Drop to attach 2 images");
+
+    let p_mixed = chat.preview_drop_paths(
+        &[
+            Path::new("/a/1.png"),
+            Path::new("/a/2.jpg"),
+            Path::new("/a/notes.txt"),
+        ],
+        None,
+    );
+    assert_eq!(p_mixed.verdict, DropVerdict::Mixed);
+    assert_eq!(p_mixed.caption, "Attach 2");
+    assert_eq!(p_mixed.reason, "\u{00b7} skip 1");
+
+    let p_refused = chat.preview_drop_paths(&[Path::new("/a/notes.txt")], None);
+    assert_eq!(p_refused.verdict, DropVerdict::Refused);
+    assert!(!p_refused.attaches_anything());
+    assert_eq!(p_refused.caption, "Can't attach notes.txt");
+    assert_eq!(p_refused.reason, "\u{00b7} PNG, JPEG, GIF or WebP only");
+
+    // Releasing refused files does nothing.
+    assert!(!chat.commit_drop_paths(&[Path::new("/a/notes.txt")], Some((20.0, 8.0))));
+    assert!(outbound.borrow().is_empty());
+
+    // Dropping valid file on composer sends DropFiles target Text(PROMPT_WINDOW_ID).
+    assert!(chat.commit_drop_paths(&[Path::new("/home/user/shot.png")], Some((50.0, 8.0))));
+    let last_drop_id = match outbound.borrow().last() {
+        Some(Outbound::GuiAction(GuiAction::DropFiles {
+            drop_id,
+            target: DropTarget::Text(pos),
+            paths,
+        })) => {
+            assert_eq!(pos.window_id, PROMPT_WINDOW_ID);
+            assert_ne!(pos.presentation_id, 0);
+            assert_eq!(paths, &[b"/home/user/shot.png".to_vec()]);
+            *drop_id
+        }
+        other => panic!("expected composer DropFiles, got {other:?}"),
+    };
+
+    // Dropping on transcript sends DropFiles target Transcript.
+    outbound.borrow_mut().clear();
+    assert!(chat.commit_drop_paths(&[Path::new("/home/user/a.png")], None));
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::GuiAction(GuiAction::DropFiles {
+            target: DropTarget::Transcript,
+            ..
+        }))
+    ));
+
+    // ── Test 2: Raw image data drops (composer, transcript, >5 MB refusal) ──
+    outbound.borrow_mut().clear();
+    let p_raw = chat.preview_drop_raw_image(Some("chart.png"), Some((30.0, 8.0)));
+    assert_eq!(p_raw.caption, "Drop to attach chart.png");
+    assert!(chat.commit_drop_raw_image(
+        "image/png",
+        "chart.png",
+        "Firefox",
+        &png_small,
+        Some((30.0, 8.0)),
+    ));
+    match outbound.borrow().last() {
+        Some(Outbound::GuiAction(GuiAction::DropImageData {
+            target: DropTarget::Text(pos),
+            media_type,
+            suggested_name,
+            source_label,
+            data,
+            ..
+        })) => {
+            assert_eq!(pos.window_id, PROMPT_WINDOW_ID);
+            assert_eq!(media_type, b"image/png");
+            assert_eq!(suggested_name, b"chart.png");
+            assert_eq!(source_label, b"Firefox");
+            assert_eq!(data, &png_small);
+        }
+        other => panic!("expected composer DropImageData, got {other:?}"),
+    }
+
+    outbound.borrow_mut().clear();
+    assert!(chat.commit_drop_raw_image("image/png", "", "", &png_small, None));
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::GuiAction(GuiAction::DropImageData {
+            target: DropTarget::Transcript,
+            ..
+        }))
+    ));
+
+    // Oversized (> 5 MB) raw image data is refused locally with flash and zero outbound actions.
+    outbound.borrow_mut().clear();
+    let huge = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
+    assert!(!chat.commit_drop_raw_image("image/png", "huge.png", "", &huge, None));
+    assert!(outbound.borrow().is_empty());
+    assert!(chat.drop_overlay().is_flashing());
+
+    // ── Test 3: Effect::DropResult refusal flash (normal and gtk-enable-animations = false) ──
+    let settings = gtk::Settings::default().expect("gtk settings");
+    settings.set_gtk_enable_animations(true);
+    chat.handle_drop_result(&GuiDropResult {
+        drop_id: last_drop_id,
+        outcome: DropOutcome::Refused,
+        announcement: b"Not attached: shot.png is 7.2 MB, the limit is 5 MB".to_vec(),
+    });
+    assert!(chat.drop_overlay().is_flashing());
+    assert!(
+        chat.drop_overlay()
+            .outline_widget()
+            .has_css_class("minga-drop-flash"),
+        "normal motion uses CSS refusal flash animation"
+    );
+
+    // Second refused drop under Reduce Motion (`gtk-enable-animations = false`).
+    assert!(chat.commit_drop_paths(&[Path::new("/home/user/big.png")], None));
+    let drop_id_rm = match outbound.borrow().last() {
+        Some(Outbound::GuiAction(GuiAction::DropFiles { drop_id, .. })) => *drop_id,
+        other => panic!("expected DropFiles, got {other:?}"),
+    };
+    settings.set_gtk_enable_animations(false);
+    chat.handle_drop_result(&GuiDropResult {
+        drop_id: drop_id_rm,
+        outcome: DropOutcome::Refused,
+        announcement: b"Not attached: big.png is 8.0 MB, the limit is 5 MB".to_vec(),
+    });
+    assert!(chat.drop_overlay().is_flashing());
+    assert!(
+        !chat
+            .drop_overlay()
+            .outline_widget()
+            .has_css_class("minga-drop-flash"),
+        "Reduce Motion skips CSS refusal flash animation"
+    );
+    settings.set_gtk_enable_animations(true);
+    chat.reset_connection_state();
+
+    // ── Test 4: Editor pane file drop outside conversation (AC 5) ──
+    outbound.borrow_mut().clear();
+    assert!(editor_surface.drop_files_on_pane(1, 24.0, 20.0, &[Path::new("/home/user/main.ex")]));
+    match outbound.borrow().last() {
+        Some(Outbound::GuiAction(GuiAction::DropFiles {
+            drop_id,
+            target: DropTarget::Text(pos),
+            paths,
+        })) => {
+            assert_ne!(*drop_id & 0x8000_0000, 0, "editor drop_id uses high bit");
+            assert_eq!(pos.window_id, 1);
+            assert_ne!(pos.presentation_id, 0);
+            assert_eq!(paths, &[b"/home/user/main.ex".to_vec()]);
+        }
+        other => panic!("expected editor pane DropFiles, got {other:?}"),
+    }
+
+    // ── Test 7: Preview popover, K keyboard focus, cursor-line avoidance, Return/x/Esc/dismiss ──
+    let marker = chat
+        .composer()
+        .editor_view()
+        .capsule_bounds(1)
+        .expect("capsule bounds");
+    let (anchor, pos_type) = preview_anchor(marker, chat.composer().editor_view().caret_rect());
+    assert!(anchor.height() >= marker.height());
+    assert_eq!(pos_type, gtk::PositionType::Top);
+
+    chat.handle_inline_object_preview(&GuiInlineObjectPreview {
+        window_id: PROMPT_WINDOW_ID,
+        object_id: 1,
+    });
+    settle(&window);
+    assert!(chat.composer().preview_popover().is_visible());
+    assert!(chat.composer().preview_popover().is_focused());
+    assert_eq!(
+        chat.composer().preview_popover().filename_text(),
+        "shot.png"
+    );
+    assert!(
+        chat.composer()
+            .preview_popover()
+            .details_text()
+            .contains("640 \u{00d7} 480 \u{00b7} PNG \u{00b7}")
+    );
+    assert!(chat.composer().preview_popover().has_picture());
+    assert_eq!(
+        chat.composer().preview_popover().picture_size_request(),
+        (320, 240)
+    );
+
+    // Return triggers Open and dismisses.
+    outbound.borrow_mut().clear();
+    assert!(
+        chat.composer()
+            .handle_preview_key(gdk::Key::Return, gdk::ModifierType::empty())
+    );
+    assert!(!chat.composer().preview_popover().is_visible());
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::GuiAction(GuiAction::InlineObjectAction {
+            object_id: 1,
+            operation: InlineObjectOperation::Open,
+        }))
+    ));
+
+    // K then x triggers Remove and dismisses.
+    outbound.borrow_mut().clear();
+    chat.handle_inline_object_preview(&GuiInlineObjectPreview {
+        window_id: PROMPT_WINDOW_ID,
+        object_id: 1,
+    });
+    assert!(
+        chat.composer()
+            .handle_preview_key(gdk::Key::x, gdk::ModifierType::empty())
+    );
+    assert!(!chat.composer().preview_popover().is_visible());
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::GuiAction(GuiAction::InlineObjectAction {
+            object_id: 1,
+            operation: InlineObjectOperation::Remove,
+        }))
+    ));
+
+    // K then Escape dismisses without sending Open/Remove.
+    outbound.borrow_mut().clear();
+    chat.handle_inline_object_preview(&GuiInlineObjectPreview {
+        window_id: PROMPT_WINDOW_ID,
+        object_id: 1,
+    });
+    assert!(
+        chat.composer()
+            .handle_preview_key(gdk::Key::Escape, gdk::ModifierType::empty())
+    );
+    assert!(!chat.composer().preview_popover().is_visible());
+    assert!(outbound.borrow().is_empty());
+
+    // K then object_id == 0 dismisses.
+    chat.handle_inline_object_preview(&GuiInlineObjectPreview {
+        window_id: PROMPT_WINDOW_ID,
+        object_id: 1,
+    });
+    assert!(chat.composer().preview_popover().is_visible());
+    chat.handle_inline_object_preview(&GuiInlineObjectPreview {
+        window_id: PROMPT_WINDOW_ID,
+        object_id: 0,
+    });
+    assert!(!chat.composer().preview_popover().is_visible());
+
+    // Inline object Move helper produces valid TextPosition.
+    let move_pos = chat
+        .composer()
+        .text_position_for_cell(PointerCell {
+            row: 0,
+            col: 2,
+            area: PointerArea::Text,
+        })
+        .expect("composer cell resolves to TextPosition");
+    assert_eq!(move_pos.window_id, PROMPT_WINDOW_ID);
+    assert_ne!(move_pos.presentation_id, 0);
+
+    let _unused_variant_check = InlineObjectEvent::Move {
+        object_id: 1,
+        cell: PointerCell {
+            row: 0,
+            col: 2,
+            area: PointerArea::Text,
+        },
+    };
+
+    // ── Test 8: Sent transcript and queued MessageImages capsules + missing fallback ──
+    let mut t_buttons = Vec::new();
+    find_buttons(&chat.transcript_view().widget(), &mut t_buttons);
+    let img_capsules: Vec<&gtk::Button> = t_buttons
+        .iter()
+        .filter(|b| b.has_css_class("minga-message-image-capsule"))
+        .collect();
+    assert_eq!(img_capsules.len(), 2, "transcript renders both image pills");
+    assert!(
+        img_capsules[0].is_sensitive(),
+        "available pill is interactive"
+    );
+    assert!(
+        !img_capsules[1].is_sensitive()
+            && img_capsules[1].has_css_class("minga-message-image-capsule-missing"),
+        "missing copy pill is insensitive and muted"
+    );
+    assert!(
+        find_label_text(img_capsules[1].upcast_ref()).contains("(no longer available)"),
+        "missing copy shows fallback note"
+    );
+
+    // Clicking the available transcript capsule opens its preview popover; clicking Open sends surface_action_payload (195).
+    outbound.borrow_mut().clear();
+    img_capsules[0].emit_clicked();
+    settle(&window);
+    let mut pop_found = None;
+    let mut sibling = img_capsules[0].first_child();
+    while let Some(c) = sibling {
+        if let Ok(pop) = c.clone().downcast::<gtk::Popover>() {
+            pop_found = Some(pop);
+            break;
+        }
+        sibling = c.next_sibling();
+    }
+    let transcript_pop = pop_found.expect("transcript capsule owns preview popover");
+    assert!(
+        transcript_pop.is_visible(),
+        "clicking transcript capsule opens preview"
+    );
+    let mut pop_btns = Vec::new();
+    find_buttons(transcript_pop.upcast_ref(), &mut pop_btns);
+    let open_btn = pop_btns
+        .iter()
+        .find(|b| find_label_text(b.upcast_ref()).contains("Open"))
+        .expect("popover has Open button");
+    open_btn.emit_clicked();
+    match outbound.borrow().last() {
+        Some(Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id,
+            aux_id,
+            payload,
+        })) => {
+            assert_eq!(*surface_id, SURFACE_MESSAGE_IMAGES);
+            assert_eq!(*offer, SINGLETON_OFFER);
+            assert_eq!(action_id, b"open_image");
+            assert_eq!(*row_id, 10);
+            assert_eq!(*aux_id, MessageImageSurface::Transcript as u64);
+            assert_eq!(payload, sha_large.as_bytes());
+        }
+        other => panic!("expected SurfaceActionPayload open_image, got {other:?}"),
+    }
+    transcript_pop.popdown();
+
+    // Queue also renders its inline image capsule.
+    let mut q_buttons = Vec::new();
+    find_buttons(&chat.queue().widget(), &mut q_buttons);
+    assert!(
+        q_buttons
+            .iter()
+            .any(|b| b.has_css_class("minga-message-image-capsule")),
+        "queue renders inline image capsule"
+    );
+
+    // ── Visual PNG captures across ALL THREE bundled themes (AstroDark, Catppuccin Frappé, Catppuccin Latte) ──
+    if capture_dir.is_some() {
+        for theme_id in ["astrodark", "catppuccin_frappe", "catppuccin_latte"] {
+            let roles = themes
+                .iter()
+                .find(|t| t.id == theme_id)
+                .expect("theme exists")
+                .roles
+                .clone();
+            sheet.set_roles(&roles);
+            editor_surface.set_theme(EditorTheme::from_roles(&roles));
+            agent_surface.set_theme(roles.clone(), EditorTheme::from_roles(&roles));
+
+            // 1) Drag state: split editor + outlined conversation + caption + live caret
+            let drag_text = "Here is the bug in the status bar";
+            stage_split_frame(
+                &mut model,
+                &mut chrome,
+                seq,
+                &roles,
+                drag_text,
+                Vec::new(),
+                8,
+                1,
+                vec![
+                    TranscriptMessage {
+                        id: 10,
+                        body: MessageBody::User {
+                            text: transcript_msg.as_bytes().to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 11,
+                        body: MessageBody::Assistant {
+                            text: b"Drop a screenshot onto the conversation and I will check the layout.".to_vec(),
+                        },
+                    },
+                ],
+                None,
+            );
+            seq += 1;
+            let p = Presented {
+                committed: model.committed(),
+                chrome: &chrome,
+            };
+            editor_surface.present(p);
+            agent_surface.set_pane_metrics(editor_surface.cell_metrics(), editor_surface.grid());
+            agent_surface.present(p);
+            settle(&window);
+            chat.preview_drop_paths(&[Path::new("/home/user/shot.png")], Some((68.0, 8.0)));
+            let png = render_png(&window, root.upcast_ref(), None, 980, 560);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("5300_drag_{theme_id}.png"),
+                &png,
+            );
+            chat.clear_drop_feedback();
+
+            // 2) Capsules with thumbnails, hover × armed, and sent transcript capsules
+            let img1_m = "\u{F02E9} [Image 1]";
+            let img2_m = "\u{F02E9} [Image 2]";
+            let cap_text = format!("Look at {img1_m} beside {img2_m} here");
+            let c1s = char_col(&cap_text, cap_text.find(img1_m).unwrap());
+            let c1e = c1s + img1_m.chars().count() as u16;
+            let c2s = char_col(&cap_text, cap_text.find(img2_m).unwrap());
+            let c2e = c2s + img2_m.chars().count() as u16;
+            cache.set_bindings(&GuiInlineObjectAssets {
+                window_id: PROMPT_WINDOW_ID,
+                entries: vec![
+                    InlineObjectAsset {
+                        object_id: 1,
+                        sha256: sha_large.as_bytes().to_vec(),
+                        media_type: b"image/png".to_vec(),
+                        byte_size: png_large.len() as u32,
+                        filename: b"shot.png".to_vec(),
+                    },
+                    InlineObjectAsset {
+                        object_id: 2,
+                        sha256: sha_small.as_bytes().to_vec(),
+                        media_type: b"image/png".to_vec(),
+                        byte_size: png_small.len() as u32,
+                        filename: b"after.png".to_vec(),
+                    },
+                ],
+            });
+            stage_split_frame(
+                &mut model,
+                &mut chrome,
+                seq,
+                &roles,
+                &cap_text,
+                vec![
+                    InlineObject {
+                        start_col: c1s,
+                        end_col: c1e,
+                        kind: INLINE_OBJECT_IMAGE,
+                        object_id: 1,
+                        label: img1_m.as_bytes().to_vec(),
+                        accessibility_label: b"Image 1, shot.png".to_vec(),
+                    },
+                    InlineObject {
+                        start_col: c2s,
+                        end_col: c2e,
+                        kind: INLINE_OBJECT_IMAGE,
+                        object_id: 2,
+                        label: img2_m.as_bytes().to_vec(),
+                        accessibility_label: b"Image 2, after.png".to_vec(),
+                    },
+                ],
+                cap_text.chars().count() as u16,
+                1,
+                vec![
+                    TranscriptMessage {
+                        id: 10,
+                        body: MessageBody::User {
+                            text: transcript_msg.as_bytes().to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 11,
+                        body: MessageBody::Assistant {
+                            text: b"Image 1 shows the bar clipping; Image 2 was no longer in the store.".to_vec(),
+                        },
+                    },
+                ],
+                None,
+            );
+            seq += 1;
+            let p = Presented {
+                committed: model.committed(),
+                chrome: &chrome,
+            };
+            editor_surface.present(p);
+            agent_surface.present(p);
+            settle(&window);
+            chat.composer()
+                .editor_view()
+                .set_hovered_capsule(Some(HoveredCapsule {
+                    row: 0,
+                    object_id: 1,
+                    kind: CapsuleKind::Image,
+                    on_remove: true,
+                }));
+            let png = render_png(&window, root.upcast_ref(), None, 980, 560);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("5300_capsules_{theme_id}.png"),
+                &png,
+            );
+            chat.composer().editor_view().set_hovered_capsule(None);
+
+            // 3) K-focused preview popover anchored cleanly above the composer row
+            chat.handle_inline_object_preview(&GuiInlineObjectPreview {
+                window_id: PROMPT_WINDOW_ID,
+                object_id: 1,
+            });
+            settle(&window);
+            let pop = chat.composer().preview_popover().popover();
+            let view = chat.composer().editor_view();
+            let marker_rect = view.capsule_bounds(1).expect("marker rect");
+            let origin = view
+                .compute_point(
+                    &root,
+                    &graphene::Point::new(marker_rect.x() as f32, marker_rect.y() as f32),
+                )
+                .unwrap_or_else(|| graphene::Point::new(480.0, 420.0));
+            let pop_x = (origin.x() - 20.0).clamp(16.0, (980 - pop.width().max(340) - 16) as f32);
+            let pop_y = (origin.y() - pop.height().max(260) as f32 - 6.0).max(16.0);
+            let png = render_png(
+                &window,
+                root.upcast_ref(),
+                Some((pop, pop_x, pop_y)),
+                980,
+                560,
+            );
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("5300_popover_{theme_id}.png"),
+                &png,
+            );
+            chat.composer().dismiss_inline_object_preview();
+
+            // 4) Decode fallback (photo icon for failed WebP beside decoded PNG) + refused file outline
+            cache.set_bindings(&GuiInlineObjectAssets {
+                window_id: PROMPT_WINDOW_ID,
+                entries: vec![
+                    InlineObjectAsset {
+                        object_id: 1,
+                        sha256: sha_bad.as_bytes().to_vec(),
+                        media_type: b"image/webp".to_vec(),
+                        byte_size: 4096,
+                        filename: b"broken.webp".to_vec(),
+                    },
+                    InlineObjectAsset {
+                        object_id: 2,
+                        sha256: sha_small.as_bytes().to_vec(),
+                        media_type: b"image/png".to_vec(),
+                        byte_size: png_small.len() as u32,
+                        filename: b"after.png".to_vec(),
+                    },
+                ],
+            });
+            settle(&window);
+            chat.preview_drop_paths(&[Path::new("/home/user/notes.txt")], None);
+            let png = render_png(&window, root.upcast_ref(), None, 980, 560);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("5300_fallback_{theme_id}.png"),
+                &png,
+            );
+            chat.clear_drop_feedback();
+        }
+    }
+
+    window.close();
+}
