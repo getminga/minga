@@ -1864,7 +1864,7 @@ All integers use big-endian byte order. The payload is exactly 10 bytes; fronten
 | Field | Meaning |
 |-------|---------|
 | `responder` | `0` editor view, `1` picker query, `2` search query, `3` inline edit field |
-| `surface` | `0` editor, `1` file tree, `2` agent, `3` Git status, `4` conflict, `5` inline edit, `6` inline ask, `7` prompt, `8` picker, `9` completion, `10` command completion, `11` search, `12` focused hover popup, `13` empty launchpad, `14` the tasks drawer, `15` the conversation queue, `16` the act menu, `17` the diagnostics drawer, `18` the output drawer, `19` the quickfix drawer, `20` the install output drawer |
+| `surface` | `0` editor, `1` file tree, `2` agent, `3` Git status, `4` conflict, `5` inline edit, `6` inline ask, `7` prompt, `8` picker, `9` completion, `10` command completion, `11` search, `12` focused hover popup, `13` empty launchpad, `14` the tasks drawer, `15` the conversation queue, `16` the act menu, `17` the diagnostics drawer, `18` the output drawer, `19` the quickfix drawer, `20` the install output drawer, `21` the snapshot drawer (reserved in v146) |
 | `window_id` | Active BEAM editor window ID, unsigned 32-bit |
 | `generation` | Prompt activation, picker activation, insert completion, command-completion presentation, or admitted file-tree edit generation; zero for surfaces without a source generation, unsigned 32-bit |
 
@@ -1873,6 +1873,14 @@ The owner follows keyboard dispatch precedence: conflict, active inline edit, ac
 Every scope, including agent, yields command-line input (Escape included) to the command handler, so command completion names the command-completion surface in all scopes.
 
 Normal-mode leader sequences name `editor_view / editor` when the underlying source yields to the leader FSM: the launchpad, file-tree browse, Git status, and agent chat or file viewer navigation. This decision comes from BEAM input admission, not which-key visibility. Native file-tree edits and focused hover keep their earlier handler priority. Focused agent composer input remains agent-owned.
+
+**Snapshot drawer ownership (v146, reserved until #6446).** The owner is `(responder = 0, surface = 21, window_id = active BEAM window, generation = 0)` when the ordinary snapshot drawer owns keyboard input. It is not document ownership (`0`, `0`) or Install Output ownership (`0`, `20`). The editor-view responder carries keyboard events to the BEAM; it does not admit document IME, document Review shortcuts, or automatically focus a native filter field. A different responder or a nonzero generation with `21` is malformed. A rejected frame leaves the committed owner unchanged.
+
+For active window `70000`, the complete reserved command is `AA 00 0A 00 15 00 01 11 70 00 00 00 00`. The wire golden checks the ten-byte payload independently of live chrome admission.
+
+The same frame marks [StructuredList surface `8`](#snapshot-drawers) focused when it assigns owner `21`. Existing higher-priority owners still win: a covering Act Menu claims `16` and a picker claims `8` in the **focus** vocabulary, even while the drawer remains visible underneath. On dismissal the Editor derives ownership from the current state. An uncovered drawer that is still focused regains `21`; a blurred, closed, or displaced drawer does not. A focused Install Output drawer claims `20`, and otherwise the existing focus rules pick the next owner.
+
+When a focused snapshot drawer in normal mode yields a leader chord to the Editor, owner `21` and its active window stay the logical keyboard origin through that chord. Yielding to the leader scopes the handling of those keys, not the drawer's native focus or document-editing authority. The row offer still names row targets. Only the separately committed filter offer and an eligible field can authorize filter callbacks.
 
 The semantic UI encoder sends exactly one command when the owner changes and on every keyframe, before window content. It sends none when the owner is unchanged in a delta frame. The command belongs to the frame transaction: a rejected frame must not change focus. A recovery keyframe restores the authoritative owner even when the previous frontend state was lost.
 

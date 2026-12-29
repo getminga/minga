@@ -885,6 +885,22 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       ]
   end
 
+  @doc "The reserved snapshot drawer focus owner for the generated wire codec, not committed chrome."
+  @spec snapshot_drawer_focus_owner_wire_fixture() :: Minga.Test.ProtocolGolden.fixture()
+  def snapshot_drawer_focus_owner_wire_fixture do
+    fields = %{responder: 0, surface: 21, window_id: 70_000, generation: 0}
+
+    fixture =
+      Messages.documented_inbound(
+        "gui_focus_owner",
+        "snapshot_drawer",
+        Schema.command_fields("gui_focus_owner", fields)
+      )
+
+    <<0xAA, 10::16, payload::binary-size(10)>> = fixture.payload
+    %{name: fixture.name, decoder: "GuiFocusOwnerFields", payload: payload, expected: fields}
+  end
+
   # ── gui_tasks_drawer ──────────────────────────────────────────────────────
 
   defp tasks_drawer_fixtures do

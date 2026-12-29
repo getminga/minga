@@ -41,6 +41,7 @@ defmodule Minga.Test.ProtocolGolden do
   alias Minga.RenderModel.UI.Queue
   alias Minga.RenderModel.UI.Picker
   alias Minga.RenderModel.UI.SearchState
+  alias Minga.Test.ProtocolGolden.Messages.Surfaces
 
   @picker_opcode Minga.Protocol.Opcodes.gui_picker()
 
@@ -71,6 +72,7 @@ defmodule Minga.Test.ProtocolGolden do
       picker_query_fixtures() ++
       search_state_fixtures() ++
       focus_owner_fixtures() ++
+      [Surfaces.snapshot_drawer_focus_owner_wire_fixture()] ++
       queue_fixtures() ++
       surface_layout_fixtures() ++
       theme_fixtures()

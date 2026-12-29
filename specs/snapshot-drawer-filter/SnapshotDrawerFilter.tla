@@ -8,22 +8,29 @@ EXTENDS Naturals, Sequences
  * committed drawer focus, modal cover, and presence of one enabled field.
  * Row and filter IDs come from disjoint ranges in the bounded model solely so
  * a trace shows which authority was used. Neither is an ordered admission range.
+ * Each frame carries the effective keyboard owner after the ordinary focus
+ * precedence checks. Act Menu and picker represent higher-priority owners,
+ * and Install Output represents displacement. Other priorities are unchanged
+ * and modeled separately by ModalFSM. Existing unchanged-owner deltas are
+ * abstracted to their effective owner, not a second command emission.
  *
  * Action             | Current anchors and #6446 implementation boundary
  * -------------------+---------------------------------------------------
  * Refresh            | GroupedDrawer.set_query / assign_wire_ids and feature workflow refreshes update the row snapshot; the Traditional filter owner preserves the eligible filter offer.
  * ChangeEligibility  | Traditional.State.open_drawer / close_drawer and Traditional.Drawers.open / close / blur / focus; the Traditional filter owner retires authority also on disable and modal cover.
- * Emit               | StructuredListBuilder and StructuredListEncoder project the Editor-owned snapshot. The renderer may hold it behind the Editor's newer state.
- * Commit             | Shared Chrome::stage and chrome::drawers::{check,stage}_structured_list validate and project the filter offer before publish; minga-macos-core's drawer FFI, Swift CommandDispatcher, and the GTK app present only committed chrome.
+ * Emit               | FocusOwner.derive and FocusOwnerEncoder plus StructuredListBuilder / StructuredListEncoder project the same Editor snapshot; the renderer can hold it behind newer Editor state.
+ * Commit             | Shared Chrome::stage, check_focus_owner and chrome::drawers::{check,stage}_structured_list validate before publish; minga-macos-core's drawer FFI, Swift CommandDispatcher / EditorFocusPolicy, and the GTK app present only committed chrome. EditorNSView+IME / +Keyboard and GTK editor / task_review use the committed owner for document IME and Review.
  * Activate, Capture  | Swift StructuredListView queryFilterBar, keyboard host and field editor; GTK StructuredListDrawer::present_query_and_banner, entry focus and route_query_entry_key_press. An explicit keyboard or pointer activation binds the displayed offer, not the renderer's pending frame.
+ * OtherText          | EditorFocusPolicy defers responder moves during native text input; GTK entry and shell focus distinguish the current native field from the BEAM owner.
+ * BeginLeader, Chord | EditorNSView+Keyboard / SpaceLeaderChord and GTK app/native key handling send the gesture; GuiActionHandler and Input.CUA.SpaceLeader run it without substituting the document owner.
  * Deliver            | GuiActionHandler.dispatch -> the shown Traditional drawer and GroupedDrawer filter/edit operations. The dedicated Traditional filter owner in #6446 checks exact filter authority; ordinary actions still resolve the current row offer.
  * RetireConnection   | Frontend.Manager retires the connection; Swift CommandDispatcher.replaceConnection and the GTK app connection teardown retire presentation. Old captured callbacks cannot cross to the new connection.
  *)
 
 CONSTANTS MaxSteps, Scenarios, Defect
-VARIABLES ed, shown, native, wire, pending, conn, rowSeq, filterSeq,
+VARIABLES ed, shown, native, input, wire, pending, conn, rowSeq, filterSeq,
           check, reply, step, scenario
-vars == <<ed, shown, native, wire, pending, conn, rowSeq, filterSeq,
+vars == <<ed, shown, native, input, wire, pending, conn, rowSeq, filterSeq,
           check, reply, step, scenario>>
 
 (* TLC cannot represent u64 integers. Their canonical byte sequences are an
@@ -38,21 +45,39 @@ Drawer(row, mode, filter, query) ==
 Hidden == Drawer(0, "closed", NoFilter, "")
 Field(method, filter, draft) == [method |-> method, filter |-> filter, draft |-> draft]
 Inactive == Field("none", NoFilter, "")
-NoFrame == [view |-> Hidden, metadata |-> <<>>, fieldCount |-> 0, misplaced |-> FALSE,
-            sample |-> "none"]
-Modes == {"live", "blurred", "disabled", "closed", "displaced", "modal"}
-Queries == {"", "x", "xy"}
+ActiveWindow == 70000
+Owner(responder, surface, generation) ==
+    [responder |-> responder, surface |-> surface, window |-> ActiveWindow, generation |-> generation]
+NoOwner == Owner(0, 255, 0)
+Document == Owner(0, 0, 0)
+Snapshot == Owner(0, 21, 0)
+InstallOutput == Owner(0, 20, 0)
+ActMenu == Owner(0, 16, 0)
+Picker == Owner(1, 8, 1)
+Client(owner) == [owner |-> owner, origin |-> NoOwner, localText |-> FALSE]
+NoFrame == [view |-> Hidden, owner |-> NoOwner, metadata |-> <<>>, fieldCount |-> 0,
+            misplaced |-> FALSE, sample |-> "none"]
+Covers == {"modal", "picker"}
+Modes == {"live", "blurred", "disabled", "closed", "displaced"} \cup Covers
 Eligible(view) == view.row # 0 /\ view.mode = "live"
 Visible(mode) == mode \notin {"closed", "displaced"}
 Focused(view) == view.mode \in {"live", "disabled"}
 EnabledFields(view) ==
-    IF view.row # 0 /\ view.mode \in {"live", "blurred", "modal"} THEN 1 ELSE 0
+    IF view.row # 0 /\ view.mode \in ({"live", "blurred"} \cup Covers) THEN 1 ELSE 0
 NewFilter(n) == EncodeDecimal(100 + n)
 
-Initial ==
+FocusFor(view) ==
+    CASE view.mode = "modal" -> ActMenu
+      [] view.mode = "picker" -> Picker
+      [] view.mode = "displaced" -> InstallOutput
+      [] Focused(view) -> Snapshot
+      [] OTHER -> Document
+
+Initial(alreadyShown) ==
     /\ ed = Drawer(1, "live", NewFilter(1), "")
-    /\ shown = ed
+    /\ shown = IF alreadyShown THEN ed ELSE Hidden
     /\ native = Inactive
+    /\ input = Client(FocusFor(shown))
     /\ wire = NoFrame
     /\ pending = <<>>
     /\ conn = 1 /\ rowSeq = 1 /\ filterSeq = 1
@@ -63,7 +88,7 @@ Refresh ==
     /\ ed.row # 0
     /\ ed' = [ed EXCEPT !.row = rowSeq + 1]
     /\ rowSeq' = rowSeq + 1
-    /\ UNCHANGED <<shown, native, wire, pending, conn, filterSeq, check, reply>>
+    /\ UNCHANGED <<shown, native, input, wire, pending, conn, filterSeq, check, reply>>
 
 ChangeEligibility(mode) ==
     /\ ed.mode # mode
@@ -75,7 +100,7 @@ ChangeEligibility(mode) ==
             /\ ed' = Drawer(IF Visible(mode) THEN ed.row ELSE 0, mode, NoFilter,
                             IF mode = "closed" THEN "" ELSE ed.query)
             /\ ed.row # 0
-    /\ UNCHANGED <<shown, native, wire, pending, conn, check, reply>>
+    /\ UNCHANGED <<shown, native, input, wire, pending, conn, check, reply>>
 
 MaxU64 ==
     LET digits == <<1, 8, 4, 4, 6, 7, 4, 4, 0, 7, 3, 7, 0, 9, 5, 5, 1, 6, 1, 5>>
@@ -120,14 +145,27 @@ Metadata(sample) ==
       [] sample \in DOMAIN BadValues -> <<[m EXCEPT !.value = BadValues[sample]]>>
       [] OTHER -> IF Eligible(ed) THEN <<m>> ELSE <<>>
 
+BadResponders == [pickerResponder |-> 1, searchResponder |-> 2, inlineResponder |-> 3]
+BadOwners == DOMAIN BadResponders \cup {"otherGeneration", "unfocusedOwner"}
+OwnerToEmit(sample) ==
+    CASE sample \in DOMAIN BadResponders -> [Snapshot EXCEPT !.responder = BadResponders[sample]]
+      [] sample = "otherGeneration" -> [Snapshot EXCEPT !.generation = 1]
+      [] sample = "unfocusedOwner" -> Snapshot
+      [] Defect = "documentAlias" /\ FocusFor(ed) = Snapshot -> Document
+      [] OTHER -> FocusFor(ed)
+
 Emit(sample) ==
     /\ wire = NoFrame
-    /\ IF sample \in {"valid", "misplaced"} THEN TRUE
-       ELSE IF sample = "extra" THEN ~Eligible(ed) ELSE Eligible(ed)
-    /\ wire' = [view |-> ed, metadata |-> Metadata(sample), sample |-> sample,
+    /\ CASE sample \in {"valid", "misplaced"} -> TRUE
+         [] sample = "unfocusedOwner" -> ~Focused(ed)
+         [] sample \in BadOwners -> Focused(ed)
+         [] sample = "extra" -> ~Eligible(ed)
+         [] OTHER -> Eligible(ed)
+    /\ wire' = [view |-> ed, owner |-> OwnerToEmit(sample),
+                metadata |-> Metadata(sample), sample |-> sample,
                 fieldCount |-> IF sample = "multipleFields" THEN 2 ELSE EnabledFields(ed),
                 misplaced |-> sample = "misplaced"]
-    /\ UNCHANGED <<ed, shown, native, pending, conn, rowSeq, filterSeq, check, reply>>
+    /\ UNCHANGED <<ed, shown, native, input, pending, conn, rowSeq, filterSeq, check, reply>>
 
 ValidFrame(frame) ==
     /\ ~frame.misplaced
@@ -135,14 +173,21 @@ ValidFrame(frame) ==
        THEN Len(frame.metadata) = 1 /\ MetadataOffer(frame.metadata[1]) # NoFilter
        ELSE Len(frame.metadata) = 0
 
+ValidOwner(frame) ==
+    \* Existing owners are unchanged. A document alias has legal bytes, but
+    \* admits the wrong input; the separate routing invariant catches it.
+    frame.owner.surface = 21 =>
+        frame.owner.responder = 0 /\ frame.owner.generation = 0 /\ Focused(frame.view)
+
 Commit ==
     /\ wire # NoFrame
-    /\ LET valid == ValidFrame(wire) \/ Defect = "publishMalformed"
+    /\ LET valid == ValidOwner(wire) /\ (ValidFrame(wire) \/ Defect = "publishMalformed")
            offer == IF Len(wire.metadata) = 1 THEN MetadataOffer(wire.metadata[1]) ELSE NoFilter
            keep == native.filter # NoFilter /\ native.filter = offer
            expectedFocus == IF native.filter # NoFilter /\ native.filter = wire.view.filter
                             THEN native ELSE Inactive
        IN /\ shown' = IF valid THEN [wire.view EXCEPT !.filter = offer] ELSE shown
+          /\ input' = IF valid THEN [input EXCEPT !.owner = wire.owner] ELSE input
           /\ native' =
                 IF ~valid THEN native
                 ELSE IF Defect = "autofocus" /\ offer # NoFilter /\ shown.filter # offer
@@ -153,8 +198,9 @@ Commit ==
                                  /\ shown.row # wire.view.row)
                      THEN native ELSE Inactive
           /\ check' = [check EXCEPT
-                    !.commit = IF wire.sample = "valid" THEN valid /\ shown' = wire.view
-                               ELSE ~valid /\ shown' = shown,
+                    !.commit = IF wire.sample = "valid"
+                               THEN valid /\ shown' = wire.view /\ input'.owner = wire.owner
+                               ELSE ~valid /\ shown' = shown /\ input' = input,
                     !.focus = IF wire.sample = "valid" THEN native' = expectedFocus
                               ELSE native' = native]
     /\ wire' = NoFrame
@@ -163,7 +209,25 @@ Commit ==
 Activate(method) ==
     /\ shown.filter # NoFilter /\ native = Inactive
     /\ native' = Field(method, shown.filter, shown.query)
-    /\ UNCHANGED <<ed, shown, wire, pending, conn, rowSeq, filterSeq, check, reply>>
+    /\ UNCHANGED <<ed, shown, input, wire, pending, conn, rowSeq, filterSeq, check, reply>>
+
+OtherText(active) ==
+    /\ input.localText # active
+    /\ input' = [input EXCEPT !.localText = active]
+    /\ UNCHANGED <<ed, shown, native, wire, pending, conn, rowSeq, filterSeq, check, reply>>
+
+BeginLeader ==
+    /\ input.owner = Snapshot /\ FocusFor(ed) = input.owner
+    /\ input.origin = NoOwner /\ ~input.localText /\ native = Inactive
+    /\ input' = [input EXCEPT !.origin = input.owner]
+    /\ UNCHANGED <<ed, shown, native, wire, pending, conn, rowSeq, filterSeq, check, reply>>
+
+Chord ==
+    /\ input.origin # NoOwner
+    /\ reply' = IF input.owner = input.origin /\ FocusFor(ed) = input.origin
+                THEN "leader" ELSE "rejected"
+    /\ input' = [input EXCEPT !.origin = NoOwner]
+    /\ UNCHANGED <<ed, shown, native, wire, pending, conn, rowSeq, filterSeq, check>>
 
 Text == {"x", "xy"}
 FilterActions == Text \cup {"finish", "clear"}
@@ -175,19 +239,24 @@ Capture(action) ==
        IN pending' = Append(pending, [action |-> action, offer |-> offer, conn |-> conn])
     /\ native' = IF action \in Text THEN [native EXCEPT !.draft = action]
                  ELSE IF action \in {"finish", "clear"} THEN Inactive ELSE native
-    /\ UNCHANGED <<ed, shown, wire, conn, rowSeq, filterSeq, check, reply>>
+    /\ UNCHANGED <<ed, shown, input, wire, conn, rowSeq, filterSeq, check, reply>>
 
 (* Malformed opcode/IDs/UTF-8 are abstracted to badPayload. Metadata is an
  * untrusted outbound action name here, not a native capture target. *)
 Inject(action) ==
-    /\ shown.filter # NoFilter /\ Len(pending) < 2
-    /\ pending' = Append(pending, [action |-> action, offer |-> shown.filter, conn |-> conn])
-    /\ UNCHANGED <<ed, shown, native, wire, conn, rowSeq, filterSeq, check, reply>>
+    /\ Len(pending) < 2
+    /\ LET ownerAsFilter == action = "ownerAsFilter"
+       IN /\ IF ownerAsFilter THEN input.owner = Snapshot ELSE shown.filter # NoFilter
+          /\ pending' = Append(pending, [action |-> IF ownerAsFilter THEN "x" ELSE action,
+                                         offer |-> IF ownerAsFilter THEN EncodeDecimal(input.owner.surface)
+                                                   ELSE shown.filter,
+                                         conn |-> conn])
+    /\ UNCHANGED <<ed, shown, native, input, wire, conn, rowSeq, filterSeq, check, reply>>
 
 Admission(msg) ==
     /\ msg.conn = conn
     /\ IF msg.action \in FilterActions THEN Eligible(ed) /\ msg.offer = ed.filter
-       ELSE /\ msg.action \in RowActions /\ ed.row # 0 /\ ed.mode # "modal"
+       ELSE /\ msg.action \in RowActions /\ ed.row # 0 /\ ed.mode \notin Covers
             /\ msg.offer = EncodeDecimal(ed.row)
 
 Deliver ==
@@ -214,11 +283,12 @@ Deliver ==
                               !.filter = IF ends THEN NewFilter(filterSeq') ELSE ed.filter,
                               !.query = query]
     /\ pending' = Tail(pending)
-    /\ UNCHANGED <<shown, native, wire, conn>>
+    /\ UNCHANGED <<shown, native, input, wire, conn>>
 
 RetireConnection ==
     /\ conn' = conn + 1
     /\ ed' = Hidden /\ shown' = Hidden /\ native' = Inactive /\ wire' = NoFrame
+    /\ input' = Client(NoOwner)
     /\ UNCHANGED <<pending, rowSeq, filterSeq, check, reply>>
 
 FrameCommitIsAtomic == check.commit
@@ -228,7 +298,15 @@ EligibleHasOffer == Eligible(ed) <=> ed.filter # NoFilter
 NativeUsesShownOffer ==
     native = Inactive \/ (native.filter # NoFilter /\ native.filter = shown.filter)
 
-Init == Initial /\ scenario = "explore"
+(* In the otherwise eligible document case, the native IME and Review routes
+ * both see the editor-view/document owner pair. Sharing the responder alone
+ * must not make a snapshot drawer eligible for either route. *)
+DocumentInput(owner) == owner.responder = 0 /\ owner.surface = 0
+SnapshotNeverClaimsDocument == Focused(shown) => ~DocumentInput(input.owner)
+CommittedOwnerMatchesPresentation ==
+    input.owner = FocusFor(shown) \/ (input.owner = NoOwner /\ shown = Hidden)
+
+Init == Initial(TRUE) /\ scenario = "explore"
 Next ==
     /\ step < MaxSteps
     /\ \/ Refresh
@@ -244,12 +322,31 @@ Next ==
 
 (* The witness scripts constrain scheduling only. They use the same actions
  * above and assert both progress through the schedule and its observations. *)
-RefreshScreen == <<"refresh", "emit", "commit">>
+Publish == <<"emit", "commit">>
+RefreshScreen == <<"refresh">> \o Publish
 Lag == <<"keyboard">> \o RefreshScreen \o <<"refresh">>
 Endings == [finish |-> <<"finish", "deliver", "accepted", "emit", "commit", "noFocus">>,
             clear |-> <<"x", "deliver", "accepted", "queryX",
                         "clear", "deliver", "accepted", "queryEmpty", "emit", "commit", "noFocus">>]
+FocusScenarios == {"focusHandoff", "focusLeader", "focusRejected"}
+BadPairTrace(sample) == <<sample, "commit", "actMenuOwner">>
 Scripts == [
+    focusHandoff |-> <<"documentOwner", "otherTextBegin", "emit", "documentOwner", "commit",
+                       "snapshotOwner", "otherTextStillFocused", "noFocus", "otherTextEnd",
+                       "disabled">> \o Publish \o <<"snapshotOwner", "noFilter", "ownerAsFilter",
+                       "deliver", "rejected", "blurred">> \o Publish \o <<"documentOwner", "live">> \o Publish
+                   \o <<"snapshotOwner", "modal">> \o Publish \o <<"actMenuOwner", "live">> \o Publish
+                   \o <<"snapshotOwner", "displaced">> \o Publish \o <<"installOwner", "live">> \o Publish
+                   \o <<"snapshotOwner", "noFocus", "closed">> \o Publish \o <<"documentOwner">>,
+    focusLeader |-> Publish \o <<"snapshotOwner", "leaderBegin">> \o RefreshScreen
+                  \o <<"snapshotOwner", "chord", "leader", "picker">> \o Publish \o <<"pickerOwner",
+                      "live">> \o Publish \o <<"snapshotOwner", "leaderBegin", "modal", "chord",
+                      "rejected">> \o Publish \o <<"actMenuOwner">>,
+    focusRejected |-> Publish \o <<"snapshotOwner", "modal">> \o Publish
+                    \o <<"actMenuOwner", "unfocusedOwner", "commit", "actMenuOwner", "live">>
+                    \o BadPairTrace("pickerResponder") \o BadPairTrace("searchResponder")
+                    \o BadPairTrace("inlineResponder") \o BadPairTrace("otherGeneration")
+                    \o <<"missing", "commit", "actMenuOwner">> \o Publish \o <<"snapshotOwner">>,
     keyboardLag |-> Lag \o <<"x", "deliver", "accepted", "queryX",
                             "xy", "deliver", "accepted", "queryXY">> \o Endings.finish,
     staleRow |-> Lag \o <<"inspect", "deliver", "rejected",
@@ -283,23 +380,34 @@ Observe(mark) ==
          [] mark = "queryX" -> ed.query = "x"
          [] mark = "queryXY" -> ed.query = "xy"
          [] mark = "queryEmpty" -> ed.query = ""
+         [] mark = "snapshotOwner" -> input.owner = Snapshot
+         [] mark = "documentOwner" -> input.owner = Document
+         [] mark = "installOwner" -> input.owner = InstallOutput
+         [] mark = "actMenuOwner" -> input.owner = ActMenu
+         [] mark = "pickerOwner" -> input.owner = Picker
+         [] mark = "otherTextStillFocused" -> input.localText
+         [] mark = "noFilter" -> shown.filter = NoFilter /\ native = Inactive
          [] OTHER -> reply = mark
-    /\ UNCHANGED <<ed, shown, native, wire, pending, conn, rowSeq, filterSeq, check, reply>>
+    /\ UNCHANGED <<ed, shown, native, input, wire, pending, conn, rowSeq, filterSeq, check, reply>>
 
 Run(name) ==
     CASE name = "refresh" -> Refresh
       [] name \in Modes -> ChangeEligibility(name)
       [] name = "emit" -> Emit("valid")
-      [] name \in BadSamples -> Emit(name)
+      [] name \in BadSamples \cup BadOwners -> Emit(name)
       [] name = "commit" -> Commit
+      [] name = "otherTextBegin" -> OtherText(TRUE)
+      [] name = "otherTextEnd" -> OtherText(FALSE)
+      [] name = "leaderBegin" -> BeginLeader
+      [] name = "chord" -> Chord
       [] name \in {"keyboard", "pointer"} -> Activate(name)
       [] name \in FilterActions \cup RowActions -> Capture(name)
-      [] name \in {"badPayload", "filter_offer"} -> Inject(name)
+      [] name \in {"badPayload", "filter_offer", "ownerAsFilter"} -> Inject(name)
       [] name = "deliver" -> Deliver
       [] name = "retire" -> RetireConnection
       [] OTHER -> Observe(name)
 
-WitnessInit == Initial /\ scenario \in Scenarios
+WitnessInit == scenario \in Scenarios /\ Initial(scenario \notin FocusScenarios)
 AtEnd == step = Len(Scripts[scenario])
 WitnessNext ==
     /\ ~AtEnd
