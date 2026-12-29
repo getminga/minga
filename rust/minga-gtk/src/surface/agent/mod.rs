@@ -763,6 +763,9 @@ impl AgentChatSurface {
         if !preview.attaches_anything() {
             return false;
         }
+        let Some(target) = target else {
+            return false;
+        };
         let drop_id = self.drop_overlay.next_drop_id(true);
         let encoded: Vec<Vec<u8>> = paths
             .iter()
@@ -786,6 +789,9 @@ impl AgentChatSurface {
     ) -> bool {
         let target = self.resolve_drop_target(over_composer_point);
         self.clear_drop_feedback();
+        let Some(target) = target else {
+            return false;
+        };
         if let Err(msg) = validate_raw_image_bytes(data, suggested_name) {
             self.drop_overlay.flash_refusal();
             self.conversation_overlay
@@ -803,14 +809,14 @@ impl AgentChatSurface {
         })
     }
 
-    fn resolve_drop_target(&self, over_composer_point: Option<(f64, f64)>) -> DropTarget {
+    fn resolve_drop_target(&self, over_composer_point: Option<(f64, f64)>) -> Option<DropTarget> {
         if let Some((ex, ey)) = over_composer_point {
             let (cell, _) = self.composer.editor_view().snapped_cell_at(ex, ey);
             if let Some(pos) = self.composer.text_position_for_cell(cell) {
-                return DropTarget::Text(pos);
+                return Some(DropTarget::Text(pos));
             }
         }
-        DropTarget::Transcript
+        self.composer.cursor_text_position().map(DropTarget::Text)
     }
 
     /// Handles `Effect::DropResult`: refusal flash + accessibility announcement.
@@ -834,6 +840,18 @@ impl AgentChatSurface {
     #[doc(hidden)]
     pub fn capture_drop_context(&self) -> ConversationDropContext {
         self.drop_context.borrow().clone()
+    }
+
+    /// Captures the release-time drop target bound to the active composer presentation (used by async drop tests).
+    #[doc(hidden)]
+    pub fn capture_drop_target(
+        &self,
+        over_composer_point: Option<(f64, f64)>,
+    ) -> Option<DropTarget> {
+        if !self.drop_context.borrow().open {
+            return None;
+        }
+        self.resolve_drop_target(over_composer_point)
     }
 
     /// Completes a pending async file-list drop only if `release_ctx` still matches the active conversation.
@@ -1182,7 +1200,7 @@ fn install_conversation_drop_target(
                 ) else {
                     return gdk::DragAction::empty();
                 };
-                if !drop_context.borrow().open {
+                if !drop_context.borrow().open || composer.cursor_text_position().is_none() {
                     drop_overlay.clear();
                     composer.editor_view().clear_drop_caret();
                     return gdk::DragAction::empty();
@@ -1341,22 +1359,24 @@ fn install_conversation_drop_target(
             };
 
             let release_ctx = drop_context.borrow().clone();
-            if !release_ctx.open {
-                *active_drag.borrow_mut() = ActiveDrag::default();
-                drop_overlay.clear();
-                composer.editor_view().clear_drop_caret();
-                drop.finish(gdk::DragAction::empty());
-                return false;
-            }
-
-            let target_pos = map_point_into_composer(&overlay, &composer, x, y)
-                .map(|(ex, ey)| composer.editor_view().snapped_cell_at(ex, ey).0)
-                .and_then(|cell| composer.text_position_for_cell(cell))
-                .map_or(DropTarget::Transcript, DropTarget::Text);
+            let target_pos = if release_ctx.open {
+                map_point_into_composer(&overlay, &composer, x, y)
+                    .map(|(ex, ey)| composer.editor_view().snapped_cell_at(ex, ey).0)
+                    .and_then(|cell| composer.text_position_for_cell(cell))
+                    .or_else(|| composer.cursor_text_position())
+                    .map(DropTarget::Text)
+            } else {
+                None
+            };
 
             *active_drag.borrow_mut() = ActiveDrag::default();
             drop_overlay.clear();
             composer.editor_view().clear_drop_caret();
+
+            let Some(target_pos) = target_pos else {
+                drop.finish(gdk::DragAction::empty());
+                return false;
+            };
 
             let formats = drop.formats();
             if formats.contains_type(gdk::FileList::static_type())

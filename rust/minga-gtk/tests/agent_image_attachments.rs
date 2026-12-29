@@ -958,16 +958,25 @@ fn child() {
         other => panic!("expected composer DropFiles, got {other:?}"),
     };
 
-    // Dropping on transcript sends DropFiles target Transcript.
+    // Dropping on transcript sends DropFiles carrying the release-time composer cursor presentation.
     outbound.borrow_mut().clear();
     assert!(chat.commit_drop_paths(&[Path::new("/home/user/a.png")], None));
-    assert!(matches!(
-        outbound.borrow().last(),
+    match outbound.borrow().last() {
         Some(Outbound::GuiAction(GuiAction::DropFiles {
-            target: DropTarget::Transcript,
+            target: DropTarget::Text(pos),
+            paths,
             ..
-        }))
-    ));
+        })) => {
+            assert_eq!(pos.window_id, PROMPT_WINDOW_ID);
+            assert_ne!(pos.presentation_id, 0);
+            assert_eq!(pos.row_index, 0);
+            assert_eq!(pos.utf16_offset, 0);
+            assert_eq!(paths, &[b"/home/user/a.png".to_vec()]);
+        }
+        other => {
+            panic!("expected transcript DropFiles bound to composer presentation, got {other:?}")
+        }
+    }
 
     // ── Test 2: Raw image data drops (composer, transcript, >5 MB refusal) ──
     outbound.borrow_mut().clear();
@@ -1000,13 +1009,26 @@ fn child() {
 
     outbound.borrow_mut().clear();
     assert!(chat.commit_drop_raw_image("image/png", "", "", &png_small, None));
-    assert!(matches!(
-        outbound.borrow().last(),
+    match outbound.borrow().last() {
         Some(Outbound::GuiAction(GuiAction::DropImageData {
-            target: DropTarget::Transcript,
+            target: DropTarget::Text(pos),
+            media_type,
+            data,
             ..
-        }))
-    ));
+        })) => {
+            assert_eq!(pos.window_id, PROMPT_WINDOW_ID);
+            assert_ne!(pos.presentation_id, 0);
+            assert_eq!(pos.row_index, 0);
+            assert_eq!(pos.utf16_offset, 0);
+            assert_eq!(media_type, b"image/png");
+            assert_eq!(data, &png_small);
+        }
+        other => {
+            panic!(
+                "expected transcript DropImageData bound to composer presentation, got {other:?}"
+            )
+        }
+    }
 
     // Oversized (> 5 MB) raw image data is refused locally with flash and zero outbound actions.
     outbound.borrow_mut().clear();
@@ -1533,21 +1555,54 @@ fn child() {
         "collapsed outbox flattens surrounding text while keeping capsule, got: {q_text:?}"
     );
 
-    // ── Async transcript drop conversation-identity regression ──
+    // ── Async transcript drop conversation-identity & presentation regression ──
     {
         let release_ctx = chat.capture_drop_context();
+        let release_target = chat
+            .capture_drop_target(None)
+            .expect("transcript drop captures release-time composer presentation");
+        let release_pres = match &release_target {
+            DropTarget::Text(pos) => {
+                assert_eq!(pos.window_id, PROMPT_WINDOW_ID);
+                assert_ne!(pos.presentation_id, 0);
+                pos.presentation_id
+            }
+            other => {
+                panic!(
+                    "expected transcript drop target bound to composer presentation, got {other:?}"
+                )
+            }
+        };
+
         outbound.borrow_mut().clear();
         assert!(chat.finish_pending_drop_paths(
             &release_ctx,
             &[Path::new("/home/user/same_conv.png")],
-            DropTarget::Transcript,
+            release_target.clone(),
         ));
         assert!(matches!(
             outbound.borrow().last(),
             Some(Outbound::GuiAction(GuiAction::DropFiles {
-                target: DropTarget::Transcript,
+                target: DropTarget::Text(pos),
                 ..
-            }))
+            })) if pos.window_id == PROMPT_WINDOW_ID && pos.presentation_id == release_pres
+        ));
+
+        outbound.borrow_mut().clear();
+        assert!(chat.finish_pending_drop_raw_image(
+            &release_ctx,
+            "image/png",
+            "same_conv.png",
+            "",
+            &png_small,
+            release_target.clone(),
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropImageData {
+                target: DropTarget::Text(pos),
+                ..
+            })) if pos.window_id == PROMPT_WINDOW_ID && pos.presentation_id == release_pres
         ));
 
         // Switching to a different conversation (epoch 2) rejects stale pending transcript drops.
@@ -1578,12 +1633,24 @@ fn child() {
         agent_surface.present(p_other);
         settle(&window);
 
+        let switched_pres = match chat
+            .capture_drop_target(None)
+            .expect("switched conversation resolves its own composer presentation")
+        {
+            DropTarget::Text(pos) => pos.presentation_id,
+            other => panic!("expected switched composer presentation, got {other:?}"),
+        };
+        assert_ne!(
+            switched_pres, release_pres,
+            "switched conversation must carry a distinct composer presentation id"
+        );
+
         outbound.borrow_mut().clear();
         assert!(
             !chat.finish_pending_drop_paths(
                 &release_ctx,
                 &[Path::new("/home/user/stale.png")],
-                DropTarget::Transcript,
+                release_target.clone(),
             ),
             "stale async file drop must not attach to a switched conversation"
         );
@@ -1594,7 +1661,7 @@ fn child() {
                 "stale.png",
                 "",
                 &png_small,
-                DropTarget::Transcript,
+                release_target.clone(),
             ),
             "stale async raw image drop must not attach to a switched conversation"
         );
@@ -1631,7 +1698,7 @@ fn child() {
             !chat.finish_pending_drop_paths(
                 &release_ctx,
                 &[Path::new("/home/user/stale_bounce.png")],
-                DropTarget::Transcript,
+                release_target,
             ),
             "bouncing back to the original epoch still rejects an already-superseded release context"
         );

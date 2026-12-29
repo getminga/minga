@@ -1342,6 +1342,11 @@ impl AgentComposer {
         resolve_text_position(&self.state.borrow(), cell)
     }
 
+    /// Maps the composer's committed cursor to a wire [`TextPosition`] so transcript drops carry the release-time composer presentation for editor validation.
+    pub fn cursor_text_position(&self) -> Option<TextPosition> {
+        resolve_cursor_text_position(&self.state.borrow())
+    }
+
     pub fn overflow_menu_button(&self) -> &gtk::MenuButton {
         &self.overflow_btn
     }
@@ -2050,6 +2055,21 @@ fn resolve_text_position(state: &SharedState, cell: PointerCell) -> Option<TextP
         .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))?;
     let last = EditorSource::row_count(source.as_ref()).checked_sub(1)?;
     let hit = source.hit(cell.row.min(last), cell.col)?;
+    Some(TextPosition {
+        window_id: source.window_id(),
+        presentation_id,
+        row_index: hit.store_index,
+        row_id: hit.row_id,
+        utf16_offset: hit.utf16_offset,
+    })
+}
+
+fn resolve_cursor_text_position(state: &SharedState) -> Option<TextPosition> {
+    let source = state.prompt_source.as_ref()?;
+    let presentation_id = source
+        .presentation_id()
+        .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))?;
+    let hit = source.cursor_hit()?;
     Some(TextPosition {
         window_id: source.window_id(),
         presentation_id,

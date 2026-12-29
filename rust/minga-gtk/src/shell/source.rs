@@ -493,6 +493,46 @@ impl ModelSource {
         })
     }
 
+    /// The text position at the committed cursor, even when the pane is unfocused (`cursor.visible == false`).
+    ///
+    /// Prefers the BEAM-authored `accessibility_cursor` when present (exact UTF-16 offset), then falls back to the visible caret, resident semantics cursor, or windowed header cursor clamped to the committed row range.
+    pub fn cursor_hit(&self) -> Option<TextHit> {
+        if self.row_count == 0 {
+            return None;
+        }
+        if let Some((acc_row, utf16)) = self.chrome.accessibility_cursor {
+            let presented = self.top.saturating_add(usize::from(acc_row));
+            if let Some(row) = self.store_row(presented) {
+                let max_utf16 = row.text().encode_utf16().count() as u32;
+                return Some(TextHit {
+                    store_index: self.store_index(presented) as u32,
+                    row_id: row.row_id(),
+                    utf16_offset: utf16.min(max_utf16),
+                });
+            }
+        }
+        if let Some(caret) = self.caret
+            && let Some(hit) = self.hit(caret.row, u32::from(caret.col))
+        {
+            return Some(hit);
+        }
+        if let Some(semantics) = self.window.semantics() {
+            let raw = semantics.cursor_row() as usize;
+            let presented = self
+                .presented_index(raw)
+                .unwrap_or_else(|| self.nearest_presented(raw))
+                .min(self.row_count - 1);
+            return self.hit(presented, u32::from(semantics.cursor_col()));
+        }
+        let cursor = self.window.cursor();
+        let presented = self.top.saturating_add(usize::from(cursor.row));
+        if presented < self.row_count {
+            self.hit(presented, u32::from(cursor.col))
+        } else {
+            self.hit(self.row_count - 1, u32::MAX)
+        }
+    }
+
     /// The selected text, for the primary selection: whole rows of a line selection, the columns of a character or block selection, rows joined by newlines except where a wrapped line continues.
     pub fn selected_text(&self) -> Option<String> {
         let selection = self.selection?;

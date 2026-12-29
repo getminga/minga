@@ -7,6 +7,7 @@ use minga_wire::generated::messages::GuiWindowContentSelection;
 
 use super::{ModelSource, TextHit};
 use crate::editor::source::{EditorSource, INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE};
+use crate::shell::chrome::WindowChrome;
 use crate::shell::testing;
 
 fn source(window: &NeutralWindow) -> ModelSource {
@@ -198,4 +199,44 @@ fn model_source_keeps_image_and_paste_inline_objects_and_skips_unknown_kinds() {
         paste_row.inline_objects[0].accessibility_label,
         "Pasted 12 lines"
     );
+}
+
+#[test]
+fn model_source_cursor_hit_resolves_focused_unfocused_and_accessibility_cursors() {
+    let mut window = text_window(65_534, 1, StoreMode::Windowed, &["hello", "world"]);
+    window.cursor.row = 1;
+    window.cursor.col = 3;
+    window.cursor.visible = true;
+    let focused = source(&window);
+    let focused_hit = focused.cursor_hit().expect("focused cursor hit");
+    assert_eq!(focused_hit.store_index, 1);
+    assert_eq!(focused_hit.row_id, window.rows[1].row_id);
+    assert_eq!(focused_hit.utf16_offset, 3);
+
+    // Unfocused composer (`cursor.visible == false`) still resolves the committed cursor position.
+    window.cursor.visible = false;
+    let unfocused = source(&window);
+    assert!(unfocused.caret().is_none());
+    let unfocused_hit = unfocused.cursor_hit().expect("unfocused cursor hit");
+    assert_eq!(unfocused_hit, focused_hit);
+
+    // Accessibility cursor takes precedence and clamps to the row's UTF-16 length.
+    let chrome = WindowChrome {
+        accessibility_cursor: Some((0, 99)),
+        ..WindowChrome::default()
+    };
+    let with_acc = ModelSource::new(unfocused.window(), Some(&chrome));
+    let acc_hit = with_acc.cursor_hit().expect("accessibility cursor hit");
+    assert_eq!(acc_hit.store_index, 0);
+    assert_eq!(acc_hit.row_id, window.rows[0].row_id);
+    assert_eq!(acc_hit.utf16_offset, 5);
+
+    // Out-of-range windowed cursor row clamps cleanly to the end of the last visible row.
+    window.cursor.row = 9;
+    window.cursor.col = 2;
+    let scrolled = source(&window);
+    let clamped_hit = scrolled.cursor_hit().expect("clamped cursor hit");
+    assert_eq!(clamped_hit.store_index, 1);
+    assert_eq!(clamped_hit.row_id, window.rows[1].row_id);
+    assert_eq!(clamped_hit.utf16_offset, 5);
 }
