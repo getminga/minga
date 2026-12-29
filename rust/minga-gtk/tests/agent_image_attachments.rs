@@ -1732,6 +1732,7 @@ fn child() {
         editor_surface.present(p_back);
         agent_surface.present(p_back);
         settle(&window);
+        outbound.borrow_mut().clear();
         assert!(
             !chat.finish_pending_drop_paths(
                 &release_ctx,
