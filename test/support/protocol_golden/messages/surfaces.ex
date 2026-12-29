@@ -1605,6 +1605,18 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
 
     inspect = %{control | kind: 3, label: "Inspect", value: "", action_id: "inspect"}
     copy = %{inspect | label: "Copy version", action_id: "copy_field"}
+    filter = %{control | kind: 1, label: "Filter", value: "", action_id: "set_query"}
+
+    # The two presentations use distinct offers even when all visible fields match.
+    filter_offer = %{
+      filter
+      | label: "",
+        action_id: "filter_offer",
+        value: "18446744073709551614",
+        flags: 0x02
+    }
+
+    fresh_filter_offer = %{filter_offer | value: "18446744073709551615"}
 
     row = Map.merge(default_row, %{glyph: 0, tone: 0, subtitle: "", badge: "", meta: ""})
     header = Map.merge(row, %{id: 1, flags: 0x80, title: "Available"})
@@ -1634,10 +1646,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         selected_id: 2,
         title: "Packages",
         hints: [%{key: "q", label: "close", action_id: "close", accessibility_label: ""}],
-        controls: [
-          control,
-          %{control | kind: 1, label: "Filter", value: "", action_id: "set_query"}
-        ],
+        controls: [control, filter, filter_offer],
         rows: [header, first, second]
     }
 
@@ -1653,15 +1662,25 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
            rows: []
        }},
       {"snapshot_drawer_metadata",
-       %{open | focused: 0, selected_id: 4, replace_rows: 0, rows: []}},
+       %{
+         open
+         | focused: 0,
+           controls: [control, filter],
+           selected_id: 4,
+           replace_rows: 0,
+           rows: []
+       }},
       {"snapshot_drawer_changed_rows", %{open | rows: [header, first, %{second | meta: "28.1"}]}},
-      {"snapshot_drawer_hidden", hidden},
-      {"snapshot_drawer_fresh_offer",
+      {"snapshot_drawer_row_refresh",
        %{
          open
          | offer: 0x1_0000_002B,
-           rows: [header, %{first | title: "Gleam"}]
-       }}
+           controls: [control, %{filter | value: "x", flags: 0x01}, filter_offer],
+           rows: [header, first, %{second | meta: "28.1"}]
+       }},
+      {"snapshot_drawer_hidden", hidden},
+      {"snapshot_drawer_fresh_offer",
+       %{open | offer: 0x1_0000_002C, controls: [control, filter, fresh_filter_offer]}}
     ]
   end
 

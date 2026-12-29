@@ -1,0 +1,16 @@
+# Surface 8 contract and current transition, producer, and client anchors.
+docs/GUI_PROTOCOL.md
+docs/protocol_schema.toml
+# Also matches the dedicated Traditional filter owner added by #6446.
+lib/minga_editor/shell/traditional/*.ex
+lib/minga_editor/handlers/gui_action_handler.ex
+lib/minga_editor/render_model/ui/structured_list_builder.ex
+lib/minga/frontend/adapter/gui/structured_list_encoder.ex
+lib/minga_editor/frontend/manager.ex
+rust/minga-frontend-core/src/chrome.rs
+rust/minga-frontend-core/src/chrome/drawers.rs
+rust/minga-macos-core/src/ffi/drawers.rs
+rust/minga-gtk/src/app.rs
+rust/minga-gtk/src/surface/drawers/*.rs
+macos/Sources/Renderer/CommandDispatcher.swift
+macos/Sources/Views/EditorChrome/StructuredListView.swift
