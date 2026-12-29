@@ -630,7 +630,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
   def build_hosts(%HostsDrawer{} = drawer, focused?) do
     {total, upgrade_required, connected} = HostsDrawer.counts(drawer)
-    {status, status_label, subtitle} = hosts_summary(upgrade_required, connected)
+    {status, status_label, subtitle} = hosts_summary(drawer, total, upgrade_required, connected)
     rows = build_grouped_rows(drawer.rows, &hosts_group_label/1)
 
     %StructuredList{
@@ -649,7 +649,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       anchor_id: 0,
       resume_generation: 0,
       scroll_sequence: 0,
-      title: "Hosts",
+      title:
+        if(drawer.conversation,
+          do: "Connect session #{drawer.conversation.session_id}",
+          else: "Hosts"
+        ),
       subtitle: subtitle,
       footer_caption: "",
       hints: [],
@@ -661,11 +665,12 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
-  @spec hosts_summary(non_neg_integer(), non_neg_integer()) ::
-          {StructuredList.status(), String.t(), String.t()}
-  defp hosts_summary(0, 0), do: {:ready, "", "No remote hosts connected"}
+  defp hosts_summary(%{loading?: true}, _, _, _), do: {:loading, "", "Reading remote hosts"}
+  defp hosts_summary(%{error: error}, _, _, _) when is_binary(error), do: {:error, "", error}
+  defp hosts_summary(_, 0, _, _), do: {:empty, "", "No remote hosts configured"}
+  defp hosts_summary(_, total, 0, 0), do: {:ready, "", "#{total} registered"}
 
-  defp hosts_summary(upgrade_required, connected) do
+  defp hosts_summary(_, _, upgrade_required, connected) do
     parts =
       [
         if(upgrade_required > 0, do: "#{upgrade_required} upgrade required"),
@@ -685,6 +690,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @spec hosts_group_label(HostsDrawer.group()) :: String.t()
   defp hosts_group_label(:upgrade_required), do: "Upgrade Required"
   defp hosts_group_label(:connected), do: "Connected"
+  defp hosts_group_label(:available), do: "Registered"
 
   @spec hosts_controls(
           HostsDrawer.t(),
@@ -731,7 +737,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     toolbar = [
       %Control{
         kind: :toolbar,
-        key: "r",
+        key: "R",
         label: "Refresh",
         action_id: "refresh_hosts",
         accessibility_label: "Refresh remote hosts"
@@ -751,14 +757,24 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @spec hosts_empty(HostsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil
   defp hosts_empty(%HostsDrawer{rows: [_ | _]}, _total), do: nil
 
-  defp hosts_empty(%HostsDrawer{}, 0) do
-    %EmptyList{
-      title: "No remote hosts connected.",
-      why: "Run `minga remote setup user@host` in a terminal to add a remote host.",
-      actions: [%Action{id: "refresh_hosts", label: "Refresh", key: "r"}],
-      selected: 0
-    }
-  end
+  defp hosts_empty(%HostsDrawer{loading?: true}, _), do: nil
+
+  defp hosts_empty(%HostsDrawer{error: error}, _) when is_binary(error),
+    do: host_empty("Cannot list remote hosts", error)
+
+  defp hosts_empty(%HostsDrawer{conversation: %{} = remote}, 0),
+    do:
+      host_empty(
+        "No registered destination for #{remote.server_name}",
+        "Check the name with minga remote status, then refresh."
+      )
+
+  defp hosts_empty(%HostsDrawer{}, 0),
+    do:
+      host_empty(
+        "No remote hosts configured.",
+        "Run minga remote setup user@host in a terminal, then refresh."
+      )
 
   defp hosts_empty(%HostsDrawer{query: query}, _total) when query != "" do
     %EmptyList{
@@ -777,6 +793,14 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       selected: 0
     }
   end
+
+  defp host_empty(title, why),
+    do: %EmptyList{
+      title: title,
+      why: why,
+      actions: [%Action{id: "refresh_hosts", label: "Retry", key: "r"}],
+      selected: 0
+    }
 
   @spec extensions_controls(
           ExtensionsDrawer.filter(),

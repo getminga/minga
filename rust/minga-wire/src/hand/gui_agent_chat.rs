@@ -225,6 +225,8 @@ pub enum LifecycleKind {
     Failed,
     /// 3.
     Unavailable,
+    /// 4. The presentation identifies the saved remote action.
+    Disconnected,
 }
 
 impl LifecycleKind {
@@ -233,6 +235,7 @@ impl LifecycleKind {
             1 => Some(LifecycleKind::Starting),
             2 => Some(LifecycleKind::Failed),
             3 => Some(LifecycleKind::Unavailable),
+            4 => Some(LifecycleKind::Disconnected),
             _ => None,
         }
     }
@@ -242,6 +245,7 @@ impl LifecycleKind {
             LifecycleKind::Starting => 1,
             LifecycleKind::Failed => 2,
             LifecycleKind::Unavailable => 3,
+            LifecycleKind::Disconnected => 4,
         }
     }
 }

@@ -137,10 +137,14 @@ defmodule MingaEditor.Session.Capture do
     fills? = active? and fills_editor
 
     case Conversations.fetch(state, id) do
-      {:ok, %Conversation{remote_session: %{server_name: server, last_seen_event_id: cursor}}} ->
+      {:ok,
+       %Conversation{
+         remote_session: %{server_name: server, endpoint: endpoint, last_seen_event_id: cursor}
+       }} ->
         %Pane{
           session_id: id,
           server_name: server,
+          endpoint: endpoint,
           last_seen_event_id: cursor,
           launcher_pane: launcher,
           fills_editor: fills?

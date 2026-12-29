@@ -413,10 +413,12 @@ defmodule MingaEditor do
     EventBus.subscribe(:tool_missing, events_registry)
     state = subscribe_messages(state, events_registry)
 
-    Enum.each(Minga.Config.Loader.migration_notices(), &Minga.API.message/1)
+    unless Minga.CLI.minimal_launch?() do
+      Enum.each(Minga.Config.Loader.migration_notices(), &Minga.API.message/1)
 
-    if project_config = Minga.Config.project_config_message() do
-      Minga.API.message(project_config)
+      if project_config = Minga.Config.project_config_message() do
+        Minga.API.message(project_config)
+      end
     end
 
     EventBus.subscribe(:face_overrides_changed, events_registry)
@@ -911,6 +913,16 @@ defmodule MingaEditor do
 
       {:reply, result, Renderer.render_or_async(state)}
     end
+  end
+
+  def handle_call({:terminal_attach, key, session, token}, from, state) do
+    next = MingaEditor.Agent.ConversationRestore.attach_terminal(state, key, session, token, from)
+    {:noreply, next}
+  end
+
+  def handle_call(:terminal_detach, _from, state) do
+    {reply, next} = MingaEditor.Commands.AgentSession.detach_terminal(state)
+    {:reply, reply, Renderer.render_or_async(next)}
   end
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
@@ -1899,6 +1911,15 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  def handle_info({:remote_manager_down, ref, :process, pid, _reason}, state) do
+    {:noreply, state |> Commands.RemoteHosts.owner_down(pid, ref) |> Renderer.render_or_async()}
+  end
+
+  def handle_info({:remote_hosts, tag, result}, state) do
+    new_state = Commands.RemoteHosts.receive_result(state, tag, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   def handle_info({:onboarding_remote_bootstrap_result, host_id, result}, state) do
     new_state = Commands.Onboarding.handle_remote_bootstrap_result(state, host_id, result)
     {:noreply, Renderer.render_or_async(new_state)}
@@ -2437,6 +2458,8 @@ defmodule MingaEditor do
   end
 
   def handle_info({:remote_agent_authority_ready, endpoint, session}, state) do
+    state = MingaEditor.Agent.ConversationRestore.terminal_ready(state, session, endpoint)
+
     state =
       case MingaEditor.Remote.SessionClient.driver(state, session) do
         %{pid: ^endpoint} ->

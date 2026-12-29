@@ -33,7 +33,7 @@ defmodule Minga.Remote.TargetTest do
 
     {:ok, explicit_22_url} = SessionURL.parse("ssh://dev@box:22", require_path?: false)
 
-    assert %Target{server_name: "dev@box:22", server_entry: nil} =
+    assert {:ok, %Target{server_name: "dev@box:22", server_entry: nil}} =
              Target.from_session_url(explicit_22_url, config_path)
 
     # Exact match for explicit port 2222 resolves to the saved entry.
@@ -42,7 +42,7 @@ defmodule Minga.Remote.TargetTest do
 
     {:ok, explicit_2222_url} = SessionURL.parse("ssh://dev@box:2222", require_path?: false)
 
-    assert %Target{server_name: "dev@box:2222", server_entry: %{name: "dev@box:2222"}} =
+    assert {:ok, %Target{server_name: "dev@box:2222", server_entry: %{name: "dev@box:2222"}}} =
              Target.from_session_url(explicit_2222_url, config_path)
   end
 
@@ -64,7 +64,7 @@ defmodule Minga.Remote.TargetTest do
 
     {:ok, no_port_url} = SessionURL.parse("ssh://dev@box", require_path?: false)
 
-    assert %Target{server_name: "dev@box", server_entry: %{name: "box"}} =
+    assert {:ok, %Target{server_name: "dev@box", server_entry: %{name: "box"}}} =
              Target.from_session_url(no_port_url, config_path)
   end
 

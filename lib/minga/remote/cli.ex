@@ -33,14 +33,14 @@ defmodule Minga.Remote.CLI do
   end
 
   def remote({:status, host, opts}) do
-    case bootstrap().status(host, opts) do
+    case bootstrap().status(host, Keyword.put(opts, :terminal, true)) do
       {:ok, rows} -> print_host_statuses(rows)
       {:error, reason} -> {:error, format_error(reason)}
     end
   end
 
   def remote({:upgrade, target, opts}) do
-    case bootstrap().upgrade(target, opts) do
+    case bootstrap().upgrade(target, Keyword.put(opts, :terminal, true)) do
       {:ok, info} ->
         drain_note = if info.drained?, do: "drained and ", else: ""
 
@@ -122,43 +122,34 @@ defmodule Minga.Remote.CLI do
   @doc "Detaches the local frontend from the current remote session."
   @spec detach() :: :ok | {:error, String.t()}
   def detach do
-    detach_running_editor(Process.whereis(MingaEditor))
-  end
+    case detach_running_editor(Process.whereis(MingaEditor)) do
+      :ok ->
+        Application.delete_env(:minga, :pending_remote_attach)
+        IO.puts("Detached local frontend; remote session keeps running.")
+        :ok
 
-  @spec detach_running_editor(pid() | nil) :: :ok | {:error, String.t()}
-  defp detach_running_editor(nil) do
-    case ControlEndpoint.read_node() do
-      {:ok, node} ->
-        case connect_control_node(node) do
-          :ok ->
-            :ok = :erpc.call(node, Minga.API, :execute, [:detach_remote_session], 10_000)
-            Application.delete_env(:minga, :pending_remote_attach)
-            IO.puts("Detached local frontend; remote session keeps running.")
-            :ok
-
-          {:error, reason} ->
-            {:error, "failed to connect to local frontend: #{inspect(reason)}"}
-        end
+      {:error, :not_attached} ->
+        {:error, "No attached remote session"}
 
       {:error, :not_found} ->
         {:error,
          "no local frontend control endpoint available; remote sessions keep running on the server"}
 
-      {:error, reason} ->
-        {:error, "failed to read local frontend control endpoint: #{inspect(reason)}"}
+      {:error, _} ->
+        {:error, "Failed to detach the remote session"}
     end
   catch
-    :exit, reason -> {:error, "failed to detach local frontend: #{inspect(reason)}"}
+    :error, {:erpc, _} -> {:error, "Could not reach the local frontend"}
+    :exit, _reason -> {:error, "Could not confirm detach with the local frontend"}
   end
 
-  defp detach_running_editor(_editor) do
-    :ok = Minga.API.execute(:detach_remote_session)
-    Application.delete_env(:minga, :pending_remote_attach)
-    IO.puts("Detached local frontend; remote session keeps running.")
-    :ok
-  catch
-    :exit, reason -> {:error, "failed to detach local frontend: #{inspect(reason)}"}
+  defp detach_running_editor(nil) do
+    with {:ok, node} <- ControlEndpoint.read_node(), :ok <- connect_control_node(node) do
+      :erpc.call(node, Minga.API, :detach_remote_session, [], 10_000)
+    end
   end
+
+  defp detach_running_editor(editor), do: Minga.API.detach_remote_session(editor)
 
   @doc "Connects the running editor to a pending remote attach, if one exists."
   @spec connect_pending_editor_attach() :: :ok | {:error, term()} | :none
@@ -194,19 +185,19 @@ defmodule Minga.Remote.CLI do
   defp connect_editor(result) do
     case wait_for_editor(50, 40) do
       :ok ->
-        Minga.API.execute(
-          {:connect_remote_session,
-           %{
-             server_name: result.server_name,
-             session_id: result.session_id,
-             pid: result.pid,
-             token: result.token
-           }}
-        )
+        command =
+          {:terminal_attach, {result.session_id, result.server_name}, result.pid, result.token}
+
+        case GenServer.call(MingaEditor, command, 30_000) do
+          :ok -> :ok
+          {:error, _} -> {:error, "Could not acquire the requested remote conversation"}
+        end
 
       :timeout ->
         {:error, "editor did not start for remote attach"}
     end
+  catch
+    :exit, _ -> {:error, "Could not confirm the requested remote conversation"}
   end
 
   @spec connect_control_node(node()) :: :ok | {:error, term()}
@@ -311,6 +302,10 @@ defmodule Minga.Remote.CLI do
   end
 
   @spec format_error(term()) :: String.t()
+  defp format_error({kind, _} = reason) when kind in [:malformed_config, :unreadable_config],
+    do: Minga.Distribution.Config.message(reason)
+
+  defp format_error(:safe_mode), do: Minga.Distribution.Config.message(:safe_mode)
   defp format_error(:invalid_url), do: "expected ssh://[user@]host[:port][/path]"
   defp format_error(:missing_path), do: "remote session URL requires a server-side path"
 

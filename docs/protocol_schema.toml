@@ -188,7 +188,9 @@ version = "2.0.0"
 # protocol_version 144 (#6481) reserves snapshot drawer filter_offer metadata in the existing 0xBB controls array and specifies exact filter offer echoes on 0x89 and 0x8A. Production activation belongs to #6446.
 # protocol_version 145 (#5300) adds the drop_image_data (0xB1) gui_action carrying raw image bytes, advisory media type, optional suggested name, optional source label, and the same drop target as drop_files (0x84), capped at 5 MB and answered by gui_drop_result (0xB7).
 # protocol_version 146 (#6485) reserves gui_focus_owner surface 21 for the snapshot drawer with the editor-view responder. The ten-byte 0xAA payload is unchanged; production activation belongs to #6446.
-protocol_version = 146
+# protocol_version 147 (#6467) adds disconnected conversation lifecycle kind 4. Its action is
+# surface_action (196, displayed presentation, "activate_remote", 0), not agent_start_remedy.
+protocol_version = 147
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -4580,6 +4582,8 @@ fields = [
 opcode = "gui_agent_chat"
 id = 0x0F
 name = "lifecycle"
+# Kind 4 uses the existing label and key hint with remedy 0. With the composer
+# hidden, section 0x0D identifies this exact remote action instead of a draft.
 fields = [
   { name = "kind", type = "u8" },
   { name = "reason", type = "string16" },

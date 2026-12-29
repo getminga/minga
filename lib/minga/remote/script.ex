@@ -623,6 +623,33 @@ defmodule Minga.Remote.Script do
     """
   end
 
+  @doc "Starts the staged release only when the service manager confirms the old daemon has exited."
+  @spec start_if_stopped_script(String.t()) :: String.t()
+  def start_if_stopped_script("linux") do
+    """
+    set -eu
+    state=$(systemctl --user show --property=ActiveState --value minga-headless.service)
+    case "$state" in
+      inactive|failed) systemctl --user start minga-headless.service ;;
+      *) echo 'Daemon still running or draining. Check remote status before retrying.' >&2; exit 1 ;;
+    esac
+    """
+  end
+
+  def start_if_stopped_script("macos") do
+    """
+    set -eu
+    service="gui/$(id -u)/com.minga.headless"
+    status=$(launchctl print "$service")
+    if printf '%s\\n' "$status" | grep -Eq '^[[:space:]]*state = (not running|exited|waiting)$'; then
+      launchctl kickstart "$service"
+    else
+      echo 'Daemon still running or draining. Check remote status before retrying.' >&2
+      exit 1
+    fi
+    """
+  end
+
   @doc "Returns the POSIX `sh` command to start/restart the newly flipped release after an upgrade drain."
   @spec start_after_upgrade_script(String.t()) :: String.t()
   def start_after_upgrade_script("linux") do

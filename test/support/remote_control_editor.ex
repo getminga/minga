@@ -12,7 +12,7 @@ defmodule Minga.Test.RemoteControlEditor do
   def init(parent), do: {:ok, parent}
 
   @impl GenServer
-  def handle_call({:api_execute_command, :detach_remote_session}, _from, parent) do
+  def handle_call(:terminal_detach, _from, parent) do
     send(parent, :detached)
     {:reply, :ok, parent}
   end

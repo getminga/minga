@@ -2646,42 +2646,59 @@ notes = "One scout and a batch of four share the parent transcript with an ordin
 [[scenario]]
 id = "minga.hosts.list"
 journey = "minga"
-title = "Remote hosts drawer with active, draining, offline, and upgrade-required hosts"
+title = "Remote Hosts shows each registered destination and its connection action"
 surfaces = ["editor", "drawer:hosts", "modeline"]
 states = ["working", "waiting", "failed", "done"]
-frontends = ["macos", "tui"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Batch10_minga_hosts.dc.html", tui = "Batch10_minga_hosts.dc.html" }
+boards = { macos = "Batch10_minga_hosts.dc.html", gtk = "Batch10_minga_hosts.dc.html" }
 transient = true
 list = true
 empty_state = "minga.hosts.empty"
 exits = [
-  { key = "q", click = "drawer close", to = "edit.plain" },
+  { key = "q", click = "Close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
-  { key = "u", click = "Upgrade", to = "minga.hosts.list", note = "stages release, drains active work, and restarts the remote daemon" },
-  { key = "m", click = "Messages", to = "minga.hosts.list", note = "opens read-only [host] *Messages* buffer" },
-  { key = "d", click = "Disconnect", to = "minga.hosts.empty", note = "confirms in the minibuffer when remote tasks are running" },
-  { key = "c", click = "Connect", to = "minga.hosts.list", note = "reconnects an offline host" },
-  { key = "s", click = "Setup host", to = "minga.hosts.list", note = "opens Setup remote host minibuffer prompt" },
+  { key = "c", click = "Connect", to = "minga.hosts.list" },
+  { key = "p", click = "Cancel", to = "minga.hosts.list" },
+  { key = "r", click = "Retry", to = "minga.hosts.list" },
+  { key = "d", click = "Disconnect", to = "minga.hosts.list" },
+  { key = "R", click = "Refresh", to = "minga.hosts.list" },
 ]
-notes = "Problems (upgrade required) sort first with inline actions. Healthy or offline hosts never add a permanent modeline pill; only API-incompatible or mid-task disconnects take the persistent problem slot."
+notes = "Opening this list never contacts a host. Disconnect releases the client, not the server task."
 
 [[scenario]]
 id = "minga.hosts.empty"
 journey = "minga"
-title = "Remote hosts drawer with no hosts configured and busy-host disconnect confirmation"
-surfaces = ["editor", "drawer:hosts", "minibuffer", "modeline"]
+title = "No remote hosts registered"
+surfaces = ["editor", "drawer:hosts", "modeline"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos", "gtk"]
 status = "designed"
-boards = { macos = "Batch10_minga_hosts_empty.dc.html", tui = "Batch10_minga_hosts_empty.dc.html" }
+boards = { macos = "Batch10_minga_hosts_empty.dc.html", gtk = "Batch10_minga_hosts_empty.dc.html" }
 transient = true
 exits = [
-  { key = "s", click = "Setup a remote host…", to = "minga.hosts.list", note = "opens the SSH host setup prompt" },
-  { key = "q", click = "drawer close", to = "edit.plain" },
+  { key = "r", click = "Retry", to = "minga.hosts.empty" },
+  { key = "r (after registering a host)", click = "Retry after setup", to = "minga.hosts.list" },
+  { key = "q", click = "Close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
-notes = "Follows the shared empty-state anatomy with 's Setup a remote host…' preselected, and shows the y/n minibuffer confirmation chips when disconnecting a busy host."
+notes = "Show setup guidance when the list is empty, not when the registry cannot be read."
+
+[[scenario]]
+id = "minga.conversation.disconnected"
+journey = "minga"
+title = "Saved remote conversation, disconnected"
+surfaces = ["editor", "conversation", "modeline"]
+states = ["waiting"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "Chrome_Chat_Disconnected.dc.html", gtk = "Chrome_Chat_Disconnected.dc.html" }
+reached_by = "restoring a project with a saved remote conversation"
+exits = [
+  { key = "c", click = "Connect", to = "minga.conversation.disconnected", note = "Connect the saved endpoint or cancel the pending request." },
+  { key = "c (with a missing or changed saved address)", click = "Choose destination", to = "minga.hosts.list", note = "Show the registered address before dialing." },
+  { key = "q", click = "Close", to = "edit.plain" },
+]
 
 [[scenario]]
 id = "minga.hosts.remote_tasks"

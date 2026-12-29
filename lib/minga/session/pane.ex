@@ -14,6 +14,7 @@ defmodule Minga.Session.Pane do
           file: String.t() | nil,
           session_id: String.t() | nil,
           server_name: String.t() | nil,
+          endpoint: String.t() | nil,
           last_seen_event_id: non_neg_integer() | nil,
           launcher_pane: non_neg_integer() | nil,
           help_launcher: boolean(),
@@ -26,6 +27,7 @@ defmodule Minga.Session.Pane do
   defstruct file: nil,
             session_id: nil,
             server_name: nil,
+            endpoint: nil,
             last_seen_event_id: nil,
             launcher_pane: nil,
             help_launcher: false,
@@ -46,6 +48,7 @@ defmodule Minga.Session.Pane do
     if is_binary(server) do
       reference
       |> Map.put("server_name", server)
+      |> put_optional("endpoint", pane.endpoint)
       |> put_optional("last_seen_event_id", pane.last_seen_event_id)
     else
       reference
@@ -83,6 +86,7 @@ defmodule Minga.Session.Pane do
          %__MODULE__{
            session_id: id,
            server_name: server,
+           endpoint: if(is_binary(map["endpoint"]), do: map["endpoint"]),
            last_seen_event_id: optional_index(map["last_seen_event_id"]),
            launcher_pane: launcher,
            fills_editor: fills_editor
@@ -106,7 +110,7 @@ defmodule Minga.Session.Pane do
 
   def from_map(_other), do: :error
 
-  @spec put_optional(map(), String.t(), non_neg_integer() | nil) :: map()
+  @spec put_optional(map(), String.t(), non_neg_integer() | String.t() | nil) :: map()
   defp put_optional(map, _key, nil), do: map
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 

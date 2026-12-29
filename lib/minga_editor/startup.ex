@@ -222,6 +222,9 @@ defmodule MingaEditor.Startup do
           terminal_viewport: MingaEditor.Viewport.new(height, width),
           capabilities: Capabilities.for_backend(backend)
         ),
+      remote: %MingaEditor.State.Remote{
+        manager: Keyword.get(opts, :connection_manager, Minga.Distribution.ConnectionManager)
+      },
       render: RenderState.new(),
       parser: ParserState.new(parser_manager, Keyword.get(opts, :parser_query_timeout)),
       agent_connection:
@@ -635,6 +638,10 @@ defmodule MingaEditor.Startup do
       |> AgentLifecycle.restyle_transcript()
       |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.restyle()
 
+    if Minga.CLI.minimal_launch?(), do: state, else: report_config_load(state)
+  end
+
+  defp report_config_load(state) do
     failure = Config.config_eval_failure()
     state = Notifications.report_config_load(state, failure)
 

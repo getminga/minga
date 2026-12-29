@@ -17,10 +17,10 @@ use minga_wire::outbound::{
     OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
     QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
     ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER, SURFACE_EMPTY_STATE,
-    SURFACE_MESSAGE_IMAGES, SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch,
-    ScrollDirection, SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction,
-    TaskReviewCommand, TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition,
-    TextPresentationState, WindowRefMiss,
+    SURFACE_MESSAGE_IMAGES, SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING,
+    SURFACE_REMOTE_CONVERSATION, ScrollBatch, ScrollDirection, SemanticActivation,
+    SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand, TaskReviewDecision,
+    TasksDrawerInput, TextCommit, TextPosition, TextPresentationState, WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -860,6 +860,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                         _ => {}
                     }
                 }
+                SURFACE_REMOTE_CONVERSATION if action_id == b"activate_remote" && row_id == 0 => {}
                 _ => return None,
             }
             GuiAction::SurfaceAction {

@@ -115,7 +115,7 @@ defmodule Minga.Remote.SetupUpgradeTest do
       mode = File.stat!(config_path).mode |> Bitwise.band(0o777)
       assert mode == 0o600
 
-      assert [%{name: "alice@devbox", node: :"minga_server@100.64.0.12"}] =
+      assert {:ok, [%{name: "alice@devbox", node: :"minga_server@100.64.0.12"}]} =
                Config.load(config_path)
     end
 
@@ -196,6 +196,16 @@ defmodule Minga.Remote.SetupUpgradeTest do
              0}
         end
       end
+
+      assert {:error, :not_authorized} =
+               Bootstrap.upgrade("devbox",
+                 config_path: config_path,
+                 http_get: fn _url -> {:ok, release_json} end,
+                 ssh_fun: ssh_fun
+               )
+
+      refute_received :staged_release
+      refute_received :restarted_service
 
       assert {:ok, %{drained?: true, version: "0.1.0-dev.3450"}} =
                Bootstrap.upgrade("devbox",

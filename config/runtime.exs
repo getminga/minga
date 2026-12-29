@@ -37,9 +37,14 @@ end
 standalone_release? = System.get_env("MINGA_STANDALONE_RELEASE") == "1"
 
 if standalone_release? do
-  standalone_gui? = System.get_env("MINGA_LAUNCH_BACKEND") == "gtk"
+  start_editor? = System.get_env("MINGA_STANDALONE_EDITOR") == "1"
 
-  config :minga,
-    start_editor: System.get_env("MINGA_STANDALONE_EDITOR") == "1",
-    backend: if(standalone_gui?, do: :gtk, else: :headless)
+  backend =
+    cond do
+      not start_editor? -> :headless
+      System.get_env("MINGA_LAUNCH_BACKEND") == "gtk" -> :gtk
+      true -> MingaEditor.Frontend.Resolve.default_backend()
+    end
+
+  config :minga, start_editor: start_editor?, backend: backend
 end

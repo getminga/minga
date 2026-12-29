@@ -1317,7 +1317,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert_receive {:onboarding_remote_bootstrap_result, "dev@bad:2222", err_result}
 
       st = OnboardingCommands.handle_remote_bootstrap_result(st, "dev@good:22", ok_result)
-      assert NoticeWorkflow.message(st) =~ "Connected remote host dev@good:22"
+      assert NoticeWorkflow.message(st) =~ "Registered remote host dev@good:22"
 
       st = OnboardingCommands.handle_remote_bootstrap_result(st, "dev@bad:2222", err_result)
       assert NoticeWorkflow.message(st) =~ "Remote setup failed for dev@bad:2222"

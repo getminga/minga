@@ -830,7 +830,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ],
         # Minga waits on you in the session, so the modeline carries Minga's state and the Tasks row its live
         # needs-you count while which-key is open.
-        start: Keyword.merge(review_start(), minga: :needs_you, save_review_edits?: true),
+        start:
+          Keyword.merge(review_start(),
+            minga: :needs_you,
+            save_review_edits?: true,
+            remote_hosts: ["studio"]
+          ),
         recognize: &Edit.which_key?(&1, "SPC a"),
         explore: :which_key,
         checks: [
@@ -1075,8 +1080,51 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
         ]
       ),
-      Entry.pending("minga.hosts.list", 5328, "the remote hosts drawer"),
-      Entry.pending("minga.hosts.empty", 5328, "the remote hosts drawer with no hosts"),
+      Entry.built("minga.hosts.list",
+        start: [remote_hosts: ["studio", "build", "notebook"]],
+        reach: "1 SPC a h",
+        recognize: &match?(%{title: "Hosts", status: :ready}, Model.extensions_drawer(&1)),
+        checks: [
+          Check.new("each destination offers Connect, not a live connection", fn model ->
+            drawer = Model.extensions_drawer(model)
+            assert drawer.focused?
+            [section | rows] = drawer.rows
+            assert section.title == "Registered"
+            assert Enum.map(rows, & &1.title) == ["build", "notebook", "studio"]
+
+            assert Enum.all?(
+                     rows,
+                     &match?(%{meta: "Offline", actions: [%{label: "Connect"}]}, &1)
+                   )
+          end)
+        ]
+      ),
+      Entry.built("minga.hosts.empty",
+        start: [remote_hosts: []],
+        reach: "1 SPC a h",
+        recognize: &match?(%{title: "Hosts", status: :empty}, Model.extensions_drawer(&1)),
+        checks: [
+          Check.new("setup guidance and retry are visible", fn model ->
+            empty = Model.extensions_drawer(model).empty
+            assert empty.why =~ "minga remote setup"
+            assert [%{label: "Retry"}] = empty.actions
+          end)
+        ]
+      ),
+      Entry.built("minga.conversation.disconnected",
+        start: [restored: :remote, remote_hosts: ["studio"]],
+        reach: "",
+        recognize: &match?(%{lifecycle: {:disconnected, _, _}}, &1.ui.agent_chat),
+        checks: [
+          Check.new("only the saved endpoint and session are offered", fn model ->
+            assert %{lifecycle: {:disconnected, detail, "Connect"}, prompt_visible_rows: 0} =
+                     model.ui.agent_chat
+
+            assert detail =~ "minga@studio.example"
+            assert detail =~ "plan-limit"
+          end)
+        ]
+      ),
       Entry.pending("minga.hosts.remote_tasks", 5329, "tasks routed to a remote host"),
       Entry.pending(
         "minga.notification",

@@ -44,6 +44,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
           tool_call: String.t() | nil,
           source: MingaEditor.Agent.ProvenanceJump.origin() | nil,
           remote_offer: {pid(), String.t()} | nil,
+          activation: RemoteSession.t() | nil,
           reload_local?: boolean(),
           command_help_origin: MingaEditor.Agent.CommandHelp.origin() | nil
         }
@@ -56,6 +57,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     :tool_call,
     :source,
     :remote_offer,
+    :activation,
     :command_help_origin,
     last_seen: 0,
     reload_local?: false
@@ -104,7 +106,18 @@ defmodule MingaEditor.Agent.ConversationRestore do
   def schedule(%State{effect_scheduler: nil} = state, _key, _call, _source),
     do: ConversationWorkflow.unavailable(state)
 
-  def schedule(%State{} = state, key, call, source) do
+  def schedule(%State{} = state, {id, server} = key, call, source) do
+    case Conversations.fetch(state, id) do
+      {:ok,
+       %{remote_session: %RemoteSession{server_name: ^server, connection_status: :disconnected}}} ->
+        ConversationWorkflow.activate(state, id, :remote_snapshot)
+
+      _ ->
+        schedule_selection(state, key, call, source)
+    end
+  end
+
+  defp schedule_selection(state, key, call, source) do
     schedule_open(state, %__MODULE__{
       context: context(state),
       key: key,
@@ -153,6 +166,42 @@ defmodule MingaEditor.Agent.ConversationRestore do
   end
 
   defp local_command_help_origin(_state, _key), do: nil
+
+  @doc "Defers terminal readiness until the exact requested driver has authority."
+  @spec attach_terminal(State.t(), Remote.attachment_key(), pid(), String.t(), GenServer.from()) ::
+          State.t()
+  def attach_terminal(state, key, session, token, from) do
+    if is_nil(state.remote.terminal_wait) and accepts_identity?(state, key) do
+      next = schedule_remote(state, key, session, token, 0)
+
+      case next.remote.pending_open do
+        {request, %{key: ^key, expected_session: ^session}} ->
+          %{next | remote: Remote.wait_for_terminal(next.remote, request, from)}
+
+        _ ->
+          terminal_reply(next, from, {:error, :unavailable})
+      end
+    else
+      GenServer.reply(from, {:error, :unavailable})
+      state
+    end
+  end
+
+  @doc "Completes an explicit terminal launch only for its installed broker endpoint."
+  @spec terminal_ready(State.t(), pid(), pid()) :: State.t()
+  def terminal_ready(%{remote: %{terminal_wait: {endpoint, from}}} = state, session, endpoint) do
+    case SessionClient.driver(state, session) do
+      %Attachment{pid: ^endpoint} -> terminal_reply(state, from, :ok)
+      _ -> terminal_reply(state, from, {:error, :unavailable})
+    end
+  end
+
+  def terminal_ready(state, _, _), do: state
+
+  defp terminal_reply(state, from, result) do
+    GenServer.reply(from, result)
+    %{state | remote: Remote.finish_terminal(state.remote)}
+  end
 
   @doc "Opens the exact offered remote registration without blocking the editor."
   @spec schedule_remote(State.t(), reference_key(), pid(), String.t(), non_neg_integer()) ::
@@ -273,13 +322,23 @@ defmodule MingaEditor.Agent.ConversationRestore do
   @spec refresh(State.t(), RemoteSession.t()) :: State.t()
   def refresh(%State{effect_scheduler: nil} = state, %RemoteSession{}), do: state
 
-  def refresh(%State{} = state, %RemoteSession{} = remote) do
+  def refresh(%State{} = state, %RemoteSession{connection_status: :connected} = remote),
+    do: schedule_refresh(state, remote, nil)
+
+  def refresh(state, %RemoteSession{}), do: state
+
+  @spec reconnect(State.t(), RemoteSession.t()) :: State.t()
+  def reconnect(state, %RemoteSession{activation: {:attaching, _}} = remote),
+    do: schedule_refresh(state, remote, remote)
+
+  defp schedule_refresh(state, remote, activation) do
     key = {remote.session_id, remote.server_name}
 
     effect = %__MODULE__{
       context: context(state),
       origin: nil,
       key: key,
+      activation: activation,
       last_seen: remote.last_seen_event_id
     }
 
@@ -287,7 +346,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
     case SessionClient.schedule_attachment(state, request, :context) do
       {:ok, scheduled} -> scheduled
-      {:error, _reason} -> state
+      {:error, _reason} -> fail_activation(state, activation)
     end
   end
 
@@ -301,8 +360,38 @@ defmodule MingaEditor.Agent.ConversationRestore do
       }),
       do: acquire_remote(context, id, server, session, token, cursor)
 
+  def run(%__MODULE__{
+        activation: %RemoteSession{activation: {:attaching, row}} = remote,
+        context: context
+      }) do
+    with :ok <- verify_connection(row),
+         {:ok, session} <- SessionClient.session_pid(row.node, remote.session_id),
+         :ok <- verify_peer(row, session),
+         {:ok, attachment} <-
+           acquire_remote(
+             context,
+             remote.session_id,
+             row.name,
+             session,
+             nil,
+             remote.last_seen_event_id
+           ),
+         :ok <- ConnectionManager.revalidate(row) do
+      {:ok, attachment}
+    end
+  end
+
   def run(%__MODULE__{context: context, key: key, last_seen: cursor, reload_local?: reload?}),
     do: acquire(context, key, cursor, reload?)
+
+  defp verify_connection(row),
+    do: if(ConnectionManager.current?(row), do: :ok, else: {:error, :disconnected})
+
+  defp verify_peer(row, session) do
+    if node(session) == row.node and ConnectionManager.current?(row),
+      do: :ok,
+      else: {:error, :disconnected}
+  end
 
   @spec acquire(context(), reference_key(), non_neg_integer(), boolean()) ::
           {:ok, attachment()} | {:error, term()}
@@ -391,7 +480,10 @@ defmodule MingaEditor.Agent.ConversationRestore do
         %{events: events, latest_event_id: latest} = result
       ) do
     applied = if events == [], do: max(cursor, latest), else: cursor
-    remote = RemoteSession.new(server, id, :connected, applied)
+
+    remote =
+      RemoteSession.new(server, id, :connected, applied)
+      |> RemoteSession.at(Atom.to_string(node(session)))
 
     {Conversation.set_remote_session(entry(id, session), remote),
      Map.take(result, [:transcript, :snapshot, :events, :latest_event_id])}
@@ -502,10 +594,83 @@ defmodule MingaEditor.Agent.ConversationRestore do
   @spec apply(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}
   def apply(state, %Outcome{} = outcome) do
     {updated, result} = apply_result(state, outcome)
-    {SessionClient.finish_attachment(updated, result), result}
+    next = SessionClient.finish_attachment(updated, result)
+    {finish_terminal(next, result), result}
+  end
+
+  defp finish_terminal(
+         %{remote: %{terminal_wait: {{lane, ref}, from}}} = state,
+         %Outcome{request: %{resource: lane, id: ref}} = outcome
+       ) do
+    if Outcome.terminal?(outcome), do: await_authority(state, from, outcome.value), else: state
+  end
+
+  defp finish_terminal(state, _), do: state
+
+  defp await_authority(
+         state,
+         from,
+         {:completed, {%Conversation{session: session, remote_driver: %Attachment{} = driver}, _}}
+       ) do
+    if SessionClient.driver(state, session) == driver do
+      %{state | remote: Remote.wait_for_terminal(state.remote, driver.pid, from)}
+    else
+      terminal_reply(state, from, {:error, :unavailable})
+    end
+  end
+
+  defp await_authority(state, from, _), do: terminal_reply(state, from, {:error, :unavailable})
+
+  defp fail_activation(state, nil), do: state
+
+  defp fail_activation(state, %RemoteSession{activation: {:attaching, row}} = remote) do
+    ConnectionManager.cancel({:session, remote}, row.owner)
+
+    Conversations.update(state, remote.session_id, fn
+      %Conversation{remote_session: ^remote} = entry ->
+        failure =
+          RemoteSession.activation(
+            remote,
+            {:failed, "Session #{remote.session_id} is unavailable on #{remote.server_name}."}
+          )
+
+        Conversation.set_remote_session(entry, failure)
+
+      entry ->
+        entry
+    end)
   end
 
   @spec apply_result(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}
+  defp apply_result(
+         state,
+         %Outcome{
+           request: %{
+             effect: %__MODULE__{
+               activation: %RemoteSession{activation: {:attaching, row}} = remote
+             }
+           }
+         } = outcome
+       ) do
+    with {:ok, %Conversation{remote_session: ^remote}} <-
+           Conversations.fetch(state, remote.session_id),
+         {:completed, attachment} <- outcome.value do
+      if current_attachment?(state, outcome.request, attachment) and
+           ConnectionManager.accept(row, remote.offer) do
+        {state |> register(attachment) |> present(attachment), outcome}
+      else
+        {state |> retire_unused(outcome.value) |> fail_activation(remote), outcome}
+      end
+    else
+      _ ->
+        state = retire_unused(state, outcome.value)
+
+        if Outcome.terminal?(outcome),
+          do: {fail_activation(state, remote), outcome},
+          else: {state, outcome}
+    end
+  end
+
   defp apply_result(
          state,
          %Outcome{request: %{effect: %__MODULE__{origin: nil, key: {id, server}}}} = outcome

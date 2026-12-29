@@ -1159,7 +1159,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
     state =
       state
-      |> reconnect_remote_conversations(server_name)
       |> RemoteStatusCheck.schedule(server_name, remote_node)
       |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
@@ -1192,43 +1191,25 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> disconnect_remote_conversations(server_name)
       |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
-    if active_remote_server?(state, server_name) do
+    if active_remote_server?(state, server_name) and is_pid(Conversations.session(state)) do
       state
       |> project_active_remote_unavailable()
       |> MingaEditor.Shell.Traditional.Workflow.install_agent_spinner_stop()
       |> then(fn state ->
         MingaEditor.Shell.Traditional.Workflow.install_agent_state(
           state,
-          (&AgentState.set_error(&1, "[#{server_name}] disconnected, reconnecting...")).(
+          (&AgentState.set_error(&1, "[#{server_name}] disconnected.")).(
             MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
           )
         )
       end)
-      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-        "[#{server_name}] disconnected, reconnecting..."
-      )
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("[#{server_name}] disconnected.")
     else
       MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
         state,
-        "[#{server_name}] disconnected, reconnecting..."
+        "[#{server_name}] disconnected."
       )
     end
-  end
-
-  @spec reconnect_remote_conversations(EditorState.t(), String.t()) :: EditorState.t()
-  defp reconnect_remote_conversations(state, server) do
-    Enum.reduce(state.conversations, state, fn
-      {_id,
-       %Conversation{
-         remote_session:
-           %RemoteSession{server_name: ^server, connection_status: :disconnected} = remote
-       }},
-      acc ->
-        MingaEditor.Agent.ConversationRestore.refresh(acc, remote)
-
-      _other, acc ->
-        acc
-    end)
   end
 
   @spec disconnect_remote_conversations(EditorState.t(), String.t()) :: EditorState.t()

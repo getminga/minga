@@ -20,30 +20,25 @@ defmodule Minga.Remote.Target do
   """
   @spec resolve(String.t(), String.t() | nil) :: {:ok, t()} | {:error, term()}
   def resolve(input, config_path \\ nil) when is_binary(input) do
-    entries = load_entries(config_path)
-    trimmed = String.trim(input)
+    with {:ok, entries} <- load_entries(config_path) do
+      trimmed = String.trim(input)
 
-    case find_by_name(entries, trimmed) do
-      entry when is_map(entry) ->
-        resolve_configured_entry(entry)
-
-      nil ->
-        resolve_ssh_input(trimmed, entries)
+      case find_by_name(entries, trimmed) do
+        nil -> resolve_ssh_input(trimmed, entries)
+        entry -> resolve_configured_entry(entry)
+      end
     end
   end
 
   @doc "Resolves a `SessionURL` against configured `servers.exs` entries."
-  @spec from_session_url(SessionURL.t(), String.t() | nil) :: t()
+  @spec from_session_url(SessionURL.t(), String.t() | nil) ::
+          {:ok, t()} | {:error, Config.error()}
   def from_session_url(%SessionURL{} = url, config_path \\ nil) do
-    entries = load_entries(config_path)
-    server_name = SessionURL.server_name(url)
-    entry = lookup_entry(entries, url, server_name)
-
-    %__MODULE__{
-      ssh_url: url,
-      server_name: server_name,
-      server_entry: entry
-    }
+    with {:ok, entries} <- load_entries(config_path) do
+      server_name = SessionURL.server_name(url)
+      entry = lookup_entry(entries, url, server_name)
+      {:ok, %__MODULE__{ssh_url: url, server_name: server_name, server_entry: entry}}
+    end
   end
 
   @doc "Returns SSH destination arguments suitable for `System.cmd(\"ssh\", ...)`."
@@ -109,7 +104,8 @@ defmodule Minga.Remote.Target do
     end
   end
 
-  @spec load_entries(String.t() | nil) :: [Config.server_entry()]
+  @spec load_entries(String.t() | nil) ::
+          {:ok, [Config.server_entry()]} | {:error, Config.error()}
   defp load_entries(nil), do: Config.load()
   defp load_entries(path), do: Config.load(path)
 

@@ -777,7 +777,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // and use our end of its protocol socket. In dev mode, we use stdin/stdout.
         let handles: (input: FileHandle, output: FileHandle)?
 
-        if BEAMProcessManager.isBundleMode {
+        // A standalone terminal attach owns the core even when it launches
+        // this executable out of the installed app bundle.
+        let stdioRenderer = CommandLine.arguments.dropFirst().elementsEqual(["--minga-stdio-renderer"])
+        if !stdioRenderer && BEAMProcessManager.isBundleMode {
             let manager = BEAMProcessManager()
             self.beamManager = manager
             manager.onStartupCompile = { [weak self] name in

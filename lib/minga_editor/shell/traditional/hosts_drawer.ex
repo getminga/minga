@@ -1,31 +1,43 @@
 defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @moduledoc """
-  The Hosts bottom drawer's state: connected and lagging remote Minga hosts ordered by group (`Upgrade Required`, `Connected`), active filter pill, query string, and selected host identity.
+  The Hosts bottom drawer's state: registered remote hosts ordered by connection and upgrade state, active filter pill, query string, and selected host identity.
 
   Selection tracks the host string `name` so connection updates, version probes, and upgrade transitions never jump the highlight to a different host. When the list contents, active filter, or query change, `offer` advances so `StructuredListEncoder` replaces the resident rows on `surface_id: :install_output` (emitted without `FLAG_CONTIGUOUS_IDS`).
   """
 
   alias Minga.Distribution.ConnectionManager
   alias MingaEditor.Shell.Traditional.GroupedDrawer
+  alias MingaEditor.State.Conversation.RemoteSession
   alias MingaEditor.State.Feedback
+
+  @type source :: ConnectionManager.destination() | ConnectionManager.connected_node()
 
   @typedoc "Which rows the Hosts drawer filter pills select."
   @type filter :: :all | :upgrade_required | :connected
 
   @typedoc "Logical section ordering inside the drawer."
-  @type group :: :upgrade_required | :connected
+  @type group :: :upgrade_required | :connected | :available
 
   @typedoc "Derived health state for one remote host row."
-  @type host_status :: :upgrade_required | :lagging | :upgrading | :connected
+  @type host_status ::
+          :upgrade_required
+          | :lagging
+          | :upgrading
+          | :connected
+          | :disconnected
+          | :connecting
+          | :reconnecting
+          | :failed
 
   @typedoc "One remote host row projected into the drawer snapshot."
   @type row_entry :: %{
           id: pos_integer(),
+          destination: ConnectionManager.destination() | nil,
           name: String.t(),
           node: node(),
           group: group(),
           status: host_status(),
-          glyph: :failed | :warning | :working | :done,
+          glyph: :failed | :warning | :working | :done | :waiting,
           tone: :error | :warning | :muted | :success,
           edge_mark?: boolean(),
           connected?: boolean(),
@@ -43,6 +55,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   @type t :: %__MODULE__{
           offer: pos_integer(),
+          loading?: boolean(),
+          error: String.t() | nil,
+          conversation: RemoteSession.t() | nil,
+          sources: [source()],
           filter_offer: pos_integer() | nil,
           filter: filter(),
           query: String.t(),
@@ -54,6 +70,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   @enforce_keys [:offer]
   defstruct offer: 1,
+            loading?: false,
+            error: nil,
+            conversation: nil,
+            sources: [],
             filter_offer: nil,
             filter: :all,
             query: "",
@@ -63,7 +83,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
             rows: []
 
   @doc "Builds a fresh Hosts drawer snapshot from connected nodes and editor feedback."
-  @spec snapshot(pos_integer(), [ConnectionManager.connected_node()], Feedback.t(), keyword()) ::
+  @spec snapshot(pos_integer(), [source()], Feedback.t(), keyword()) ::
           t()
   def snapshot(offer, nodes, %Feedback{} = feedback, opts \\ [])
       when is_integer(offer) and offer > 0 and is_list(nodes) do
@@ -71,12 +91,15 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     query = Keyword.get(opts, :query, "")
     query_active? = Keyword.get(opts, :query_active?, false)
     filter_offer = Keyword.get(opts, :filter_offer)
-    all_rows = build_rows(nodes, feedback)
+    conversation = Keyword.get(opts, :conversation)
+    all_rows = build_rows(nodes, feedback, conversation)
     rows = apply_filters(all_rows, filter, query)
     selected = GroupedDrawer.keep_selection(rows, Keyword.get(opts, :selected))
 
     %__MODULE__{
       offer: offer,
+      sources: nodes,
+      conversation: conversation,
       filter_offer: filter_offer,
       filter: filter,
       query: query,
@@ -88,10 +111,11 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   end
 
   @doc "Refreshes drawer rows in place while preserving filter, query, `filter_offer`, and selection."
-  @spec refresh(t(), pos_integer(), [ConnectionManager.connected_node()], Feedback.t()) :: t()
+  @spec refresh(t(), pos_integer(), [source()], Feedback.t()) :: t()
   def refresh(%__MODULE__{} = drawer, offer, nodes, %Feedback{} = feedback)
       when is_integer(offer) and offer > 0 and is_list(nodes) do
     snapshot(offer, nodes, feedback,
+      conversation: drawer.conversation,
       filter: drawer.filter,
       query: drawer.query,
       query_active?: drawer.query_active?,
@@ -175,27 +199,69 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   # ── Row construction ────────────────────────────────────────────────────────
 
-  @spec build_rows([ConnectionManager.connected_node()], Feedback.t()) :: [row_entry()]
-  defp build_rows(nodes, feedback) do
-    entries =
-      nodes
-      |> Enum.filter(fn {_name, _node, conn_status} ->
-        conn_status in [:connected, :upgrade_required]
-      end)
-      |> Enum.uniq_by(&elem(&1, 0))
-      |> Enum.map(&build_entry(&1, feedback))
-      |> Enum.sort_by(&sort_key/1)
+  @spec build_rows([source()], Feedback.t(), RemoteSession.t() | nil) :: [row_entry()]
+  defp build_rows(nodes, feedback, conversation) do
+    nodes
+    |> Enum.flat_map(&project(&1, feedback, conversation))
+    |> Enum.sort_by(&sort_key/1)
+    |> GroupedDrawer.assign_wire_ids()
+  end
 
-    GroupedDrawer.assign_wire_ids(entries)
+  defp project(%{name: name} = destination, feedback, %RemoteSession{server_name: name}) do
+    row = live_entry(destination, feedback)
+    [%{row | actions: [{"Connect", "connect_session"}]}]
+  end
+
+  defp project(_, _, %RemoteSession{}), do: []
+  defp project(%{} = destination, feedback, nil), do: [live_entry(destination, feedback)]
+
+  defp project({_, _, status} = node, feedback, nil)
+       when status in [:connected, :upgrade_required],
+       do: [build_entry(node, feedback)]
+
+  defp project(_, _, nil), do: []
+
+  defp live_entry(%{name: name, node: node, status: status} = destination, feedback) do
+    row = build_entry({name, node, status}, feedback)
+    row = %{row | destination: destination}
+
+    case status do
+      :connected -> %{row | actions: [{"Disconnect", "disconnect_host"} | row.actions]}
+      :upgrade_required -> %{row | actions: [{"Retry", "retry_host"} | row.actions]}
+      _ -> offline(row, destination)
+    end
+  end
+
+  defp offline(row, %{status: status, error: error}) do
+    {glyph, tone, meta, action} =
+      case status do
+        :disconnected -> {:waiting, :muted, "Offline", {"Connect", "connect_host"}}
+        :connecting -> {:working, :muted, "Connecting", {"Cancel", "cancel_host"}}
+        :reconnecting -> {:working, :muted, "Reconnecting", {"Cancel", "cancel_host"}}
+        :failed -> {:failed, :error, error_message(error), {"Retry", "retry_host"}}
+      end
+
+    %{
+      row
+      | group: :available,
+        status: status,
+        glyph: glyph,
+        tone: tone,
+        subtitle: Atom.to_string(row.node),
+        meta: meta,
+        actions: [action],
+        edge_mark?: status == :failed
+    }
   end
 
   @spec sort_key(map()) :: {non_neg_integer(), String.t()}
+  defp sort_key(%{group: :available, name: name}), do: {4, name}
   defp sort_key(%{status: :upgrade_required, name: name}), do: {0, name}
   defp sort_key(%{status: :upgrading, name: name}), do: {1, name}
   defp sort_key(%{status: :lagging, name: name}), do: {2, name}
   defp sort_key(%{name: name}), do: {3, name}
 
-  @spec build_entry(ConnectionManager.connected_node(), Feedback.t()) :: map()
+  @spec build_entry({String.t(), node(), atom()}, Feedback.t()) :: map()
   defp build_entry({name, remote_node, conn_status}, feedback) do
     version_info = Map.get(feedback.remote_versions, name)
     package_info = Feedback.remote_package_managed(feedback, name)
@@ -216,7 +282,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
     package_managed? = package_info != nil
     package_kind = package_info && package_info.package
-    upgrade_command = package_info && package_info.command
+    upgrade_command = upgrade_command(package_info, status, connected?, name)
     active_tasks = if is_map(version_info), do: version_info.active_tasks, else: 0
     version = if is_map(version_info), do: version_info.version
     local_version = if is_map(version_info), do: version_info.local_version
@@ -226,6 +292,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     %{
       name: name,
       node: remote_node,
+      destination: nil,
       group: group,
       status: status,
       glyph: glyph,
@@ -252,6 +319,13 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       actions: row_actions(status, connected?, package_managed?, upgrade_command)
     }
   end
+
+  defp upgrade_command(%{command: command}, _, _, _), do: command
+
+  defp upgrade_command(nil, :upgrade_required, false, name),
+    do: "minga remote upgrade '" <> String.replace(name, "'", "'\"'\"'") <> "'"
+
+  defp upgrade_command(_, _, _, _), do: nil
 
   @spec classify_status(boolean(), boolean(), boolean()) :: host_status()
   defp classify_status(true, _incompatible?, _lagging?), do: :upgrading
@@ -316,8 +390,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     if connected?, do: [{"Messages", "open_messages"}], else: []
   end
 
-  defp row_actions(status, connected?, true, upgrade_command)
-       when status in [:upgrade_required, :lagging] do
+  defp row_actions(status, connected?, package?, upgrade_command)
+       when status in [:upgrade_required, :lagging] and (package? or not connected?) do
     base =
       if is_binary(upgrade_command) and upgrade_command != "",
         do: [{"Copy cmd", "copy_upgrade_cmd"}],
@@ -375,4 +449,28 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       end)
     end
   end
+
+  @spec error_message(term()) :: String.t()
+  def error_message(:unreachable), do: "Check the address, server and cookie."
+  def error_message(:timeout), do: "No response. Check the host and try again."
+  def error_message(:destination_changed), do: "Destination changed. Refresh Remote Hosts."
+
+  def error_message(:incompatible_distribution),
+    do: "The running node allows implicit connections or uses a different name."
+
+  def error_message(:distribution_failed),
+    do: "Could not start distribution. Check the node name."
+
+  def error_message(:upgrade_required), do: "Upgrade the server with minga remote upgrade."
+
+  def error_message(:cookie_not_preloaded),
+    do: "Restart Minga with a strong cookie installed at VM startup."
+
+  def error_message(:busy), do: "The previous connection is still closing."
+  def error_message(:safe_mode), do: Minga.Distribution.Config.message(:safe_mode)
+
+  def error_message({kind, _} = reason) when kind in [:malformed_config, :unreadable_config],
+    do: Minga.Distribution.Config.message(reason)
+
+  def error_message(_), do: "Remote hosts unavailable. Retry outside safe or minimal mode."
 end

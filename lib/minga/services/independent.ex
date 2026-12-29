@@ -64,6 +64,7 @@ defmodule Minga.Services.Independent do
       StartupTimer.timed_child_spec(:ind_model_catalog, MingaAgent.ModelCatalog),
       StartupTimer.timed_child_spec(:ind_cmd_registry, Minga.Command.Registry),
       StartupTimer.timed_child_spec(:ind_status_cmd, MingaAgent.StatusCommand),
+      {Task.Supervisor, name: Minga.Distribution.Tasks},
       StartupTimer.timed_child_spec(:ind_conn_mgr, Minga.Distribution.ConnectionManager),
       StartupTimer.timed_child_spec(
         :ind_remote_log_fwd,

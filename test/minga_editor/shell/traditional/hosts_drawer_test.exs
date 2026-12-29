@@ -53,7 +53,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     assert basement.glyph == :failed
     assert basement.tone == :error
     assert basement.edge_mark?
-    assert basement.actions == [{"Upgrade", "upgrade_host"}]
+    assert basement.actions == [{"Copy cmd", "copy_upgrade_cmd"}]
+    assert basement.upgrade_command == "minga remote upgrade 'basement'"
 
     assert devbox.group == :upgrade_required
     assert devbox.glyph == :warning
@@ -103,7 +104,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     list = StructuredListBuilder.build_hosts(drawer, true)
 
     assert list.empty != nil
-    assert list.empty.title == "No remote hosts connected."
+    assert list.empty.title == "No remote hosts configured."
     assert list.empty.why =~ "minga remote setup user@host"
   end
 
@@ -206,15 +207,28 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
         {:surface_action, 3, drawer.offer, "upgrade_host", devbox.id}
       )
 
+    basement = Enum.find(drawer.rows, &(&1.name == "basement"))
+    copied = HostsDrawerWorkflow.upgrade_host(state, basement.id)
+    refute Feedback.remote_upgrade_in_flight?(copied.feedback, "basement")
+    assert_receive {:copied, "minga remote upgrade 'basement'"}
     refute Feedback.remote_upgrade_in_flight?(updated.feedback, "devbox")
 
     assert_receive {:copied,
                     "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"}
   end
 
-  test "upgrade_host marks a tarball host as upgrading and refreshes the drawer in place" do
+  test "upgrade_host marks a connected tarball host as upgrading and refreshes the drawer in place" do
     ctx = start_editor("hello")
-    state = open_drawer(ctx)
+
+    connected =
+      List.keyreplace(
+        sample_nodes(),
+        "basement",
+        0,
+        {"basement", :"minga_server@100.64.0.12", :connected}
+      )
+
+    state = open_drawer(ctx, connected)
     drawer = HostsDrawerWorkflow.shown(state)
     basement = Enum.find(drawer.rows, &(&1.name == "basement"))
 
@@ -223,7 +237,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
 
     assert Feedback.remote_upgrade_in_flight?(updated.feedback, "basement")
 
-    refreshed = HostsDrawerWorkflow.refresh_if_shown(updated, nodes: sample_nodes())
+    refreshed = HostsDrawerWorkflow.refresh_if_shown(updated, nodes: connected)
     row = Enum.find(HostsDrawerWorkflow.shown(refreshed).rows, &(&1.name == "basement"))
     assert row.status == :upgrading
     assert row.meta == "upgrading..."

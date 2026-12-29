@@ -16,20 +16,87 @@ defmodule Minga.Distribution.Config do
           cookie: atom()
         }
 
-  @doc "Loads server entries from the default config path."
-  @spec load() :: [server_entry()]
+  @type error :: :safe_mode | {:unreadable_config, File.posix()} | {:malformed_config, String.t()}
+  @invalid {:error,
+            {:malformed_config,
+             "Use a literal list of name, node and cookie maps. Move old code aside and run minga remote setup again."}}
+
+  @spec load() :: {:ok, [server_entry()]} | {:error, error()}
   def load, do: load(default_path())
 
-  @doc "Loads server entries from `path`, returning an empty list when missing or malformed."
-  @spec load(String.t()) :: [server_entry()]
+  @spec load(String.t()) :: {:ok, [server_entry()]} | {:error, error()}
   def load(path) when is_binary(path) do
-    if File.exists?(path) do
-      path
-      |> eval_config_file()
-      |> normalize_config(path)
+    if Minga.SafeMode.active?() do
+      {:error, :safe_mode}
     else
-      []
+      # The ordinary file server also handles local saves and code loading.
+      # Even a supervised task must not monopolize it while reading this file.
+      case :file.read_file(path, [:raw]) do
+        {:ok, source} -> parse(source)
+        {:error, :enoent} -> {:ok, []}
+        {:error, reason} -> {:error, {:unreadable_config, reason}}
+      end
     end
+  end
+
+  @spec message(error()) :: String.t()
+  def message(:safe_mode), do: "Remote hosts are disabled in safe mode."
+
+  def message({:unreadable_config, _}),
+    do: "Cannot read servers.exs. Check the file and its permissions."
+
+  def message({:malformed_config, detail}), do: "Invalid servers.exs. " <> detail
+
+  # Only the writer's literals are data. Do not intern identifiers from arbitrary
+  # syntax, evaluate quoted forms, or include parser diagnostics (secrets) in errors.
+  @spec parse(binary()) :: {:ok, [server_entry()]} | {:error, error()}
+  defp parse(source) do
+    opts = [
+      static_atoms_encoder: fn value, _ -> {:ok, {:literal, value}} end,
+      emit_warnings: false
+    ]
+
+    case Code.string_to_quoted(source, opts) do
+      {:ok, entries} when is_list(entries) -> decode(entries, [], %{})
+      _ -> @invalid
+    end
+  end
+
+  @spec decode(list(), [server_entry()], %{String.t() => true}) ::
+          {:ok, [server_entry()]} | {:error, error()}
+  defp decode([], acc, _names), do: {:ok, Enum.reverse(acc)}
+
+  defp decode([{:%{}, _, [_, _, _] = fields} | rest], acc, names) do
+    case Enum.filter(fields, &match?({{:literal, _}, _}, &1)) |> Map.new() do
+      %{
+        {:literal, "name"} => name,
+        {:literal, "node"} => {:literal, node},
+        {:literal, "cookie"} => {:literal, cookie}
+      } ->
+        if valid?(name, node, cookie) and not Map.has_key?(names, name) do
+          entry = %{
+            name: name,
+            node: :erlang.binary_to_atom(node, :utf8),
+            cookie: :erlang.binary_to_atom(cookie, :utf8)
+          }
+
+          decode(rest, [entry | acc], Map.put(names, name, true))
+        else
+          @invalid
+        end
+
+      _ ->
+        @invalid
+    end
+  end
+
+  defp decode(_, _, _), do: @invalid
+
+  @spec valid?(term(), term(), term()) :: boolean()
+  defp valid?(name, node, cookie) do
+    is_binary(name) and String.valid?(name) and String.trim(name) != "" and
+      is_binary(node) and byte_size(node) <= 255 and Regex.match?(~r/\A[\w.-]+@[\w.:-]+\z/, node) and
+      is_binary(cookie) and byte_size(cookie) <= 255 and Minga.Distribution.Cookie.valid?(cookie)
   end
 
   @doc "Atomically inserts or updates a host entry in the default `servers.exs` with mode `0600` without clobbering existing hosts."
@@ -43,52 +110,27 @@ defmodule Minga.Distribution.Config do
       lock_id = {{__MODULE__, :upsert, Path.expand(path)}, self()}
 
       # shortcut: :global.trans serializes read-modify-write within one BEAM node; cross-OS-process locking is out of scope for onboarding
-      :global.trans(lock_id, fn -> upsert_locked(path, normalized_entry) end)
+      :global.trans(lock_id, fn -> upsert_locked(path, normalized_entry) end, [node()])
     end
   end
 
   @spec upsert_locked(String.t(), server_entry()) :: :ok | {:error, term()}
   defp upsert_locked(path, normalized_entry) do
-    with {:ok, existing} <- load_strict(path) do
+    with {:ok, existing} <- load(path) do
       updated = upsert_entry(existing, normalized_entry)
       write_atomic_private(path, format_entries(updated))
     end
   end
 
-  @spec load_strict(String.t()) :: {:ok, [server_entry()]} | {:error, term()}
-  defp load_strict(path) do
-    if File.exists?(path) do
-      with {:ok, term} <- eval_config_file(path) do
-        validate_entries_strict(term)
-      end
-    else
-      {:ok, []}
-    end
-  end
-
-  @spec validate_entries_strict(term()) :: {:ok, [server_entry()]} | {:error, term()}
-  defp validate_entries_strict(entries) when is_list(entries) do
-    case Enum.reduce_while(entries, {:ok, []}, &validate_entry/2) do
-      {:ok, valid} -> {:ok, Enum.reverse(valid)}
-      {:error, message} -> {:error, {:malformed_config, message}}
-    end
-  end
-
-  defp validate_entries_strict(_other),
-    do: {:error, {:malformed_config, "expected a list of server maps"}}
-
   @spec validate_single_entry(term()) :: {:ok, server_entry()} | {:error, term()}
   defp validate_single_entry(%{name: name, node: node, cookie: cookie} = entry)
-       when is_binary(name) and name != "" and is_atom(node) and is_atom(cookie) do
-    case validate_entry(entry, {:ok, []}) do
-      {:cont, {:ok, [normalized]}} -> {:ok, normalized}
-      {:halt, {:error, message}} -> {:error, {:invalid_server_entry, message}}
-    end
+       when is_atom(node) and is_atom(cookie) do
+    if valid?(name, Atom.to_string(node), Atom.to_string(cookie)),
+      do: {:ok, entry},
+      else: {:error, :invalid_server_entry}
   end
 
-  defp validate_single_entry(entry) do
-    {:error, {:invalid_server_entry, inspect(redact_cookie(entry))}}
-  end
+  defp validate_single_entry(_), do: {:error, :invalid_server_entry}
 
   @spec upsert_entry([server_entry()], server_entry()) :: [server_entry()]
   defp upsert_entry(entries, %{name: name} = entry) do
@@ -130,82 +172,6 @@ defmodule Minga.Distribution.Config do
     end
   end
 
-  @spec eval_config_file(String.t()) :: {:ok, term()} | {:error, term()}
-  defp eval_config_file(path) do
-    {term, _binding} = Code.eval_file(path)
-    {:ok, term}
-  rescue
-    error -> {:error, error}
-  catch
-    kind, reason -> {:error, {kind, reason}}
-  end
-
-  @spec normalize_config({:ok, term()} | {:error, term()}, String.t()) :: [server_entry()]
-  defp normalize_config({:ok, entries}, path) when is_list(entries) do
-    entries
-    |> Enum.reduce_while({:ok, []}, &validate_entry/2)
-    |> validated_entries(path)
-  end
-
-  defp normalize_config({:ok, _entries}, path) do
-    warn_malformed(path, "expected a list of server maps")
-    []
-  end
-
-  defp normalize_config({:error, reason}, path) do
-    warn_malformed(path, inspect(reason))
-    []
-  end
-
-  @spec validate_entry(term(), {:ok, [server_entry()]}) ::
-          {:cont, {:ok, [server_entry()]}} | {:halt, {:error, String.t()}}
-  defp validate_entry(%{name: name, node: node, cookie: cookie}, {:ok, entries})
-       when is_binary(name) and is_atom(node) and is_atom(cookie) do
-    if strong_cookie?(cookie) do
-      normalized = %{name: name, node: node, cookie: cookie}
-      {:cont, {:ok, [normalized | entries]}}
-    else
-      {:halt,
-       {:error,
-        "invalid server entry: cookie must be at least 32 bytes and contain only letters, numbers, dot, underscore, at, or hyphen"}}
-    end
-  end
-
-  defp validate_entry(entry, {:ok, _entries}) do
-    {:halt, {:error, "invalid server entry: #{inspect(redact_cookie(entry))}"}}
-  end
-
-  @spec validated_entries({:ok, [server_entry()]} | {:error, String.t()}, String.t()) :: [
-          server_entry()
-        ]
-  defp validated_entries({:ok, entries}, _path), do: Enum.reverse(entries)
-
-  defp validated_entries({:error, message}, path) do
-    warn_malformed(path, message)
-    []
-  end
-
-  @spec strong_cookie?(atom()) :: boolean()
-  defp strong_cookie?(cookie) do
-    cookie
-    |> Atom.to_string()
-    |> Minga.Distribution.Cookie.valid?()
-  end
-
-  @spec redact_cookie(term()) :: term()
-  defp redact_cookie(entry) when is_map(entry) do
-    entry
-    |> Map.replace(:cookie, :redacted)
-    |> Map.replace("cookie", "redacted")
-  end
-
-  defp redact_cookie(entry), do: entry
-
   @spec default_path() :: String.t()
   defp default_path, do: Path.join(Minga.UserPaths.config_dir!(), "servers.exs")
-
-  @spec warn_malformed(String.t(), String.t()) :: :ok
-  defp warn_malformed(path, reason) do
-    Minga.Log.warning(:distribution, "Ignoring malformed server config #{path}: #{reason}")
-  end
 end

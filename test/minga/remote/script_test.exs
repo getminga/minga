@@ -226,6 +226,44 @@ defmodule Minga.Remote.ScriptTest do
     end
   end
 
+  for {os, service, running, stopped, expected} <- [
+        {"linux", "systemctl", "deactivating", "inactive", "--user start minga-headless.service"},
+        {"macos", "launchctl", "state = running", "state = not running", "kickstart gui/"}
+      ] do
+    @tag :tmp_dir
+    test "a dropped link cannot restart a draining #{os} daemon", %{tmp_dir: dir} do
+      command = Path.join(dir, unquote(service))
+      log = Path.join(dir, "invocations")
+
+      File.write!(command, """
+      #!/bin/sh
+      case "$*" in
+        *show*|print*) echo "$SERVICE_STATE" ;;
+        *) echo "$*" >> "$SERVICE_LOG" ;;
+      esac
+      """)
+
+      File.chmod!(command, 0o755)
+
+      run = fn state ->
+        System.cmd("sh", ["-c", Script.start_if_stopped_script(unquote(os))],
+          env: [
+            {"PATH", "#{dir}:#{System.get_env("PATH")}"},
+            {"SERVICE_STATE", state},
+            {"SERVICE_LOG", log}
+          ],
+          stderr_to_stdout: true
+        )
+      end
+
+      assert {_, 1} = run.(unquote(running))
+      assert {_, 1} = run.("unknown")
+      refute File.exists?(log)
+      assert {_, 0} = run.(unquote(stopped))
+      assert String.starts_with?(File.read!(log), unquote(expected))
+    end
+  end
+
   describe "start_after_upgrade_script/1" do
     @tag :tmp_dir
     test "restarts the loaded Linux unit without daemon-reload so pending drop-ins cannot bypass the probe",

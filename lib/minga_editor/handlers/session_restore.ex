@@ -14,7 +14,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
   alias Minga.Session.Pane
   alias Minga.Session.Snapshot
 
-  alias MingaEditor.Agent.{ConversationRestore, ConversationWorkflow}
+  alias MingaEditor.Agent.{ConversationRestore, ConversationWorkflow, UIState}
   alias MingaEditor.Commands
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.SessionHandler
@@ -22,6 +22,8 @@ defmodule MingaEditor.Handlers.SessionRestore do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.Conversation
+  alias MingaEditor.State.Conversation.RemoteSession
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.Pins
   alias MingaEditor.State.Windows
@@ -242,6 +244,8 @@ defmodule MingaEditor.Handlers.SessionRestore do
         for %Pane{session_id: id, server_name: nil, help_launcher: true} <- panes, do: id
       )
 
+    state = Enum.reduce(panes, state, &restore_disconnected/2)
+
     entries =
       for %Pane{session_id: id, server_name: server} <- panes,
           {:ok, entry} <- [Map.fetch(conversations, {id, server})],
@@ -259,25 +263,51 @@ defmodule MingaEditor.Handlers.SessionRestore do
     focus = Conversations.focused_id(state)
     entry = Enum.find(entries, List.first(entries), fn {%{id: id}, _snapshot} -> id == focus end)
 
-    case entry do
-      {%{id: id}, {:local, _title}} ->
+    case {Conversations.fetch(state, focus), entry} do
+      {{:ok, %Conversation{remote_session: %RemoteSession{connection_status: :disconnected}}}, _} ->
+        ConversationWorkflow.activate(state, focus, :remote_snapshot)
+
+      {_, {%{id: id}, {:local, _title}}} ->
         ConversationWorkflow.activate(state, id)
 
-      {%{id: id}, {:local, _title, _warning}} ->
+      {_, {%{id: id}, {:local, _title, _warning}}} ->
         ConversationWorkflow.activate(state, id)
 
-      {%{id: id}, _snapshot} when id == focus ->
+      {_, {%{id: id}, _snapshot}} when id == focus ->
         state
         |> ConversationWorkflow.activate(id, :remote_snapshot)
         |> ConversationRestore.present(entry)
 
-      {%{id: id}, _snapshot} ->
+      {_, {%{id: id}, _snapshot}} ->
         ConversationWorkflow.activate(state, id, :remote_snapshot)
 
-      nil ->
-        state
+      {_, nil} ->
+        case Enum.find(panes, &is_binary(&1.server_name)) do
+          nil -> state
+          pane -> ConversationWorkflow.activate(state, pane.session_id, :remote_snapshot)
+        end
     end
   end
+
+  defp restore_disconnected(%Pane{session_id: id, server_name: name} = pane, state)
+       when is_binary(name) and is_binary(id) do
+    remote =
+      RemoteSession.new(name, id, :disconnected, pane.last_seen_event_id || 0)
+      |> RemoteSession.at(pane.endpoint)
+
+    ui =
+      UIState.new()
+      |> UIState.toggle()
+      |> UIState.restore_chat(:unavailable)
+
+    entry =
+      Conversation.new(id, ui, state.workspace.file_tree.project_root)
+      |> Conversation.set_remote_session(remote)
+
+    Conversations.open(state, entry)
+  end
+
+  defp restore_disconnected(_pane, state), do: state
 
   @spec maybe_announce_conversation_durability_warning(
           state(),
@@ -347,7 +377,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
        ) do
     keep? = fn
       %Pane{session_id: id, server_name: server} when is_binary(id) ->
-        Map.has_key?(conversations, {id, server})
+        is_binary(server) or Map.has_key?(conversations, {id, server})
 
       %Pane{file: file} ->
         Map.has_key?(opened, file)

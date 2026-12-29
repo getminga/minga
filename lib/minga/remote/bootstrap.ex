@@ -136,8 +136,9 @@ defmodule Minga.Remote.Bootstrap do
 
     case host_input do
       nil ->
-        entries = load_config_entries(config_path)
-        {:ok, Enum.map(entries, &inspect_server_entry(&1, opts))}
+        with {:ok, entries} <- load_config_entries(config_path) do
+          {:ok, Enum.map(entries, &inspect_server_entry(&1, opts))}
+        end
 
       host when is_binary(host) ->
         status_for_host(host, config_path, opts)
@@ -165,11 +166,14 @@ defmodule Minga.Remote.Bootstrap do
     with {:ok, target} <- Target.resolve(target_input, config_path),
          {:ok, probe} <- probe_host(target, opts),
          :ok <- validate_upgrade_ownership(probe),
+         {:ok, grant} <- upgrade_grant(target, opts),
          {:ok, private_ip} <- resolve_upgrade_ip(target, probe, opts),
          {:ok, release} <- ReleaseResolver.resolve(probe, opts),
+         :ok <- validate_grant(grant, target, opts),
          {:ok, handshake} <- run_bootstrap(target, probe, release, private_ip, :upgrade, opts),
+         :ok <- validate_grant(grant, target, opts),
          {:ok, drained?} <- drain_before_restart(target, handshake, opts),
-         :ok <- run_ssh_script_ok(target, Script.start_after_upgrade_script(probe.os), opts),
+         :ok <- start_upgrade(target, probe.os, grant, opts),
          server_name = target.server_name,
          entry = %{name: server_name, node: handshake.node, cookie: handshake.cookie},
          :ok <- upsert_server_entry(config_path, entry) do
@@ -242,8 +246,13 @@ defmodule Minga.Remote.Bootstrap do
   @doc "Connects to the conventional or configured distributed node for a remote host."
   @spec connect_remote_node(SessionURL.t()) :: {:ok, node()} | {:error, term()}
   def connect_remote_node(%SessionURL{host: host} = url) do
-    target = Target.from_session_url(url)
+    with {:ok, target} <- Target.from_session_url(url) do
+      connect_target(target, host)
+    end
+  end
 
+  @spec connect_target(Target.t(), String.t()) :: {:ok, node()} | {:error, term()}
+  defp connect_target(target, host) do
     case Application.get_env(:minga, :remote_node_name) do
       name when is_binary(name) ->
         with {:ok, remote_node} <- distribution_atom(name) do
@@ -552,6 +561,14 @@ defmodule Minga.Remote.Bootstrap do
   @spec shell_escape(String.t()) :: String.t()
   defp shell_escape(value), do: "'" <> String.replace(value, "'", "'\"'\"'") <> "'"
 
+  # A nodedown after a drain acknowledgement might just be this client
+  # disconnecting. Never interrupt live work to complete a GUI upgrade.
+  defp start_upgrade(target, os, :terminal, opts),
+    do: run_ssh_script_ok(target, Script.start_after_upgrade_script(os), opts)
+
+  defp start_upgrade(target, os, _grant, opts),
+    do: run_ssh_script_ok(target, Script.start_if_stopped_script(os), opts)
+
   @spec drain_before_restart(Target.t(), Script.handshake(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
   defp drain_before_restart(target, handshake, opts) do
@@ -567,26 +584,21 @@ defmodule Minga.Remote.Bootstrap do
         nil -> handshake.cookie
       end
 
-    set_cookie_fun = Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
-    connect_fun = Keyword.get(opts, :connect_fun, &Node.connect/1)
     monitor_fun = Keyword.get(opts, :monitor_fun, &Node.monitor/2)
     drain_fun = Keyword.get(opts, :drain_fun, &default_drain_call/2)
     wait_timeout = Keyword.get(opts, :drain_wait_timeout_ms, @default_drain_wait_timeout_ms)
     now? = Keyword.get(opts, :now?, false)
+    name = target.server_name
 
-    set_cookie_fun.(node, cookie)
+    if authorized_connection?(name, node, cookie, opts) do
+      monitor_fun.(node, true)
 
-    case connect_fun.(node) do
-      true ->
-        monitor_fun.(node, true)
-
-        with {:ok, _reply} <- drain_fun.(node, now?: now?),
-             :ok <- await_node_down(node, wait_timeout, opts) do
-          {:ok, true}
-        end
-
-      _not_running ->
-        {:ok, false}
+      with {:ok, _reply} <- drain_fun.(node, now?: now?),
+           :ok <- await_node_down(node, wait_timeout, opts) do
+        {:ok, true}
+      end
+    else
+      if terminal?(opts), do: {:ok, false}, else: {:error, :not_authorized}
     end
   end
 
@@ -625,20 +637,53 @@ defmodule Minga.Remote.Bootstrap do
     end
   end
 
+  defp terminal?(opts), do: opts[:terminal] == true or Keyword.has_key?(opts, :connect_fun)
+
+  defp upgrade_grant(target, opts) do
+    cond do
+      terminal?(opts) -> {:ok, :terminal}
+      target.server_entry == nil -> {:error, :not_authorized}
+      true -> ConnectionManager.grant(target.server_entry)
+    end
+  end
+
+  defp validate_grant(:terminal, _, _), do: :ok
+
+  defp validate_grant(grant, target, opts) do
+    entry = target.server_entry
+
+    with {:ok, %Target{server_entry: ^entry}} <- Target.resolve(entry.name, opts[:config_path]),
+         {:ok, ^grant} <- ConnectionManager.grant(entry) do
+      if grant.node in Node.list(:connected), do: :ok, else: {:error, :not_authorized}
+    else
+      _ -> {:error, :not_authorized}
+    end
+  end
+
+  defp authorized_connection?(name, node, cookie, opts) do
+    cond do
+      Minga.SafeMode.active?() ->
+        false
+
+      terminal?(opts) ->
+        Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2).(node, cookie)
+        Keyword.get(opts, :connect_fun, &Node.connect/1).(node) == true
+
+      true ->
+        entry = %{name: name, node: node, cookie: cookie}
+        match?({:ok, _}, ConnectionManager.grant(entry)) and node in Node.list(:connected)
+    end
+  end
+
   @spec inspect_server_entry(Config.server_entry(), keyword()) :: host_status()
   defp inspect_server_entry(%{name: name, node: node, cookie: cookie}, opts) do
-    set_cookie_fun = Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
-    connect_fun = Keyword.get(opts, :connect_fun, &Node.connect/1)
-
     version_check_fun =
       Keyword.get(opts, :version_check_fun, &ConnectionManager.check_remote_api_version/1)
 
     status_fun = Keyword.get(opts, :remote_status_fun, &default_remote_status/1)
     local_version = Minga.version()
 
-    set_cookie_fun.(node, cookie)
-
-    case connect_fun.(node) do
+    case authorized_connection?(name, node, cookie, opts) do
       true ->
         inspect_connected_entry(name, node, local_version, version_check_fun, status_fun)
 
@@ -714,7 +759,8 @@ defmodule Minga.Remote.Bootstrap do
     :exit, reason -> {:error, reason}
   end
 
-  @spec load_config_entries(String.t() | nil) :: [Config.server_entry()]
+  @spec load_config_entries(String.t() | nil) ::
+          {:ok, [Config.server_entry()]} | {:error, Config.error()}
   defp load_config_entries(nil), do: Config.load()
   defp load_config_entries(path), do: Config.load(path)
 

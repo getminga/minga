@@ -511,7 +511,13 @@ defmodule Minga.Test.Storyboard.Render do
 
     case Map.fetch(chrome_grid, key) do
       {:ok, grid} ->
-        apply_grid(target, grid)
+        # A saved conversation can own the pane without a composer. In that
+        # case no frontend has a prompt aperture to measure or acknowledge.
+        if match?(%{ui: %{agent_chat: %{visible?: true, prompt_visible_rows: 0}}}, model) do
+          apply_grid(target, Map.delete(grid, "prompt"))
+        else
+          apply_grid(target, grid)
+        end
 
       :error ->
         if Enum.any?(open, &(&1 in @native_chrome)) do

@@ -98,7 +98,11 @@ defmodule MingaEditor.Input.HostsDrawer do
   defp dispatch(state, ?u, 0, _mode), do: {:handled, Drawer.upgrade_host(state)}
   defp dispatch(state, ?m, 0, _mode), do: {:handled, Drawer.open_messages(state)}
   defp dispatch(state, ?s, 0, _mode), do: {:handled, Drawer.start_agent(state)}
-  defp dispatch(state, ?r, 0, _mode), do: {:handled, Drawer.refresh(state)}
+  defp dispatch(state, ?R, 0, _mode), do: {:handled, Drawer.refresh(state)}
+
+  defp dispatch(state, cp, 0, _mode) when cp in [?c, ?p, ?r, ?d],
+    do: {:handled, Drawer.connection_key(state, cp)}
+
   defp dispatch(state, ?/, 0, _mode), do: {:handled, Drawer.focus_query(state)}
 
   defp dispatch(state, cp, 0, _mode) when cp in [?1, ?a],
@@ -107,7 +111,7 @@ defmodule MingaEditor.Input.HostsDrawer do
   defp dispatch(state, ?2, 0, _mode),
     do: {:handled, Drawer.set_filter(state, :upgrade_required)}
 
-  defp dispatch(state, cp, 0, _mode) when cp in [?3, ?c],
+  defp dispatch(state, ?3, 0, _mode),
     do: {:handled, Drawer.set_filter(state, :connected)}
 
   defp dispatch(state, 9, 0, _mode), do: {:handled, Drawer.cycle_filter(state)}

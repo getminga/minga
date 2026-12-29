@@ -583,6 +583,7 @@ defmodule Minga.Storyboard.RegistryTest do
   @tag scenario: "minga.question"
   test "the composer keeps focus until you answer from the needs-you task row" do
     entry = Registry.fetch!("minga.question")
+    [open_sidebar, choose_question] = entry.click_reach
 
     for activate <- [:keyboard, :pointer] do
       Explorer.with_session(fn -> Session.start(entry.start) end, fn session ->
@@ -591,14 +592,14 @@ defmodule Minga.Storyboard.RegistryTest do
         assert %{input_focused: true, pending_question: %{focused: false, offer: offer}} =
                  model.ui.agent_chat
 
-        session = Session.click(session, hd(entry.click_reach))
+        session = Session.click(session, open_sidebar)
         sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(Session.model(session))
         assert sidebar != nil and sidebar.focused?
 
         session =
           case activate do
             :keyboard -> Session.press(session, "↩")
-            :pointer -> Session.click(session, List.last(entry.click_reach))
+            :pointer -> Session.click(session, choose_question)
           end
 
         model = Session.model(session)
@@ -788,7 +789,8 @@ defmodule Minga.Storyboard.RegistryTest do
 
   defp focused_action_surface?(model) do
     model.which_key != nil or Model.open?(model, :picker) or Model.open?(model, :minibuffer) or
-      composer_ready?(model) or onboarding_offers_action?(model) or
+      composer_ready?(model) or saved_conversation_action?(model) or
+      onboarding_offers_action?(model) or
       sessions_sidebar_offers_action?(model) or structured_list_offers_action?(model) or
       drawer_offers_action?(model) or peek_offers_action?(model)
   end
@@ -797,6 +799,16 @@ defmodule Minga.Storyboard.RegistryTest do
     notification_offers_action?(model) or modeline_offers_action?(model) or
       review_offers_action?(model) or transcript_offers_action?(model)
   end
+
+  defp saved_conversation_action?(%Model{focus: %{surface: :agent}, ui: %{agent_chat: chat}}) do
+    match?(
+      %{visible?: true, lifecycle: {:disconnected, _, label}, prompt_presentation: offer}
+      when is_binary(label) and label != "" and is_integer(offer) and offer > 0,
+      chat
+    )
+  end
+
+  defp saved_conversation_action?(%Model{}), do: false
 
   defp composer_ready?(%Model{focus: %{surface: :agent}, mode: :insert}), do: true
   defp composer_ready?(%Model{}), do: false

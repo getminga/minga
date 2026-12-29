@@ -93,6 +93,32 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
+  defp build_visible(
+         %Context{intent: %{frame: %{disconnected_chat: %{session_id: id} = remote}}} = ctx,
+         _,
+         {:chat, id}
+       ) do
+    {pane_label, pane_target} = pane_identity(ctx)
+    {headline, detail, label} = remote_notice(remote)
+    {messages, truncated?, epoch, version} = resident_transcript(ctx)
+
+    %AgentChat{
+      visible?: true,
+      title: remote.server_name,
+      pane_label: pane_label,
+      pane_target: pane_target,
+      lifecycle: {:disconnected, detail, label},
+      lifecycle_headline: headline,
+      prompt_visible_rows: 0,
+      prompt_presentation: remote.offer,
+      resident_messages: messages,
+      message_images: extract_message_images(messages),
+      resident_truncated?: truncated?,
+      resident_version: version,
+      transcript_epoch: epoch
+    }
+  end
+
   defp build_visible(%Context{prompt: nil} = ctx, _lifecycle, _conversation) do
     {messages, truncated?, epoch, resident_version} = resident_transcript(ctx)
     {pane_label, pane_target} = pane_identity(ctx)
@@ -267,6 +293,23 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       }
     end
   end
+
+  defp remote_notice(%{activation: {:failed, reason}}),
+    do: {"Remote conversation disconnected", reason, "Connect"}
+
+  defp remote_notice(%{activation: :idle, endpoint: nil} = remote),
+    do:
+      {"Remote conversation disconnected",
+       "Check where to open session #{remote.session_id} on #{remote.server_name}.",
+       "Choose destination"}
+
+  defp remote_notice(%{activation: :idle} = remote),
+    do:
+      {"Remote conversation disconnected",
+       "#{remote.server_name} · #{remote.endpoint} · Session #{remote.session_id}", "Connect"}
+
+  defp remote_notice(remote),
+    do: {"Connecting to #{remote.server_name}", "Session #{remote.session_id}", "Cancel"}
 
   @spec ephemeral_preview?(Context.t(), {:chat, String.t() | nil} | nil) :: boolean()
   defp ephemeral_preview?(

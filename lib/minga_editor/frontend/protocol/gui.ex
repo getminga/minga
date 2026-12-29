@@ -295,7 +295,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {:click, row_id :: String.t(), action :: String.t()}
              | {:key, codepoint :: non_neg_integer(), modifiers :: byte()},
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
-          | {:surface_action, 0..5 | 7..8 | 128 | 129 | 130 | 131 | 192 | 193 | 194,
+          | {:surface_action, 0..5 | 7..8 | 128 | 129 | 130 | 131 | 192 | 193 | 194 | 196,
              pos_integer(), binary(), non_neg_integer()}
           | {:surface_action_payload, 0..5 | 7..8 | 128..131 | 192 | 193 | 194 | 195,
              pos_integer(), binary(), non_neg_integer(), non_neg_integer(), binary()}

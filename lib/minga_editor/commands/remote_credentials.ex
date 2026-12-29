@@ -5,7 +5,6 @@ defmodule MingaEditor.Commands.RemoteCredentials do
 
   use MingaEditor.Commands.Provider
 
-  alias Minga.Distribution.Config
   alias Minga.Distribution.ConnectionManager
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -23,9 +22,14 @@ defmodule MingaEditor.Commands.RemoteCredentials do
       {:ok, server_name} ->
         open_send_for_server(state, server_name, opts)
 
+      :lookup ->
+        ConnectionManager.lookup({:credentials, :send, opts}, state.remote.manager)
+        state
+
       :pick ->
         PickerUI.open(state, RemoteServerSource, %{
           intent: :send_credentials,
+          nodes: Keyword.get_lazy(opts, :nodes, &ConnectionManager.connected_nodes/0),
           transfer_opts: Keyword.get(opts, :transfer_opts, [])
         })
 
@@ -56,9 +60,14 @@ defmodule MingaEditor.Commands.RemoteCredentials do
       {:ok, server_name} ->
         open_remove_for_server(state, server_name, opts)
 
+      :lookup ->
+        ConnectionManager.lookup({:credentials, :remove, opts}, state.remote.manager)
+        state
+
       :pick ->
         PickerUI.open(state, RemoteServerSource, %{
           intent: :remove_credentials,
+          nodes: Keyword.get_lazy(opts, :nodes, &ConnectionManager.connected_nodes/0),
           transfer_opts: Keyword.get(opts, :transfer_opts, [])
         })
 
@@ -89,9 +98,9 @@ defmodule MingaEditor.Commands.RemoteCredentials do
   )
 
   @spec resolve_target_server(state(), keyword()) ::
-          {:ok, String.t()} | :pick | {:error, String.t()}
+          {:ok, String.t()} | :lookup | :pick | {:error, String.t()}
   defp resolve_target_server(state, opts) do
-    case active_remote_server(state) do
+    case if(Keyword.has_key?(opts, :nodes), do: nil, else: active_remote_server(state)) do
       server_name when is_binary(server_name) ->
         {:ok, server_name}
 
@@ -134,29 +143,15 @@ defmodule MingaEditor.Commands.RemoteCredentials do
 
   defp remote_server_for_session(_local), do: nil
 
-  @spec registered_server_choice(keyword()) :: {:ok, String.t()} | :pick | {:error, String.t()}
+  @spec registered_server_choice(keyword()) ::
+          {:ok, String.t()} | :lookup | :pick | {:error, String.t()}
   defp registered_server_choice(opts) do
-    servers =
-      case Keyword.get(opts, :servers) do
-        list when is_list(list) ->
-          list
-
-        nil ->
-          connected_names =
-            ConnectionManager.connected_nodes()
-            |> Enum.map(&elem(&1, 0))
-
-          config_names =
-            case Keyword.get(opts, :config_path) do
-              nil -> Config.load()
-              path -> Config.load(path)
-            end
-            |> Enum.map(& &1.name)
-
-          (connected_names ++ config_names) |> Enum.uniq()
-      end
+    servers = Keyword.get(opts, :servers)
 
     case servers do
+      nil ->
+        :lookup
+
       [] ->
         {:error,
          "No registered remote servers configured. Run `minga remote setup <ssh-target>` first."}
@@ -168,6 +163,24 @@ defmodule MingaEditor.Commands.RemoteCredentials do
         :pick
     end
   end
+
+  @spec loaded(state(), :send | :remove, keyword(), term()) :: state()
+  def loaded(state, mode, opts, {:ok, rows}) do
+    nodes = Enum.map(rows, &{&1.name, &1.node, &1.status})
+    opts = Keyword.merge(opts, servers: Enum.map(rows, & &1.name), nodes: nodes)
+
+    case mode do
+      :send -> open_send(state, opts)
+      :remove -> open_remove(state, opts)
+    end
+  end
+
+  def loaded(state, _, _, {:error, reason}),
+    do:
+      NoticeWorkflow.publish(
+        state,
+        MingaEditor.Shell.Traditional.HostsDrawer.error_message(reason)
+      )
 
   @spec maybe_put(map(), atom(), term()) :: map()
   defp maybe_put(map, _key, nil), do: map

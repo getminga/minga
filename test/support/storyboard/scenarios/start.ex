@@ -878,6 +878,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   @spec restored?(Model.t()) :: boolean()
   defp restored?(%Model{echo: echo} = model) when is_binary(echo) do
     String.starts_with?(echo, "Restored ") and model.mode == :normal and
+      model.focus.surface == :editor and
       not Model.transient_open?(model)
   end
 

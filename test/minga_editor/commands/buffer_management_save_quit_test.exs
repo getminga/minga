@@ -109,6 +109,98 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     end
   end
 
+  for hold <- [:lookup, :startup, :dial] do
+    test "opening, editing, saving and quitting do not await #{hold}", %{tmp_dir: dir} do
+      caller = self()
+
+      gate = fn stage ->
+        if stage == unquote(hold) do
+          send(caller, {:held, stage, self()})
+
+          receive do
+            :resume -> :ok
+          end
+        end
+      end
+
+      manager =
+        start_supervised!(
+          {Minga.Distribution.ConnectionManager,
+           name: nil,
+           timeout: 30_000,
+           load_fun: fn ->
+             gate.(:lookup)
+
+             {:ok,
+              [
+                %{
+                  name: "build",
+                  node: :"build@remote.example",
+                  cookie: :abcdefghijklmnopqrstuvwxyz123456
+                }
+              ]}
+           end,
+           start_fun: fn ->
+             gate.(:startup)
+             :ok
+           end,
+           set_cookie_fun: fn _, _ -> true end,
+           connect_fun: fn _ ->
+             gate.(:dial)
+             false
+           end}
+        )
+
+      path = Path.join(dir, "local.txt")
+      File.write!(path, "before\n")
+
+      editor =
+        start_editor("",
+          project_root: dir,
+          connection_manager: manager,
+          rendering: :disabled
+        )
+
+      refute_received {:held, _, _}
+      send_keys_sync(editor, " ah")
+
+      if unquote(hold) != :lookup do
+        wait_until(
+          editor,
+          &match?(
+            %{loading?: false},
+            MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(&1)
+          ),
+          message: "expected the host list"
+        )
+
+        send_keys_sync(editor, "c")
+      end
+
+      assert_receive {:held, unquote(hold), waiter}
+
+      try do
+        send_keys_sync(editor, "q:e #{path}<CR>")
+
+        wait_until(editor, fn _ -> Buffer.file_path(active_buffer(editor)) == path end,
+          message: "expected the local file to open while remote work was held"
+        )
+
+        send_keys_sync(editor, "iSaved <Esc>:w<CR>")
+
+        wait_until(editor, fn _ -> File.read(path) == {:ok, "Saved before\n"} end,
+          message: "expected a local disk save while remote work was held"
+        )
+
+        send_keys_sync(editor, "<Space>qq")
+        assert_receive {:shutdown, 0}
+        assert Process.alive?(waiter)
+      after
+        send(waiter, :resume)
+      end
+    end
+  end
+
   test "resolved :wqa waits for the held Reject then saves every dirty file before quitting",
        %{tmp_dir: root} do
     {ctx, buffer, path, other, other_path} = review_quit_buffers(root, :single)

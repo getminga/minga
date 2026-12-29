@@ -20,18 +20,19 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
 
-  @doc "Opens the Hosts drawer with keyboard focus and schedules status checks for connected hosts."
+  @doc "Opens Hosts without connecting. Inventory arrives asynchronously."
   @spec open(EditorState.t(), keyword()) :: EditorState.t()
   def open(%EditorState{} = state, opts \\ []) do
-    nodes = fetch_nodes(opts)
-    drawer = HostsDrawer.snapshot(GroupedDrawer.next_offer(), nodes, state.feedback, opts)
-    state = update(state, &TraditionalState.open_hosts_drawer(&1, drawer))
+    drawer =
+      HostsDrawer.snapshot(
+        GroupedDrawer.next_offer(),
+        Keyword.get(opts, :nodes, []),
+        state.feedback,
+        opts
+      )
 
-    if Keyword.get(opts, :check_status?, true) do
-      schedule_status_checks(state, nodes)
-    else
-      state
-    end
+    state = update(state, &TraditionalState.open_hosts_drawer(&1, drawer))
+    if Keyword.has_key?(opts, :nodes), do: state, else: refresh(state)
   end
 
   @doc "Closes the Hosts drawer and restores the drawer beneath it."
@@ -64,37 +65,74 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   def kept(%EditorState{}), do: nil
 
-  @doc "Refreshes the Hosts drawer rows in place when open, optionally scheduling fresh status checks."
-  @spec refresh(EditorState.t(), keyword()) :: EditorState.t()
-  def refresh(%EditorState{} = state, opts \\ []) do
-    case kept(state) do
-      %HostsDrawer{} = drawer ->
-        nodes = fetch_nodes(opts)
-        updated = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), nodes, state.feedback)
-        state = replace(state, updated)
-
-        if Keyword.get(opts, :check_status?, true) do
-          schedule_status_checks(state, nodes)
-        else
-          state
-        end
-
+  @doc "Reads the registry again, invalidating outstanding offers."
+  @spec refresh(EditorState.t()) :: EditorState.t()
+  def refresh(state) do
+    case shown(state) do
       nil ->
+        state
+
+      drawer ->
+        offer = GroupedDrawer.next_offer()
+        ConnectionManager.lookup({:drawer, offer}, state.remote.manager)
+        empty = HostsDrawer.refresh(drawer, offer, [], state.feedback)
+        replace(state, %{empty | loading?: true, selected: drawer.selected})
+    end
+  end
+
+  @doc "Reprojects the latest inventory when upgrade state changes, without I/O."
+  @spec refresh_if_shown(EditorState.t(), keyword()) :: EditorState.t()
+  def refresh_if_shown(state, opts \\ []) do
+    case kept(state) do
+      %HostsDrawer{loading?: false, error: nil} = drawer ->
+        rows = Keyword.get(opts, :nodes, drawer.sources)
+
+        replace(
+          state,
+          HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), rows, state.feedback)
+        )
+
+      _ ->
         state
     end
   end
 
-  @doc "Refreshes the Hosts drawer in place if it is currently open, without issuing network status checks."
-  @spec refresh_if_shown(EditorState.t(), keyword()) :: EditorState.t()
-  def refresh_if_shown(%EditorState{} = state, opts \\ []) do
+  @spec receive_result(EditorState.t(), term(), term()) :: EditorState.t()
+  def receive_result(state, tag, result) do
     case kept(state) do
-      %HostsDrawer{} = drawer ->
-        nodes = fetch_nodes(opts)
-        updated = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), nodes, state.feedback)
-        replace(state, updated)
+      %HostsDrawer{} = drawer
+      when tag == {:drawer, drawer.offer} or
+             (tag == :changed and not drawer.loading? and is_nil(drawer.error)) ->
+        apply_inventory(state, drawer, tag, result)
 
+      _ ->
+        state
+    end
+  end
+
+  defp apply_inventory(state, drawer, tag, {:ok, rows}) do
+    updated = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), rows, state.feedback)
+    state = replace(state, updated)
+
+    if tag == :changed or drawer.conversation != nil do
+      state
+    else
+      schedule_status_checks(state, rows)
+    end
+  end
+
+  defp apply_inventory(state, _, _, {:error, reason}),
+    do: fail(state, HostsDrawer.error_message(reason))
+
+  @spec fail(EditorState.t(), String.t()) :: EditorState.t()
+  def fail(state, message) do
+    case kept(state) do
       nil ->
         state
+
+      drawer ->
+        empty = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), [], state.feedback)
+        replace(state, %{empty | error: message})
     end
   end
 
@@ -140,25 +178,28 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @doc "Triggers a tarball upgrade for the selected host, or copies the package-manager upgrade command when package-managed."
   @spec upgrade_host(EditorState.t(), non_neg_integer(), keyword()) :: EditorState.t()
   def upgrade_host(%EditorState{} = state, row_id \\ 0, opts \\ []) do
-    case target_entry(state, row_id) do
-      %{package_managed?: true} ->
+    case host_entry(state, row_id) do
+      %{group: :available} ->
+        state
+
+      %{upgrade_command: command} when is_binary(command) ->
         copy_upgrade_cmd(state, row_id)
 
       %{status: :upgrading, name: name} ->
         NoticeWorkflow.publish(state, "Upgrade already in progress for #{name}")
 
-      %{name: name} ->
+      %{name: name, connected?: true, package_managed?: false} ->
         RemoteUpgrade.schedule(state, name, opts)
 
-      nil ->
+      _ ->
         state
     end
   end
 
-  @doc "Copies the package-manager upgrade command for the selected host to the clipboard."
+  @doc "Copies the terminal upgrade command for the selected host to the clipboard."
   @spec copy_upgrade_cmd(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def copy_upgrade_cmd(%EditorState{} = state, row_id \\ 0) do
-    case target_entry(state, row_id) do
+    case host_entry(state, row_id) do
       %{name: name, upgrade_command: cmd} when is_binary(cmd) and cmd != "" ->
         Clipboard.write_async(cmd, state.interaction.clipboard_server)
         NoticeWorkflow.publish(state, "Copied upgrade command for #{name}: #{cmd}")
@@ -171,13 +212,13 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @doc "Closes the drawer and opens `[host] *Messages*` for the selected connected host."
   @spec open_messages(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def open_messages(%EditorState{} = state, row_id \\ 0) do
-    case target_entry(state, row_id) do
-      %{name: name} ->
+    case host_entry(state, row_id) do
+      %{connected?: true, name: name} ->
         state
         |> close()
         |> RemoteMessages.open(name)
 
-      nil ->
+      _ ->
         state
     end
   end
@@ -185,7 +226,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @doc "Closes the drawer and starts a remote agent session on the selected connected host."
   @spec start_agent(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def start_agent(%EditorState{} = state, row_id \\ 0) do
-    case target_entry(state, row_id) do
+    case host_entry(state, row_id) do
       %{connected?: true, name: name} ->
         state
         |> close()
@@ -208,6 +249,9 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
       %HostsDrawer{rows: [], all_rows: [_ | _]} ->
         set_filter(state, :all)
+
+      %HostsDrawer{rows: []} ->
+        refresh(state)
 
       %HostsDrawer{} ->
         activate_entry(state, target_entry(state, row_id), row_id)
@@ -256,6 +300,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
           EditorState.t()
   defp activate_entry(state, nil, _row_id), do: state
 
+  defp activate_entry(state, %{actions: [{_, id} | _]} = row, _)
+       when id in ["connect_host", "connect_session"],
+       do: connect(state, row)
+
   defp activate_entry(state, %{actions: actions}, row_id) do
     cond do
       GroupedDrawer.has_action?(actions, "copy_upgrade_cmd") -> copy_upgrade_cmd(state, row_id)
@@ -296,6 +344,26 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   defp dispatch_click(state, "finish_filter", 0), do: finish_filter(state)
   defp dispatch_click(state, "clear_filter", 0), do: clear_filter(state)
   defp dispatch_click(state, "refresh_hosts", 0), do: refresh(state)
+
+  defp dispatch_click(state, id, row_id)
+       when id in [
+              "connect_host",
+              "connect_session",
+              "cancel_host",
+              "disconnect_host",
+              "retry_host"
+            ] and row_id > 0 do
+    case target_entry(state, row_id) do
+      nil ->
+        state
+
+      row ->
+        if GroupedDrawer.has_action?(row.actions, id),
+          do: connection_action(state, row, id),
+          else: state
+    end
+  end
+
   defp dispatch_click(state, "upgrade_host", row_id), do: upgrade_host(state, row_id)
   defp dispatch_click(state, "copy_upgrade_cmd", row_id), do: copy_upgrade_cmd(state, row_id)
   defp dispatch_click(state, "open_messages", row_id), do: open_messages(state, row_id)
@@ -309,28 +377,70 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   defp dispatch_click(state, _unknown, _row_id), do: state
 
-  @spec fetch_nodes(keyword()) :: [ConnectionManager.connected_node()]
-  defp fetch_nodes(opts) do
-    case Keyword.get(opts, :nodes) do
-      nodes when is_list(nodes) ->
-        nodes
+  @connection_keys %{
+    "connect_host" => ?c,
+    "connect_session" => ?c,
+    "cancel_host" => ?p,
+    "retry_host" => ?r,
+    "disconnect_host" => ?d
+  }
+
+  @spec connection_key(EditorState.t(), non_neg_integer()) :: EditorState.t()
+  def connection_key(state, key) do
+    case target_entry(state, 0) do
+      nil when key == ?r ->
+        refresh(state)
 
       nil ->
-        nodes_fun = Keyword.get(opts, :nodes_fun, &ConnectionManager.connected_nodes/0)
-        nodes_fun.()
+        state
+
+      row ->
+        run_key(state, row, key)
     end
   end
 
-  @spec schedule_status_checks(EditorState.t(), [ConnectionManager.connected_node()]) ::
+  defp run_key(state, row, key) do
+    case Enum.find(row.actions, fn {_, id} -> @connection_keys[id] == key end) do
+      {_, id} -> connection_action(state, row, id)
+      nil -> state
+    end
+  end
+
+  defp connection_action(state, row, id) when id in ["cancel_host", "disconnect_host"] do
+    ConnectionManager.disconnect(row.destination, state.remote.manager)
+    state
+  end
+
+  defp connection_action(state, row, _id), do: connect(state, row)
+
+  defp connect(state, row) do
+    case shown(state).conversation do
+      nil ->
+        ConnectionManager.connect(row.destination, {:host, row.name}, state.remote.manager)
+        state
+
+      remote ->
+        state |> close() |> MingaEditor.Commands.RemoteHosts.choose(remote, row.destination)
+    end
+  end
+
+  @spec schedule_status_checks(EditorState.t(), [ConnectionManager.destination()]) ::
           EditorState.t()
   defp schedule_status_checks(state, nodes) do
     Enum.reduce(nodes, state, fn
-      {server_name, remote_node, :connected}, acc ->
+      %{name: server_name, node: remote_node, status: :connected}, acc ->
         RemoteStatusCheck.schedule(acc, server_name, remote_node)
 
       _other, acc ->
         acc
     end)
+  end
+
+  defp host_entry(state, row_id) do
+    case shown(state) do
+      %HostsDrawer{conversation: nil} -> target_entry(state, row_id)
+      _ -> nil
+    end
   end
 
   @spec target_entry(EditorState.t(), non_neg_integer()) :: HostsDrawer.row_entry() | nil

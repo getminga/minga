@@ -380,6 +380,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:surface_action, 196, offer, "activate_remote", 0}),
+    do: MingaEditor.Commands.RemoteHosts.click_session(state, offer)
+
   defp dispatch_action(state, {:surface_action, 3, offer, action_id, row_id}) do
     cond do
       ExtensionsDrawerWorkflow.shown(state) != nil ->

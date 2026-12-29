@@ -261,7 +261,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                     return .invalidPayload("Link popover surface actions need a non-zero row id")
                 }
             case .singleton(let singletonSurface):
-                guard offer == Wire.SurfaceID.singletonOffer else {
+                guard singletonSurface == .remoteConversation || offer == Wire.SurfaceID.singletonOffer else {
                     return .invalidPayload("Singleton surface actions require offer 1")
                 }
                 if let rejection = validateSingletonSurfaceAction(singletonSurface, actionID: actionID, rowID: rowID) {
@@ -285,7 +285,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 }
             }
             if case .singleton(let singletonSurface) = surface {
-                guard offer == Wire.SurfaceID.singletonOffer else {
+                guard singletonSurface == .remoteConversation || offer == Wire.SurfaceID.singletonOffer else {
                     return .invalidPayload("Singleton payload surface actions require offer 1")
                 }
                 if let rejection = validateSingletonSurfaceActionPayload(singletonSurface, actionID: actionID, rowID: rowID, auxID: auxID, payload: payload) {
@@ -476,6 +476,10 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if actionID == "set_font_size", rowID > 255 {
                 return .invalidPayload("Onboarding set_font_size requires row id in 0..255")
             }
+        case .remoteConversation:
+            if actionID != "activate_remote" || rowID != 0 {
+                return .invalidPayload("Saved remote actions use the displayed conversation offer")
+            }
         case .messageImages:
             return .invalidPayload("Message image actions must carry a payload")
         }
@@ -499,6 +503,8 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts", "toggle_mcp_harness", "remote_host_change", "remote_host_remove"].contains(actionID), rowID != 0 || auxID != 0 {
                 return .invalidPayload("Onboarding payload surface actions must carry row id 0 and aux id 0")
             }
+        case .remoteConversation:
+            return .invalidPayload("Saved remote actions have no payload")
         case .messageImages:
             if actionID == "open_image", rowID == 0 || auxID > 1 || payload.isEmpty {
                 return .invalidPayload("Message image open_image requires row id > 0, surface aux id 0 or 1, and a non-empty sha256 payload")

@@ -344,14 +344,19 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   # no remedy and empty strings. The notice headline and the draft note follow;
   # an empty note means no note line.
   defp add_lifecycle_section(sections, %AgentChat{lifecycle: lifecycle} = model) do
-    {kind, reason, remedy} =
+    {kind, reason, action} =
       case lifecycle do
         :starting -> {1, "", nil}
         {:failed, reason, remedy} -> {2, String.byte_slice(reason, 0, 4096), remedy}
         :unavailable -> {3, "", nil}
+        {:disconnected, detail, label} -> {4, detail, {:remote, label}}
       end
 
-    {remedy_kind, label, key_hint} = encode_start_remedy(remedy)
+    {remedy_kind, label, key_hint} =
+      case action do
+        {:remote, label} -> {0, label, "c"}
+        remedy -> encode_start_remedy(remedy)
+      end
 
     payload =
       Writer.new(@command)
