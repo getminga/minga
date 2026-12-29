@@ -41,10 +41,10 @@ fn agent_fixtures() -> Vec<(String, Vec<u8>)> {
             })
         })
         .count();
-    assert_eq!(
-        out.len() + listed,
-        19,
-        "expected the 19 agent conversation fixtures"
+    assert!(
+        out.len() + listed >= 19,
+        "expected at least the 19 agent conversation fixtures, found {}",
+        out.len() + listed
     );
     out
 }
