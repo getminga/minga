@@ -1953,16 +1953,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     visible_chat = visible_conversation_window(windows)
     visible_chat_id = visible_chat && elem(visible_chat, 1)
 
-    chat_split =
+    {chat_window_id, chat_tree, chat_launched_from, chat_fills_editor?} =
       case visible_chat do
-        {chat_win_id, _id, _fills?} -> find_chat_split(windows.tree, chat_win_id)
-        nil -> nil
-      end
+        {win_id, _id, launched_from, fills?} ->
+          {win_id, windows.tree, launched_from, fills?}
 
-    chat_fills_editor? =
-      case visible_chat do
-        {_chat_win_id, _id, fills?} -> fills?
-        nil -> false
+        nil ->
+          {nil, nil, nil, false}
       end
 
     %{
@@ -1972,35 +1969,28 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       cursor: cursor,
       conversation_id: visible_chat_id,
       had_chat_window?: is_binary(visible_chat_id),
-      chat_split: chat_split,
+      chat_window_id: chat_window_id,
+      chat_tree: chat_tree,
+      chat_launched_from: chat_launched_from,
       chat_fills_editor?: chat_fills_editor?
     }
   end
 
   @spec visible_conversation_window(Windows.t()) ::
-          {MingaEditor.Window.id(), String.t(), boolean()} | nil
+          {MingaEditor.Window.id(), String.t(), MingaEditor.Window.id() | nil, boolean()} | nil
   defp visible_conversation_window(%Windows{map: map}) do
-    Enum.find_value(map, fn {win_id, %Window{content: content, fills_editor: fills?}} ->
+    Enum.find_value(map, fn {win_id,
+                             %Window{
+                               content: content,
+                               launched_from: launched_from,
+                               fills_editor: fills?
+                             }} ->
       case content do
-        {:agent_chat, id} when is_binary(id) -> {win_id, id, fills?}
+        {:agent_chat, id} when is_binary(id) -> {win_id, id, launched_from, fills?}
         _other -> nil
       end
     end)
   end
-
-  @spec find_chat_split(MingaEditor.WindowTree.t() | nil, MingaEditor.Window.id()) ::
-          SessionsSidebar.chat_split() | nil
-  defp find_chat_split({:split, dir, {:leaf, target_id}, {:leaf, _other}, size}, target_id),
-    do: {dir, size, :first}
-
-  defp find_chat_split({:split, dir, {:leaf, _other}, {:leaf, target_id}, size}, target_id),
-    do: {dir, size, :second}
-
-  defp find_chat_split({:split, _dir, left, right, _size}, target_id) do
-    find_chat_split(left, target_id) || find_chat_split(right, target_id)
-  end
-
-  defp find_chat_split(_tree, _target_id), do: nil
 
   @spec safe_cursor_checkpoint(pid() | nil) :: Minga.Buffer.Cursor.checkpoint() | nil
   defp safe_cursor_checkpoint(nil), do: nil
@@ -2043,21 +2033,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           EditorState.t()
   defp restore_chat_layout(editor, conv_id, origin) do
     case Windows.find_conversation(editor.workspace.windows, conv_id) do
-      {win_id, _win} ->
+      {win_id, win} ->
         windows = editor.workspace.windows
 
         tree =
-          case Map.get(origin, :chat_split) do
-            {dir, size, side} ->
-              restore_chat_split(windows.tree, win_id, dir, size, side)
-
-            nil ->
-              windows.tree
-          end
+          restore_chat_tree(
+            windows.tree,
+            Map.get(origin, :chat_tree),
+            Map.get(origin, :chat_window_id),
+            win_id
+          )
 
         updated =
           windows
           |> Windows.set_tree(tree)
+          |> restore_chat_launcher(win_id, win, Map.get(origin, :chat_launched_from))
           |> restore_chat_fill(win_id, Map.get(origin, :chat_fills_editor?, false))
 
         if updated == windows do
@@ -2073,47 +2063,63 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
+  @spec restore_chat_tree(
+          MingaEditor.WindowTree.t() | nil,
+          MingaEditor.WindowTree.t() | nil,
+          MingaEditor.Window.id() | nil,
+          MingaEditor.Window.id()
+        ) :: MingaEditor.WindowTree.t() | nil
+  defp restore_chat_tree(nil, _origin_tree, _old_id, _new_id), do: nil
+  defp restore_chat_tree(current_tree, nil, _old_id, _new_id), do: current_tree
+
+  defp restore_chat_tree(current_tree, origin_tree, old_id, new_id) when is_integer(old_id) do
+    remapped = remap_tree_leaf(origin_tree, old_id, new_id)
+
+    if MapSet.equal?(
+         MapSet.new(MingaEditor.WindowTree.leaves(remapped)),
+         MapSet.new(MingaEditor.WindowTree.leaves(current_tree))
+       ) do
+      remapped
+    else
+      current_tree
+    end
+  end
+
+  defp restore_chat_tree(current_tree, _origin_tree, _old_id, _new_id), do: current_tree
+
+  @spec remap_tree_leaf(
+          MingaEditor.WindowTree.t(),
+          MingaEditor.Window.id(),
+          MingaEditor.Window.id()
+        ) :: MingaEditor.WindowTree.t()
+  defp remap_tree_leaf({:leaf, old_id}, old_id, new_id), do: {:leaf, new_id}
+  defp remap_tree_leaf({:leaf, other}, _old_id, _new_id), do: {:leaf, other}
+
+  defp remap_tree_leaf({:split, dir, left, right, size}, old_id, new_id) do
+    {:split, dir, remap_tree_leaf(left, old_id, new_id), remap_tree_leaf(right, old_id, new_id),
+     size}
+  end
+
+  @spec restore_chat_launcher(
+          Windows.t(),
+          MingaEditor.Window.id(),
+          Window.t(),
+          MingaEditor.Window.id() | nil
+        ) :: Windows.t()
+  defp restore_chat_launcher(windows, win_id, win, launcher)
+       when is_integer(launcher) and launcher > 0 do
+    if Map.has_key?(windows.map, launcher) do
+      Windows.replace_window(windows, win_id, Window.set_launched_from(win, launcher))
+    else
+      windows
+    end
+  end
+
+  defp restore_chat_launcher(windows, _win_id, _win, _launcher), do: windows
+
   @spec restore_chat_fill(Windows.t(), MingaEditor.Window.id(), boolean()) :: Windows.t()
   defp restore_chat_fill(windows, win_id, true), do: Windows.fill_editor(windows, win_id)
   defp restore_chat_fill(windows, win_id, false), do: Windows.tile(windows, win_id)
-
-  @spec restore_chat_split(
-          MingaEditor.WindowTree.t() | nil,
-          MingaEditor.Window.id(),
-          MingaEditor.WindowTree.direction(),
-          MingaEditor.WindowTree.size(),
-          :first | :second
-        ) :: MingaEditor.WindowTree.t() | nil
-  defp restore_chat_split(
-         {:split, _dir, {:leaf, a}, {:leaf, b}, _size},
-         target_id,
-         dir,
-         size,
-         side
-       )
-       when a == target_id or b == target_id do
-    other_id = if a == target_id, do: b, else: a
-
-    case side do
-      :first -> {:split, dir, {:leaf, target_id}, {:leaf, other_id}, size}
-      :second -> {:split, dir, {:leaf, other_id}, {:leaf, target_id}, size}
-    end
-  end
-
-  defp restore_chat_split({:split, cur_dir, left, right, cur_size}, target_id, dir, size, side) do
-    cond do
-      MingaEditor.WindowTree.member?(left, target_id) ->
-        {:split, cur_dir, restore_chat_split(left, target_id, dir, size, side), right, cur_size}
-
-      MingaEditor.WindowTree.member?(right, target_id) ->
-        {:split, cur_dir, left, restore_chat_split(right, target_id, dir, size, side), cur_size}
-
-      true ->
-        {:split, cur_dir, left, right, cur_size}
-    end
-  end
-
-  defp restore_chat_split(tree, _target_id, _dir, _size, _side), do: tree
 
   @spec restore_origin_window(EditorState.t(), SessionsSidebar.origin(), keyword()) ::
           EditorState.t()

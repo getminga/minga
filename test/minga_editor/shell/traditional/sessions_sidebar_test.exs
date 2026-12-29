@@ -6133,5 +6133,139 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert closed.workspace.windows.map[restored_chat_win].content == {:agent_chat, "sess-a"}
       assert Conversations.focused_id(closed) == "sess-a"
     end
+
+    test "refusing a split with two files keeps Alpha attached below the left file", ctx do
+      now = 1_700_000_000_000
+      dir = Minga.Test.TempDir.create!()
+      {:ok, project_root} = Minga.Project.Root.canonical_path(dir)
+      pid_a = start_sidebar_session()
+      pid_b = start_sidebar_session()
+
+      base =
+        :sys.get_state(ctx.editor)
+        |> put_in(
+          [Access.key(:workspace), Access.key(:file_tree), Access.key(:project_root)],
+          project_root
+        )
+
+      left_win_id = base.workspace.windows.active
+      left_content = base.workspace.windows.map[left_win_id].content
+
+      {right_win_id, windows_with_right} =
+        MingaEditor.State.Windows.allocate_id(base.workspace.windows)
+
+      right_win = MingaEditor.Window.new(right_win_id, elem(left_content, 1), 24, 80)
+
+      {:ok, two_file_tree} =
+        MingaEditor.WindowTree.split(
+          windows_with_right.tree,
+          left_win_id,
+          :vertical,
+          right_win_id,
+          :after
+        )
+
+      windows_two_files =
+        windows_with_right
+        |> MingaEditor.State.Windows.set_tree(two_file_tree)
+        |> MingaEditor.State.Windows.add_window(right_win)
+        |> MingaEditor.State.Windows.set_active(left_win_id)
+
+      conv_a =
+        MingaEditor.State.Conversation.new("sess-a", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid_a)
+        |> Map.put(:project_root, project_root)
+
+      conv_b =
+        MingaEditor.State.Conversation.new("sess-b", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid_b)
+        |> Map.put(:project_root, project_root)
+
+      base =
+        base
+        |> Map.update!(
+          :workspace,
+          &MingaEditor.Session.State.set_windows(&1, windows_two_files)
+        )
+        |> Conversations.open(conv_a)
+        |> Conversations.open(conv_b)
+
+      saved = [
+        %{
+          id: "sess-a",
+          title: "Alpha",
+          project_path: project_root,
+          last_message_at: now,
+          archived?: false
+        },
+        %{
+          id: "sess-b",
+          title: "Beta",
+          project_path: project_root,
+          last_message_at: now - 1_000,
+          archived?: false
+        }
+      ]
+
+      opts = [saved_sessions: saved, remote_sessions: [], now: now, config_dir: dir]
+      unarmed_ms = System.monotonic_time(:millisecond) + 1_000
+
+      # Open Alpha below the LEFT file.
+      with_alpha =
+        base
+        |> SessionsSidebarWorkflow.open(Keyword.put(opts, :selected_key, "session:sess-a"))
+        |> SessionsSidebarWorkflow.run(
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical,
+              {:split, :horizontal, {:leaf, ^left_win_id}, {:leaf, _alpha_win}, 0},
+              {:leaf, ^right_win_id}, 0} = with_alpha.workspace.windows.tree
+
+      # Focus the RIGHT file, open Sessions, preview Beta, and choose Open below for Beta.
+      {:ok, right_focused} = MingaEditor.WindowFocus.focus_result(with_alpha, right_win_id)
+      opened = SessionsSidebarWorkflow.open(right_focused, opts)
+
+      idx =
+        SessionsSidebarBuilder.index(
+          opened,
+          SessionsSidebarWorkflow.state(opened),
+          now,
+          saved,
+          []
+        )
+
+      entry_b = Map.fetch!(idx.by_key, "session:sess-b")
+      previewed_b = SessionsSidebarWorkflow.peek_entry(opened, entry_b, opts)
+      assert SessionsSidebarWorkflow.state(previewed_b).previewed?
+
+      refused =
+        SessionsSidebarWorkflow.run(
+          previewed_b,
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical,
+              {:split, :horizontal, {:leaf, ^left_win_id}, {:leaf, restored_alpha_win}, 0},
+              {:leaf, ^right_win_id}, 0} = refused.workspace.windows.tree
+
+      assert refused.workspace.windows.map[restored_alpha_win].content == {:agent_chat, "sess-a"}
+      assert refused.workspace.windows.map[restored_alpha_win].launched_from == left_win_id
+      assert refused.workspace.windows.active == right_win_id
+
+      assert Runtime.state(refused.shell_runtime).notice.message ==
+               "Cannot open another chat in a split while a chat pane is already open."
+
+      closed = SessionsSidebarWorkflow.close(refused)
+
+      assert {:split, :vertical,
+              {:split, :horizontal, {:leaf, ^left_win_id}, {:leaf, ^restored_alpha_win}, 0},
+              {:leaf, ^right_win_id}, 0} = closed.workspace.windows.tree
+
+      assert closed.workspace.windows.map[restored_alpha_win].content == {:agent_chat, "sess-a"}
+      assert closed.workspace.windows.active == right_win_id
+    end
   end
 end

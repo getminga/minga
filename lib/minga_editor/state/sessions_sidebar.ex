@@ -13,10 +13,6 @@ defmodule MingaEditor.State.SessionsSidebar do
   @typedoc "Whether the sidebar lists only the active project or all projects."
   @type project_scope :: :current | :all
 
-  @typedoc "Parent split shape captured for an open chat pane so preview unwinding preserves its orientation."
-  @type chat_split ::
-          {MingaEditor.WindowTree.direction(), MingaEditor.WindowTree.size(), :first | :second}
-
   @typedoc "Window and buffer/conversation location captured when opening the sidebar."
   @type origin :: %{
           :window => MingaEditor.Window.id(),
@@ -25,7 +21,9 @@ defmodule MingaEditor.State.SessionsSidebar do
           :cursor => Minga.Buffer.Cursor.checkpoint() | nil,
           :conversation_id => String.t() | nil,
           :had_chat_window? => boolean(),
-          optional(:chat_split) => chat_split() | nil,
+          optional(:chat_window_id) => MingaEditor.Window.id() | nil,
+          optional(:chat_tree) => MingaEditor.WindowTree.t() | nil,
+          optional(:chat_launched_from) => MingaEditor.Window.id() | nil,
           optional(:chat_fills_editor?) => boolean()
         }
 
