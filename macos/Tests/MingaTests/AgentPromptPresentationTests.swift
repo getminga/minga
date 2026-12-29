@@ -1165,6 +1165,108 @@ struct AgentPromptPresentationTests {
         #expect(slots.count == 3)
     }
 
+    @Test("Composer inline-object capsule encloses descenders inside the row and leaves an optical gap before an adjacent beam")
+    func composerInlineObjectCapsuleGeometryAndOpticalGap() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let scale: Float = 2.0
+        let fontManager = FontManager(name: "Menlo", size: 13.0, scale: CGFloat(scale))
+        let wcr = WindowContentRenderer(device: device, fontManager: fontManager, rasterizer: BitmapRasterizer())
+        let cellH = Float(fontManager.cellHeight)
+        let displayCellH = cellH * 1.2
+        let rowHeight = displayCellH * scale
+        let textHeight = cellH * scale
+        let textYOffset = (displayCellH - cellH) * scale * 0.5
+
+        for rowIndex in 0..<2 {
+            let rowY = Float(rowIndex) * rowHeight
+            let lineY = rowY + textYOffset
+            let left: Float = 20.0 * scale
+            let right: Float = 135.0 * scale
+            let capsule = try #require(CoreTextMetalRenderer.inlineObjectCapsuleRect(
+                left: left, right: right, rowY: rowY, lineY: lineY,
+                rowHeight: rowHeight, textHeight: textHeight, linePixelHeight: Float(wcr.linePixelHeight),
+                scale: scale, isPrompt: true,
+                promptBaseline: Float(wcr.promptBaseline), promptCapHeight: Float(wcr.promptCapHeight),
+                promptDescent: Float(wcr.promptDescent),
+                clipLeft: 0, clipRight: 800, clipTop: 0, clipBottom: rowHeight * 2
+            ))
+            #expect(capsule.whole, "Composer capsule on row \(rowIndex) must remain whole so rounded ends draw")
+
+            // Vertical enclosure: cap top and full font descent (including 'p'/'g' descenders) sit strictly inside the pill.
+            let baselineY = lineY + Float(wcr.linePixelHeight) - Float(wcr.promptBaseline) * scale
+            let capTopY = baselineY - Float(wcr.promptCapHeight) * scale
+            let descentBottomY = baselineY + Float(wcr.promptDescent) * scale
+            #expect(Float(capsule.paintRect.minY) < capTopY,
+                    "Capsule top \(capsule.paintRect.minY) must clear cap top \(capTopY)")
+            #expect(Float(capsule.paintRect.maxY) > descentBottomY,
+                    "Capsule bottom \(capsule.paintRect.maxY) must enclose descenders down to \(descentBottomY)")
+            #expect(Float(capsule.paintRect.minY) >= rowY && Float(capsule.paintRect.maxY) <= rowY + rowHeight,
+                    "Capsule must stay strictly inside row [\(rowY), \(rowY + rowHeight)]")
+
+            // Optical gap: painted pill insets 1 pt on each side so an Insert beam at `right` clears the rounded cap, while the hit rect keeps the full column span.
+            let expectedInset = Float(Spacing.pixel) * scale
+            #expect(abs(Float(capsule.paintRect.minX) - (left + expectedInset)) < 0.01)
+            #expect(abs(Float(capsule.paintRect.maxX) - (right - expectedInset)) < 0.01)
+            #expect(abs(Float(capsule.hitRect.minX) - left) < 0.01)
+            #expect(abs(Float(capsule.hitRect.maxX) - right) < 0.01)
+        }
+
+        // Narrow pills clamp the inset so they never collapse.
+        let narrow = try #require(CoreTextMetalRenderer.inlineObjectCapsuleRect(
+            left: 10, right: 14, rowY: 0, lineY: textYOffset,
+            rowHeight: rowHeight, textHeight: textHeight, linePixelHeight: Float(wcr.linePixelHeight),
+            scale: scale, isPrompt: true,
+            promptBaseline: Float(wcr.promptBaseline), promptCapHeight: Float(wcr.promptCapHeight),
+            promptDescent: Float(wcr.promptDescent),
+            clipLeft: 0, clipRight: 800, clipTop: 0, clipBottom: rowHeight
+        ))
+        #expect(narrow.paintRect.width >= 2.0)
+
+        // Non-prompt editor inline objects stay unchanged (foldCapsuleRect sizing, no prompt inset).
+        let editorCapsule = try #require(CoreTextMetalRenderer.inlineObjectCapsuleRect(
+            left: 40, right: 200, rowY: 0, lineY: textYOffset,
+            rowHeight: rowHeight, textHeight: textHeight, linePixelHeight: Float(wcr.linePixelHeight),
+            scale: scale, isPrompt: false,
+            promptBaseline: Float(wcr.promptBaseline), promptCapHeight: Float(wcr.promptCapHeight),
+            promptDescent: Float(wcr.promptDescent),
+            clipLeft: 0, clipRight: 800, clipTop: 0, clipBottom: rowHeight
+        ))
+        #expect(editorCapsule.paintRect == editorCapsule.hitRect)
+        #expect(abs(Float(editorCapsule.paintRect.height) - round(textHeight * 0.875)) < 0.01)
+    }
+
+    @Test("Normal-mode cursor-filled inline-object capsule uses theme .focus fill with >= 4.5:1 WCAG AA contrast across bundled themes")
+    func composerInlineObjectCursorFillContrast() {
+        let bundledThemes: [(name: String, focus: UInt32, surface: UInt32, expectedInk: UInt32)] = [
+            ("AstroDark", 0x50A4E9, 0x1A1D23, 0x1A1D23),
+            ("Catppuccin Frappé", 0x8CAAEE, 0x303446, 0x303446),
+            ("Catppuccin Latte", 0x1650C0, 0xEFF1F5, 0xFFFFFF),
+        ]
+        let fallbackAccent = SIMD3<Float>(0.0, Float(0x7A) / 255.0, 1.0)
+
+        for entry in bundledThemes {
+            let theme = ThemeColors()
+            theme.applySlots([
+                (ColorRole.focus.rawValue, UInt8((entry.focus >> 16) & 0xFF), UInt8((entry.focus >> 8) & 0xFF), UInt8(entry.focus & 0xFF)),
+                (ColorRole.surface.rawValue, UInt8((entry.surface >> 16) & 0xFF), UInt8((entry.surface >> 8) & 0xFF), UInt8(entry.surface & 0xFF)),
+            ])
+            let resolved = CoreTextMetalRenderer.inlineObjectCursorColors(
+                themeColors: theme, fallbackCursorColor: fallbackAccent, surfaceRGB: entry.surface
+            )
+            #expect(resolved.fillRGB == entry.focus, "\(entry.name) cursor capsule must fill with theme .focus")
+            #expect(resolved.inkRGB == entry.expectedInk, "\(entry.name) cursor capsule must pick contrasting ink")
+            let contrast = ThemeColors.contrastRatio(resolved.inkRGB, resolved.fillRGB)
+            #expect(contrast >= 4.5, "\(entry.name) cursor capsule contrast \(contrast) must be >= 4.5:1 WCAG AA")
+        }
+
+        // Fallback when ThemeColors is absent still selects >= 4.5:1 ink against the fallback cursor color.
+        let fallback = CoreTextMetalRenderer.inlineObjectCursorColors(
+            themeColors: nil, fallbackCursorColor: fallbackAccent, surfaceRGB: 0x303446
+        )
+        #expect(fallback.fillRGB == 0x007AFF)
+        #expect(ThemeColors.contrastRatio(fallback.inkRGB, fallback.fillRGB) >= 4.5)
+    }
+
     func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {
         state.update(visible: true, status: status, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows, promptCompletion: nil, stopTarget: target)
     }

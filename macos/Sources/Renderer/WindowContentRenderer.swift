@@ -85,7 +85,9 @@ package final class WindowContentRenderer {
 
     /// Composer draft font (`13.5 pt` SF Pro Text) matching conversation prose, cascading to the editor's Nerd Font / fallback chain.
     private let promptFont: CTFont
-    private let promptBaseline: CGFloat
+    package let promptBaseline: CGFloat
+    package let promptCapHeight: CGFloat
+    package let promptDescent: CGFloat
     private static let promptWindowID: UInt16 = 65_534
 
     /// Font for pill badge text (1.5pt smaller than primary for visual hierarchy).
@@ -147,7 +149,11 @@ package final class WindowContentRenderer {
             [kCTFontCascadeListAttribute: cascadeDescriptors as CFArray] as CFDictionary
         )
         self.promptFont = CTFontCreateWithFontDescriptor(promptDescriptor, ConversationMetrics.proseFontSize, nil)
-        self.promptBaseline = max(0, (cellHeight - (CTFontGetAscent(promptFont) + CTFontGetDescent(promptFont))) * 0.5 + CTFontGetDescent(promptFont))
+        let promptAscent = CTFontGetAscent(promptFont)
+        let promptDescent = CTFontGetDescent(promptFont)
+        self.promptCapHeight = CTFontGetCapHeight(promptFont)
+        self.promptDescent = promptDescent
+        self.promptBaseline = max(0, (cellHeight - (promptAscent + promptDescent)) * 0.5 + promptDescent)
     }
 
     /// Creates a frame-private cache generation backed by a private raster pool.

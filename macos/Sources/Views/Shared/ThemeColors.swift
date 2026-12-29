@@ -2,6 +2,7 @@
 ///
 /// All SwiftUI chrome views reference this shared instance for their colors. Initial values are neutral bootstrap colors used only before the first BEAM gui_theme command arrives. Theme selection belongs to the BEAM.
 
+import Foundation
 import SwiftUI
 import MingaProtocol
 
@@ -231,6 +232,37 @@ public final class ThemeColors {
         let g = Int((rgb >> 8) & 0xFF)
         let b = Int(rgb & 0xFF)
         return (r * 299 + g * 587 + b * 114) > 128_000
+    }
+
+    /// WCAG 2.1 relative luminance of a 24-bit sRGB color (`0.0` black to `1.0` white).
+    public nonisolated static func relativeLuminance(rgb: UInt32) -> Double {
+        func linear(_ byte: UInt32) -> Double {
+            let channel = Double(byte & 0xFF) / 255.0
+            return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+    }
+
+    /// WCAG 2.1 contrast ratio between two 24-bit sRGB colors (`1.0` to `21.0`).
+    public nonisolated static func contrastRatio(_ first: UInt32, _ second: UInt32) -> Double {
+        let l1 = relativeLuminance(rgb: first)
+        let l2 = relativeLuminance(rgb: second)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    /// Selects a WCAG AA (`>= 4.5:1`) foreground ink for a solid fill such as a cursor-covered inline capsule.
+    ///
+    /// On light fills (relative luminance > 0.179, e.g. AstroDark and Catppuccin Frappé `.focus`), prefers `surfaceRGB` when it clears 4.5:1 and falls back to black otherwise. On dark fills (e.g. Catppuccin Latte `.focus`), uses crisp white (`0xFFFFFF`).
+    public nonisolated static func contrastingInkRGB(on fillRGB: UInt32, surfaceRGB: UInt32) -> UInt32 {
+        let whiteRGB: UInt32 = 0xFFFFFF
+        let blackRGB: UInt32 = 0x000000
+        let surfaceContrast = contrastRatio(surfaceRGB, fillRGB)
+        let whiteContrast = contrastRatio(whiteRGB, fillRGB)
+        if relativeLuminance(rgb: fillRGB) > 0.179 {
+            if surfaceContrast >= 4.5 { return surfaceRGB }
+            return contrastRatio(blackRGB, fillRGB) >= whiteContrast ? blackRGB : whiteRGB
+        }
+        return whiteContrast >= surfaceContrast ? whiteRGB : surfaceRGB
     }
 
     /// Scrim tint behind modal overlays, lighter on light surfaces.
