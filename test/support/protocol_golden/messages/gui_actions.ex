@@ -20,6 +20,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
   @multibyte "Café λ 日本語 🚀"
   @offer Base.decode16!("0102030405060708090A0B0C0D0E0F10")
   @max64 0xFFFF_FFFF_FFFF_FFFF
+  @snapshot_filter_offer @max64 - 1
 
   @spec fixtures() :: [Messages.fixture()]
   def fixtures do
@@ -846,8 +847,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"install_output_close", 3, 9, "close", 0},
           {"snapshot_drawer_button", 8, 0x1_0000_002A, "close", 0},
           {"snapshot_drawer_row", 8, 0x1_0000_002A, "inspect", 4},
-          {"snapshot_drawer_finish_filter", 8, 0x1_0000_002A, "finish_filter", 0},
-          {"snapshot_drawer_clear_filter", 8, 0x1_0000_002A, "clear_filter", 0},
+          {"snapshot_drawer_filter_navigation", 8, 0x1_0000_002B, "select_next", 0},
+          {"snapshot_drawer_finish_filter", 8, @snapshot_filter_offer, "finish_filter", 0},
+          {"snapshot_drawer_clear_filter", 8, @snapshot_filter_offer, "clear_filter", 0},
           {"onboarding_set_mcp_server", 194, 1, "set_mcp_server", 2},
           {"onboarding_remote_host_focus", 194, 1, "remote_host_focus", 1},
           {"onboarding_remote_host_add", 194, 1, "remote_host_add", 0},
@@ -887,8 +889,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"git_commit", 7, @max64, "commit", 0, 0, "fix: λ\n\nbody"},
           {"snapshot_drawer_button", 8, 0x1_0000_002A, "set_group", 0, 0, "installed"},
           {"snapshot_drawer_row", 8, 0x1_0000_002A, "copy_field", 4, 1, "version"},
-          {"snapshot_drawer_set_query", 8, 0x1_0000_002A, "set_query", 0, 0, "café λ"},
-          {"snapshot_drawer_empty_query", 8, 0x1_0000_002A, "set_query", 0, 0, ""},
+          {"snapshot_drawer_set_query", 8, @snapshot_filter_offer, "set_query", 0, 0, "café λ"},
+          {"snapshot_drawer_empty_query", 8, @snapshot_filter_offer, "set_query", 0, 0, ""},
           {"home_activate_quick_action", 192, 1, "activate_item", 0, 0,
            "action-project_find_file"},
           {"home_activate_add_project", 192, 1, "activate_item", 0, 0, "action-project_add"},
