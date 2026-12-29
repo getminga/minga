@@ -201,74 +201,94 @@ fn model_source_keeps_image_and_paste_inline_objects_and_skips_unknown_kinds() {
     );
 }
 
-#[test]
-fn model_source_cursor_hit_resolves_focused_unfocused_and_accessibility_cursors() {
-    let mut window = text_window(65_534, 1, StoreMode::Windowed, &["hello", "world"]);
-    window.cursor.row = 1;
-    window.cursor.col = 3;
-    window.cursor.visible = true;
-    let focused = source(&window);
-    let focused_hit = focused.cursor_hit().expect("focused cursor hit");
-    assert_eq!(focused_hit.store_index, 1);
-    assert_eq!(focused_hit.row_id, window.rows[1].row_id);
-    assert_eq!(focused_hit.utf16_offset, 3);
+fn decode_hex_command(hex: &str) -> minga_wire::Command {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("valid hex byte"))
+        .collect();
+    let (cmd, consumed) = minga_wire::decode_command(&bytes, 0).expect("valid wire command");
+    assert_eq!(consumed, bytes.len());
+    cmd
+}
 
-    // Unfocused composer (`cursor.visible == false`) still resolves the committed cursor position.
-    window.cursor.visible = false;
-    let unfocused = source(&window);
-    assert!(unfocused.caret().is_none());
-    let unfocused_hit = unfocused.cursor_hit().expect("unfocused cursor hit");
-    assert_eq!(unfocused_hit, focused_hit);
-
-    // Accessibility cursor takes precedence and clamps to the row's UTF-16 length.
-    let chrome = WindowChrome {
-        accessibility_cursor: Some((0, 99)),
-        ..WindowChrome::default()
+fn commit_prompt_wire_hex(hex: &str) -> ModelSource {
+    let cmd = decode_hex_command(hex);
+    let rf = minga_reference::frame::Frame::committed(
+        1,
+        1,
+        0,
+        vec![minga_reference::build::theme(1), cmd],
+    );
+    let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+        panic!("not committed: {:?}", rf.end());
     };
-    let with_acc = ModelSource::new(unfocused.window(), Some(&chrome));
-    let acc_hit = with_acc.cursor_hit().expect("accessibility cursor hit");
-    assert_eq!(acc_hit.store_index, 0);
-    assert_eq!(acc_hit.row_id, window.rows[0].row_id);
-    assert_eq!(acc_hit.utf16_offset, 5);
+    let mut model = minga_model::Model::new();
+    let chrome = crate::shell::chrome::Chrome::default();
+    let frame = minga_model::Frame {
+        begin: rf.begin(),
+        commands: rf.commands(),
+        end: minga_model::FrameEnd::Commit(commit),
+    };
+    let (status, staged) = model.apply_staged(&frame, |next, f| chrome.stage(next, f));
+    assert!(
+        matches!(status, Some(minga_model::Status::Applied(_))),
+        "{status:?}"
+    );
+    let chrome = staged.expect("staged chrome").chrome;
+    ModelSource::new(
+        model.committed().window(65_534).expect("prompt window"),
+        chrome.window(65_534),
+    )
+}
 
-    // Out-of-range windowed cursor row returns None instead of substituting another visible row.
-    window.cursor.row = 9;
-    window.cursor.col = 2;
-    let scrolled_above = source(&window);
-    assert_eq!(scrolled_above.cursor_hit(), None);
-    assert_eq!(scrolled_above.prompt_cursor_hit(false, 9), None);
+#[test]
+fn model_source_prompt_cursor_hit_uses_real_wrapped_composer_accessibility_cursor() {
+    // Real `PromptRenderWindow` + `WindowEncoder` `0x80` frames for `"aaaabbbbccccddddeeeeffffgggghhhhiii"` wrapped to 4x2 and scrolled to rows 4..5 (`"eeee"`, `"ffff"`), unfocused (`cursor_visible = false`). Both frames emit `row_type = 0` (`:normal`), `buf_line = 0`, and `cursor_row = 0`; only `accessibility_cursor` distinguishes an off-screen cursor at `{0, 1}` (absent) from an on-screen cursor at `{0, 17}` (`(0, 1)`).
+    const OFFSCREEN_ABOVE_HEX: &str = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e0000000000000385ffffffffffff0000000c4167656e742070726f6d7074";
+    const ONSCREEN_UNFOCUSED_HEX: &str = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e00000000000003860000000000010000000c4167656e742070726f6d7074";
 
-    // Focused composer with invisible cursor means the cursor was scrolled off-screen -> None.
-    window.cursor.row = 0;
-    window.cursor.col = 0;
-    window.cursor.visible = false;
-    let focused_scrolled = source(&window);
-    assert_eq!(focused_scrolled.prompt_cursor_hit(true, 0), None);
+    let offscreen = commit_prompt_wire_hex(OFFSCREEN_ABOVE_HEX);
+    assert!(offscreen.caret().is_none());
+    assert_eq!(offscreen.row(0).unwrap().row_type, 0);
+    assert_eq!(offscreen.row(0).unwrap().text.as_ref(), "eeee");
+    assert_eq!(offscreen.prompt_cursor_hit(), None);
 
-    // Unfocused composer scrolled below the cursor (`sent_buf_line` mismatches `prompt_cursor_line`) -> None.
-    let mut below = text_window(65_534, 1, StoreMode::Windowed, &["line 5", "line 6"]);
-    below.rows[0].buf_line = 5;
-    below.rows[0].content_hash = content_hash(&below.rows[0]);
-    below.rows[1].buf_line = 6;
-    below.rows[1].content_hash = content_hash(&below.rows[1]);
-    below.cursor.row = 0;
-    below.cursor.col = 2;
-    below.cursor.visible = false;
-    let scrolled_below = source(&below);
-    assert_eq!(scrolled_below.prompt_cursor_hit(false, 0), None);
+    let onscreen = commit_prompt_wire_hex(ONSCREEN_UNFOCUSED_HEX);
+    assert!(onscreen.caret().is_none());
+    assert_eq!(onscreen.row(0).unwrap().text.as_ref(), "eeee");
     assert_eq!(
-        scrolled_below.prompt_cursor_hit(false, 5),
+        onscreen.prompt_cursor_hit(),
         Some(TextHit {
             store_index: 0,
-            row_id: below.rows[0].row_id,
-            utf16_offset: 2,
+            row_id: 1_152_921_504_606_846_980,
+            utf16_offset: 1,
         })
     );
 
-    // Unfocused top row that is a wrap continuation at row 0 may be scrolled past the cursor -> None.
-    below.rows[0].row_type = 4;
-    below.rows[0].source_lines = 0;
-    below.rows[0].content_hash = content_hash(&below.rows[0]);
-    let wrapped_top = source(&below);
-    assert_eq!(wrapped_top.prompt_cursor_hit(false, 5), None);
+    // Accessibility cursor clamps UTF-16 to the row length and returns None when its row is out of range or absent.
+    let mut window = text_window(65_534, 1, StoreMode::Windowed, &["hello", "world"]);
+    window.cursor.visible = true;
+    let base = source(&window);
+    assert_eq!(base.prompt_cursor_hit(), None);
+
+    let clamped_chrome = WindowChrome {
+        accessibility_cursor: Some((0, 99)),
+        ..WindowChrome::default()
+    };
+    let clamped = ModelSource::new(base.window(), Some(&clamped_chrome));
+    assert_eq!(
+        clamped.prompt_cursor_hit(),
+        Some(TextHit {
+            store_index: 0,
+            row_id: window.rows[0].row_id,
+            utf16_offset: 5,
+        })
+    );
+
+    let oob_chrome = WindowChrome {
+        accessibility_cursor: Some((9, 0)),
+        ..WindowChrome::default()
+    };
+    let oob = ModelSource::new(base.window(), Some(&oob_chrome));
+    assert_eq!(oob.prompt_cursor_hit(), None);
 }

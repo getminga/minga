@@ -378,69 +378,37 @@ extension EditorNSView {
     package struct ComposerCursorRow: Equatable, Sendable {
         package let storeIndex: UInt32
         package let rowID: UInt64
-        package let rowType: UInt8
-        package let sentBufLine: UInt32
         package let text: String
 
-        package init(storeIndex: UInt32, rowID: UInt64, rowType: UInt8, sentBufLine: UInt32, text: String) {
+        package init(storeIndex: UInt32, rowID: UInt64, text: String) {
             self.storeIndex = storeIndex
             self.rowID = rowID
-            self.rowType = rowType
-            self.sentBufLine = sentBufLine
             self.text = text
         }
     }
 
-    /// Resolves the composer's committed cursor to a wire `EditorTextTarget` without substituting another visible row when the draft is scrolled away from its cursor.
+    /// Resolves the editor's exact cursor position in the presented composer rows to a wire `EditorTextTarget`, returning nil whenever the cursor is absent from the presented rows (for example when scrolled off-screen, even within a single wrapped line).
     package static func resolveComposerCursorTarget(
         presentationID: UInt64,
-        cursorVisible: Bool,
-        cursorRow: UInt16,
-        cursorCol: UInt16,
         accessibilityCursor: GUIAccessibilityCursor?,
-        promptFocused: Bool,
-        promptCursorLine: UInt16,
         rowAtPresentationRow: (Int) -> ComposerCursorRow?
     ) -> EditorTextTarget? {
-        guard presentationID != 0 else { return nil }
-        if let cursor = accessibilityCursor {
-            guard let row = rowAtPresentationRow(Int(cursor.row)) else { return nil }
-            let clampedUTF16 = min(cursor.utf16, UInt32(row.text.utf16.count))
-            return EditorTextTarget(
-                windowID: composerWindowID,
-                presentationID: presentationID,
-                rowIndex: row.storeIndex,
-                rowID: row.rowID,
-                utf16Offset: clampedUTF16
-            )
+        guard presentationID != 0,
+              let cursor = accessibilityCursor,
+              let row = rowAtPresentationRow(Int(cursor.row)) else {
+            return nil
         }
-        if cursorVisible {
-            guard let row = rowAtPresentationRow(Int(cursorRow)) else { return nil }
-            let utf16 = GUIDisplayColumnMap(row.text).utf16Offset(at: Int(cursorCol))
-            return EditorTextTarget(
-                windowID: composerWindowID,
-                presentationID: presentationID,
-                rowIndex: row.storeIndex,
-                rowID: row.rowID,
-                utf16Offset: UInt32(utf16)
-            )
-        }
-        guard !promptFocused else { return nil }
-        guard let row = rowAtPresentationRow(Int(cursorRow)) else { return nil }
-        guard row.sentBufLine == UInt32(promptCursorLine) else { return nil }
-        // A top wrap continuation with an invisible cursor at row 0 may be a scrolled-past continuation of the same logical line.
-        guard !(cursorRow == 0 && row.rowType == 4) else { return nil }
-        let utf16 = GUIDisplayColumnMap(row.text).utf16Offset(at: Int(cursorCol))
+        let clampedUTF16 = min(cursor.utf16, UInt32(row.text.utf16.count))
         return EditorTextTarget(
             windowID: composerWindowID,
             presentationID: presentationID,
             rowIndex: row.storeIndex,
             rowID: row.rowID,
-            utf16Offset: UInt32(utf16)
+            utf16Offset: clampedUTF16
         )
     }
 
-    /// The release-time composer cursor position for raw-image transcript drops, or nil if no composer presentation is committed or the draft is scrolled away from its cursor.
+    /// The release-time composer cursor position for raw-image transcript drops, or nil if no composer presentation is committed or the cursor is absent from the presented rows.
     private func composerCursorTextTarget() -> EditorTextTarget? {
         guard let presentation = dispatcher.visibleEditorPresentation,
               let content = presentation.snapshot.content(for: Self.composerWindowID) else {
@@ -453,19 +421,12 @@ extension EditorNSView {
         let presentationID = panePresentation ?? chat.promptPresentation
         return Self.resolveComposerCursorTarget(
             presentationID: presentationID,
-            cursorVisible: content.cursorVisible,
-            cursorRow: content.cursorRow,
-            cursorCol: content.cursorCol,
-            accessibilityCursor: content.accessibilityCursor,
-            promptFocused: chat.promptFocused,
-            promptCursorLine: chat.promptCursorLine
+            accessibilityCursor: content.accessibilityCursor
         ) { presentationRow in
             content.row(atPresentationRow: presentationRow).map { row in
                 ComposerCursorRow(
                     storeIndex: UInt32(row.storeIndex),
                     rowID: row.rowID,
-                    rowType: row.rowType,
-                    sentBufLine: row.sentBufLine,
                     text: row.text
                 )
             }

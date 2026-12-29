@@ -3,6 +3,7 @@
 import AppKit
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import Foundation
 import Testing
@@ -225,110 +226,121 @@ struct RawImageDropTests {
         #expect(extracted == .tooLarge(byteCount: DroppedImageData.maxBytes + 1, suggestedName: "huge.png"))
     }
 
-    @Test("resolves release-time composer cursor presentation for focused and unfocused transcript drops, refusing scrolled-away drafts")
+    @Test("resolves release-time composer cursor presentation from accessibilityCursor and refuses absent or out-of-range cursors")
     @MainActor
     func transcriptRawImageCursorTargetValidation() {
         let rows = [
-            EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 101, rowType: 0, sentBufLine: 0, text: "hello"),
-            EditorNSView.ComposerCursorRow(storeIndex: 1, rowID: 102, rowType: 0, sentBufLine: 1, text: "world"),
+            EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 101, text: "hello"),
+            EditorNSView.ComposerCursorRow(storeIndex: 1, rowID: 102, text: "world"),
         ]
-        let lookup: (Int) -> EditorNSView.ComposerCursorRow? = { idx in
-            rows.indices.contains(idx) ? rows[idx] : nil
+        let lookup: (Int) -> EditorNSView.ComposerCursorRow? = { index in
+            index >= 0 && index < rows.count ? rows[index] : nil
         }
 
-        // Focused with BEAM accessibilityCursor binds exact presentation and UTF-16 offset.
+        // Exact accessibilityCursor binds presentation and clamps UTF-16 to the row length.
         let accTarget = EditorNSView.resolveComposerCursorTarget(
             presentationID: 41,
-            cursorVisible: true,
-            cursorRow: 1,
-            cursorCol: 3,
             accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: 99),
-            promptFocused: true,
-            promptCursorLine: 0,
             rowAtPresentationRow: lookup
         )
         #expect(accTarget == EditorTextTarget(windowID: EditorNSView.composerWindowID, presentationID: 41, rowIndex: 0, rowID: 101, utf16Offset: 5))
 
-        // Unfocused composer on-screen resolves exact committed cursor row and column.
-        let unfocusedTarget = EditorNSView.resolveComposerCursorTarget(
+        // Absent accessibilityCursor (cursor scrolled off-screen or modal-suppressed) returns nil.
+        #expect(EditorNSView.resolveComposerCursorTarget(
             presentationID: 42,
-            cursorVisible: false,
-            cursorRow: 1,
-            cursorCol: 3,
             accessibilityCursor: nil,
-            promptFocused: false,
-            promptCursorLine: 1,
             rowAtPresentationRow: lookup
-        )
-        #expect(unfocusedTarget == EditorTextTarget(windowID: EditorNSView.composerWindowID, presentationID: 42, rowIndex: 1, rowID: 102, utf16Offset: 3))
+        ) == nil)
 
-        // Focused composer with cursorVisible == false means the draft is scrolled away from its cursor -> nil.
-        let focusedOffscreen = EditorNSView.resolveComposerCursorTarget(
+        // Out-of-range accessibilityCursor row returns nil.
+        #expect(EditorNSView.resolveComposerCursorTarget(
             presentationID: 42,
-            cursorVisible: false,
-            cursorRow: 0,
-            cursorCol: 0,
-            accessibilityCursor: nil,
-            promptFocused: true,
-            promptCursorLine: 0,
+            accessibilityCursor: GUIAccessibilityCursor(row: 8, utf16: 0),
             rowAtPresentationRow: lookup
-        )
-        #expect(focusedOffscreen == nil)
-
-        // Unfocused composer scrolled above cursor (row out of visible range) -> nil.
-        let unfocusedAbove = EditorNSView.resolveComposerCursorTarget(
-            presentationID: 42,
-            cursorVisible: false,
-            cursorRow: 8,
-            cursorCol: 2,
-            accessibilityCursor: nil,
-            promptFocused: false,
-            promptCursorLine: 8,
-            rowAtPresentationRow: lookup
-        )
-        #expect(unfocusedAbove == nil)
-
-        // Unfocused composer scrolled below cursor (row's sentBufLine mismatches promptCursorLine) -> nil.
-        let scrolledRows = [
-            EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 201, rowType: 0, sentBufLine: 5, text: "line 5"),
-        ]
-        let unfocusedBelow = EditorNSView.resolveComposerCursorTarget(
-            presentationID: 42,
-            cursorVisible: false,
-            cursorRow: 0,
-            cursorCol: 0,
-            accessibilityCursor: nil,
-            promptFocused: false,
-            promptCursorLine: 0,
-            rowAtPresentationRow: { $0 == 0 ? scrolledRows[0] : nil }
-        )
-        #expect(unfocusedBelow == nil)
-
-        // Unfocused top wrap continuation at row 0 may be scrolled past the cursor -> nil.
-        let wrappedRow = EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 301, rowType: 4, sentBufLine: 5, text: "wrapped")
-        let unfocusedWrapped = EditorNSView.resolveComposerCursorTarget(
-            presentationID: 42,
-            cursorVisible: false,
-            cursorRow: 0,
-            cursorCol: 0,
-            accessibilityCursor: nil,
-            promptFocused: false,
-            promptCursorLine: 5,
-            rowAtPresentationRow: { $0 == 0 ? wrappedRow : nil }
-        )
-        #expect(unfocusedWrapped == nil)
+        ) == nil)
 
         // Zero presentation ID is always refused.
-        let noPresentation = EditorNSView.resolveComposerCursorTarget(
+        #expect(EditorNSView.resolveComposerCursorTarget(
             presentationID: 0,
-            cursorVisible: true,
-            cursorRow: 0,
-            cursorCol: 0,
-            accessibilityCursor: nil,
-            promptFocused: true,
-            promptCursorLine: 0,
+            accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: 0),
             rowAtPresentationRow: lookup
-        )
-        #expect(noPresentation == nil)
+        ) == nil)
+    }
+
+    @Test("real wrapped composer wire frame refuses off-screen cursor and resolves unfocused on-screen cursor")
+    @MainActor
+    func realWrappedComposerWireFrameCursorTarget() throws {
+        // Real `PromptRenderWindow` + `WindowEncoder` `0x80` frames for `"aaaabbbbccccddddeeeeffffgggghhhhiii"` wrapped to 4x2 and scrolled to rows 4..5 (`"eeee"`, `"ffff"`), unfocused (`cursor_visible = false`). Both frames emit `row_type = 0` (`:normal`), `buf_line = 0`, and `cursor_row = 0`; only `accessibility_cursor` distinguishes an off-screen cursor at `{0, 1}` (absent) from an on-screen cursor at `{0, 17}` (`(0, 1)`).
+        let offscreenHex = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e0000000000000385ffffffffffff0000000c4167656e742070726f6d7074"
+        let onscreenHex = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e00000000000003860000000000010000000c4167656e742070726f6d7074"
+
+        func decodeHex(_ hex: String) -> Data {
+            var bytes = Data(capacity: hex.count / 2)
+            var idx = hex.startIndex
+            while idx < hex.endIndex {
+                let next = hex.index(idx, offsetBy: 2)
+                bytes.append(UInt8(hex[idx..<next], radix: 16)!)
+                idx = next
+            }
+            return bytes
+        }
+
+        func commitRawWindow(_ hex: String, frameSeq: UInt32, presentationID: UInt64, core: inout MingaCoreSession) throws -> CommittedWindow {
+            var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1))
+            payload.append(CoreFrameHarness.theme(CoreFrameHarness.completeTheme()))
+            payload.append(decodeHex(hex))
+            payload.append(CoreFrameHarness.bytes([.guiTextPresentation(windowID: EditorNSView.composerWindowID, presentationID: presentationID)]))
+            payload.append(CoreFrameHarness.wire(.commitFrame(frameSeq: frameSeq, seq: 0)))
+            var packet = Data()
+            CoreFrameHarness.appendU32(UInt32(payload.count), to: &packet)
+            packet.append(payload)
+            #expect(core.feedData(packet).framesCommitted == 1)
+            let editor = core.editorSnapshot()
+            let facts = editor.frameFacts
+            let snapshot = CommittedEditorSnapshot.make(
+                generation: 1, frameSeq: frameSeq, frameState: FrameState(cols: 80, rows: 24), themeColors: nil,
+                editor: editor, reusing: nil,
+                contentChangedWindowIds: nil,
+                chromeChangedWindowIds: facts.chromeChanged, fullRefreshWindowIds: facts.fullRefresh,
+                rowsChangedWindowIds: facts.rowsChanged, stateChangedWindowIds: facts.stateChanged
+            )
+            return try #require(snapshot.content(for: EditorNSView.composerWindowID))
+        }
+
+        var core = MingaCoreSession()
+        let offscreen = try commitRawWindow(offscreenHex, frameSeq: 1, presentationID: 901, core: &core)
+        #expect(!offscreen.cursorVisible)
+        #expect(offscreen.cursorRow == 0)
+        #expect(offscreen.row(atPresentationRow: 0)?.rowType == 0)
+        #expect(offscreen.row(atPresentationRow: 0)?.text == "eeee")
+        #expect(offscreen.accessibilityCursor == nil)
+        #expect(EditorNSView.resolveComposerCursorTarget(
+            presentationID: 901,
+            accessibilityCursor: offscreen.accessibilityCursor
+        ) { row in
+            offscreen.row(atPresentationRow: row).map {
+                EditorNSView.ComposerCursorRow(storeIndex: UInt32($0.storeIndex), rowID: $0.rowID, text: $0.text)
+            }
+        } == nil)
+
+        let onscreen = try commitRawWindow(onscreenHex, frameSeq: 2, presentationID: 902, core: &core)
+        #expect(!onscreen.cursorVisible)
+        #expect(onscreen.cursorRow == 0)
+        #expect(onscreen.accessibilityCursor == GUIAccessibilityCursor(row: 0, utf16: 1))
+        let target = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 902,
+            accessibilityCursor: onscreen.accessibilityCursor
+        ) { row in
+            onscreen.row(atPresentationRow: row).map {
+                EditorNSView.ComposerCursorRow(storeIndex: UInt32($0.storeIndex), rowID: $0.rowID, text: $0.text)
+            }
+        }
+        #expect(target == EditorTextTarget(
+            windowID: EditorNSView.composerWindowID,
+            presentationID: 902,
+            rowIndex: 0,
+            rowID: 1_152_921_504_606_846_980,
+            utf16Offset: 1
+        ))
     }
 }

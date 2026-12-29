@@ -50,8 +50,9 @@ use minga_wire::Command;
 use minga_wire::generated::messages::{
     AgentQueueRow, AssetPut, AssetRelease, EmptyList, GuiAgentChatHeader, GuiAgentChatModelPill,
     GuiAgentChatPromptPresentation, GuiAgentQueue, GuiFocusOwner, GuiInlineObjectAssets,
-    GuiInlineObjectPreview, GuiMessageImages, GuiSurfaceLayout, GuiWindowContentGeometry,
-    InlineObjectAsset, MessageImage, MessageImageEntry, Rect, SurfacePlacement,
+    GuiInlineObjectPreview, GuiMessageImages, GuiSurfaceLayout, GuiWindowContentAccessibility,
+    GuiWindowContentGeometry, InlineObjectAsset, MessageImage, MessageImageEntry, Rect,
+    SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -345,6 +346,35 @@ fn build_prompt_window(
     win
 }
 
+fn prompt_window_command(
+    win: &minga_reference::state::Window,
+    presentation_id: u64,
+    accessibility_cursor: Option<(u16, u32)>,
+) -> Command {
+    let Command::GuiWindowContent(mut content) = full_window(win) else {
+        unreachable!("full_window produces GuiWindowContent");
+    };
+    let (cursor_row, cursor_utf16) = accessibility_cursor.unwrap_or((u16::MAX, u32::MAX));
+    content.sections.accessibility = Some(GuiWindowContentAccessibility {
+        generation: presentation_id,
+        cursor_row,
+        cursor_utf16,
+        selection_ranges: Vec::new(),
+        label: b"Agent prompt".to_vec(),
+    });
+    Command::GuiWindowContent(content)
+}
+
+fn decode_hex_command(hex: &str) -> Command {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("valid hex byte"))
+        .collect();
+    let (cmd, consumed) = minga_wire::decode_command(&bytes, 0).expect("valid wire command");
+    assert_eq!(consumed, bytes.len());
+    cmd
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage_split_frame(
     model: &mut Model,
@@ -425,17 +455,23 @@ fn stage_split_frame_with_epoch(
     });
 
     let prompt_win = build_prompt_window(prompt_text, prompt_objects, cursor_col, vim_mode);
+    let prompt_pres = 200 + u64::from(seq);
+    let cursor_utf16: u32 = prompt_text
+        .chars()
+        .take(usize::from(cursor_col))
+        .map(|c| c.len_utf16() as u32)
+        .sum();
     let mut cmds = vec![
         Command::GuiTheme(gui_theme_from_roles(roles)),
         full_window(&editor_win),
-        full_window(&prompt_win),
+        prompt_window_command(&prompt_win, prompt_pres, Some((0, cursor_utf16))),
         Command::GuiTextPresentation(GuiTextPresentation {
             window_id: 1,
             presentation_id: 100 + u64::from(seq),
         }),
         Command::GuiTextPresentation(GuiTextPresentation {
             window_id: PROMPT_WINDOW_ID,
-            presentation_id: 200 + u64::from(seq),
+            presentation_id: prompt_pres,
         }),
         Command::GuiSurfaceLayout(GuiSurfaceLayout {
             placements: Some(vec![SurfacePlacement {
@@ -1706,33 +1742,20 @@ fn child() {
         );
         assert!(outbound.borrow().is_empty());
 
-        // Scrolled-off-screen composer cursor refuses transcript drops with a flash instead of substituting a visible row, while direct composer drops still succeed.
-        let mut scrolled_win = text_window(
-            PROMPT_WINDOW_ID,
-            1,
-            StoreMode::Windowed,
-            &["visible row 5", "visible row 6"],
-        );
-        scrolled_win.rows[0].buf_line = 5;
-        scrolled_win.rows[0].content_hash = content_hash(&scrolled_win.rows[0]);
-        scrolled_win.rows[1].buf_line = 6;
-        scrolled_win.rows[1].content_hash = content_hash(&scrolled_win.rows[1]);
-        scrolled_win.cursor = Cursor {
-            row: 0,
-            col: 0,
-            shape: 1,
-            visible: false,
-        };
+        // Real `PromptRenderWindow` + `WindowEncoder` `0x80` frames for a single wrapped line (`"aaaabbbbccccddddeeeeffffgggghhhhiii"`, 4x2, unfocused, scrolled to `"eeee"`/`"ffff"`). Both emit `row_type = 0`, `buf_line = 0`, and `cursor_row = 0`; only `accessibility_cursor` distinguishes an off-screen cursor at `{0, 1}` (absent) from an on-screen cursor at `{0, 17}` (`(0, 1)`).
+        const REAL_WRAPPED_OFFSCREEN_HEX: &str = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e0000000000000385ffffffffffff0000000c4167656e742070726f6d7074";
+        const REAL_WRAPPED_ONSCREEN_HEX: &str = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e00000000000003860000000000010000000c4167656e742070726f6d7074";
+
         let scrolled_rf = ReferenceFrame::committed(
             1,
             seq,
             0,
             vec![
                 Command::GuiTheme(gui_theme_from_roles(&frappe)),
-                full_window(&scrolled_win),
+                decode_hex_command(REAL_WRAPPED_OFFSCREEN_HEX),
                 Command::GuiTextPresentation(GuiTextPresentation {
                     window_id: PROMPT_WINDOW_ID,
-                    presentation_id: 200 + u64::from(seq),
+                    presentation_id: 901,
                 }),
                 Command::GuiAgentChat(GuiAgentChat {
                     sections: vec![
@@ -1740,17 +1763,17 @@ fn child() {
                             visible: 1,
                             status: 0,
                         }),
-                        AgentChatSection::InputFocused(true),
+                        AgentChatSection::InputFocused(false),
                         AgentChatSection::Prompt(ChatPrompt {
-                            prompt: b"line 0\nline 1\nline 2\nline 3\nline 4\nvisible row 5\nvisible row 6".to_vec(),
+                            prompt: b"aaaabbbbccccddddeeeeffffgggghhhhiii".to_vec(),
                             cursor_line: 0,
-                            cursor_col: 0,
+                            cursor_col: 1,
                             vim_mode: 1,
                             visible_rows: 2,
-                            line_count: 7,
+                            line_count: 1,
                         }),
                         AgentChatSection::PromptPresentation(GuiAgentChatPromptPresentation {
-                            generation: 200 + u64::from(seq),
+                            generation: 901,
                         }),
                     ],
                 }),
@@ -1790,7 +1813,7 @@ fn child() {
         outbound.borrow_mut().clear();
         assert!(
             chat.capture_drop_target(None).is_none(),
-            "transcript drop target must be None when composer cursor is scrolled off-screen"
+            "transcript drop target must be None when unfocused wrapped draft is scrolled past its cursor"
         );
         assert!(!chat.commit_drop_paths(&[Path::new("/home/user/offscreen.png")], None));
         assert!(chat.drop_overlay().is_flashing());
@@ -1808,7 +1831,86 @@ fn child() {
             Some(Outbound::GuiAction(GuiAction::DropFiles {
                 target: DropTarget::Text(pos),
                 ..
-            })) if pos.window_id == PROMPT_WINDOW_ID && pos.presentation_id != 0
+            })) if pos.window_id == PROMPT_WINDOW_ID && pos.presentation_id == 901
+        ));
+
+        // When the same unfocused wrapped draft's cursor lies inside the presented rows (`{0, 17}` -> `(0, 1)`), transcript drops resolve the exact row and UTF-16 offset.
+        let onscreen_rf = ReferenceFrame::committed(
+            1,
+            seq,
+            0,
+            vec![
+                Command::GuiTheme(gui_theme_from_roles(&frappe)),
+                decode_hex_command(REAL_WRAPPED_ONSCREEN_HEX),
+                Command::GuiTextPresentation(GuiTextPresentation {
+                    window_id: PROMPT_WINDOW_ID,
+                    presentation_id: 902,
+                }),
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![
+                        AgentChatSection::Header(GuiAgentChatHeader {
+                            visible: 1,
+                            status: 0,
+                        }),
+                        AgentChatSection::InputFocused(false),
+                        AgentChatSection::Prompt(ChatPrompt {
+                            prompt: b"aaaabbbbccccddddeeeeffffgggghhhhiii".to_vec(),
+                            cursor_line: 0,
+                            cursor_col: 1,
+                            vim_mode: 1,
+                            visible_rows: 2,
+                            line_count: 1,
+                        }),
+                        AgentChatSection::PromptPresentation(GuiAgentChatPromptPresentation {
+                            generation: 902,
+                        }),
+                    ],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 1,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![TranscriptMessage {
+                        id: 10,
+                        body: MessageBody::User {
+                            text: transcript_msg.as_bytes().to_vec(),
+                        },
+                    }],
+                }),
+            ],
+        );
+        seq += 1;
+        let minga_reference::FrameEnd::Commit(onscreen_commit) = onscreen_rf.end() else {
+            unreachable!()
+        };
+        let onscreen_frame = Frame {
+            begin: onscreen_rf.begin(),
+            commands: onscreen_rf.commands(),
+            end: FrameEnd::Commit(onscreen_commit),
+        };
+        let (st_onscreen, staged_onscreen) =
+            model.apply_staged(&onscreen_frame, |next, f| chrome.stage(next, f));
+        assert!(matches!(st_onscreen, Some(minga_model::Status::Applied(_))));
+        chrome = staged_onscreen.expect("onscreen frame staged").chrome;
+        let p_onscreen = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        agent_surface.present(p_onscreen);
+        settle(&window);
+
+        outbound.borrow_mut().clear();
+        assert!(chat.commit_drop_paths(&[Path::new("/home/user/unfocused.png")], None));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropFiles {
+                target: DropTarget::Text(pos),
+                ..
+            })) if pos.window_id == PROMPT_WINDOW_ID
+                && pos.presentation_id == 902
+                && pos.row_index == 0
+                && pos.row_id == 1_152_921_504_606_846_980
+                && pos.utf16_offset == 1
         ));
     }
 
