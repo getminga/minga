@@ -2511,7 +2511,7 @@ defmodule MingaEditor.Mouse do
            state
        )
        when is_pid(buf) do
-    text = selection_text(buf, ms)
+    text = selection_text(state, buf, ms)
     maybe_copy_to_clipboard(state, text)
     state
   catch
@@ -2520,12 +2520,20 @@ defmodule MingaEditor.Mouse do
 
   defp auto_copy_selection(state), do: state
 
-  @spec selection_text(pid(), map()) :: String.t() | nil
-  defp selection_text(buf, %{visual_type: :char} = ms) do
-    Buffer.text_between_inclusive(buf, ms.visual_anchor, Buffer.cursor(buf))
+  @spec selection_text(EditorState.t(), pid(), map()) :: String.t() | nil
+  defp selection_text(state, buf, %{visual_type: :char} = ms) do
+    {from, to} =
+      MingaEditor.Commands.Visual.resolve_charwise_selection(
+        state,
+        buf,
+        ms.visual_anchor,
+        Buffer.cursor(buf)
+      )
+
+    Buffer.text_between_inclusive(buf, from, to)
   end
 
-  defp selection_text(buf, %{visual_type: :line} = ms) do
+  defp selection_text(_state, buf, %{visual_type: :line} = ms) do
     {a_line, _} = ms.visual_anchor
     {c_line, _} = Buffer.cursor(buf)
     Buffer.content_on_lines(buf, min(a_line, c_line), max(a_line, c_line))

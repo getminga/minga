@@ -40,7 +40,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     per inline object:
       start_col:        u16
       end_col:          u16
-      kind:             u8       (1=image)
+      kind:             u8       (1=image, 2=paste)
       object_id:        u32
       label_len:        u16
       label:            [label_len] UTF-8
@@ -1254,17 +1254,21 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   end
 
   @spec encode_inline_object(InlineObject.t(), atom()) :: binary()
-  defp encode_inline_object(%InlineObject{kind: :image} = object, command) do
+  defp encode_inline_object(%InlineObject{} = object, command) do
     command
     |> Writer.new()
     |> Writer.uint16(:inline_object_start_col, object.start_col)
     |> Writer.uint16(:inline_object_end_col, object.end_col)
-    |> Writer.uint8(:inline_object_kind, 1)
+    |> Writer.uint8(:inline_object_kind, encode_inline_object_kind(object.kind))
     |> Writer.uint32(:inline_object_id, object.object_id)
     |> Writer.string16(:inline_object_label, object.label)
     |> Writer.string16(:inline_object_accessibility_label, object.accessibility_label)
     |> Writer.finish()
   end
+
+  @spec encode_inline_object_kind(InlineObject.kind()) :: 1 | 2
+  defp encode_inline_object_kind(:image), do: 1
+  defp encode_inline_object_kind(:paste), do: 2
 
   @spec encode_row_type(Row.row_type()) :: non_neg_integer()
   defp encode_row_type(:normal), do: 0

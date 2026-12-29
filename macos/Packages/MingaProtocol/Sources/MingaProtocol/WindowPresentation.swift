@@ -153,10 +153,11 @@ public struct GUIHighlightSpan: Sendable, Equatable {
 
 /// An object a row draws in place of its text between two display columns.
 ///
-/// The row text still holds the object's label (`󰋩 [Image 1]` for an image), so wrapping and cursor columns are the BEAM's; the GUI draws a capsule over `startCol..<endCol`. `objectId` names the object in the BEAM's draft and goes back in `inline_object_action`.
+/// The row text still holds the object's label (`󰋩 [Image 1]` for an image, `󰆏 [pasted 12 lines]` for a collapsed paste), so wrapping and cursor columns are the BEAM's; the GUI draws a capsule over `startCol..<endCol`. `objectId` names the object in the BEAM's draft and goes back in `inline_object_action` for image markers.
 public struct GUIInlineObject: Sendable, Equatable {
     public enum Kind: UInt8, Sendable, Equatable {
         case image = 1
+        case paste = 2
     }
 
     public let startCol: UInt16

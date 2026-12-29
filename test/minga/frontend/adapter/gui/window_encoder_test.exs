@@ -684,6 +684,46 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
       assert decoded.inline_objects == []
     end
 
+    test "a collapsed paste inline object encodes wire kind 2 and round-trips through the decoder and HeadlessPort" do
+      paste = %InlineObject{
+        start_col: 0,
+        end_col: 19,
+        kind: :paste,
+        object_id: 0x10000,
+        label: "󰆏 [pasted 12 lines]",
+        accessibility_label: "Pasted 12 lines"
+      }
+
+      row = composer_row("󰆏 [pasted 12 lines]", [paste])
+      packet = window(rows: [row]) |> WindowEncoder.encode_window_content()
+      [decoded] = packet |> GUIWindowDecoder.decode() |> Map.fetch!(:rows)
+
+      assert decoded.inline_objects == [
+               %{
+                 start_col: 0,
+                 end_col: 19,
+                 kind: :paste,
+                 object_id: 0x10000,
+                 label: "󰆏 [pasted 12 lines]",
+                 accessibility_label: "Pasted 12 lines"
+               }
+             ]
+
+      port = start_supervised!({HeadlessPort, width: 80, height: 24})
+      assert :accepted = HeadlessPort.send_commands(port, [packet])
+
+      assert %{
+               rows: [
+                 %{
+                   text: "󰆏 [pasted 12 lines]",
+                   inline_objects: [
+                     %{kind: :paste, object_id: 0x10000, start_col: 0, end_col: 19}
+                   ]
+                 }
+               ]
+             } = HeadlessPort.window(port, 1)
+    end
+
     test "a full row in a rows delta carries its inline objects" do
       port = start_supervised!({HeadlessPort, width: 80, height: 24})
 

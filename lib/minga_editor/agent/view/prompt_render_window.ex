@@ -332,7 +332,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
             {filtered, updated_ctx}
           end
 
-        # An image marker draws as its label in the inline-object tint, the fold capsule's.
+        # Inline objects (image markers and collapsed pastes) draw with the fold capsule tint.
         ranges =
           if first.objects == [],
             do: ranges,
@@ -360,8 +360,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   defp build_visual_row(vl, display_row, at, editor_bg, token_ranges) do
     logical_idx = vl.logical_line
     display_text = vl.text
-    fg_color = rgb_to_int(if(vl.pill?, do: at.hint_fg, else: at.text_fg))
-    bg_color = if(vl.pill?, do: paste_pill_bg(editor_bg), else: rgb_to_int(editor_bg))
+    fg_color = rgb_to_int(at.text_fg)
+    bg_color = rgb_to_int(editor_bg)
     text_width = Unicode.display_width(display_text)
     row_start = vl.start_col
     row_end = vl.end_col
@@ -401,7 +401,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
       %InlineObject{
         start_col: object.start_col - row_start,
         end_col: object.end_col - row_start,
-        kind: :image,
+        kind: object.kind,
         object_id: object.object_id,
         label: object.label,
         accessibility_label: object.accessibility_label
@@ -706,6 +706,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   defp accessibility_cursor(model, projection, entries) do
     entry = elem(entries, model.cursor_row)
     {_line, byte} = projection.cursor
+    byte = PromptProjection.snap_paste_byte(entry.source_offset_map.source_text, byte)
     {entry.display_row, accessibility_offset(entry, byte, :start)}
   end
 
@@ -724,8 +725,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
             else: {projection.cursor, anchor}
 
         linewise? = Map.get(state, :visual_type) == :line
-        source = Enum.at(projection.lines, elem(to, 0))
-        end_exclusive = Unicode.next_grapheme_byte_offset(source, elem(to, 1))
+        {from, end_exclusive} = selection_source_bounds(from, to, projection.lines, linewise?)
 
         entries
         |> Tuple.to_list()
@@ -799,9 +799,10 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
           if linewise? do
             {{elem(from, 0), 0}, {elem(to, 0), byte_size(Enum.at(projection.lines, elem(to, 0)))}}
           else
-            {line, byte} = to
-            source = Enum.at(projection.lines, line)
-            {from, {line, Unicode.next_grapheme_byte_offset(source, byte)}}
+            {snapped_from, end_exclusive} =
+              selection_source_bounds(from, to, projection.lines, false)
+
+            {snapped_from, {elem(to, 0), end_exclusive}}
           end
 
         {from_row, from_col} = PromptProjection.position(projection, from)
@@ -826,26 +827,33 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
   defp build_selection(_, _, _, _), do: nil
 
+  # Snap character Visual bounds touching a collapsed paste so the highlight matches Visual commands.
+  @spec selection_source_bounds(
+          PromptProjection.position(),
+          PromptProjection.position(),
+          [String.t()],
+          boolean()
+        ) :: {PromptProjection.position(), non_neg_integer()}
+  defp selection_source_bounds(from, {to_line, to_byte}, lines, true) do
+    {from, Unicode.next_grapheme_byte_offset(Enum.at(lines, to_line, ""), to_byte)}
+  end
+
+  defp selection_source_bounds(from, to, lines, false) do
+    {snapped_from, {to_line, snapped_to_byte}} =
+      PromptProjection.characterwise_selection_bounds(lines, from, to)
+
+    end_exclusive =
+      Unicode.next_grapheme_byte_offset(Enum.at(lines, to_line, ""), snapped_to_byte)
+
+    {snapped_from, end_exclusive}
+  end
+
   @spec cursor_shape_for_mode(atom()) :: RenderWindow.cursor_shape()
   defp cursor_shape_for_mode(:insert), do: :beam
   defp cursor_shape_for_mode(:normal), do: :block
   defp cursor_shape_for_mode(:visual), do: :block
   defp cursor_shape_for_mode(:operator_pending), do: :underline
   defp cursor_shape_for_mode(_), do: :block
-
-  # Computes a subtle highlight background for paste pill indicators.
-  # Lightens the editor background the prompt sits on by blending toward white (~10%).
-  @spec paste_pill_bg(non_neg_integer()) :: non_neg_integer()
-  defp paste_pill_bg(editor_bg) do
-    r = Bitwise.band(Bitwise.bsr(editor_bg, 16), 0xFF)
-    g = Bitwise.band(Bitwise.bsr(editor_bg, 8), 0xFF)
-    b = Bitwise.band(editor_bg, 0xFF)
-    # Lighten by ~10%: blend 90% original + 10% white
-    r2 = min(r + div(255 - r, 10), 255)
-    g2 = min(g + div(255 - g, 10), 255)
-    b2 = min(b + div(255 - b, 10), 255)
-    Bitwise.bor(Bitwise.bor(Bitwise.bsl(r2, 16), Bitwise.bsl(g2, 8)), b2)
-  end
 
   # Convert a theme color integer to a 24-bit RGB integer.
   @spec rgb_to_int(non_neg_integer()) :: non_neg_integer()

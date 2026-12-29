@@ -499,6 +499,7 @@ defmodule MingaEditor.Frontend.Emit do
     live_ids =
       rows
       |> Enum.flat_map(& &1.inline_objects)
+      |> Enum.filter(&(&1.kind == :image))
       |> Enum.map(& &1.object_id)
       |> Enum.uniq()
       |> Enum.sort()
