@@ -82,7 +82,7 @@ defmodule Minga.Buffer.State do
             options: %{},
             explicit_options: MapSet.new(),
             swap: %SwapState{},
-            minga_waits: %MingaWaits{},
+            minga_waits: MingaWaits.new(),
             leases: %Leases{},
             auto_save_timer: nil,
             auto_save_token: nil,
