@@ -4320,9 +4320,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         dir
       )
 
+      now = DateTime.to_unix(~U[2026-12-27 12:00:00Z], :millisecond)
+
       state0 =
         MingaEditor.RenderPipeline.TestHelpers.base_state(content: "line 0\nline 1\nline 2\n")
-        |> SessionsSidebarWorkflow.open(config_dir: dir)
+        |> SessionsSidebarWorkflow.open(config_dir: dir, now: now)
 
       orig_win = state0.workspace.windows.active
       orig_buf = state0.workspace.buffers.active
@@ -4336,7 +4338,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       refute SessionsSidebarWorkflow.state(state0).previewed?
       assert {:buffer, ^orig_buf} = state0.workspace.windows.map[orig_win].content
 
-      moved = SessionsSidebarWorkflow.run(state0, :sessions_next, config_dir: dir)
+      moved = SessionsSidebarWorkflow.run(state0, :sessions_next, config_dir: dir, now: now)
       sidebar = SessionsSidebarWorkflow.state(moved)
       assert sidebar.focused?
       assert sidebar.previewed?
@@ -4471,10 +4473,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         dir
       )
 
+      now = DateTime.to_unix(~U[2026-12-27 12:00:00Z], :millisecond)
+
       state =
         MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
-        |> SessionsSidebarWorkflow.open(config_dir: dir)
-        |> SessionsSidebarWorkflow.run(:sessions_peek, config_dir: dir)
+        |> SessionsSidebarWorkflow.open(config_dir: dir, now: now)
+        |> SessionsSidebarWorkflow.run(:sessions_peek, config_dir: dir, now: now)
 
       assert {:ok,
               %MingaEditor.State.Conversation{session: nil, ui: %{chat_lifecycle: :unavailable}}} =
