@@ -55,8 +55,9 @@ defmodule MingaEditor.Shell.Traditional.Workflow do
     end
   end
 
+  @doc "Projects agent UI onto the active workspace and conversation without re-binding drafts."
   @spec project_agent_ui(EditorState.t(), UIState.t()) :: EditorState.t()
-  defp project_agent_ui(state, ui) do
+  def project_agent_ui(%EditorState{} = state, %UIState{} = ui) do
     state = Conversations.put_ui(state, state.last_conversation, ui)
     %{state | workspace: SessionState.set_agent_ui(state.workspace, ui)}
   end

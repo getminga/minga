@@ -4676,9 +4676,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert {:ok, driver, _attached} =
                SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row)
 
-      Attachment.commit(driver)
       endpoint = driver.pid
-      assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
 
       %{connection: connection} = Session.editor_snapshot(session)
       buffer = start_supervised!({Buffer, content: ""}, id: {:remote_img_buf, record})
@@ -4702,9 +4700,12 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         |> UIState.attach_prompt_buffer(buffer)
         |> UIState.project_connection(connection)
 
+      # Open with the uncommitted driver installed: draft_save starts nil; dropping image 1 holds it
+      # and Workflow.install_agent_ui triggers DraftWorkflow.bind/1 BEFORE :remote_agent_authority_ready
+      # arrives, so the initial :read answers {:error, :not_driver}.
       state =
         record
-        |> state_with_remote(session, ui, nil)
+        |> state_with_remote(session, ui, driver)
         |> Map.put(:effect_scheduler, scheduler)
         |> Map.put(:frontend, %MingaEditor.State.Frontend{
           port_manager: frontend_port,
@@ -4716,10 +4717,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
       assert state.workspace.agent_ui.draft_save == nil
 
-      # Install the connected driver before driver_reattached binds draft_save.
-      state = Conversations.update(state, record, &Conversation.set_remote_driver(&1, driver))
-
-      # 1. Drop a local file while draft_save is still nil awaiting driver_reattached: it holds cleanly.
+      # 1a. Drop a local file while draft_save is nil; bind/1 fires pre-authority :read and gets {:error, :not_driver}.
       local_png = Path.join(dir, "local_only_shot.png")
       File.write!(local_png, @png_bytes)
 
@@ -4731,45 +4729,32 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       refute :erpc.call(server, File, :exists?, [local_png])
 
       state = ImageAttach.read(state, attempt1, results1)
+
+      assert %DraftSave{request: {:loading, pre_auth_ref, _}} =
+               state.workspace.agent_ui.draft_save
+
       assert [_] = state.workspace.agent_ui.panel.held_image_attaches
       op_drop_result = Opcodes.gui_drop_result()
       refute_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>>]}, 50
 
-      # Workflow.install_agent_ui triggers DraftWorkflow.bind once driver is present; handle the bound read or driver_reattached read.
-      {read_ref, {:ok, 0, nil}} =
-        case state.workspace.agent_ui.draft_save do
-          nil ->
-            state = DraftWorkflow.driver_reattached(state, session)
-            send(self(), {:bound_state, state})
-            receive_draft(session, record, record)
-
-          %DraftSave{} ->
-            send(self(), {:bound_state, state})
-            receive_draft(session, record, record)
-        end
-
-      assert_receive {:bound_state, state}
-      state = DraftWorkflow.handle_result(state, session, record, record, read_ref, {:ok, 0, nil})
-
-      assert_receive {:composer_images_read, held_attempt, held_results}
-      state = ImageAttach.read(state, held_attempt, held_results)
-      assert state.workspace.agent_ui.panel.held_image_attaches == []
-
-      {attach1_ref, {:ok, 1, {:images, [{oid1, img1}]}} = attach1_reply} =
-        receive_draft(session, record, record)
+      {^pre_auth_ref, {:error, :not_driver}} = receive_draft(session, record, record)
 
       state =
-        DraftWorkflow.handle_result(state, session, record, record, attach1_ref, attach1_reply)
+        DraftWorkflow.handle_result(
+          state,
+          session,
+          record,
+          record,
+          pre_auth_ref,
+          {:error, :not_driver}
+        )
 
-      assert {:ok, ^img1} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid1)
-      assert Buffer.content(buffer) =~ DraftImages.marker(oid1)
-      assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res1]}
-      assert res1 =~ "Attached local_only_shot.png as Image 1"
+      # Pre-authority :not_driver transitions to {:awaiting_authority, _} and keeps holding the drop.
+      assert %DraftSave{request: {:awaiting_authority, _}} = state.workspace.agent_ui.draft_save
+      assert [_] = state.workspace.agent_ui.panel.held_image_attaches
+      refute_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>>]}, 50
 
-      # Confirm the bytes live in the remote session's artifact store.
-      assert {:ok, @png_bytes} = SessionClient.read_image_bytes(session, img1.reference, driver)
-
-      # 2. Drop raw image data (no file on disk at all) onto the connected remote composer.
+      # 1b. Dropping another image while in {:awaiting_authority, _} also holds without spinning :read.
       raw_payload = %{
         media_type: "image/jpeg",
         suggested_name: "browser_clip.jpg",
@@ -4780,6 +4765,44 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       state = ImageAttach.drop_data(state, 102, raw_payload, :cursor)
       assert_receive {:composer_images_read, attempt2, results2}
       state = ImageAttach.read(state, attempt2, results2)
+      assert [_, _] = state.workspace.agent_ui.panel.held_image_attaches
+      assert %DraftSave{request: {:awaiting_authority, _}} = state.workspace.agent_ui.draft_save
+      refute_receive {:remote_result, _, {:draft, ^session, ^record, _, _}, _}, 50
+      refute_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>>]}, 50
+
+      # 1c. Now commit the driver so :remote_agent_authority_ready arrives and driver_reattached binds.
+      Attachment.commit(driver)
+      assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
+
+      state = DraftWorkflow.driver_reattached(state, session)
+      {read_ref, {:ok, 0, nil}} = receive_draft(session, record, record)
+      state = DraftWorkflow.handle_result(state, session, record, record, read_ref, {:ok, 0, nil})
+
+      # Both held drops drain in order and upload to the remote store.
+      assert_receive {:composer_images_read, held_attempt1, held_results1}
+      assert_receive {:composer_images_read, held_attempt2, held_results2}
+      state = ImageAttach.read(state, held_attempt1, held_results1)
+      assert state.workspace.agent_ui.panel.held_image_attaches == []
+
+      {attach1_ref, {:ok, 1, {:images, [{oid1, img1}]}} = attach1_reply} =
+        receive_draft(session, record, record)
+
+      # Second held drop arrives while first attach is in flight and re-holds until attach1 settles.
+      state = ImageAttach.read(state, held_attempt2, held_results2)
+      assert [_] = state.workspace.agent_ui.panel.held_image_attaches
+
+      state =
+        DraftWorkflow.handle_result(state, session, record, record, attach1_ref, attach1_reply)
+
+      assert {:ok, ^img1} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid1)
+      assert Buffer.content(buffer) =~ DraftImages.marker(oid1)
+      assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res1]}
+      assert res1 =~ "Attached local_only_shot.png as Image 1"
+      assert {:ok, @png_bytes} = SessionClient.read_image_bytes(session, img1.reference, driver)
+
+      assert_receive {:composer_images_read, held_attempt2_retry, held_results2_retry}
+      state = ImageAttach.read(state, held_attempt2_retry, held_results2_retry)
+      assert state.workspace.agent_ui.panel.held_image_attaches == []
 
       {attach2_ref, {:ok, 2, {:images, [{oid2, img2}]}} = attach2_reply} =
         receive_draft(session, record, record)
@@ -4793,6 +4816,73 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert {:ok, @jpeg_bytes} = SessionClient.read_image_bytes(session, img2.reference, driver)
       assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res2]}
       assert res2 =~ "Attached browser_clip.jpg as Image 2"
+
+      # 1d. A genuine post-authority load failure transitions to :load_failed and refuses held drops once.
+      fail_ref = make_ref()
+      fail_marker = Buffer.inspection_marker(buffer)
+
+      fail_save =
+        DraftSave.loading({session, record}, buffer, fail_ref, fail_marker)
+
+      fail_ui =
+        state.workspace.agent_ui
+        |> UIState.project_draft_save(fail_save)
+
+      fail_state = MingaEditor.Shell.Traditional.Workflow.project_agent_ui(state, fail_ui)
+      fail_state = ImageAttach.drop_data(fail_state, 199, raw_payload, :cursor)
+      assert_receive {:composer_images_read, fail_attempt, fail_results}
+      fail_state = ImageAttach.read(fail_state, fail_attempt, fail_results)
+      assert [_] = fail_state.workspace.agent_ui.panel.held_image_attaches
+
+      fail_state =
+        DraftWorkflow.handle_result(
+          fail_state,
+          session,
+          record,
+          record,
+          fail_ref,
+          {:error, {:remote_unavailable, :timeout}}
+        )
+
+      assert %DraftSave{request: {:load_failed, _}} = fail_state.workspace.agent_ui.draft_save
+      assert_receive {:composer_images_read, refused_attempt, refused_results}
+      fail_state = ImageAttach.read(fail_state, refused_attempt, refused_results)
+      assert fail_state.workspace.agent_ui.panel.held_image_attaches == []
+      assert Buffer.local_mark(buffer, refused_attempt.mark) == :unset
+
+      assert_receive {:frontend_commands, ^frontend_port,
+                      [<<^op_drop_result, _::binary>> = fail_res]}
+
+      assert fail_res =~ "the composer is not ready to save attachments. Try again in a moment"
+      refute_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>>]}, 50
+
+      # 1e. If driver_reattached cannot start a load while {:awaiting_authority, _}, held drops flush immediately.
+      await_save = %DraftSave{
+        target: {session, record},
+        buffer: buffer,
+        request: {:awaiting_authority, fail_marker}
+      }
+
+      await_ui = UIState.project_draft_save(state.workspace.agent_ui, await_save)
+      await_state = MingaEditor.Shell.Traditional.Workflow.project_agent_ui(state, await_ui)
+      await_state = ImageAttach.drop_data(await_state, 200, raw_payload, :cursor)
+      assert_receive {:composer_images_read, await_attempt, await_results}
+      await_state = ImageAttach.read(await_state, await_attempt, await_results)
+      assert [_] = await_state.workspace.agent_ui.panel.held_image_attaches
+
+      flushed_await =
+        await_state
+        |> Map.put(:effect_scheduler, nil)
+        |> DraftWorkflow.driver_reattached(session)
+
+      assert flushed_await.workspace.agent_ui.panel.held_image_attaches == []
+      assert Buffer.local_mark(buffer, await_attempt.mark) == :unset
+
+      assert_receive {:frontend_commands, ^frontend_port,
+                      [<<^op_drop_result, _::binary>> = await_res]}
+
+      assert await_res =~ "the composer is not ready to save attachments. Try again in a moment"
+      refute_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>>]}, 50
 
       # 3. Paste a local image path onto the connected remote composer.
       local_webp = Path.join(dir, "pasted_diagram.webp")

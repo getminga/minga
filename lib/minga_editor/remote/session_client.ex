@@ -683,10 +683,12 @@ defmodule MingaEditor.Remote.SessionClient do
 
   def read_image_bytes(remote_pid, %Reference{} = reference, driver) when is_pid(remote_pid) do
     with :ok <- verify_driver_session(driver, remote_pid),
+         :ok <- verify_node_connected(node(remote_pid)),
          target = target(driver, remote_pid),
          :ok <- Minga.Distribution.Work.authorize(target),
          {:ok, session_id, token} <- image_read_credentials(remote_pid, driver),
-         :ok <- Minga.Distribution.Work.authorize(target) do
+         :ok <- Minga.Distribution.Work.authorize(target),
+         :ok <- verify_node_connected(node(remote_pid)) do
       erpc(
         node(remote_pid),
         :read_image_bytes,
@@ -697,6 +699,13 @@ defmodule MingaEditor.Remote.SessionClient do
   end
 
   def read_image_bytes(_remote_pid, _reference, _driver), do: {:error, :invalid_image_reference}
+
+  @spec verify_node_connected(node()) :: :ok | {:error, :destination_changed}
+  defp verify_node_connected(remote_node) do
+    if remote_node == node() or remote_node in Node.list(:connected),
+      do: :ok,
+      else: {:error, :destination_changed}
+  end
 
   @spec verify_driver_session(Attachment.t() | nil, pid()) ::
           :ok | {:error, :stale_target | :destination_changed}

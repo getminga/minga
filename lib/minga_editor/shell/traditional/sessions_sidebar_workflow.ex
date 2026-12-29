@@ -1876,6 +1876,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       case Conversations.fetch(acc, id) do
         {:ok, %Conversation{session: nil}} ->
           acc
+          |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(id, :not_ready)
           |> ConversationWorkflow.close_conversation(id)
           |> Conversations.close(id)
 
@@ -2171,7 +2172,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         case Conversations.fetch(editor, id) do
           {:ok, %Conversation{project_root: conv_root}}
           when conv_root != installed_root.path ->
-            Conversations.close(editor, id)
+            editor
+            |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(id, :not_ready)
+            |> Conversations.close(id)
 
           {:ok, _conv} ->
             Conversations.update(editor, id, &Conversation.set_read_only_peek(&1, nil))
@@ -2387,6 +2390,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp detach_deleted_conversation(editor, id, live_pids) do
     editor =
       editor
+      |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(id, :not_ready)
       |> ConversationWorkflow.close_conversation(id)
       |> Conversations.close(id)
       |> update(fn sidebar ->

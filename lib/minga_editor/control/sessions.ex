@@ -1051,8 +1051,13 @@ defmodule MingaEditor.Control.Sessions do
       end
 
     case Windows.find_conversation(state.workspace.windows, session_id) do
-      nil -> Conversations.close(state, session_id)
-      _shown -> state
+      nil ->
+        state
+        |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(session_id, :not_ready)
+        |> Conversations.close(session_id)
+
+      _shown ->
+        state
     end
   end
 

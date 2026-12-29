@@ -265,6 +265,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
       token ->
         if untouched_start?(state, id) do
           state
+          |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(id, :not_ready)
           |> Conversations.close(id)
           |> release_live(id, token)
         else
