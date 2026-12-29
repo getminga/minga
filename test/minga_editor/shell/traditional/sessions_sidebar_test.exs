@@ -97,6 +97,83 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     MingaEditor.Agent.PendingApproval.new(pid, public)
   end
 
+  test "retained remote rows qualify their activity without moving local selection or changing order",
+       ctx do
+    now = 1_700_000_000_000
+    saved = [%{id: "local", title: "Local work", last_message_at: now - 30_000, archived?: false}]
+    opts = [saved_sessions: saved, now: now]
+
+    failure = %{
+      server_name: "other",
+      session_id: "failed",
+      pid: self(),
+      token: "available",
+      phase: :ready,
+      details: {:available, %{title: "Failed task", status: :failed, last_message_at: now}}
+    }
+
+    rows = [
+      %{
+        server_name: "studio",
+        session_id: "older",
+        pid: self(),
+        token: nil,
+        details:
+          {:available, %{title: "Older", status: :tool_executing, last_message_at: now - 60_000}}
+      },
+      %{
+        server_name: "studio",
+        session_id: "undated",
+        pid: self(),
+        token: nil,
+        details: {:available, %{title: "Undated", status: :thinking}}
+      }
+    ]
+
+    snapshot = fn phase ->
+      studio = Enum.map(rows, &Map.put(&1, :phase, phase))
+      Keyword.put(opts, :remote_sessions, [failure | studio])
+    end
+
+    ready = snapshot.(:ready)
+    state = editor_state(ctx)
+    all = SessionsSidebarWorkflow.open(state, [selected_key: "session:local"] ++ ready)
+
+    active =
+      state
+      |> SessionsSidebarWorkflow.open([selected_key: "remote:studio:older"] ++ ready)
+      |> SessionsSidebarWorkflow.run(:sessions_next_scope, ready)
+
+    assert SessionsSidebarWorkflow.state(active).scope == :active
+
+    for {opened, selected} <- [{all, "Local work"}, {active, "Older"}] do
+      live = SessionsSidebarBuilder.build_for_editor(opened, true, ready)
+      assert live.status == :working
+      assert [%{glyph: :working}, %{glyph: :working}, %{glyph: :failed} | _] = live.rows
+      assert %{value: "3"} = Enum.find(live.controls, &(&1.action_id == "scope_active"))
+
+      for phase <- [:pending, :stale] do
+        refreshed =
+          SessionsSidebarWorkflow.refresh_after_conversation_change(opened, snapshot.(phase))
+
+        list = SessionsSidebarBuilder.build_for_editor(refreshed, true, opts)
+        assert is_nil(list.banner)
+        assert list.status == :ready
+        assert list.selected_id == live.selected_id
+        assert %{title: ^selected} = Enum.find(list.rows, &(&1.id == list.selected_id))
+        assert %{value: "3"} = Enum.find(list.controls, &(&1.action_id == "scope_active"))
+        assert Enum.map(list.rows, &{&1.id, &1.title}) == Enum.map(live.rows, &{&1.id, &1.title})
+        assert %{title: "Failed task", glyph: :failed} = Enum.at(list.rows, 2)
+
+        for row <- Enum.take(list.rows, 2) do
+          assert %{glyph: :agent_session, subtitle: "on studio", meta: "Last known"} = row
+          assert band(row.flags, StructuredList.row_tinted()) == 0
+          assert band(row.flags, StructuredList.row_edge_mark()) == 0
+        end
+      end
+    end
+  end
+
   test "SPC a l toggles and focuses the Sessions sidebar via BuiltinSurfaces", ctx do
     state0 = editor_state(ctx)
     table = Sidebar.table_for(state0)

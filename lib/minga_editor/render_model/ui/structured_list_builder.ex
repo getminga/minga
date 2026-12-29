@@ -710,11 +710,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp host_probe(%{status: :upgrading} = entry, _), do: entry
 
   defp host_probe(entry, :pending),
-    do: %{entry | glyph: :working, tone: :muted, meta: "Checking status…"}
+    do: %{entry | glyph: :working, tone: :muted, meta: entry.meta <> " · Checking status…"}
 
   defp host_probe(entry, :unavailable) do
     message = if entry.version, do: "Last known status", else: "Status unavailable"
-    %{entry | glyph: :failed, tone: :error, meta: "Online · " <> message}
+    %{entry | meta: entry.meta <> " · " <> message}
   end
 
   defp hosts_summary(%{lookup: request}, 0, _, _) when is_integer(request),

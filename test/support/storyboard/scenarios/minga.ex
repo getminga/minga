@@ -600,8 +600,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                 assert sidebar.banner.message == message
                 assert Enum.any?(sidebar.rows, &(&1.title == @waiting_goal))
 
-                assert Enum.any?(sidebar.rows, &(&1.title == "Review search indexing")) ==
-                         (phase == :stale)
+                remote = Enum.find(sidebar.rows, &(&1.title == "Review search indexing"))
+
+                if phase == :stale do
+                  assert %{glyph: :agent_session, subtitle: "on studio", meta: "Last known"} =
+                           remote
+                else
+                  assert is_nil(remote)
+                end
 
                 model
               end
@@ -630,9 +636,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                 assert model.picker_title == "Remote files"
 
                 if phase == :stale do
-                  assert [first, second] = model.ui.picker.items
-                  assert first.status == "Last known"
-                  assert second.status == "Last known"
+                  assert [
+                           %{status: "Last known", status_tone: :neutral},
+                           %{status: "Last known", status_tone: :neutral}
+                         ] = model.ui.picker.items
                 else
                   assert Model.picker_empty_title(model) == empty
                 end

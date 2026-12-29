@@ -45,6 +45,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           optional(:legacy_import?) => boolean(),
           optional(:draft_only?) => boolean(),
           optional(:remote_unattached?) => boolean(),
+          optional(:remote_list_state) => state_kind(),
           optional(:remote_server) => String.t() | nil,
           optional(:remote_token) => String.t() | nil,
           optional(:destination) => Minga.Distribution.ConnectionManager.destination() | nil,
@@ -268,7 +269,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     needs_you_count = Enum.count(all_sessions, &(&1.state == :needs_you and not &1.archived?))
     failed_count = Enum.count(all_sessions, &(&1.state == :failed and not &1.archived?))
     working_count = Enum.count(all_sessions, &(&1.state == :working and not &1.archived?))
-    active_count = Enum.count(all_sessions, &(active_state?(&1.state) and not &1.archived?))
+    active_count = Enum.count(all_sessions, &active_entry?/1)
 
     filtered =
       all_sessions
@@ -1113,7 +1114,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     children_by_parent = Enum.group_by(subagents, & &1.parent_key)
 
     {attention, rest} = Enum.split_with(roots, &(&1.bucket == :attention))
-    sorted_attention = Enum.sort_by(attention, fn e -> {urgency_rank(e.state), -e.sort_at} end)
+
+    sorted_attention =
+      Enum.sort_by(attention, fn e -> {urgency_rank(list_state(e)), -e.sort_at} end)
 
     attention_rows = expand_subagents(sorted_attention, children_by_parent, sidebar)
 
@@ -1289,8 +1292,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec filter_scope([row_entry()], SessionsSidebar.scope()) :: [row_entry()]
   defp filter_scope(entries, :all), do: Enum.reject(entries, & &1.archived?)
 
-  defp filter_scope(entries, :active),
-    do: Enum.filter(entries, &(active_state?(&1.state) and not &1.archived?))
+  defp filter_scope(entries, :active), do: Enum.filter(entries, &active_entry?/1)
 
   defp filter_scope(entries, :archived), do: Enum.filter(entries, & &1.archived?)
 
@@ -1327,8 +1329,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp fuzzy_subsequence?([_other | hay_rest], needle),
     do: fuzzy_subsequence?(hay_rest, needle)
 
-  @spec active_state?(state_kind()) :: boolean()
-  defp active_state?(state), do: state in [:needs_you, :working, :failed, :waiting]
+  # Membership and ordering reflect the last listing, not a claim that cached work is still live.
+  @spec list_state(row_entry()) :: state_kind()
+  defp list_state(%{remote_list_state: state}), do: state
+  defp list_state(entry), do: entry.state
+
+  @spec active_entry?(row_entry()) :: boolean()
+  defp active_entry?(entry),
+    do: not entry.archived? and list_state(entry) in [:needs_you, :working, :failed, :waiting]
 
   @spec urgency_rank(state_kind()) :: non_neg_integer()
   defp urgency_rank(:needs_you), do: 0
@@ -1661,6 +1669,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     {title, subtitle, state_kind, sort_at} =
       remote_entry_facts(server_name, session_id, details, now)
 
+    retained? = Map.get(remote, :phase) in [:pending, :stale]
+
     %{
       key: "remote:#{server_name}:#{session_id}",
       kind: :session,
@@ -1676,7 +1686,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       remote_token: token,
       destination: Map.get(remote, :destination),
       search_text: "#{server_name} #{session_id}",
-      state: state_kind,
+      state: if(retained?, do: :idle, else: state_kind),
+      remote_list_state: state_kind,
       session_id: session_id,
       pid: remote_pid,
       approval: nil,
@@ -1687,7 +1698,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       depth: 0,
       subtitle: subtitle,
       detail: "",
-      meta: relative_time(sort_at, now),
+      meta: if(retained?, do: "Last known", else: relative_time(sort_at, now)),
       icon: "server.rack",
       bucket: time_bucket(state_kind, sort_at, now),
       sort_at: sort_at

@@ -623,7 +623,10 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
 
       assert {"↩", "open"} in model.(item).hints
 
-      for phase <- [:pending, :unavailable] do
+      for {phase, tone, label} <- [
+            {:pending, :checking, "Refreshing"},
+            {:unavailable, :neutral, "Last known"}
+          ] do
         context = Map.merge(listing, %{phase: phase, items: [item]})
 
         ui =
@@ -631,7 +634,9 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
           |> PickerContext.with_picker_context(context)
 
         [retained] = RemoteFileSource.candidates(ui)
-        refute {"↩", "open"} in model.(retained).hints
+        picker = model.(retained)
+        assert [%{status: ^label, status_tone: ^tone}] = picker.items
+        refute {"↩", "open"} in picker.hints
         assert {:reject, _} = RemoteFileSource.selection_disposition(retained, context)
         assert {:reject, _} = RemoteFileSource.selection_disposition(retained, ready)
         assert {:reject, _} = RemoteFileSource.selection_disposition(item, ready)

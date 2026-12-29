@@ -36,6 +36,35 @@ def modeline_hosts(mode="NORMAL", file="chrome_state.ex", minga=None, problem=No
 
 
 # ===== 1. Batch10_minga_hosts: *minga-hosts* drawer (SPC a h)
+def hosts_panel(body, height, *, empty=False, typing=False):
+    groups = ""
+    actions = '<span>Refresh <kbd>R</kbd></span><span>× close <kbd>q</kbd></span>'
+    if typing:
+        groups = ('<span style="color:#6cb8f5;border:1px solid #6cb8f5">All (4)</span>'
+                  '<span>Upgrade Required (0)</span><span>Connected (1)</span>')
+        actions = '<span>Refresh</span><span>× close</span><kbd>↩</kbd> finish <kbd>esc</kbd> clear'
+    elif empty:
+        groups = '0 hosts'
+    else:
+        actions = '<span>Filter <kbd>/</kbd></span>' + actions + '<kbd>j/k</kbd> move <kbd>c</kbd> Connect'
+    return f'''<div style="flex:none;height:{height}px;background:#23242a;border-top:1px solid #5b9bd5;display:flex;flex-direction:column">
+<style>.hosts-head{{height:42px;display:flex;align-items:center;gap:10px;padding:0 16px;font-size:12px;color:#c9c7c2;border-bottom:1px solid #414559}}
+.hosts-head b{{color:#ecebe8;font-size:13px}}.hosts-head span{{border-radius:6px;padding:5px 8px;background:#30323b}}.hosts-head kbd{{font:11px ui-monospace,monospace}}.hosts-head span kbd{{color:#6cb8f5}}</style>
+<div class="hosts-head"><b>Remote Hosts</b>{groups}<div style="flex:1"></div>{actions}</div>
+<div style="flex:1;min-height:0;position:relative">{body}</div></div>'''
+
+
+def host_row(name, mark, status, *actions, selected=False):
+    edge = f"box-shadow:inset 2px 0 {R}" if mark == "Failed" else ""
+    if selected:
+        edge = "box-shadow:inset 2px 0 #6cb8f5;background:rgba(108,184,245,0.12)"
+    controls = "".join(f'<span style="color:#c9c7c2">{action}</span>' for action in actions)
+    return (f'<div style="display:flex;align-items:center;padding:9px 16px;gap:14px;{edge}">'
+            f'{st_host(mark)}<b style="width:160px">{name}</b>'
+            f'<span style="flex:1;color:#a5a39e">minga@{name}.example</span>'
+            f'<span style="color:{R if mark == "Failed" else GR}">{status}</span>{controls}</div>')
+
+
 def gen_hosts_drawer():
     hosts = [
         ("build", "Offline", "c", "Connect"),
@@ -43,33 +72,41 @@ def gen_hosts_drawer():
         ("studio", "Online", "d", "Disconnect"),
         ("basement", "Failed · Check the address and retry.", "r", "Retry"),
     ]
-    hints = " &nbsp; ".join([hint("R", "Refresh"), hint("q", "close"), hint("j/k", "move"), hint("c", "Connect")])
-    rows = ""
+    rows = "".join([
+        host_row("studio", "Online", "Online · Status unavailable", "d Disconnect", "m Messages", "s Start Agent"),
+        host_row("basement", "Failed", "Failed · Check the address, server and cookie.", "r Retry"),
+        host_row("build", "Offline", "Offline", "c Connect", selected=True),
+        host_row("notebook", "Working", "Connecting", "p Cancel"),
+    ])
+    panel = hosts_panel(rows, 205)
+    mac = macwin(editor_area(code(3, minga="none", dim=True)) + panel + modeline_hosts(), h=320)
+    variants = (f'<span style="float:right;display:flex;align-items:center;gap:8px">'
+                f'{st_host("Working")} Online · Checking status…　　 {st_host("Online")} Online · Last known status</span>')
+    query = ('<div style="color:#ecebe8;margin:5px 16px;padding:4px 8px;background:#141519;'
+             'border:1px solid #6cb8f5;border-radius:6px;font-size:13px"><span style="float:right">×</span>book</div>')
+    mac += ('<div class="lab" style="margin-top:12px"><b>Filter active · /</b>　Return keeps the filter and moves to the results. '
+            'Esc clears the query. While typing, letters go to the field, not to host actions.</div>')
+    mac += hosts_panel(query + host_row("notebook", "Working", "Connecting", "Cancel"), 118, typing=True)
     g = G.Grid(128, 20)
     tcode(g, 19, minga="none", dim=True)
     d = G.Grid(118, 12, bg=G.SURF)
     d.box(0, 0, 12, 118, G.FOCUS, G.SURF, title=[("Remote Hosts", G.TXT, "b")],
-          bottom=[("R", G.TXT), (" Refresh  ", G.DIM), ("q", G.TXT), (" close", G.DIM)])
+          bottom=[("/", G.TXT), (" Filter  ", G.DIM), ("R", G.TXT), (" Refresh  ", G.DIM), ("q", G.TXT), (" close", G.DIM)])
     for n, (name, status, key, action) in enumerate(hosts):
         endpoint = "minga@" + name + ".example"
-        bg = "background:#263444" if n == 0 else ""
-        rows += (f'<div style="display:flex;align-items:center;padding:9px 17px;{bg}">'
-                 f'<b style="width:190px">{name}</b><span style="flex:1;color:#a5a39e">{endpoint}</span>'
-                 f'<span style="margin-right:24px">{status}</span>{k(key, action, "#c9c7c2")}</div>')
         d.segs(2+n*2, 4, [(f"{name:<18} {endpoint:<32} {status:<40}", G.TXT), (f"{key} {action}", G.BLUE)])
-    drw = drawer(("", "Remote Hosts"), "", hints, rows, h=234, focus=True)
-    mac = macwin(editor_area(code(7, minga="none", dim=True)) + drw + modeline_hosts(), h=425)
     g.blit(d, 4, 5); g.shadow(4, 5, 12, 118)
     tmode(g, 19, "NORMAL", [(" Remote Hosts ", G.TXT, "#30313a", "b")], right=" 1:1 ")
     tui = tterm(g, "TUI: Remote Hosts drawer", "same selected host and keys")
 
     write("Batch10_minga_hosts.dc.html", board(
         "Batch 10: *minga-hosts* drawer",
-        ("macOS · SPC a h", "Remote Hosts: select a destination, then connect. Closing the drawer never connects."),
+        ("macOS and GTK · SPC a h", variants + "Remote Hosts: select a destination, then connect. Closing the drawer never connects."),
         mac,
         ("TUI · SPC a h", "same layout on a cell grid"),
         tui,
-        [("c", "Connect"), ("p", "Cancel"), ("r", "Retry"), ("d", "Disconnect"), ("q / esc", "Close")],
+        [("/", "Filter"), ("R", "Refresh"), ("c", "Connect"), ("p", "Cancel"), ("r", "Retry"),
+         ("d", "Disconnect"), ("m", "Messages"), ("s", "Start Agent"), ("q / esc", "Close")],
         "Disconnect leaves work running on the server.",
     ))
 
@@ -81,8 +118,7 @@ def gen_hosts_empty():
         "Run minga remote setup user@host in a terminal, then refresh.",
         [("r", "Retry")],
     )
-    hints = " &nbsp; ".join([hint("R", "Refresh"), hint("q", "close")])
-    drw = drawer(("*minga-hosts*", "Remote Hosts"), '<span style="color:#7a7c85;font-size:11.5px">0 hosts</span>', hints, es, h=176, focus=True)
+    drw = hosts_panel(es, 176, empty=True)
 
     ml = modeline_hosts(file="chrome_state.ex", minga=None, problem=None)
     mac = macwin(editor_area(code(7, minga="none", dim=True)) + drw + ml, h=398)
@@ -104,7 +140,7 @@ def gen_hosts_empty():
     tui = tterm(g, "TUI: empty state", "same setup guidance")
     write("Batch10_minga_hosts_empty.dc.html", board(
         "Batch 10: Remote Hosts empty state",
-        ("macOS · Empty state", "Set up a host in a terminal, then refresh."), mac,
+        ("macOS and GTK · Empty state", "Set up a host in a terminal, then refresh."), mac,
         ("TUI · Empty state", "same setup guidance"), tui,
         [("r / ↩", "Read the registry again"), ("q / esc", "Close")],
         "A registry error gives recovery steps instead of claiming the list is empty.",

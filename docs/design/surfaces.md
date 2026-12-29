@@ -359,9 +359,16 @@ A restored remote conversation shows the disconnected notice in `Chrome_Chat_Dis
 
 `SPC a h` opens Remote Hosts as a bottom drawer. Show the registered name, destination, status and action together. Move the selection with `j/k`; `R` refreshes the list. Disconnect leaves remote work running. Healthy or offline hosts never add a permanent pill to the resting modeline.
 
+- **Status checks:** Keep the connection and the check separate. An online host can say “Checking status…”, “Status unavailable” or “Last known status”. When a check fails, keep the host’s online mark or its existing upgrade warning. Reserve the failed connection mark and Retry for a failed connection.
+- **Header:** Show Filter `/` when there are hosts, then Refresh `R`, close `q` and the movement and selected action hints. Leave the row actions off hosts retained during a registry refresh or after a failed read.
+- **Filtering:** Choose Filter or press `/`. The header shows All, Upgrade Required and Connected with counts. Focus the full-width query field below it, not the first match. Keep clickable controls but hide inactive shortcuts, including row keys. Return finishes typing and keeps the results. Esc clears the query before it closes the drawer. Hide all drawer shortcuts when the editor has focus.
 - **Empty state:** “No remote hosts configured.”, instructions to run `minga remote setup user@host` in a terminal and Retry `r`. `q` or `Esc` returns focus without connecting.
 - **Registry error:** show the reason and recovery step, with Retry `r`. Never echo a registry entry or cookie.
-- **Boards:** `Batch10_minga_hosts`, `Batch10_minga_hosts_empty` and `Chrome_Chat_Disconnected`. `Batch10_minga_hosts_tasks` covers remote task attribution separately.
+- **Boards:** `Batch10_minga_hosts`, `Batch10_minga_hosts_empty`, `Remote_Operation_States` and `Chrome_Chat_Disconnected`. `Batch10_minga_hosts_tasks` covers remote task attribution separately.
+
+Sessions keeps the host, position and Active membership of each retained row, even if a preview replaces the status banner. Show a session mark and “Last known” instead of an activity time or a live Working orbit.
+
+Remote files keeps the picker’s query field. With no rows, put `esc` close in the header instead of a count. The body distinguishes a check in progress, an empty result and a host that did not reply. With rows, show the count in the header and the available actions below the results. A retained path gets a neutral “Last known” label, not a file error or an Open action.
 
 ## Notifications and background
 
@@ -390,6 +397,8 @@ The board is `Batch3_errors_notice`; `Batch3_errors_lsp_failed`, `Batch3_errors_
 - **Crash notices name what restarted.** After a supervised restart the frontend reconnects with your work still on screen, then says what restarted: "Minga's session restarted after a crash; your files and tasks are intact.", or the editor core. The BEAM reports which supervised part restarted.
 
 ## Quitting
+
+While a remote save is pending, the minibuffer shows “Saving remote changes…” above one action, Cancel quit `esc`. Cancel keeps the editor open. It cannot recall a write the server may have received.
 
 `SPC q q` or ⌘Q quits at once when nothing is at stake. Otherwise a minibuffer prompt lists what is at stake ("2 unsaved files · Minga is editing chrome_state.ex") and offers `s` save all and quit, `d` discard and quit, `esc` cancel: explicit keys, no y/n ambiguity. Quitting never discards Minga's unreviewed changes: `d` drops only your unsaved edits, and Minga's work waits for review next time. The one exception is `:q!` (and `:qa!`), which gives Minga's unreviewed changes up as Vim's force quit gives up edits; when `:q!` asks because other files are unsaved or Minga is working, its prompt says the task's changes are discarded, and it neither counts nor saves the file you gave up. The farewell is one line, "Ciao.", shown in the modeline as the macOS window fades, which starts as soon as the editor core approves the quit rather than after it has exited, and printed after the TUI restores the terminal so it stays in scrollback.
 

@@ -306,17 +306,52 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     state = open_drawer(ctx, [a, b]) |> HostsDrawerWorkflow.probe(a, :pending)
     list = StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(state), true)
 
-    assert [%{meta: "Checking status…", actions: [%{label: "Disconnect"} | _]}, %{meta: "Online"}] =
-             list.rows
+    assert [
+             %{
+               glyph: :working,
+               meta: "Online · Checking status…",
+               actions: [%{label: "Disconnect"} | _]
+             },
+             %{meta: "Online"}
+           ] = list.rows
 
     failed = HostsDrawerWorkflow.probe(state, a, :unavailable)
 
-    assert [%{meta: "Online · Status unavailable"}, %{meta: "Online"}] =
-             StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(failed), true).rows
+    assert [
+             %{
+               glyph: :done,
+               tone: :success,
+               meta: "Online · Status unavailable",
+               actions: [%{key: "d"} | _]
+             },
+             %{meta: "Online"}
+           ] = StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(failed), true).rows
 
     replaced = HostsDrawerWorkflow.refresh_if_shown(failed, nodes: [b])
     assert HostsDrawerWorkflow.probe(replaced, a, :ready) == replaced
     assert HostsDrawerWorkflow.shown(replaced).probes == %{}
+  end
+
+  test "a failed status refresh qualifies the retained version without reporting a failed connection" do
+    {_, a, b} = connected_hosts()
+
+    feedback =
+      sample_feedback()
+      |> Feedback.report_remote_version(a.name, "1.1.0", "1.0.0", 0, destination: a)
+      |> Feedback.report_remote_version(b.name, "0.9.0", "1.0.0", 0, destination: b)
+
+    drawer = HostsDrawer.snapshot(1, [a, b], feedback)
+
+    list =
+      StructuredListBuilder.build_hosts(
+        %{drawer | probes: %{a => :unavailable, b => :unavailable}},
+        true
+      )
+
+    assert [
+             %{glyph: :warning, tone: :warning, meta: "update available · Last known status"},
+             %{glyph: :done, tone: :success, meta: "Online · Last known status"}
+           ] = list.rows
   end
 
   test "empty drawer shows setup guidance" do
