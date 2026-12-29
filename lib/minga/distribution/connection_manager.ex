@@ -157,6 +157,30 @@ defmodule Minga.Distribution.ConnectionManager do
     :exit, _ -> false
   end
 
+  @doc "Pins an operation result to one recipient and request until it is accepted, dropped or expires."
+  @spec reserve_result(destination(), pid(), reference()) ::
+          {:ok, AttachmentGrant.t()} | {:error, term()}
+  def reserve_result(row, recipient, ref) do
+    with false <- Minga.SafeMode.active?(),
+         {:ok, source, check} <- GenServer.call(row.owner, {:operation_check, row}) do
+      AttachmentGrant.acquire(source, check, {row, {recipient, ref}}, recipient)
+    else
+      _ -> {:error, :destination_changed}
+    end
+  catch
+    :exit, _ -> {:error, :destination_changed}
+  end
+
+  @doc "The authorized daemon may be down for the requested upgrade. Automatic retries keep consent; a new Connect never does."
+  @spec upgrade_consent(destination()) :: :ok | {:error, :not_authorized}
+  def upgrade_consent(row) do
+    if not Minga.SafeMode.active?() and GenServer.call(row.owner, {:upgrade_consent, row}),
+      do: :ok,
+      else: {:error, :not_authorized}
+  catch
+    :exit, _ -> {:error, :not_authorized}
+  end
+
   @doc "Validates an inventory offer, including a disconnected SSH destination, without resolving its alias again."
   @spec offered?(destination()) :: boolean()
   def offered?(row), do: row in destinations(row.owner)
@@ -473,6 +497,16 @@ defmodule Minga.Distribution.ConnectionManager do
 
   def handle_call({:authorized, row}, _from, state),
     do: {:reply, live?(state.servers[row.name], row), state}
+
+  def handle_call({:upgrade_consent, row}, _from, state) do
+    host = state.servers[row.name]
+
+    valid =
+      row.owner == self() and host != nil and host.confirmed? and
+        host.node == row.node and host.revision == row.revision
+
+    {:reply, valid, state}
+  end
 
   def handle_call({:grant, entry}, _from, state) do
     host = state.servers[entry.name]

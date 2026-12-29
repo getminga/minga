@@ -1257,6 +1257,22 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:replace_generated_content, new_content})
   end
 
+  @doc "Called by the tailer, not an input owner. The registry fence covers only the local delivery."
+  @spec publish_remote_messages(
+          pid(),
+          Minga.Distribution.Work.target(),
+          :replace | :append,
+          String.t()
+        ) ::
+          :ok | {:error, :disconnected}
+  def publish_remote_messages(server, target, mode, text) do
+    ref = make_ref()
+    batch = Minga.Distribution.Work.handoff(target, server, ref, {mode, text})
+    GenServer.call(server, {:remote_messages, ref, batch})
+  catch
+    :exit, _ -> {:error, :disconnected}
+  end
+
   @doc "Accepts content as the saved base revision and clears dirty state."
   @spec accept_saved_content(GenServer.server(), String.t()) :: :ok
   def accept_saved_content(server, new_content) do
@@ -4019,6 +4035,24 @@ defmodule Minga.Buffer.Process do
 
   # Force replace bypasses read_only. Used by panel buffers (file tree, agent)
   # that are read-only to the user but need programmatic content updates.
+  def handle_call({:remote_messages, ref, batch}, from, state) do
+    case Minga.Distribution.Work.accept(ref, batch) do
+      {:replace, text} ->
+        handle_call({:replace_generated_content, text}, from, state)
+
+      {:append, text} ->
+        handle_call(
+          {:bounded_append, text, Minga.Log.MessagesBuffer.max_lines(),
+           Minga.Log.MessagesBuffer.max_bytes()},
+          from,
+          state
+        )
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
+
   def handle_call({:replace_generated_content, new_content}, _from, state) do
     state = clear_swap(state)
     new_buf = Document.new(new_content)
@@ -7623,7 +7657,7 @@ defmodule Minga.Buffer.Process do
 
   @impl true
   def handle_info({:remote_result, ref, :buffer_io, result}, state),
-    do: remote_result(state, ref, result)
+    do: remote_result(state, ref, Minga.Distribution.Work.accept(ref, result))
 
   def handle_info({{:remote_failed, :buffer_io}, ref, :process, _, _}, state),
     do: remote_result(state, ref, {:error, :write_outcome_unconfirmed})

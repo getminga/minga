@@ -2377,6 +2377,16 @@ defmodule MingaEditor do
     {:noreply, state |> SessionFollowUp.timeout(token) |> schedule_render(16)}
   end
 
+  def handle_info({:remote_result, ref, {:volatile_recall, failure}, receipt}, state) do
+    case Minga.Distribution.Work.accept(ref, receipt) do
+      {:error, :disconnected} -> handle_info(failure, state)
+      result -> handle_info(result, state)
+    end
+  end
+
+  def handle_info({{:remote_failed, {:volatile_recall, failure}}, _, :process, _, _}, state),
+    do: handle_info(failure, state)
+
   def handle_info({:volatile_queue_recalled, session, conversation, workspace, queued}, state) do
     {:noreply,
      MingaEditor.Agent.DraftWorkflow.apply_volatile_recall(
@@ -2418,17 +2428,21 @@ defmodule MingaEditor do
   end
 
   def handle_info(
-        {:volatile_recall_acked, session, conversation, workspace, recall_ref},
+        {:volatile_recall_acked, session, conversation, workspace, recall_ref, receipt},
         state
       ) do
-    {:noreply,
-     MingaEditor.Agent.DraftWorkflow.ack_volatile_recall_confirmed(
-       state,
-       session,
-       conversation,
-       workspace,
-       recall_ref
-     )}
+    if Minga.Distribution.Work.accept(recall_ref, receipt) == :ok do
+      {:noreply,
+       MingaEditor.Agent.DraftWorkflow.ack_volatile_recall_confirmed(
+         state,
+         session,
+         conversation,
+         workspace,
+         recall_ref
+       )}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:agent_event, session_pid, event}, state) when node(session_pid) == node() do
@@ -2706,6 +2720,26 @@ defmodule MingaEditor do
 
   def handle_info({:composer_held_send, owner, press}, state) do
     {:noreply, MingaEditor.Commands.Agent.deliver_held_send(state, owner, press)}
+  end
+
+  def handle_info(
+        {:remote_result, ref, {:draft, session, id, correlation, failure}, reply},
+        state
+      ) do
+    result =
+      case Minga.Distribution.Work.accept(ref, reply) do
+        {:error, :disconnected} -> failure
+        accepted -> accepted
+      end
+
+    handle_info({:composer_draft_result, session, id, correlation, result}, state)
+  end
+
+  def handle_info(
+        {{:remote_failed, {:draft, session, id, correlation, failure}}, _, :process, _, _},
+        state
+      ) do
+    handle_info({:composer_draft_result, session, id, correlation, failure}, state)
   end
 
   def handle_info({:composer_draft_result, session, id, {owner, ref}, result}, state) do

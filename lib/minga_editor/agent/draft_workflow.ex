@@ -260,25 +260,15 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          correlation,
          operation
        ) do
-    editor = self()
-
     with %SessionClient.Attachment{} = driver <- SessionClient.driver(state, session),
-         failure =
-           {:composer_draft_result, session, id, correlation,
-            remote_result(operation, {:error, :unavailable})},
-         {:ok, _worker} <-
-           Minga.Distribution.Work.child(
+         failure = remote_result(operation, {:error, :unavailable}),
+         {:ok, _ref} <-
+           Minga.Distribution.Work.start(
              SessionClient.target(driver, session),
+             {:draft, session, id, correlation, failure},
              fn ->
-               result = SessionClient.drive(driver, {:composer, operation})
-
-               send(
-                 editor,
-                 {:composer_draft_result, session, id, correlation,
-                  remote_result(operation, result)}
-               )
-             end,
-             failure: failure
+               remote_result(operation, SessionClient.drive(driver, {:composer, operation}))
+             end
            ) do
       :ok
     else
@@ -2189,25 +2179,22 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          failure =
            {:volatile_queue_recall_failed, session, conversation, owner,
             Keyword.merge(opts, reason: :unavailable, recall_ref: recall_ref)},
-         {:ok, _worker} <-
-           Minga.Distribution.Work.child(
+         {:ok, _ref} <-
+           Minga.Distribution.Work.start(
              SessionClient.target(driver, session),
+             {:volatile_recall, failure},
              fn ->
-               message =
-                 run_remote_volatile_recall(
-                   driver,
-                   editor,
-                   session,
-                   conversation,
-                   owner,
-                   recall_ref,
-                   unacked,
-                   opts
-                 )
-
-               send(editor, message)
-             end,
-             failure: failure
+               run_remote_volatile_recall(
+                 driver,
+                 editor,
+                 session,
+                 conversation,
+                 owner,
+                 recall_ref,
+                 unacked,
+                 opts
+               )
+             end
            ) do
       state
     else
@@ -2277,16 +2264,21 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp ack_volatile_recall_once(driver, editor, session, conversation, owner, recall_ref) do
     case SessionClient.drive(driver, {:ack_volatile_recall, conversation, recall_ref}) do
       :ok ->
-        send(editor, {:volatile_recall_acked, session, conversation, owner, recall_ref})
-        :ok
+        send_recall_ack(driver, editor, session, conversation, owner, recall_ref)
 
       {:error, reason} when reason in [:unsupported, :stale_target] ->
-        send(editor, {:volatile_recall_acked, session, conversation, owner, recall_ref})
-        :ok
+        send_recall_ack(driver, editor, session, conversation, owner, recall_ref)
 
       {:error, _reason} = error ->
         error
     end
+  end
+
+  defp send_recall_ack(driver, editor, session, conversation, owner, ref) do
+    target = SessionClient.target(driver, session)
+    receipt = Minga.Distribution.Work.handoff(target, editor, ref, :ok)
+    send(editor, {:volatile_recall_acked, session, conversation, owner, ref, receipt})
+    :ok
   end
 
   @spec remote_volatile_recall_message(

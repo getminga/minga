@@ -2,6 +2,7 @@ defmodule Minga.Distribution.WorkTest do
   @moduledoc "Exercises the actual admission boundary, independent of network timing."
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Buffer
   alias Minga.Distribution.{ConnectionManager, Work}
   alias Minga.Test.Call
   alias MingaEditor.Effect.{Outcome, Policy, Request}
@@ -76,7 +77,8 @@ defmodule Minga.Distribution.WorkTest do
 
     for {ref, pid} <- running do
       send(pid, :release)
-      assert_receive {:remote_result, ^ref, :held, :finished}
+      assert_receive {:remote_result, ^ref, :held, reply}
+      assert :finished == Work.accept(ref, reply)
     end
   end
 
@@ -154,6 +156,115 @@ defmodule Minga.Distribution.WorkTest do
     test = self()
     assert {:error, :disconnected} = Work.run(row, fn -> send(test, :mutated) end)
     refute_received :mutated
+  end
+
+  test "an expired subscribe cannot leave a server relay alive behind the open Messages buffer",
+       %{ctx: ctx, row: row} do
+    test = self()
+    buffer = Minga.Test.EditorCase.active_buffer(ctx)
+
+    {:ok, tailer} =
+      MingaEditor.Remote.MessagesTailer.start(
+        buffer: buffer,
+        server_name: row.name,
+        remote_node: row.node,
+        destination: row,
+        events_registry: ctx.events_registry,
+        subscribe_fun: fn _, recipient, _ ->
+          send(test, {:subscribing, recipient, self()})
+
+          receive do
+            :return -> flunk("expired operation should never return")
+          end
+        end,
+        snapshot_fun: fn _ -> flunk("subscription worker expired") end
+      )
+
+    assert_receive {:subscribing, recipient, worker}
+    monitor = Process.monitor(recipient)
+    send(Work, {:timeout, worker})
+    assert_receive {:DOWN, ^monitor, :process, ^recipient, _}
+
+    assert {:ok, %{pid: relay}} =
+             MingaAgent.RemoteAPI.subscribe_messages(recipient,
+               events_registry: ctx.events_registry
+             )
+
+    monitor = Process.monitor(relay)
+    assert_receive {:DOWN, ^monitor, :process, ^relay, _}
+    assert Process.alive?(tailer)
+    assert Process.alive?(buffer)
+    assert Buffer.content(buffer) =~ "unavailable"
+  end
+
+  @tag :tmp_dir
+  test "a live Messages stream drops a retired endpoint without a manager lookup",
+       %{ctx: ctx, manager: manager, row: row, tmp_dir: dir} do
+    registry = Path.join(dir, "servers.exs")
+    :ok = Minga.Distribution.Config.upsert(registry, @primary)
+
+    Call.replace_state(manager, fn state ->
+      put_in(%{state | source: registry}.ops.load, fn ->
+        Minga.Distribution.Config.load(registry)
+      end)
+    end)
+
+    test = self()
+    buffer = Minga.Test.EditorCase.active_buffer(ctx)
+
+    {:ok, tailer} =
+      MingaEditor.Remote.MessagesTailer.start(
+        buffer: buffer,
+        server_name: row.name,
+        remote_node: row.node,
+        destination: row,
+        events_registry: ctx.events_registry,
+        subscribe_fun: fn _, recipient, opts ->
+          {:ok, sub} =
+            MingaAgent.RemoteAPI.subscribe_messages(
+              recipient,
+              Keyword.put(opts, :events_registry, ctx.events_registry)
+            )
+
+          send(test, {:subscription, recipient, sub})
+          {:ok, sub}
+        end,
+        snapshot_fun: fn _ -> {:ok, %{content: "Original
+"}} end
+      )
+
+    assert_receive {:subscription, recipient, %{ref: ref, pid: relay}}
+    monitor = Process.monitor(relay)
+    Minga.Test.HandledObserver.await(tailer, & &1.loaded?)
+
+    send(
+      recipient,
+      {:remote_log_message, ref, %Minga.Events.LogMessageEvent{text: "live line", level: :info}}
+    )
+
+    Minga.Test.HandledObserver.await(buffer, fn _ ->
+      String.contains?(Buffer.content(buffer), "live line")
+    end)
+
+    :ok =
+      Minga.Distribution.Config.upsert(registry, %{
+        @primary
+        | cookie: :abcdefghijklmnopqrstuvwxyz654321
+      })
+
+    send(
+      recipient,
+      {:remote_log_message, ref,
+       %Minga.Events.LogMessageEvent{text: "retired line", level: :info}}
+    )
+
+    assert_receive {:DOWN, ^monitor, :process, ^relay, _}
+    assert ConnectionManager.current?(row)
+    assert Call.state(tailer).subscription == nil
+    content = Buffer.content(buffer)
+    assert content =~ "Original"
+    assert content =~ "live line"
+    refute content =~ "retired line"
   end
 
   test "an expired status, upgrade or credential offer cannot change a replacement row, even on failure",

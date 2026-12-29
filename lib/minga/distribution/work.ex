@@ -8,7 +8,7 @@ defmodule Minga.Distribution.Work do
   """
   use GenServer
 
-  alias Minga.Distribution.ConnectionManager
+  alias Minga.Distribution.{AttachmentGrant, ConnectionManager}
 
   @type target :: ConnectionManager.destination() | node()
   @type job :: %{
@@ -34,7 +34,7 @@ defmodule Minga.Distribution.Work do
       ref =
         :erlang.monitor(:process, pid, [{:alias, :reply_demonitor}, {:tag, {:remote_failed, tag}}])
 
-      send(pid, {:run, ref, tag, work})
+      send(pid, {:run, {self(), ref}, tag, work})
       {:ok, ref}
     end
   catch
@@ -71,11 +71,34 @@ defmodule Minga.Distribution.Work do
   def run(target, work, opts \\ []) do
     with {:ok, ref} <- start(target, :call, work, opts) do
       receive do
-        {:remote_result, ^ref, :call, result} -> result
+        {:remote_result, ^ref, :call, result} -> accept(ref, result)
         {{:remote_failed, :call}, ^ref, :process, _, reason} -> {:error, reason}
       end
     end
   end
+
+  @doc "Reserves only the local handoff, never the preceding network operation."
+  @spec handoff(target(), pid(), reference(), term()) :: term()
+  def handoff(%{} = row, recipient, ref, result) do
+    case ConnectionManager.reserve_result(row, recipient, ref) do
+      {:ok, grant} -> {:reserved, row, grant, result}
+      {:error, _} -> exit(:disconnected)
+    end
+  end
+
+  def handoff(peer, _, _, result) do
+    if current?(peer), do: result, else: exit(:disconnected)
+  end
+
+  @doc "Consumes a queued result in its recipient, with no registry I/O on the owner."
+  @spec accept(reference(), term()) :: term()
+  def accept(ref, {:reserved, row, grant, result}) do
+    if AttachmentGrant.consume(grant, {row, {self(), ref}}) and current?(row),
+      do: result,
+      else: {:error, :disconnected}
+  end
+
+  def accept(_, result), do: result
 
   @spec retire(ConnectionManager.destination()) :: :ok
   def retire(row), do: GenServer.cast(__MODULE__, {:retire, row})
@@ -183,12 +206,16 @@ defmodule Minga.Distribution.Work do
     Process.flag(:sensitive, true)
 
     receive do
-      {:run, ref, tag, work} ->
+      {:run, reply, tag, work} ->
         unless authorized?(target), do: exit(:disconnected)
         result = work.()
-        if is_reference(ref) and not authorized?(target), do: exit(:disconnected)
+        result = if reply, do: handoff(target, elem(reply, 0), elem(reply, 1), result)
         :ok = GenServer.call(coordinator, :completed)
-        if ref, do: send(ref, {:remote_result, ref, tag, result})
+
+        if reply do
+          {_, ref} = reply
+          send(ref, {:remote_result, ref, tag, result})
+        end
     end
   end
 end

@@ -32,6 +32,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
            subscribe_fun: subscribe_fun(),
            unsubscribe_fun: unsubscribe_fun(),
            subscription: LogSubscriber.subscription() | nil,
+           receiver: pid() | nil,
            sub_monitor: reference() | nil,
            loaded?: boolean(),
            pending_count: non_neg_integer(),
@@ -78,6 +79,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
       subscribe_fun: Keyword.get(opts, :subscribe_fun, &default_subscribe/3),
       unsubscribe_fun: Keyword.get(opts, :unsubscribe_fun, &default_unsubscribe/2),
       subscription: nil,
+      receiver: nil,
       sub_monitor: nil,
       loaded?: false,
       pending_count: 0,
@@ -93,20 +95,27 @@ defmodule MingaEditor.Remote.MessagesTailer do
   end
 
   @impl GenServer
-  def handle_info({:remote_result, ref, {:messages, kind, peer, target}, {sub, snapshot}}, state) do
-    if ref == state.request and target == state.destination and Work.current?(target) do
-      state = %{state | request: nil}
+  def handle_info({:remote_result, ref, {:messages, kind, peer, target}, reply}, state) do
+    result = Work.accept(ref, reply)
 
-      next =
+    case {ref == state.request and target == state.destination, result} do
+      {true, {:error, _}} ->
+        {:noreply, unavailable(state)}
+
+      {true, {sub, snapshot}} ->
+        state = %{state | request: nil, pending_count: 0}
+
         case kind do
-          :initial -> apply_initial_load(state, sub, snapshot)
-          :resume -> apply_resubscribe(state, peer, sub)
+          :initial -> {:noreply, apply_initial_load(state, sub, snapshot)}
+          :resume -> {:noreply, apply_resubscribe(state, peer, sub)}
         end
 
-      {:noreply, next}
-    else
-      if match?({:ok, _}, sub), do: unsubscribe(target, peer, elem(sub, 1), state.unsubscribe_fun)
-      {:noreply, if(ref == state.request, do: unavailable(state), else: state)}
+      {false, {{:ok, sub}, _}} ->
+        unsubscribe(target, peer, sub, state.unsubscribe_fun)
+        {:noreply, state}
+
+      {false, _} ->
+        {:noreply, state}
     end
   end
 
@@ -121,28 +130,28 @@ defmodule MingaEditor.Remote.MessagesTailer do
         %{request: request} = state
       )
       when is_reference(request) do
-    if state.pending_count < 1_024 do
-      {:noreply,
-       %{
-         state
-         | pending_events: [{ref, event} | state.pending_events],
-           pending_count: state.pending_count + 1
-       }}
-    else
-      {:noreply, state}
-    end
+    {:noreply, enqueue(state, ref, event)}
+  end
+
+  def handle_info(
+        {:remote_log_message, ref, %LogMessageEvent{} = event},
+        %{loaded?: true, subscription: %{ref: ref}, destination: target} = state
+      )
+      when target == node() do
+    append_event(state.buffer, event)
+    {:noreply, state}
   end
 
   def handle_info(
         {:remote_log_message, ref, %LogMessageEvent{} = event},
         %{loaded?: true, subscription: %{ref: ref}} = state
       ) do
-    if Work.current?(state.destination) do
-      append_event(state.buffer, event)
-      {:noreply, state}
-    else
-      {:noreply, clear_subscription(state, notify_remote?: false)}
-    end
+    if state.pending_count == 0, do: Process.send_after(self(), {:flush, ref}, 100)
+    {:noreply, enqueue(state, ref, event)}
+  end
+
+  def handle_info({:flush, ref}, %{subscription: %{ref: ref}} = state) do
+    {:noreply, flush_pending_events(state, "")}
   end
 
   def handle_info({:remote_log_message, _ref, _event}, state), do: {:noreply, state}
@@ -194,7 +203,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{sub_monitor: ref} = state) do
-    {:noreply, %{state | subscription: nil, sub_monitor: nil}}
+    {:noreply, clear_subscription(state, notify_remote?: false)}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
@@ -216,8 +225,26 @@ defmodule MingaEditor.Remote.MessagesTailer do
   defp same_destination?(origin, target, _) when origin == node() and target == node(), do: true
   defp same_destination?(_, _, _), do: false
 
-  defp start_load(%{pending_count: n} = state, kind) when n > 0,
-    do: start_load(%{state | pending_count: 0}, kind)
+  # The server monitors this request-scoped recipient, not the long-lived
+  # tailer. A late subscription created after timeout then sees a dead pid.
+  defp receiver(tailer, monitor) do
+    receive do
+      {:DOWN, ^monitor, :process, ^tailer, _} ->
+        :ok
+
+      {:remote_log_message, _, _} = event ->
+        send(tailer, event)
+        receiver(tailer, monitor)
+    end
+  end
+
+  defp stop_receiver(nil), do: :ok
+  defp stop_receiver(pid), do: Process.exit(pid, :kill)
+
+  defp enqueue(%{pending_count: n} = state, ref, event) when n < 1_024,
+    do: %{state | pending_events: [{ref, event} | state.pending_events], pending_count: n + 1}
+
+  defp enqueue(state, _, _), do: state
 
   defp start_load(%{destination: nil} = state, _), do: unavailable(state)
 
@@ -231,22 +258,29 @@ defmodule MingaEditor.Remote.MessagesTailer do
          kind
        ) do
     tailer = self()
+    receiver = if target != node(), do: spawn(fn -> receiver(tailer, Process.monitor(tailer)) end)
+    state = %{state | receiver: receiver}
 
-    case Work.start(target, {:messages, kind, peer, target}, fn ->
-           sub = subscribe.(peer, tailer, filter: :all)
+    load = fn ->
+      sub = subscribe.(peer, receiver || tailer, filter: :all)
+      if match?({:error, _}, sub), do: stop_receiver(receiver)
 
-           {sub,
-            if(kind == :initial and Work.authorized?(target),
-              do: snapshot.(peer),
-              else: {:error, :disconnected}
-            )}
-         end) do
+      content =
+        if kind == :initial and Work.authorized?(target),
+          do: snapshot.(peer),
+          else: {:error, :disconnected}
+
+      {sub, content}
+    end
+
+    case Work.start(target, {:messages, kind, peer, target}, load) do
       {:ok, ref} -> %{state | request: ref}
       {:error, _} -> unavailable(state)
     end
   end
 
   defp unavailable(state) do
+    state = clear_subscription(state, notify_remote?: false)
     append_notice(state.buffer, "[#{state.server_name}] Remote messages unavailable.")
     %{state | request: nil, pending_events: []}
   end
@@ -262,21 +296,23 @@ defmodule MingaEditor.Remote.MessagesTailer do
           {:ok, MingaAgent.RemoteAPI.messages_snapshot()} | {:error, term()}
         ) :: state()
   defp apply_initial_load(state, sub_result, snapshot_result) do
-    state = install_subscription(state, sub_result)
+    state = install_subscription(%{state | loaded?: true}, sub_result)
 
     case snapshot_result do
       {:ok, %{content: content}} when is_binary(content) ->
-        replace_buffer_content(state.buffer, content)
-        flush_pending_events(state.buffer, content, pending(state))
+        case Buffer.publish_remote_messages(state.buffer, state.destination, :replace, content) do
+          :ok -> flush_pending_events(state, content)
+          {:error, _} -> unavailable(state)
+        end
 
       {:error, reason} ->
         replace_buffer_content(
           state.buffer,
           "Failed to load remote messages from #{state.server_name}: #{inspect(reason)}\n"
         )
-    end
 
-    %{state | loaded?: true, pending_events: []}
+        %{state | pending_events: []}
+    end
   end
 
   @spec apply_resubscribe(
@@ -289,12 +325,11 @@ defmodule MingaEditor.Remote.MessagesTailer do
 
     if state.subscription != nil do
       append_notice(state.buffer, "[#{state.server_name}] Reconnected; resuming live tail.")
-      flush_pending_events(state.buffer, "", pending(state))
+      flush_pending_events(state, "")
     else
       append_notice(state.buffer, "[#{state.server_name}] Live messages unavailable.")
+      %{state | pending_events: []}
     end
-
-    %{state | pending_events: []}
   end
 
   @spec install_subscription(state(), {:ok, LogSubscriber.subscription()} | {:error, term()}) ::
@@ -308,39 +343,55 @@ defmodule MingaEditor.Remote.MessagesTailer do
   defp install_subscription(state, _error), do: state
 
   @spec clear_subscription(state(), keyword()) :: state()
-  defp clear_subscription(%{subscription: nil} = state, _opts), do: state
-
   defp clear_subscription(%{subscription: sub, sub_monitor: mon} = state, opts) do
+    stop_receiver(state.receiver)
     if mon, do: Process.demonitor(mon, [:flush])
 
-    if Keyword.get(opts, :notify_remote?, false) do
+    if sub && Keyword.get(opts, :notify_remote?, false) do
       unsubscribe(state.destination, state.remote_node, sub, state.unsubscribe_fun)
     end
 
-    %{state | subscription: nil, sub_monitor: nil}
+    %{
+      state
+      | subscription: nil,
+        receiver: nil,
+        sub_monitor: nil,
+        pending_events: [],
+        pending_count: 0
+    }
   end
 
   defp unsubscribe(target, peer, sub, fun) do
     Work.child(target, fn -> fun.(peer, sub) end, cleanup: true)
   end
 
-  @spec flush_pending_events(pid(), String.t(), [LogMessageEvent.t()]) :: :ok
-  defp flush_pending_events(_buffer, _snapshot_content, []), do: :ok
+  @spec flush_pending_events(state(), String.t()) :: state()
+  defp flush_pending_events(%{pending_events: []} = state, _), do: state
 
-  defp flush_pending_events(buffer, snapshot_content, events) do
+  defp flush_pending_events(state, snapshot_content) do
     tail_lines =
       snapshot_content
       |> String.split("\n", trim: true)
       |> Enum.take(-32)
       |> MapSet.new()
 
-    Enum.each(events, fn event ->
-      formatted = format_entry(event)
+    lines =
+      for event <- pending(state),
+          line = format_entry(event),
+          not MapSet.member?(tail_lines, line),
+          do: [line, "\n"]
 
-      unless MapSet.member?(tail_lines, formatted) do
-        append_line(buffer, formatted)
-      end
-    end)
+    state = %{state | pending_count: 0, pending_events: []}
+
+    if lines == [] or
+         Buffer.publish_remote_messages(
+           state.buffer,
+           state.destination,
+           :append,
+           IO.iodata_to_binary(lines)
+         ) == :ok,
+       do: state,
+       else: unavailable(state)
   end
 
   @spec replace_buffer_content(pid(), String.t()) :: :ok

@@ -982,10 +982,10 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_trust_parts(["revoke", raw], state) do
     name = String.trim(raw)
 
-    session_action(state, fn session ->
+    session_action(state, fn session, target ->
       case Integer.parse(name) do
         {number, ""} ->
-          revoke_numbered(session, number)
+          revoke_numbered(session, number, target)
 
         _ ->
           :ok = Session.revoke_tool_trust(session, name)
@@ -1054,8 +1054,15 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp project_rules(session, action, args),
     do: :erpc.call(node(session), MingaAgent.ProjectRules, action, args, 5_000)
 
-  defp revoke_numbered(session, number) do
-    case Enum.at(trust_entries(session), number - 1) do
+  defp revoke_numbered(session, number, target) do
+    entry = Enum.at(trust_entries(session), number - 1)
+
+    with :ok <- Minga.Distribution.Work.authorize(target),
+         do: revoke_entry(session, number, entry)
+  end
+
+  defp revoke_entry(session, number, entry) do
+    case entry do
       _missing when number < 1 ->
         {:error, "No trust entry #{number}. /trust list shows the numbers."}
 
@@ -1614,7 +1621,10 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_budget(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_budget(state, value) do
-    session_action(state, fn session -> budget(get_provider(session), value) end)
+    session_action(state, fn session, target ->
+      provider = get_provider(session)
+      with :ok <- Minga.Distribution.Work.authorize(target), do: budget(provider, value)
+    end)
   end
 
   defp budget(provider, "") do
@@ -1907,6 +1917,14 @@ defmodule MingaEditor.Agent.SlashCommand do
       {:ok, session}
     else
       {:error, "No active agent session"}
+    end
+  end
+
+  # Multi-step commands need the exact original endpoint after a blocking lookup.
+  defp session_action(state, work) when is_function(work, 2) do
+    with {:ok, session} <- require_unmoving_session(state) do
+      target = SessionClient.target(SessionClient.driver(state, session), session)
+      session_action(state, session, &work.(&1, target))
     end
   end
 

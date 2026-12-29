@@ -110,7 +110,9 @@ defmodule MingaEditor.Remote.Operation do
 
       {{handler, context, target}, remote} ->
         result =
-          if is_nil(target) or Work.current?(target), do: result, else: {:error, :disconnected}
+          if is_nil(target) or Work.current?(target),
+            do: Work.accept(ref, result),
+            else: {:error, :disconnected}
 
         handler.remote_result(%{state | remote: remote}, context, result)
     end
