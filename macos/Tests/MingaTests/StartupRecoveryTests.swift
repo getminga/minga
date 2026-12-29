@@ -242,6 +242,7 @@ struct StartupViewportTests {
                 let visible = window.convertToScreen(view.convert(view.visibleRect, to: nil))
                 #expect(!line.isEmpty && visible.contains(line))
                 #expect(line.minY - visible.minY >= Spacing.lg)
+                #expect(scroll.verticalScroller?.doubleValue == 1)
             }
             checkTail()
             scroll.setFrameSize(NSSize(width: 344, height: 238))

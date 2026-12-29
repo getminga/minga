@@ -115,6 +115,7 @@ struct StartupText: NSViewRepresentable {
             let last = min(length, max(0, NSMaxRange(selection) - dropped))
             view.setSelectedRange(NSRange(location: first, length: last - first))
             contentView.scroll(to: origin)
+            reflectScrolledClipView(contentView)
         }
 
         private var followsTail: Bool {
@@ -143,6 +144,7 @@ struct StartupText: NSViewRepresentable {
             guard view.selectedRange().length == 0 else { return }
             layout.ensureLayout(for: container)
             contentView.scroll(to: NSPoint(x: 0, y: max(0, view.bounds.height - contentSize.height)))
+            reflectScrolledClipView(contentView)
         }
     }
 
