@@ -830,6 +830,23 @@ pub fn build_message_image_capsule(
     btn.upcast()
 }
 
+/// Splits `text` at the original `images` byte spans first, then flattens each text fragment for single-line rendering so leading blank lines and indentation never shift attachment byte offsets.
+pub fn split_single_line_message_images(
+    text: &str,
+    images: &[MessageImageAttachment],
+) -> Vec<MessageSegment> {
+    split_message_images(text, images)
+        .into_iter()
+        .filter_map(|seg| match seg {
+            MessageSegment::Text(fragment) => {
+                let collapsed = super::queue::single_line_preview(&fragment);
+                (!collapsed.is_empty()).then_some(MessageSegment::Text(collapsed))
+            }
+            MessageSegment::Image(img) => Some(MessageSegment::Image(img)),
+        })
+        .collect()
+}
+
 /// Renders a sent transcript message or queued message carrying inline image attachments (`InlineMessageTextView`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_inline_message_widget(
@@ -842,31 +859,27 @@ pub fn build_inline_message_widget(
     cache: &AssetCache,
     sink: &IntentSink,
 ) -> gtk::Widget {
-    let segments = split_message_images(text, images);
     if single_line {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::HAIRLINE as i32)
+            .spacing(metrics::spacing::XS as i32)
             .hexpand(true)
             .valign(gtk::Align::Center)
             .css_classes(["minga-inline-message-row"])
             .build();
-        for seg in segments {
+        for seg in split_single_line_message_images(text, images) {
             match seg {
-                MessageSegment::Text(fragment) => {
-                    let collapsed = fragment.replace(['\n', '\t'], " ");
-                    if !collapsed.is_empty() {
-                        let lbl = gtk::Label::builder()
-                            .label(&collapsed)
-                            .xalign(0.0)
-                            .single_line_mode(true)
-                            .ellipsize(pango::EllipsizeMode::End)
-                            .build();
-                        for cls in text_classes {
-                            lbl.add_css_class(cls);
-                        }
-                        row.append(&lbl);
+                MessageSegment::Text(collapsed) => {
+                    let lbl = gtk::Label::builder()
+                        .label(&collapsed)
+                        .xalign(0.0)
+                        .single_line_mode(true)
+                        .ellipsize(pango::EllipsizeMode::End)
+                        .build();
+                    for cls in text_classes {
+                        lbl.add_css_class(cls);
                     }
+                    row.append(&lbl);
                 }
                 MessageSegment::Image(img) => {
                     row.append(&build_message_image_capsule(
@@ -877,6 +890,7 @@ pub fn build_inline_message_widget(
         }
         return row.upcast();
     }
+    let segments = split_message_images(text, images);
 
     // Multi-line prose with real interactive inline image capsule widgets via `GtkTextView` + `TextChildAnchor`.
     let view = gtk::TextView::builder()
@@ -937,6 +951,46 @@ mod tests {
         assert_eq!(
             preview_anchor(marker, Some(caret_below)),
             (gdk::Rectangle::new(40, 120, 70, 32), gtk::PositionType::Top)
+        );
+    }
+
+    #[test]
+    fn split_single_line_preserves_image_after_blank_line_and_indentation() {
+        let raw = "\n\n    Compare [Image 1]\n  next";
+        let start = raw.find("[Image 1]").unwrap();
+        let end = start + "[Image 1]".len();
+        let img = MessageImageAttachment {
+            start_byte: start,
+            end_byte: end,
+            sha256: "abc".into(),
+            media_type: "image/png".into(),
+            byte_size: 128,
+            filename: "shot.png".into(),
+            label: "[Image 1]".into(),
+            available: true,
+        };
+        assert_eq!(
+            split_single_line_message_images(raw, std::slice::from_ref(&img)),
+            vec![
+                MessageSegment::Text("Compare".into()),
+                MessageSegment::Image(img.clone()),
+                MessageSegment::Text("next".into()),
+            ]
+        );
+
+        let leading_only = "\n    [Image 1]\n  check";
+        let s2 = leading_only.find("[Image 1]").unwrap();
+        let img2 = MessageImageAttachment {
+            start_byte: s2,
+            end_byte: s2 + "[Image 1]".len(),
+            ..img
+        };
+        assert_eq!(
+            split_single_line_message_images(leading_only, std::slice::from_ref(&img2)),
+            vec![
+                MessageSegment::Image(img2),
+                MessageSegment::Text("check".into()),
+            ]
         );
     }
 }

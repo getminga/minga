@@ -564,7 +564,8 @@ impl AgentQueueView {
             .build();
 
         let extra_count = queue.pending.len().saturating_sub(1);
-        let preview_text = single_line_preview(&checked_text(&first.preview));
+        let raw_preview = checked_text(&first.preview);
+        let preview_text = single_line_preview(&raw_preview);
 
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -585,7 +586,7 @@ impl AgentQueueView {
             let images = cache.message_images(MessageImageSurface::Queue, first.id);
             (!images.is_empty()).then(|| {
                 image_preview::build_inline_message_widget(
-                    &preview_text,
+                    raw_preview.as_ref(),
                     &images,
                     MessageImageSurface::Queue,
                     first.id,

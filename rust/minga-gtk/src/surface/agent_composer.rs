@@ -1092,11 +1092,12 @@ impl AgentComposer {
             let view_weak = editor_view.downgrade();
             editor_view.connect_inline_object(move |event| match event {
                 InlineObjectEvent::Open { object_id } => {
-                    popover.dismiss();
-                    sink.action(GuiAction::InlineObjectAction {
-                        object_id: *object_id,
-                        operation: InlineObjectOperation::Open,
-                    });
+                    if popover.active_object_id() == Some(*object_id) && popover.is_focused() {
+                        popover.dismiss();
+                    } else if let Some(view) = view_weak.upgrade() {
+                        let _ =
+                            show_preview_inner(&view, &popover, &shared, &sink, *object_id, true);
+                    }
                 }
                 InlineObjectEvent::Remove { object_id } => {
                     popover.dismiss();

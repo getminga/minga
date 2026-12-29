@@ -358,6 +358,35 @@ fn stage_split_frame(
     transcript_messages: Vec<TranscriptMessage>,
     queue: Option<GuiAgentQueue>,
 ) {
+    stage_split_frame_with_epoch(
+        model,
+        chrome,
+        seq,
+        roles,
+        prompt_text,
+        prompt_objects,
+        cursor_col,
+        vim_mode,
+        transcript_messages,
+        queue,
+        1,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_split_frame_with_epoch(
+    model: &mut Model,
+    chrome: &mut Chrome,
+    seq: u32,
+    roles: &RoleColors,
+    prompt_text: &str,
+    prompt_objects: Vec<InlineObject>,
+    cursor_col: u16,
+    vim_mode: u8,
+    transcript_messages: Vec<TranscriptMessage>,
+    queue: Option<GuiAgentQueue>,
+    transcript_epoch: u32,
+) {
     let mut editor_win = text_window(
         1,
         1,
@@ -454,7 +483,7 @@ fn stage_split_frame(
             ],
         }),
         Command::GuiAgentTranscript(Transcript {
-            epoch: 1,
+            epoch: transcript_epoch,
             truncated: false,
             update: TranscriptUpdate::FullReplace,
             messages: transcript_messages,
@@ -707,13 +736,16 @@ fn child() {
             ],
         }],
     });
+    let queued_preview_raw = "\n\n    Compare [Image 1]\n  next";
+    let q_img_start = queued_preview_raw.find("[Image 1]").unwrap() as u32;
+    let q_img_end = q_img_start + "[Image 1]".len() as u32;
     cache.set_message_images(&GuiMessageImages {
         surface: MessageImageSurface::Queue as u8,
         entries: vec![MessageImageEntry {
             message_id: 99,
             images: vec![MessageImage {
-                start_byte: 8,
-                end_byte: 17,
+                start_byte: q_img_start,
+                end_byte: q_img_end,
                 sha256: sha_small.as_bytes().to_vec(),
                 media_type: b"image/png".to_vec(),
                 byte_size: png_small.len() as u32,
@@ -745,7 +777,7 @@ fn child() {
             revision: 1,
             kind: 0,
             label: b"1".to_vec(),
-            preview: b"Compare [Image 1] next".to_vec(),
+            preview: queued_preview_raw.as_bytes().to_vec(),
             more_lines: 0,
             attachment_count: 0,
             attachments: Vec::new(),
@@ -1152,12 +1184,55 @@ fn child() {
         },
     };
 
-    // ── Blocker 3 regressions: cancelled, stale, reconnected, and disappeared capsule press cleanup ──
+    // ── Blocker 3 & composer body-click regressions ──
     {
         let view = chat.composer().editor_view();
         let cap1 = view.capsule_bounds(1).expect("capsule 1 bounds");
         let cx = f64::from(cap1.x()) + f64::from(cap1.width()) * 0.75;
         let cy = f64::from(cap1.y()) + f64::from(cap1.height()) * 0.5;
+
+        // Clicking the composer image capsule body opens the preview popover instead of launching the desktop viewer directly; Open inside the preview sends InlineObjectOperation::Open.
+        outbound.borrow_mut().clear();
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, cx, cy, gdk::ModifierType::empty());
+        view.dispatch_pointer_release(gdk::BUTTON_PRIMARY, cx, cy, gdk::ModifierType::empty());
+        settle(&window);
+        assert!(
+            chat.composer().preview_popover().is_visible()
+                && chat.composer().preview_popover().is_focused(),
+            "clicking composer image capsule body opens focused preview popover"
+        );
+        assert!(
+            outbound.borrow().is_empty(),
+            "clicking capsule body must not launch the desktop viewer directly"
+        );
+        let mut comp_pop_btns = Vec::new();
+        find_buttons(
+            chat.composer().preview_popover().popover().upcast_ref(),
+            &mut comp_pop_btns,
+        );
+        let comp_open_btn = comp_pop_btns
+            .iter()
+            .find(|b| find_label_text(b.upcast_ref()).contains("Open"))
+            .expect("composer preview popover has Open button");
+        comp_open_btn.emit_clicked();
+        assert!(!chat.composer().preview_popover().is_visible());
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::InlineObjectAction {
+                object_id: 1,
+                operation: InlineObjectOperation::Open,
+            }))
+        ));
+        // Clicking the capsule body a second time toggles the focused preview closed.
+        outbound.borrow_mut().clear();
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, cx, cy, gdk::ModifierType::empty());
+        view.dispatch_pointer_release(gdk::BUTTON_PRIMARY, cx, cy, gdk::ModifierType::empty());
+        settle(&window);
+        assert!(chat.composer().preview_popover().is_visible());
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, cx, cy, gdk::ModifierType::empty());
+        view.dispatch_pointer_release(gdk::BUTTON_PRIMARY, cx, cy, gdk::ModifierType::empty());
+        assert!(!chat.composer().preview_popover().is_visible());
+        assert!(outbound.borrow().is_empty());
 
         // 1) Gesture cancel clears capsule_press and drag drop_caret; subsequent plain-text click is not swallowed.
         outbound.borrow_mut().clear();
@@ -1298,7 +1373,7 @@ fn child() {
             revision: 1,
             kind: 0,
             label: b"1".to_vec(),
-            preview: b"Compare [Image 1] next".to_vec(),
+            preview: queued_preview_raw.as_bytes().to_vec(),
             more_lines: 0,
             attachment_count: 0,
             attachments: Vec::new(),
@@ -1443,15 +1518,125 @@ fn child() {
     }
     transcript_pop.popdown();
 
-    // Queue also renders its inline image capsule.
+    // Collapsed outbox splits at original spans before flattening blank lines and indentation.
     let mut q_buttons = Vec::new();
     find_buttons(&chat.queue().widget(), &mut q_buttons);
     assert!(
         q_buttons
             .iter()
             .any(|b| b.has_css_class("minga-message-image-capsule")),
-        "queue renders inline image capsule"
+        "collapsed outbox preserves inline image capsule after blank line and indentation"
     );
+    let q_text = find_label_text(&chat.queue().widget());
+    assert!(
+        q_text.contains("Compare") && q_text.contains("next") && !q_text.contains("[Image 1]"),
+        "collapsed outbox flattens surrounding text while keeping capsule, got: {q_text:?}"
+    );
+
+    // ── Async transcript drop conversation-identity regression ──
+    {
+        let release_ctx = chat.capture_drop_context();
+        outbound.borrow_mut().clear();
+        assert!(chat.finish_pending_drop_paths(
+            &release_ctx,
+            &[Path::new("/home/user/same_conv.png")],
+            DropTarget::Transcript,
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropFiles {
+                target: DropTarget::Transcript,
+                ..
+            }))
+        ));
+
+        // Switching to a different conversation (epoch 2) rejects stale pending transcript drops.
+        stage_split_frame_with_epoch(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe,
+            "Other conversation",
+            Vec::new(),
+            0,
+            1,
+            vec![TranscriptMessage {
+                id: 20,
+                body: MessageBody::Assistant {
+                    text: b"Second conversation".to_vec(),
+                },
+            }],
+            None,
+            2,
+        );
+        seq += 1;
+        let p_other = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        editor_surface.present(p_other);
+        agent_surface.present(p_other);
+        settle(&window);
+
+        outbound.borrow_mut().clear();
+        assert!(
+            !chat.finish_pending_drop_paths(
+                &release_ctx,
+                &[Path::new("/home/user/stale.png")],
+                DropTarget::Transcript,
+            ),
+            "stale async file drop must not attach to a switched conversation"
+        );
+        assert!(
+            !chat.finish_pending_drop_raw_image(
+                &release_ctx,
+                "image/png",
+                "stale.png",
+                "",
+                &png_small,
+                DropTarget::Transcript,
+            ),
+            "stale async raw image drop must not attach to a switched conversation"
+        );
+        assert!(outbound.borrow().is_empty());
+
+        // Returning to epoch 1 still rejects the earlier release context.
+        stage_split_frame_with_epoch(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe,
+            &prompt_text,
+            Vec::new(),
+            0,
+            1,
+            vec![TranscriptMessage {
+                id: 10,
+                body: MessageBody::User {
+                    text: transcript_msg.as_bytes().to_vec(),
+                },
+            }],
+            None,
+            1,
+        );
+        seq += 1;
+        let p_back = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        editor_surface.present(p_back);
+        agent_surface.present(p_back);
+        settle(&window);
+        assert!(
+            !chat.finish_pending_drop_paths(
+                &release_ctx,
+                &[Path::new("/home/user/stale_bounce.png")],
+                DropTarget::Transcript,
+            ),
+            "bouncing back to the original epoch still rejects an already-superseded release context"
+        );
+        assert!(outbound.borrow().is_empty());
+    }
 
     // ── Visual PNG captures across ALL THREE bundled themes (AstroDark, Catppuccin Frappé, Catppuccin Latte) ──
     if capture_dir.is_some() {
