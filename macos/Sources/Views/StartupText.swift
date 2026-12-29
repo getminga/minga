@@ -59,7 +59,10 @@ struct StartupText: NSViewRepresentable {
         view.string = text
         view.editing = editing
         view.delegate = view
-        if editable { view.onChange = { text = $0 } }
+        if editable {
+            view.onChange = { text = $0 }
+            view.textStorage?.delegate = view
+        }
         scroll.documentView = view
         return scroll
     }
@@ -110,7 +113,7 @@ struct StartupText: NSViewRepresentable {
         }
     }
 
-    final class Document: NSTextView, NSTextViewDelegate {
+    final class Document: NSTextView, NSTextViewDelegate, @MainActor NSTextStorageDelegate {
         weak var editing: StartupEditing?
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -142,9 +145,12 @@ struct StartupText: NSViewRepresentable {
             if window != nil && !isEditable { scrollToEndOfDocument(nil) }
         }
 
-        override func didChangeText() {
-            super.didChangeText()
-            onChange?(string)
+        // Undo can restore the backing storage without an NSTextView change
+        // notification. Always validate the actual document, not the last paste.
+        func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
+                         range: NSRange, changeInLength delta: Int) {
+            guard mask.contains(.editedCharacters) else { return }
+            onChange?(storage.string)
             editing?.changed(self)
         }
     }

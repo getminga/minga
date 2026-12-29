@@ -78,7 +78,7 @@ package final class StartupOutput: Sendable {
     }
 
     func append(_ line: String, redaction: inout StartupReport.Redaction, incomplete: Bool = false) {
-        let hidden = redaction.hides(line, incomplete: incomplete)
+        let hidden = redaction.hides(line, incomplete: incomplete, remember: report.remember)
         buffer.withLock { $0.append(line, hidden: hidden, incomplete: incomplete) }
         updates.continuation.yield()
     }

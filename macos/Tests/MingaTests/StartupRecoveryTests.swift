@@ -46,10 +46,48 @@ struct StartupReportTests {
           arguments: ["anthropic", "openai", "google", "openrouter", "groq", "mistral", "deepseek"])
     func provider(_ name: String) {
         let field = "\"\(name)\": \"synthetic-bare-canary\""
-        let text = draft(["{\(field)}", "trace.ex:123"])
+        let output = StartupOutput(environment: [:])
+        var stream = CoreOutputLines(startup: output)
+        stream.consume(Data("{\(field)}\ntrace.ex:123\n".utf8)) { _ in }
+        let report = output.report
+        let text = report.draft(reason: "Exit", output: output.snapshot, version: "1", build: "2", system: "3")
         #expect(!text.contains("synthetic-bare-canary"))
         #expect(text.contains("trace.ex:123"))
         #expect(report.review("reproduce: " + field) == .credential)
+        #expect(report.review(text + "\nreproduce: synthetic-bare-canary") == .credential)
+        guard case .ready = report.review(text) else { Issue.record("Redacted draft should be usable"); return }
+    }
+
+    @Test("late output protects bare copies even after eviction, not across attempts", arguments: [
+        #"MINGA_COOKIE='synthetic-bare-canary'"#, #"OPENAI_API_KEY=synthetic-bare-canary"#,
+        #"{\"cookie\":\"synthetic-bare-canary\"}"#, #"Authorization: Bearer synthetic-bare-canary"#,
+        #"-setcookie synthetic-bare-canary"#, #"{"openai": "other", "google": "synthetic-bare-canary"}"#
+    ])
+    func lateCredential(_ field: String) {
+        let output = StartupOutput(environment: [:])
+        let report = output.report
+        var lines = CoreOutputLines(startup: output)
+        lines.consume(Data("trace.ex:42\nsynthetic-bare-canary\n".utf8)) { _ in }
+        let draft = report.draft(reason: "Exit", output: output.snapshot, version: "1", build: "2", system: "3")
+        guard case .ready = report.review(draft) else { Issue.record("Unexpected block before recognition"); return }
+        lines.consume(Data((field + "\n").utf8)) { _ in }
+        #expect(report.review(draft) == .credential)
+        let replacement = report.draft(reason: "Exit", output: output.snapshot, version: "1", build: "2", system: "3")
+        #expect(!replacement.contains("synthetic-bare-canary"))
+        #expect(replacement.contains("trace.ex:42"))
+        lines.consume(Data(String(repeating: "trace.ex:42\n", count: 1024).utf8)) { _ in }
+        #expect(!output.snapshot.text.contains("synthetic-bare-canary"))
+        #expect(report.review(draft) == .credential)
+        guard case .ready = StartupOutput(environment: [:]).report.review(draft) else { Issue.record("Leaked across retry"); return }
+    }
+
+    @Test("the credential bound fails closed rather than forgetting a copied value")
+    func saturated() {
+        let output = StartupOutput(environment: [:])
+        var lines = CoreOutputLines(startup: output)
+        for i in 0...1024 { lines.consume(Data("MINGA_COOKIE=synthetic-\(i)\n".utf8)) { _ in } }
+        #expect(output.report.review("synthetic-0") == .unverified)
+        #expect(output.report.review("synthetic-1024") == .unverified)
     }
 
     @Test("a pending value survives the other stream and eviction of its label", arguments: [1, 1024])
@@ -72,6 +110,8 @@ struct StartupReportTests {
         #expect(!text.contains("canary"))
         #expect(text.contains("trace.ex:42"))
         #expect(text.contains("ordinary line"))
+        #expect(output.report.review("copied: synthetic_cookie_canary") == .credential)
+        #expect(output.report.review("copied: synthetic_provider_canary") == .credential)
     }
 
     @Test("a name split from its separator keeps source-stream context across eviction",
@@ -99,6 +139,7 @@ struct StartupReportTests {
         #expect(text.contains("trace.ex:42"))
         if separateValue { #expect(text.contains("interleaved output")) }
         #expect(report.review(field + (separateValue ? ":\n" : ":") + value) == .credential)
+        #expect(output.report.review(text + " synthetic-bare-canary") == .credential)
     }
 
     @Test("a standalone provider name does not hide a later diagnostic")

@@ -173,6 +173,8 @@ private struct ReportSheet: View {
                 .anatomyPart("startup.reportEditor")
             if review == .credential {
                 warning("Remove credentials from the draft before opening GitHub.")
+            } else if review == .unverified {
+                warning("Too many credentials appeared during startup to check this draft. Open GitHub is unavailable.")
             } else if review == .tooLong {
                 warning("The link exceeds 7,000 bytes. Remove older log lines or shorten the description.")
             }
@@ -186,7 +188,7 @@ private struct ReportSheet: View {
                     NSWorkspace.shared.open(url)
                 }
                 .buttonStyle(RecoveryButtonStyle(primary: true))
-                .disabled(review == .credential || review == .tooLong)
+                .disabled(review == .credential || review == .unverified || review == .tooLong)
             }
         }
         .padding(Spacing.panel)
