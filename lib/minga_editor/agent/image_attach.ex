@@ -1,16 +1,16 @@
 defmodule MingaEditor.Agent.ImageAttach do
   @moduledoc """
-  Attaching image files to the agent composer as numbered markers.
+  Attaching image files and raw image bytes to the agent composer as numbered markers.
 
-  Two things start an attach here: a paste made only of image file paths (what a terminal pastes when files are dropped on it), through `paste/2`, and files dropped on the native window's conversation, through `drop/4`. Both take the same three steps, none of which reads a file on the Editor:
+  Three things start an attach here: a paste made only of image file paths (what a terminal pastes when files are dropped on it), through `paste/2`; files dropped on the native window's conversation, through `drop/4`; and raw image bytes dragged from another app with no backing file on disk, through `drop_data/4`. All three take the same three steps, none of which reads or hashes bytes on the Editor:
 
-  1. The entry point records where the markers go as a buffer local mark, which follows any typing that happens meanwhile, and starts a worker that reads and checks the files (`MingaAgent.ImageInput`).
-  2. `read/3` takes the worker's answer. If a pasted path names no file, the paste was not a drop after all and its text goes in as typed. If any file is refused, nothing is attached and each file gets a `*Messages*` line. Otherwise the images go to the session, which stores copies with the saved draft (`DraftWorkflow.attach_images/4`).
+  1. The entry point records where the markers go as a buffer local mark, which follows any typing that happens meanwhile, and starts a worker that reads or checks the image bytes (`MingaAgent.ImageInput`).
+  2. `read/3` takes the worker's answer. If a pasted path names no file, the paste was not a drop after all and its text goes in as typed. If any file or payload is refused, nothing is attached and each item gets a `*Messages*` line. Otherwise the images go to the session, which stores copies with the saved draft (`DraftWorkflow.attach_images/4`).
   3. `settle/4` runs when the session answers. Numbers are given and markers inserted only then, so a failed store uses up no number.
 
-  A drop differs from a paste in one way: a dropped file has no text meaning to fall back to, so files that are not PNG, JPEG, GIF or WebP images are skipped and the rest attach. A drop is answered once its outcome is known, with the sentence a screen reader speaks (`MingaEditor.Frontend.send_drop_result/4`).
+  A file drop differs from a paste in one way: a dropped file has no text meaning to fall back to, so files that are not PNG, JPEG, GIF or WebP images are skipped and the rest attach. A drop is answered once its outcome is known, with the sentence a screen reader speaks (`MingaEditor.Frontend.send_drop_result/4`).
 
-  Every attach attempt leaves one `*Messages*` line per file, attached, refused or skipped, naming it by its full path, so a notice the user missed can still be found.
+  Every attach attempt leaves one `*Messages*` line per item, attached, refused or skipped. File drops name the item by its full path; raw image drops name it by its source application (`from <App>`) or `(dropped image data)` when the platform provides no source label, so a notice the user missed can still be found.
   """
 
   alias Minga.Buffer
@@ -20,12 +20,16 @@ defmodule MingaEditor.Agent.ImageAttach do
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State
 
-  @typedoc "A drop being attached: the id its answer echoes, and the files skipped because they are not images Minga can attach."
-  @type drop :: %{id: non_neg_integer(), skipped: [String.t()]}
+  @typedoc "Where a drop's images came from: file paths or raw image bytes with an optional source app label."
+  @type drop_source :: :files | {:data, String.t()}
+
+  @typedoc "A drop being attached: the id its answer echoes, the files skipped because they are not images Minga can attach, and where the drop came from."
+  @type drop :: %{id: non_neg_integer(), skipped: [String.t()], source: drop_source()}
 
   @typedoc "A paste or drop being read: whose composer, where the markers go and what was pasted. `drop` is nil for a paste."
   @type attempt :: %{
@@ -111,7 +115,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           State.t()
   def drop(%State{} = state, drop_id, [_ | _] = paths, at) when is_integer(drop_id) do
     {images, skipped} = Enum.split_with(paths, &ImageInput.image_path?/1)
-    drop = %{id: drop_id, skipped: skipped}
+    drop = %{id: drop_id, skipped: skipped, source: :files}
 
     with [_ | _] <- images,
          %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
@@ -132,6 +136,59 @@ defmodule MingaEditor.Agent.ImageAttach do
     else
       [] -> skip_all(state, drop)
       _no_composer -> report(state, {:images_not_attached, files(images), :not_ready, drop})
+    end
+  end
+
+  @doc """
+  Starts attaching raw image bytes dropped from another application at a composer position, or at the composer's cursor.
+
+  The bytes are checked off the Editor process against the 5 MB limit and PNG, JPEG, GIF, or WebP magic bytes. Focus and the composer's mode stay as they are.
+  """
+  @spec drop_data(
+          State.t(),
+          non_neg_integer(),
+          ProtocolGUI.dropped_image_data(),
+          Buffer.position() | :cursor
+        ) :: State.t()
+  def drop_data(
+        %State{} = state,
+        drop_id,
+        %{
+          media_type: media_type,
+          suggested_name: suggested_name,
+          source_label: source_label,
+          data: data
+        } = image_data,
+        at
+      )
+      when is_integer(drop_id) and is_binary(media_type) and is_binary(suggested_name) and
+             is_binary(source_label) and is_binary(data) do
+    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+    drop = %{id: drop_id, skipped: [], source: {:data, source_label}}
+
+    with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
+           state.workspace.agent_ui,
+         owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
+         {:ok, mark} <- mark_drop_point(buffer, at) do
+      validate_data_off_editor(
+        state,
+        %{
+          owner: owner,
+          buffer: buffer,
+          mark: mark,
+          text: "",
+          paths: [display_name],
+          mode: if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal),
+          drop: drop
+        },
+        display_name,
+        image_data
+      )
+
+      state
+    else
+      _no_composer ->
+        report(state, {:images_not_attached, [%{path: display_name}], :not_ready, drop})
     end
   end
 
@@ -204,6 +261,53 @@ defmodule MingaEditor.Agent.ImageAttach do
     _error -> :unread
   end
 
+  @spec validate_data_off_editor(
+          State.t(),
+          attempt(),
+          String.t(),
+          ProtocolGUI.dropped_image_data()
+        ) :: :ok
+  defp validate_data_off_editor(
+         %State{effect_scheduler: scheduler},
+         attempt,
+         display_name,
+         image_data
+       )
+       when scheduler != nil do
+    editor = self()
+
+    validate = fn ->
+      send(editor, {:composer_images_read, attempt, validate_raw_image(display_name, image_data)})
+    end
+
+    case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), validate) do
+      {:ok, _worker} -> :ok
+      {:error, _reason} -> send(editor, {:composer_images_read, attempt, :unread})
+    end
+
+    :ok
+  end
+
+  # Bare test editors have no scheduler; validation happens here.
+  defp validate_data_off_editor(%State{}, attempt, display_name, image_data) do
+    send(self(), {:composer_images_read, attempt, validate_raw_image(display_name, image_data)})
+    :ok
+  end
+
+  @spec validate_raw_image(String.t(), ProtocolGUI.dropped_image_data()) :: read_result()
+  defp validate_raw_image(display_name, %{
+         media_type: media_type,
+         suggested_name: suggested_name,
+         data: data
+       }) do
+    result =
+      ImageInput.from_bytes(data, suggested_name: suggested_name, media_type: media_type)
+
+    [{display_name, result}]
+  rescue
+    _error -> :unread
+  end
+
   @doc "Takes the worker's answer for a paste or drop and attaches, refuses, or pastes the text as typed."
   @spec read(State.t(), attempt(), read_result()) :: State.t()
   def read(state, attempt, :unread) do
@@ -270,13 +374,17 @@ defmodule MingaEditor.Agent.ImageAttach do
 
     Enum.each(results, fn
       {path, {:error, reason}} ->
-        Minga.Log.message(:warning, :agent, ImageInput.refusal_message(path, reason))
+        Minga.Log.message(
+          :warning,
+          :agent,
+          ImageInput.refusal_message(log_name(path, drop), reason)
+        )
 
       {path, {:ok, _image}} ->
         Minga.Log.message(
           :warning,
           :agent,
-          "Not attached: #{path}, because another file in the same #{gesture} could not be attached"
+          "Not attached: #{log_name(path, drop)}, because another file in the same #{gesture} could not be attached"
         )
     end)
 
@@ -470,7 +578,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   """
   @spec report(State.t(), outcome()) :: State.t()
   def report(state, {:images_attached, files, drop}) do
-    notice = record_attached(files)
+    notice = record_attached(files, drop)
 
     case drop do
       nil ->
@@ -487,7 +595,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   def report(state, {:images_not_attached, files, reason, drop}) do
-    notice = record_not_attached(files, reason)
+    notice = record_not_attached(files, reason, drop)
 
     case drop do
       nil ->
@@ -498,6 +606,12 @@ defmodule MingaEditor.Agent.ImageAttach do
         state |> answer(drop, :refused, notice) |> NoticeWorkflow.publish(notice)
     end
   end
+
+  @spec log_name(String.t(), drop() | nil) :: String.t()
+  defp log_name(path, %{source: {:data, source_label}}),
+    do: ImageInput.raw_provenance_name(path, source_label)
+
+  defp log_name(path, _drop), do: path
 
   # Every drop is answered exactly once, when its outcome is known.
   @spec answer(State.t(), drop(), :attached | :refused, String.t()) :: State.t()
@@ -525,13 +639,13 @@ defmodule MingaEditor.Agent.ImageAttach do
     end)
   end
 
-  @spec record_attached([file(), ...]) :: String.t()
-  defp record_attached(files) do
+  @spec record_attached([file(), ...], drop() | nil) :: String.t()
+  defp record_attached(files, drop) do
     Enum.each(files, fn file ->
       Minga.Log.message(
         :info,
         :agent,
-        "Attached #{file.path} as Image #{file.number} · #{ImageInput.format_name(file.media_type)} · #{ImageInput.format_size(file.byte_size)}"
+        "Attached #{log_name(file.path, drop)} as Image #{file.number} · #{ImageInput.format_name(file.media_type)} · #{ImageInput.format_size(file.byte_size)}"
       )
     end)
 
@@ -545,12 +659,17 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
-  @spec record_not_attached([%{path: String.t()}, ...], not_attached_reason()) :: String.t()
-  defp record_not_attached(files, reason) do
+  @spec record_not_attached([%{path: String.t()}, ...], not_attached_reason(), drop() | nil) ::
+          String.t()
+  defp record_not_attached(files, reason, drop) do
     why = not_attached_reason(reason)
 
     Enum.each(files, fn file ->
-      Minga.Log.message(:warning, :agent, "Not attached: #{file.path}, because #{why}")
+      Minga.Log.message(
+        :warning,
+        :agent,
+        "Not attached: #{log_name(file.path, drop)}, because #{why}"
+      )
     end)
 
     case files do

@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 144;
+pub const PROTOCOL_VERSION: u16 = 145;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -450,6 +450,8 @@ pub const GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS: u8 = 0xAE;
 pub const GUI_ACTION_ONBOARDING_RETRY_FAILED: u8 = 0xAF;
 /// The `onboarding_open_home` GUI action.
 pub const GUI_ACTION_ONBOARDING_OPEN_HOME: u8 = 0xB0;
+/// The `drop_image_data` GUI action.
+pub const GUI_ACTION_DROP_IMAGE_DATA: u8 = 0xB1;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
 pub const BEAM_TO_FRONTEND: [u8; 73] = [

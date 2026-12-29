@@ -745,6 +745,315 @@ defmodule MingaEditor.ProjectHomeTest do
     assert NoticeWorkflow.message(expired) == "The dropped image did not arrive. Drop it again."
   end
 
+  test "Home accepts raw image data drops and refuses unsupported raw bytes with provenance",
+       ctx do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    editor =
+      open_home(ctx,
+        editing_model: :cua,
+        capabilities: %MingaEditor.Frontend.Capabilities{
+          frontend_type: :native_gui,
+          semantic_ui: true
+        },
+        record_packets: true
+      )
+
+    offer = editor_state(editor).workspace.launchpad.composer_image_offer
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "home-pixels">>
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, 10, {:home, offer},
+         %{media_type: "image/png", suggested_name: "", source_label: "Firefox", data: png}}}}
+    )
+
+    wait_until(editor, fn state ->
+      match?([{_, %{path: "image.png", bytes: ^png}}], state.workspace.launchpad.composer_images)
+    end)
+
+    assert_home_logged(:info, "Attached image.png from Firefox as Image 1 · PNG · 19 bytes")
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, 11, {:home, offer},
+         %{media_type: "", suggested_name: "diagram.png", source_label: "", data: png}}}}
+    )
+
+    wait_until(editor, fn state ->
+      match?(
+        [{_, %{path: "image.png"}}, {_, %{path: "diagram.png", bytes: ^png}}],
+        state.workspace.launchpad.composer_images
+      )
+    end)
+
+    assert_home_logged(
+      :info,
+      "Attached diagram.png (dropped image data) as Image 2 · PNG · 19 bytes"
+    )
+
+    attached = editor_state(editor)
+    intent = MingaEditor.RenderPipeline.Intent.from_editor_state(attached)
+    assert [{_, "image.png"}, {_, "diagram.png"}] = intent.frame.home_composer_images
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, 12, {:home, offer},
+         %{
+           media_type: "image/bmp",
+           suggested_name: "bad.bmp",
+           source_label: "Firefox",
+           data: "BM...."
+         }}}}
+    )
+
+    assert_home_logged(
+      :warning,
+      "Not attached: bad.bmp from Firefox isn't a PNG, JPEG, GIF or WebP image"
+    )
+
+    wait_until(editor, fn state ->
+      NoticeWorkflow.message(state) ==
+        "Not attached: bad.bmp isn't a PNG, JPEG, GIF or WebP image"
+    end)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, 13, {:home, offer},
+         %{media_type: "image/bmp", suggested_name: "bad.bmp", source_label: "", data: "BM...."}}}}
+    )
+
+    assert_home_logged(
+      :warning,
+      "Not attached: bad.bmp (dropped image data) isn't a PNG, JPEG, GIF or WebP image"
+    )
+
+    wait_until(editor, fn _state ->
+      {13, :refused, "Not attached: bad.bmp isn't a PNG, JPEG, GIF or WebP image"} in home_drop_results(
+        editor.port
+      )
+    end)
+
+    assert home_drop_results(editor.port) == [
+             {10, :attached, "Attached image.png"},
+             {11, :attached, "Attached diagram.png"},
+             {12, :refused, "Not attached: bad.bmp isn't a PNG, JPEG, GIF or WebP image"},
+             {13, :refused, "Not attached: bad.bmp isn't a PNG, JPEG, GIF or WebP image"}
+           ]
+
+    assert [_, _] = editor_state(editor).workspace.launchpad.composer_images
+  end
+
+  test "Home raw image drop against a stale offer logs only the stale refusal, not a validation error" do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    port =
+      start_supervised!(
+        {Minga.Test.HeadlessPort,
+         capabilities: %MingaEditor.Frontend.Capabilities{
+           frontend_type: :native_gui,
+           semantic_ui: true
+         },
+         record_packets: true,
+         record_only: true}
+      )
+
+    home = home_state()
+
+    home = %{
+      home
+      | frontend: %MingaEditor.State.Frontend{
+          home.frontend
+          | port_manager: port,
+            capabilities: %MingaEditor.Frontend.Capabilities{
+              frontend_type: :native_gui,
+              semantic_ui: true
+            }
+        }
+    }
+
+    stale_offer = home.workspace.launchpad.composer_image_offer + 999
+
+    request =
+      MingaEditor.Effects.HomeImageDrop.request_data(stale_offer, 14, %{
+        media_type: "image/bmp",
+        suggested_name: "bad.bmp",
+        source_label: "Firefox",
+        data: "BM...."
+      })
+
+    outcome = %MingaEditor.Effect.Outcome{
+      request: request,
+      value: {:failed, {:refusal, :unsupported}}
+    }
+
+    {settled, _outcome} = MingaEditor.Effects.HomeImageDrop.apply(home, outcome)
+
+    assert NoticeWorkflow.message(settled) == "The Home draft changed. Drop the image again."
+
+    assert home_drop_results(port) == [
+             {14, :refused, "The Home draft changed. Drop the image again."}
+           ]
+
+    assert_home_logged(
+      :warning,
+      "Not attached: bad.bmp from Firefox, because the Home draft changed. Drop the image again"
+    )
+
+    refute_received {:minga_event, :log_message, %Minga.Events.LogMessageEvent{}}
+
+    # Canceled / timed-out raw-data drop settles with provenance on the active offer.
+    active_offer = home.workspace.launchpad.composer_image_offer
+
+    {:ok, reading_launchpad} =
+      Launchpad.begin_composer_image_drop(home.workspace.launchpad, active_offer, 1, 15)
+
+    reading_home = %{home | workspace: %{home.workspace | launchpad: reading_launchpad}}
+
+    cancel_request =
+      MingaEditor.Effects.HomeImageDrop.request_data(active_offer, 15, %{
+        media_type: "image/png",
+        suggested_name: "clip.png",
+        source_label: "Safari",
+        data: <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "x">>
+      })
+
+    cancel_outcome = %MingaEditor.Effect.Outcome{
+      request: cancel_request,
+      value: {:canceled, :timeout}
+    }
+
+    {canceled_state, _} = MingaEditor.Effects.HomeImageDrop.apply(reading_home, cancel_outcome)
+    assert NoticeWorkflow.message(canceled_state) == "The dropped images could not be read."
+
+    assert_home_logged(
+      :warning,
+      "Not attached: clip.png from Safari, because the dropped images could not be read"
+    )
+
+    # 4-image Home limit refusal logs provenance on the active offer.
+    png_image = %{
+      path: "shot.png",
+      bytes: <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "x">>,
+      media_type: "image/png",
+      byte_size: 9,
+      sha256: String.duplicate("a", 64)
+    }
+
+    full_launchpad = %{
+      home.workspace.launchpad
+      | composer_images: for(n <- 1..4, do: {n, png_image})
+    }
+
+    full_home = %{home | workspace: %{home.workspace | launchpad: full_launchpad}}
+
+    full_refused =
+      MingaEditor.Commands.Launchpad.drop_composer_image_data(full_home, active_offer, 16, %{
+        media_type: "image/png",
+        suggested_name: "fifth.png",
+        source_label: "",
+        data: png_image.bytes
+      })
+
+    assert NoticeWorkflow.message(full_refused) == "Home can attach up to 4 images."
+
+    assert_home_logged(
+      :warning,
+      "Not attached: fifth.png (dropped image data), because Home can attach up to 4 images"
+    )
+  end
+
+  defp home_drop_results(port) do
+    drop_result = Minga.Protocol.Opcodes.gui_drop_result()
+
+    for packet <- Minga.Test.HeadlessPort.packets(port),
+        <<^drop_result, _length::32, id::32, outcome, size::16, text::binary-size(size)>> <- [
+          packet
+        ] do
+      {id, Enum.at([:attached, :refused, :opened], outcome), text}
+    end
+  end
+
+  defp assert_home_logged(level, expected) do
+    timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+    receive do
+      {:minga_event, :log_message, %Minga.Events.LogMessageEvent{text: text, level: ^level}} ->
+        if String.contains?(text, expected), do: text, else: assert_home_logged(level, expected)
+    after
+      timeout ->
+        flunk("expected a #{level} *Messages* line containing #{inspect(expected)}")
+    end
+  end
+
+  test "covered Home and modal panels refuse drop_image_data cleanly" do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    home = home_state()
+    offer = home.workspace.launchpad.composer_image_offer
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "covered">>
+
+    home_image_data = %{
+      media_type: "image/png",
+      suggested_name: "shot.png",
+      source_label: "Firefox",
+      data: png
+    }
+
+    transcript_image_data = %{
+      media_type: "image/png",
+      suggested_name: "shot.png",
+      source_label: "",
+      data: png
+    }
+
+    covered =
+      home
+      |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+        {:surface_action_payload, 192, 1, "composer_image_promise", 5, offer, ""}
+      )
+      |> MingaEditor.Commands.Launchpad.pick_model()
+
+    refused_home =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        covered,
+        {:drop_image_data, 5, {:home, offer}, home_image_data}
+      )
+
+    assert refused_home.workspace.launchpad.composer_image_promise == nil
+    assert refused_home.workspace.launchpad.composer_image_offer != offer
+
+    assert_home_logged(
+      :warning,
+      "Not attached: shot.png from Firefox, because Home is covered by another panel. Drop the image again after closing it"
+    )
+
+    refused_transcript =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        covered,
+        {:drop_image_data, 6, :transcript, transcript_image_data}
+      )
+
+    assert NoticeWorkflow.message(refused_transcript) ==
+             "Close the active panel before dropping an image."
+
+    assert_home_logged(
+      :warning,
+      "Not attached: shot.png (dropped image data), because another panel is open. Close the active panel before dropping an image"
+    )
+  end
+
   test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do
     editor =
       open_home(ctx,

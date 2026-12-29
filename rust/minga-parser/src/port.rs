@@ -1072,6 +1072,8 @@ mod test_support;
 
 #[cfg(test)]
 mod tests {
+    mod incremental;
+
     use std::io::Cursor;
 
     use minga_parser_core::{

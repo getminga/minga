@@ -350,6 +350,7 @@ defmodule MingaEditor.Frontend.Manager do
 
   @op_gui_action Opcodes.gui_action()
   @gui_action_drop_files Opcodes.gui_action_drop_files()
+  @gui_action_drop_image_data Opcodes.gui_action_drop_image_data()
   @gui_action_onboarding_api_key_save Opcodes.gui_action_onboarding_api_key_save()
   @gui_action_onboarding_gateway_update Opcodes.gui_action_onboarding_gateway_update()
 
@@ -387,6 +388,14 @@ defmodule MingaEditor.Frontend.Manager do
 
   defp port_redaction({:minga_input, {:gui_action, {:drop_files, _, {:home, _}, _}}}),
     do: :redacted_home_drop_frame
+
+  defp port_redaction(
+         {_port, {:data, <<@op_gui_action, @gui_action_drop_image_data, _::binary>>}}
+       ),
+       do: :redacted_image_data_drop_frame
+
+  defp port_redaction({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
+    do: :redacted_image_data_drop_frame
 
   defp port_redaction(message) do
     if sensitive_port_message?(message), do: :redacted_credential_frame

@@ -59,12 +59,12 @@ defmodule Minga.Parser.InFlight do
   # A unit: its barrier, its owner, and how long it may run as the head before the parser counts as stalled.
   @typep unit :: {barrier_id(), owner(), pos_integer()}
 
-  @type t :: %__MODULE__{
-          units: :queue.queue(unit()),
-          next_id: barrier_id(),
-          watchdog: {barrier_id(), reference()} | nil,
-          stall_timeout_ms: pos_integer()
-        }
+  @opaque t :: %__MODULE__{
+            units: :queue.queue(unit()),
+            next_id: barrier_id(),
+            watchdog: {barrier_id(), reference()} | nil,
+            stall_timeout_ms: pos_integer()
+          }
 
   @doc "Creates an empty record whose head may run for `stall_timeout_ms` before the parser counts as stalled."
   @spec new(pos_integer()) :: t()

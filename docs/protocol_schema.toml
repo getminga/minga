@@ -186,7 +186,8 @@ version = "2.0.0"
 # protocol_version 142 (#6451) reserves structured_list_surface 8 (snapshot_drawer) on 0xBB, 0x89, and 0x8A. Production still sends the existing surfaces until #6446.
 # protocol_version 143 (#6326) appends the Home composer image offer and attachment names to gui_empty_state (0xA5 v3), adds target 2 (Home composer, followed by its u64 offer) to drop_files (0x84), and uses surface_action (0x89) to remove a Home attachment by ID.
 # protocol_version 144 (#6481) reserves snapshot drawer filter_offer metadata in the existing 0xBB controls array and specifies exact filter offer echoes on 0x89 and 0x8A. Production activation belongs to #6446.
-protocol_version = 144
+# protocol_version 145 (#5300) adds the drop_image_data (0xB1) gui_action carrying raw image bytes, advisory media type, optional suggested name, optional source label, and the same drop target as drop_files (0x84), capped at 5 MB and answered by gui_drop_result (0xB7).
+protocol_version = 145
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1264,7 +1265,7 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len32"
 
-# The BEAM's answer to one drop_files action, sent once its files are attached, refused or opened.
+# The BEAM's answer to one drop_files (0x84) or drop_image_data (0xB1) action, sent once its files or bytes are attached, refused or opened.
 # drop_id(u32) echoes the action; outcome(u8): 0 attached, 1 refused (nothing attached or opened), 2 opened in an editor pane;
 # announcement(string16) is the sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
 [[opcodes]]
@@ -1273,7 +1274,7 @@ name = "gui_drop_result"
 value = 0xB7
 direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
-skip = { go = "A terminal receives dropped files as a paste and never sends drop_files" }
+skip = { go = "A terminal receives dropped files as a paste and never sends drop_files or drop_image_data" }
 framing = "len32"
 
 # Schema-described which-key panel (len32), carrying BEAM-authored semantic icon names per entry
@@ -1892,6 +1893,13 @@ value = 0xAF
 [[gui_actions]]
 name = "onboarding_open_home"
 value = 0xB0
+
+# Raw image bytes dropped on the frontend without a backing file on disk (#5300).
+# Payload: drop_id(u32) + target(u8) + target fields (same as drop_files 0x84: 0 text position, 1 agent transcript, 2 Home composer with nonzero u64 offer) + media_type(string16, advisory MIME type, may be empty) + suggested_name(string16, optional filename, may be empty) + source_label(string16, optional dragging application name, may be empty) + data(string32, u32 byte count + raw bytes).
+# Frontends and the BEAM both enforce the 5 MB (5_242_880 byte) image attachment cap; the wire decoder rejects empty data (0 bytes) and payloads above 16 MiB (16_777_216 bytes) as malformed while letting 5..16 MiB payloads reach the BEAM refusal path for user-facing notices and *Messages* lines. The BEAM validates bytes by magic-byte sniffing (PNG, JPEG, GIF, WebP) and answers with gui_drop_result (0xB7).
+[[gui_actions]]
+name = "drop_image_data"
+value = 0xB1
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #

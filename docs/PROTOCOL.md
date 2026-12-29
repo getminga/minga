@@ -82,7 +82,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB1` | gui_act_menu | variable | Commit the shared action menu and its exact offer identity; see [GUI protocol](GUI_PROTOCOL.md#0xb1-gui_act_menu) |
 | `0xB2` | gui_file_location_action | variable | Run a validated Finder or Terminal action on macOS; see [GUI protocol](GUI_PROTOCOL.md#0xb2-gui_file_location_action) |
 | `0xB6` | gui_task_review | variable | Commit a mounted Review pane's semantic document and exact decision offer; see [GUI protocol](GUI_PROTOCOL.md#0xb6-gui_task_review) |
-| `0xB7` | gui_drop_result | variable | Answer one `drop_files` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
+| `0xB7` | gui_drop_result | variable | Answer one `drop_files` or `drop_image_data` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
 | `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars) with controls, banner, hints, optional empty state, retention/append deltas and hierarchical rows; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
 | `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
 | `0xBD` | gui_new_project_modal | variable | Commit the window-level New project modal (`ModalOverlay`) with path preview, existing-git notice, submitting state, inline error guardrail, and creation steps; see [GUI protocol](GUI_PROTOCOL.md#0xbd-gui_new_project_modal) |
@@ -1175,6 +1175,8 @@ Version 133 (#6182) extends `gui_onboarding` (`0xBE`) with the Step 4 `onboardin
 Version 132 (#6131, #6132) appends `generation(u32)` and `acknowledged_edit_seq(u32)` to `gui_new_project_modal` (`0xBD`), optional trailing `composer_generation(u32)` and `composer_acknowledged_edit_seq(u32)` to `gui_empty_state` (`0xA5`, payload version `3`), and carries `edit_seq` (`0..0xFFFF_FFFF`, `0` = unsequenced default) in `surface_action_payload` (`0x8A`) `aux_id` for Home Hub (`192`, `"composer_change"`) and New project modal (`193`, `"change"`), mirroring `gui_picker` so delayed echoes and deliberate resets carry distinct identities.
 
 Version 131 (#6139) appends `font_selection_seq` (`u32`) to `gui_onboarding` (`0xBE`) and lets `surface_action_payload` (`0x8A`) on singleton surface `194` (`"set_font_family"`) carry the correlation sequence in `aux_id` (`0..0xFFFF_FFFF`, echoed back in `gui_onboarding.font_selection_seq`).
+
+Version 145 (#5300) adds the `drop_image_data` (`0xB1`) `gui_action` carrying raw image bytes with no backing file on disk, an advisory media type, an optional suggested filename, an optional source application label, and the same drop targets as `drop_files` (`0x84`), capped at 5 MB and answered by `gui_drop_result` (`0xB7`).
 
 Version 143 (#6326) adds the Home composer image offer and attachment list to the end of `gui_empty_state` (`0xA5` v3). It adds Home as a `drop_files` target and uses `surface_action` to remove a Home image by ID.
 

@@ -606,6 +606,14 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       assert sb2.offer > sb1.offer
       assert Map.keys(sb2.offered_rows) |> Enum.sort() == [1, 2, 3]
       assert sb2.offered_rows != sb1.offered_rows
+
+      # The same row number now names a different conversation. A delayed visit must not open it.
+      assert sb1.offered_rows[2] == "session:s1"
+      assert sb2.offered_rows[2] == "session:s2"
+      opts = [saved_sessions: saved_b, now: 5_000]
+
+      assert ^state2 =
+               SessionsSidebarWorkflow.handle_surface_action(state2, sb1.offer, "visit", 2, opts)
     end
 
     test "same-offer :needs_you row expansion emits replace_rows = 1 instead of replace_rows = 0" do

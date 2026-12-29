@@ -523,7 +523,7 @@ defmodule MingaEditor.Commands.Editing do
         :cmd_copy
       ) do
     cursor = Buffer.cursor(buf)
-    {yanked, reg_type} = cmd_visual_yank_text(buf, ms, cursor)
+    {yanked, reg_type} = cmd_visual_yank_text(state, buf, ms, cursor)
     state = Helpers.put_register_and_sync(state, yanked, :yank, reg_type)
     %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
   end
@@ -1402,12 +1402,25 @@ defmodule MingaEditor.Commands.Editing do
 
   # ── Private cmd_copy helper ───────────────────────────────────────────────
 
-  @spec cmd_visual_yank_text(pid(), VisualState.t(), {non_neg_integer(), non_neg_integer()}) ::
+  @spec cmd_visual_yank_text(
+          state(),
+          pid(),
+          VisualState.t(),
+          {non_neg_integer(), non_neg_integer()}
+        ) ::
           {String.t(), Registers.reg_type()}
-  defp cmd_visual_yank_text(buf, ms, cursor) do
+  defp cmd_visual_yank_text(state, buf, ms, cursor) do
     case ms.visual_type do
       :char ->
-        {Buffer.text_between_inclusive(buf, ms.visual_anchor, cursor), :charwise}
+        {from, to} =
+          MingaEditor.Commands.Visual.resolve_charwise_selection(
+            state,
+            buf,
+            ms.visual_anchor,
+            cursor
+          )
+
+        {Buffer.text_between_inclusive(buf, from, to), :charwise}
 
       :line ->
         {anchor_line, _} = ms.visual_anchor

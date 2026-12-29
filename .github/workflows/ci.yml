@@ -821,6 +821,11 @@ jobs:
             test/minga/docs/agents_md_test.exs
       - name: Check cross-language golden manifest is committed
         run: mix do app.start --no-compile + protocol.golden --check
+      - name: Install the pinned Rust toolchain for the wire round trip
+        working-directory: rust
+        run: rustup toolchain install
+      - name: Fuzz the BEAM and Rust wire round trip
+        run: mix run --no-start --no-compile scripts/protocol_roundtrip_fuzz.exs
 
   elixir-native-support:
     name: Build Linux Elixir test artifacts

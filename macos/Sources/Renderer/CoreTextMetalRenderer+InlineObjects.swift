@@ -10,10 +10,11 @@ import MingaRustCore
 
 // MARK: - Inline objects (#5297)
 
-/// The pointer on an inline object capsule: which object, and whether it is on the remove button in the icon slot.
+/// The pointer on an inline object capsule: which object, its kind, and whether it is on the remove button in the icon slot.
 package struct InlineObjectHover: Equatable, Sendable {
     let windowID: UInt16
     let objectID: UInt32
+    let kind: GUIInlineObject.Kind
     let onRemove: Bool
 }
 
@@ -44,7 +45,7 @@ extension CoreTextMetalRenderer {
 
     /// The text a capsule shows and where it starts in the object's label, in UTF-16 units: "Image 1" from "󰋩 [Image 1]".
     /// The icon and the brackets are the terminal's drawing; the capsule draws the icon itself and needs no brackets.
-    nonisolated static func inlineObjectCaption(_ label: String) -> (text: String, utf16Offset: Int) {
+    package nonisolated static func inlineObjectCaption(_ label: String) -> (text: String, utf16Offset: Int) {
         if let open = label.firstIndex(of: "["), let close = label.lastIndex(of: "]"), open < close {
             let start = label.index(after: open)
             return (String(label[start..<close]), label[..<start].utf16.count)
@@ -128,13 +129,28 @@ extension CoreTextMetalRenderer {
                 iconSlotWidth = 2 * pass.cellWidth
             }
             let iconWidth = Int(iconSlotWidth.rounded())
-            let icon: WindowContentRenderer.InlineObjectIcon = if hovered {
-                hover?.onRemove == true ? .removeArmed : .remove
-            } else {
-                onCursor ? .photoOnCursor : .photo
+            let icon: WindowContentRenderer.InlineObjectIcon = switch object.kind {
+            case .image:
+                if hovered {
+                    hover?.onRemove == true ? .removeArmed : .remove
+                } else if onCursor {
+                    .photoOnCursor
+                } else if selected {
+                    .photoSelected
+                } else {
+                    .photo
+                }
+            case .paste:
+                if onCursor {
+                    .pasteOnCursor
+                } else if hovered || selected {
+                    .pasteHighlighted
+                } else {
+                    .paste
+                }
             }
-            let iconInk = onCursor ? defaultBgRGB : hovered ? labelRGB : mutedRGB
-            let thumbnailEntry: AtlasEntry? = if !hovered,
+            let iconInk = onCursor ? defaultBgRGB : (hovered || selected) ? labelRGB : mutedRGB
+            let thumbnailEntry: AtlasEntry? = if object.kind == .image, !hovered,
                                                  let meta = assetThumbnailCache?.metadata(windowID: pass.windowID, objectID: object.objectId),
                                                  let decoded = assetThumbnailCache?.image(forSHA256: meta.sha256) {
                 wcr.renderInlineObjectThumbnail(
@@ -176,7 +192,8 @@ extension CoreTextMetalRenderer {
                                  rowID: pass.textRow.rowID, utf16Offset: UInt32(utf16))
             }
             objects.append(PresentedEditorGeometry.InlineObject(
-                windowID: pass.windowID, objectID: object.objectId, rect: rect, iconRect: iconRect.isNull ? .zero : iconRect,
+                windowID: pass.windowID, objectID: object.objectId, kind: object.kind, rect: rect,
+                iconRect: iconRect.isNull ? .zero : iconRect,
                 start: position(startUTF16), end: position(endUTF16), label: caption.text,
                 accessibilityLabel: object.accessibilityLabel
             ))

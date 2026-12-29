@@ -24,11 +24,14 @@ pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[];
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
+    "gui_action.drop_image_data.text_position",
+    "gui_action.drop_image_data.transcript",
+    "gui_action.drop_image_data.home",
     // END NOT_ENCODED_YET
 ];
 
 /// The golden value of a decoded command. A generated command's conversion is the generated `golden_gui_*` function beside its decoder. The ticket that writes a decoder adds an arm here that calls a conversion it writes beside the decoder, turning its struct into a `GoldenValue` keyed as its fixtures are. The conversion stays out of this file because "Spec and code stay apart" lets this file change together with the fixtures, and a conversion that changed with them could hide a decoder bug. The match has no wildcard, so a new `Command` variant does not compile until it has a conversion.
-fn hand_golden(command: &Command) -> Option<GoldenValue> {
+pub(crate) fn hand_golden(command: &Command) -> Option<GoldenValue> {
     match command {
         Command::BeginFrame(m) => Some(m.golden()),
         Command::CommitFrame(m) => Some(m.golden()),
@@ -115,7 +118,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
 }
 
 /// The bytes the crate's encoder writes for one `frontend_to_beam.json` fixture's expected values, or `None` while that encoder is not written. The ticket that writes an encoder adds an arm here, keyed by the fixture's `message` (and `action` for a `gui_action`), that calls a conversion it writes beside the encoder to build its value from `expected`, then encodes it.
-fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
+pub(crate) fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
     crate::outbound::golden::encode_fixture(fixture)
 }
 

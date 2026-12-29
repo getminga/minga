@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 144
+  def protocol_version, do: 145
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -467,5 +467,7 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_onboarding_retry_failed, do: 0xAF
   @spec gui_action_onboarding_open_home() :: non_neg_integer()
   def gui_action_onboarding_open_home, do: 0xB0
+  @spec gui_action_drop_image_data() :: non_neg_integer()
+  def gui_action_drop_image_data, do: 0xB1
 
 end

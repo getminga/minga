@@ -302,7 +302,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       onboarding_gateway_discard_draft: 0xAD,
       onboarding_ai_input_focus: 0xAE,
       onboarding_retry_failed: 0xAF,
-      onboarding_open_home: 0xB0
+      onboarding_open_home: 0xB0,
+      drop_image_data: 0xB1
     )
   end
 

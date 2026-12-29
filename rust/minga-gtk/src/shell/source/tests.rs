@@ -2,11 +2,11 @@
 
 use minga_reference::bugs::{set_resident_sections, text_window};
 use minga_reference::generate::content_hash;
-use minga_reference::state::{HiddenRange, StoreMode, Window as NeutralWindow};
+use minga_reference::state::{HiddenRange, InlineObject, StoreMode, Window as NeutralWindow};
 use minga_wire::generated::messages::GuiWindowContentSelection;
 
 use super::{ModelSource, TextHit};
-use crate::editor::source::EditorSource;
+use crate::editor::source::{EditorSource, INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE};
 use crate::shell::testing;
 
 fn source(window: &NeutralWindow) -> ModelSource {
@@ -145,4 +145,57 @@ fn source_lines_resolve_anywhere_in_a_large_resident_window() {
     assert_eq!(source.scroll_target(4_000), Some((3_999, 0)));
     assert_eq!(source.window().resident_clamped_rank(3_999, 0), Some(4_000));
     assert_eq!(source.last_text_source_line(), 4_998);
+}
+
+#[test]
+fn model_source_keeps_image_and_paste_inline_objects_and_skips_unknown_kinds() {
+    let mut window = text_window(
+        1,
+        1,
+        StoreMode::Windowed,
+        &["Compare 󰋩 [Image 1]", "󰆏 [pasted 12 lines]"],
+    );
+    window.rows[0].inline_objects.push(InlineObject {
+        start_col: 8,
+        end_col: 19,
+        kind: INLINE_OBJECT_IMAGE,
+        object_id: 1,
+        label: b"\xF3\xB0\x8B\xA9 [Image 1]".to_vec(),
+        accessibility_label: b"Image 1, before.png, PNG, 10 kilobytes".to_vec(),
+    });
+    window.rows[0].inline_objects.push(InlineObject {
+        start_col: 0,
+        end_col: 7,
+        kind: 99,
+        object_id: 999,
+        label: b"Compare".to_vec(),
+        accessibility_label: b"unknown".to_vec(),
+    });
+    window.rows[0].content_hash = content_hash(&window.rows[0]);
+    window.rows[1].inline_objects.push(InlineObject {
+        start_col: 0,
+        end_col: 19,
+        kind: INLINE_OBJECT_PASTE,
+        object_id: 0x10000,
+        label: b"\xF3\xB0\x86\x8F [pasted 12 lines]".to_vec(),
+        accessibility_label: b"Pasted 12 lines".to_vec(),
+    });
+    window.rows[1].content_hash = content_hash(&window.rows[1]);
+
+    let source = source(&window);
+    let image_row = source.row(0).unwrap();
+    assert_eq!(image_row.inline_objects.len(), 1);
+    assert_eq!(image_row.inline_objects[0].kind, INLINE_OBJECT_IMAGE);
+    assert_eq!(image_row.inline_objects[0].object_id, 1);
+
+    let paste_row = source.row(1).unwrap();
+    assert_eq!(paste_row.inline_objects.len(), 1);
+    assert_eq!(paste_row.inline_objects[0].kind, INLINE_OBJECT_PASTE);
+    assert_eq!(paste_row.inline_objects[0].object_id, 0x10000);
+    assert_eq!(paste_row.inline_objects[0].start_col, 0);
+    assert_eq!(paste_row.inline_objects[0].end_col, 19);
+    assert_eq!(
+        paste_row.inline_objects[0].accessibility_label,
+        "Pasted 12 lines"
+    );
 }

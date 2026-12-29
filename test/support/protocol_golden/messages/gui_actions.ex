@@ -1116,6 +1116,66 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {:drop_files, 0xFFFF_FFFF, :transcript, ["/x"]}
         ),
         a(
+          "drop_image_data",
+          "text_position",
+          record(
+            [drop_id: u32(1), target: u8(0)] ++
+              position_fields() ++
+              [
+                media_type: str16("image/png"),
+                suggested_name: str16("shot λ.png"),
+                source_label: str16("Firefox"),
+                data: str32(<<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13>>)
+              ]
+          ),
+          {:drop_image_data, 1, {:text, position_term()},
+           %{
+             media_type: "image/png",
+             suggested_name: "shot λ.png",
+             source_label: "Firefox",
+             data: <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13>>
+           }}
+        ),
+        a(
+          "drop_image_data",
+          "transcript",
+          record(
+            drop_id: u32(0xFFFF_FFFF),
+            target: u8(1),
+            media_type: str16(""),
+            suggested_name: str16(""),
+            source_label: str16(""),
+            data: str32(<<0xFF, 0xD8, 0xFF, 0xE0, 0, 16>>)
+          ),
+          {:drop_image_data, 0xFFFF_FFFF, :transcript,
+           %{
+             media_type: "",
+             suggested_name: "",
+             source_label: "",
+             data: <<0xFF, 0xD8, 0xFF, 0xE0, 0, 16>>
+           }}
+        ),
+        a(
+          "drop_image_data",
+          "home",
+          record(
+            drop_id: u32(4),
+            target: u8(2),
+            offer: u64(91),
+            media_type: str16("image/webp"),
+            suggested_name: str16("clip.webp"),
+            source_label: str16("Safari"),
+            data: str32(<<"RIFF", 1, 2, 3, 4, "WEBP">>)
+          ),
+          {:drop_image_data, 4, {:home, 91},
+           %{
+             media_type: "image/webp",
+             suggested_name: "clip.webp",
+             source_label: "Safari",
+             data: <<"RIFF", 1, 2, 3, 4, "WEBP">>
+           }}
+        ),
+        a(
           "file_dialog_result",
           "cancel",
           record(request_id: u32(4), outcome: u8(0), paths: list(16, [])),

@@ -554,6 +554,27 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     refute_received {:parser_query, _, ^buffer, _, _, _}
   end
 
+  test "undo restoring the content version cannot let a stale ancestor expand a visual selection" do
+    ctx = with_parser("f(a, b)")
+    buffer = ctx.buffer
+    Buffer.move_to(buffer, {0, 2})
+    send_keys_sync(ctx, "vl")
+    before = Buffer.content_with_version(buffer)
+    assert smart_selection(ctx) == {{0, 2}, {0, 3}}
+
+    :ok = Minga.API.execute(:selection_expand, ctx.editor)
+    assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {0, 2}}, _}
+    :ok = Buffer.insert_text(buffer, "x")
+    :ok = Buffer.undo(buffer)
+    Buffer.move_to(buffer, {0, 3})
+    assert Buffer.content_with_version(buffer) == before
+
+    GenServer.reply(reply, {:ok, [{0, 1, 0, 7}]})
+    await_input(ctx)
+    assert editor_mode(ctx) == :visual
+    assert smart_selection(ctx) == {{0, 2}, {0, 3}}
+  end
+
   test "an edit and undo while the ancestor reply is held cannot publish it" do
     ctx = with_parser("f(a, b)")
     buffer = ctx.buffer

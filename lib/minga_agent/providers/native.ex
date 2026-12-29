@@ -4381,6 +4381,7 @@ defmodule MingaAgent.Providers.Native do
 
   defp report_turn_cost(_lctx, _usage), do: :ok
 
+  @spec detect_project_root() :: String.t() | nil
   defdelegate detect_project_root, to: Minga.Project, as: :resolve_root
 
   # The stored response records its context total and the model that produced it, so a later
