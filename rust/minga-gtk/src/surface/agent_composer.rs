@@ -731,6 +731,18 @@ pub struct AgentComposer {
     showing_continue: Cell<Option<bool>>,
 }
 
+impl Drop for AgentComposer {
+    fn drop(&mut self) {
+        // Both popovers were parented manually. Detach them while the editor and model button are still alive.
+        if let Some(timer) = self.state.borrow_mut().hover_timer.take() {
+            timer.remove();
+        }
+        self.preview_popover.dismiss();
+        self.preview_popover.popover().unparent();
+        self.model_hover_popover.unparent();
+    }
+}
+
 impl AgentComposer {
     pub fn new(sink: IntentSink) -> AgentComposer {
         let default_role_colors = default_roles();
