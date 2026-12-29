@@ -3227,6 +3227,68 @@ struct ActMenuOverlayViewTests {
         #expect(strings.contains("⌘⌫"))
         #expect(strings.contains("SPC a c"))
     }
+
+    @Test("ActMenuOverlay renders single-line primary Open session row with one Return hint and keeps descriptive Delete taller")
+    @MainActor func compactPrimaryRowWithoutDetail() throws {
+        let state = ActMenuState()
+        state.update(.init(
+            offerID: 91,
+            role: .neutral,
+            anchorRow: .max,
+            anchorColumn: .max,
+            selectedID: 1,
+            title: "Refactor picker query",
+            query: "",
+            lead: [
+                .init(id: 1, key: "↩", label: "Open session", hint: "", detail: "", section: "This session", destructive: false),
+            ],
+            rows: [
+                .init(id: 2, key: "v", label: "Open side by side", hint: "", detail: "", section: "This session", destructive: false),
+                .init(id: 3, key: "s", label: "Open below", hint: "", detail: "", section: "This session", destructive: false),
+                .init(id: 4, key: "D", label: "Delete…", hint: "D", detail: "Removes saved transcript", section: "This session", destructive: true),
+            ],
+            boundKeys: false
+        ))
+
+        let sut = ActMenuOverlay(
+            state: state,
+            editorBounds: nil,
+            editorGeometry: { EditorGeometry(cellWidth: 8, cellHeight: 16, viewportWidth: 420, gutterCol: 0, gutterLeftMargin: 0, gutterRightGap: 0) },
+            sendAction: nil
+        )
+        .environment(\.themeColors, PreviewFixtures.theme())
+
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Open session"))
+        #expect(strings.contains("Open side by side"))
+        #expect(strings.contains("Open below"))
+        #expect(strings.contains("Removes saved transcript"))
+
+        let buttons = body.findAll(ViewType.Button.self)
+        let primary = try #require(buttons.first {
+            (try? $0.accessibilityLabel().string()) == "Open session"
+        })
+        let primaryTexts = primary.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(primaryTexts.filter { $0 == "↩" }.count == 1)
+        #expect(try primary.accessibilityValue().string() == "↩")
+        #expect(try primary.accessibilityTraits().contains(.isSelected))
+
+        let splitV = try #require(buttons.first {
+            (try? $0.accessibilityLabel().string()) == "Open side by side"
+        })
+        #expect(try splitV.accessibilityValue().string() == "v")
+
+        let splitS = try #require(buttons.first {
+            (try? $0.accessibilityLabel().string()) == "Open below"
+        })
+        #expect(try splitS.accessibilityValue().string() == "s")
+
+        let delete = try #require(buttons.first {
+            (try? $0.accessibilityLabel().string()) == "Delete…"
+        })
+        #expect(try delete.accessibilityHint().string() == "Removes saved transcript")
+    }
 }
 
 // MARK: - PickerOverlay

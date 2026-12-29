@@ -201,16 +201,17 @@ private struct ActMenuPanel: View {
                 rule
                 if menu.lead.count == 2 {
                     let showsShortcut = !primary.hint.isEmpty || !menu.lead[1].hint.isEmpty
+                    let compact = primary.detail.isEmpty && menu.lead[1].detail.isEmpty
                     ActMenuDecisionBar(width: max(0, width - 2 * Spacing.lg), gap: Spacing.md) {
-                        decision(primary, showsShortcut: showsShortcut)
-                        decision(menu.lead[1], showsShortcut: showsShortcut)
+                        decision(primary, showsShortcut: showsShortcut, compact: compact)
+                        decision(menu.lead[1], showsShortcut: showsShortcut, compact: compact)
                     }
                     .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.md)
                 } else {
-                    decision(primary, showsShortcut: !primary.hint.isEmpty)
+                    decision(primary, showsShortcut: !primary.hint.isEmpty, compact: primary.detail.isEmpty)
                         .padding(.horizontal, Spacing.lg)
-                        .padding(.vertical, Spacing.md)
+                        .padding(.vertical, primary.detail.isEmpty ? Spacing.sm : Spacing.md)
                 }
             }
         }
@@ -283,9 +284,9 @@ private struct ActMenuPanel: View {
         Rectangle().fill(theme.popupBorder.opacity(0.45)).frame(height: Spacing.pixel)
     }
 
-    private func decision(_ row: Wire.ActMenu.Row, showsShortcut: Bool) -> some View {
-        action(row, decision: true) {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
+    private func decision(_ row: Wire.ActMenu.Row, showsShortcut: Bool, compact: Bool) -> some View {
+        action(row, decision: true, compact: compact) {
+            if compact {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
                     key(row.key).frame(minWidth: ActMenuMetrics.decisionKeyWidth, alignment: .leading)
                     Text(row.label)
@@ -293,23 +294,39 @@ private struct ActMenuPanel: View {
                         .foregroundStyle(theme.popupFg)
                         .lineLimit(2)
                         .anatomyPart("actMenu.label", text: row.label, font: .emphasis)
-                }
-                if !row.detail.isEmpty {
-                    Text(row.detail)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.popupFg)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .anatomyPart("actMenu.detail", text: row.detail, font: .body)
-                        .padding(.leading, ActMenuMetrics.decisionDetailIndent)
-                }
-                if showsShortcut {
                     Spacer(minLength: 0)
-                    shortcutSlot(row.hint)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    if showsShortcut && !row.hint.isEmpty {
+                        shortcut(row.hint)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+                        key(row.key).frame(minWidth: ActMenuMetrics.decisionKeyWidth, alignment: .leading)
+                        Text(row.label)
+                            .font(Typography.font(.emphasis, weight: .semibold))
+                            .foregroundStyle(theme.popupFg)
+                            .lineLimit(2)
+                            .anatomyPart("actMenu.label", text: row.label, font: .emphasis)
+                    }
+                    if !row.detail.isEmpty {
+                        Text(row.detail)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.popupFg)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .anatomyPart("actMenu.detail", text: row.detail, font: .body)
+                            .padding(.leading, ActMenuMetrics.decisionDetailIndent)
+                    }
+                    if showsShortcut {
+                        Spacer(minLength: 0)
+                        shortcutSlot(row.hint)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
@@ -363,10 +380,11 @@ private struct ActMenuPanel: View {
             .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func action<Label: View>(_ row: Wire.ActMenu.Row, decision: Bool = false, @ViewBuilder label: () -> Label) -> some View {
+    private func action<Label: View>(_ row: Wire.ActMenu.Row, decision: Bool = false, compact: Bool = false, @ViewBuilder label: () -> Label) -> some View {
         let selected: Bool = menu.selectedID != 0 && row.id == menu.selectedID
         let targetVisible: Bool? = menu.boundKeys ? requestPresentation.visibleOffer == menu.offerID : nil
-        let vPad: CGFloat = decision ? Spacing.md : Spacing.sm
+        let vPad: CGFloat = (decision && !compact) ? Spacing.md : Spacing.sm
+        let minHeight: CGFloat = (decision && !compact) ? ActMenuMetrics.decisionMinHeight : ActMenuMetrics.rowMinHeight
         let accessibilityVal: String = [row.key, row.hint].filter { !$0.isEmpty }.joined(separator: ", ")
         let selectedTraits: AccessibilityTraits = selected ? .isSelected : []
         let partName: String = decision ? "actMenu.decision" : "actMenu.row"
@@ -377,7 +395,7 @@ private struct ActMenuPanel: View {
             label()
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, vPad)
-                .frame(minHeight: decision ? ActMenuMetrics.decisionMinHeight : ActMenuMetrics.rowMinHeight)
+                .frame(minHeight: minHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background { actionBackground(decision: decision, selected: selected) }
                 .contentShape(Rectangle())

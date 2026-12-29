@@ -3101,6 +3101,16 @@ button.minga-structured-list-footer-pill {{
   background-color: transparent;
 }}
 button.minga-structured-list-footer-pill:hover {{ background-color: alpha(@minga_text, {chip_fill}); }}
+button.minga-structured-list-footer-action {{
+  background-color: alpha(@minga_text, 0.06);
+  border: {pixel}px solid alpha(@minga_border, 0.28);
+  color: @minga_text;
+}}
+button.minga-structured-list-footer-action:hover {{ background-color: alpha(@minga_text, 0.10); }}
+button.minga-structured-list-footer-action:disabled {{
+  opacity: 0.45;
+  background-color: alpha(@minga_text, 0.03);
+}}
 .minga-structured-list-empty {{ padding: {lg}px {xl}px; }}
 .minga-structured-list-empty-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-structured-list-empty-why {{ font-size: {body}px; color: @minga_text_muted; }}
@@ -3341,6 +3351,10 @@ button.minga-act-decision {{
   background-color: alpha(@minga_text, 0.03);
   border: {pixel}px solid alpha(@minga_border, 0.50);
   color: @minga_text;
+}}
+button.minga-act-decision.minga-act-decision-compact {{
+  min-height: {row_min_h}px;
+  padding: {sm}px {lg}px;
 }}
 button.minga-act-decision:hover {{ background-color: alpha(@minga_text, 0.07); }}
 button.minga-act-decision:active {{ background-color: alpha(@minga_text, 0.12); }}
@@ -6249,7 +6263,9 @@ mod tests {
             ".minga-act-role-failure .minga-act-edge {",
             "button.minga-act-filter {",
             "button.minga-act-decision {",
+            "button.minga-act-decision.minga-act-decision-compact {",
             "button.minga-act-row {",
+            "button.minga-structured-list-footer-action {",
             "button.minga-act-decision:disabled,",
             "button.minga-act-decision:disabled label,",
             ".minga-act-role-minga button.minga-act-decision.minga-act-selected {",

@@ -597,6 +597,8 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
                local_session
              ) == [
                {"Open session", :open},
+               {"Open side by side", :open_split_vertical},
+               {"Open below", :open_split_horizontal},
                {"Review changes", :review},
                {"Rename", :rename},
                {"Archive", :archive}
@@ -607,6 +609,8 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
                cross_session
              ) == [
                {"Peek read-only", :peek},
+               {"Open side by side", :open_split_vertical},
+               {"Open below", :open_split_horizontal},
                {"Switch to dfiles", :switch_project},
                {"Rename", :rename},
                {"Restore", :restore}

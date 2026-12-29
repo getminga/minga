@@ -2612,8 +2612,13 @@ impl StructuredListDrawer {
                         pills.push(pill);
                     }
                     StructuredListControlKind::Footer => {
-                        let btn =
-                            build_footer_control(control, &self.actions, allows_hits, drawer.offer);
+                        let btn = build_footer_control(
+                            control,
+                            &self.actions,
+                            allows_hits,
+                            drawer.offer,
+                            &self.current,
+                        );
                         self.control_buttons
                             .borrow_mut()
                             .push((control.action_id.clone(), btn.clone()));
@@ -3152,9 +3157,11 @@ fn build_footer_control(
     actions: &Rc<Actions>,
     allows_hits: bool,
     presented_offer: u64,
+    current: &Rc<RefCell<Option<Arc<StructuredListChrome>>>>,
 ) -> gtk::Button {
     let key_text = safe_text(&control.key);
     let label_text = safe_text(&control.label);
+    let is_split_menu = control.action_id == b"open_split_menu";
     let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
     let label = gtk::Label::builder().label(label_text.as_ref()).build();
     content.append(&label);
@@ -3173,6 +3180,14 @@ fn build_footer_control(
         safe_text(&control.accessibility_label).into_owned()
     };
     let disabled = control.flags & CONTROL_DISABLED != 0;
+    let css_classes: &[&str] = if is_split_menu {
+        &[
+            "minga-structured-list-footer-pill",
+            "minga-structured-list-footer-action",
+        ]
+    } else {
+        &["minga-structured-list-footer-pill"]
+    };
     let button = gtk::Button::builder()
         .child(&content)
         .valign(gtk::Align::Center)
@@ -3183,7 +3198,7 @@ fn build_footer_control(
         } else {
             format!("{a11y} ({key_text})")
         })
-        .css_classes(["minga-structured-list-footer-pill"])
+        .css_classes(css_classes)
         .build();
     button.update_property(&[gtk::accessible::Property::Label(&a11y)]);
     if !key_text.is_empty() {
@@ -3191,10 +3206,21 @@ fn build_footer_control(
     }
     let action_id = control.action_id.clone();
     let actions_send = Rc::clone(actions);
+    let current_selected = Rc::clone(current);
     connect_button(
         &button,
-        move || (presented_offer != 0).then_some((presented_offer, 0)),
-        move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
+        move || {
+            let row_id = if is_split_menu {
+                current_selected
+                    .borrow()
+                    .as_ref()
+                    .map_or(0, |c| c.drawer.selected_id)
+            } else {
+                0
+            };
+            (presented_offer != 0).then_some((presented_offer, row_id))
+        },
+        move |offer, row_id| actions_send.send_for_offer(offer, action_id.clone(), row_id),
     );
     button
 }

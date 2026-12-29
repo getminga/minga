@@ -15,12 +15,16 @@ defmodule MingaEditor.State.SessionsSidebar do
 
   @typedoc "Window and buffer/conversation location captured when opening the sidebar."
   @type origin :: %{
-          window: MingaEditor.Window.id(),
-          content: MingaEditor.Window.Content.t(),
-          buffer: pid() | nil,
-          cursor: Minga.Buffer.Cursor.checkpoint() | nil,
-          conversation_id: String.t() | nil,
-          had_chat_window?: boolean()
+          :window => MingaEditor.Window.id(),
+          :content => MingaEditor.Window.Content.t(),
+          :buffer => pid() | nil,
+          :cursor => Minga.Buffer.Cursor.checkpoint() | nil,
+          :conversation_id => String.t() | nil,
+          :had_chat_window? => boolean(),
+          optional(:chat_window_id) => MingaEditor.Window.id() | nil,
+          optional(:chat_tree) => MingaEditor.WindowTree.t() | nil,
+          optional(:chat_launched_from) => MingaEditor.Window.id() | nil,
+          optional(:chat_fills_editor?) => boolean()
         }
 
   @type t :: %__MODULE__{

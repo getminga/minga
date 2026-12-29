@@ -3823,7 +3823,10 @@ defmodule MingaEditor.ProjectHomeTest do
       same_labels = Enum.map(same_rows, & &1.label)
       assert same_model.title == "Fix parser bug"
       assert hd(same_model.lead).label == "Open session"
-      refute "Open in split" in same_labels
+      assert hd(same_model.lead).key == "↩"
+      assert hd(same_model.lead).hint == ""
+      assert "Open side by side" in same_labels
+      assert "Open below" in same_labels
       assert "Review changes" in same_labels
       assert "Rename" in same_labels
       assert "Archive" in same_labels
@@ -3858,8 +3861,11 @@ defmodule MingaEditor.ProjectHomeTest do
       {cross_model, cross_rows} = menu_rows(opened_cross)
       cross_labels = Enum.map(cross_rows, & &1.label)
       assert hd(cross_model.lead).label == "Peek read-only"
+      assert hd(cross_model.lead).key == "↩"
+      assert hd(cross_model.lead).hint == ""
+      assert "Open side by side" in cross_labels
+      assert "Open below" in cross_labels
       assert "Switch to #{Path.basename(other_root)}" in cross_labels
-      refute "Open in split" in cross_labels
       assert "Rename" in cross_labels
       assert "Archive" in cross_labels
       refute "Review changes" in cross_labels
