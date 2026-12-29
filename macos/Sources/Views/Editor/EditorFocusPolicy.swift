@@ -25,6 +25,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var windowEventMonitor: Any?
     private var nativeModalDepth = 0
     private var leftMouseDownActive = false
+    private var nativeSelectionSurface: UInt8?
     private var presentationFocusRequested = false
     private var firstResponderEventCount = 0
     package let focusOwnerState: FocusOwnerState
@@ -367,6 +368,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         attachedWindow = nil
         activeNativePanel = nil
         leftMouseDownActive = false
+        nativeSelectionSurface = nil
         presentationFocusRequested = false
     }
 
@@ -401,6 +403,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             } else if decodedOwner?.responderKind == .editorView,
                       NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder),
                       let editorView, editorView.window === window {
+                nativeSelectionSurface = nil
                 applyingOwner = true
                 let applied = Self.applyFirstResponder(editorView, in: window)
                 applyingOwner = false
@@ -519,6 +522,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             return event
         }
         leftMouseDownActive = false
+        nativeSelectionSurface = nil
         applyingOwner = true
         let applied = Self.applyFirstResponder(editorView, in: window)
         applyingOwner = false
@@ -767,6 +771,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         let responder = target.responder
         let view = target.view
         if hasFocus(responder, in: window) {
+            nativeSelectionSurface = nil
             pendingOwnerApply = false
             syncPromptControlsSuspended()
             (responder as? any EditorFocusReceiving)?.editorFocusDidApply()
@@ -775,7 +780,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         applyingOwner = true
         window.initialFirstResponder = view
         let applied = Self.applyFirstResponder(responder, in: window)
-        if applied { (responder as? any EditorFocusReceiving)?.editorFocusDidApply() }
+        if applied {
+            nativeSelectionSurface = nil
+            (responder as? any EditorFocusReceiving)?.editorFocusDidApply()
+        }
         applyingOwner = false
         pendingOwnerApply = !applied
         syncPromptControlsSuspended()
@@ -814,9 +822,20 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
             && PopoverCardView.isNativeDocumentResponder(window.firstResponder)
         let dragInProgress = leftMouseDownActive || (NSEvent.pressedMouseButtons & 1) != 0
-        let nativeSelectionRetained = decodedOwner?.retainsNativeTextSelection == true
-            && NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder)
+        let nativeSelectionActive = NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder)
             && (dragInProgress || hasAvailableNativeCopySelection(window.firstResponder))
+        let nativeSelectionRetained: Bool
+        if nativeSelectionActive, let owner = decodedOwner, owner.retainsNativeTextSelection {
+            if nativeSelectionSurface == nil {
+                nativeSelectionSurface = owner.surface
+            }
+            nativeSelectionRetained = nativeSelectionSurface == owner.surface
+        } else {
+            if !nativeSelectionActive {
+                nativeSelectionSurface = nil
+            }
+            nativeSelectionRetained = false
+        }
         return FocusResolution.resolve(
             committed: decodedOwner,
             lifecycle: FocusLifecycleState(

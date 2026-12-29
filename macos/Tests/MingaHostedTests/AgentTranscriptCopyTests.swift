@@ -33,7 +33,7 @@ struct AgentTranscriptCopyTests {
         #expect(isolatedBoard.data(forType: .png) == imageData)
         #expect(isolatedBoard.string(forType: .string) == nil)
 
-        for scenario in [Scenario.idlePlain, .streamingPlain, .idleMarkdown] {
+        for scenario in [Scenario.idlePlain, .streamingPlain, .idleMarkdown, .splitFileFocused] {
             try await verifyTranscriptCopy(scenario: scenario, scope: scope, pasteboard: pasteboard)
         }
     }
@@ -71,8 +71,18 @@ struct AgentTranscriptCopyTests {
             #expect(fixture.window.firstResponder === fixture.editor, "surface \(owner.surface) must reclaim focus from transcript selection")
         }
 
+        // Dragging directly across the visible transcript while the file split owns focus (surface 0) keeps the selection on surface 0 updates and still releases on deliberate handoff or pointer return.
+        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 20))
+        _ = try await selectTranscriptText(in: fixture)
+        #expect(fixture.window.firstResponder === targetView)
+        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 21))
+        fixture.window.update()
+        #expect(fixture.window.firstResponder === targetView)
+        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 1, windowID: 1, generation: 22))
+        #expect(fixture.window.firstResponder === fixture.editor, "switching from split file selection to file tree must reclaim focus")
+
         // Clicking back into the editor or composer returns focus to EditorNSView so editor Cmd+C works again.
-        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: 20))
+        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: 23))
         _ = try await selectTranscriptText(in: fixture)
         #expect(fixture.window.firstResponder === targetView)
         fixture.policy.pointerReturnedToEditor()
@@ -153,6 +163,14 @@ struct AgentTranscriptCopyTests {
         case idlePlain
         case streamingPlain
         case idleMarkdown
+        case splitFileFocused
+
+        var initialSurface: UInt8 {
+            switch self {
+            case .splitFileFocused: 0
+            case .idlePlain, .streamingPlain, .idleMarkdown: 2
+            }
+        }
     }
 
     private func verifyTranscriptCopy(
@@ -169,9 +187,9 @@ struct AgentTranscriptCopyTests {
         #expect(!(firstResponder is NSText))
         #expect(!(firstResponder is NSTextView))
 
-        // Idle window updates and streaming focus/transcript updates must not clear the selection.
+        // Idle window updates and streaming focus/transcript updates on the same surface must not clear the selection.
         fixture.window.update()
-        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: 2))
+        fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: scenario.initialSurface, windowID: 1, generation: 2))
         if scenario == .streamingPlain {
             fixture.state.seed(messages: [
                 .assistant(id: 1, text: "Alpha beta gamma delta epsilon zeta eta theta"),
@@ -300,7 +318,7 @@ struct AgentTranscriptCopyTests {
         state.model = "claude-sonnet-4"
         state.status = scenario == .streamingPlain ? .thinking : .idle
         switch scenario {
-        case .idlePlain, .streamingPlain:
+        case .idlePlain, .streamingPlain, .splitFileFocused:
             state.seed(messages: [
                 .assistant(id: 1, text: "Alpha beta gamma delta epsilon zeta"),
             ])
@@ -351,7 +369,7 @@ struct AgentTranscriptCopyTests {
         container.addSubview(hosting)
         window.contentView = container
         policy.attach(to: window)
-        policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: 1))
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: scenario.initialSurface, windowID: 1, generation: 1))
         window.makeKeyAndOrderFront(nil)
         try await scope.waitUntilPresented(window)
         for _ in 0..<15 {
