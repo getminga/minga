@@ -162,12 +162,16 @@ defmodule Minga.Remote.CLITest do
     refute Application.get_env(:minga, :pending_remote_attach)
   end
 
-  test "detach uses the local control endpoint to reach the running editor node" do
+  defp start_control_node do
     unless Node.alive?() do
       {_output, 0} = System.cmd("epmd", ["-daemon"])
     end
 
-    :ok = ensure_local_node()
+    ensure_local_node()
+  end
+
+  test "detach uses the local control endpoint to reach the running editor node" do
+    :ok = start_control_node()
 
     peer_name = :"minga_editor_control_#{System.unique_integer([:positive])}@127.0.0.1"
     {:ok, peer} = start_peer_node(peer_name)
@@ -191,7 +195,7 @@ defmodule Minga.Remote.CLITest do
 
   @tag :tmp_dir
   test "an older editor cannot remove a replacement VM's endpoint", %{tmp_dir: dir} do
-    :ok = ensure_local_node()
+    :ok = start_control_node()
     name = :"minga_replacement_#{System.unique_integer([:positive])}@127.0.0.1"
     {:ok, peer} = start_peer_node(name)
     on_exit(fn -> stop_peer_node(peer) end)
