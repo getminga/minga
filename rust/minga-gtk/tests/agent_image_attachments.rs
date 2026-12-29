@@ -1382,8 +1382,6 @@ fn child() {
 
     // Clicking the available transcript capsule opens its preview popover; clicking Open sends surface_action_payload (195).
     outbound.borrow_mut().clear();
-    img_capsules[0].emit_clicked();
-    settle(&window);
     let mut pop_found = None;
     let mut sibling = img_capsules[0].first_child();
     while let Some(c) = sibling {
@@ -1394,9 +1392,18 @@ fn child() {
         sibling = c.next_sibling();
     }
     let transcript_pop = pop_found.expect("transcript capsule owns preview popover");
+    img_capsules[0].emit_clicked();
+    let visible_immediately = transcript_pop.is_visible();
+    settle(&window);
     assert!(
         transcript_pop.is_visible(),
-        "clicking transcript capsule opens preview"
+        "clicking transcript capsule opens preview (immediate={visible_immediately}, visible={}, mapped={}, btn_visible={}, btn_mapped={}, btn_size={}x{})",
+        transcript_pop.is_visible(),
+        transcript_pop.is_mapped(),
+        img_capsules[0].is_visible(),
+        img_capsules[0].is_mapped(),
+        img_capsules[0].width(),
+        img_capsules[0].height(),
     );
     let mut pop_btns = Vec::new();
     find_buttons(transcript_pop.upcast_ref(), &mut pop_btns);

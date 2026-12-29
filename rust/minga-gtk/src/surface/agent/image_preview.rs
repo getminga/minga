@@ -347,6 +347,8 @@ impl ImagePreviewPopover {
         on_remove: Option<ActionCallback>,
         on_dismiss_focus: Option<ActionCallback>,
     ) {
+        // Flipping `autohide` unrealizes a realized popover (which can emit `closed`), so update it before installing the new state.
+        self.popover.set_autohide(content.focused);
         {
             let mut st = self.state.borrow_mut();
             if let Some(timer) = st.hover_timer.take() {
@@ -372,7 +374,6 @@ impl ImagePreviewPopover {
             content.focused,
         );
 
-        self.popover.set_autohide(content.focused);
         self.popover.set_position(position);
         self.popover.set_pointing_to(Some(&anchor_rect));
         self.popover.popup();
@@ -755,7 +756,7 @@ pub fn build_message_image_capsule(
         let sink_for_open = sink.clone();
         let btn_weak = btn.downgrade();
         let pop_ref = Rc::clone(&popover);
-        let open_popover = Rc::new(move || {
+        let open_popover = Rc::new(move |focused: bool| {
             let Some(button) = btn_weak.upgrade() else {
                 return;
             };
@@ -786,7 +787,7 @@ pub fn build_message_image_capsule(
                     details: details.clone(),
                     preview: decoded.map(|d| d.preview),
                     preview_size,
-                    focused: false,
+                    focused,
                     has_remove: false,
                 },
                 att.filename.clone(),
@@ -800,10 +801,10 @@ pub fn build_message_image_capsule(
         let open_on_click = Rc::clone(&open_popover);
         let pop_click = Rc::clone(&popover);
         btn.connect_clicked(move |_| {
-            if pop_click.is_visible() {
+            if pop_click.is_visible() && pop_click.is_focused() {
                 pop_click.dismiss();
             } else {
-                open_on_click();
+                open_on_click(true);
             }
         });
 
@@ -812,7 +813,7 @@ pub fn build_message_image_capsule(
         let open_on_hover = Rc::clone(&open_popover);
         motion.connect_enter(move |_, _, _| {
             let open = Rc::clone(&open_on_hover);
-            pop_enter.set_capsule_hovered(true, None, move || open());
+            pop_enter.set_capsule_hovered(true, None, move || open(false));
         });
         let pop_leave = Rc::clone(&popover);
         motion.connect_leave(move |_| {
