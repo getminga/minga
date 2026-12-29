@@ -3386,6 +3386,30 @@ struct PickerOverlayActivationTests {
         #expect(texts.filter { $0 == "Timed out." }.count == 1)
     }
 
+    @Test("Navigation preview skips consecutive disabled rows")
+    @MainActor func navigationPreviewSkipsConsecutiveDisabledRows() {
+        let state = PickerState()
+        state.update(
+            visible: true, selectedIndex: 0, filteredCount: 4, totalCount: 4,
+            title: "Models and connections", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Sonnet 4.5", description: "", annotation: "", matchPositions: [], activationID: 1, group: "Anthropic API"),
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Offline A", description: "", annotation: "", matchPositions: [], activationID: 0, group: "Offline Route"),
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Offline B", description: "", annotation: "", matchPositions: [], activationID: 0, group: "Offline Route"),
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "GPT-4o", description: "", annotation: "", matchPositions: [], activationID: 2, group: "OpenAI API"),
+            ],
+            activationGeneration: 9,
+            keys: [Wire.PickerKey(codepoint: 0x6A, modifiers: 0x02, delta: 1), Wire.PickerKey(codepoint: 0x6B, modifiers: 0x02, delta: -1)]
+        )
+
+        #expect(state.previewNavigation(codepoint: 0x6A, modifiers: 0x02, sequence: 1))
+        #expect(state.effectiveSelectedIndex == 3)
+        #expect(state.previewNavigation(codepoint: 0x6B, modifiers: 0x02, sequence: 2))
+        #expect(state.effectiveSelectedIndex == 0)
+        #expect(state.previewNavigation(codepoint: 0x6B, modifiers: 0x02, sequence: 3))
+        #expect(state.effectiveSelectedIndex == 3)
+    }
+
     @Test("A stacked status row reads its current marker, status, and description to VoiceOver")
     @MainActor func stackedRowAccessibility() throws {
         let description = "Claude (subscription) · Claude Max · 5h limit resets 2:50 PM"

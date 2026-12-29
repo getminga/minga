@@ -445,7 +445,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     providers = external_provider_items(origin)
     now = DateTime.utc_now()
     visible_models = Enum.reject(models, &hidden_route_candidate?/1)
-    hidden_routes = hidden_route_entries(origin, models)
+    hidden_routes = hidden_route_entries(origin, models, visible_models)
     group_notices = build_group_notices(visible_models)
 
     items =
@@ -481,7 +481,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
         now = DateTime.utc_now()
         remembered = remembered_levels(origin)
         visible_models = Enum.reject(models, &hidden_route_candidate?/1)
-        hidden_routes = hidden_route_entries(origin, models)
+        hidden_routes = hidden_route_entries(origin, models, visible_models)
         group_notices = build_group_notices(visible_models)
 
         items =
@@ -509,7 +509,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
       {:error, _reason} ->
         providers = external_provider_items(origin)
-        hidden_routes = hidden_route_entries(origin, [])
+        hidden_routes = hidden_route_entries(origin, [], [])
         hidden_ids = MapSet.new(hidden_routes, &elem(&1, 0))
 
         {:ok,
@@ -1238,11 +1238,17 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   defp group_notice_badge(:rate_limited, _status), do: limit_reached_status()
   defp group_notice_badge(_reason, status), do: AgentConnectionSource.availability_status(status)
 
-  @spec hidden_route_entries(map(), [ModelCandidate.t()]) :: [
+  @spec hidden_route_entries(map(), [ModelCandidate.t()], [ModelCandidate.t()]) :: [
           {String.t(), String.t(), String.t(), atom(), String.t(), String.t()}
         ]
-  defp hidden_route_entries(origin, models) do
-    from_registry = registry_hidden_routes(origin)
+  defp hidden_route_entries(origin, models, visible_models) do
+    visible_route_ids =
+      for %ModelCandidate{selection: %ModelSelection{route: %{origin: {:contributed, id, _}}}} <-
+            visible_models,
+          into: MapSet.new(),
+          do: id
+
+    from_registry = registry_hidden_routes(origin, visible_route_ids)
 
     from_candidates =
       for %ModelCandidate{
@@ -1268,8 +1274,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     |> Enum.sort_by(&elem(&1, 0))
   end
 
-  @spec registry_hidden_routes(map()) :: %{String.t() => tuple()}
-  defp registry_hidden_routes(%{mode: :home} = origin) do
+  @spec registry_hidden_routes(map(), MapSet.t(String.t())) :: %{String.t() => tuple()}
+  defp registry_hidden_routes(%{mode: :home} = origin, visible_route_ids) do
     registry =
       origin
       |> Map.get(:provider_opts, [])
@@ -1278,7 +1284,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
     cond do
       not is_nil(registry) ->
-        registry |> InferenceRouteRegistry.cached_list() |> hidden_entries_from_specs()
+        registry
+        |> InferenceRouteRegistry.cached_list()
+        |> hidden_entries_from_specs(visible_route_ids)
 
       isolated_home_origin?(origin) ->
         %{}
@@ -1286,38 +1294,42 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       true ->
         InferenceRouteRegistry
         |> InferenceRouteRegistry.cached_list()
-        |> hidden_entries_from_specs()
+        |> hidden_entries_from_specs(visible_route_ids)
     end
   end
 
-  defp registry_hidden_routes(%{target: %{session: session}}) when is_pid(session) do
+  defp registry_hidden_routes(%{target: %{session: session}}, visible_route_ids)
+       when is_pid(session) do
     # minga:allow-blocking — runs inside async_fetch/1 worker only
     case Session.inference_route_display_setups(session) do
-      {:ok, entries} -> hidden_entries_from_display_setups(entries)
+      {:ok, entries} -> hidden_entries_from_display_setups(entries, visible_route_ids)
       {:error, :unsupported} -> %{}
     end
   catch
     :exit, _reason -> %{}
   end
 
-  defp registry_hidden_routes(_origin), do: %{}
+  defp registry_hidden_routes(_origin, _visible_route_ids), do: %{}
 
-  @spec hidden_entries_from_display_setups([
-          {String.t(), String.t(), String.t(), InferenceRouteStatus.t(), String.t()}
-        ]) :: %{String.t() => tuple()}
-  defp hidden_entries_from_display_setups(entries) do
+  @spec hidden_entries_from_display_setups(
+          [{String.t(), String.t(), String.t(), InferenceRouteStatus.t(), String.t()}],
+          MapSet.t(String.t())
+        ) :: %{String.t() => tuple()}
+  defp hidden_entries_from_display_setups(entries, visible_route_ids) do
     for {id, display_name, short_name, %{availability: {:unavailable, reason, remedy}},
          action_label} <- entries,
-        reason in @hidden_route_reasons,
+        reason in @hidden_route_reasons or not MapSet.member?(visible_route_ids, id),
         into: %{} do
       {id, {id, display_name, short_name, reason, remedy, action_label}}
     end
   end
 
-  @spec hidden_entries_from_specs([InferenceRouteRegistry.Entry.t()]) :: %{String.t() => tuple()}
-  defp hidden_entries_from_specs(entries) do
+  @spec hidden_entries_from_specs([InferenceRouteRegistry.Entry.t()], MapSet.t(String.t())) :: %{
+          String.t() => tuple()
+        }
+  defp hidden_entries_from_specs(entries, visible_route_ids) do
     for %{spec: spec, status: %{availability: {:unavailable, reason, remedy}}} <- entries,
-        reason in @hidden_route_reasons,
+        reason in @hidden_route_reasons or not MapSet.member?(visible_route_ids, spec.id),
         into: %{} do
       action_label =
         case spec.setup_action do
@@ -1356,12 +1368,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   @spec hidden_route_status(atom()) :: Status.t()
   defp hidden_route_status(:no_subscription), do: Status.new(:error, "No subscription")
   defp hidden_route_status(:not_signed_in), do: Status.new(:error, "Not signed in")
+  defp hidden_route_status(:rate_limited), do: limit_reached_status()
+  defp hidden_route_status(_reason), do: Status.new(:error, "Unavailable")
 
   @spec hidden_route_description(atom(), String.t()) :: String.t()
-  defp hidden_route_description(:no_subscription, remedy),
-    do: "#{remedy} Select to re-check."
-
-  defp hidden_route_description(:not_signed_in, remedy),
+  defp hidden_route_description(_reason, remedy),
     do: "#{remedy} Select to re-check."
 
   @spec active_hidden_route_notice(ConnectionSnapshot.t(), [tuple()]) :: String.t() | nil

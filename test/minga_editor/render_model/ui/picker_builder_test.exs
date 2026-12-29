@@ -251,6 +251,48 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
                0
              )
 
+    # Keyboard navigation skips consecutive disabled rows so selection updates never stick on 0.
+    nav_picker =
+      MingaEditor.UI.Picker.new(
+        [
+          %Item{
+            id: "m1",
+            label: "Claude Sonnet 4.5",
+            group: "Anthropic API",
+            columns: {"$3/15 per MTok", "200k ctx", "thinking low"}
+          },
+          %Item{
+            id: "m2",
+            label: "Offline A",
+            group: "Offline Route",
+            columns: {"", "200k ctx", "thinking off"},
+            disabled: true
+          },
+          %Item{
+            id: "m3",
+            label: "Offline B",
+            group: "Offline Route",
+            columns: {"", "100k ctx", "thinking fixed"},
+            disabled: true
+          },
+          %Item{
+            id: "m4",
+            label: "GPT-4o",
+            group: "OpenAI API",
+            columns: {"$2.5/10 per MTok", "128k ctx", "thinking default"}
+          }
+        ],
+        title: "Models and connections"
+      )
+
+    assert nav_picker.selected == 0
+    moved_down = MingaEditor.UI.Picker.move_down(nav_picker)
+    assert moved_down.selected == 3
+    moved_up = MingaEditor.UI.Picker.move_up(moved_down)
+    assert moved_up.selected == 0
+    wrapped_up = MingaEditor.UI.Picker.move_up(moved_up)
+    assert wrapped_up.selected == 3
+
     encoded = PickerEncoder.encode_command(model)
     assert is_binary(encoded) and byte_size(encoded) > 0
   end

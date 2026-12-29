@@ -922,6 +922,81 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
       assert target == conn.target
     end
+
+    test "transient failure on an empty-catalog route keeps a searchable Connections re-check entry",
+         %{registry: registry} do
+      remedy = "Claude Code timed out. Try again."
+
+      defmodule TimeoutEmptyRoute do
+        @behaviour MingaAgent.InferenceRoute
+        @impl true
+        def models(_config), do: []
+        @impl true
+        def availability(_id, _cred),
+          do: {:unavailable, :unreachable, "Claude Code timed out. Try again."}
+
+        @impl true
+        def discover(_config, _cred),
+          do: {{:unavailable, :unreachable, "Claude Code timed out. Try again."}, []}
+
+        @impl true
+        def stream(_req), do: {:error, :unreachable}
+        @impl true
+        def classify_error(_reason), do: {:provider_error, "Claude Code timed out. Try again."}
+      end
+
+      {:ok, reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :timeout_bridge},
+          id: "empty_timeout_route",
+          module: TimeoutEmptyRoute,
+          display_name: "Claude (subscription)",
+          short_name: "Claude",
+          config: [models: []],
+          setup_action: %{
+            label: "Use Claude subscription",
+            description: "Sign in with Claude Code."
+          }
+        )
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          reporter,
+          {:unavailable, :unreachable, remedy}
+        )
+
+      assert {:ok, items, _meta} =
+               AgentModelSource.async_fetch(%Context{
+                 buffers: %Buffers{},
+                 editing: VimState.new(),
+                 search: %Search{},
+                 viewport: Viewport.new(80, 24),
+                 capabilities: %{},
+                 theme: Theme.get!(:catppuccin_frappe),
+                 picker_ui: %{
+                   context: %{
+                     mode: :home,
+                     provider_opts: [
+                       model_resolver_opts: [
+                         inference_routes: registry,
+                         credential_snapshot: Snapshot.new(%{}, nil),
+                         models: [],
+                         apple_availability_fn: fn -> {:error, :unsupported} end
+                       ]
+                     ]
+                   }
+                 }
+               })
+
+      row = Enum.find(items, &(&1.id == {:route_setup, "empty_timeout_route"}))
+      assert row != nil
+      assert row.group == "Connections"
+      assert row.status == ItemStatus.new(:error, "Unavailable")
+      assert row.description =~ remedy
+      assert row.description =~ "Select to re-check."
+      assert row.search_text =~ "Use Claude subscription"
+    end
   end
 
   describe "subscription route setup and plan usage" do

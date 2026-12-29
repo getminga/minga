@@ -361,10 +361,26 @@ public final class PickerState {
 
     /// Returns nil when the BEAM moves beyond the window this frontend holds.
     private func previewTarget(from current: Int, delta: Int) -> Int? {
-        let next = current + delta
-        if items.indices.contains(next) { return next }
-        guard holdsWholeList else { return nil }
-        return next < 0 ? items.count - 1 : 0
+        guard !items.isEmpty, delta != 0 else { return nil }
+        let step = delta > 0 ? 1 : -1
+        var remaining = abs(delta)
+        var candidate = current
+        var visited = 0
+
+        while remaining > 0 && visited <= items.count * 2 {
+            var next = candidate + step
+            if !items.indices.contains(next) {
+                guard holdsWholeList else { return nil }
+                next = step > 0 ? 0 : items.count - 1
+            }
+            visited += 1
+            candidate = next
+            if items[candidate].activation.isAvailable {
+                remaining -= 1
+            }
+        }
+
+        return remaining == 0 ? candidate : nil
     }
 
     /// True when `items` are every row the BEAM's selection can reach. The BEAM offers at most a window of a long result list, and counts no matches while the rows are a source's next steps.
