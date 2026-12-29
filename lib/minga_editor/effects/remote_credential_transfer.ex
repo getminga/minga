@@ -121,10 +121,7 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
     {mod, transfer_opts} = Keyword.pop(opts, :transfer_module, CredentialTransfer)
     server = elem(resource, 2)
 
-    row =
-      Keyword.get_lazy(transfer_opts, :destination, fn ->
-        Enum.find(ConnectionManager.destinations(state.remote.manager), &(&1.name == server))
-      end)
+    row = transfer_opts[:destination]
 
     effect = %__MODULE__{
       operation: operation,
@@ -154,14 +151,14 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
       Request.new(effect, :remote_credential_prepare, Policy.latest_wins(),
         timeout_ms: @request_timeout_ms
       )
-      |> Request.remote(row)
+      |> Request.for_host(row, :attempt)
 
   defp transfer_request(effect, {:remote_credential_execute, _, name, provider}, row),
     do:
       Request.new(effect, {:remote_credential_execute, name, provider}, Policy.fifo(0),
         timeout_ms: @request_timeout_ms
       )
-      |> Request.remote(row)
+      |> Request.for_host(row, :attempt)
 
   @spec apply_outcome(EditorState.t(), t(), Outcome.value()) :: EditorState.t()
   defp apply_outcome(

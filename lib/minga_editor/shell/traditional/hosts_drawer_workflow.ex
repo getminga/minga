@@ -127,7 +127,17 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   defp apply_inventory(state, drawer, tag, {:ok, rows}) do
     updated = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), rows, state.feedback)
-    state = state |> NoticeWorkflow.retire_failure(@inventory_failure) |> replace(updated)
+    # node_connected can admit the probe while the drawer still shows Connecting.
+    probes =
+      for %{name: name} = row <- rows,
+          match?({_, ^row}, state.remote.effects[{:remote_status_check, name}]),
+          into: updated.probes,
+          do: {row, :pending}
+
+    state =
+      state
+      |> NoticeWorkflow.retire_failure(@inventory_failure)
+      |> replace(%{updated | probes: probes})
 
     if tag == :changed or drawer.conversation != nil do
       state

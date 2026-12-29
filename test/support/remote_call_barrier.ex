@@ -7,7 +7,7 @@ defmodule Minga.Test.RemoteCallBarrier do
 
   @type t :: {pid(), reference()}
 
-  @spec arm(node(), atom(), map() | nil, String.t()) :: t()
+  @spec arm(node(), atom(), map() | nil, String.t() | tuple() | nil) :: t()
   def arm(peer, action, session, path) do
     target =
       case action do
@@ -49,7 +49,7 @@ defmodule Minga.Test.RemoteCallBarrier do
         if matches?(action, target, request, caller) do
           monitor = Process.monitor(test)
           send(test, {key, caller, request})
-          wait(test, monitor, key)
+          wait(test, monitor, key, caller)
         else
           :armed
         end
@@ -60,6 +60,19 @@ defmodule Minga.Test.RemoteCallBarrier do
 
     :sys.install(owner, {key, hook, :armed})
   end
+
+  defp matches?(:transcript, _, {:editor_transcript, :snapshot}, _), do: true
+
+  defp matches?(:queue_read, id, {:remote_composer, _, _, {:read_queued_input_text, id}}, _),
+    do: true
+
+  defp matches?(
+         :queue_save,
+         id,
+         {:remote_composer, _, _, {:edit_queued_input, id, "edited text"}},
+         _
+       ),
+       do: true
 
   defp matches?(:start, _, {:start_session, _}, _), do: true
   defp matches?(:stop, id, {:stop_session, id}, _), do: true
@@ -97,11 +110,11 @@ defmodule Minga.Test.RemoteCallBarrier do
     Enum.any?(frames, &match?({^module, ^function, _, _}, &1))
   end
 
-  defp wait(test, monitor, key) do
+  defp wait(test, monitor, key, caller) do
     receive do
       {^key, :check} ->
-        send(test, {key, :held})
-        wait(test, monitor, key)
+        send(test, {key, :held, caller})
+        wait(test, monitor, key, caller)
 
       {^key, :release} ->
         Process.demonitor(monitor, [:flush])
@@ -121,8 +134,7 @@ defmodule Minga.Test.RemoteCallBarrier do
   @spec check(t(), pid()) :: :ok
   def check({owner, key}, caller) do
     send(owner, {key, :check})
-    assert_receive {^key, :held}
-    assert :erpc.call(node(caller), Process, :alive?, [caller])
+    assert_receive {^key, :held, ^caller}
     :ok
   end
 

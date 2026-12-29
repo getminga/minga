@@ -59,6 +59,11 @@ defmodule MingaEditor.EffectScheduler.Engine do
     {:ok, cancel_matching(state, &(&1.source == source), :source_canceled, false)}
   end
 
+  @doc "Retires a revoked grant's exact request, including a result already waiting for delivery."
+  @spec revoke(State.t(), Request.id()) :: {:ok, State.t()}
+  def revoke(state, id),
+    do: {:ok, cancel_matching(state, &(&1.id == id), :destination_changed, false)}
+
   @doc "Cancels and terminalizes all work for one semantic resource."
   @spec cancel_resource(State.t(), Request.resource()) :: {:ok, State.t()}
   def cancel_resource(%State{} = state, resource) do
@@ -260,6 +265,9 @@ defmodule MingaEditor.EffectScheduler.Engine do
   end
 
   @spec outcome_from_result(State.t(), Request.resource(), term()) :: Outcome.t()
+  defp outcome_from_result(state, resource, {:reserved, grant, result}),
+    do: %{outcome_from_result(state, resource, result) | grant: grant}
+
   defp outcome_from_result(state, resource, {:ok, result}) do
     Outcome.completed(running_request(state, resource), result)
   end

@@ -29,7 +29,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
         do: Status.new(:checking, "Refreshing"),
         else: Status.new(:error, "Last known")
 
-    Enum.map(items, &%{&1 | status: status})
+    Enum.map(items, &%{&1 | id: {:retained, &1.id}, status: status})
   end
 
   def candidates(_), do: []
@@ -49,10 +49,21 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
   end
 
   @impl true
+  @spec selection_disposition(Item.t(), term()) ::
+          MingaEditor.UI.Picker.Source.selection_disposition()
+  def selection_disposition(%Item{id: {:remote_file, row, id, _}}, %{
+        row: row,
+        id: id,
+        phase: :ready
+      }), do: :accept
+
+  def selection_disposition(_, _), do: {:reject, "Refresh remote files before opening"}
+
+  @impl true
   @spec on_select(Item.t(), term()) :: term()
   def on_select(
-        %Item{id: {:remote_file, row, path}, status: nil},
-        %{remote: %{file_listing: %{row: row, phase: :ready}}} = state
+        %Item{id: {:remote_file, row, id, path}, status: nil},
+        %{remote: %{file_listing: %{row: row, id: id, phase: :ready}}} = state
       ),
       do: RemoteFiles.open_offered_file(state, row, path)
 
@@ -63,19 +74,23 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
         "Refresh remote files before opening"
       )
 
-  @spec items(Minga.Distribution.ConnectionManager.destination(), String.t(), [String.t()]) :: [
-          Item.t()
-        ]
-  def items(row, root, paths), do: Enum.map(paths, &format_candidate(row, root, &1))
+  @spec items(
+          Minga.Distribution.ConnectionManager.destination(),
+          String.t(),
+          [String.t()],
+          reference()
+        ) :: [Item.t()]
+  def items(row, root, paths, id \\ make_ref()),
+    do: Enum.map(paths, &format_candidate(row, root, &1, id))
 
-  defp format_candidate(%{name: server_name} = row, root, path) do
+  defp format_candidate(%{name: server_name} = row, root, path, id) do
     filename = Path.basename(path)
     rel_dir = path |> Path.relative_to(root) |> Path.dirname()
     ft = Language.detect_filetype(filename)
     {icon, color} = Devicon.icon_and_color(ft)
 
     %Item{
-      id: {:remote_file, row, path},
+      id: {:remote_file, row, id, path},
       label: "#{icon} #{filename}",
       description: "[#{server_name}] #{rel_dir}",
       icon_color: color

@@ -29,7 +29,8 @@ defmodule MingaEditor.Commands.RemoteHosts do
   @spec owner_down(State.t(), pid(), reference()) :: State.t()
   def owner_down(%{remote: %{manager_monitor: {pid, ref}}} = state, pid, ref) do
     state = MingaEditor.Remote.Operation.retire_manager(state, pid)
-    state = %{state | remote: Remote.put_manager_monitor(state.remote, nil)}
+    remote = state.remote |> Remote.dismiss_credentials() |> Remote.put_manager_monitor(nil)
+    state = %{state | remote: remote}
 
     state =
       Enum.reduce(state.conversations, state, fn
@@ -177,11 +178,16 @@ defmodule MingaEditor.Commands.RemoteHosts do
 
   def receive_result(state, {:host, _}, _), do: state
 
-  def receive_result(state, {:credentials, mode, opts}, result),
-    do: MingaEditor.Commands.RemoteCredentials.loaded(state, mode, opts, result)
+  def receive_result(state, {:credentials, manager, ref}, result),
+    do: MingaEditor.Commands.RemoteCredentials.loaded(state, manager, ref, result)
 
   def receive_result(state, tag, result),
-    do: HostsDrawerWorkflow.receive_result(state, tag, result)
+    do:
+      HostsDrawerWorkflow.receive_result(
+        MingaEditor.Remote.Operation.reconcile(state),
+        tag,
+        result
+      )
 
   defp session_result(state, remote, {:ok, rows}) do
     case Enum.find(

@@ -31,6 +31,8 @@ defmodule MingaEditor.State.Remote do
           requests: %{reference() => {module(), term(), Minga.Distribution.Work.target() | nil}},
           file_listing: map() | nil,
           file_open: reference() | nil,
+          foreground_start: reference() | nil,
+          credential_lookup: {pid(), reference(), term()} | nil,
           session_lists: map(),
           effects: %{term() => {reference(), Minga.Distribution.Work.target()}},
           sessions: %{String.t() => [remote_session_entry()]},
@@ -49,6 +51,8 @@ defmodule MingaEditor.State.Remote do
             requests: %{},
             file_listing: nil,
             file_open: nil,
+            foreground_start: nil,
+            credential_lookup: nil,
             session_lists: %{},
             effects: %{},
             sessions: %{},
@@ -66,6 +70,20 @@ defmodule MingaEditor.State.Remote do
 
   @spec put_file_open(t(), reference() | nil) :: t()
   def put_file_open(remote, request), do: %{remote | file_open: request}
+
+  @spec put_credential_lookup(t(), {pid(), reference(), term()} | nil) :: t()
+  def put_credential_lookup(remote, lookup), do: %{remote | credential_lookup: lookup}
+
+  @doc "A new modal supersedes pending destination choices, never a confirmed transfer."
+  @spec dismiss_credentials(t()) :: t()
+  def dismiss_credentials(%{credential_lookup: nil, effects: effects} = remote)
+      when not is_map_key(effects, :remote_credential_prepare), do: remote
+
+  def dismiss_credentials(remote),
+    do: remote |> put_credential_lookup(nil) |> finish_effect(:remote_credential_prepare)
+
+  @spec begin_start(t(), reference()) :: t()
+  def begin_start(remote, ref), do: %{withdraw_open(remote) | foreground_start: ref}
 
   @spec put_effect(t(), term(), reference(), Minga.Distribution.Work.target()) :: t()
   def put_effect(remote, key, id, target),
@@ -168,7 +186,7 @@ defmodule MingaEditor.State.Remote do
     end
   end
 
-  def withdraw_open(%__MODULE__{} = remote), do: remote
+  def withdraw_open(%__MODULE__{} = remote), do: %{remote | foreground_start: nil}
 
   @spec blocked?(t(), attachment_key(), pid() | nil) :: boolean()
   def blocked?(%__MODULE__{} = remote, key, session) do

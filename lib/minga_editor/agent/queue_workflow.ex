@@ -361,13 +361,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   defp do_edit_message(state, {_, session, _record} = origin, identity) do
     case authority(state, session) do
       {:ok, authority} ->
-        QueuedInputEdit.open(state, origin, identity, fn
-          shown, :read ->
-            SessionClient.drive(authority, {:composer, {:read_queued_input_text, shown}})
-
-          shown, {:save, text} ->
-            SessionClient.drive(authority, {:composer, {:edit_queued_input, shown, text}})
-        end)
+        QueuedInputEdit.open(state, origin, identity, authority)
 
       {:error, reason} ->
         refuse(state, reason)

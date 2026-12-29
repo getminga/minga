@@ -111,6 +111,18 @@ defmodule Minga.Distribution.ConnectionManager do
     :ok
   end
 
+  @doc "An automatic retry changes the dial but preserves this consent. A new Connect never does."
+  @spec same_consent?(destination() | nil, destination()) :: boolean()
+  def same_consent?(%{owner: owner, name: name, node: peer, revision: revision}, %{
+        owner: owner,
+        name: name,
+        node: peer,
+        revision: revision
+      }),
+      do: true
+
+  def same_consent?(_, _), do: false
+
   @spec current?(destination()) :: boolean()
   def current?(row) do
     not Minga.SafeMode.active?() and GenServer.call(row.owner, {:authorized, row})
@@ -160,9 +172,13 @@ defmodule Minga.Distribution.ConnectionManager do
   @doc "Pins an operation result to one recipient and request until it is accepted, dropped or expires."
   @spec reserve_result(destination(), pid(), reference()) ::
           {:ok, AttachmentGrant.t()} | {:error, term()}
-  def reserve_result(row, recipient, ref) do
+  def reserve_result(row, recipient, ref), do: reserve_result(row, recipient, ref, :attempt)
+
+  @spec reserve_result(destination(), pid(), reference(), :attempt | :upgrade) ::
+          {:ok, AttachmentGrant.t()} | {:error, term()}
+  def reserve_result(row, recipient, ref, scope) do
     with false <- Minga.SafeMode.active?(),
-         {:ok, source, check} <- GenServer.call(row.owner, {:operation_check, row}) do
+         {:ok, source, check} <- GenServer.call(row.owner, {:operation_check, row, scope}) do
       AttachmentGrant.acquire(source, check, {row, {recipient, ref}}, recipient)
     else
       _ -> {:error, :destination_changed}
@@ -501,9 +517,7 @@ defmodule Minga.Distribution.ConnectionManager do
   def handle_call({:upgrade_consent, row}, _from, state) do
     host = state.servers[row.name]
 
-    valid =
-      row.owner == self() and host != nil and host.confirmed? and
-        host.node == row.node and host.revision == row.revision
+    valid = host != nil and authorized_scope?(:upgrade, row, host)
 
     {:reply, valid, state}
   end
@@ -570,11 +584,13 @@ defmodule Minga.Distribution.ConnectionManager do
     {:reply, rows, state}
   end
 
-  def handle_call({:operation_check, row}, _from, state) do
+  def handle_call({:operation_check, row}, from, state),
+    do: handle_call({:operation_check, row, :attempt}, from, state)
+
+  def handle_call({:operation_check, row, scope}, _from, state) do
     host = state.servers[row.name]
 
-    if host != nil and destination(row.name, host) == row and
-         (host.status != :connected or (host.confirmed? and live?(host, row))) do
+    if host && authorized_scope?(scope, row, host) do
       load = sensitive(state.ops.load)
       entry = %{name: row.name, node: host.node, cookie: host.cookie}
       {:reply, {:ok, state.source, fn -> check_entry(load, entry) end}, state}
@@ -768,6 +784,14 @@ defmodule Minga.Distribution.ConnectionManager do
   end
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp authorized_scope?(:upgrade, row, host),
+    do: host.confirmed? and same_consent?(row, destination(row.name, host))
+
+  defp authorized_scope?(:attempt, row, host),
+    do:
+      destination(row.name, host) == row and
+        (host.status != :connected or (host.confirmed? and live?(host, row)))
 
   defp live?(%{status: :connected} = host, row) do
     row.owner == self() and host.attempt == row.attempt and host.revision == row.revision and

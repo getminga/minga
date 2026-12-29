@@ -1,6 +1,7 @@
 defmodule MingaEditor.Agent.TranscriptSync do
   @moduledoc """
-  The one transcript read the Editor has out to its active local Session.
+  The one transcript read the Editor has out to its active Session. A remote
+  snapshot runs on the peer's lane and belongs to the initiating attachment.
 
   A stream batch, a committed message change or a refresh asks for the transcript changes since the projection's cursor, and the Editor never waits for the answer: the Session replies into the Editor's mailbox (`:gen_server.send_request/2`), so a Session busy with a turn never stalls typing (#4296).
 
@@ -13,21 +14,45 @@ defmodule MingaEditor.Agent.TranscriptSync do
   alias MingaAgent.Session.Transcript
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.AgentLifecycle
+  alias MingaEditor.Remote.{Operation, SessionClient}
+  @behaviour Operation
   alias MingaEditor.State, as: EditorState
 
   @type cursor :: :snapshot | Transcript.Cursor.t()
 
   @type t :: %__MODULE__{
           session: pid(),
-          request: :gen_server.request_id(),
+          request: :gen_server.request_id() | {:remote, reference(), pid() | nil},
           cursor: cursor(),
           dirty?: boolean()
         }
   @enforce_keys [:session, :request, :cursor]
   defstruct [:session, :request, :cursor, dirty?: false]
 
-  @doc "Asks the local Session for the transcript changes since the projection's cursor, without waiting."
+  @doc "Asks for transcript changes without waiting, coalescing bursts on the same attachment."
   @spec request(EditorState.t(), pid()) :: EditorState.t()
+  def request(%EditorState{agent_connection: %{transcript_sync: outstanding}} = state, session)
+      when node(session) != node() do
+    driver = SessionClient.driver(state, session)
+    endpoint = if driver, do: driver.pid
+
+    case outstanding do
+      %__MODULE__{session: ^session, request: {:remote, _, ^endpoint}} = sync ->
+        EditorState.install_agent_transcript_sync(state, %{sync | dirty?: true})
+
+      _ ->
+        abandon(outstanding)
+        key = {:remote, make_ref(), endpoint}
+        sync = %__MODULE__{session: session, request: key, cursor: source_cursor(state)}
+
+        state
+        |> EditorState.install_agent_transcript_sync(sync)
+        |> Operation.start(SessionClient.target(driver, session), __MODULE__, key, fn ->
+          Session.editor_transcript(session, :snapshot)
+        end)
+    end
+  end
+
   def request(
         %EditorState{agent_connection: %{transcript_sync: %__MODULE__{session: session} = sync}} =
           state,
@@ -47,8 +72,36 @@ defmodule MingaEditor.Agent.TranscriptSync do
     })
   end
 
+  @impl true
+  @spec remote_result(EditorState.t(), term(), term()) :: EditorState.t()
+  def remote_result(
+        %{
+          agent_connection: %{transcript_sync: %__MODULE__{request: key, session: session} = sync}
+        } = state,
+        key,
+        result
+      ) do
+    state = EditorState.install_agent_transcript_sync(state, nil)
+    driver = SessionClient.driver(state, session)
+
+    cond do
+      not active?(state, session) or elem(key, 2) != if(driver, do: driver.pid) -> state
+      source_cursor(state) != sync.cursor -> request(state, session)
+      match?({:error, _}, result) -> state
+      sync.dirty? -> state |> AgentLifecycle.install_remote_transcript(result) |> request(session)
+      true -> AgentLifecycle.install_remote_transcript(state, result)
+    end
+  end
+
+  def remote_result(state, _, _), do: state
+
   @doc "Handles the outstanding read's reply or its Session's exit; anything else is unrelated."
   @spec response(EditorState.t(), term()) :: {:handled, EditorState.t()} | :unrelated
+  def response(
+        %EditorState{agent_connection: %{transcript_sync: %{request: {:remote, _, _}}}},
+        _
+      ), do: :unrelated
+
   def response(
         %EditorState{agent_connection: %{transcript_sync: %__MODULE__{request: request} = sync}} =
           state,
@@ -100,6 +153,7 @@ defmodule MingaEditor.Agent.TranscriptSync do
 
   @spec abandon(t() | nil) :: :ok
   defp abandon(nil), do: :ok
+  defp abandon(%{request: {:remote, _, _}}), do: :ok
 
   defp abandon(%__MODULE__{request: request}) do
     _ = :gen_server.receive_response(request, 0)

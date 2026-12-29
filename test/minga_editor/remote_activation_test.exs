@@ -152,6 +152,44 @@ defmodule MingaEditor.RemoteActivationTest do
         )
 
       assert pane in Minga.Session.Layout.panes(Capture.snapshot(failed).layout)
+
+      for action <- [:open_send, :open_remove] do
+        pending = apply(MingaEditor.Commands.RemoteCredentials, action, [reopened])
+        assert_receive {:remote_hosts, {:credentials, ^manager, _} = lookup, result}
+        selected = RemoteHosts.receive_result(pending, lookup, result)
+
+        assert {:picker,
+                %{
+                  picker_ui: %{
+                    source: MingaEditor.UI.Picker.RemoteServerSource,
+                    context: %{destinations: [%{node: :"build@remote.example"}]}
+                  }
+                }} = selected.shell_runtime.state.modal
+      end
+
+      checked = MingaEditor.State.Conversation.RemoteSession.activation(remote, :checking)
+
+      current =
+        MingaEditor.State.Conversations.update(
+          reopened,
+          "my-session",
+          &MingaEditor.State.Conversation.set_remote_session(&1, checked)
+        )
+
+      watched = MingaEditor.Remote.Operation.watch_manager(current, manager)
+      {^manager, ref} = watched.remote.manager_monitor
+
+      replacement =
+        start_supervised!(
+          Supervisor.child_spec({ConnectionManager, name: nil, servers: [@host]},
+            id: :replacement
+          )
+        )
+
+      GenServer.stop(manager)
+      next = MingaEditor.Remote.Operation.watch_manager(watched, replacement)
+      assert %{activation: {:failed, _}} = RemoteHosts.disconnected(next)
+      assert RemoteHosts.owner_down(next, manager, ref) == next
     end
   end
 

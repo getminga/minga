@@ -81,7 +81,9 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
              Policy.fifo(0),
              timeout_ms: @request_timeout_ms
            )
-           |> Request.remote(row),
+           # Restart ends this dial, but not the user's upgrade consent.
+           # Keep the host lane and check the grant at dispatch and settlement.
+           |> Request.for_host(row, :upgrade),
          {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
       state = MingaEditor.Remote.Operation.track_effect(state, request, row)
 

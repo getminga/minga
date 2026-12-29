@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.QueuedInputEdit do
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -20,7 +21,9 @@ defmodule MingaEditor.Agent.QueuedInputEdit do
   @typep origin :: MingaEditor.Agent.PromptInput.submission_owner()
   @typep identity :: QueuedInputSummary.identity()
   @typep operation :: :read | {:save, String.t()}
-  @typep request :: (identity(), operation() -> {:ok, String.t()} | :ok | {:error, term()})
+  @typep request ::
+           SessionClient.Attachment.t()
+           | (identity(), operation() -> {:ok, String.t()} | :ok | {:error, term()})
   @type edit ::
           {:loading, reference(), non_neg_integer() | nil}
           | {:open, pid(), origin(), identity(), request()}
@@ -153,11 +156,19 @@ defmodule MingaEditor.Agent.QueuedInputEdit do
   @impl true
   @spec run(t()) :: {:ok, String.t() | :saved} | {:error, term()}
   def run(%__MODULE__{identity: identity, operation: operation, request: request}) do
-    case request.(identity, operation) do
+    case perform(request, identity, operation) do
       :ok -> {:ok, :saved}
       result -> result
     end
   end
+
+  defp perform(%SessionClient.Attachment{} = driver, id, :read),
+    do: SessionClient.drive(driver, {:composer, {:read_queued_input_text, id}})
+
+  defp perform(%SessionClient.Attachment{} = driver, id, {:save, text}),
+    do: SessionClient.drive(driver, {:composer, {:edit_queued_input, id, text}})
+
+  defp perform(request, id, operation), do: request.(id, operation)
 
   @impl true
   @spec apply(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}
@@ -214,9 +225,20 @@ defmodule MingaEditor.Agent.QueuedInputEdit do
     request =
       Request.new(effect, {:queued_input_edit, effect.origin}, Policy.fifo(0), timeout_ms: 35_000)
 
-    case EffectScheduler.schedule(state.effect_scheduler, request) do
-      {:ok, _, _} -> :ok
-      {:error, _} -> :error
+    request =
+      case effect.request do
+        %SessionClient.Attachment{session: session} = driver ->
+          Request.for_session(request, session, driver)
+
+        _ ->
+          request
+      end
+
+    with true <- Request.current?(request, state),
+         {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
+      :ok
+    else
+      _ -> :error
     end
   catch
     :exit, _ -> :error

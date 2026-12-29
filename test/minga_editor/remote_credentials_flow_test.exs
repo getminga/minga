@@ -89,14 +89,28 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
     state = Call.state(ctx.editor)
 
     # 1. Registered remote server action opens RemoteCredentialSource.
-    item = %Item{id: {:remote, "devbox"}, label: "devbox", meta: %{status: :connected}}
+    entry = %{name: "devbox", node: :devbox@remote, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+    manager =
+      start_supervised!({Minga.Distribution.ConnectionManager, name: nil, servers: [entry]})
+
+    Minga.Distribution.ConnectionManager.lookup(:credentials, manager)
+    assert_receive {:remote_hosts, :credentials, {:ok, [row]}}
+    state = %{state | remote: %{state.remote | manager: manager}}
+
+    item = %Item{
+      id: {:remote, "devbox"},
+      label: "devbox",
+      meta: %{status: row.status, destination: row}
+    }
+
     opened = RemoteServerSource.on_action(:send_credentials, item, state)
 
     assert {:picker,
             %{
               picker_ui: %{
                 source: RemoteCredentialSource,
-                context: %{mode: :send, server_name: "devbox"}
+                context: %{mode: :send, server_name: "devbox", transfer_opts: [destination: ^row]}
               }
             }} =
              opened.shell_runtime.state.modal

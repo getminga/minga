@@ -376,20 +376,25 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       peer = node(handle.pid)
       target = Minga.Distribution.ConnectionManager.connected(peer, state.remote.manager) || peer
 
-      Operation.start(
-        state,
-        target,
-        __MODULE__,
-        {handle, subscriber},
-        fn ->
-          MingaEditor.Agent.Ingest.subscribe_remote(subscriber, handle.pid,
-            session_id: handle.session_id,
-            token: handle.token,
-            questions?: true
+      case MingaEditor.Remote.Viewer.start(handle.pid, subscriber, target) do
+        {:ok, viewer} ->
+          Operation.start(
+            state,
+            target,
+            __MODULE__,
+            {handle, subscriber, viewer},
+            fn ->
+              MingaEditor.Agent.Ingest.attach_viewer(viewer, handle.pid,
+                session_id: handle.session_id,
+                token: handle.token
+              )
+            end,
+            key: {:viewer, handle.pid}
           )
-        end,
-        key: {:viewer, handle.pid}
-      )
+
+        {:error, _} = error ->
+          install_subagent(state, handle, error)
+      end
     end
   end
 
@@ -1025,11 +1030,23 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   @impl true
   @spec remote_result(EditorState.t(), term(), term()) :: EditorState.t()
-  def remote_result(state, {handle, subscriber}, result) do
-    if subscriber == (state.agent_connection.agent_ingest || self()) and
-         not match?({:ok, _}, Conversations.fetch(state, handle.session_id)),
-       do: install_subagent(state, handle, result),
-       else: state
+  def remote_result(state, {handle, subscriber, viewer}, result) do
+    with {:ok, snapshot} <- result,
+         true <- subscriber == (state.agent_connection.agent_ingest || self()),
+         :error <- Conversations.fetch(state, handle.session_id),
+         true <- Process.alive?(viewer) do
+      next =
+        state
+        |> install_subagent(handle, :ok)
+        |> MingaEditor.Agent.TaskWorkflow.hydrate(handle.pid, snapshot)
+
+      :ok = MingaEditor.Remote.Viewer.commit(viewer)
+      next
+    else
+      failed ->
+        MingaEditor.Remote.Viewer.retire(viewer)
+        if match?({:error, _}, failed), do: install_subagent(state, handle, failed), else: state
+    end
   end
 
   defp install_subagent(state, handle, :ok) do
@@ -1172,6 +1189,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   @spec handle_node_disconnected(EditorState.t(), NodeDisconnectedEvent.t()) :: EditorState.t()
   defp handle_node_disconnected(state, %{server_name: server_name} = event) do
+    state = Operation.reconcile(state)
     state = MingaEditor.Commands.RemoteFiles.disconnect(state, event.destination)
 
     case Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager) do

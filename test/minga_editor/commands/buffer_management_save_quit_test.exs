@@ -117,9 +117,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
         if stage == unquote(hold) do
           send(caller, {:held, stage, self()})
 
-          receive do
-            :resume -> :ok
-          end
+          held_until(:resume)
         end
       end
 
@@ -194,7 +192,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
         send_keys_sync(editor, "<Space>qq")
         assert_receive {:shutdown, 0}
-        assert Process.alive?(waiter)
+        check_held(waiter)
       after
         send(waiter, :resume)
       end
@@ -268,7 +266,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     local_disk_save(ctx, root)
     send_keys_sync(ctx, "<Space>qqd")
     assert_receive {:shutdown, 0}
-    assert Process.alive?(worker)
+    check_held(worker)
     assert File.read!(path) == "before\n"
     Process.exit(worker, :kill)
   end
@@ -364,15 +362,30 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     :ok = :telemetry.detach(id)
     send(test, {:held_file, self(), buffer})
 
-    receive do
-      :release_file -> :ok
-    end
+    held_until(:release_file)
   end
 
   def hold_file(_, _, _, _), do: :ok
 
+  defp held_until(release) do
+    receive do
+      ^release ->
+        :ok
+
+      {:check, caller, ref} ->
+        send(caller, {:held, ref})
+        held_until(release)
+    end
+  end
+
+  defp check_held(worker) do
+    ref = make_ref()
+    send(worker, {:check, self(), ref})
+    assert_receive {:held, ^ref}
+  end
+
   defp release_file(worker) do
-    assert Process.alive?(worker)
+    check_held(worker)
     send(worker, :release_file)
   end
 

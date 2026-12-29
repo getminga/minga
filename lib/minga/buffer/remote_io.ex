@@ -5,7 +5,7 @@ defmodule Minga.Buffer.RemoteIO do
   receives the document, undo history, or permission to update the Buffer.
   """
   alias Minga.Buffer.{Persistence, SaveIntent, SaveState, State, TextSnapshot}
-  alias Minga.Distribution.Work
+  alias Minga.Distribution.{ConnectionManager, Work}
 
   @type action ::
           :save
@@ -38,7 +38,7 @@ defmodule Minga.Buffer.RemoteIO do
   @spec start(State.t(), TextSnapshot.identity(), caller(), action()) ::
           {:ok, pending()} | {:error, term()}
   def start(%{storage: {:remote, peer, _} = storage} = state, snapshot, from, action) do
-    target = state.remote_destination || peer
+    target = target(state.remote_destination || peer, action)
     path = path(action, state.file_path)
     write? = action in [:save, :auto, :force_save] or is_struct(action, SaveIntent)
     content = if write?, do: Minga.Buffer.Document.content(state.document)
@@ -69,6 +69,17 @@ defmodule Minga.Buffer.RemoteIO do
        }}
     end
   end
+
+  # Only a newly requested transaction may follow an automatic redial. A
+  # pending write or acknowledgement always keeps its original attempt.
+  defp target(%{} = row, action)
+       when action in [:save, :force_save, :reload] or is_struct(action, SaveIntent) or
+              (is_tuple(action) and elem(action, 0) == :prepare) do
+    current = ConnectionManager.connected(row.name, row.owner)
+    if current && ConnectionManager.same_consent?(row, current), do: current, else: row
+  end
+
+  defp target(row, _action), do: row
 
   defp path(%SaveIntent{target: target}, _), do: target
   defp path({:open, path}, _), do: path

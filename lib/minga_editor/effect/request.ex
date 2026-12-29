@@ -23,6 +23,7 @@ defmodule MingaEditor.Effect.Request do
     :peer,
     :destination,
     :session_origin,
+    :handoff,
     :activity
   ]
 
@@ -44,6 +45,7 @@ defmodule MingaEditor.Effect.Request do
           peer: node() | nil,
           destination: Minga.Distribution.ConnectionManager.destination() | nil,
           session_origin: {pid(), pid() | nil} | nil,
+          handoff: {pid(), :attempt | :upgrade} | nil,
           activity: atom() | nil
         }
 
@@ -118,6 +120,11 @@ defmodule MingaEditor.Effect.Request do
   def remote(%__MODULE__{} = request, peer) when is_atom(peer) and not is_nil(peer),
     do: %{request | peer: peer, timeout_ms: request.timeout_ms || 20_000}
 
+  @doc "Pins installation of a server effect to this owner and a single registry-backed handoff."
+  @spec for_host(t(), Minga.Distribution.ConnectionManager.destination(), :attempt | :upgrade) ::
+          t()
+  def for_host(request, row, scope), do: %{remote(request, row) | handoff: {self(), scope}}
+
   @doc "Pins session work to the driver endpoint that offered it, not just to the peer node."
   @spec for_session(t(), pid(), MingaEditor.Remote.SessionClient.Attachment.t() | nil) :: t()
   def for_session(request, session, driver) do
@@ -136,7 +143,19 @@ defmodule MingaEditor.Effect.Request do
   end
 
   @doc "Runs the request through its domain handler."
-  @spec run(t()) :: {:ok, term()} | {:error, term()}
+  @spec run(t()) ::
+          {:ok, term()}
+          | {:error, term()}
+          | {:reserved, Minga.Distribution.AttachmentGrant.t(), term()}
+  def run(%__MODULE__{handoff: {recipient, scope}, destination: row} = request) do
+    with :ok <- Minga.Distribution.Work.authorize(row),
+         result = request.handler.run(request.effect),
+         {:ok, grant} <-
+           Minga.Distribution.ConnectionManager.reserve_result(row, recipient, request.id, scope) do
+      {:reserved, grant, result}
+    end
+  end
+
   def run(%__MODULE__{handler: handler, effect: effect, destination: nil}),
     do: handler.run(effect)
 

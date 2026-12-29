@@ -339,6 +339,12 @@ defmodule MingaEditor.Agent.Ingest do
   @doc "Attaches an explicit subscriber from an admitted worker."
   @spec subscribe_remote(pid(), pid(), keyword()) :: :ok | {:error, term()}
   def subscribe_remote(subscriber, session_pid, opts) do
+    with {:ok, _} <- attach_viewer(subscriber, session_pid, opts), do: :ok
+  end
+
+  @doc "Returns the exact viewer snapshot for installation before releasing live events."
+  @spec attach_viewer(pid(), pid(), keyword()) :: {:ok, map()} | {:error, term()}
+  def attach_viewer(subscriber, session_pid, opts) do
     session_id = Keyword.get(opts, :session_id)
     token = Keyword.get(opts, :token)
 
@@ -350,8 +356,14 @@ defmodule MingaEditor.Agent.Ingest do
              [session_id, token, subscriber, [role: :viewer]],
              @session_subscribe_timeout_ms
            ) do
-        {:ok, _attach_result} -> :ok
-        {:error, reason} -> {:error, reason}
+        {:ok, %{pid: ^session_pid, session_id: ^session_id, role: :viewer, snapshot: snapshot}} ->
+          {:ok, snapshot}
+
+        {:ok, _} ->
+          {:error, :session_changed}
+
+        {:error, reason} ->
+          {:error, reason}
       end
     else
       {:error, :missing_remote_credentials}

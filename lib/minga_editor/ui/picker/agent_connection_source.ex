@@ -132,6 +132,15 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
 
   def setup_items(_remote, _connected), do: []
 
+  defp credential_target(_, _, _, nil), do: {:ok, []}
+
+  defp credential_target(state, session, name, row) do
+    case MingaEditor.Remote.SessionClient.driver(state, session) do
+      %{destination: ^row} when row.name == name -> {:ok, [transfer_opts: [destination: row]]}
+      _ -> :stale
+    end
+  end
+
   @spec remote_setup_items(map(), String.t()) :: [Item.t()]
   defp remote_setup_items(origin, server_name) do
     [
@@ -197,11 +206,25 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   def on_select(%Item{meta: %{intent: {:resume, %ConnectionPrompt{} = prompt}}}, state),
     do: ConnectionSetup.resume(state, prompt)
 
-  def on_select(%Item{meta: %{intent: {:send_remote_credentials, server_name}}}, state),
-    do: MingaEditor.Commands.RemoteCredentials.open_send_for_server(state, server_name)
+  def on_select(%Item{meta: %{target: target, intent: {action, name}} = meta}, state)
+      when action in [:send_remote_credentials, :remove_remote_credentials] do
+    with {:ok, _} <- ConnectionAction.owner(state, target),
+         {:ok, opts} <- credential_target(state, target.session, name, meta[:remote_destination]) do
+      case action do
+        :send_remote_credentials ->
+          MingaEditor.Commands.RemoteCredentials.open_send_for_server(state, name, opts)
 
-  def on_select(%Item{meta: %{intent: {:remove_remote_credentials, server_name}}}, state),
-    do: MingaEditor.Commands.RemoteCredentials.open_remove_for_server(state, server_name)
+        :remove_remote_credentials ->
+          MingaEditor.Commands.RemoteCredentials.open_remove_for_server(state, name, opts)
+      end
+    else
+      _ ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+          state,
+          "Destination changed. Choose the host again."
+        )
+    end
+  end
 
   def on_select(%Item{meta: %{intent: :remote_manual_oauth}}, state),
     do: MingaEditor.Agent.SlashCommand.execute_remote_manual_login(state)
@@ -394,6 +417,13 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   end
 
   defp with_origin(item, origin, intent) do
-    %{item | meta: %{target: origin.target, intent: intent}}
+    %{
+      item
+      | meta: %{
+          target: origin.target,
+          intent: intent,
+          remote_destination: Map.get(origin, :remote_destination)
+        }
+    }
   end
 end

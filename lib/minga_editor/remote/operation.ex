@@ -15,8 +15,7 @@ defmodule MingaEditor.Remote.Operation do
 
   def watch_manager(%{remote: %{manager_monitor: {old, ref}}} = state, pid) do
     Process.demonitor(ref, [:flush])
-    state = retire_manager(state, old)
-    watch_manager(%{state | remote: Remote.put_manager_monitor(state.remote, nil)}, pid)
+    state |> MingaEditor.Commands.RemoteHosts.owner_down(old, ref) |> watch_manager(pid)
   end
 
   def watch_manager(state, pid) do
@@ -27,6 +26,8 @@ defmodule MingaEditor.Remote.Operation do
   @doc "Revokes cached results only for the dead incarnation, not another manager at the same name."
   @spec retire_manager(State.t(), pid()) :: State.t()
   def retire_manager(state, pid) do
+    state = revoke_effects(state, fn _, row -> row.owner == pid end)
+
     state =
       for {name, %{row: %{owner: ^pid}}} <- state.remote.session_lists, reduce: state do
         current ->
@@ -69,6 +70,7 @@ defmodule MingaEditor.Remote.Operation do
   @doc "Registers the one admitted candidate for a host resource, including the endpoint that authorized it."
   @spec track_effect(State.t(), Request.t(), Work.target()) :: State.t()
   def track_effect(state, request, target) do
+    state = if is_map(target), do: watch_manager(state, target.owner), else: state
     %{state | remote: Remote.put_effect(state.remote, request.resource, request.id, target)}
   end
 
@@ -85,16 +87,47 @@ defmodule MingaEditor.Remote.Operation do
         end
 
       _ ->
+        if outcome.grant, do: Minga.Distribution.AttachmentGrant.release(outcome.grant)
         {state, Outcome.stale(outcome, :superseded)}
     end
   end
 
   defp finish_current(state, outcome, target, install) do
-    if Work.current?(target),
+    if accept_grant?(outcome, target) and authorized_result?(outcome.request.resource, target),
       do: {install.(state), outcome},
       else:
         {retire_effect(state, outcome.request.resource), Outcome.stale(outcome, :disconnected)}
   end
+
+  defp accept_grant?(_, target) when is_atom(target), do: true
+  defp accept_grant?(%{grant: nil}, _), do: false
+
+  defp accept_grant?(outcome, row),
+    do:
+      Minga.Distribution.AttachmentGrant.consume(
+        outcome.grant,
+        {row, {self(), outcome.request.id}}
+      )
+
+  @doc "Releases only superseded host requests. An upgrade owns consent through its own daemon restart."
+  @spec reconcile(State.t()) :: State.t()
+  def reconcile(state),
+    do: revoke_effects(state, fn key, row -> not authorized_result?(key, row) end)
+
+  defp revoke_effects(state, revoke?) do
+    for {key, {id, row}} when is_map(row) <- state.remote.effects,
+        revoke?.(key, row),
+        reduce: state do
+      current ->
+        MingaEditor.EffectScheduler.revoke(current.effect_scheduler, id)
+        retire_effect(%{current | remote: Remote.finish_effect(current.remote, key)}, key)
+    end
+  end
+
+  defp authorized_result?({:remote_upgrade, name}, %{name: name} = row),
+    do: Minga.Distribution.ConnectionManager.upgrade_consent(row) == :ok
+
+  defp authorized_result?(_, target), do: Work.current?(target)
 
   defp retire_effect(state, {:remote_upgrade, name}) do
     %{state | feedback: MingaEditor.State.Feedback.finish_remote_upgrade(state.feedback, name)}

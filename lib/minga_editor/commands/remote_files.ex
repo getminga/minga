@@ -72,7 +72,7 @@ defmodule MingaEditor.Commands.RemoteFiles do
       with {:ok, root} <- remote_cwd(row.node),
            :ok <- Minga.Distribution.Work.authorize(row),
            {:ok, paths} <- Minga.Distribution.File.list_files(row.node, root) do
-        {:ok, RemoteFileSource.items(row, root, paths)}
+        {:ok, RemoteFileSource.items(row, root, paths, listing.id)}
       else
         _ -> {:error, :unavailable}
       end
@@ -121,7 +121,7 @@ defmodule MingaEditor.Commands.RemoteFiles do
         NoticeWorkflow.publish(state, "Remote server unavailable")
 
       is_pid(buffer) and Process.alive?(buffer) ->
-        if Minga.Buffer.Process.remote_destination(buffer) == row do
+        if ConnectionManager.same_consent?(Minga.Buffer.Process.remote_destination(buffer), row) do
           MingaEditor.Commands.BufferManagement.switch_or_add_buffer(state, buffer)
         else
           NoticeWorkflow.publish(
@@ -155,7 +155,9 @@ defmodule MingaEditor.Commands.RemoteFiles do
 
   defp origin(state) do
     tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
-    {if(tab, do: tab.id), state.workspace.windows.active, state.workspace.buffers.active}
+
+    {if(tab, do: tab.id), state.workspace.windows.active, state.workspace.buffers.active,
+     state.interaction.generation}
   end
 
   @doc "Retires only the listing fetched through the disconnected attempt."
@@ -195,19 +197,19 @@ defmodule MingaEditor.Commands.RemoteFiles do
   def remote_result(%{remote: %{file_open: id}} = state, {:open, id, target, row, path}, result) do
     state = %{state | remote: Remote.put_file_open(state.remote, nil)}
 
-    if origin(state) == target and state.session.pending_quit == nil do
-      case result do
-        {:ok, _, _, _} ->
-          start_remote_buffer(state, row, path, result)
+    foreground? =
+      origin(state) == target and state.session.pending_quit == nil and
+        state.shell_runtime.state.modal == :none
 
-        {:error, reason} ->
-          NoticeWorkflow.publish_failure(
-            state,
-            "Failed to open remote file: #{format_open_error(reason)}"
-          )
-      end
-    else
-      state
+    case result do
+      {:error, reason} when foreground? ->
+        NoticeWorkflow.publish(state, "Failed to open remote file: #{format_open_error(reason)}")
+
+      {:error, _} ->
+        state
+
+      {:ok, _, _, _} ->
+        start_remote_buffer(state, row, path, result, foreground?)
     end
   end
 
@@ -217,7 +219,8 @@ defmodule MingaEditor.Commands.RemoteFiles do
          state,
          %{name: server_name, node: remote_node} = row,
          remote_path,
-         load
+         load,
+         foreground?
        ) do
     name = "[#{server_name}] #{Path.basename(remote_path)}"
     filetype = Language.detect_filetype(remote_path)
@@ -234,7 +237,11 @@ defmodule MingaEditor.Commands.RemoteFiles do
            options_server: state.interaction.options_server
          ) do
       {:ok, buffer} ->
-        state = MingaEditor.Handlers.BufferRegistry.add_buffer(state, buffer)
+        state =
+          if foreground?,
+            do: MingaEditor.Handlers.BufferRegistry.add_buffer(state, buffer),
+            else: MingaEditor.Handlers.BufferRegistry.add_background_buffer(state, buffer)
+
         %{state | remote: Remote.put_buffer(state.remote, server_name, remote_path, buffer)}
 
       {:error, reason} ->

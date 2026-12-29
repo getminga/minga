@@ -840,7 +840,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     exercise_local_clients(scheduler, dir)
 
     for {request, worker} <- held do
-      assert Process.alive?(worker)
+      assert EffectScheduler.admitted?(scheduler, request.id)
       send(worker, {:release_effect, request.effect.label})
       finalize_once(scheduler, receive_candidate(scheduler, request.id, :completed))
     end

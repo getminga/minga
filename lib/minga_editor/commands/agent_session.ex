@@ -28,7 +28,7 @@ defmodule MingaEditor.Commands.AgentSession do
   @behaviour Operation
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.{Conversation, Conversations, Launchpad, Windows}
+  alias MingaEditor.State.{Conversation, Conversations, Launchpad, Remote, Windows}
   alias MingaEditor.Window
   alias MingaEditor.State.Conversation.RemoteSession
   @type state :: EditorState.t()
@@ -981,17 +981,29 @@ defmodule MingaEditor.Commands.AgentSession do
   @spec start_remote_session(state(), String.t(), ConnectionManager.destination()) :: state()
   def start_remote_session(state, name, %{name: name, status: :connected} = row) do
     opts = remote_session_opts(state)
+    ref = make_ref()
+    context = {:start, row, start_origin(state, ref)}
 
-    Operation.start(
-      state,
-      row,
-      __MODULE__,
-      {:start, row, start_origin(state)},
-      fn ->
-        remote_start_session(row.node, opts)
-      end,
-      key: :start_session
-    )
+    case Minga.Distribution.Work.start(
+           row,
+           :editor,
+           fn -> remote_start_session(row.node, opts) end, key: :start_session) do
+      {:ok, admitted} ->
+        state = Operation.watch_manager(state, row.owner)
+
+        remote =
+          state.remote
+          |> Remote.begin_start(ref)
+          |> Remote.track(admitted, __MODULE__, context, row)
+
+        %{state | remote: remote}
+
+      {:error, reason} ->
+        NoticeWorkflow.publish_failure(
+          state,
+          "Failed to start remote session: #{inspect(reason)}"
+        )
+    end
   end
 
   @doc "Resolves the exact displayed tool approval through the local or remote session boundary."
@@ -1179,20 +1191,38 @@ defmodule MingaEditor.Commands.AgentSession do
 
   # ── Private helpers ────────────────────────────────────────────────────────
 
-  defp start_origin(state),
-    do: {state.last_conversation, state.workspace.windows.active, state.workspace.buffers.active}
+  defp start_origin(state), do: start_origin(state, state.remote.foreground_start)
+
+  defp start_origin(state, ref),
+    do:
+      {ref, state.last_conversation, state.workspace.windows.active,
+       state.workspace.buffers.active}
 
   @impl true
   @spec remote_result(state(), term(), term()) :: state()
   def remote_result(state, {:start, row, origin}, {:ok, id, pid, token}) do
     if start_origin(state) == origin and node(pid) == row.node,
-      do: connect_remote_session(state, row.name, id, pid, token),
+      do:
+        connect_remote_session(
+          %{state | remote: Remote.withdraw_open(state.remote)},
+          row.name,
+          id,
+          pid,
+          token
+        ),
       else: MingaEditor.Remote.Discovery.start(state, row)
   end
 
-  def remote_result(state, {:start, _, _}, {:error, reason}),
-    do:
-      NoticeWorkflow.publish_failure(state, "Failed to start remote session: #{inspect(reason)}")
+  def remote_result(state, {:start, _, origin}, {:error, reason}) do
+    if start_origin(state) == origin do
+      NoticeWorkflow.publish_failure(
+        %{state | remote: Remote.withdraw_open(state.remote)},
+        "Failed to start remote session: #{inspect(reason)}"
+      )
+    else
+      state
+    end
+  end
 
   def remote_result(state, {:stop, session}, {:error, reason}) do
     if is_binary(Conversations.id_for_session(state, session)),

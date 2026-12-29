@@ -57,7 +57,7 @@ defmodule MingaEditor.Effects.RemoteStatusCheck do
             Policy.latest_wins(),
             timeout_ms: @request_timeout_ms
           )
-          |> Request.remote(row)
+          |> Request.for_host(row, :attempt)
 
         dispatch(state, row, request)
     end

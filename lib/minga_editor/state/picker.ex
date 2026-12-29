@@ -397,11 +397,23 @@ defmodule MingaEditor.State.Picker do
   @doc "Returns the single-key commands in the same picker scope and state used by `resolve_key/3`."
   @spec single_key_bindings(t(), Minga.Keymap.server()) :: [{Minga.Keymap.Bindings.key(), atom()}]
   def single_key_bindings(%__MODULE__{} = picker_state, keymap_server) do
-    Minga.Keymap.Scope.single_key_bindings(
-      @keymap_scope,
-      keymap_vim_state(picker_state),
-      keymap_context(picker_state, keymap_server)
-    )
+    bindings =
+      Minga.Keymap.Scope.single_key_bindings(
+        @keymap_scope,
+        keymap_vim_state(picker_state),
+        keymap_context(picker_state, keymap_server)
+      )
+
+    case picker_state do
+      %{
+        source: MingaEditor.UI.Picker.RemoteFileSource,
+        picker: %{filtered: [%Item{id: {:retained, _}} | _]}
+      } ->
+        Enum.reject(bindings, &match?({_, :picker_select}, &1))
+
+      _ ->
+        bindings
+    end
   end
 
   @doc "Returns whether `generation` names the picker session a frontend was shown, as sent in its activation generation."

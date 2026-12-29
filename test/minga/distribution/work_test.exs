@@ -192,8 +192,7 @@ defmodule Minga.Distribution.WorkTest do
 
     monitor = Process.monitor(relay)
     assert_receive {:DOWN, ^monitor, :process, ^relay, _}
-    assert Process.alive?(tailer)
-    assert Process.alive?(buffer)
+    assert Call.state(tailer).subscription == nil
     assert Buffer.content(buffer) =~ "unavailable"
   end
 
@@ -265,6 +264,212 @@ defmodule Minga.Distribution.WorkTest do
     assert content =~ "Original"
     assert content =~ "live line"
     refute content =~ "retired line"
+  end
+
+  test "an upgrade keeps only its original consent through its own restart", %{
+    manager: manager,
+    row: row,
+    state: state
+  } do
+    key = {:remote_upgrade, row.name}
+    scheduler = own_scheduler()
+
+    request =
+      Minga.Test.EffectProbe.request(self(), :restart, key, Policy.fifo(0))
+      |> Request.for_host(row, :upgrade)
+
+    state = %{
+      state
+      | effect_scheduler: scheduler,
+        feedback: Feedback.mark_remote_upgrade_in_flight(state.feedback, row.name)
+    }
+
+    pending = Operation.track_effect(state, request, row)
+    assert {:ok, _, :running} = MingaEditor.EffectScheduler.schedule(scheduler, request)
+    assert_receive {:effect_started, :restart, worker, _}
+    send(manager, {:peer_result, row.name, row.attempt, :nodedown})
+    assert ConnectionManager.connected(row.name, manager) == nil
+    assert Operation.reconcile(pending).remote.effects[key] == {request.id, row}
+    send(worker, {:release_effect, :restart})
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{value: {:completed, [:restart]}} = outcome}
+
+    {installed, ^outcome} =
+      Operation.finish_effect(
+        pending,
+        outcome,
+        &MingaEditor.Remote.HostDrift.apply_upgrade_result(
+          &1,
+          row.name,
+          false,
+          {:completed, %{version: "2.0.1"}}
+        )
+      )
+
+    assert installed.feedback.remote_versions[row.name]
+    refute Feedback.remote_upgrade_in_flight?(installed.feedback, row.name)
+    assert {:ok, grant} = ConnectionManager.reserve_result(row, self(), request.id, :upgrade)
+    ConnectionManager.disconnect(row, manager)
+    denied = %{outcome | grant: grant}
+
+    assert {_, %{value: {:stale, :disconnected}}} =
+             Operation.finish_effect(pending, denied, fn _ ->
+               flunk("explicit disconnect revoked upgrade consent")
+             end)
+  end
+
+  for reason <- [:disconnect, :manager_exit] do
+    test "#{reason} retires a held effect's slot even before a worker returns", %{
+      manager: manager,
+      row: row,
+      state: state
+    } do
+      key = {:remote_upgrade, row.name}
+      scheduler = own_scheduler()
+
+      request =
+        Minga.Test.EffectProbe.request(self(), :held, key, Policy.fifo(0))
+        |> Request.for_host(row, :upgrade)
+
+      state = %{
+        state
+        | effect_scheduler: scheduler,
+          feedback: Feedback.mark_remote_upgrade_in_flight(state.feedback, row.name)
+      }
+
+      pending = Operation.track_effect(state, request, row)
+      assert {:ok, _, :running} = MingaEditor.EffectScheduler.schedule(scheduler, request)
+      assert_receive {:effect_started, :held, worker, _}
+      monitor = Process.monitor(worker)
+
+      retired =
+        case unquote(reason) do
+          :disconnect ->
+            ConnectionManager.disconnect(row, manager)
+
+            MingaEditor.Commands.RemoteHosts.receive_result(
+              pending,
+              :changed,
+              {:ok, ConnectionManager.destinations(manager)}
+            )
+
+          :manager_exit ->
+            GenServer.stop(manager)
+            assert_receive {:remote_manager_down, ref, :process, ^manager, _}
+            MingaEditor.Commands.RemoteHosts.owner_down(pending, manager, ref)
+        end
+
+      assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+      refute MingaEditor.EffectScheduler.admitted?(scheduler, request.id)
+      refute Feedback.remote_upgrade_in_flight?(retired.feedback, row.name)
+
+      next =
+        Minga.Test.EffectProbe.request(self(), :next, key, Policy.fifo(0))
+        |> Request.remote(row.node)
+
+      assert {:ok, _, :running} = MingaEditor.EffectScheduler.schedule(scheduler, next)
+      assert_receive {:effect_started, :next, _, _}
+    end
+  end
+
+  @tag :tmp_dir
+  test "a queued credential result cannot install after another writer replaces the private entry",
+       %{manager: manager, row: row, state: state, tmp_dir: dir} do
+    path = Path.join(dir, "servers.exs")
+    :ok = Minga.Distribution.Config.upsert(path, @primary)
+
+    Call.replace_state(manager, fn current ->
+      put_in(%{current | source: path}.ops.load, fn -> Minga.Distribution.Config.load(path) end)
+    end)
+
+    scheduler = own_scheduler()
+
+    request =
+      Minga.Test.EffectProbe.request(
+        self(),
+        :prepared,
+        :remote_credential_prepare,
+        Policy.fifo(0),
+        {:return, :plan}
+      )
+      |> Request.for_host(row, :attempt)
+
+    pending = Operation.track_effect(%{state | effect_scheduler: scheduler}, request, row)
+    assert {:ok, _, :running} = MingaEditor.EffectScheduler.schedule(scheduler, request)
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, :plan}} = outcome}
+
+    assert :ok =
+             Minga.Distribution.Config.upsert(path, %{
+               @primary
+               | cookie: :zyxwvutsrqponmlkjihgfedcba654321
+             })
+
+    assert ConnectionManager.current?(row)
+
+    assert {settled, %{value: {:stale, :disconnected}}} =
+             Operation.finish_effect(pending, outcome, fn _ ->
+               flunk("retired preflight opened confirmation")
+             end)
+
+    assert settled.shell_runtime.state.modal == :none
+  end
+
+  defp own_scheduler do
+    tasks = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks})
+    :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+    scheduler
+  end
+
+  test "a lookup from a dead manager or from before a local modal cannot take focus", %{
+    state: state,
+    manager: manager
+  } do
+    alias MingaEditor.Commands.{RemoteCredentials, RemoteHosts}
+    pending = RemoteCredentials.open_remove(state)
+    assert_receive {:remote_hosts, {:credentials, ^manager, _} = old, inventory}
+
+    closed =
+      pending
+      |> MingaEditor.PickerUI.open(MingaEditor.UI.Picker.BufferSource)
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss()
+
+    assert RemoteHosts.receive_result(closed, old, inventory).shell_runtime.state.modal == :none
+    pending = RemoteCredentials.open_send(state)
+    assert_receive {:remote_hosts, {:credentials, ^manager, _} = fresh, inventory}
+    GenServer.stop(manager)
+
+    assert RemoteHosts.receive_result(pending, fresh, inventory).shell_runtime.state.modal ==
+             :none
+  end
+
+  test "a connected inventory arriving after probe admission retains the pending state", %{
+    state: state,
+    row: row
+  } do
+    alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+    opened = HostsDrawerWorkflow.open(state)
+    lookup = HostsDrawerWorkflow.shown(opened).lookup
+
+    connecting =
+      MingaEditor.Commands.RemoteHosts.receive_result(
+        opened,
+        {:drawer, lookup},
+        {:ok, [%{row | status: :connecting}]}
+      )
+
+    request =
+      Minga.Test.EffectProbe.request(
+        self(),
+        :status,
+        {:remote_status_check, row.name},
+        Policy.fifo(0)
+      )
+
+    pending = Operation.track_effect(connecting, request, row)
+    arrived = MingaEditor.Commands.RemoteHosts.receive_result(pending, :changed, {:ok, [row]})
+    assert HostsDrawerWorkflow.shown(arrived).probes[row] == :pending
   end
 
   test "an expired status, upgrade or credential offer cannot change a replacement row, even on failure",
