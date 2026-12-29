@@ -391,6 +391,8 @@ Fuzzy finder / command palette state. Uses sectioned envelope: `opcode(1) + sect
 | 0x09 | EnterSelection | permission for plain Enter to activate the locally previewed row |
 | 0x0A | Hints | the switcher's resolved action hints when it has no Empty section |
 | 0x0B | PickerPresentation | optional source-declared row column layout, label font style, and filter placeholder |
+| 0x0C | ItemColumns | optional per-row comparable right-side detail columns keyed by `item_index` |
+| 0x0D | GroupNotices | optional group-level status chips and instructions rendered once under matching group headers |
 
 ```
 When visible:
@@ -449,6 +451,18 @@ PickerPresentation section 0x0B payload (protocol_version 137):
   + label_style(1: 0 proportional, 1 monospaced)
   + placeholder(string16)
   Omitted when all three fields are at their defaults (inline, proportional, "Filter…"). When absent, frontends use those defaults.
+
+ItemColumns section 0x0C payload (protocol_version 148):
+  entry_count(2) + entries...
+  Per entry:
+    item_index(2) + primary(string16) + secondary(string16) + tertiary(string16)
+  Omitted when empty. Presence of section 0x0C drives aligned right-side detail columns without changing `gui_picker_row_layout`. `item_index` is the 0-based position in `items` (section 0x03) rather than `activation_id`, because unavailable rows share `activation_id == 0` while keeping distinct detail columns. Any slot (`primary`, `secondary`, `tertiary`) may be empty to leave that column blank without shifting the remaining columns left. `picker_item.annotation`, `status`, and `status_tone` remain unchanged.
+
+GroupNotices section 0x0D payload (protocol_version 148):
+  notice_count(2) + notices...
+  Per notice:
+    group(string16) + status(string16) + status_tone(1) + message(string16)
+  Omitted when empty. `group` matches `picker_item.group` and `status_tone` reuses `picker_status_tone` (0 none, 1 ready, 2 warn, 3 error, 4 checking, 5 neutral). Frontends render a group's notice once under the matching group header when filtering leaves at least one matching item in that group, and hide it when no items in that group match. Like group headers, notices are non-selectable presentation rows.
 
 icon_color is a 24-bit RGB value for the item's icon.
 flags bits:

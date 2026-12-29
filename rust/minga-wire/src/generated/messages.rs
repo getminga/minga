@@ -293,6 +293,24 @@ pub struct PickerItem {
     pub subgroup: Vec<u8>,
 }
 
+/// The `picker_item_columns` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerItemColumns {
+    pub item_index: u16,
+    pub primary: Vec<u8>,
+    pub secondary: Vec<u8>,
+    pub tertiary: Vec<u8>,
+}
+
+/// The `picker_group_notice` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerGroupNotice {
+    pub group: Vec<u8>,
+    pub status: Vec<u8>,
+    pub status_tone: PickerStatusTone,
+    pub message: Vec<u8>,
+}
+
 /// The `empty_list_action` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EmptyListAction {
@@ -1904,6 +1922,8 @@ pub struct GuiPicker {
     pub enter_selection: Option<GuiPickerEnterSelection>,
     pub hints: Option<Vec<KeyHint>>,
     pub picker_presentation: Option<GuiPickerPickerPresentation>,
+    pub item_columns: Option<Vec<PickerItemColumns>>,
+    pub group_notices: Option<Vec<PickerGroupNotice>>,
 }
 
 /// The `gui_gutter` command (0x7B). A section the frame did not send is `None`.

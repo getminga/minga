@@ -921,6 +921,32 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_picker_item_columns(map()) :: iodata()
+  def encode_picker_item_columns(model), do: encode_picker_item_columns(model, :picker_item_columns, [])
+
+  @spec encode_picker_item_columns(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_picker_item_columns(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:item_index | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :item_index)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:primary | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :primary)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:secondary | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :secondary)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:tertiary | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :tertiary)),
+    ]
+  end
+
+  @spec encode_picker_group_notice(map()) :: iodata()
+  def encode_picker_group_notice(model), do: encode_picker_group_notice(model, :picker_group_notice, [])
+
+  @spec encode_picker_group_notice(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_picker_group_notice(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:group | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :group)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:status | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :status)),
+      (fn value -> validate_uint!(command, [:status_tone | path], value, 255); <<value::8>> end).(encode_picker_status_tone(Map.fetch!(model, :status_tone))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:message | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :message)),
+    ]
+  end
+
   @spec encode_empty_list_action(map()) :: iodata()
   def encode_empty_list_action(model), do: encode_empty_list_action(model, :empty_list_action, [])
 
@@ -2799,6 +2825,26 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:label_style | path], value, 255); <<value::8>> end).(encode_gui_picker_label_style(Map.fetch!(model, :label_style))),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:placeholder | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :placeholder)),
     ]
+  end
+
+  @spec encode_gui_picker_item_columns([term()]) :: iodata()
+  def encode_gui_picker_item_columns(items) when is_list(items), do: encode_gui_picker_item_columns(items, :gui_picker, [:item_columns])
+
+  @spec encode_gui_picker_item_columns([term()], atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_picker_item_columns(items, command, path) when is_list(items) do
+    count = Enum.count(items)
+    validate_uint!(command, path, count, 65535)
+    [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_picker_item_columns(value, command, [index | path]) end)]
+  end
+
+  @spec encode_gui_picker_group_notices([term()]) :: iodata()
+  def encode_gui_picker_group_notices(items) when is_list(items), do: encode_gui_picker_group_notices(items, :gui_picker, [:group_notices])
+
+  @spec encode_gui_picker_group_notices([term()], atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_picker_group_notices(items, command, path) when is_list(items) do
+    count = Enum.count(items)
+    validate_uint!(command, path, count, 65535)
+    [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_picker_group_notice(value, command, [index | path]) end)]
   end
 
   @spec encode_gui_agent_chat_header(map()) :: iodata()

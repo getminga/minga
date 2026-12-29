@@ -955,6 +955,26 @@ fn read_array_u16_pane_minga_cursor(cursor: &mut Cursor<'_>) -> Result<Vec<PaneM
     Ok(items)
 }
 
+fn read_array_u16_picker_group_notice(cursor: &mut Cursor<'_>) -> Result<Vec<PickerGroupNotice>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 7 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_picker_group_notice(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u16_picker_item(cursor: &mut Cursor<'_>) -> Result<Vec<PickerItem>, ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
@@ -967,6 +987,26 @@ fn read_array_u16_picker_item(cursor: &mut Cursor<'_>) -> Result<Vec<PickerItem>
     let mut index = 0;
     while index < count {
         match decode_picker_item(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_picker_item_columns(cursor: &mut Cursor<'_>) -> Result<Vec<PickerItemColumns>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 8 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_picker_item_columns(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -3074,6 +3114,58 @@ pub fn decode_picker_item(cursor: &mut Cursor<'_>) -> Result<PickerItem, ErrorKi
         status_tone: f_status_tone,
         group: f_group,
         subgroup: f_subgroup,
+    })
+}
+
+/// Decodes one `PickerItemColumns`.
+pub fn decode_picker_item_columns(cursor: &mut Cursor<'_>) -> Result<PickerItemColumns, ErrorKind> {
+    let f_item_index = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_primary = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_secondary = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tertiary = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PickerItemColumns {
+        item_index: f_item_index,
+        primary: f_primary,
+        secondary: f_secondary,
+        tertiary: f_tertiary,
+    })
+}
+
+/// Decodes one `PickerGroupNotice`.
+pub fn decode_picker_group_notice(cursor: &mut Cursor<'_>) -> Result<PickerGroupNotice, ErrorKind> {
+    let f_group = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status_tone = match read_picker_status_tone(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_message = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PickerGroupNotice {
+        group: f_group,
+        status: f_status,
+        status_tone: f_status_tone,
+        message: f_message,
     })
 }
 
@@ -6729,6 +6821,16 @@ pub fn decode_gui_picker_picker_presentation(cursor: &mut Cursor<'_>) -> Result<
     })
 }
 
+/// Section 12 (`item_columns`) of `gui_picker`.
+pub fn decode_gui_picker_item_columns(cursor: &mut Cursor<'_>) -> Result<Vec<PickerItemColumns>, ErrorKind> {
+    read_array_u16_picker_item_columns(cursor)
+}
+
+/// Section 13 (`group_notices`) of `gui_picker`.
+pub fn decode_gui_picker_group_notices(cursor: &mut Cursor<'_>) -> Result<Vec<PickerGroupNotice>, ErrorKind> {
+    read_array_u16_picker_group_notice(cursor)
+}
+
 /// Decodes one `GuiAgentChatHeader`.
 pub fn decode_gui_agent_chat_header(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatHeader, ErrorKind> {
     let f_visible = match cursor.read_u8() {
@@ -8231,6 +8333,20 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
         },
         11 => match decode_gui_picker_picker_presentation(&mut section) {
             Ok(v) => message.picker_presentation = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        12 => match decode_gui_picker_item_columns(&mut section) {
+            Ok(v) => message.item_columns = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        13 => match decode_gui_picker_group_notices(&mut section) {
+            Ok(v) => message.group_notices = Some(v),
             Err(e) => {
                 cursor.pos = section.pos;
                 return Err(e);

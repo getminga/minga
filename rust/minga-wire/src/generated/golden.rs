@@ -307,6 +307,24 @@ pub fn golden_picker_item(value: &PickerItem) -> GoldenValue {
     ])
 }
 
+pub fn golden_picker_item_columns(value: &PickerItemColumns) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ItemIndex", GoldenValue::Int(u64::from(value.item_index))),
+        ("Primary", GoldenValue::Bytes(value.primary.clone())),
+        ("Secondary", GoldenValue::Bytes(value.secondary.clone())),
+        ("Tertiary", GoldenValue::Bytes(value.tertiary.clone())),
+    ])
+}
+
+pub fn golden_picker_group_notice(value: &PickerGroupNotice) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Group", GoldenValue::Bytes(value.group.clone())),
+        ("Status", GoldenValue::Bytes(value.status.clone())),
+        ("StatusTone", GoldenValue::Int(u64::from(value.status_tone.to_wire()))),
+        ("Message", GoldenValue::Bytes(value.message.clone())),
+    ])
+}
+
 pub fn golden_empty_list_action(value: &EmptyListAction) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Bytes(value.id.clone())),
@@ -1938,6 +1956,12 @@ pub fn golden_gui_picker(value: &GuiPicker) -> GoldenValue {
     if let Some(section) = &value.picker_presentation {
         fields.push(("PickerPresentation", golden_gui_picker_picker_presentation(section)));
     }
+    if let Some(section) = &value.item_columns {
+        fields.push(("ItemColumns", GoldenValue::List(section.iter().map(golden_picker_item_columns).collect())));
+    }
+    if let Some(section) = &value.group_notices {
+        fields.push(("GroupNotices", GoldenValue::List(section.iter().map(golden_picker_group_notice).collect())));
+    }
     GoldenValue::Map(fields)
 }
 
@@ -2049,8 +2073,10 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiOnboardingFields" => decode_gui_onboarding(&mut cursor).map(|v| golden_gui_onboarding(&v)),
         "GuiPickerEmpty" => decode_gui_picker_empty(&mut cursor).map(|v| golden_gui_picker_empty(&v)),
         "GuiPickerEnterSelection" => decode_gui_picker_enter_selection(&mut cursor).map(|v| golden_gui_picker_enter_selection(&v)),
+        "GuiPickerGroupNotices" => decode_gui_picker_group_notices(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_picker_group_notice).collect())),
         "GuiPickerHeader" => decode_gui_picker_header(&mut cursor).map(|v| golden_gui_picker_header(&v)),
         "GuiPickerHints" => decode_gui_picker_hints(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_key_hint).collect())),
+        "GuiPickerItemColumns" => decode_gui_picker_item_columns(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_picker_item_columns).collect())),
         "GuiPickerItems" => decode_gui_picker_items(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_picker_item).collect())),
         "GuiPickerKeys" => decode_gui_picker_keys(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_picker_key).collect())),
         "GuiPickerLoadStatus" => decode_gui_picker_load_status(&mut cursor).map(|v| golden_gui_picker_load_status(&v)),
@@ -2730,6 +2756,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
+        "GuiPickerGroupNotices" => Some(match decode_gui_picker_group_notices(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_picker_group_notices(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_picker_group_notices(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
         "GuiPickerHeader" => Some(match decode_gui_picker_header(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -2750,6 +2788,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_picker_hints(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiPickerItemColumns" => Some(match decode_gui_picker_item_columns(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_picker_item_columns(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_picker_item_columns(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

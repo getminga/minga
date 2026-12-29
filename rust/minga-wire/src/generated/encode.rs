@@ -330,6 +330,22 @@ fn write_array_u16_pane_minga_cursor(out: &mut Vec<u8>, items: &[PaneMingaCursor
     Ok(())
 }
 
+fn write_array_u16_picker_group_notice(out: &mut Vec<u8>, items: &[PickerGroupNotice]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_picker_group_notice(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_picker_item(out: &mut Vec<u8>, items: &[PickerItem]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -338,6 +354,22 @@ fn write_array_u16_picker_item(out: &mut Vec<u8>, items: &[PickerItem]) -> Resul
     let mut index = 0;
     while index < items.len() {
         match encode_picker_item(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u16_picker_item_columns(out: &mut Vec<u8>, items: &[PickerItemColumns]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_picker_item_columns(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1892,6 +1924,42 @@ pub fn encode_picker_item(value: &PickerItem, out: &mut Vec<u8>) -> Result<(), T
         Err(e) => return Err(e),
     }
     match write_string16(out, &value.subgroup) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `PickerItemColumns`.
+pub fn encode_picker_item_columns(value: &PickerItemColumns, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u16(out, value.item_index);
+    match write_string16(out, &value.primary) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.secondary) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.tertiary) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `PickerGroupNotice`.
+pub fn encode_picker_group_notice(value: &PickerGroupNotice, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.group) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.status) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.status_tone.to_wire());
+    match write_string16(out, &value.message) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -4004,6 +4072,16 @@ pub fn encode_gui_picker_picker_presentation(value: &GuiPickerPickerPresentation
     Ok(())
 }
 
+/// Section 12 (`item_columns`) of `gui_picker`.
+pub fn encode_gui_picker_item_columns(value: &[PickerItemColumns], out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_array_u16_picker_item_columns(out, value)
+}
+
+/// Section 13 (`group_notices`) of `gui_picker`.
+pub fn encode_gui_picker_group_notices(value: &[PickerGroupNotice], out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_array_u16_picker_group_notice(out, value)
+}
+
 /// Encodes one `GuiAgentChatHeader`.
 pub fn encode_gui_agent_chat_header(value: &GuiAgentChatHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
@@ -4806,6 +4884,14 @@ pub fn encode_gui_picker(value: &GuiPicker, out: &mut Vec<u8>) -> Result<(), Too
         Ok(n) => n,
         Err(e) => return Err(e),
     };
+    count += match encode_gui_picker_item_columns_section(&value.item_columns, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_group_notices_section(&value.group_notices, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
     out[count_at] = count;
     Ok(())
 }
@@ -4998,6 +5084,46 @@ fn encode_gui_picker_picker_presentation_section(value: &Option<GuiPickerPickerP
             let at = out.len();
             out.extend_from_slice(&[0, 0, 0, 0]);
             match encode_gui_picker_picker_presentation(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 12 (`item_columns`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_item_columns_section(value: &Option<Vec<PickerItemColumns>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(12);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_item_columns(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 13 (`group_notices`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_group_notices_section(value: &Option<Vec<PickerGroupNotice>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(13);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_group_notices(section, out) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
             }
