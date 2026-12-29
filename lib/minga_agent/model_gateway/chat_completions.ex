@@ -139,18 +139,27 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
         system -> [%{role: "system", content: system} | messages]
       end
 
-    body = %{
-      model: request.model.id,
-      messages: messages,
-      max_completion_tokens: request.options.max_output_tokens,
-      stream: true
-    }
+    body =
+      %{
+        model: request.model.id,
+        messages: messages,
+        max_completion_tokens: request.options.max_output_tokens,
+        stream: true
+      }
+      |> put_reasoning_effort(request.options.reasoning)
 
     case request.tools do
       [] -> body
       tools -> Map.put(body, :tools, Enum.map(tools, &wire_tool/1))
     end
   end
+
+  @spec put_reasoning_effort(map(), String.t() | nil) :: map()
+  defp put_reasoning_effort(body, effort)
+       when is_binary(effort) and effort not in ["", "off", "default"],
+       do: Map.put(body, :reasoning_effort, effort)
+
+  defp put_reasoning_effort(body, _effort), do: body
 
   @spec wire_tool(ToolDeclaration.t()) :: map()
   defp wire_tool(%ToolDeclaration{} = tool) do

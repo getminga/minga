@@ -1086,7 +1086,7 @@ defmodule Minga.Config do
 
       model_gateway :work, base_url: "https://gateway.example.com/v1"
 
-  The gateway discovers model IDs. Use `:models` only for IDs it omits or models that need explicit limits or tool support.
+  The gateway discovers model IDs. Use `:models` only for IDs it omits or models that need explicit limits, tool support, or thinking levels.
   """
   @doc minga_help: :config
   @spec model_gateway(atom() | String.t(), keyword()) :: :ok

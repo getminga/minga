@@ -226,6 +226,38 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
            end) == [{a.id, a.name, a.arguments}, {b.id, b.name, b.arguments}]
   end
 
+  test "forwards selectable reasoning levels and omits off, default, and nil" do
+    caller = self()
+
+    base_url =
+      gateway(fn conn ->
+        {:ok, body, conn} = read_body(conn)
+        send(caller, {:completion_request, JSON.decode!(body)})
+        sse(conn, [choice(%{"content" => "ok"}), choice(%{}, "stop"), "data: [DONE]\n\n"])
+      end)
+
+    original = request([])
+
+    for {effort, expected} <- [
+          {nil, nil},
+          {"off", nil},
+          {"default", nil},
+          {"none", "none"},
+          {"high", "high"}
+        ] do
+      attempt = %{original | options: %{original.options | reasoning: effort}}
+      assert {:ok, response} = ChatCompletions.stream(base_url, @token, attempt)
+      assert Enum.to_list(response.events) == [{:text, "ok"}, {:finish, :stop}]
+      assert_receive {:completion_request, payload}
+
+      if expected do
+        assert payload["reasoning_effort"] == expected
+      else
+        refute Map.has_key?(payload, "reasoning_effort")
+      end
+    end
+  end
+
   test "returns only safe atoms for HTTP errors and neither follows nor retries requests" do
     caller = self()
 
