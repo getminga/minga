@@ -336,6 +336,11 @@ public struct StructuredListView: View {
             }
 
             if !list.footerCaption.isEmpty || !footerControls.isEmpty {
+                if list.surface == .extensionSidebar {
+                    Rectangle()
+                        .fill(theme.treeSeparatorFg.opacity(0.22))
+                        .frame(height: Spacing.pixel)
+                }
                 HStack(spacing: Spacing.sm) {
                     if !list.footerCaption.isEmpty {
                         Text(list.footerCaption)
@@ -343,31 +348,69 @@ public struct StructuredListView: View {
                             .foregroundStyle(theme.treeMutedFg)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: Spacing.sm)
+                    if !list.footerCaption.isEmpty || list.surface != .extensionSidebar {
+                        Spacer(minLength: Spacing.sm)
+                    }
                     ForEach(Array(footerControls.enumerated()), id: \.offset) { _, control in
                         let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                        let isSplitMenu = list.surface == .extensionSidebar && control.actionID == "open_split_menu"
+                        let targetRowID: UInt64 = isSplitMenu ? list.selectedID : 0
                         Button {
-                            emit(actionID: control.actionID, rowID: 0, from: list)
+                            emit(actionID: control.actionID, rowID: targetRowID, from: list)
                         } label: {
-                            Text(control.label)
-                                .font(Typography.font(.small, weight: .semibold))
-                                .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.accent)
-                                .padding(.horizontal, Spacing.xs)
-                                .padding(.vertical, Spacing.pixel)
-                                .overlay {
-                                    if isFocused(rowID: 0, actionID: control.actionID) {
-                                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
-                                    }
+                            if isSplitMenu {
+                                HStack(spacing: Spacing.xs) {
+                                    Image(systemName: "rectangle.split.2x1")
+                                        .font(Typography.font(.small))
+                                    Text(control.label)
+                                        .font(Typography.font(.body, weight: .medium))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(Typography.font(.symbol, weight: .semibold))
+                                        .foregroundStyle(isDisabled ? theme.roleColor(.textMuted).opacity(0.45) : theme.roleColor(.textMuted))
                                 }
+                                .foregroundStyle(isDisabled ? theme.roleColor(.textMuted).opacity(0.45) : theme.roleColor(.text))
+                                .padding(.horizontal, Spacing.md)
+                                .padding(.vertical, Spacing.xs)
+                                .background(
+                                    theme.roleColor(.text).opacity(isDisabled ? 0.03 : 0.06),
+                                    in: RoundedRectangle(cornerRadius: Radius.md)
+                                )
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: Radius.md)
+                                        .strokeBorder(
+                                            isFocused(rowID: 0, actionID: control.actionID)
+                                                ? theme.roleColor(.focus)
+                                                : theme.treeSeparatorFg.opacity(0.28),
+                                            lineWidth: Spacing.pixel
+                                        )
+                                }
+                                .contentShape(Rectangle())
+                            } else {
+                                Text(control.label)
+                                    .font(Typography.font(.small, weight: .semibold))
+                                    .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.accent)
+                                    .padding(.horizontal, Spacing.xs)
+                                    .padding(.vertical, Spacing.pixel)
+                                    .overlay {
+                                        if isFocused(rowID: 0, actionID: control.actionID) {
+                                            RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                        }
+                                    }
+                            }
                         }
                         .buttonStyle(.plain)
                         .disabled(isDisabled)
                         .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
                     }
+                    if list.surface == .extensionSidebar && list.footerCaption.isEmpty {
+                        Spacer(minLength: 0)
+                    }
                 }
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, Spacing.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(list.surface == .extensionSidebar ? theme.treeBg : Color.clear)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

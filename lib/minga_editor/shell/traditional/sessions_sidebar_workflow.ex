@@ -62,6 +62,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sessions_prev: "select_prev",
     sessions_peek: "peek",
     sessions_open: "visit",
+    sessions_open_split_vertical: "open_split_vertical",
+    sessions_open_split_horizontal: "open_split_horizontal",
     sessions_prev_scope: "previous_scope",
     sessions_next_scope: "next_scope",
     sessions_toggle_projects: "toggle_projects",
@@ -91,6 +93,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           | :sessions_prev
           | :sessions_peek
           | :sessions_open
+          | :sessions_open_split_vertical
+          | :sessions_open_split_horizontal
           | :sessions_prev_scope
           | :sessions_next_scope
           | :sessions_toggle_projects
@@ -126,7 +130,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
                               :sessions_toggle_archive,
                               :sessions_review,
                               :sessions_peek,
-                              :sessions_open
+                              :sessions_open,
+                              :sessions_open_split_vertical,
+                              :sessions_open_split_horizontal
                             ]
 
   @doc "Returns true when the Sessions sidebar is visible and owns keyboard focus."
@@ -1123,11 +1129,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     archived? = Map.get(entry, :archived?, false)
 
     lead = if cross?, do: {"Peek read-only", :peek}, else: {"Open session", :open}
+    splits = [{"Open side by side", :open_split_vertical}, {"Open below", :open_split_horizontal}]
     cross = if cross?, do: [{"Switch to #{project}", :switch_project}], else: []
     review = if unreviewed? and not cross?, do: [{"Review changes", :review}], else: []
     archive = if archived?, do: {"Restore", :restore}, else: {"Archive", :archive}
 
-    [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive]
+    [lead] ++ splits ++ cross ++ review ++ [{"Rename", :rename}, archive]
   end
 
   @doc "Builds `{lead, choices}` for a session Act Menu from a session metadata map."
@@ -1152,20 +1159,35 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           atom(),
           keyword()
         ) :: EditorState.t()
-  defp dispatch_session_action(editor, entry, action, opts) do
-    case action do
-      :open -> commit_entry(editor, entry, opts)
-      :peek -> peek_entry(editor, entry, opts)
-      :open_split -> commit_entry(editor, entry, opts)
-      :review -> review_entry(editor, entry, opts)
-      :rename -> start_rename(editor, entry, opts)
-      :archive -> set_archived(editor, entry, true, opts)
-      :restore -> set_archived(editor, entry, false, opts)
-      :delete -> start_delete(editor, entry, opts)
-      :switch_project -> switch_project_for_entry(editor, entry, opts)
-      _other -> editor
-    end
-  end
+  defp dispatch_session_action(editor, entry, :open, opts), do: commit_entry(editor, entry, opts)
+  defp dispatch_session_action(editor, entry, :peek, opts), do: peek_entry(editor, entry, opts)
+
+  defp dispatch_session_action(editor, entry, action, opts)
+       when action in [:open_split, :open_split_vertical],
+       do: open_in_split(editor, entry, :vertical, opts)
+
+  defp dispatch_session_action(editor, entry, :open_split_horizontal, opts),
+    do: open_in_split(editor, entry, :horizontal, opts)
+
+  defp dispatch_session_action(editor, entry, :review, opts),
+    do: review_entry(editor, entry, opts)
+
+  defp dispatch_session_action(editor, entry, :rename, opts),
+    do: start_rename(editor, entry, opts)
+
+  defp dispatch_session_action(editor, entry, :archive, opts),
+    do: set_archived(editor, entry, true, opts)
+
+  defp dispatch_session_action(editor, entry, :restore, opts),
+    do: set_archived(editor, entry, false, opts)
+
+  defp dispatch_session_action(editor, entry, :delete, opts),
+    do: start_delete(editor, entry, opts)
+
+  defp dispatch_session_action(editor, entry, :switch_project, opts),
+    do: switch_project_for_entry(editor, entry, opts)
+
+  defp dispatch_session_action(editor, _entry, _other, _opts), do: editor
 
   # ── Command dispatch ────────────────────────────────────────────────────────
 
@@ -1228,6 +1250,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp dispatch_command(editor, sidebar, :sessions_open, opts),
     do: with_selected(editor, sidebar, opts, &commit_entry(&1, &2, opts))
+
+  defp dispatch_command(editor, sidebar, :sessions_open_split_vertical, opts),
+    do: with_selected(editor, sidebar, opts, &open_in_split(&1, &2, :vertical, opts))
+
+  defp dispatch_command(editor, sidebar, :sessions_open_split_horizontal, opts),
+    do: with_selected(editor, sidebar, opts, &open_in_split(&1, &2, :horizontal, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_toggle_expand, opts),
     do: with_selected(editor, sidebar, opts, &toggle_expand(&1, &2, opts))
@@ -1334,6 +1362,31 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp dispatch_surface_action(editor, _sidebar, "act_menu", %{} = entry, _idx, opts),
     do: open_act_menu(editor, entry.key, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "open_split_menu", %{} = entry, _idx, opts),
+    do: open_split_menu(editor, entry.key, opts)
+
+  defp dispatch_surface_action(editor, sidebar, "open_split_menu", nil, idx, opts),
+    do: open_split_menu(editor, resolved_selected_key(sidebar, idx), opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "open_split_vertical", %{} = entry, _idx, opts),
+    do: open_in_split(editor, entry, :vertical, opts)
+
+  defp dispatch_surface_action(editor, sidebar, "open_split_vertical", nil, _idx, opts),
+    do: with_selected(editor, sidebar, opts, &open_in_split(&1, &2, :vertical, opts))
+
+  defp dispatch_surface_action(
+         editor,
+         _sidebar,
+         "open_split_horizontal",
+         %{} = entry,
+         _idx,
+         opts
+       ),
+       do: open_in_split(editor, entry, :horizontal, opts)
+
+  defp dispatch_surface_action(editor, sidebar, "open_split_horizontal", nil, _idx, opts),
+    do: with_selected(editor, sidebar, opts, &open_in_split(&1, &2, :horizontal, opts))
 
   defp dispatch_surface_action(editor, _sidebar, "view_diff", %{} = entry, _idx, _opts) do
     if entry.state == :needs_you and is_pid(entry.pid) and entry.approval_offer > 0 do
@@ -1977,6 +2030,269 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     :exit, _ -> editor
   end
 
+  @spec open_split_menu(EditorState.t(), String.t() | nil, keyword()) :: EditorState.t()
+  defp open_split_menu(editor, nil, _opts),
+    do: NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
+
+  defp open_split_menu(editor, target_key, opts) do
+    idx = current_index(editor, opts)
+
+    case Map.get(idx.by_key, target_key) do
+      %{kind: kind} = entry when kind in [:session, :subagent] ->
+        cond do
+          is_nil(entry.session_id) ->
+            NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
+
+          Map.get(entry, :remote_unattached?, false) ->
+            NoticeWorkflow.publish(
+              editor,
+              "Attach this remote session before opening it in a split."
+            )
+
+          Map.get(entry, :legacy_import?, false) ->
+            NoticeWorkflow.publish(
+              editor,
+              "Import this legacy session before opening it in a split."
+            )
+
+          true ->
+            choices = [
+              {"Open in split", "v", "Open side by side", "", "", false,
+               {:sessions_sidebar, :open_split_vertical}},
+              {"Open in split", "s", "Open below", "", "", false,
+               {:sessions_sidebar, :open_split_horizontal}}
+            ]
+
+            menu =
+              ActMenu.new(
+                entry.title,
+                :neutral,
+                nil,
+                {:sessions_sidebar, entry.key, entry_meta(entry)},
+                [],
+                choices
+              )
+
+            ActMenuWorkflow.replace(editor, menu)
+        end
+
+      _header_or_missing ->
+        NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
+    end
+  end
+
+  @doc "Opens the given session in a vertical or horizontal split without replacing the original pane or creating a new conversation."
+  @spec open_in_split(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          MingaEditor.WindowTree.direction(),
+          keyword()
+        ) :: EditorState.t()
+  def open_in_split(editor, entry, direction, opts \\ [])
+      when direction in [:vertical, :horizontal] do
+    cond do
+      entry.kind not in [:session, :subagent] or is_nil(entry.session_id) ->
+        NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
+
+      Map.get(entry, :remote_unattached?, false) ->
+        NoticeWorkflow.publish(
+          editor,
+          "Attach this remote session before opening it in a split."
+        )
+
+      Map.get(entry, :legacy_import?, false) ->
+        NoticeWorkflow.publish(
+          editor,
+          "Import this legacy session before opening it in a split."
+        )
+
+      true ->
+        do_open_in_split(editor, entry, direction, opts)
+    end
+  end
+
+  @spec do_open_in_split(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          MingaEditor.WindowTree.direction(),
+          keyword()
+        ) :: EditorState.t()
+  defp do_open_in_split(editor, %{session_id: id} = entry, direction, opts)
+       when is_binary(id) do
+    sidebar = state(editor)
+    origin = sidebar.origin
+
+    prepared =
+      if sidebar.previewed? and is_map(origin) and not origin.had_chat_window? do
+        editor
+        |> restore_origin(origin, opts)
+        |> close_other_ephemeral_peeks(id)
+      else
+        editor
+      end
+
+    case existing_chat_window(prepared.workspace.windows, id) do
+      {:same, existing_win_id} ->
+        prepared
+        |> apply_split_peek_state(entry, id)
+        |> focus_split_window(existing_win_id, entry, id, opts)
+
+      {:other, _other_win_id} ->
+        NoticeWorkflow.publish(
+          editor,
+          "Cannot open another chat in a split while a chat pane is already open."
+        )
+
+      :none ->
+        mount_session_in_split(prepared, origin, entry, id, direction, opts)
+    end
+  end
+
+  @spec existing_chat_window(Windows.t(), String.t()) ::
+          {:same, MingaEditor.Window.id()} | {:other, MingaEditor.Window.id()} | :none
+  defp existing_chat_window(%Windows{map: map}, target_id) do
+    Enum.reduce_while(map, :none, fn
+      {win_id, %Window{content: {:agent_chat, ^target_id}}}, _acc ->
+        {:halt, {:same, win_id}}
+
+      {win_id, %Window{content: {:agent_chat, _other_id}}}, _acc ->
+        {:cont, {:other, win_id}}
+
+      _other, acc ->
+        {:cont, acc}
+    end)
+  end
+
+  @spec mount_session_in_split(
+          EditorState.t(),
+          SessionsSidebar.origin() | nil,
+          SessionsSidebarBuilder.row_entry(),
+          String.t(),
+          MingaEditor.WindowTree.direction(),
+          keyword()
+        ) :: EditorState.t()
+  defp mount_session_in_split(editor, origin, entry, id, direction, opts) do
+    windows = editor.workspace.windows
+    target_id = split_anchor_window(windows, origin)
+
+    if is_integer(target_id) and windows.tree != nil do
+      {new_id, next_windows} = Windows.allocate_id(windows)
+
+      case MingaEditor.WindowTree.split(next_windows.tree, target_id, direction, new_id, :after) do
+        {:ok, new_tree} ->
+          viewport = editor.frontend.terminal_viewport
+          new_window = Window.new_agent_chat(new_id, id, viewport, target_id)
+
+          mounted_windows =
+            next_windows
+            |> Windows.set_tree(new_tree)
+            |> Windows.add_window(new_window)
+
+          editor
+          |> close_other_ephemeral_peeks(id)
+          |> apply_split_peek_state(entry, id)
+          |> Map.update!(
+            :workspace,
+            &MingaEditor.Session.State.set_windows(&1, mounted_windows)
+          )
+          |> Layout.fit_windows()
+          |> focus_split_window(new_id, entry, id, opts)
+
+        :error ->
+          NoticeWorkflow.publish(editor, "Could not open a split for this session.")
+      end
+    else
+      NoticeWorkflow.publish(editor, "Could not open a split for this session.")
+    end
+  end
+
+  @spec split_anchor_window(Windows.t(), SessionsSidebar.origin() | nil) ::
+          MingaEditor.Window.id() | nil
+  defp split_anchor_window(%Windows{} = windows, origin) do
+    origin_win =
+      with %{window: win_id} when is_integer(win_id) <- origin,
+           {:ok, %Window{} = win} <- Windows.fetch(windows, win_id) do
+        if Windows.ordinary?(win), do: win_id
+      else
+        _other -> nil
+      end
+
+    active_ordinary =
+      case Windows.active_struct(windows) do
+        %Window{id: win_id} = win -> if Windows.ordinary?(win), do: win_id
+        nil -> nil
+      end
+
+    origin_win || active_ordinary || Windows.first_ordinary(windows)
+  end
+
+  @spec apply_split_peek_state(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          String.t()
+        ) :: EditorState.t()
+  defp apply_split_peek_state(editor, %{cross_project?: true} = entry, id) do
+    editor
+    |> update(fn s ->
+      s
+      |> SessionsSidebar.drop_ephemeral_peek(id)
+      |> SessionsSidebar.set_pending_review(nil)
+      |> SessionsSidebar.set_peeking(entry.key, entry.project, id)
+      |> SessionsSidebar.select(entry.key)
+      |> SessionsSidebar.clear_origin()
+    end)
+    |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project || ""))
+    |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
+  end
+
+  defp apply_split_peek_state(editor, entry, id) do
+    editor
+    |> update(fn s ->
+      s
+      |> SessionsSidebar.drop_ephemeral_peek(id)
+      |> SessionsSidebar.set_pending_review(nil)
+      |> SessionsSidebar.clear_peeked(id)
+      |> SessionsSidebar.set_peeking(nil)
+      |> SessionsSidebar.select(entry.key)
+      |> SessionsSidebar.clear_origin()
+    end)
+    |> Conversations.update(id, &Conversation.set_read_only_peek(&1, nil))
+  end
+
+  @spec focus_split_window(
+          EditorState.t(),
+          MingaEditor.Window.id(),
+          SessionsSidebarBuilder.row_entry(),
+          String.t(),
+          keyword()
+        ) :: EditorState.t()
+  defp focus_split_window(editor, win_id, entry, id, opts) do
+    focused =
+      case WindowFocus.focus_result(editor, win_id) do
+        {:ok, next} -> next
+        {:error, _reason} -> editor
+      end
+
+    opened =
+      case live_recall_session(focused, entry) do
+        :stale ->
+          NoticeWorkflow.publish(focused, "Session changed. Reopen Sessions.")
+
+        session when is_pid(session) ->
+          focused
+          |> open_saved_or_live(id, opts)
+          |> DraftWorkflow.recover_recall_conflict(session, id)
+
+        nil ->
+          open_saved_or_live(focused, id, opts)
+      end
+
+    opened
+    |> TasksDrawerWorkflow.release()
+    |> maybe_focus_question(entry)
+    |> do_release(opts)
+  end
+
   @spec open_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), boolean(), keyword()) ::
           EditorState.t()
   defp open_entry(editor, %{session_id: nil}, _focus_chat?, _opts), do: editor
@@ -2519,13 +2835,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec act_menu_choices(SessionsSidebarBuilder.row_entry(), atom(), EditorState.t() | nil) ::
           {[ActMenu.choice()], [ActMenu.choice()]}
   defp act_menu_choices(%{remote_unattached?: true}, action_tag, _editor) do
-    {[{"This session", "↩", "Attach remote session", "↩", "", false, {action_tag, :open}}], []}
+    {[{"This session", "↩", "Attach remote session", "", "", false, {action_tag, :open}}], []}
   end
 
   defp act_menu_choices(entry, action_tag, editor) do
     lead_action = if entry.cross_project?, do: :peek, else: :open
     lead_label = if entry.cross_project?, do: "Peek read-only", else: "Open session"
-    lead = [{"This session", "↩", lead_label, "↩", "", false, {action_tag, lead_action}}]
+    lead = [{"This session", "↩", lead_label, "", "", false, {action_tag, lead_action}}]
+
+    splits = [
+      {"This session", "v", "Open side by side", "", "", false,
+       {action_tag, :open_split_vertical}},
+      {"This session", "s", "Open below", "", "", false, {action_tag, :open_split_horizontal}}
+    ]
 
     cross =
       if entry.cross_project?,
@@ -2560,7 +2882,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         ]
 
     choices =
-      cross ++
+      splits ++
+        cross ++
         review ++
         [
           {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}},

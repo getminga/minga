@@ -5215,4 +5215,274 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert :error = MingaEditor.State.Conversations.fetch(closed_direct, "chat-b")
     end
   end
+
+  describe "open in split (#6527)" do
+    test "binds pane-local v and s, shows help, keeps o/RET, and leaves SPC w v / SPC w s unchanged" do
+      for binding_state <- [:normal, :cua] do
+        trie = Minga.Keymap.Scope.SessionsSidebar.keymap(binding_state, [])
+
+        assert Minga.Keymap.Bindings.lookup(trie, {?v, 0}) ==
+                 {:command, :sessions_open_split_vertical}
+
+        assert Minga.Keymap.Bindings.lookup(trie, {?s, 0}) ==
+                 {:command, :sessions_open_split_horizontal}
+
+        assert Minga.Keymap.Bindings.lookup(trie, {?o, 0}) == {:command, :sessions_peek}
+        assert Minga.Keymap.Bindings.lookup(trie, {13, 0}) == {:command, :sessions_open}
+      end
+
+      [{"Sessions", help_entries}] = Minga.Keymap.Scope.SessionsSidebar.help_groups(:normal)
+      assert {"v", "Open selected session side by side"} in help_entries
+      assert {"s", "Open selected session below"} in help_entries
+      assert {"o", "Peek session in Chat"} in help_entries
+
+      leader = Minga.Keymap.Defaults.leader_trie()
+
+      assert Minga.Keymap.Bindings.lookup_sequence(leader, [{?w, 0}, {?v, 0}]) ==
+               {:command, :split_vertical, "Vertical split"}
+
+      assert Minga.Keymap.Bindings.lookup_sequence(leader, [{?w, 0}, {?s, 0}]) ==
+               {:command, :split_horizontal, "Horizontal split"}
+    end
+
+    test "renders Open in split… footer control, compact single-Return Act Menu lead, and v/s actions",
+         ctx do
+      now = 1_700_000_000_000
+      saved = [%{id: "split-1", title: "Split target", last_message_at: now, archived?: false}]
+      opts = [saved_sessions: saved, remote_sessions: [], now: now]
+
+      base = :sys.get_state(ctx.editor)
+
+      empty_opened =
+        SessionsSidebarWorkflow.open(base, saved_sessions: [], remote_sessions: [], now: now)
+
+      empty_list =
+        SessionsSidebarBuilder.build_for_editor(empty_opened, true,
+          saved_sessions: [],
+          remote_sessions: [],
+          now: now
+        )
+
+      refute Enum.any?(empty_list.controls, &(&1.action_id == "open_split_menu"))
+
+      opened = SessionsSidebarWorkflow.open(base, opts)
+      list = SessionsSidebarBuilder.build_for_editor(opened, true, opts)
+      split_btn = Enum.find(list.controls, &(&1.action_id == "open_split_menu"))
+      assert split_btn != nil
+      assert split_btn.kind == :footer
+      assert split_btn.label == "Open in split…"
+      assert band(split_btn.flags, StructuredList.control_disabled()) == 0
+
+      # Row Act Menu has one Return hint on lead, v/s split rows, and descriptive Delete….
+      menu_state = SessionsSidebarWorkflow.open_act_menu(opened, "session:split-1", opts)
+      %TraditionalState{act_menu: menu} = Runtime.state(menu_state.shell_runtime)
+      assert menu.role == :neutral
+      assert [{lead_row, {:sessions_sidebar, :open}}] = menu.lead
+      assert lead_row.label == "Open session"
+      assert lead_row.key == "↩"
+      assert lead_row.hint == ""
+
+      row_map = Map.new(menu.rows, fn {row, action} -> {row.label, {row, action}} end)
+
+      assert {%{key: "v", hint: ""}, {:sessions_sidebar, :open_split_vertical}} =
+               row_map["Open side by side"]
+
+      assert {%{key: "s", hint: ""}, {:sessions_sidebar, :open_split_horizontal}} =
+               row_map["Open below"]
+
+      assert {%{key: "D", detail: "Removes saved transcript", destructive?: true},
+              {:sessions_sidebar, :delete}} = row_map["Delete…"]
+
+      # Clicking Open in split… opens a neutral orientation menu for the selected row.
+      split_menu_state =
+        SessionsSidebarWorkflow.handle_surface_action(
+          opened,
+          SessionsSidebarWorkflow.state(opened).offer,
+          "open_split_menu",
+          list.selected_id,
+          opts
+        )
+
+      %TraditionalState{act_menu: split_menu} = Runtime.state(split_menu_state.shell_runtime)
+      assert split_menu.role == :neutral
+      assert split_menu.lead == []
+
+      assert Enum.map(split_menu.rows, fn {row, action} -> {row.key, row.label, action} end) == [
+               {"v", "Open side by side", {:sessions_sidebar, :open_split_vertical}},
+               {"s", "Open below", {:sessions_sidebar, :open_split_horizontal}}
+             ]
+    end
+
+    test "opens vertical and horizontal splits without replacing the original pane, preserves cross-project read-only, and refuses a second chat pane",
+         ctx do
+      now = 1_700_000_000_000
+      dir = Minga.Test.TempDir.create!()
+      pid_a = start_sidebar_session()
+      pid_b = start_sidebar_session()
+      {:ok, project_root} = Minga.Project.Root.canonical_path(dir)
+      other_root = Path.join(dir, "other")
+      File.mkdir_p!(other_root)
+      {:ok, other_canonical} = Minga.Project.Root.canonical_path(other_root)
+
+      base =
+        :sys.get_state(ctx.editor)
+        |> put_in(
+          [Access.key(:workspace), Access.key(:file_tree), Access.key(:project_root)],
+          project_root
+        )
+
+      origin_win_id = base.workspace.windows.active
+      origin_content = base.workspace.windows.map[origin_win_id].content
+
+      conv_a =
+        MingaEditor.State.Conversation.new("sess-a", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid_a)
+        |> Map.put(:project_root, project_root)
+
+      conv_b =
+        MingaEditor.State.Conversation.new("sess-b", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid_b)
+        |> Map.put(:project_root, other_canonical)
+
+      base =
+        base
+        |> Conversations.open(conv_a)
+        |> Conversations.open(conv_b)
+
+      saved = [
+        %{
+          id: "sess-a",
+          title: "Alpha",
+          project_path: project_root,
+          last_message_at: now,
+          archived?: false
+        },
+        %{
+          id: "sess-b",
+          title: "Beta",
+          project_path: other_root,
+          last_message_at: now - 60_000,
+          archived?: false
+        }
+      ]
+
+      opts = [saved_sessions: saved, remote_sessions: [], now: now, config_dir: dir]
+      opened = SessionsSidebarWorkflow.open(base, opts)
+
+      # Vertical split from buffer pane keeps original pane on the left and focuses Alpha on the right.
+      unarmed_ms = System.monotonic_time(:millisecond) + 1_000
+
+      vert =
+        SessionsSidebarWorkflow.run(
+          opened,
+          :sessions_open_split_vertical,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical, {:leaf, ^origin_win_id}, {:leaf, chat_win_v}, _} =
+               vert.workspace.windows.tree
+
+      assert vert.workspace.windows.map[origin_win_id].content == origin_content
+      assert vert.workspace.windows.map[chat_win_v].content == {:agent_chat, "sess-a"}
+      assert vert.workspace.windows.active == chat_win_v
+      assert Conversations.focused_id(vert) == "sess-a"
+      refute SessionsSidebarWorkflow.focused?(vert)
+
+      # Attempting to split Beta while Alpha chat pane is open refuses to replace Alpha and explains why.
+      refused_base =
+        vert
+        |> SessionsSidebarWorkflow.open(opts)
+        |> SessionsSidebarWorkflow.run(
+          :sessions_toggle_projects,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+        |> SessionsSidebarWorkflow.open(Keyword.put(opts, :selected_key, "session:sess-b"))
+
+      refused =
+        SessionsSidebarWorkflow.run(
+          refused_base,
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical, {:leaf, ^origin_win_id}, {:leaf, ^chat_win_v}, _} =
+               refused.workspace.windows.tree
+
+      assert refused.workspace.windows.map[chat_win_v].content == {:agent_chat, "sess-a"}
+      assert Runtime.state(refused.shell_runtime).notice.message =~ "already open"
+
+      # Horizontal split after live preview restores the buffer origin first and places Beta below, read-only.
+      all_opened =
+        SessionsSidebarWorkflow.run(
+          opened,
+          :sessions_toggle_projects,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      idx =
+        SessionsSidebarBuilder.index(
+          all_opened,
+          SessionsSidebarWorkflow.state(all_opened),
+          now,
+          saved,
+          []
+        )
+
+      entry_b = Map.fetch!(idx.by_key, "session:sess-b")
+      previewed_b = SessionsSidebarWorkflow.peek_entry(all_opened, entry_b, opts)
+      assert SessionsSidebarWorkflow.state(previewed_b).previewed?
+
+      horiz =
+        SessionsSidebarWorkflow.run(
+          previewed_b,
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :horizontal, {:leaf, ^origin_win_id}, {:leaf, chat_win_h}, _} =
+               horiz.workspace.windows.tree
+
+      assert horiz.workspace.windows.map[origin_win_id].content == origin_content
+      assert horiz.workspace.windows.map[chat_win_h].content == {:agent_chat, "sess-b"}
+      assert horiz.workspace.windows.active == chat_win_h
+      assert {:read_only, notice} = SessionsSidebarWorkflow.read_only_peek_notice(horiz)
+      assert notice =~ "other"
+      assert Runtime.state(horiz.shell_runtime).notice.message =~ "Read-only peek"
+
+      # Remote unattached session explains why it cannot be split yet.
+      remote_entry = %{
+        key: "remote:box:r1",
+        kind: :session,
+        row_id: 1,
+        title: "Remote",
+        project: "box",
+        project_path: nil,
+        cross_project?: false,
+        read_only?: false,
+        archived?: false,
+        remote_unattached?: true,
+        state: :idle,
+        session_id: "r1",
+        pid: nil,
+        approval: nil,
+        approval_offer: 0,
+        unreviewed?: false,
+        child_count: 0,
+        parent_key: nil,
+        depth: 0,
+        subtitle: "",
+        detail: "",
+        meta: "",
+        icon: "",
+        bucket: :today,
+        sort_at: now
+      }
+
+      remote_refused =
+        SessionsSidebarWorkflow.open_in_split(opened, remote_entry, :vertical, opts)
+
+      assert Runtime.state(remote_refused.shell_runtime).notice.message =~
+               "Attach this remote session"
+    end
+  end
 end

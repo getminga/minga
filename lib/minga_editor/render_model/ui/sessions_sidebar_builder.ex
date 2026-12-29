@@ -325,6 +325,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     project_name = project_basename(project_root)
     idx = index(state, sidebar, now, saved_sessions, remote_sessions)
     selected_key = resolve_selected_key(sidebar.selected_key, idx.selectable_keys)
+    selected_entry = selected_key && Map.get(idx.by_key, selected_key)
     selected_id = row_id_for(idx, selected_key)
     current_id = current_row_id(state, idx)
 
@@ -353,15 +354,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       current_id: current_id,
       title: title,
       subtitle: "· Sessions",
-      controls: build_controls(sidebar, idx),
+      controls: build_controls(sidebar, idx, selected_entry),
       banner: banner,
       empty: empty,
       rows: rows
     }
   end
 
-  @spec build_controls(SessionsSidebar.t(), index()) :: [Control.t()]
-  defp build_controls(sidebar, idx) do
+  @spec build_controls(SessionsSidebar.t(), index(), row_entry() | nil) :: [Control.t()]
+  defp build_controls(sidebar, idx, selected_entry) do
     all_projects_flag =
       if sidebar.project_scope == :all, do: StructuredList.control_active(), else: 0
 
@@ -430,7 +431,33 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       }
     ]
 
-    toolbar ++ filters
+    footer = build_footer_controls(idx, selected_entry)
+
+    toolbar ++ filters ++ footer
+  end
+
+  @spec build_footer_controls(index(), row_entry() | nil) :: [Control.t()]
+  defp build_footer_controls(%{entries: []}, _selected_entry), do: []
+
+  defp build_footer_controls(_idx, selected_entry) do
+    disabled? =
+      is_nil(selected_entry) or
+        selected_entry.kind not in [:session, :subagent] or
+        is_nil(selected_entry.session_id) or
+        Map.get(selected_entry, :remote_unattached?, false) or
+        Map.get(selected_entry, :legacy_import?, false)
+
+    flags = if disabled?, do: StructuredList.control_disabled(), else: 0
+
+    [
+      %Control{
+        kind: :footer,
+        label: "Open in split…",
+        accessibility_label: "Open selected session in split",
+        action_id: "open_split_menu",
+        flags: flags
+      }
+    ]
   end
 
   @spec to_wire_row(row_entry(), index(), non_neg_integer(), boolean()) :: Row.t()

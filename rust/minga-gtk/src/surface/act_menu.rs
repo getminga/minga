@@ -691,12 +691,14 @@ impl ActMenu {
             if menu.lead.len() == 2 {
                 let secondary = &menu.lead[1];
                 let shows_shortcut = !primary.hint.is_empty() || !secondary.hint.is_empty();
+                let compact = primary.detail.is_empty() && secondary.detail.is_empty();
                 bar.set_homogeneous(true);
-                bar.append(&self.build_decision_button(menu, primary, shows_shortcut));
-                bar.append(&self.build_decision_button(menu, secondary, shows_shortcut));
+                bar.append(&self.build_decision_button(menu, primary, shows_shortcut, compact));
+                bar.append(&self.build_decision_button(menu, secondary, shows_shortcut, compact));
             } else {
                 let shows_shortcut = !primary.hint.is_empty();
-                bar.append(&self.build_decision_button(menu, primary, shows_shortcut));
+                let compact = primary.detail.is_empty();
+                bar.append(&self.build_decision_button(menu, primary, shows_shortcut, compact));
             }
             self.panel_box.append(&bar);
         }
@@ -846,6 +848,7 @@ impl ActMenu {
         menu: &GuiActMenu,
         row: &ActMenuRow,
         shows_shortcut: bool,
+        compact: bool,
     ) -> gtk::Widget {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -934,7 +937,7 @@ impl ActMenu {
             content.append(&shortcut_lbl);
         }
 
-        self.wrap_action_button(menu, row, &content, true)
+        self.wrap_action_button(menu, row, &content, true, compact)
     }
 
     fn build_list_row(&self, menu: &GuiActMenu, row: &ActMenuRow) -> gtk::Widget {
@@ -1000,7 +1003,7 @@ impl ActMenu {
             content.append(&shortcut_lbl);
         }
 
-        self.wrap_action_button(menu, row, &content, false)
+        self.wrap_action_button(menu, row, &content, false, false)
     }
 
     fn wrap_action_button(
@@ -1009,6 +1012,7 @@ impl ActMenu {
         row: &ActMenuRow,
         content: &gtk::Box,
         decision: bool,
+        compact: bool,
     ) -> gtk::Widget {
         let enabled = row_enabled(menu.offer_id, row.id);
         let selected = menu.selected != 0 && row.id == menu.selected;
@@ -1018,6 +1022,9 @@ impl ActMenu {
             "minga-act-row"
         };
         let mut classes = vec!["flat", base_class];
+        if decision && compact {
+            classes.push("minga-act-decision-compact");
+        }
         if selected {
             classes.push("minga-act-selected");
         }

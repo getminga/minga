@@ -38,6 +38,8 @@ defmodule Minga.Keymap.Scope.SessionsSidebar do
          {"j / k", "Move"},
          {"o", "Peek session in Chat"},
          {"↩", "Open session and focus Chat"},
+         {"v", "Open selected session side by side"},
+         {"s", "Open selected session below"},
          {"[ / ]", "Previous / next scope (All, Active, Archived)"},
          {"F", "Toggle current project / All projects"},
          {"/", "Filter sessions"},
@@ -64,6 +66,8 @@ defmodule Minga.Keymap.Scope.SessionsSidebar do
     |> Bindings.bind([{@arrow_up_mac, 0}], :sessions_prev, "Previous session")
     |> Bindings.bind(~k(o), :sessions_peek, "Peek session")
     |> Bindings.bind(~k(RET), :sessions_open, "Open session")
+    |> Bindings.bind(~k(v), :sessions_open_split_vertical, "Open side by side")
+    |> Bindings.bind(~k(s), :sessions_open_split_horizontal, "Open below")
     |> Bindings.bind(~k([), :sessions_prev_scope, "Previous scope")
     |> Bindings.bind(~k(]), :sessions_next_scope, "Next scope")
     |> Bindings.bind(~k(F), :sessions_toggle_projects, "Toggle all projects")
