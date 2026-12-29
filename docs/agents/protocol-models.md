@@ -64,6 +64,16 @@ A liveness failure (`Progress`, for example) ends with `Back to state N` or `Stu
 
 Then check the trace against the code. Either the code really can do this, which is a bug to report to the protocol's owner, or the model allows something the code cannot do, which is a modelling mistake to fix in the model. Record which it was in the pull request.
 
+## From model counterexample to implementation test
+
+TLC checks the model, not the running editor. Keep the important counterexamples as implementation regression tests so a later code change cannot bring back the same failure while the model stays green. Prioritize races that caused real bugs or would break a user-visible guarantee. Not every config in `bugs/` needs a corresponding test.
+
+1. **Leave a handoff in the implementation ticket's Developer Notes.** For each case selected for a test, record the starting state, the exact order of actions the test must force, and what a caller or user should observe. Say whether the trace reproduces a historical bug, exposes a current implementation gap, or comes from a modeling mistake. Fix a modeling mistake in the model rather than asking the implementation to reproduce it.
+2. **Cover the case in the implementation PR.** After the model lands, a different author picks up the handoff. Exercise the real code that owns the rule and use explicit synchronization rather than sleeps to force the ordering. An existing test is enough if it forces that order and checks the observable result. See the [testing guide](testing.md).
+3. **Review both kinds of evidence.** Name the TLC config that checks the rule and the implementation test that exercises the critical ordering. The model PR can land first, but the implementation ticket stays open until the test is in place and passes.
+
+For example, `live-edits/bugs/stop-races-queued-save.cfg` gives a precise handoff: park an edit, press Stop, hold delivery of the Stop message to the buffer, and let autosave complete. Assert that the edit did not land. If the test waits for the buffer to handle Stop before autosave, it can pass even with the original bug.
+
 ## The frame protocol model
 
 `specs/frame-protocol/FrameProtocol.tla` specifies the frame transaction contract across BEAM (`Renderer.Server`, `Renderer.State`, `Frontend.Manager`, `OutputPressure`) and both native frontends (`"macos"` Swift/Metal and `"rust"` GTK4). It checks the model, not the implementations. The bounds let TLC explore orderings across up to three material intents and two windows, including pipe stalls, late and missing results, rejections, manual retries, and process or transport restarts.
