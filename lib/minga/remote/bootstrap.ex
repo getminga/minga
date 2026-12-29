@@ -165,7 +165,7 @@ defmodule Minga.Remote.Bootstrap do
 
     with {:ok, target} <- Target.resolve(target_input, config_path),
          {:ok, probe} <- probe_host(target, opts),
-         :ok <- validate_upgrade_ownership(probe),
+         :ok <- validate_upgrade_ownership(probe, target.server_entry),
          {:ok, grant} <- upgrade_grant(target, opts),
          {:ok, private_ip} <- resolve_upgrade_ip(target, probe, opts),
          {:ok, release} <- ReleaseResolver.resolve(probe, opts),
@@ -330,13 +330,15 @@ defmodule Minga.Remote.Bootstrap do
     end
   end
 
-  @spec validate_upgrade_ownership(Script.probe_info()) :: :ok | {:error, term()}
-  defp validate_upgrade_ownership(probe) do
+  @spec validate_upgrade_ownership(Script.probe_info(), Config.server_entry() | nil) ::
+          :ok | {:error, term()}
+  defp validate_upgrade_ownership(probe, entry) do
     case Script.install_ownership(probe) do
       :tarball ->
         :ok
 
       {:package_manager, info} ->
+        info = if entry, do: Map.put(info, :node, entry.node), else: info
         {:error, {:package_managed_host, Map.put(info, :operation, :upgrade)}}
 
       {:custom_service, exec} ->

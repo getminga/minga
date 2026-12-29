@@ -17,8 +17,10 @@ defmodule MingaEditor.Remote.HostDrift do
   alias MingaEditor.UI.Picker.RemoteServerSource
 
   @doc "Terminal upgrade guidance for an incompatible host whose distribution lease has closed."
-  @spec terminal_upgrade_command(String.t()) :: String.t()
-  def terminal_upgrade_command(name),
+  @spec terminal_upgrade_command(String.t(), Feedback.remote_package_info() | nil) :: String.t()
+  def terminal_upgrade_command(_name, %{command: command}) when command != "", do: command
+
+  def terminal_upgrade_command(name, _package_info),
     do: "minga remote upgrade '" <> String.replace(name, "'", "'\"'\"'") <> "'"
 
   @doc "Seeds initial host compatibility state and schedules version checks for hosts already known to `ConnectionManager` at editor boot."
@@ -58,6 +60,7 @@ defmodule MingaEditor.Remote.HostDrift do
     active_tasks = Map.get(status_info, :active_tasks, 0)
 
     status_opts = [
+      remote_node: Keyword.get(opts, :remote_node),
       install_kind: Map.get(status_info, :install_kind),
       package_kind: Map.get(status_info, :package_kind),
       package_manager: Map.get(status_info, :package_manager)

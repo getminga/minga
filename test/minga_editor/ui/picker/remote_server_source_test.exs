@@ -3,6 +3,8 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
 
   alias Minga.Test.Call
   alias MingaEditor.Commands.RemoteMessages
+  alias MingaEditor.Effect.{Outcome, Policy, Request}
+  alias MingaEditor.Effects.RemoteStatusCheck
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.Remote
   alias MingaEditor.UI.Picker.Context
@@ -113,6 +115,38 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
                ~s(Run in a terminal: minga remote upgrade 'old'"'"'box')
 
       assert MapSet.size(updated.feedback.remote_upgrades_in_flight) == 0
+    end
+  end
+
+  test "the picker and Hosts use package advice only for the endpoint that reported ownership" do
+    status = %{
+      version: Minga.version(),
+      install_kind: :package_manager,
+      package_kind: :headless,
+      package_manager: :dnf,
+      node: :other@lan
+    }
+
+    effect = %RemoteStatusCheck{server_name: "studio", remote_node: :old@lan}
+    request = Request.new(effect, {:remote_status_check, "studio"}, Policy.latest_wins())
+    initial = Call.state(start_editor("hello").editor)
+    {probed, _} = RemoteStatusCheck.apply(initial, Outcome.completed(request, status))
+
+    state =
+      MingaEditor.Remote.HostDrift.handle_upgrade_required(probed, "studio", :version_mismatch)
+
+    for {node, command} <- [
+          {:old@lan,
+           "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"},
+          {:other@lan, "minga remote upgrade 'studio'"}
+        ] do
+      nodes = [{"studio", node, :upgrade_required}]
+      [_local, item] = RemoteServerSource.candidates(picker_context(state, %{nodes: nodes}))
+      [{_, action}] = RemoteServerSource.actions(item)
+      shown = RemoteServerSource.on_action(action, item, state)
+      assert shown.shell_runtime.state.notice.message == "Run in a terminal: #{command}"
+      drawer = MingaEditor.Shell.Traditional.HostsDrawer.snapshot(1, nodes, state.feedback)
+      assert [%{upgrade_command: ^command}] = drawer.rows
     end
   end
 

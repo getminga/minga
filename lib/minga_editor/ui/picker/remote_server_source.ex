@@ -11,6 +11,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.Remote.HostDrift
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Item.Status
@@ -76,11 +77,10 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   @spec on_select(Item.t(), term()) :: term()
   def on_select(%Item{id: :local}, state), do: Agent.new_agent_session(state)
 
-  def on_select(%Item{id: {:remote, name}, meta: %{status: :upgrade_required}}, state) do
-    NoticeWorkflow.publish(
-      state,
-      "Run in a terminal: #{HostDrift.terminal_upgrade_command(name)}"
-    )
+  def on_select(%Item{id: {:remote, name}, meta: %{status: :upgrade_required, node: node}}, state) do
+    package = Feedback.remote_package_managed(state.feedback, name, node)
+    command = HostDrift.terminal_upgrade_command(name, package)
+    NoticeWorkflow.publish(state, "Run in a terminal: #{command}")
   end
 
   def on_select(%Item{id: {:remote, server_name}}, state) do
@@ -204,7 +204,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
       description: Atom.to_string(node),
       status: chip,
       search_text: search_text,
-      meta: %{status: status}
+      meta: %{status: status, node: node}
     }
   end
 

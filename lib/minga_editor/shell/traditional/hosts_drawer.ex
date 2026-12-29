@@ -337,7 +337,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @spec build_entry({String.t(), node(), atom()}, Feedback.t()) :: map()
   defp build_entry({name, remote_node, conn_status}, feedback) do
     version_info = Map.get(feedback.remote_versions, name)
-    package_info = Feedback.remote_package_managed(feedback, name)
+    package_info = Feedback.remote_package_managed(feedback, name, remote_node)
     upgrading? = Feedback.remote_upgrade_in_flight?(feedback, name)
 
     incompatible? =
@@ -393,11 +393,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     }
   end
 
+  defp upgrade_command(info, :upgrade_required, false, name),
+    do: MingaEditor.Remote.HostDrift.terminal_upgrade_command(name, info)
+
   defp upgrade_command(%{command: command}, _, _, _), do: command
-
-  defp upgrade_command(nil, :upgrade_required, false, name),
-    do: MingaEditor.Remote.HostDrift.terminal_upgrade_command(name)
-
   defp upgrade_command(_, _, _, _), do: nil
 
   @spec classify_status(boolean(), boolean(), boolean()) :: host_status()

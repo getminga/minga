@@ -62,12 +62,15 @@ defmodule MingaEditor.Effects.RemoteStatusCheck do
   def apply(
         state,
         %Outcome{
-          request: %Request{effect: %__MODULE__{server_name: server_name}},
+          request: %Request{
+            effect: %__MODULE__{server_name: server_name, remote_node: remote_node}
+          },
           value: {:completed, status_info}
         } = outcome
       )
       when is_map(status_info) do
-    {HostDrift.apply_remote_status(state, server_name, status_info), outcome}
+    {HostDrift.apply_remote_status(state, server_name, status_info, remote_node: remote_node),
+     outcome}
   end
 
   def apply(state, %Outcome{} = outcome), do: {state, outcome}

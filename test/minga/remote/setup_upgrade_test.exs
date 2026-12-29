@@ -440,6 +440,20 @@ defmodule Minga.Remote.SetupUpgradeTest do
 
       assert desktop_info.package == :desktop
 
+      entry = %{
+        name: "devbox",
+        node: :"minga_server@100.64.0.12",
+        cookie: :abcdefghijklmnopqrstuvwxyz123456
+      }
+
+      :ok = Config.upsert(config_path, entry)
+
+      assert {:error, {:package_managed_host, %{node: :"minga_server@100.64.0.12"}}} =
+               Bootstrap.upgrade("devbox",
+                 config_path: config_path,
+                 ssh_fun: ssh_for.(desktop_probe)
+               )
+
       assert desktop_info.command ==
                "sudo dnf upgrade minga && systemctl --user restart minga-headless.service"
 

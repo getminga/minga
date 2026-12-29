@@ -26,6 +26,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     sample_feedback()
     |> Feedback.report_remote_upgrade_required("basement", :version_mismatch)
     |> Feedback.report_remote_version("devbox", "0.4.2", "0.5.0", 1,
+      remote_node: :"minga_server@100.64.0.18",
       install_kind: :package_manager,
       package_kind: :headless,
       package_manager: :dnf
