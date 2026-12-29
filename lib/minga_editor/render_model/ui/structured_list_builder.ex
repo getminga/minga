@@ -640,13 +640,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
     selected_id = HostsDrawer.selected_id(drawer)
 
-    rows =
-      Enum.map(drawer.rows, fn entry ->
-        drawer_row(entry, fn {label, verb} ->
-          key = if cp = HostsDrawer.connection_key(verb), do: <<cp>>, else: ""
-          row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), key)
-        end)
-      end)
+    rows = Enum.map(drawer.rows, &host_row(drawer, &1))
 
     %StructuredList{
       surface_id: :install_output,
@@ -680,22 +674,22 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
+  defp host_row(drawer, entry) do
+    drawer_row(entry, fn {label, verb} ->
+      key = if cp = HostsDrawer.connection_key(verb), do: <<cp>>, else: ""
+      row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), key)
+    end)
+  end
+
   defp hosts_summary(%{loading?: true}, _, _, _), do: {:loading, "", "Reading remote hosts"}
   defp hosts_summary(%{error: error}, _, _, _) when is_binary(error), do: {:error, "", ""}
   defp hosts_summary(_, 0, _, _), do: {:empty, "", "0 hosts"}
   defp hosts_summary(_, _, 0, _), do: {:ready, "", ""}
 
   defp hosts_summary(_, _, upgrade_required, connected) do
-    parts =
-      [
-        if(upgrade_required > 0, do: "#{upgrade_required} upgrade required"),
-        if(connected > 0, do: "#{connected} connected")
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    subtitle = Enum.join(parts, " · ")
-
-    {:error, "#{upgrade_required} upgrade required", subtitle}
+    label = "#{upgrade_required} upgrade required"
+    subtitle = if connected > 0, do: "#{label} · #{connected} connected", else: label
+    {:error, label, subtitle}
   end
 
   defp hosts_hints(%{query_active?: true}, _, _), do: []
