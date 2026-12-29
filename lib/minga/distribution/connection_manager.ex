@@ -158,7 +158,7 @@ defmodule Minga.Distribution.ConnectionManager do
   end
 
   defp verify_grant(row, load, entry) do
-    with :ok <- check_entry(load, entry), true <- current?(row), do: :ok
+    if check_entry(load, entry) == :ok and current?(row), do: :ok, else: {:error, :not_authorized}
   end
 
   @doc "Starts the connection manager."

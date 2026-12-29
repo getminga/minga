@@ -668,15 +668,15 @@ defmodule MingaEditor.Agent.ConversationRestore do
     %RemoteSession{activation: {:attaching, row}} = remote = outcome.request.effect.activation
 
     updated =
-      with {:completed, grant} <- result,
-           true <- current_candidate?(state, remote, outcome.request, attachment),
-           true <- accept_driver(row, remote.offer, grant, attachment) do
-        state |> register(attachment) |> present(attachment)
-      else
-        false ->
-          {:completed, grant} = result
-          Minga.Distribution.AttachmentGrant.release(grant)
-          fail_activation(state, remote, :destination_changed)
+      case result do
+        {:completed, grant} ->
+          if current_candidate?(state, remote, outcome.request, attachment) and
+               accept_driver(row, remote.offer, grant, attachment) do
+            state |> register(attachment) |> present(attachment)
+          else
+            Minga.Distribution.AttachmentGrant.release(grant)
+            fail_activation(state, remote, :destination_changed)
+          end
 
         {_, reason} ->
           fail_activation(state, remote, reason)

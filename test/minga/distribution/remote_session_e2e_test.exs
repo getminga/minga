@@ -23,6 +23,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
   import Minga.Test.EditorCase, only: [start_editor: 2, wait_until: 3, send_keys_sync: 2]
 
+  alias Exqlite.Sqlite3
   alias Minga.Buffer
   alias Minga.Distribution.Config
   alias Minga.Distribution.ConnectionManager
@@ -2648,13 +2649,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     end)
 
     Call.replace_state(ConnectionManager, &put_in(&1.ops.load, fn -> Config.load(path) end))
-    {:ok, db} = Exqlite.Sqlite3.open(path <> ".lock")
+    {:ok, db} = Sqlite3.open(path <> ".lock")
 
     try do
-      :ok = Exqlite.Sqlite3.set_busy_timeout(db, 0)
-      assert {:error, "database is locked"} = Exqlite.Sqlite3.execute(db, "BEGIN EXCLUSIVE")
+      :ok = Sqlite3.set_busy_timeout(db, 0)
+      assert {:error, "database is locked"} = Sqlite3.execute(db, "BEGIN EXCLUSIVE")
     after
-      Exqlite.Sqlite3.close(db)
+      Sqlite3.close(db)
     end
 
     assert_receive {:holder, holder}
@@ -2681,7 +2682,9 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         &match?(
           {:ok, %{remote_session: %{activation: {:attaching, _}}}},
           Conversations.fetch(&1, id)
-        ), message: "expected an outstanding attachment")
+        ),
+        message: "expected an outstanding attachment"
+      )
 
       endpoint = hold_queued_result(editor, server, id, session)
       holder = hold_confirmation(editor, path)

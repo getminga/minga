@@ -1030,9 +1030,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
     rejected_again = PromptInput.submit_displayed(state, 201, nil, submit)
 
-    assert length(
-             :binary.matches(PromptBuffer.input_text(rejected_again.workspace.agent_ui), "!")
-           ) == 1
+    assert [_] = :binary.matches(PromptBuffer.input_text(rejected_again.workspace.agent_ui), "!")
   end
 
   test "Send and Queue reject a presentation after edit+undo aliases Buffer.version" do

@@ -10,26 +10,15 @@ defmodule Minga.Distribution.AttachmentGrant do
 
   alias Minga.Distribution.Config
 
-  @opaque t :: {pid(), :ets.t()}
+  @opaque t :: {pid(), :ets.tid()}
   @hold_ms 1_000
 
   @spec acquire(Config.source(), (-> :ok | {:error, term()}), tuple(), pid()) ::
           {:ok, t()} | {:error, term()}
-  def acquire(source, check, {row, {editor, _}} = key, driver) do
+  def acquire(source, check, key, driver) do
     worker = self()
     tag = make_ref()
-
-    task = fn ->
-      Process.flag(:sensitive, true)
-      for pid <- [editor, row.owner, driver], do: Process.monitor(pid)
-
-      result =
-        Config.with_registry_lock(source, fn lock ->
-          with :ok <- check.(), do: hold(worker, tag, key, driver, lock)
-        end)
-
-      if result != :ok, do: send(worker, {tag, result})
-    end
+    task = fn -> run(source, check, key, driver, worker, tag) end
 
     with {:ok, holder} <- Task.Supervisor.start_child(Minga.Distribution.Tasks, task) do
       ref = Process.monitor(holder)
@@ -43,6 +32,18 @@ defmodule Minga.Distribution.AttachmentGrant do
           {:error, :destination_changed}
       end
     end
+  end
+
+  defp run(source, check, {row, {editor, _}} = key, driver, worker, tag) do
+    Process.flag(:sensitive, true)
+    for pid <- [editor, row.owner, driver], do: Process.monitor(pid)
+
+    result =
+      Config.with_registry_lock(source, fn lock ->
+        with :ok <- check.(), do: hold(worker, tag, key, driver, lock)
+      end)
+
+    if result != :ok, do: send(worker, {tag, result})
   end
 
   defp hold(worker, tag, key, driver, lock) do
