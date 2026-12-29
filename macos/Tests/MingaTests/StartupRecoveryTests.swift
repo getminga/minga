@@ -81,6 +81,18 @@ struct StartupReportTests {
         guard case .ready = StartupOutput(environment: [:]).report.review(draft) else { Issue.record("Leaked across retry"); return }
     }
 
+    @Test("a copied shell value excludes operators unless they are quoted",
+          arguments: [";", "&&", "||", "|", ">", "<", ")"])
+    func shellValue(_ separator: String) {
+        let output = StartupOutput(environment: [:])
+        var lines = CoreOutputLines(startup: output)
+        let quoted = "synthetic\(separator)quoted"
+        lines.consume(Data("MINGA_COOKIE=synthetic-cookie\(separator) next\nRELEASE_COOKIE='\(quoted)'\n".utf8)) { _ in }
+        #expect(output.report.review("copied: synthetic-cookie") == .credential)
+        #expect(output.report.review("copied: \(quoted)") == .credential)
+        guard case .ready = output.report.review("synthetic example") else { Issue.record("Truncated a quoted value"); return }
+    }
+
     @Test("the credential bound fails closed rather than forgetting a copied value")
     func saturated() {
         let output = StartupOutput(environment: [:])

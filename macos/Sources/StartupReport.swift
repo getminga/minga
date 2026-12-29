@@ -53,7 +53,9 @@ package final class StartupReport: Sendable {
     /// Quoted Elixir atoms and JSON strings can contain spaces and commas.
     func remember(_ field: Substring) {
         let value = field.drop(while: \.isWhitespace)
-        guard let match = value.prefixMatch(of: #/:?(?:\\"([^"]*?)\\"|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s,}\]\)"']+))/#),
+        // Shell operators terminate only an unquoted assignment. Otherwise
+        // `COOKIE=value; next` remembers the separator as part of the cookie.
+        guard let match = value.prefixMatch(of: #/:?(?:\\"([^"]*?)\\"|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s,}\];|&()<>"']+))/#),
               let raw = match.1 ?? match.2 ?? match.3 ?? match.4, !raw.isEmpty else { return }
         withMutation(keyPath: \.credentials) {
             storage.withLock { $0.remember(String(raw)) }
