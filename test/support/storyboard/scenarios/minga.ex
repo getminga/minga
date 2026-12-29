@@ -180,8 +180,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp slash_open?(%Model{}), do: false
 
   @spec whole_window_conversation?(Model.t()) :: boolean()
-  defp whole_window_conversation?(%Model{ui: %{split_separators: %{verticals: []}}} = model),
-    do: Model.open?(model, :agent_chat) and not Model.open?(model, :subagent_peek)
+  defp whole_window_conversation?(
+         %Model{ui: %{split_separators: %{verticals: [], horizontals: []}}} = model
+       ),
+       do: Model.open?(model, :agent_chat) and not Model.open?(model, :subagent_peek)
 
   defp whole_window_conversation?(%Model{}), do: false
 
@@ -1068,13 +1070,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.sessions_sidebar_no_project",
         start: [place: :outside, restored: true, home_fixture: :outside],
-        reach: "SPC b N SPC a l",
-        click_reach: [
-          {:gui_action, {:execute_command, "which_key_open"}},
-          {:gui_action, {:which_key_press, "SPC", ?b, 0}},
-          {:gui_action, {:which_key_press, "SPC b", ?N, 0}}
-          | @sessions_click
-        ],
+        reach: "SPC a l",
+        click_reach: @sessions_click,
         recognize: &sessions_sidebar_no_project?/1,
         checks: [
           Check.new("no active project renders Sessions without a fake project name", fn model ->

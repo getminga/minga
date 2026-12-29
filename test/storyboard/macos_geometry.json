@@ -58,6 +58,11 @@
           "rows": 45,
           "text_inset": 0
         },
+        "empty_state+sessions_sidebar": {
+          "cols": 147,
+          "rows": 45,
+          "text_inset": 0
+        },
         "result_list": {
           "rows": 45
         },
