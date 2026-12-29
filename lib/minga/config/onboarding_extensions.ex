@@ -42,7 +42,7 @@ defmodule Minga.Config.OnboardingExtensions do
       cli_name: "claude",
       app: :minga_claude_bridge,
       hex: "minga_claude_bridge",
-      version: "~> 0.1",
+      version: "~> 0.2",
       git: "https://github.com/getminga/minga-claude-bridge",
       install_guidance: "Install claude CLI on PATH.",
       supported_sources_note: "Available from Hex and Git."
