@@ -101,6 +101,21 @@ defmodule Minga.Help.DocsTest do
       assert content =~ "{:ok, text}"
       assert content =~ "{:error, :no_buffer}"
     end
+
+    test "formats Minga.Config.extension/2 with the local starter, verification, and ADR-0003 boundary" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, entry} = Reference.lookup(reference, "Minga.Config.extension/2")
+
+      content = Docs.format_reference(entry)
+      assert content =~ "# Minga.Config.extension/2"
+      assert content =~ "Supported function for `config.exs`."
+      assert content =~ "~/code/minga_hello/extension.ex"
+      assert content =~ ~s(extension :minga_hello, path: "~/code/minga_hello")
+      assert content =~ "SPC o h"
+      assert content =~ "SPC b m"
+      assert content =~ "ADR-0003"
+      assert content =~ "read-only"
+    end
   end
 
   test "formats macro specs without the BEAM caller, preserving constraints" do

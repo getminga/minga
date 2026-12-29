@@ -863,30 +863,51 @@ defmodule Minga.Config do
   def extension(module) when is_atom(module), do: extension(module, [])
 
   @doc """
-  Declares an extension to load.
+  Declares a local, Git, or Hex extension to load from `config.exs`.
 
-  Provide one source: `path:`, `git:`, or `hex:`. Built-in extension modules may omit a source.
-  Extra keyword options (beyond the source and its options) are passed
-  to the extension's `init/1` callback as config.
+  ## Your first extension
 
-  ## Path source (local development)
+  ```elixir
+  # ~/code/minga_hello/extension.ex
+  defmodule MingaHello do
+    use Minga.Extension.Editor
 
-      extension :my_tool, path: "~/code/minga_my_tool"
-      extension :greeter, path: "~/code/greeter", greeting: "howdy"
+    command :hello_greet, "Say hello in *Messages*", execute: {__MODULE__, :greet}
 
-  ## Git source (bleeding-edge or private)
+    keybind :normal, "SPC o h", :hello_greet, "Say hello"
 
-      extension :snippets, git: "https://github.com/user/minga_snippets"
-      extension :snippets, git: "https://github.com/user/minga_snippets", branch: "main"
-      extension :snippets, git: "git@github.com:user/minga_snippets.git", ref: "v1.0.0"
+    @impl true
+    def name, do: :minga_hello
 
-  ## Hex source (stable, published)
+    @impl true
+    def description, do: "Says hello from a key"
 
-      extension :minga_snippets, hex: "minga_snippets", version: "~> 0.3"
-      extension :minga_snippets, hex: "minga_snippets"
-      extension :snippets, hex: "minga_snippets", app: :minga_snippets
+    @impl true
+    def version, do: "0.1.0"
+
+    @impl true
+    def init(_config), do: {:ok, %{}}
+
+    def greet(state) do
+      Minga.API.message("Hello from MingaHello")
+      state
+    end
+  end
+  ```
+
+  Save that file as `~/code/minga_hello/extension.ex`, then add `extension :minga_hello, path: "~/code/minga_hello"` to `~/.config/minga/config.exs`. No Minga source checkout is required. Restart Minga, press `SPC o h` in normal mode, then press `SPC b m` to open `*Messages*` and read the greeting.
+
+  Writing source in scratch does not load or activate it. Extensions run as trusted Elixir code inside the Minga VM. This build requires restarting Minga to activate new or changed extension code; configuration reload alone does not do it (ADR-0003). Help is read-only and does not grant permission to install or execute code.
+
+  Provide exactly one source: `path:` (local folder), `git:` (with optional `branch:` or `ref:`), or `hex:` (with optional `version:` or `app:`). Built-in extension modules may omit a source. Extra keyword options are passed to `init/1`.
   """
-  @doc minga_help: :config
+  @doc minga_help: :config,
+       minga_examples: [first_extension: "Your first extension"],
+       minga_search: [
+         "create an extension",
+         "write a local extension",
+         "load an extension from path"
+       ]
   @spec extension(atom(), keyword()) :: :ok
   def extension(name, opts) when is_atom(name) and is_list(opts) do
     has_path = Keyword.has_key?(opts, :path)
