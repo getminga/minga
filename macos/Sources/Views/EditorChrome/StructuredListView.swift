@@ -2096,7 +2096,6 @@ public struct StructuredListView: View {
                 LazyVStack(alignment: .leading, spacing: isExtensions ? 0 : ListDrawerMetrics.rowGap) {
                     if let empty = list.empty {
                         emptyBody(empty, list: list)
-                            .padding(.horizontal, Spacing.lg)
                     } else {
                         let metaWidth = metaColumnWidth(for: rows, isExtensions: isExtensions)
                         let actionsWidth = isExtensions ? actionsColumnWidth(for: rows) : 0
@@ -2170,7 +2169,7 @@ public struct StructuredListView: View {
 
     private func listRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, metaWidth: CGFloat, actionsWidth: CGFloat = 0) -> some View {
         let isExtensions = list.surface == .installOutput && !list.flags.contains(.contiguousIDs)
-        let keyed = isExtensions && row.actions.contains { !$0.key.isEmpty }
+        let keyed = isExtensions && (row.flags.contains(.actionable) || row.actions.contains { !$0.key.isEmpty })
         let isQuickfix = list.surface == .quickfix
         let titleStep: Typography.Step = isQuickfix ? .emphasis : .body
         let showCurrentArrow = list.flags.contains(.showCurrentArrow)
@@ -2377,14 +2376,16 @@ public struct StructuredListView: View {
     }
 
     @ViewBuilder private func emptyBody(_ empty: Wire.EmptyList, list: Wire.StructuredList) -> some View {
-        EmptyListHeader(empty: empty, textColor: theme.editorFg, mutedColor: theme.editorFg)
-            .padding(.leading, EmptyStateMetrics.inset)
+        EmptyListHeader(empty: empty, textColor: theme.editorFg, mutedColor: theme.treeMutedFg)
+            .padding(.leading, ListDrawerMetrics.sideInset)
+            .padding(.trailing, EmptyStateMetrics.trailingInset)
             .padding(.top, EmptyStateMetrics.inset)
             .padding(.bottom, EmptyStateMetrics.whyToActions)
         EmptyListActions(
-            empty: empty, textColor: theme.editorFg, accentColor: theme.editorFg,
-            selectionColor: theme.treeSelectionBg.opacity(0.4), selectedTextColor: theme.editorFg,
-            showsSelectionEdge: true
+            empty: empty, textColor: theme.editorFg, accentColor: theme.accent,
+            selectionColor: theme.treeSelectionBg.opacity(0.4),
+            showsSelectionEdge: true,
+            leadingInset: ListDrawerMetrics.sideInset
         ) { action in
             emit(actionID: action.id, rowID: 0, from: list)
         }

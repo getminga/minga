@@ -31,6 +31,7 @@ defmodule MingaEditor.Effects.RemoteAttachmentCheck do
         Policy.latest_wins(),
         timeout_ms: 5_000
       )
+      |> Request.remote(row.node)
 
     case EffectScheduler.schedule(state.effect_scheduler, request) do
       {:ok, _, _} ->

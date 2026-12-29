@@ -56,7 +56,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @type t :: %__MODULE__{
           offer: pos_integer(),
           withdrawal_keys: %{reference() => binary()},
-          loading?: boolean(),
+          lookup: pos_integer() | nil,
+          probes: %{ConnectionManager.destination() => :pending | :unavailable},
           error: String.t() | nil,
           conversation: RemoteSession.t() | nil,
           sources: [source()],
@@ -73,7 +74,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @enforce_keys [:offer]
   defstruct offer: 1,
             withdrawal_keys: %{},
-            loading?: false,
+            lookup: nil,
+            probes: %{},
             error: nil,
             conversation: nil,
             sources: [],
@@ -103,6 +105,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       offer: offer,
       withdrawal_keys: withdrawal_keys(rows, Keyword.get(opts, :withdrawal_keys, %{})),
       sources: nodes,
+      probes: Keyword.get(opts, :probes, %{}),
       conversation: conversation,
       filter_offer: if(all_rows != [], do: filter_offer),
       filter: filter,
@@ -119,6 +122,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   def refresh(%__MODULE__{} = drawer, offer, nodes, %Feedback{} = feedback)
       when is_integer(offer) and offer > 0 and is_list(nodes) do
     snapshot(offer, nodes, feedback,
+      probes: Map.take(drawer.probes, nodes),
       withdrawal_keys: drawer.withdrawal_keys,
       conversation: drawer.conversation,
       filter: drawer.filter,
@@ -133,6 +137,24 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   # arrives. Sign the original coordinates, never reinterpret an old row ID.
   # Only visible grants retain a key, not an ever-growing history of offers.
   @withdrawals ["cancel_host", "disconnect_host"]
+
+  @doc "Retains last known rows while reading the registry or after a failed read. Only exact withdrawals remain actionable."
+  @spec retain(t(), pos_integer(), String.t() | nil) :: t()
+  def retain(drawer, offer, error) do
+    all =
+      Enum.map(drawer.all_rows, fn entry ->
+        %{entry | actions: Enum.filter(entry.actions, fn {_, verb} -> verb in @withdrawals end)}
+      end)
+
+    %{
+      drawer
+      | offer: offer,
+        lookup: if(is_nil(error), do: offer),
+        error: error,
+        all_rows: all,
+        rows: apply_filters(all, drawer.filter, drawer.query)
+    }
+  end
 
   defp withdrawal_keys(rows, previous) do
     for %{destination: %{revision: revision}, actions: [{_, verb} | _]} <- rows,
@@ -306,12 +328,12 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   defp project({_, _, status} = node, feedback, nil)
        when status in [:connected, :upgrade_required],
-       do: [build_entry(node, feedback)]
+       do: [build_entry(node, feedback, nil)]
 
   defp project(_, _, nil), do: []
 
   defp live_entry(%{name: name, node: node, status: status} = destination, feedback) do
-    row = build_entry({name, node, status}, feedback)
+    row = build_entry({name, node, status}, feedback, destination)
     row = %{row | destination: destination}
 
     case status do
@@ -350,9 +372,13 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   defp sort_key(%{status: :lagging, name: name}), do: {2, name}
   defp sort_key(%{name: name}), do: {3, name}
 
-  @spec build_entry({String.t(), node(), atom()}, Feedback.t()) :: map()
-  defp build_entry({name, remote_node, conn_status}, feedback) do
-    version_info = Map.get(feedback.remote_versions, name)
+  defp build_entry({name, remote_node, conn_status}, feedback, destination) do
+    version_info =
+      case feedback.remote_versions[name] do
+        %{destination: previous} when previous != destination -> nil
+        info -> info
+      end
+
     package_info = Feedback.remote_package_managed(feedback, name, remote_node)
     upgrading? = Feedback.remote_upgrade_in_flight?(feedback, name)
 

@@ -12,6 +12,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
     :ok = Buffer.insert_text(buffer, "draft ")
     File.write!(path, "remote A\n")
     send_keys_sync(ctx, ":w<CR>")
+    wait_until(ctx, fn _ -> picker_open?(ctx) end)
     assert picker_open?(ctx)
     %{ctx: ctx, buffer: buffer, path: path}
   end
@@ -22,6 +23,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
     path: path
   } do
     send_keys_sync(ctx, "<CR>")
+    wait_until(ctx, fn state -> state.remote.requests == %{} end)
     assert Buffer.content(buffer) == "remote A\n"
     refute Buffer.dirty?(buffer)
     :ok = Buffer.move_to(buffer, {0, 0})
@@ -37,6 +39,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
   } do
     :ok = Buffer.insert_text(buffer, "later ")
     send_keys_sync(ctx, "<CR>")
+    wait_until(ctx, fn state -> state.remote.requests == %{} end)
     assert Buffer.content(buffer) == "draft later original\n"
     assert Buffer.dirty?(buffer)
     assert Buffer.save(buffer) == {:error, :file_changed}
@@ -53,6 +56,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
     File.write!(path, "remote B\n")
     File.touch!(path, stamp)
     send_keys_sync(ctx, "<CR>")
+    wait_until(ctx, fn state -> state.remote.requests == %{} end)
     assert Buffer.content(buffer) == "draft original\n"
     assert Buffer.dirty?(buffer)
     assert Buffer.save(buffer) == {:error, :file_changed}
@@ -68,6 +72,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
     Buffer.undo(buffer)
     assert Buffer.content(buffer) == "draft original\n"
     send_keys_sync(ctx, "<CR>")
+    wait_until(ctx, fn state -> state.remote.requests == %{} end)
     assert Buffer.content(buffer) == "draft original\n"
     assert Buffer.dirty?(buffer)
   end
@@ -75,6 +80,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
   test "a newly read-only buffer refuses discard", %{ctx: ctx, buffer: buffer} do
     :ok = Buffer.set_read_only(buffer, true)
     send_keys_sync(ctx, "<CR>")
+    wait_until(ctx, fn state -> state.remote.requests == %{} end)
     assert Buffer.content(buffer) == "draft original\n"
     assert Buffer.dirty?(buffer)
   end
@@ -88,6 +94,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
     File.rename!(path, new_path)
     assert :ok = Buffer.retarget_path(buffer, new_path)
     send_keys_sync(ctx, "<CR>")
+    wait_until(ctx, fn state -> state.remote.requests == %{} end)
     assert Buffer.file_path(buffer) == new_path
     assert Buffer.content(buffer) == "draft original\n"
     assert Buffer.dirty?(buffer)
@@ -101,6 +108,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
   } do
     File.rm!(path)
     send_keys_sync(ctx, "<CR>")
+    wait_until(ctx, fn state -> state.remote.requests == %{} end)
     assert Buffer.content(buffer) == "draft original\n"
     assert Buffer.dirty?(buffer)
     refute File.exists?(path)

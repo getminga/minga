@@ -108,7 +108,17 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
       assert row.subtitle == Atom.to_string(b.node)
       assert String.starts_with?(row.meta, summary)
       assert [%{key: ^key, label: ^label} | _] = row.actions
-      assert StructuredListBuilder.build_hosts(drawer, false).hints == []
+      blurred = StructuredListBuilder.build_hosts(drawer, false)
+      assert blurred.hints == []
+      assert Enum.all?(blurred.controls, &(&1.key == ""))
+      assert Enum.all?(Enum.flat_map(blurred.rows, & &1.actions), &(&1.key == ""))
+      online = Enum.find(list.rows, &(&1.title == a.name))
+
+      assert Enum.map(online.actions, &{&1.key, &1.label}) == [
+               {"d", "Disconnect"},
+               {"m", "Messages"},
+               {"s", "Start Agent"}
+             ]
     end
   end
 
@@ -251,6 +261,64 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     {:surface_action, 3, list.offer, control.action_id, row.id}
   end
 
+  test "a retained list cannot grant a connection and survives typing, a failed read and late replies" do
+    manager = drawer_manager(fn _ -> true end)
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [a, b]}}
+    ctx = start_editor("local", connection_manager: manager)
+    state = open_drawer(ctx, [a, b]) |> HostsDrawerWorkflow.move(:next)
+    original = HostsDrawerWorkflow.shown(state)
+    pending = HostsDrawerWorkflow.refresh(state)
+    assert HostsDrawerWorkflow.refresh(pending) == pending
+    request = HostsDrawerWorkflow.shown(pending).lookup
+    assert_receive {:remote_hosts, {:drawer, ^request}, {:ok, rows}}
+    refute_received {:remote_hosts, {:drawer, _}, _}
+    edited = pending |> HostsDrawerWorkflow.focus_query() |> HostsDrawerWorkflow.set_query("b")
+    assert HostsDrawerWorkflow.shown(edited).offer != request
+
+    assert StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(edited), true).selected_id ==
+             0
+
+    assert HostsDrawerWorkflow.click(edited, original.offer, "connect_host", 4) == edited
+    failed = HostsDrawerWorkflow.receive_result(edited, {:drawer, request}, {:error, :timeout})
+    drawer = HostsDrawerWorkflow.shown(failed)
+    assert %{query_active?: true, query: "b", selected: "b", lookup: nil} = drawer
+    assert [%{name: "b", actions: []}] = drawer.rows
+
+    assert StructuredListBuilder.build_hosts(drawer, true).subtitle ==
+             "Unavailable · Last known hosts"
+
+    assert HostsDrawerWorkflow.connection_key(failed, ?c) == failed
+    assert HostsDrawerWorkflow.receive_result(failed, {:drawer, request}, {:ok, rows}) == failed
+    retry = HostsDrawerWorkflow.refresh(failed)
+    assert_receive {:remote_hosts, {:drawer, id}, {:ok, ^rows}}
+    ok = HostsDrawerWorkflow.receive_result(retry, {:drawer, id}, {:ok, rows})
+
+    assert %{query_active?: true, selected: "b", rows: [%{actions: [{"Connect", _}]}]} =
+             HostsDrawerWorkflow.shown(ok)
+
+    assert HostsDrawerWorkflow.receive_result(ok, {:drawer, request}, {:error, :timeout}) == ok
+  end
+
+  test "status checks are scoped to the exact row and cannot displace a withdrawal" do
+    {manager, a, b} = connected_hosts()
+    ctx = start_editor("local", connection_manager: manager)
+    state = open_drawer(ctx, [a, b]) |> HostsDrawerWorkflow.probe(a, :pending)
+    list = StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(state), true)
+
+    assert [%{meta: "Checking status…", actions: [%{label: "Disconnect"} | _]}, %{meta: "Online"}] =
+             list.rows
+
+    failed = HostsDrawerWorkflow.probe(state, a, :unavailable)
+
+    assert [%{meta: "Online · Status unavailable"}, %{meta: "Online"}] =
+             StructuredListBuilder.build_hosts(HostsDrawerWorkflow.shown(failed), true).rows
+
+    replaced = HostsDrawerWorkflow.refresh_if_shown(failed, nodes: [b])
+    assert HostsDrawerWorkflow.probe(replaced, a, :ready) == replaced
+    assert HostsDrawerWorkflow.shown(replaced).probes == %{}
+  end
+
   test "empty drawer shows setup guidance" do
     drawer = HostsDrawer.snapshot(1, [], sample_feedback())
     list = StructuredListBuilder.build_hosts(drawer, true)
@@ -323,7 +391,9 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     active = HostsDrawerWorkflow.shown(editing)
     assert active.query_active?
     list = StructuredListBuilder.build_hosts(active, true)
-    assert list.hints == []
+    assert [%{key: "↩", label: "finish"}, %{key: "esc", label: "clear"}] = list.hints
+    assert Enum.all?(list.controls, &(&1.key == ""))
+    assert Enum.all?(Enum.flat_map(list.rows, & &1.actions), &(&1.key == ""))
 
     assert Enum.map(list.controls, & &1.action_id) == [
              "filter_all",
@@ -455,7 +525,32 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
   end
 
   test "upgrade_host marks a connected tarball host as upgrading and refreshes the drawer in place" do
-    ctx = start_editor("hello")
+    alias Minga.Distribution.ConnectionManager
+
+    entry = %{
+      name: "basement",
+      node: :"minga_server@100.64.0.12",
+      cookie: :abcdefghijklmnopqrstuvwxyz123456
+    }
+
+    registry = :"upgrade_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [entry],
+         events_registry: registry,
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end}
+      )
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [offer]}}
+    ConnectionManager.connect(offer, :dial, manager)
+    assert_receive {:remote_hosts, :dial, {:connected, _}}
+    ctx = start_editor("hello", connection_manager: manager)
 
     connected =
       List.keyreplace(

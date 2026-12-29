@@ -89,6 +89,7 @@ defmodule Minga.Command.Parser do
           | {:restart_editor, []}
           | {:abort_quit, []}
           | {:save_quit, []}
+          | {:save_all, []}
           | {:save_quit_all, []}
           | {:edit, String.t()}
           | {:force_edit, []}
@@ -294,6 +295,8 @@ defmodule Minga.Command.Parser do
   defp do_parse("cquit"), do: {:abort_quit, []}
   defp do_parse("cquit!"), do: {:abort_quit, []}
   defp do_parse("wq"), do: {:save_quit, []}
+  defp do_parse("wa"), do: {:save_all, []}
+  defp do_parse("wall"), do: {:save_all, []}
   defp do_parse("wqa"), do: {:save_quit_all, []}
   defp do_parse("wqall"), do: {:save_quit_all, []}
   defp do_parse("e!"), do: {:force_edit, []}

@@ -58,12 +58,16 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def open(state) do
     with {:ok, conversation_id, connection} <- ConnectionAction.origin(state),
          {:ok, ui} <- ConnectionAction.owner(state, connection.target) do
-      Session.request_model_discovery(connection.target.session)
+      if node(connection.target.session) == node(),
+        do: Session.request_model_discovery(connection.target.session)
+
+      driver = SessionClient.driver(state, connection.target.session)
 
       origin = %{
         target: connection.target,
         connection: connection,
         connection_prompt: ui.connection_prompt,
+        remote_destination: driver && driver.destination,
         remote_server:
           MingaEditor.Commands.RemoteCredentials.remote_server_for_conversation(
             state,
@@ -75,7 +79,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
       origin =
         if node(connection.target.session) != node() or
-             SessionClient.driver(state, connection.target.session) != nil,
+             driver != nil,
            do: Map.put(origin, :remote_revision, nil),
            else: origin
 
@@ -564,7 +568,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def selection_disposition(%Item{meta: %{intent: {:connections, connected}}}, origin) do
     context =
       origin
-      |> Map.take([:target, :connection, :connection_prompt, :remote_server])
+      |> Map.take([:target, :connection, :connection_prompt, :remote_server, :remote_destination])
       |> Map.put(:connected, connected)
 
     {:stay_open, {:nested, AgentConnectionSource, context}}
@@ -832,6 +836,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
           | {:error, term()}
   defp fetch_models(session, origin)
        when node(session) != node() or is_map_key(origin, :remote_revision) do
+    if node(session) != node(), do: Session.request_model_discovery(session)
     # minga:allow-blocking — remote reads run exclusively in the picker fetch worker.
     case Session.remote_cached_available_models(session) do
       {:ok, models, notice, revision} ->

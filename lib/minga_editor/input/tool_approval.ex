@@ -26,7 +26,8 @@ defmodule MingaEditor.Input.ToolApproval do
     # An open command line or pending sequence owns every key, so typing `:qa`
     # or `SPC h k a` never trusts a tool.
     if is_map(agent.pending_approval) and not state.workspace.agent_ui.panel.input_focused and
-         not Minga.Editing.owns_next_key?(state) do
+         not Minga.Editing.owns_next_key?(state) and
+         not MingaEditor.State.Remote.answering?(state.remote, agent.pending_approval) do
       dispatch_approval(state, cp)
     else
       {:passthrough, state}

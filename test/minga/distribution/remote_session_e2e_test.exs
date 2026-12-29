@@ -21,16 +21,22 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   # Boots real peer nodes and uses epmd, both global OS/distribution resources.
   use Minga.Test.DistributedCase, async: false
 
-  import Minga.Test.EditorCase, only: [start_editor: 2, wait_until: 3, send_keys_sync: 2]
+  import Minga.Test.EditorCase,
+    only: [start_editor: 2, wait_until: 3, send_keys_sync: 2, active_buffer: 1, screen_text: 1]
+
+  alias MingaEditor.Commands.{AgentSession, RemoteFiles}
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
 
   alias Exqlite.Sqlite3
   alias Minga.Buffer
   alias Minga.Distribution.Config
   alias Minga.Distribution.ConnectionManager
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
+  alias Minga.Distribution.Work
   alias Minga.Session.{BufferEntry, Pane, Snapshot}
   alias Minga.Test.Call
   alias Minga.Test.ReceiveTrace
+  alias Minga.Test.RemoteCallBarrier
   alias MingaEditor.Agent.ConversationRestore
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaAgent.DraftSnapshot
@@ -43,6 +49,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
+  alias MingaEditor.Agent.QueuedInputEdit
   alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
@@ -71,6 +78,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   end
 
   setup context do
+    start_server(context)
+  end
+
+  defp start_server(context) do
     name = :"minga_server_e2e_#{System.unique_integer([:positive])}@127.0.0.1"
     {:ok, peer} = start_peer_node(name)
     on_exit(fn -> stop_peer_node(peer) end)
@@ -345,6 +356,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       restart_session: restart?,
       reconnect_delivery: delivery
     } do
+      register_connected_peer("fixture", server)
+
       assert {:ok, %{session_id: record, pid: session, token: token}} =
                SessionClient.start_session(server, provider: Minga.Test.SessionSlowMockProvider)
 
@@ -416,15 +429,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       {state, session, token, second} =
         reconnect_draft_owner(state, server, record, session, token, restart?, delivery)
 
-      assert_receive {:composer_draft_result, ^session, ^record, {^owner, lookup},
-                      {:ok, ^receipt}}
+      {lookup, {:ok, ^receipt}} = receive_draft(session, record, owner)
 
       assert lookup != original
       assert :ok = SessionClient.drive(second, :detach)
       state = DraftWorkflow.handle_result(state, session, record, owner, lookup, {:ok, receipt})
 
-      assert_receive {:composer_draft_result, ^session, ^record, {^owner, lost},
-                      {:error, :not_driver}}
+      {lost, {:error, :not_driver}} = receive_draft(session, record, owner)
 
       state =
         DraftWorkflow.handle_result(state, session, record, owner, lost, {:error, :not_driver})
@@ -432,7 +443,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       {state, session, token, third} =
         reconnect_draft_owner(state, server, record, session, token, restart?, delivery)
 
-      assert_receive {:composer_draft_result, ^session, ^record, {^owner, retired}, :ok}
+      {retired, :ok} = receive_draft(session, record, owner)
       assert retired != lost
       state = DraftWorkflow.handle_result(state, session, record, owner, retired, :ok)
       assert {:ok, _state} = DraftWorkflow.before_close(state, owner)
@@ -452,8 +463,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert_receive {:composer_draft_due, ^owner, timer}
       state = DraftWorkflow.due(state, owner, timer)
 
-      assert_receive {:composer_draft_result, ^session, ^record, {^owner, write},
-                      {:error, :not_driver}}
+      {write, {:error, :not_driver}} = receive_draft(session, record, owner)
 
       {state, ^session, ^token, fourth} =
         reconnect_draft_owner(state, server, record, session, token, false, delivery)
@@ -463,7 +473,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
       assert_receive {:composer_draft_due, ^owner, retry}
       state = DraftWorkflow.due(state, owner, retry)
-      assert_receive {:composer_draft_result, ^session, ^record, {^owner, saved}, {:ok, 3}}
+      {saved, {:ok, 3}} = receive_draft(session, record, owner)
       _state = DraftWorkflow.handle_result(state, session, record, owner, saved, {:ok, 3})
 
       assert {:ok, 3, %DraftSnapshot{text: ^newer}} =
@@ -506,6 +516,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     connected = %NodeConnectedEvent{
       server_name: "fixture",
       node: server,
+      destination: ConnectionManager.connected("fixture"),
       connected_at: DateTime.utc_now()
     }
 
@@ -548,7 +559,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       ConversationRestore.remote_attachment(record, "fixture", session, cursor, attached)
 
     attachment = {Conversation.set_remote_driver(entry, driver), result}
-    effect = %ConversationRestore{context: %{}, key: {record, "fixture"}, origin: nil}
+
+    effect = %ConversationRestore{
+      context: %{},
+      key: {record, "fixture"},
+      origin: nil,
+      destination: server
+    }
+
     request = Request.new(effect, :reconnect_fixture, Policy.latest_wins())
     state = stage_attachment(state, request, driver)
     {state, _outcome} = ConversationRestore.apply(state, Outcome.completed(request, attachment))
@@ -600,6 +618,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert :ordinary = DraftWorkflow.queue(state, :steering, text)
     assert {:queued, :steering} = SessionClient.drive(driver, {:prompt, text})
     assert {[^text], []} = Session.get_queued_messages(session)
+  end
+
+  defp receive_draft(session, id, owner) do
+    assert_receive {:remote_result, ref, {:draft, ^session, ^id, {^owner, attempt}, _failure},
+                    result}
+
+    {attempt, Minga.Distribution.Work.accept(ref, result)}
   end
 
   defp attach_editor(id, session, token) do
@@ -762,6 +787,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     event = %NodeConnectedEvent{
       server_name: "fixture",
       node: server,
+      destination: ConnectionManager.connected("fixture"),
       connected_at: DateTime.utc_now()
     }
 
@@ -844,6 +870,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     connect = %NodeConnectedEvent{
       server_name: "fixture",
       node: server,
+      destination: ConnectionManager.connected("fixture"),
       connected_at: DateTime.utc_now()
     }
 
@@ -912,7 +939,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:ok, %Attachment{pid: endpoint} = staged} = Attachment.start(self(), id, session)
     monitor = Process.monitor(endpoint)
     state = state_with_remote(id, session, UIState.new(), nil)
-    effect = %ConversationRestore{context: %{}, key: {id, "fixture"}, origin: nil}
+
+    effect = %ConversationRestore{
+      context: %{},
+      key: {id, "fixture"},
+      origin: nil,
+      destination: server
+    }
+
     request = Request.new(effect, :failed_reconnect, Policy.latest_wins())
     state = stage_attachment(state, request, staged)
 
@@ -937,6 +971,1160 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:error, :not_driver} = SessionClient.drive(staged, {:composer, :read})
     assert {:ok, _revision, _draft} = SessionClient.drive(fresh, {:composer, :read})
   end
+
+  for operation <- [
+        :connected,
+        :sidebar,
+        :transcript,
+        :start,
+        :attach,
+        :stop,
+        :detach,
+        :listing,
+        :open,
+        :save,
+        :path,
+        :approval_task,
+        :approval_card,
+        :viewer,
+        :ingest
+      ] do
+    @tag :tmp_dir
+    @tag held_peer: operation
+    test "local render, edit, save and quit before #{operation} gets a peer response", %{
+      server: server,
+      tmp_dir: root,
+      held_peer: action
+    } do
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+      assert %{node: ^server} = row
+      test = self()
+      original = Application.fetch_env(:minga, :shutdown_fn)
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      Application.put_env(:minga, :shutdown_fn, fn status -> send(test, {:shutdown, status}) end)
+
+      on_exit(fn ->
+        case original do
+          # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+          {:ok, fun} -> Application.put_env(:minga, :shutdown_fn, fun)
+          # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+          :error -> Application.delete_env(:minga, :shutdown_fn)
+        end
+      end)
+
+      ctx = start_editor("source", rendering: :enabled, project_root: root)
+      # A repeated ExUnit run reuses tmp_dir, but this must be a newly opened
+      # file, not a buffer retained under the previous editor's file identity.
+      path = Path.join(root, "local-#{System.unique_integer([:positive])}.txt")
+      File.write!(path, "local\n")
+      remote = Path.join(root, "remote.txt")
+      File.write!(remote, "remote\n")
+
+      session =
+        if action in [
+             :attach,
+             :stop,
+             :detach,
+             :approval_task,
+             :approval_card,
+             :viewer,
+             :ingest,
+             :transcript
+           ] do
+          {:ok, record} = SessionClient.start_session(server, provider: @stub)
+
+          if action in [:stop, :detach, :approval_task, :approval_card, :transcript] do
+            assert :ok =
+                     Call.call(
+                       ctx.editor,
+                       {:terminal_attach, {record.session_id, "fixture"}, record.pid,
+                        record.token}
+                     )
+          end
+
+          record
+        end
+
+      if action in [:viewer, :ingest] do
+        ingest =
+          if action == :ingest, do: start_supervised!({MingaEditor.Agent.Ingest, editor: self()})
+
+        Call.replace_state(ctx.editor, fn state ->
+          %{state | agent_connection: %{state.agent_connection | agent_ingest: ingest}}
+        end)
+      end
+
+      if action in [:save, :path] do
+        launch_held(:open, ctx, row, nil, remote)
+
+        wait_until(ctx, &(MingaEditor.State.Remote.buffer(&1.remote, row.name, remote) != nil),
+          message: "expected the peer file before suspending its owner"
+        )
+      end
+
+      session = if action == :path, do: file_driver(ctx, row), else: session
+
+      gate = RemoteCallBarrier.arm(server, action, session, remote)
+
+      try do
+        launch_held(action, ctx, row, session, remote)
+        {caller, request} = RemoteCallBarrier.await(gate)
+        identity = {action, row, session && session.pid, remote, request}
+        ref = operation_ref(Call.state(ctx.editor).remote, identity)
+
+        still_held = fn ->
+          assert operation_ref(Call.state(ctx.editor).remote, identity) == ref
+          RemoteCallBarrier.check(gate, caller)
+        end
+
+        if action == :ingest do
+          ingest = Call.state(ctx.editor).agent_connection.agent_ingest
+          send(ingest, {:agent_event, test, {:text_delta, "local token"}})
+          assert_receive {:agent_stream_batch, ^test, [{:text_delta, "local token"}]}
+        end
+
+        if action in [:sidebar, :listing], do: send_keys_sync(ctx, "<Esc>")
+
+        held =
+          if action == :connected do
+            pending = Call.state(ctx.editor).remote.session_lists["fixture"]
+            assert pending.phase == :pending
+            Call.replace_state(ctx.editor, &MingaEditor.Remote.Discovery.refresh/1)
+            assert Call.state(ctx.editor).remote.session_lists["fixture"].id == pending.id
+            saturate(row)
+          else
+            []
+          end
+
+        assert :ok = MingaEditor.open_file(ctx.editor, path)
+        assert Buffer.file_path(active_buffer(ctx)) == path
+        assert Buffer.content(active_buffer(ctx)) == "local\n"
+        still_held.()
+        send_keys_sync(ctx, "iSaved <Esc>")
+        :ok = Minga.Test.EditorCase.await_input(ctx)
+        assert Buffer.content(active_buffer(ctx)) == "Saved local\n"
+        assert Enum.any?(screen_text(ctx), &String.contains?(&1, "Saved local"))
+        still_held.()
+        send_keys_sync(ctx, ":w<CR>")
+        assert File.read!(path) == "Saved local\n"
+        still_held.()
+        send_keys_sync(ctx, "<Space>qq")
+
+        if action == :save do
+          assert %{unsaved: 1} = Call.state(ctx.editor).session.pending_quit
+          send_keys_sync(ctx, "<Esc>")
+          still_held.()
+          send_keys_sync(ctx, "<Space>qqd")
+        end
+
+        assert_receive {:shutdown, 0}
+        still_held.()
+        if held != [], do: assert({:error, :remote_busy} = Work.start(row, :excess, &self/0))
+      after
+        RemoteCallBarrier.release(gate)
+      end
+    end
+  end
+
+  @tag :tmp_dir
+  test "a late file read does not take focus back after editing the same local buffer", %{
+    server: server,
+    tmp_dir: root
+  } do
+    register_connected_peer("fixture", server)
+    ctx = start_editor("local", rendering: :enabled, project_root: root)
+    local = active_buffer(ctx)
+    path = Path.join(root, "remote.txt")
+    File.write!(path, "remote")
+    gate = RemoteCallBarrier.arm(server, :open, nil, path)
+
+    try do
+      Call.replace_state(ctx.editor, &RemoteFiles.open_remote_file(&1, "fixture", path))
+      {caller, _} = RemoteCallBarrier.await(gate)
+      send_keys_sync(ctx, "iEdited <Esc>")
+      assert Buffer.content(local) == "Edited local"
+      RemoteCallBarrier.check(gate, caller)
+    after
+      RemoteCallBarrier.release(gate)
+    end
+
+    settled =
+      wait_until(ctx, &(Remote.buffer(&1.remote, "fixture", path) != nil),
+        message: "expected completed background read"
+      )
+
+    assert Buffer.content(Remote.buffer(settled.remote, "fixture", path)) == "remote"
+    assert active_buffer(ctx) == local
+    assert Buffer.content(local) == "Edited local"
+  end
+
+  @tag :tmp_dir
+  @tag :post_image_redial
+  test "agent edits reach an open buffer after automatic retry, never from an old attempt or new consent",
+       %{server: server, tmp_dir: root} do
+    {manager, row} = dial_managed_peer(server)
+    ctx = start_editor("", rendering: :disabled, project_root: root, connection_manager: manager)
+    path = Path.join(root, "agent.txt")
+    File.write!(path, "original")
+    Call.replace_state(ctx.editor, &RemoteFiles.open_remote_file(&1, row.name, path))
+
+    opened =
+      wait_until(ctx, &(Remote.buffer(&1.remote, row.name, path) != nil),
+        message: "expected the managed file"
+      )
+
+    buffer = Remote.buffer(opened.remote, row.name, path)
+    event = {:file_changed, path, "original", "retired", "edit-1", "edit_file"}
+
+    # Neither a local edit nor an event queued before the Editor hears about
+    # disconnection can use the manager's newly connected row.
+    local = self()
+    Call.replace_state(ctx.editor, &MingaEditor.Agent.Events.dispatch(&1, local, event))
+    assert Buffer.content(buffer) == "original"
+    driver = file_driver(ctx, row)
+    :ok = :sys.suspend(ctx.editor, Call.timeout())
+
+    fresh =
+      try do
+        message = {:remote_agent_event, driver.pid, driver.session, event}
+        send(ctx.editor, message)
+        ReceiveTrace.await_queued(ctx.editor, &(&1 == message))
+        true = Node.disconnect(server)
+        retry_managed_peer(manager, row)
+      after
+        :sys.resume(ctx.editor, Call.timeout())
+      end
+
+    Call.state(ctx.editor)
+    assert Buffer.content(buffer) == "original"
+    refute Buffer.dirty?(buffer)
+
+    current = file_driver(ctx, fresh)
+    File.write!(path, "agent edit")
+
+    send(
+      ctx.editor,
+      {:remote_agent_event, current.pid, current.session,
+       {:file_changed, path, "original", "agent edit", "edit-2", "edit_file"}}
+    )
+
+    Call.state(ctx.editor)
+    assert Buffer.content(buffer) == "agent edit"
+    refute Buffer.dirty?(buffer)
+    ConnectionManager.disconnect(fresh, manager)
+    assert_receive :closed
+    [offer] = ConnectionManager.destinations(manager)
+    ConnectionManager.connect(offer, :replacement, manager)
+    assert_receive {:remote_hosts, :replacement, {:connected, replacement}}
+    refute ConnectionManager.same_consent?(replacement, fresh)
+    snapshot = Buffer.file_sync_revision(buffer)
+
+    assert :stale =
+             Minga.Buffer.Process.accept_remote_content(
+               buffer,
+               snapshot,
+               replacement,
+               "unrelated"
+             )
+
+    assert Buffer.content(buffer) == "agent edit"
+  end
+
+  defp file_driver(ctx, row) do
+    {:ok, record} = SessionClient.start_session(row.node, provider: @stub)
+
+    assert :ok =
+             Call.call(
+               ctx.editor,
+               {:terminal_attach, {record.session_id, row.name}, record.pid, record.token}
+             )
+
+    driver = SessionClient.driver(Call.state(ctx.editor), record.pid)
+    assert driver.destination == row
+    driver
+  end
+
+  @tag :tmp_dir
+  @tag :autosave_redial
+  test "only a confirmed manual save moves subsequent autosaves to the resumed dial", %{
+    server: server,
+    tmp_dir: root
+  } do
+    alias Minga.Buffer.Process, as: BufferProcess
+    {manager, row} = dial_managed_peer(server)
+    path = Path.join(root, "autosave.txt")
+    File.write!(path, "original")
+
+    buffer =
+      start_supervised!(
+        {BufferProcess,
+         content: "original",
+         file_path: path,
+         storage: {:remote, server, path},
+         remote_destination: row}
+      )
+
+    assert {:ok, 60_000} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 60_000)
+    auto_save_on_peer(buffer, path, "before disconnect")
+    Buffer.replace_content(buffer, "manual write")
+    true = Node.disconnect(server)
+    retry_managed_peer(manager, row)
+    token = Call.state(buffer).auto_save_token
+    assert is_reference(token)
+    send(buffer, {:auto_save, token})
+    assert Buffer.dirty?(buffer)
+    assert File.read!(path) == "before disconnect"
+    assert :ok = Buffer.save(buffer)
+    assert File.read!(path) == "manual write"
+    auto_save_on_peer(buffer, path, "after reconnect")
+  end
+
+  defp auto_save_on_peer(buffer, path, content) do
+    Buffer.replace_content(buffer, content)
+    token = Call.state(buffer).auto_save_token
+    assert is_reference(token)
+    send(buffer, {:auto_save, token})
+    Minga.Test.HandledObserver.await(buffer, &(not Minga.Buffer.State.dirty?(&1)))
+    assert File.read!(path) == content
+  end
+
+  @tag :tmp_dir
+  @tag :uncertain_redial
+  test "a lost acknowledgement permits review after redial, but Reload cannot follow the next dial",
+       %{server: server, tmp_dir: root} do
+    {manager, row} = dial_managed_peer(server)
+    ctx = start_editor("", rendering: :disabled, project_root: root, connection_manager: manager)
+    path = Path.join(root, "review.txt")
+    File.write!(path, "original\n")
+    Call.replace_state(ctx.editor, &RemoteFiles.open_remote_file(&1, row.name, path))
+
+    opened =
+      wait_until(
+        ctx,
+        fn state ->
+          Remote.buffer(state.remote, row.name, path) == state.workspace.buffers.active
+        end,
+        message: "expected the managed remote file"
+      )
+
+    buffer = opened.workspace.buffers.active
+    assert Buffer.content(buffer) == "original\n"
+    Buffer.replace_content(buffer, "sent\n")
+
+    ref = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:minga, :remote, :file, :stop],
+        &__MODULE__.hold_ack/4,
+        {self(), buffer, ref}
+      )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+    send_keys_sync(ctx, ":w<CR>")
+    assert_receive {^ref, worker}
+    monitor = Process.monitor(worker)
+    assert File.read!(path) == "sent\n"
+    File.touch!(path, 946_684_800)
+    assert_not_replayed(path)
+    Buffer.replace_content(buffer, "keep my draft\n")
+    true = Node.disconnect(server)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+
+    wait_until(
+      ctx,
+      &(&1.remote.requests == %{} and Minga.Buffer.Process.save_conflict_blocked?(buffer)),
+      message: "the uncertain write must settle blocked"
+    )
+
+    fresh = retry_managed_peer(manager, row)
+    assert {:error, :file_changed} = Buffer.save(buffer)
+    review_uncertain_save(ctx, buffer, fresh, path)
+
+    true = Node.disconnect(server)
+    current = retry_managed_peer(manager, fresh)
+    send_keys_sync(ctx, "<CR>")
+
+    wait_until(
+      ctx,
+      fn state ->
+        state.remote.requests == %{} and
+          match?(
+            %{title: "Remote reload failed", body: ":disconnected"},
+            MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
+          )
+      end,
+      message: "the retired review must fail even with identical bytes"
+    )
+
+    review_uncertain_save(ctx, buffer, current, path)
+    send_keys_sync(ctx, "<CR>")
+
+    wait_until(ctx, &(&1.remote.requests == %{} and Buffer.content(buffer) == "sent\n"),
+      message: "the new review must permit reload"
+    )
+
+    refute Buffer.dirty?(buffer)
+    refute Minga.Buffer.Process.save_conflict_blocked?(buffer)
+    assert_not_replayed(path)
+  end
+
+  @spec hold_ack([atom()], map(), map(), {pid(), pid(), reference()}) :: :ok
+  def hold_ack(_, _, %{buffer: buffer, write?: true}, {test, buffer, ref}) do
+    :ok = :telemetry.detach(ref)
+    owner = Process.monitor(test)
+    send(test, {ref, self()})
+
+    receive do
+      {:DOWN, ^owner, :process, ^test, _} -> :ok
+    end
+  end
+
+  def hold_ack(_, _, _, _), do: :ok
+
+  defp review_uncertain_save(ctx, buffer, row, path) do
+    assert_not_replayed(path)
+    assert Buffer.dirty?(buffer)
+    assert Minga.Buffer.Process.save_conflict_blocked?(buffer)
+    assert Buffer.content(buffer) == "keep my draft\n"
+    send_keys_sync(ctx, ":w<CR>")
+
+    offered =
+      wait_until(ctx, &match?({:picker, _}, &1.shell_runtime.state.modal),
+        message: "expected the current same-consent review"
+      )
+
+    assert {:picker, %{picker_ui: %{context: %{destination: ^row, content: "sent\n"}}}} =
+             offered.shell_runtime.state.modal
+
+    assert Buffer.content(buffer) == "keep my draft\n"
+    assert Buffer.dirty?(buffer)
+    assert Minga.Buffer.Process.save_conflict_blocked?(buffer)
+    assert_not_replayed(path)
+  end
+
+  defp assert_not_replayed(path) do
+    assert File.read!(path) == "sent\n"
+    assert File.stat!(path, time: :posix).mtime == 946_684_800
+  end
+
+  # Consume the manager's changes in order. A status refresh may publish
+  # the previous connected row again before the reconnecting notification.
+  defp await_managed_status(manager, status) do
+    assert_receive {:remote_hosts, :changed, {:ok, [%{owner: ^manager} = row]}}
+    if row.status == status, do: row, else: await_managed_status(manager, status)
+  end
+
+  defp retry_managed_peer(manager, row) do
+    assert_receive :closed
+    retry = await_managed_status(manager, :reconnecting)
+    send(manager, {:retry, retry.name, retry.attempt})
+    fresh = await_managed_status(manager, :connected)
+    assert fresh.attempt != row.attempt
+    assert ConnectionManager.same_consent?(row, fresh)
+    refute ConnectionManager.offered?(row)
+    fresh
+  end
+
+  defp dial_managed_peer(server) do
+    parent = self()
+    # The test peer uses a separate stdio control channel. Yield its setup
+    # connection so the real manager owns every dial in this test.
+    true = Node.disconnect(server)
+    entry = %{name: "redial", node: server, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [entry],
+         set_cookie_fun: fn _, _ -> true end,
+         connect_fun: &Node.connect/1,
+         disconnect_fun: fn peer ->
+           Node.disconnect(peer)
+           send(parent, :closed)
+         end}
+      )
+
+    ConnectionManager.lookup(:redial, manager)
+    assert_receive {:remote_hosts, :redial, {:ok, [offer]}}
+    ConnectionManager.connect(offer, :dial, manager)
+    assert_receive {:remote_hosts, :dial, {:connected, row}}
+    {manager, row}
+  end
+
+  for reload <- [:current, :redial_again] do
+    @tag :tmp_dir
+    @tag conflict_redial: reload
+    test "automatic redial never replays dirty bytes and explicit save reviews the exact attempt: #{reload}",
+         %{server: server, tmp_dir: root, conflict_redial: reload} do
+      {manager, row} = dial_managed_peer(server)
+      path = Path.join(root, "dirty.txt")
+      File.write!(path, "original")
+
+      buffer =
+        start_supervised!(
+          {Minga.Buffer.Process,
+           content: "original",
+           file_path: path,
+           storage: {:remote, server, path},
+           remote_destination: row}
+        )
+
+      Buffer.replace_content(buffer, "edited")
+      true = Node.disconnect(server)
+      assert_receive :closed
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+      assert {:error, _} = Buffer.save(buffer)
+      send(manager, {:retry, retry.name, retry.attempt})
+
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected} = fresh]}}
+                     when fresh.attempt != row.attempt
+
+      assert Buffer.dirty?(buffer)
+      assert File.read!(path) == "original"
+      assert :ok = Buffer.save(buffer)
+      assert File.read!(path) == "edited"
+      refute Buffer.dirty?(buffer)
+
+      ctx =
+        Minga.Test.EditorCase.start_editor_with_buffer(buffer,
+          rendering: :disabled,
+          connection_manager: manager
+        )
+
+      Buffer.replace_content(buffer, "keep my draft")
+      true = Node.disconnect(server)
+      assert_receive :closed
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+      File.write!(path, "changed on the server")
+      send(manager, {:retry, retry.name, retry.attempt})
+
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected} = resumed]}}
+                     when resumed.attempt != row.attempt and resumed.attempt != fresh.attempt
+
+      send_keys_sync(ctx, ":w<CR>")
+
+      offered =
+        wait_until(ctx, &match?({:picker, _}, &1.shell_runtime.state.modal),
+          message: "the conflict must be reviewed on the new attempt"
+        )
+
+      assert {:picker,
+              %{picker_ui: %{context: %{destination: ^resumed, content: "changed on the server"}}}} =
+               offered.shell_runtime.state.modal
+
+      current =
+        if reload == :redial_again do
+          true = Node.disconnect(server)
+          retry_managed_peer(manager, resumed)
+        else
+          resumed
+        end
+
+      send_keys_sync(ctx, "<CR>")
+
+      wait_until(ctx, &(&1.remote.requests == %{}),
+        message: "expected an offered reload settlement"
+      )
+
+      if reload == :current do
+        assert Buffer.content(buffer) == "changed on the server"
+        refute Buffer.dirty?(buffer)
+      else
+        assert Buffer.content(buffer) == "keep my draft"
+        assert Buffer.dirty?(buffer)
+      end
+
+      ConnectionManager.disconnect(current, manager)
+      assert_receive :closed
+      [offer] = ConnectionManager.destinations(manager)
+      ConnectionManager.connect(offer, :redial, manager)
+      assert_receive {:remote_hosts, :redial, {:connected, replacement}}
+      refute ConnectionManager.same_consent?(replacement, row)
+      Buffer.replace_content(buffer, "new edits")
+      assert {:error, _} = Buffer.force_save(buffer)
+      assert Buffer.dirty?(buffer)
+      assert File.read!(path) == "changed on the server"
+    end
+  end
+
+  for first <- [:earlier, :latest] do
+    @tag first_start: first
+    test "only the last admitted Start takes the foreground when #{first} finishes first", %{
+      server: a,
+      first_start: first
+    } do
+      %{server: b} = start_server(%{})
+      register_connected_peer("earlier", a)
+      register_connected_peer("latest", b)
+      ctx = start_editor("source", rendering: :disabled)
+      local = active_buffer(ctx)
+
+      gates = %{
+        earlier: RemoteCallBarrier.arm(a, :start, nil, nil),
+        latest: RemoteCallBarrier.arm(b, :start, nil, nil)
+      }
+
+      try do
+        for choice <- [:earlier, :latest] do
+          Call.replace_state(
+            ctx.editor,
+            &AgentSession.start_remote_session(&1, Atom.to_string(choice))
+          )
+
+          RemoteCallBarrier.await(gates[choice])
+        end
+
+        RemoteCallBarrier.release(gates[first])
+
+        if first == :earlier do
+          wait_until(
+            ctx,
+            &match?(%{phase: :ready, entries: [_ | _]}, &1.remote.session_lists["earlier"]),
+            message: "expected the older result in discovery only"
+          )
+
+          assert active_buffer(ctx) == local
+          assert Conversations.session(Call.state(ctx.editor)) == nil
+          assert Call.state(ctx.editor).remote.pending_open == nil
+          RemoteCallBarrier.release(gates.latest)
+        end
+
+        attached =
+          wait_until(
+            ctx,
+            fn state ->
+              session = Conversations.session(state)
+              is_pid(session) and node(session) == b
+            end,
+            message: "the latest foreground start owns attachment"
+          )
+
+        selected = Conversations.session(attached)
+
+        if first == :latest do
+          RemoteCallBarrier.release(gates.earlier)
+
+          settled =
+            wait_until(
+              ctx,
+              &match?(%{phase: :ready, entries: [_ | _]}, &1.remote.session_lists["earlier"]),
+              message: "expected the older result in discovery only"
+            )
+
+          assert Conversations.session(settled) == selected
+          assert settled.remote.pending_open == nil
+        end
+      after
+        for {_, gate} <- gates, do: RemoteCallBarrier.release(gate)
+      end
+    end
+  end
+
+  @tag :tmp_dir
+  @tag :queued_revocation
+  test "a cross-VM credential rotation wins over a queued save success without a driver change",
+       %{server: server, tmp_dir: root} do
+    {row, path, replacement} = registry_endpoint(server, root)
+    ctx = start_editor("source", rendering: :disabled, project_root: root)
+
+    {:ok, %{session_id: id, pid: session, token: token} = record} =
+      SessionClient.start_session(server, provider: Minga.Test.SessionSlowMockProvider)
+
+    :ok = Call.call(ctx.editor, {:terminal_attach, {id, "fixture"}, session, token})
+    driver = SessionClient.driver(Call.state(ctx.editor), session)
+    assert driver.destination == row
+    identity = queue_input(driver, session, id)
+    origin = {id, session, id}
+    Call.replace_state(ctx.editor, &QueuedInputEdit.open(&1, origin, identity, driver))
+
+    opened =
+      wait_until(ctx, &match?({:open, _, _, _, _}, &1.interaction.queued_input_edit),
+        message: "expected remote queue read"
+      )
+
+    buffer = opened.workspace.buffers.active
+    Buffer.replace_content(buffer, "edited text")
+    gate = RemoteCallBarrier.arm(server, :queue_save, record, identity)
+
+    try do
+      Call.replace_state(ctx.editor, fn state ->
+        {:handled, next} = QueuedInputEdit.save_if_active(state)
+        next
+      end)
+
+      {_, {:remote_composer, ^id, _, {:edit_queued_input, ^identity, "edited text"}}} =
+        RemoteCallBarrier.await(gate)
+
+      scheduler = GenServer.whereis(opened.effect_scheduler)
+      %{running: %{id: request}} = Call.state(scheduler).lanes[{:queued_input_edit, origin}]
+      :ok = :sys.suspend(ctx.editor, Call.timeout())
+      RemoteCallBarrier.release(gate)
+
+      ReceiveTrace.await_queued(ctx.editor, fn
+        {:effect_result, ^scheduler,
+         %Outcome{request: %{id: ^request}, value: {:completed, :saved}}} ->
+          true
+
+        _ ->
+          false
+      end)
+
+      assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+      assert ConnectionManager.current?(row)
+    after
+      :sys.resume(ctx.editor, Call.timeout())
+      RemoteCallBarrier.release(gate)
+    end
+
+    settled =
+      wait_until(ctx, &match?({:open, _, _, _, _}, &1.interaction.queued_input_edit),
+        message: "expected queued save settlement"
+      )
+
+    assert SessionClient.driver(settled, session) == driver
+    assert {:open, ^buffer, ^origin, ^identity, ^driver} = settled.interaction.queued_input_edit
+    assert Buffer.dirty?(buffer)
+    assert Buffer.content(buffer) == "edited text"
+    assert settled.shell_runtime.state.notice.message =~ "not confirmed"
+    Attachment.retire(driver)
+  end
+
+  @tag :status_expiry
+  test "the exact scheduler deadline ends Checking while RemoteAPI.status is held", %{
+    server: server
+  } do
+    alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+    # Startup can schedule the first probe; arm before the peer is visible.
+    gate = RemoteCallBarrier.arm(server, :status, nil, nil)
+
+    try do
+      ctx = start_editor("local", rendering: :disabled)
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+
+      opened =
+        Call.replace_state(ctx.editor, fn state ->
+          state
+          |> HostsDrawerWorkflow.open(nodes: [row])
+          |> MingaEditor.Effects.RemoteStatusCheck.schedule_destination(row)
+        end)
+
+      key = {:remote_status_check, row.name}
+      assert {ref, ^row} = opened.remote.effects[key]
+      assert HostsDrawerWorkflow.shown(opened).probes[row] == :pending
+      {caller, :drain_status} = RemoteCallBarrier.await(gate)
+
+      {:current_stacktrace, frames} =
+        :erpc.call(server, Process, :info, [caller, :current_stacktrace])
+
+      assert Enum.any?(frames, &match?({MingaAgent.RemoteAPI, :status, _, _}, &1))
+
+      assert %{running: %{id: ^ref, destination: ^row}} =
+               Call.state(opened.effect_scheduler).lanes[key]
+
+      send(GenServer.whereis(opened.effect_scheduler), {:effect_timeout, ref})
+
+      settled =
+        wait_until(ctx, &(!Map.has_key?(&1.remote.effects, key)),
+          message: "expected deadline to retire the probe"
+        )
+
+      assert HostsDrawerWorkflow.shown(settled).probes[row] == :unavailable
+      assert settled.feedback.remote_versions == opened.feedback.remote_versions
+      RemoteCallBarrier.check(gate, caller)
+    after
+      RemoteCallBarrier.release(gate)
+    end
+  end
+
+  for action <- [:queue_read, :queue_save] do
+    @tag :tmp_dir
+    @tag queue_action: action
+    test "a held #{action} uses the peer allowance and never marks a retired editor's text saved",
+         %{server: server, tmp_dir: root, queue_action: action} do
+      register_connected_peer("fixture", server)
+      ctx = start_editor("source", rendering: :enabled, project_root: root)
+      path = Path.join(root, "source.txt")
+      File.write!(path, "local")
+
+      {:ok, %{session_id: id, pid: session, token: token} = record} =
+        SessionClient.start_session(server, provider: Minga.Test.SessionSlowMockProvider)
+
+      :ok = Call.call(ctx.editor, {:terminal_attach, {id, "fixture"}, session, token})
+      state = Call.state(ctx.editor)
+      driver = SessionClient.driver(state, session)
+      identity = queue_input(driver, session, id)
+      origin = {id, session, id}
+
+      open = fn ->
+        Call.replace_state(ctx.editor, &QueuedInputEdit.open(&1, origin, identity, driver))
+      end
+
+      scratch =
+        if action == :queue_save do
+          open.()
+
+          opened =
+            wait_until(ctx, &match?({:open, _, _, _, _}, &1.interaction.queued_input_edit),
+              message: "expected the real remote queued text"
+            )
+
+          buffer = opened.workspace.buffers.active
+          assert Buffer.content(buffer) == "queued text"
+          Buffer.replace_content(buffer, "edited text")
+          buffer
+        end
+
+      gate = RemoteCallBarrier.arm(server, action, record, identity)
+
+      try do
+        if scratch do
+          Call.replace_state(ctx.editor, fn current ->
+            {:handled, saving} = QueuedInputEdit.save_if_active(current)
+            saving
+          end)
+        else
+          open.()
+        end
+
+        {caller, {:remote_composer, ^id, {endpoint, _}, _}} = RemoteCallBarrier.await(gate)
+        assert driver.pid == endpoint
+        scheduler = Call.state(ctx.editor).effect_scheduler
+
+        %{running: %{peer: ^server, session_origin: {^session, ^endpoint}, id: ref}} =
+          Call.state(scheduler).lanes[{:queued_input_edit, origin}]
+
+        :ok = MingaEditor.open_file(ctx.editor, path)
+        send_keys_sync(ctx, "iSaved <Esc>:w<CR>")
+        assert File.read!(path) == "Saved local"
+        assert EffectScheduler.admitted?(scheduler, ref)
+        RemoteCallBarrier.check(gate, caller)
+
+        Call.replace_state(
+          ctx.editor,
+          &Conversations.update(&1, id, fn conversation ->
+            Conversation.set_remote_driver(conversation, nil)
+          end)
+        )
+      after
+        RemoteCallBarrier.release(gate)
+      end
+
+      settled =
+        wait_until(
+          ctx,
+          fn current ->
+            case current.interaction.queued_input_edit do
+              nil -> true
+              {:open, _, _, _, _} -> true
+              _ -> false
+            end
+          end,
+          message: "the old driver cannot own a late result"
+        )
+
+      if scratch do
+        assert Buffer.dirty?(scratch)
+        assert Buffer.content(scratch) == "edited text"
+      else
+        refute settled.interaction.queued_input_edit
+      end
+
+      assert Buffer.file_path(active_buffer(ctx)) == path
+      Attachment.retire(driver)
+    end
+  end
+
+  defp queue_input(driver, session, id) do
+    text = "queued text"
+    :ok = SessionClient.drive(driver, {:prompt, "Keep this turn open"})
+    {:ok, target} = :erpc.call(node(session), Session, :queue_target, [session, id])
+    draft = %DraftSnapshot{text: text, cursor: {0, 0}, attachments: [], paste_blocks: []}
+    {:ok, 1} = SessionClient.drive(driver, {:composer, {:save, 0, draft}})
+    submission = String.duplicate("q", 24)
+
+    {:ok, _receipt} =
+      SessionClient.drive(
+        driver,
+        {:composer, {:queue, target, :follow_up, {1, submission, [], text}, text}}
+      )
+
+    {:ok, %{pending: [%{identity: identity}]}} =
+      SessionClient.drive(driver, {:composer, :read_queue_contents})
+
+    identity
+  end
+
+  for ingest? <- [false, true] do
+    @tag viewer_ingest: ingest?
+    test "a live control event during viewer attach survives installation, ingest=#{ingest?}", %{
+      server: server,
+      viewer_ingest: ingest?
+    } do
+      register_connected_peer("fixture", server)
+      ctx = start_editor("source", rendering: :disabled)
+
+      {:ok, %{session_id: id, pid: session, token: token} = record} =
+        SessionClient.start_session(server, provider: @stub)
+
+      ingest = if ingest?, do: start_supervised!({MingaEditor.Agent.Ingest, editor: ctx.editor})
+
+      Call.replace_state(ctx.editor, fn state ->
+        %{state | agent_connection: %{state.agent_connection | agent_ingest: ingest}}
+      end)
+
+      handle =
+        MingaAgent.Subagent.Handle.new(
+          session_id: id,
+          pid: session,
+          task: "Review",
+          token: token,
+          host: "fixture",
+          node: server,
+          parent_pid: self()
+        )
+
+      gate = RemoteCallBarrier.arm(server, :transcript, record, nil)
+      target = MingaAgent.ToolApproval.Target.new(id, "request", "call")
+
+      try do
+        send(ctx.editor, {:minga_event, :background_subagent_started, handle})
+        {caller, _} = RemoteCallBarrier.await(gate)
+
+        [viewer] =
+          for {_, {EventDispatcher, {^handle, _, viewer}, _}} <-
+                Call.state(ctx.editor).remote.requests,
+              do: viewer
+
+        preview = MingaAgent.ToolApproval.Preview.new(:diff, "Edit source", [])
+        approval = MingaAgent.ToolApproval.Public.new(target, "edit", %{}, preview)
+        send(viewer, {:agent_event, session, {:approval_pending, approval}})
+
+        assert :error =
+                 MingaEditor.Agent.Tasks.fetch(
+                   Call.state(ctx.editor).agent_connection.tasks,
+                   session
+                 )
+
+        RemoteCallBarrier.check(gate, caller)
+      after
+        RemoteCallBarrier.release(gate)
+      end
+
+      wait_until(
+        ctx,
+        fn state ->
+          match?(
+            {:ok, %{approval: %{approval: %{target: ^target}}}},
+            MingaEditor.Agent.Tasks.fetch(state.agent_connection.tasks, session)
+          )
+        end,
+        message: "expected the approval emitted before the broker reply"
+      )
+    end
+  end
+
+  defp saturate(row) do
+    parent = self()
+
+    jobs =
+      for _ <- 1..(Work.capacity() - 1)//1 do
+        assert {:ok, _} =
+                 Work.start(row, :load, fn ->
+                   send(parent, {:admitted, self()})
+                   SessionClient.list_sessions(row.node)
+                 end)
+
+        assert_receive {:admitted, worker}
+        worker
+      end
+
+    assert {:error, :remote_busy} = Work.start(row, :excess, &self/0)
+    jobs
+  end
+
+  defp launch_held(:transcript, ctx, _, record, _) do
+    driver = SessionClient.driver(Call.state(ctx.editor), record.pid)
+    send(ctx.editor, {:remote_agent_event, driver.pid, record.pid, :messages_changed})
+  end
+
+  defp launch_held(:save, ctx, _, _, _) do
+    send_keys_sync(ctx, "iSending <Esc>:w<CR>")
+  end
+
+  defp launch_held(:path, ctx, _, driver, _) do
+    event = {:file_changed, "remote.txt", "remote\n", "new\n", "write", "edit"}
+    send(ctx.editor, {:remote_agent_event, driver.pid, driver.session, event})
+  end
+
+  defp launch_held(action, ctx, _, record, _) when action in [:approval_card, :approval_task] do
+    target = MingaAgent.ToolApproval.Target.new(record.session_id, "request-1", "call-1")
+    preview = MingaAgent.ToolApproval.Preview.new(:diff, "Edit lib/a.ex +2", [])
+    approval = MingaAgent.ToolApproval.Public.new(target, "edit", %{}, preview)
+    driver = SessionClient.driver(Call.state(ctx.editor), record.pid)
+    send(ctx.editor, {:remote_agent_event, driver.pid, record.pid, {:approval_pending, approval}})
+
+    Call.replace_state(ctx.editor, fn state ->
+      case action do
+        :approval_task ->
+          MingaEditor.Agent.TaskWorkflow.answer_presented(state, record.pid, target, :approve)
+
+        :approval_card ->
+          MingaEditor.Commands.AgentSubStates.respond_to_tool_approval(state, target, :approve)
+      end
+    end)
+  end
+
+  defp launch_held(:connected, ctx, row, _, _) do
+    event = %NodeConnectedEvent{
+      server_name: row.name,
+      node: row.node,
+      connected_at: DateTime.utc_now(),
+      destination: row
+    }
+
+    send(ctx.editor, {:minga_event, :node_connected, event})
+  end
+
+  defp launch_held(:sidebar, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &SessionsSidebarWorkflow.open/1)
+
+  defp launch_held(:start, ctx, row, _, _),
+    do: Call.replace_state(ctx.editor, &AgentSession.start_remote_session(&1, row.name))
+
+  defp launch_held(:attach, ctx, row, record, _) do
+    Call.replace_state(
+      ctx.editor,
+      &AgentSession.connect_remote_session(
+        &1,
+        row.name,
+        record.session_id,
+        record.pid,
+        record.token
+      )
+    )
+  end
+
+  defp launch_held(:stop, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &AgentSession.stop_current_session/1)
+
+  defp launch_held(:detach, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &AgentSession.detach_current_remote_session/1)
+
+  defp launch_held(:listing, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &RemoteFiles.find_remote_file/1)
+
+  defp launch_held(:open, ctx, row, _, path),
+    do: Call.replace_state(ctx.editor, &RemoteFiles.open_remote_file(&1, row.name, path))
+
+  defp launch_held(action, ctx, row, record, _) when action in [:viewer, :ingest] do
+    handle =
+      MingaAgent.Subagent.Handle.new(
+        session_id: record.session_id,
+        pid: record.pid,
+        task: "Review",
+        token: record.token,
+        host: row.name,
+        node: row.node
+      )
+
+    send(ctx.editor, {:minga_event, :background_subagent_started, handle})
+  end
+
+  defp operation_ref(remote, {:attach, _, session, _, {:broker_commit_editor, endpoint, _}}) do
+    [ref] =
+      for {_, {id, entries}} <- remote.pending_attachments,
+          {"fixture", _, ^session, %{pid: ^endpoint}} <- entries,
+          do: id
+
+    ref
+  end
+
+  defp operation_ref(remote, {:save, row, _, path, _}) do
+    buffer = Remote.buffer(remote, row.name, path)
+
+    assert %{ref: ref, target: ^row, path: ^path, action: :save, content: "Sending remote\n"} =
+             Call.state(buffer).remote_io
+
+    ref
+  end
+
+  defp operation_ref(remote, {action, row, session, path, request}) do
+    [ref] =
+      for {ref, {handler, context, ^row}} <- remote.requests,
+          matches_operation?(action, request, {handler, context}, session, path),
+          do: ref
+
+    ref
+  end
+
+  defp matches_operation?(action, _, {MingaEditor.Remote.Discovery, {"fixture", _}}, _, _)
+       when action in [:connected, :sidebar], do: true
+
+  defp matches_operation?(:listing, _, {RemoteFiles, {:listing, _}}, _, _), do: true
+  defp matches_operation?(:open, _, {RemoteFiles, {:open, _, _, _, path}}, _, path), do: true
+
+  defp matches_operation?(
+         :path,
+         _,
+         {MingaEditor.Agent.FileEventWorkflow, {{_, "remote.txt"}, _, _}},
+         _,
+         _
+       ),
+       do: true
+
+  defp matches_operation?(:start, _, {AgentSession, {:start, _, _}}, _, _), do: true
+
+  defp matches_operation?(
+         :transcript,
+         {:editor_transcript, :snapshot},
+         {MingaEditor.Agent.TranscriptSync, {:remote, _, endpoint}},
+         _,
+         _
+       )
+       when is_pid(endpoint), do: true
+
+  defp matches_operation?(
+         :stop,
+         _,
+         {MingaEditor.Remote.Operation, {session, _, AgentSession, {:stop, session}}},
+         session,
+         _
+       ),
+       do: true
+
+  defp matches_operation?(
+         :detach,
+         {:broker_detach, grant},
+         {AgentSession, {:detach, %{session: session, pid: endpoint}, _}},
+         session,
+         _
+       ),
+       do: grant == endpoint or match?({^endpoint, _}, grant)
+
+  defp matches_operation?(
+         action,
+         {:respond_to_approval_as, endpoint, target, :approve},
+         {MingaEditor.Remote.Operation, {session, %{pid: endpoint}, _, {_, target}}},
+         session,
+         _
+       )
+       when action in [:approval_card, :approval_task], do: true
+
+  defp matches_operation?(
+         action,
+         {:broker_attach, endpoint, :viewer, false},
+         {EventDispatcher, {%{pid: session}, _, endpoint}},
+         session,
+         _
+       )
+       when action in [:ingest, :viewer], do: true
+
+  defp matches_operation?(_, _, _, _, _), do: false
 
   test "terminal readiness requires an installed driver and detach releases it exactly once", %{
     server: server
@@ -1034,7 +2222,16 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       &MingaEditor.Commands.AgentSession.detach_current_remote_session/1
     )
 
-    assert nil == Session.subscriber_role(session, endpoint)
+    wait_until(
+      editor,
+      fn state ->
+        is_nil(SessionClient.driver(state, session)) and
+          is_nil(Session.subscriber_role(session, endpoint))
+      end,
+      observe: [session],
+      message: "expected detach to retire the exact installed endpoint"
+    )
+
     Call.replace_state(editor.editor, &ConversationRestore.schedule(&1, key, nil, nil))
 
     state =
@@ -1154,7 +2351,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert :ok = Attachment.bind(driver, session, token)
     monitor = Process.monitor(endpoint)
     key = {id, "fixture"}
-    effect = %ConversationRestore{context: %{}, key: key, origin: {1, {:empty, :semantic}}}
+
+    effect = %ConversationRestore{
+      context: %{},
+      key: key,
+      origin: {1, {:empty, :semantic}},
+      destination: server
+    }
+
     request = Request.new(effect, {:open_remote_conversation, key}, Policy.latest_wins())
     {entry, replay} = ConversationRestore.remote_attachment(id, "fixture", session, 0, attached)
     result = Outcome.completed(request, {Conversation.set_remote_driver(entry, driver), replay})
@@ -1394,6 +2598,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     lose_staged_driver(editor, server, id, session, dir, :before_acceptance)
     lose_staged_driver(editor, server, id, session, dir, :before_commit)
     replace_during_pane_handoff(editor, server, id, session, dir, :accept_first)
+
+    # Acceptance won the registry lock, but the following write invalidated its
+    # permission to read a draft. Reconnect under the restored grant before loading.
+    resume_after_network_loss(editor, id, session, server_name, :renew)
 
     restored =
       wait_until(
@@ -2058,7 +3266,6 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       )
 
     # Conversation remains live and attached, and the queue stays intact.
-    assert Process.alive?(driver.pid)
     assert SessionClient.driver(after_dequeue, session) == driver
     assert after_dequeue.workspace.agent_ui.pending_volatile_recall == nil
     assert {[], ["keep on v2 peer"]} = Session.get_queued_messages(session)
@@ -2066,7 +3273,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:error, :unsupported} =
              SessionClient.drive(driver, {:ack_volatile_recall, make_ref(), make_ref()})
 
-    assert Process.alive?(driver.pid)
+    assert :driver = :erpc.call(server, Session, :subscriber_role, [session, driver.pid])
 
     # Restore full RemoteAPI on peer and verify SessionClient strips receipts/tokens on exit errors.
     assert {:module, MingaAgent.RemoteAPI} =
@@ -2078,8 +3285,9 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     secret_receipt = "secret-receipt-sentinel-8811"
     %{connection: %{conversation: conv}} = Session.editor_snapshot(session)
+    monitor = Process.monitor(session)
     assert :ok = :erpc.call(server, MingaAgent.SessionManager, :stop_session, [id])
-    refute :erpc.call(server, Process, :alive?, [session])
+    assert_receive {:DOWN, ^monitor, :process, ^session, _}
 
     # Calling recall_volatile/ack_volatile_recall against a stopped session must redact receipt and token.
     result_without_session =
@@ -2781,11 +3989,15 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         :ok = :sys.resume(editor.editor, Call.timeout())
         assert :ok = :erpc.receive_response(write, Call.timeout())
 
-        wait_until(
-          editor,
-          &match?(%Attachment{pid: ^endpoint}, SessionClient.driver(&1, session)),
-          message: "acceptance under the lock must precede the writer"
-        )
+        accepted =
+          wait_until(
+            editor,
+            &match?(%Attachment{pid: ^endpoint}, SessionClient.driver(&1, session)),
+            message: "acceptance under the lock must precede the writer"
+          )
+
+        assert {:error, :not_driver} =
+                 SessionClient.drive(SessionClient.driver(accepted, session), {:composer, :read})
       else
         assert :ok = :erpc.receive_response(write, Call.timeout())
         assert {:error, :not_authorized} = ConnectionManager.grant(entry)
@@ -2886,6 +4098,465 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     end
   end
 
+  @tag :branch_pane
+  test "a delayed remote switch offers a summary only in the pane that requested it", %{
+    server: server
+  } do
+    register_connected_peer("fixture", server)
+    row = ConnectionManager.connected("fixture")
+
+    {:ok, %{pid: session, session_id: id, token: token}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    {:ok, driver, _} = SessionClient.attach_editor(self(), id, session, token, 0, nil, nil, row)
+    :ok = Attachment.commit(driver)
+    assert_receive {:remote_agent_authority_ready, _, ^session}
+    branch_turn(driver, "first")
+    branch_turn(driver, "second")
+    first = Enum.find_index(Session.messages(session), &match?({:user, "first"}, &1))
+    assert {:ok, _} = Session.branch_at(session, first)
+    branch_turn(driver, "another way")
+    assert {:ok, leaving} = Session.branch_leaving(session, {:branch, 1})
+    assert leaving > 0
+
+    state =
+      id
+      |> state_with_remote(session, UIState.new(), driver)
+      |> Conversations.remember(id)
+      |> Conversations.open_in_split(id)
+
+    assert Conversations.focused_id(state) == id
+
+    for focus <- [:source, :quit, :original] do
+      trace = ReceiveTrace.start(session)
+      :ok = :sys.suspend(session, Call.timeout())
+
+      {current, ref} =
+        try do
+          {:ok, pending} = SlashCommand.execute(state, "/switch 1")
+          [ref] = Map.keys(pending.remote.requests)
+
+          ReceiveTrace.await(
+            trace,
+            &match?({:"$gen_call", _, {:branch_leaving, {:branch, 1}}}, &1)
+          )
+
+          current =
+            case focus do
+              :source ->
+                MingaEditor.Agent.ConversationWorkflow.focus_source(pending)
+
+              :quit ->
+                %{
+                  pending
+                  | session:
+                      MingaEditor.State.Session.request_quit(
+                        pending.session,
+                        MingaEditor.State.QuitPrompt.saving(:editor, make_ref())
+                      )
+                }
+
+              :original ->
+                pending
+            end
+
+          assert Conversations.session(current) == session
+          {current, ref}
+        after
+          :ok = :sys.resume(session, Call.timeout())
+          ReceiveTrace.stop(trace)
+        end
+
+      assert_receive {:remote_result, ^ref, :editor, result}
+      resolved = MingaEditor.Remote.Operation.complete(current, ref, result)
+
+      if focus == :original do
+        assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.BranchSummarySource}}} =
+                 resolved.shell_runtime.state.modal
+      else
+        assert resolved.shell_runtime.state.modal == :none
+        assert resolved.workspace.windows.active == current.workspace.windows.active
+        assert resolved.session.pending_quit == current.session.pending_quit
+        if focus == :source, do: refute(Conversations.focused_id(resolved))
+      end
+    end
+  end
+
+  defp branch_turn(driver, prompt) do
+    assert :ok = SessionClient.drive(driver, {:prompt, prompt})
+    session = driver.session
+    request = Call.state(session).continuation.active_request
+    :ok = Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentStart{})
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        request,
+        List.insert_at(request.messages, -1, ReqLLM.Context.assistant("done"))
+      )
+
+    :ok =
+      Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentEnd{
+        outcome: outcome
+      })
+
+    assert Session.status(session) == :idle
+  end
+
+  for {command, target} <- [
+        {"/branch 3 the parser work", {:turn, 3}},
+        {"/switch 2 the parser work", {:branch, 2}}
+      ] do
+    @tag :tmp_dir
+    test "#{command} cannot dispatch a branch mutation after a delayed lookup loses its endpoint",
+         %{
+           server: server,
+           tmp_dir: root
+         } do
+      {row, path, replacement} = registry_endpoint(server, root)
+
+      {:ok, %{pid: session, session_id: id, token: token}} =
+        SessionClient.start_session(server, provider: @stub)
+
+      {:ok, driver, _} = SessionClient.attach_editor(self(), id, session, token, 0, nil, nil, row)
+      :ok = Attachment.commit(driver)
+      assert_receive {:remote_agent_authority_ready, _, ^session}
+
+      state =
+        id
+        |> state_with_remote(session, UIState.new(), driver)
+        |> Conversations.remember(id)
+        |> Conversations.open_in_split(id)
+
+      trace = ReceiveTrace.start(session)
+      :ok = :sys.suspend(session, Call.timeout())
+
+      try do
+        {:ok, next} = SlashCommand.execute(state, unquote(command))
+        [ref] = Map.keys(next.remote.requests)
+
+        ReceiveTrace.await(
+          trace,
+          &match?({:"$gen_call", _, {:branch_leaving, unquote(Macro.escape(target))}}, &1)
+        )
+
+        assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+        assert ConnectionManager.current?(row)
+        :ok = :sys.resume(session, Call.timeout())
+        assert_receive {{:remote_failed, :editor}, ^ref, :process, _, :disconnected}
+
+        # Read through an ordered marker after the worker is gone. Rejecting
+        # its final reply alone would still leave a mutation in this trace.
+        assert is_pid(Session.get_provider(session))
+
+        ReceiveTrace.await(trace, fn
+          {:"$gen_call", _, {move, _, _}} when move in [:branch_at, :switch_branch] ->
+            flunk("dispatched #{move} to the retired session")
+
+          {:"$gen_call", _, :get_provider} ->
+            true
+
+          _ ->
+            false
+        end)
+      after
+        :sys.resume(session, Call.timeout())
+        ReceiveTrace.stop(trace)
+      end
+    end
+  end
+
+  for operation <- [:budget, :prompt, :draft] do
+    @tag :tmp_dir
+    @tag grant_operation: operation
+    test "a retired endpoint cannot apply a delayed #{operation} reply with its old socket live",
+         %{
+           server: server,
+           tmp_dir: root,
+           grant_operation: operation
+         } do
+      {row, path, replacement} = registry_endpoint(server, root)
+
+      {:ok, %{pid: session, session_id: id, token: token}} =
+        SessionClient.start_session(server, provider: @stub)
+
+      {:ok, driver, _} = SessionClient.attach_editor(self(), id, session, token, 0, nil, nil, row)
+      :ok = Attachment.commit(driver)
+      assert_receive {:remote_agent_authority_ready, _, ^session}
+      provider = Session.get_provider(session)
+      text = "Please keep this prompt"
+      draft = %DraftSnapshot{text: text, cursor: {0, 0}, attachments: [], paste_blocks: []}
+      {:ok, ui} = PromptBuffer.restore_draft(%UIState{}, draft)
+      buffer = ui.panel.prompt_buffer
+      marker = Buffer.inspection_marker(buffer)
+
+      save =
+        DraftSave.loaded(
+          DraftSave.loading({session, id}, buffer, make_ref(), marker),
+          0,
+          marker,
+          draft
+        )
+
+      ui =
+        ui
+        |> UIState.project_connection(Session.editor_snapshot(session).connection)
+        |> UIState.project_draft_save(save)
+
+      scheduler =
+        start_supervised!({EffectScheduler, task_supervisor: start_supervised!(Task.Supervisor)})
+
+      state =
+        id
+        |> state_with_remote(session, ui, driver)
+        |> Map.put(:effect_scheduler, scheduler)
+        |> Conversations.remember(id)
+        |> Conversations.open_in_split(id)
+
+      assert SessionClient.driver(state, session) == driver
+      trace = ReceiveTrace.start(session)
+      :ok = :sys.suspend(session, Call.timeout())
+      if operation == :budget, do: :ok = :sys.suspend(provider, Call.timeout())
+
+      try do
+        state = request_from_composer(state, operation, id, session, buffer, text)
+
+        ReceiveTrace.await(trace, fn
+          {:"$gen_call", _, :get_provider} ->
+            operation == :budget
+
+          {:"$gen_call", _, {:send_prompt_as, _, ^text}} ->
+            operation == :prompt
+
+          {:"$gen_call", _, {:remote_composer, ^id, _, {:save, 0, %DraftSnapshot{}}}} ->
+            operation == :draft
+
+          _ ->
+            false
+        end)
+
+        ReceiveTrace.stop(trace)
+        assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+        assert ConnectionManager.current?(row)
+        :ok = :sys.resume(session, Call.timeout())
+        verify_retired_reply(operation, state, session, provider, id, buffer, text)
+      after
+        :sys.resume(session, Call.timeout())
+        if operation == :budget, do: :sys.resume(provider, Call.timeout())
+      end
+    end
+  end
+
+  defp request_from_composer(state, :budget, _, _, _, _) do
+    {:ok, state} = SlashCommand.execute(state, "/budget 5")
+    state
+  end
+
+  defp request_from_composer(state, :prompt, _, session, _, text) do
+    MingaEditor.Agent.TurnRequest.deliver(state, session, :prompt, text, text)
+  end
+
+  defp request_from_composer(state, :draft, id, _, buffer, _) do
+    :ok = Buffer.insert_text(buffer, "new ")
+    state = DraftWorkflow.edited(state, buffer)
+    assert_receive {:composer_draft_due, ^id, timer}
+    DraftWorkflow.due(state, id, timer)
+  end
+
+  defp verify_retired_reply(:budget, state, _, provider, _, _, _) do
+    [ref] = Map.keys(state.remote.requests)
+    assert_receive {{:remote_failed, :editor}, ^ref, :process, _, :disconnected}
+    {:messages, queued} = :erpc.call(node(provider), Process, :info, [provider, :messages])
+    refute Enum.any?(queued, &match?({:"$gen_call", _, {:set_max_cost, _}}, &1))
+  end
+
+  defp verify_retired_reply(:prompt, state, _, _, _, buffer, text) do
+    [token] = Map.keys(state.agent_connection.turn_requests)
+    assert_receive {{:remote_failed, {:turn, ^token}}, _, :process, _, :disconnected} = message
+    assert {:handled, next} = MingaEditor.Agent.TurnRequest.response(state, message)
+    assert next.agent_connection.turn_requests == %{}
+    assert Buffer.content(buffer) == text
+  end
+
+  defp verify_retired_reply(:draft, state, session, _, id, buffer, text) do
+    assert_receive {{:remote_failed, {:draft, ^session, ^id, {^id, _}, _}}, _, :process, _,
+                    :disconnected} = message
+
+    assert {:noreply, next} = MingaEditor.handle_info(message, state)
+    assert id in DraftWorkflow.unconfirmed_owners(next, :all)
+    assert Buffer.content(buffer) == "new " <> text
+  end
+
+  defp registry_endpoint(server, root) do
+    register_connected_peer("fixture", server)
+    row = ConnectionManager.connected("fixture")
+    {:ok, [entry]} = Call.state(ConnectionManager).ops.load.()
+    path = Path.join(root, "servers.exs")
+    :ok = Config.upsert(path, entry)
+
+    Call.replace_state(ConnectionManager, fn state ->
+      put_in(%{state | source: path}.ops.load, fn -> Config.load(path) end)
+    end)
+
+    {row, path, %{entry | cookie: :zyxwvutsrqponmlkjihgfedcba654321}}
+  end
+
+  @tag :tmp_dir
+  test "a cross-VM writer wins over a queued reload without manager reconciliation", %{
+    server: server,
+    tmp_dir: root
+  } do
+    {row, path, replacement} = registry_endpoint(server, root)
+    file = Path.join(root, "remote.txt")
+    File.write!(file, "baseline")
+
+    buffer =
+      start_supervised!(
+        {Minga.Buffer.Process,
+         content: "baseline",
+         file_path: file,
+         storage: {:remote, server, file},
+         remote_destination: row}
+      )
+
+    File.write!(file, "retired bytes")
+    gate = RemoteCallBarrier.arm(server, :open, nil, file)
+
+    try do
+      task = Task.async(fn -> Buffer.reload(buffer) end)
+      RemoteCallBarrier.await(gate)
+      :ok = :sys.suspend(buffer, Call.timeout())
+      RemoteCallBarrier.release(gate)
+
+      ReceiveTrace.await_queued(buffer, fn
+        {:remote_result, _, :buffer_io, {:reserved, ^row, _, {:read, "retired bytes", _}}} -> true
+        _ -> false
+      end)
+
+      assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+      assert ConnectionManager.current?(row)
+      :ok = :sys.resume(buffer, Call.timeout())
+      assert {:error, :disconnected} = Task.await(task, Call.timeout())
+      assert Buffer.content(buffer) == "baseline"
+      refute Buffer.dirty?(buffer)
+    after
+      :sys.resume(buffer, Call.timeout())
+    end
+  end
+
+  for phase <- [:download, :drain, :restart, :configured_address] do
+    @tag :tmp_dir
+    @tag upgrade_phase: phase
+    test "GUI bootstrap preserves its configured address and rejects registry replacement: #{phase}",
+         %{
+           server: server,
+           tmp_dir: root,
+           upgrade_phase: phase
+         } do
+      {row, path, replacement} = registry_endpoint(server, root)
+      test = self()
+      archive = "release bytes"
+      digest = :crypto.hash(:sha256, archive) |> Base.encode16(case: :lower)
+
+      release =
+        JSON.encode!([
+          %{
+            tag_name: "v0.1.0-dev.3450",
+            draft: false,
+            assets: [
+              %{
+                name: "minga_0.1.0-dev.3450_linux_x86_64.tar.gz",
+                browser_download_url: "https://example.com/minga.tar.gz",
+                digest: "sha256:#{digest}"
+              }
+            ]
+          }
+        ])
+
+      hold = fn step ->
+        send(test, {:upgrade_step, step})
+
+        if step == phase do
+          receive do
+            :release -> :ok
+          end
+        end
+      end
+
+      ssh = fn _, script, stdin ->
+        cond do
+          script =~ "os_raw=$(uname -s)" ->
+            {"""
+             os=linux
+             arch=x86_64
+             libc=glibc
+             private_ip=100.64.0.42
+             home=/home/alice
+             data_dir=/home/alice/.local/share/minga
+             config_dir=/home/alice/.config/minga
+             state_dir=/home/alice/.local/state/minga
+             service_exec=/home/alice/.local/share/minga/server/current/launchers/minga
+             service_target=tarball
+             """, 0}
+
+          script =~ "systemctl --user start minga-headless.service" ->
+            hold.(:restart)
+            {"", 0}
+
+          phase == :download and stdin == nil ->
+            {"", Minga.Remote.Script.download_failed_exit_code()}
+
+          true ->
+            assert script =~ "private_ip='127.0.0.1'"
+            refute script =~ "100.64.0.42"
+            hold.(:stage)
+
+            {JSON.encode!(%{
+               node: Atom.to_string(server),
+               cookie: "abcdefghijklmnopqrstuvwxyz123456",
+               version: "0.1.0-dev.3450",
+               remote_api_version: 1
+             }), 0}
+        end
+      end
+
+      job =
+        Task.async(fn ->
+          Minga.Remote.Bootstrap.upgrade(row.name,
+            config_path: path,
+            destination: row,
+            ssh_fun: ssh,
+            http_get: fn _ -> {:ok, release} end,
+            download_fun: fn _, dest ->
+              hold.(:download)
+              File.write(dest, archive)
+            end,
+            tmp_dir: root,
+            monitor_fun: fn ^server, _ -> true end,
+            drain_fun: fn ^server, _ ->
+              hold.(:drain)
+              {:ok, :draining}
+            end,
+            skip_nodedown_wait: true
+          )
+        end)
+
+      if phase == :configured_address do
+        assert {:ok, %{node: ^server, drained?: true}} = Task.await(job, Call.timeout())
+        assert_received {:upgrade_step, :restart}
+        assert {:ok, [%{node: ^server}]} = Config.load(path)
+        assert ConnectionManager.revalidate(row)
+      else
+        assert_receive {:upgrade_step, ^phase}
+        assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+        send(job.pid, :release)
+        assert {:error, :not_authorized} = Task.await(job, Call.timeout())
+        assert Config.load(path) == {:ok, [replacement]}
+        if phase == :download, do: refute_received({:upgrade_step, :stage})
+        refute_received {:upgrade_step, :restart}
+      end
+    end
+  end
+
   defp register_connected_peer(name, node) do
     assert node in Node.list()
     original = Call.replace_state(ConnectionManager, & &1)
@@ -2918,7 +4589,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         | source: :memory,
           ops: %{
             state.ops
-            | load: fn -> {:ok, [%{name: name, node: node, cookie: cookie}]} end
+            | load: fn ->
+                entries =
+                  for {alias_name, entry} <- state.servers,
+                      alias_name != name,
+                      do: %{name: alias_name, node: entry.node, cookie: entry.cookie}
+
+                {:ok, [%{name: name, node: node, cookie: cookie} | entries]}
+              end
           },
           servers: Map.put(state.servers, name, server),
           node_to_server: Map.put(state.node_to_server, node, name)

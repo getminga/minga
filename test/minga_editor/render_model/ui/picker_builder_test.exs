@@ -12,6 +12,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Highlighting
@@ -603,6 +604,40 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
       }
     end
 
+    test "refreshing and last-known remote rows offer neither keyboard nor mouse Open" do
+      alias MingaEditor.UI.Picker.RemoteFileSource
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      state = state_with_keymap(keymap)
+      row = %{name: "studio"}
+      listing = %{id: make_ref(), row: row, phase: :ready}
+      [item] = RemoteFileSource.items(row, "/source", ["/source/file.ex"], listing.id)
+      ready = %{listing | id: make_ref()}
+
+      model = fn candidate ->
+        [candidate]
+        |> PickerState.new(title: "Remote files")
+        |> picker_modal(RemoteFileSource, "", :ready)
+        |> build_context(state)
+        |> PickerBuilder.build()
+      end
+
+      assert {"↩", "open"} in model.(item).hints
+
+      for phase <- [:pending, :unavailable] do
+        context = Map.merge(listing, %{phase: phase, items: [item]})
+
+        ui =
+          PickerContext.from_editor_state(state, context)
+          |> PickerContext.with_picker_context(context)
+
+        [retained] = RemoteFileSource.candidates(ui)
+        refute {"↩", "open"} in model.(retained).hints
+        assert {:reject, _} = RemoteFileSource.selection_disposition(retained, context)
+        assert {:reject, _} = RemoteFileSource.selection_disposition(retained, ready)
+        assert {:reject, _} = RemoteFileSource.selection_disposition(item, ready)
+      end
+    end
+
     test "includes movement and nonmovement commands without stealing plain letters" do
       keymap = start_supervised!({Minga.Keymap.Active, name: nil})
       model = movement_model(state_with_keymap(keymap))
@@ -743,20 +778,20 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
     shell_state =
       case modal do
         nil ->
-          MingaEditor.Shell.Traditional.State.close_modal(state.shell_runtime.state, nil)
+          TraditionalState.close_modal(state.shell_runtime.state, nil)
 
         {:picker, %MingaEditor.State.ModalOverlay.Picker{}} = real ->
-          MingaEditor.Shell.Traditional.State.open_modal(state.shell_runtime.state, real, nil)
+          TraditionalState.open_modal(state.shell_runtime.state, real, nil)
 
         {:picker, payload} when is_map(payload) ->
-          MingaEditor.Shell.Traditional.State.open_modal(
+          TraditionalState.open_modal(
             state.shell_runtime.state,
             {:picker, struct(MingaEditor.State.ModalOverlay.Picker, payload)},
             nil
           )
 
         other ->
-          MingaEditor.Shell.Traditional.State.open_modal(state.shell_runtime.state, other, nil)
+          TraditionalState.open_modal(state.shell_runtime.state, other, nil)
       end
 
     runtime =

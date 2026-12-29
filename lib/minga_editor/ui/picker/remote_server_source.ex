@@ -39,13 +39,15 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
     picker_ctx = picker_context(ctx)
     intent = Map.get(picker_ctx, :intent, :agent)
     nodes = picker_nodes(picker_ctx)
+    destinations = Map.get_lazy(picker_ctx, :destinations, &ConnectionManager.destinations/0)
+    offers = Map.new(destinations, &{{&1.name, &1.node}, &1})
 
     case intent do
       :messages ->
         nodes
         |> Enum.filter(fn {_name, _node, status} -> status == :connected end)
         |> Enum.map(fn {name, node, status} ->
-          remote_item({:remote_messages, name}, name, node, status, ctx)
+          remote_item({:remote_messages, name}, name, node, status, ctx, offers)
         end)
 
       intent when intent in [:send_credentials, :remove_credentials] ->
@@ -53,7 +55,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
         nodes
         |> Enum.map(fn {name, node, status} ->
-          item = remote_item({intent, name}, name, node, status, ctx)
+          item = remote_item({intent, name}, name, node, status, ctx, offers)
           %{item | meta: Map.put(item.meta, :transfer_opts, transfer_opts)}
         end)
 
@@ -66,7 +68,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
             status in [:connected, :upgrade_required]
           end)
           |> Enum.map(fn {name, node, status} ->
-            remote_item({:remote, name}, name, node, status, ctx)
+            remote_item({:remote, name}, name, node, status, ctx, offers)
           end)
 
         [local | remote]
@@ -92,23 +94,18 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
     end
   end
 
-  def on_select(%Item{id: {:remote, server_name}}, state) do
-    AgentSession.start_remote_session(state, server_name)
-  end
+  def on_select(%Item{id: {:remote, _}} = item, state), do: on_action(:start_agent, item, state)
 
-  def on_select(%Item{id: {:remote_messages, server_name}}, state) do
-    RemoteMessages.open(state, server_name)
-  end
+  def on_select(%Item{id: {:remote_messages, _}} = item, state),
+    do: on_action(:messages, item, state)
 
   def on_select(%Item{id: {:send_credentials, server_name}, meta: meta}, state) do
-    RemoteCredentials.open_send_for_server(state, server_name,
-      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
-    )
+    RemoteCredentials.open_send_for_server(state, server_name, transfer_opts: transfer_opts(meta))
   end
 
   def on_select(%Item{id: {:remove_credentials, server_name}, meta: meta}, state) do
     RemoteCredentials.open_remove_for_server(state, server_name,
-      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
+      transfer_opts: transfer_opts(meta)
     )
   end
 
@@ -155,31 +152,33 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   def on_action(:start_agent, %Item{id: :local}, state), do: Agent.new_agent_session(state)
 
-  def on_action(:start_agent, %Item{id: {:remote, server_name}}, state) do
-    AgentSession.start_remote_session(state, server_name)
-  end
+  def on_action(action, %Item{id: {_, name}, meta: meta}, state)
+      when action in [:start_agent, :messages, :upgrade] and is_binary(name) do
+    row = Map.get(meta || %{}, :destination)
 
-  def on_action(:messages, %Item{id: {_tag, server_name}}, state)
-      when is_binary(server_name) do
-    RemoteMessages.open(state, server_name)
-  end
-
-  def on_action(:upgrade, %Item{id: {_tag, server_name}}, state)
-      when is_binary(server_name) do
-    RemoteUpgrade.schedule(state, server_name)
+    if row && ConnectionManager.offered?(row) do
+      case action do
+        :start_agent -> AgentSession.start_remote_session(state, name, row)
+        :messages -> RemoteMessages.open_on_node(state, name, row.node, destination: row)
+        :upgrade -> RemoteUpgrade.schedule(state, name, destination: row)
+      end
+    else
+      NoticeWorkflow.publish(
+        state,
+        "Remote server #{name} is disconnected. Refresh Remote Hosts."
+      )
+    end
   end
 
   def on_action(:send_credentials, %Item{id: {_tag, server_name}, meta: meta}, state)
       when is_binary(server_name) do
-    RemoteCredentials.open_send_for_server(state, server_name,
-      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
-    )
+    RemoteCredentials.open_send_for_server(state, server_name, transfer_opts: transfer_opts(meta))
   end
 
   def on_action(:remove_credentials, %Item{id: {_tag, server_name}, meta: meta}, state)
       when is_binary(server_name) do
     RemoteCredentials.open_remove_for_server(state, server_name,
-      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
+      transfer_opts: transfer_opts(meta)
     )
   end
 
@@ -203,8 +202,16 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
     end)
   end
 
-  @spec remote_item(term(), String.t(), node(), atom(), Context.t()) :: Item.t()
-  defp remote_item(id, name, node, status, ctx) do
+  defp transfer_opts(meta) do
+    Keyword.put(
+      Map.get(meta || %{}, :transfer_opts, []),
+      :destination,
+      Map.get(meta || %{}, :destination)
+    )
+  end
+
+  @spec remote_item(term(), String.t(), node(), atom(), Context.t(), map()) :: Item.t()
+  defp remote_item(id, name, node, status, ctx, offers) do
     {chip, search_text} = remote_status(name, status, ctx)
 
     %Item{
@@ -213,7 +220,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
       description: Atom.to_string(node),
       status: chip,
       search_text: search_text,
-      meta: %{status: status, node: node}
+      meta: %{status: status, node: node, destination: offers[{name, node}]}
     }
   end
 

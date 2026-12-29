@@ -141,7 +141,7 @@ The root `MingaEditor.State` contains 17 cohesive values:
 | `effect_scheduler` | `MingaEditor.EffectScheduler` | Process handle for bounded asynchronous resource work. |
 | `feedback` | `MingaEditor.State.Feedback` | Notifications and operation feedback. |
 | `lsp` | `MingaEditor.State.LSP` | LSP status, presentation, debounce, and operation correlation. |
-| `remote` | `MingaEditor.State.Remote` | Remote sessions, status, and buffers. |
+| `remote` | `MingaEditor.State.Remote` | Remote sessions, buffers, host offers, last known results and outstanding requests. |
 | `appearance` | `MingaEditor.State.Appearance` | Theme, font override, and cached native settings. |
 | `pins` | `MingaEditor.State.Pins` | The current project's pinned files, in slot order. |
 
@@ -150,6 +150,12 @@ A leaf transition goes directly to its owner. The calling workflow may install t
 External work stays in the focused workflow that requested it. `MingaEditor.TabWorkflow` owns shell resolution, remote replay, session and transcript synchronization, timers, and modal presentation around the pure root tab transition. `MingaEditor.Handlers.BufferRegistry` creates buffer monitors and performs parser and logging cleanup around pure registration and removal transitions. `MingaEditor.FeatureStateWorkflow` resolves shell registrations before atomic cleanup, `MingaEditor.BufferFileIdentity` derives project-aware file references before identity-preserving tab and workspace rebinding, and `MingaEditor.Renderer.ReceiptProjection` purely projects an accepted receipt through its three value owners. Slow resource work uses typed `MingaEditor.Effect.Request` and `MingaEditor.Effect.Outcome` values through `MingaEditor.EffectScheduler`; the scheduler owns admission and worker lifecycle, while each originating workflow owns domain staleness, state application, feedback, and rendering. There is no universal effect dispatcher. See [ADR-0002](adr/0002-editor-state-transitions-have-explicit-owners.md) for the full ownership ledger and contributor rules.
 
 Historical note (recorded 2026-10-29): #1403 established typed workspace snapshots instead of intermediate `Map.from_struct` conversions. Snapshot callers use `MingaEditor.Session.State.to_tab_context/1`; EX9006 prevents the raw-map pattern from returning.
+
+### A connected host that stops responding
+
+Opening a remote file, refreshing Sessions or answering a remote approval must leave the Editor free to edit and save a local file. `Minga.Distribution.Work` admits bounded requests per peer and retires them when the caller, connection or manager goes away. Effects already scheduled by `MingaEditor.EffectScheduler` charge their peer separately from local capacity. Neither owner waits for network I/O. The connection manager owns each host's grant. A worker checks the captured endpoint and registry entry before dispatch, and a result must still belong to the same attempt and request before the receiving owner can apply it.
+
+A remote buffer keeps its sent revision and pending write while its worker checks and writes the file. An acknowledgement records only those bytes. Later edits remain dirty, and a lost acknowledgement blocks automatic retries. Quit reads that local inventory. Canceling a quit withdraws permission to close, even if the server later confirms the write.
 
 ### Per-process garbage collection
 

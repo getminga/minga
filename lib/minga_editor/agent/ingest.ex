@@ -122,7 +122,17 @@ defmodule MingaEditor.Agent.Ingest do
   """
   @spec subscribe_session(GenServer.server(), pid(), keyword()) ::
           :ok | {:error, term()}
-  def subscribe_session(server, session_pid, opts \\ []) when is_pid(session_pid) do
+  def subscribe_session(server, session_pid, opts \\ [])
+
+  def subscribe_session(server, session_pid, opts) when node(session_pid) != node() do
+    subscriber = GenServer.whereis(server)
+
+    Minga.Distribution.Work.run(node(session_pid), fn ->
+      subscribe_remote(subscriber, session_pid, opts)
+    end)
+  end
+
+  def subscribe_session(server, session_pid, opts) when is_pid(session_pid) do
     GenServer.call(
       server,
       {:subscribe_session, session_pid, opts},
@@ -326,22 +336,34 @@ defmodule MingaEditor.Agent.Ingest do
 
   # ── Session bookkeeping ──────────────────────────────────────────────────────
 
-  @spec do_subscribe(pid(), keyword()) :: :ok | {:error, term()}
-  defp do_subscribe(session_pid, opts) when node(session_pid) != node() do
+  @doc "Attaches an explicit subscriber from an admitted worker."
+  @spec subscribe_remote(pid(), pid(), keyword()) :: :ok | {:error, term()}
+  def subscribe_remote(subscriber, session_pid, opts) do
+    with {:ok, _} <- attach_viewer(subscriber, session_pid, opts), do: :ok
+  end
+
+  @doc "Returns the exact viewer snapshot for installation before releasing live events."
+  @spec attach_viewer(pid(), pid(), keyword()) :: {:ok, map()} | {:error, term()}
+  def attach_viewer(subscriber, session_pid, opts) do
     session_id = Keyword.get(opts, :session_id)
     token = Keyword.get(opts, :token)
 
     if is_binary(session_id) and is_binary(token) do
-      # minga:allow-blocking — runs in the Ingest process on the Editor's behalf, not in the Editor
       case :erpc.call(
              node(session_pid),
              MingaAgent.RemoteAPI,
              :attach,
-             [session_id, token, self(), [role: :viewer]],
+             [session_id, token, subscriber, [role: :viewer]],
              @session_subscribe_timeout_ms
            ) do
-        {:ok, _attach_result} -> :ok
-        {:error, reason} -> {:error, reason}
+        {:ok, %{pid: ^session_pid, session_id: ^session_id, role: :viewer, snapshot: snapshot}} ->
+          {:ok, snapshot}
+
+        {:ok, _} ->
+          {:error, :session_changed}
+
+        {:error, reason} ->
+          {:error, reason}
       end
     else
       {:error, :missing_remote_credentials}
@@ -353,7 +375,8 @@ defmodule MingaEditor.Agent.Ingest do
     :exit, reason -> {:error, {:exit, reason}}
   end
 
-  defp do_subscribe(session_pid, opts) do
+  @spec do_subscribe(pid(), keyword()) :: :ok | {:error, term()}
+  defp do_subscribe(session_pid, opts) when node(session_pid) == node() do
     # minga:allow-blocking — runs in the Ingest process on the Editor's behalf, not in the Editor
     Session.subscribe(session_pid, self(), opts, @session_subscribe_timeout_ms)
   catch

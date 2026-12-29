@@ -10,6 +10,20 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
 
+  @spec reload_reply(EditorState.t(), String.t(), :ok | {:error, term()}) :: EditorState.t()
+  def reload_reply(state, path, :ok),
+    do: NoticeWorkflow.publish(state, "Reloaded #{Path.basename(path)} from remote")
+
+  def reload_reply(state, _, {:error, :stale}),
+    do:
+      NoticeWorkflow.publish(
+        state,
+        "The file changed again. Save again to review the current conflict."
+      )
+
+  def reload_reply(state, _, {:error, reason}),
+    do: NoticeWorkflow.publish_failure(state, "Remote reload failed: #{inspect(reason)}")
+
   @impl true
   @spec title() :: String.t()
   def title, do: "Remote file changed"
@@ -18,17 +32,20 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{
         picker_ui: %{
-          context: %{
-            buffer: buffer,
-            snapshot: %TextSnapshot{file_path: path, content: local} = snapshot,
-            content: content
-          }
+          context:
+            %{
+              buffer: buffer,
+              snapshot: %TextSnapshot{file_path: path, content: local} = snapshot,
+              content: content
+            } = context
         }
       })
       when is_pid(buffer) and is_binary(path) and is_binary(local) and is_binary(content) do
     [
       %Item{
-        id: {:remote_conflict_reload, buffer, TextSnapshot.identity(snapshot), content},
+        id:
+          {:remote_conflict_reload, buffer, TextSnapshot.identity(snapshot), content,
+           context[:destination]},
         label: "Reload, discard my changes",
         description: "Replace the buffer with the agent's version"
       },
@@ -50,21 +67,20 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
   def on_select(
-        %Item{id: {:remote_conflict_reload, buffer, {path, _, _} = identity, content}},
+        %Item{id: {:remote_conflict_reload, buffer, {path, _, _} = identity, content, target}},
         state
       ) do
-    case Buffer.reload_if_offered(buffer, identity, content) do
-      :ok ->
-        NoticeWorkflow.publish(state, "Reloaded #{Path.basename(path)} from remote")
+    if Buffer.storage(buffer) == :local do
+      reload_reply(state, path, Buffer.reload_if_offered(buffer, identity, content))
+    else
+      request = {:reload_if_offered, identity, content}
 
-      {:error, :stale} ->
-        NoticeWorkflow.publish(
-          state,
-          "The file changed again. Save again to review the current conflict."
-        )
-
-      {:error, reason} ->
-        NoticeWorkflow.publish_failure(state, "Remote reload failed: #{inspect(reason)}")
+      MingaEditor.Commands.BufferManagement.request_remote(
+        state,
+        buffer,
+        if(is_map(target), do: {:review, target, request}, else: request),
+        {:offered, path}
+      )
     end
   catch
     :exit, reason ->

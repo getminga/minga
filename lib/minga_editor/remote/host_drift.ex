@@ -28,12 +28,12 @@ defmodule MingaEditor.Remote.HostDrift do
   @doc "Seeds initial host compatibility state and schedules version checks for hosts already known to `ConnectionManager` at editor boot."
   @spec sync_initial(EditorState.t()) :: EditorState.t()
   def sync_initial(%EditorState{} = state) do
-    ConnectionManager.connected_nodes()
+    ConnectionManager.destinations(state.remote.manager)
     |> Enum.reduce(state, fn
-      {server_name, _remote_node, :upgrade_required}, acc ->
+      %{name: server_name, status: :upgrade_required}, acc ->
         handle_upgrade_required(acc, server_name, :version_mismatch)
 
-      {server_name, remote_node, :connected}, acc ->
+      %{name: server_name, node: remote_node, status: :connected}, acc ->
         RemoteStatusCheck.schedule(acc, server_name, remote_node)
 
       _other, acc ->
@@ -63,6 +63,7 @@ defmodule MingaEditor.Remote.HostDrift do
 
     status_opts = [
       remote_node: Keyword.get(opts, :remote_node),
+      destination: opts[:destination],
       install_kind: Map.get(status_info, :install_kind),
       package_kind: Map.get(status_info, :package_kind),
       package_manager: Map.get(status_info, :package_manager)
@@ -106,20 +107,28 @@ defmodule MingaEditor.Remote.HostDrift do
   @spec recheck_auto_upgrade(EditorState.t(), keyword()) :: EditorState.t()
   def recheck_auto_upgrade(%EditorState{} = state, opts \\ []) do
     if auto_upgrade_mode(state) == :when_idle do
-      Enum.reduce(state.feedback.remote_versions, state, fn {server_name, info}, acc ->
-        enforce_drift_policy(
-          acc,
-          server_name,
-          info.version,
-          info.local_version,
-          info.active_tasks,
-          opts
-        )
-      end)
+      Enum.reduce(state.feedback.remote_versions, state, &recheck_host(&2, &1, opts))
     else
       state
     end
   end
+
+  defp recheck_host(state, {name, %{destination: row} = info}, opts) when is_map(row) do
+    if ConnectionManager.offered?(row) do
+      enforce_drift_policy(
+        state,
+        name,
+        info.version,
+        info.local_version,
+        info.active_tasks,
+        Keyword.put(opts, :destination, row)
+      )
+    else
+      state
+    end
+  end
+
+  defp recheck_host(state, _, _), do: state
 
   @doc "Handles the completion outcome of a scheduled `RemoteUpgrade` effect."
   @spec apply_upgrade_result(EditorState.t(), String.t(), boolean(), term(), keyword()) ::
@@ -289,6 +298,13 @@ defmodule MingaEditor.Remote.HostDrift do
     else
       NoticeWorkflow.publish(state, message)
     end
+  end
+
+  defp handle_upgrade_failure(state, server_name, _auto?, :timeout) do
+    NoticeWorkflow.publish(
+      state,
+      "Upgrade of #{server_name} timed out. Check the host before retrying."
+    )
   end
 
   defp handle_upgrade_failure(state, server_name, auto?, reason) do

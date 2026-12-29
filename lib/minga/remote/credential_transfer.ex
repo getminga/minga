@@ -68,6 +68,7 @@ defmodule Minga.Remote.CredentialTransfer do
     pinned_opts = Keyword.put(opts, :known_hosts_path, plan.host_trust.known_hosts_path)
 
     with :ok <- Plan.check_authorized(plan),
+         :ok <- verify_destination(plan.target, opts),
          :ok <- HostTrust.verify_unchanged(plan.target, plan.host_trust, opts),
          {:ok, script} <-
            CredentialScript.install_script(
@@ -110,6 +111,7 @@ defmodule Minga.Remote.CredentialTransfer do
     pinned_opts = Keyword.put(opts, :known_hosts_path, plan.host_trust.known_hosts_path)
 
     with :ok <- Plan.check_authorized(plan),
+         :ok <- verify_destination(plan.target, opts),
          :ok <- HostTrust.verify_unchanged(plan.target, plan.host_trust, opts),
          {:ok, script} <- CredentialScript.remove_script(script_identity(plan)),
          {:ok, output} <- run_strict_ssh(plan.target, script, nil, pinned_opts),
@@ -282,6 +284,9 @@ defmodule Minga.Remote.CredentialTransfer do
   def format_error(:ssh_timeout),
     do: "SSH credential operation timed out. Existing credentials were preserved."
 
+  def format_error(:timeout),
+    do: "Credential operation timed out. Check the host before retrying."
+
   def format_error(:transfer_worker_failed),
     do: "Credential transfer worker terminated unexpectedly. Existing credentials were preserved."
 
@@ -297,6 +302,7 @@ defmodule Minga.Remote.CredentialTransfer do
   defp do_prepare(action, server_name, provider, opts) do
     with {:ok, %Target{server_entry: %{node: remote_node}} = target} <-
            resolve_registered_target(server_name, Keyword.get(opts, :config_path)),
+         :ok <- verify_destination(target, opts),
          {:ok, {normalized_provider, label}} <-
            validate_provider_for_action(action, provider, opts),
          {:ok, %HostTrust{} = host_trust} <- HostTrust.verify_known_host(target, opts),
@@ -371,6 +377,12 @@ defmodule Minga.Remote.CredentialTransfer do
   @spec transfer_secret_in_sensitive_process(Plan.t(), String.t(), keyword()) ::
           {:ok, CredentialScript.install_outcome()} | {:error, term()}
   defp transfer_secret_in_sensitive_process(%Plan{} = plan, script, opts) do
+    if Keyword.has_key?(opts, :destination),
+      do: run_sensitive_transfer(plan, script, opts),
+      else: isolated_transfer(plan, script, opts)
+  end
+
+  defp isolated_transfer(plan, script, opts) do
     parent = self()
     ref = make_ref()
 
@@ -402,7 +414,8 @@ defmodule Minga.Remote.CredentialTransfer do
   defp run_sensitive_transfer(%Plan{} = plan, script, opts) do
     Process.flag(:sensitive, true)
 
-    with {:ok, secret} <- Credentials.export_api_key_secret(plan.provider, opts),
+    with :ok <- verify_destination(plan.target, opts),
+         {:ok, secret} <- Credentials.export_api_key_secret(plan.provider, opts),
          {:ok, output} <-
            Secret.with_api_key_payload(secret, plan.provider, fn payload ->
              run_strict_ssh(plan.target, script, payload, opts)
@@ -414,6 +427,27 @@ defmodule Minga.Remote.CredentialTransfer do
   @spec run_strict_ssh(Target.t(), String.t(), String.t() | nil, keyword()) ::
           {:ok, String.t()} | {:error, term()}
   defp run_strict_ssh(target, script, stdin_payload, opts) do
+    with :ok <- verify_destination(target, opts),
+         do: exec_strict_ssh(target, script, stdin_payload, opts)
+  end
+
+  defp verify_destination(%Target{server_entry: entry}, opts) do
+    case Keyword.fetch(opts, :destination) do
+      :error ->
+        :ok
+
+      {:ok, row} when is_map(row) ->
+        case Target.resolve(entry.name, opts[:config_path]) do
+          {:ok, %Target{server_entry: ^entry}} -> ConnectionManager.verify(row, entry)
+          _ -> {:error, :destination_changed}
+        end
+
+      _ ->
+        {:error, :destination_changed}
+    end
+  end
+
+  defp exec_strict_ssh(target, script, stdin_payload, opts) do
     ssh_args = HostTrust.strict_ssh_args(target, opts)
 
     {output, status} =
@@ -627,10 +661,11 @@ defmodule Minga.Remote.CredentialTransfer do
   end
 
   @spec ensure_node_connected?(Target.t(), keyword()) :: boolean()
-  defp ensure_node_connected?(%Target{server_entry: entry}, opts) do
+  defp ensure_node_connected?(%Target{server_entry: entry} = target, opts) do
     case Target.resolve(entry.name, opts[:config_path]) do
       {:ok, %Target{server_entry: ^entry}} ->
-        Keyword.get(opts, :authorized?, &authorized?/1).(entry)
+        verify_destination(target, opts) == :ok and
+          Keyword.get(opts, :authorized?, &authorized?/1).(entry)
 
       _ ->
         false

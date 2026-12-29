@@ -72,11 +72,24 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
       nil ->
         state
 
+      %HostsDrawer{lookup: request} when is_integer(request) ->
+        state
+
       drawer ->
+        request_inventory(state, drawer)
+    end
+  end
+
+  defp request_inventory(state, drawer) do
+    case GenServer.whereis(state.remote.manager) do
+      nil ->
+        fail(state, HostsDrawer.error_message(:unavailable))
+
+      manager ->
         offer = GroupedDrawer.next_offer()
-        ConnectionManager.lookup({:drawer, offer}, state.remote.manager)
-        empty = HostsDrawer.refresh(drawer, offer, [], state.feedback)
-        replace(state, %{empty | loading?: true, selected: drawer.selected})
+        state = MingaEditor.Remote.Operation.watch_manager(state, manager)
+        ConnectionManager.lookup({:drawer, offer}, manager)
+        replace(state, HostsDrawer.retain(drawer, offer, nil))
     end
   end
 
@@ -84,7 +97,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @spec refresh_if_shown(EditorState.t(), keyword()) :: EditorState.t()
   def refresh_if_shown(state, opts \\ []) do
     case kept(state) do
-      %HostsDrawer{loading?: false, error: nil} = drawer ->
+      %HostsDrawer{lookup: nil, error: nil} = drawer ->
         rows = Keyword.get(opts, :nodes, drawer.sources)
 
         replace(
@@ -101,8 +114,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   def receive_result(state, tag, result) do
     case kept(state) do
       %HostsDrawer{} = drawer
-      when tag == {:drawer, drawer.offer} or
-             (tag == :changed and not drawer.loading? and is_nil(drawer.error)) ->
+      when (is_integer(drawer.lookup) and tag == {:drawer, drawer.lookup}) or
+             (tag == :changed and is_nil(drawer.lookup) and is_nil(drawer.error)) ->
         apply_inventory(state, drawer, tag, result)
 
       _ ->
@@ -110,9 +123,21 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     end
   end
 
+  @inventory_failure "remote-hosts:inventory"
+
   defp apply_inventory(state, drawer, tag, {:ok, rows}) do
     updated = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), rows, state.feedback)
-    state = replace(state, updated)
+    # node_connected can admit the probe while the drawer still shows Connecting.
+    probes =
+      for %{name: name} = row <- rows,
+          match?({_, ^row}, state.remote.effects[{:remote_status_check, name}]),
+          into: updated.probes,
+          do: {row, :pending}
+
+    state =
+      state
+      |> NoticeWorkflow.retire_failure(@inventory_failure)
+      |> replace(%{updated | probes: probes})
 
     if tag == :changed or drawer.conversation != nil do
       state
@@ -131,8 +156,36 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
         state
 
       drawer ->
-        empty = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), [], state.feedback)
-        replace(state, %{empty | error: message})
+        retained = HostsDrawer.retain(drawer, GroupedDrawer.next_offer(), message)
+        state = replace(state, %{retained | probes: %{}})
+        report_inventory_failure(state, retained)
+    end
+  end
+
+  # Empty drawers already show the recovery instructions in the empty-state body.
+  defp report_inventory_failure(state, %{all_rows: []}), do: state
+
+  defp report_inventory_failure(state, drawer),
+    do:
+      NoticeWorkflow.publish_failure(state, "Cannot refresh remote hosts: " <> drawer.error, [],
+        id: @inventory_failure
+      )
+
+  @doc "Projects a health check only into a drawer still showing its exact endpoint."
+  @spec probe(EditorState.t(), ConnectionManager.destination(), :pending | :ready | :unavailable) ::
+          EditorState.t()
+  def probe(state, destination, phase) do
+    drawer = kept(state)
+
+    if drawer && is_nil(drawer.error) && destination in drawer.sources do
+      probes =
+        if phase == :ready,
+          do: Map.delete(drawer.probes, destination),
+          else: Map.put(drawer.probes, destination, phase)
+
+      replace(state, %{drawer | probes: probes, offer: GroupedDrawer.next_offer()})
+    else
+      state
     end
   end
 
@@ -188,8 +241,12 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
       %{status: :upgrading, name: name} ->
         NoticeWorkflow.publish(state, "Upgrade already in progress for #{name}")
 
-      %{name: name, connected?: true, package_managed?: false} ->
-        RemoteUpgrade.schedule(state, name, opts)
+      %{name: name, connected?: true, package_managed?: false, destination: row} ->
+        RemoteUpgrade.schedule(
+          state,
+          name,
+          if(row, do: Keyword.put(opts, :destination, row), else: opts)
+        )
 
       _ ->
         state
@@ -213,10 +270,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @spec open_messages(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def open_messages(%EditorState{} = state, row_id \\ 0) do
     case host_entry(state, row_id) do
-      %{connected?: true, name: name} ->
+      %{connected?: true, name: name, node: peer, destination: row} ->
         state
         |> close()
-        |> RemoteMessages.open(name)
+        |> RemoteMessages.open_on_node(name, peer, destination: row)
 
       _ ->
         state
@@ -227,10 +284,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @spec start_agent(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def start_agent(%EditorState{} = state, row_id \\ 0) do
     case host_entry(state, row_id) do
-      %{connected?: true, name: name} ->
+      %{connected?: true, name: name, destination: %{status: :connected} = row} ->
         state
         |> close()
-        |> AgentSession.start_remote_session(name)
+        |> AgentSession.start_remote_session(name, row)
 
       %{name: name} ->
         NoticeWorkflow.publish(state, "Upgrade #{name} before starting a remote agent session")
@@ -444,8 +501,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
           EditorState.t()
   defp schedule_status_checks(state, nodes) do
     Enum.reduce(nodes, state, fn
-      %{name: server_name, node: remote_node, status: :connected}, acc ->
-        RemoteStatusCheck.schedule(acc, server_name, remote_node)
+      %{status: :connected} = row, acc ->
+        RemoteStatusCheck.schedule_destination(acc, row)
 
       _other, acc ->
         acc
@@ -454,7 +511,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   defp host_entry(state, row_id) do
     case shown(state) do
-      %HostsDrawer{conversation: nil} -> target_entry(state, row_id)
+      %HostsDrawer{conversation: nil, lookup: nil, error: nil} -> target_entry(state, row_id)
       _ -> nil
     end
   end

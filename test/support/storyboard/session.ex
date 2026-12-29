@@ -69,6 +69,7 @@ defmodule Minga.Test.Storyboard.Session do
           home_window: pos_integer(),
           parser: GenServer.server() | nil,
           staged: pid() | nil,
+          remote_scene: Minga.Test.Storyboard.RemoteScene.t(),
           path: [String.t()]
         }
 
@@ -82,6 +83,7 @@ defmodule Minga.Test.Storyboard.Session do
     :parser,
     :peek_parent,
     :staged,
+    :remote_scene,
     children: [],
     path: []
   ]
@@ -322,6 +324,10 @@ defmodule Minga.Test.Storyboard.Session do
     end
 
     seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
+
+    {scene, scene_children} =
+      Minga.Test.Storyboard.RemoteScene.seed(ctx, root, opts[:remote_scene])
+
     install_git_status(ctx, root, Keyword.get(opts, :git_status))
 
     {launcher, peek_parent} =
@@ -342,8 +348,10 @@ defmodule Minga.Test.Storyboard.Session do
       parser: parser,
       peek_parent: peek_parent,
       staged: staged,
+      remote_scene: scene,
       children:
         relay ++
+          scene_children ++
           host_children ++
           option_children ++
           project_children ++
@@ -2403,6 +2411,33 @@ defmodule Minga.Test.Storyboard.Session do
   # A saved session for the project: the file in a vertical split, with its cursor where the default start leaves it.
   defp fixture_hosts(nil, _root), do: {[], []}
 
+  defp fixture_hosts({:hosts, phase}, _root) do
+    child = {:storyboard_hosts, make_ref()}
+    reads = :atomics.new(1, [])
+
+    studio = %{
+      name: "studio",
+      node: :"minga@studio.example",
+      cookie: :storyboard_private_cookie_0123456789
+    }
+
+    load = fn ->
+      cond do
+        phase in [:refreshing, :stale] and :atomics.add_get(reads, 1, 1) == 1 -> {:ok, [studio]}
+        phase in [:pending, :refreshing] -> Process.sleep(:infinity)
+        true -> {:error, :timeout}
+      end
+    end
+
+    manager =
+      ExUnit.Callbacks.start_supervised!(
+        {Minga.Distribution.ConnectionManager, name: nil, load_fun: load, timeout: 60_000},
+        id: child
+      )
+
+    {[connection_manager: manager], [child]}
+  end
+
   defp fixture_hosts(names, root) do
     child = {:storyboard_hosts, make_ref()}
     path = Path.join(root, ".storyboard-servers.exs")
@@ -3111,28 +3146,38 @@ defmodule Minga.Test.Storyboard.Session do
         state = await_parser_command!(ctx, state)
         state = if action_pending?(ctx), do: await_action!(ctx), else: state
         state = await_answered_approval!(ctx, state, approval)
-        await_sent_messages!(ctx, state, mark)
+        state = await_sent_messages!(ctx, state, mark)
+        await_host_read(session, state)
       end)
 
-    if match?(
-         %{loading?: true},
-         MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(EditorCase.editor_state(ctx))
-       ) do
-      EditorCase.wait_until(
-        ctx,
-        &(not match?(
-            %{loading?: true},
-            MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(&1)
-          )),
-        message: "expected Remote Hosts to settle"
-      )
-    end
-
+    Minga.Test.Storyboard.RemoteScene.deliver(ctx, session.remote_scene)
     await_picker_fetch!(ctx)
     await_queue_edit!(ctx)
     await_peek_reader!(ctx)
     await_keep!(ctx)
     session
+  end
+
+  defp await_host_read(session, state) do
+    case {session.remote_scene, MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(state)} do
+      {{:hosts, :pending}, _} ->
+        state
+
+      {{:hosts, :refreshing}, %{all_rows: [_ | _]}} ->
+        state
+
+      {_, %{lookup: request}} when is_integer(request) ->
+        EditorCase.wait_until(
+          session.ctx,
+          &match?(%{lookup: nil}, MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(&1)),
+          message: "expected Remote Hosts to settle"
+        )
+
+        EditorCase.editor_state(session.ctx)
+
+      _ ->
+        state
+    end
   end
 
   @doc "Pastes setup text through the frontend input path without adding keys to a grid-only drive."
@@ -3892,6 +3937,7 @@ defmodule Minga.Test.Storyboard.Session do
         %__MODULE__{ctx: ctx, child_id: child_id, children: children, peek_parent: peek} = session
       ) do
     stop_peek_fixture(peek)
+    Minga.Test.Storyboard.RemoteScene.stop(session.remote_scene)
 
     # The editor opened its files itself, under the global buffer supervisor; they go with the session, so the next
     # session on the same project directory opens fresh buffers. So does the start file's staged buffer.

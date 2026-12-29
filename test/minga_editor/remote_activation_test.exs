@@ -27,6 +27,39 @@ defmodule MingaEditor.RemoteActivationTest do
              wait_for_drawer(editor).rows
   end
 
+  @tag :tmp_dir
+  test "a malformed refresh keeps the last row and shows safe repair instructions until recovery",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "servers.exs")
+    :ok = Minga.Distribution.Config.upsert(path, @host)
+    manager = start_supervised!({ConnectionManager, name: nil, config_path: path})
+    editor = start_editor("", connection_manager: manager, rendering: :disabled)
+    send_keys_sync(editor, "<Space>ah")
+    assert [%{name: "build"}] = wait_for_drawer(editor).rows
+
+    File.write!(path, "[untrusted_registry_value()]")
+    send_keys_sync(editor, "R")
+    assert [%{name: "build", actions: []}] = wait_for_drawer(editor).rows
+    assert %{body: message} = registry_error(editor)
+    assert message =~ "Invalid servers.exs"
+    assert message =~ "minga remote setup"
+    refute message =~ "untrusted_registry_value"
+    refute message =~ Atom.to_string(@host.cookie)
+
+    File.write!(path, "[]")
+    send_keys_sync(editor, "R")
+    assert %{rows: [], error: nil} = wait_for_drawer(editor)
+    refute registry_error(editor)
+  end
+
+  defp registry_error(ctx) do
+    state = Minga.Test.Call.state(ctx.editor)
+
+    state.feedback.notifications
+    |> MingaEditor.UI.NotificationCenter.list()
+    |> Enum.find(&(&1.title == "Cannot refresh remote hosts"))
+  end
+
   for endpoint <- [nil, "previous@remote.example"] do
     @tag :tmp_dir
     test "#{inspect(endpoint)} is not consent to dial a reused alias", %{tmp_dir: dir} do
@@ -91,6 +124,7 @@ defmodule MingaEditor.RemoteActivationTest do
       reopened = Minga.Test.Call.state(editor.editor)
       assert MingaEditor.State.Conversations.focused_id(reopened) == "my-session"
       remote = RemoteHosts.disconnected(reopened)
+      assert MingaEditor.Agent.WorkspaceStatus.focused_title(reopened) == "my-session · build"
       assert remote.endpoint == unquote(endpoint)
       assert remote.last_seen_event_id == 45
       refute_received :read_registry
@@ -118,11 +152,49 @@ defmodule MingaEditor.RemoteActivationTest do
         )
 
       assert pane in Minga.Session.Layout.panes(Capture.snapshot(failed).layout)
+
+      for action <- [:open_send, :open_remove] do
+        pending = apply(MingaEditor.Commands.RemoteCredentials, action, [reopened])
+        assert_receive {:remote_hosts, {:credentials, ^manager, _} = lookup, result}
+        selected = RemoteHosts.receive_result(pending, lookup, result)
+
+        assert {:picker,
+                %{
+                  picker_ui: %{
+                    source: MingaEditor.UI.Picker.RemoteServerSource,
+                    context: %{destinations: [%{node: :"build@remote.example"}]}
+                  }
+                }} = selected.shell_runtime.state.modal
+      end
+
+      checked = MingaEditor.State.Conversation.RemoteSession.activation(remote, :checking)
+
+      current =
+        MingaEditor.State.Conversations.update(
+          reopened,
+          "my-session",
+          &MingaEditor.State.Conversation.set_remote_session(&1, checked)
+        )
+
+      watched = MingaEditor.Remote.Operation.watch_manager(current, manager)
+      {^manager, ref} = watched.remote.manager_monitor
+
+      replacement =
+        start_supervised!(
+          Supervisor.child_spec({ConnectionManager, name: nil, servers: [@host]},
+            id: :replacement
+          )
+        )
+
+      GenServer.stop(manager)
+      next = MingaEditor.Remote.Operation.watch_manager(watched, replacement)
+      assert %{activation: {:failed, _}} = RemoteHosts.disconnected(next)
+      assert RemoteHosts.owner_down(next, manager, ref) == next
     end
   end
 
   defp wait_for_drawer(ctx) do
-    wait_until(ctx, &match?(%{loading?: false}, HostsDrawerWorkflow.shown(&1)),
+    wait_until(ctx, &match?(%{lookup: nil}, HostsDrawerWorkflow.shown(&1)),
       message: "expected the host list"
     )
     |> HostsDrawerWorkflow.shown()

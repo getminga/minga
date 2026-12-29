@@ -701,6 +701,22 @@ exits = [
 ]
 
 [[scenario]]
+id = "start.quit.remote_save"
+journey = "start"
+title = "Saving remote changes before quitting"
+surfaces = ["minibuffer"]
+states = ["pending"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+reached_by = "Save all and quit with an unsaved remote file."
+exits = [
+  { key = "esc", click = "Cancel quit", to = "edit.plain" },
+]
+notes = "Cancel stops the quit, not a write that the server may already have received."
+
+[[scenario]]
 id = "start.quit.confirm"
 journey = "start"
 title = "Quit with unsaved files or Minga working: confirm"
@@ -2644,6 +2660,79 @@ exits = [
 notes = "One scout and a batch of four share the parent transcript with an ordinary file read. The scout row names its assignment instead of its setup prompt. The batch row shows how many have reported and opens the first child. Narrow chat and inspection panes keep role, state, sibling position, and Close visible. The peek separates Brief, So far, Result, and Message this subagent. Page Up and Page Down or the wheel can scroll an overflowing Result. Return sends only in the child composer. The modeline describes the parent conversation, not a source caret."
 
 [[scenario]]
+id = "minga.hosts.pending"
+journey = "minga"
+title = "Remote Hosts: Reading remote hosts"
+surfaces = ["editor", "drawer:hosts", "modeline"]
+states = ["pending"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.hosts.empty"
+reached_by = "SPC a h. The registry has not answered yet."
+exits = [
+  { key = "q", click = "Close", to = "edit.plain" },
+  { key = "R", click = "Refresh", to = "minga.hosts.list" },
+]
+
+[[scenario]]
+id = "minga.hosts.refreshing"
+journey = "minga"
+title = "Remote Hosts: Refreshing · Last known hosts"
+surfaces = ["editor", "drawer:hosts", "modeline"]
+states = ["refreshing"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.hosts.empty"
+reached_by = "SPC a h then R. A new lookup is still pending."
+exits = [
+  { key = "q", click = "Close", to = "edit.plain" },
+  { key = "R", click = "Refresh", to = "minga.hosts.list" },
+]
+
+[[scenario]]
+id = "minga.hosts.unavailable"
+journey = "minga"
+title = "Remote Hosts: Cannot list remote hosts"
+surfaces = ["editor", "drawer:hosts", "modeline"]
+states = ["unavailable"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.hosts.empty"
+reached_by = "SPC a h. The first registry read failed."
+exits = [
+  { key = "q", click = "Close", to = "edit.plain" },
+  { key = "R", click = "Refresh", to = "minga.hosts.list" },
+]
+
+[[scenario]]
+id = "minga.hosts.stale"
+journey = "minga"
+title = "Remote Hosts: Unavailable · Last known hosts"
+surfaces = ["editor", "drawer:hosts", "modeline"]
+states = ["stale"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html", gtk = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.hosts.empty"
+reached_by = "SPC a h then R. The current registry could not be read."
+exits = [
+  { key = "q", click = "Close", to = "edit.plain" },
+  { key = "R", click = "Refresh", to = "minga.hosts.list" },
+]
+
+
+[[scenario]]
 id = "minga.hosts.list"
 journey = "minga"
 title = "Remote Hosts shows each registered destination and its connection action"
@@ -2956,6 +3045,142 @@ exits = [
   { key = "k", click = "previous row", to = "minga.session_resume" },
   { key = "↩", click = "right-click the row › Open session", to = "minga.conversation" },
   { key = "esc", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.pending"
+journey = "minga"
+title = "Remote sessions: checking"
+surfaces = ["sessions_sidebar"]
+states = ["pending"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is checking."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.ready"
+journey = "minga"
+title = "Remote sessions: empty result"
+surfaces = ["sessions_sidebar"]
+states = ["ready"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is reporting no matches."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.unavailable"
+journey = "minga"
+title = "Remote sessions: unavailable"
+surfaces = ["sessions_sidebar"]
+states = ["unavailable"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is unavailable."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.stale"
+journey = "minga"
+title = "Remote sessions: last known"
+surfaces = ["sessions_sidebar"]
+states = ["stale"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is showing its previous results."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.pending"
+journey = "minga"
+title = "Remote files: checking"
+surfaces = ["picker"]
+states = ["pending"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is checking."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.ready"
+journey = "minga"
+title = "Remote files: empty result"
+surfaces = ["picker"]
+states = ["ready"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is reporting no matches."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.unavailable"
+journey = "minga"
+title = "Remote files: unavailable"
+surfaces = ["picker"]
+states = ["unavailable"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is unavailable."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.stale"
+journey = "minga"
+title = "Remote files: last known"
+surfaces = ["picker"]
+states = ["stale"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is showing its previous results."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
 ]
 
 [[scenario]]

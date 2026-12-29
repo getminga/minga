@@ -1474,8 +1474,34 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec do_restart_agent_provider(state(), pid()) :: state()
+  defp do_restart_agent_provider(state, session) when node(session) != node() do
+    MingaEditor.Remote.Operation.session(
+      state,
+      session,
+      __MODULE__,
+      session,
+      fn ->
+        Session.restart_provider(session)
+      end,
+      key: {:restart, session}
+    )
+  end
+
   defp do_restart_agent_provider(state, session) do
-    case Session.restart_provider(session) do
+    restart_result(state, Session.restart_provider(session))
+  catch
+    :exit, _ -> NoticeWorkflow.publish(state, "Agent restart failed")
+  end
+
+  @spec remote_result(state(), pid(), term()) :: state()
+  def remote_result(state, session, result) do
+    if MingaEditor.State.Conversations.session(state) == session,
+      do: restart_result(state, result),
+      else: state
+  end
+
+  defp restart_result(state, result) do
+    case result do
       :ok ->
         NoticeWorkflow.publish(
           state,
@@ -1488,9 +1514,6 @@ defmodule MingaEditor.Commands.Agent do
           "Agent restart failed: #{inspect(reason)}"
         )
     end
-  catch
-    :exit, _ ->
-      NoticeWorkflow.publish(state, "Agent restart failed")
   end
 
   @doc """

@@ -368,7 +368,7 @@ public struct AgentChatView: View {
                 if let reason = lifecycleReason, !reason.isEmpty {
                     Text(reason)
                         .font(Typography.font(.body))
-                        .foregroundStyle(theme.agentSecondaryFg)
+                        .foregroundStyle(disconnected ? theme.agentTextFg : theme.agentSecondaryFg)
                 }
                 if let remedy = lifecycleRemedy {
                     HStack(spacing: Spacing.sm) {
@@ -404,7 +404,7 @@ public struct AgentChatView: View {
         .frame(maxWidth: disconnected ? 640 : nil, alignment: .leading)
         .background {
             if disconnected {
-                card.fill(theme.roleColor(.surfaceRaised))
+                card.fill(theme.roleColor(.surfaceBar))
                     .overlay(card.strokeBorder(theme.roleColor(.border).opacity(0.55), lineWidth: Spacing.pixel))
             }
         }

@@ -571,7 +571,118 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @doc "Every `minga` entry."
   @spec entries() :: [Entry.t()]
   def entries do
-    paste_entries() ++ image_entries() ++ other_entries()
+    remote_entries() ++ paste_entries() ++ image_entries() ++ other_entries()
+  end
+
+  defp remote_entries do
+    sessions =
+      for {phase, text} <- [
+            pending: "checking…",
+            ready: "no active sessions",
+            unavailable: "unavailable",
+            stale: "last known sessions"
+          ] do
+        message = "studio: " <> text
+
+        Entry.built("minga.remote_sessions.#{phase}",
+          start: [tasks: @sidebar_tasks, remote_scene: {:sessions, phase}],
+          reach: "1 SPC a l",
+          click_reach: [{:gui_action, {:empty_state_activate, "recent-1"}} | @sessions_click],
+          recognize: fn model ->
+            match?(%{banner: %{message: ^message}}, Model.sessions_sidebar(model))
+          end,
+          checks: [
+            Check.new(
+              "Sessions keeps the local work visible and identifies the remote result",
+              fn model ->
+                sidebar = Model.sessions_sidebar(model)
+                assert sidebar.focused?
+                assert sidebar.banner.message == message
+                assert Enum.any?(sidebar.rows, &(&1.title == @waiting_goal))
+
+                assert Enum.any?(sidebar.rows, &(&1.title == "Review search indexing")) ==
+                         (phase == :stale)
+
+                model
+              end
+            )
+          ]
+        )
+      end
+
+    files =
+      for {phase, empty} <- [
+            pending: "Checking studio…",
+            ready: "No files on studio",
+            unavailable: "studio is unavailable",
+            stale: nil
+          ] do
+        Entry.built("minga.remote_files.#{phase}",
+          start: [remote_scene: {:files, phase}],
+          reach: "1 SPC f o",
+          recognize: fn model ->
+            model.picker_title == "Remote files" and Model.picker_empty_title(model) == empty
+          end,
+          checks: [
+            Check.new(
+              "Remote files distinguishes last known paths from a completed empty search",
+              fn model ->
+                assert model.picker_title == "Remote files"
+
+                if phase == :stale do
+                  assert [first, second] = model.ui.picker.items
+                  assert first.status == "Last known"
+                  assert second.status == "Last known"
+                else
+                  assert Model.picker_empty_title(model) == empty
+                end
+
+                model
+              end
+            )
+          ]
+        )
+      end
+
+    hosts =
+      for {phase, status, subtitle} <- [
+            {:pending, :loading, "Reading remote hosts"},
+            {:unavailable, :error, ""},
+            {:refreshing, :working, "Refreshing · Last known hosts"},
+            {:stale, :error, "Unavailable · Last known hosts"}
+          ] do
+        retained? = phase in [:refreshing, :stale]
+
+        Entry.built("minga.hosts.#{phase}",
+          start: [remote_hosts: {:hosts, phase}, remote_scene: {:hosts, phase}],
+          reach: if(retained?, do: "1 SPC a h R", else: "1 SPC a h"),
+          recognize:
+            &match?(
+              %{title: "Remote Hosts", status: ^status, subtitle: ^subtitle},
+              Model.extensions_drawer(&1)
+            ),
+          checks: [
+            Check.new("The registry state is explicit and old rows cannot connect", fn model ->
+              drawer = Model.extensions_drawer(model)
+              assert drawer.focused?
+              assert drawer.subtitle == subtitle
+
+              if retained? do
+                assert [%{title: "studio", actions: []}] = drawer.rows
+              else
+                assert drawer.rows == []
+              end
+
+              if phase == :unavailable,
+                do: assert(drawer.empty.title == "Cannot list remote hosts")
+
+              model
+            end)
+          ]
+        )
+      end
+
+    sessions ++ files ++ hosts
   end
 
   # Collapsed paste drafts can sit alongside an image marker, so recognize them before image_entries/0.

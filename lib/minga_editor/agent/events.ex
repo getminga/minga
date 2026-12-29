@@ -96,16 +96,23 @@ defmodule MingaEditor.Agent.Events do
 
   def dispatch(
         %EditorState{} = state,
-        _session_pid,
+        session_pid,
         {:file_changed, path, before_content, after_content, tool_call_id, tool_name}
       ) do
-    FileEventWorkflow.changed(state, %FileChange{
-      path: path,
-      before_content: before_content,
-      after_content: after_content,
-      tool_call_id: tool_call_id,
-      tool_name: tool_name
-    })
+    driver = MingaEditor.Remote.SessionClient.driver(state, session_pid)
+    source = MingaEditor.Remote.SessionClient.target(driver, session_pid)
+
+    FileEventWorkflow.changed(
+      state,
+      %FileChange{
+        path: path,
+        before_content: before_content,
+        after_content: after_content,
+        tool_call_id: tool_call_id,
+        tool_name: tool_name
+      },
+      source
+    )
   end
 
   def dispatch(%EditorState{} = state, session_pid, {:approval_pending, approval} = msg),

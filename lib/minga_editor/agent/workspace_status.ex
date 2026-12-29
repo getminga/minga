@@ -102,13 +102,16 @@ defmodule MingaEditor.Agent.WorkspaceStatus do
         title
 
       _other ->
-        failed_conversation_title(state, id)
+        fallback_conversation_title(state, id)
     end
   end
 
-  @spec failed_conversation_title(EditorState.t(), Conversation.id()) :: String.t() | nil
-  defp failed_conversation_title(state, id) do
+  @spec fallback_conversation_title(EditorState.t(), Conversation.id()) :: String.t() | nil
+  defp fallback_conversation_title(state, id) do
     case Conversations.fetch(state, id) do
+      {:ok, %Conversation{remote_session: %{session_id: session, server_name: server}}} ->
+        "#{session} · #{server}"
+
       {:ok,
        %Conversation{
          ui: %UIState{

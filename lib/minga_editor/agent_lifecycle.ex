@@ -35,11 +35,27 @@ defmodule MingaEditor.AgentLifecycle do
   @doc "Rebuilds the active agent presentation from its authoritative session snapshot."
   @spec rebuild_agent_from_session(state(), pid()) :: state()
 
+  def rebuild_agent_from_session(state, session)
+      when is_pid(session) and node(session) != node() do
+    MingaEditor.Remote.Operation.session(state, session, __MODULE__, session, fn ->
+      safe_editor_snapshot(session)
+    end)
+  end
+
   def rebuild_agent_from_session(state, session_pid) when is_pid(session_pid) do
     case safe_editor_snapshot(session_pid) do
       nil -> install_unavailable_chat(state)
       snapshot -> apply_session_snapshot(state, session_pid, snapshot)
     end
+  end
+
+  @behaviour MingaEditor.Remote.Operation
+  @impl true
+  @spec remote_result(state(), pid(), term()) :: state()
+  def remote_result(state, session, snapshot) do
+    if MingaEditor.State.Conversations.session(state) == session and is_map(snapshot),
+      do: apply_session_snapshot(state, session, snapshot),
+      else: state
   end
 
   @spec install_unavailable_chat(state()) :: state()
@@ -157,18 +173,12 @@ defmodule MingaEditor.AgentLifecycle do
     end
   end
 
-  # A local Session answers in the Editor's mailbox; the Editor never waits on it
-  # (`MingaEditor.Agent.TranscriptSync`).
-  @spec sync_session_transcript(state(), pid(), :refresh | :messages_changed) :: state()
-  defp sync_session_transcript(state, session, _trigger)
-       when is_pid(session) and node(session) == node(),
-       do: MingaEditor.Agent.TranscriptSync.request(state, session)
+  defp sync_session_transcript(state, session, _trigger),
+    do: MingaEditor.Agent.TranscriptSync.request(state, session)
 
-  defp sync_session_transcript(state, session, _trigger) when is_pid(session) do
-    # minga:allow-blocking — Editor, remote sessions only; one atomic snapshot including the live request boundary
-    {live_from, {:replace, _outcome, snapshot, _files}} =
-      AgentSession.editor_transcript(session, :snapshot)
-
+  @doc "Installs the active driver's atomic snapshot including its live request boundary."
+  @spec install_remote_transcript(state(), AgentSession.editor_transcript_snapshot()) :: state()
+  def install_remote_transcript(state, {live_from, {:replace, _outcome, snapshot, _files}}) do
     projection =
       TranscriptProjection.refresh_remote(
         state.workspace.agent_ui.panel.transcript,
@@ -179,8 +189,6 @@ defmodule MingaEditor.AgentLifecycle do
       )
 
     install_projection(state, projection, :keep)
-  catch
-    :exit, _ -> state
   end
 
   @doc "Installs an ordered Session arrival without querying that Session again."

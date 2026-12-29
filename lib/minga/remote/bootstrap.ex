@@ -164,19 +164,35 @@ defmodule Minga.Remote.Bootstrap do
     config_path = Keyword.get(opts, :config_path)
 
     with {:ok, target} <- Target.resolve(target_input, config_path),
+         :ok <- check_destination(target, opts),
          {:ok, probe} <- probe_host(target, opts),
          :ok <- validate_upgrade_ownership(probe, target.server_entry),
          {:ok, grant} <- upgrade_grant(target, opts),
+         :ok <- check_destination(target, opts),
          {:ok, private_ip} <- resolve_upgrade_ip(target, probe, opts),
          {:ok, release} <- ReleaseResolver.resolve(probe, opts),
          :ok <- validate_grant(grant, target, opts),
-         {:ok, handshake} <- run_bootstrap(target, probe, release, private_ip, :upgrade, opts),
+         {:ok, handshake} <-
+           run_bootstrap(
+             target,
+             probe,
+             release,
+             private_ip,
+             :upgrade,
+             Keyword.put(opts, :upgrade_grant, grant)
+           ),
          :ok <- validate_grant(grant, target, opts),
          {:ok, drained?} <- drain_before_restart(target, handshake, opts),
+         :ok <- check_entry(target, opts),
+         :ok <- upgrade_consent(grant),
          :ok <- start_upgrade(target, probe.os, grant, opts),
-         server_name = target.server_name,
+         server_name =
+           if(target.server_entry, do: target.server_entry.name, else: target.server_name),
          entry = %{name: server_name, node: handshake.node, cookie: handshake.cookie},
-         :ok <- upsert_server_entry(config_path, entry) do
+         :ok <-
+           Config.replace(config_path, target.server_entry, entry, fn ->
+             upgrade_consent(grant)
+           end) do
       {:ok,
        %{
          server_name: server_name,
@@ -387,7 +403,8 @@ defmodule Minga.Remote.Bootstrap do
           nil
       end
 
-    resolve_private_ip(%{probe | private_ip: probe.private_ip || configured_ip}, opts)
+    # Upgrade replaces the release, not the service's configured bind address.
+    resolve_private_ip(%{probe | private_ip: configured_ip || probe.private_ip}, opts)
   end
 
   @spec run_bootstrap(
@@ -452,7 +469,9 @@ defmodule Minga.Remote.Bootstrap do
   defp fallback_to_local_stream(target, probe, release, private_ip, mode, opts) do
     with {:ok, archive_path} <- ReleaseResolver.download_local(release.url, release.sha256, opts) do
       try do
-        run_streamed_bootstrap(target, probe, release, archive_path, private_ip, mode, opts)
+        with :ok <- validate_grant(opts[:upgrade_grant], target, opts) do
+          run_streamed_bootstrap(target, probe, release, archive_path, private_ip, mode, opts)
+        end
       after
         File.rm(archive_path)
       end
@@ -645,6 +664,19 @@ defmodule Minga.Remote.Bootstrap do
 
   defp terminal?(opts), do: opts[:terminal] == true or Keyword.has_key?(opts, :connect_fun)
 
+  defp check_destination(target, opts) do
+    case Keyword.fetch(opts, :destination) do
+      :error ->
+        :ok
+
+      {:ok, row} when is_map(row) and is_map(target.server_entry) ->
+        ConnectionManager.verify(row, target.server_entry)
+
+      _ ->
+        {:error, :not_authorized}
+    end
+  end
+
   defp upgrade_grant(target, opts) do
     cond do
       terminal?(opts) -> {:ok, :terminal}
@@ -653,13 +685,24 @@ defmodule Minga.Remote.Bootstrap do
     end
   end
 
-  defp validate_grant(:terminal, _, _), do: :ok
+  defp upgrade_consent(:terminal), do: :ok
+  defp upgrade_consent(grant), do: ConnectionManager.upgrade_consent(grant)
+
+  defp check_entry(%Target{server_entry: expected, server_name: name}, opts) do
+    case Target.resolve(name, opts[:config_path]) do
+      {:ok, %Target{server_entry: ^expected}} -> :ok
+      _ -> {:error, :not_authorized}
+    end
+  end
+
+  # Setup has no upgrade grant. The fallback may have spent minutes downloading
+  # locally; authorize the upload separately from the first staging attempt.
+  defp validate_grant(nil, _, _), do: :ok
+  defp validate_grant(:terminal, target, opts), do: check_entry(target, opts)
 
   defp validate_grant(grant, target, opts) do
-    entry = target.server_entry
-
-    with {:ok, %Target{server_entry: ^entry}} <- Target.resolve(entry.name, opts[:config_path]),
-         {:ok, ^grant} <- ConnectionManager.grant(entry) do
+    with :ok <- check_entry(target, opts),
+         {:ok, ^grant} <- ConnectionManager.grant(target.server_entry) do
       if grant.node in Node.list(:connected), do: :ok, else: {:error, :not_authorized}
     else
       _ -> {:error, :not_authorized}

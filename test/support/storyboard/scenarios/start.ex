@@ -791,6 +791,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           )
         ]
       ),
+      Entry.built("start.quit.remote_save",
+        start: [remote_scene: :saving],
+        reach: "1 SPC q q s",
+        recognize: &(&1.minibuffer_prompt == "Saving remote changes…"),
+        checks: [
+          Check.new("only Cancel quit is available until the write is acknowledged", fn model ->
+            assert model.minibuffer_prompt == "Saving remote changes…"
+            assert [%{id: "Cancel quit", annotation: "esc"}] = model.ui.minibuffer.candidates
+            model
+          end)
+        ]
+      ),
       Entry.built("start.quit.confirm",
         # Open the recent file, leave it unsaved, then quit.
         reach: "1 x SPC q q",

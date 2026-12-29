@@ -116,6 +116,7 @@ defmodule MingaEditor.Commands do
     :restart_editor,
     :save,
     :save_quit,
+    :save_all,
     :save_quit_all,
     :split_horizontal,
     :split_vertical,
@@ -612,6 +613,10 @@ defmodule MingaEditor.Commands do
 
   def execute(state, {:remote_messages, server_name}) when is_binary(server_name) do
     RemoteMessages.open(state, server_name)
+  end
+
+  def execute(state, {:remote_upgrade, {server_name, row}}) when is_binary(server_name) do
+    RemoteUpgrade.schedule(state, server_name, destination: row)
   end
 
   def execute(state, {:remote_upgrade, server_name}) when is_binary(server_name) do

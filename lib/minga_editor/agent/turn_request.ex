@@ -7,13 +7,13 @@ defmodule MingaEditor.Agent.TurnRequest do
   A send belongs to the composer it was pressed in. While it is out, that composer counts the pressed text as taken (`MingaEditor.Agent.DraftWorkflow.begin_send/3`), so a second press never sends the same text again. The answer is applied to that conversation's composer whether or not it is still in front; `MingaEditor.Commands.Agent.settle_turn_request/3` says what each answer means. A send that never got an answer keeps its text.
   """
 
+  alias Minga.Distribution.Work
   alias MingaAgent.Session
   alias MingaAgent.Session.TurnExecution
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.Commands.Agent, as: AgentCommands
-  alias MingaEditor.EffectScheduler
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -26,7 +26,7 @@ defmodule MingaEditor.Agent.TurnRequest do
 
   @typedoc "How the answer comes back: a local Session's reply, or a worker asking a Session on another node. `:unsent` until the request has started."
   @type transport ::
-          {:request, :gen_server.request_id()} | {:worker, pid(), reference()} | :unsent
+          {:request, :gen_server.request_id()} | {:worker, reference()} | :unsent
 
   @typedoc "What the Session answered, or `:session_down` when it exited or could not be asked."
   @type answer :: term() | :session_down
@@ -192,16 +192,18 @@ defmodule MingaEditor.Agent.TurnRequest do
   end
 
   defp answer(
-         %__MODULE__{token: token, transport: {:worker, _worker, monitor}},
-         {:turn_request_result, token, reply}
+         %__MODULE__{token: token, transport: {:worker, ref}},
+         {:remote_result, ref, {:turn, token}, reply}
        ) do
-    Process.demonitor(monitor, [:flush])
-    {:answer, reply}
+    case Work.accept(ref, reply) do
+      {:error, :disconnected} -> {:answer, :session_down}
+      result -> {:answer, result}
+    end
   end
 
   defp answer(
-         %__MODULE__{transport: {:worker, worker, monitor}},
-         {:DOWN, monitor, :process, worker, _reason}
+         %__MODULE__{token: token, transport: {:worker, ref}},
+         {{:remote_failed, {:turn, token}}, ref, :process, _, _reason}
        ),
        do: {:answer, :session_down}
 
@@ -229,15 +231,13 @@ defmodule MingaEditor.Agent.TurnRequest do
 
   defp start(%EditorState{effect_scheduler: nil}, _token, _session, _work), do: :error
 
-  defp start(%EditorState{effect_scheduler: scheduler} = state, token, session, work) do
-    editor = self()
-
+  defp start(%EditorState{} = state, token, session, work) do
     driver = SessionClient.driver(state, session)
 
-    case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), fn ->
-           send(editor, {:turn_request_result, token, ask_remote(session, work, driver)})
+    case Work.start(SessionClient.target(driver, session), {:turn, token}, fn ->
+           ask_remote(session, work, driver)
          end) do
-      {:ok, worker} -> {:ok, {:worker, worker, Process.monitor(worker)}}
+      {:ok, ref} -> {:ok, {:worker, ref}}
       _not_started -> :error
     end
   catch

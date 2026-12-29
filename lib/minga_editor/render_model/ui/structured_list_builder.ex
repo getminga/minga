@@ -638,9 +638,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     {total, upgrade_required, connected} = HostsDrawer.counts(drawer)
     {status, status_label, subtitle} = hosts_summary(drawer, total, upgrade_required, connected)
 
-    selected_id = HostsDrawer.selected_id(drawer)
+    selected_id = if drawer.query_active?, do: 0, else: HostsDrawer.selected_id(drawer)
 
-    rows = Enum.map(drawer.rows, &host_row(drawer, &1))
+    shortcuts? = focused? and not drawer.query_active?
+    rows = Enum.map(drawer.rows, &host_row(drawer, &1, shortcuts?))
+    controls = hosts_controls(drawer, total, upgrade_required, connected)
 
     %StructuredList{
       surface_id: :install_output,
@@ -666,22 +668,64 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       subtitle: subtitle,
       footer_caption: "",
       hints: if(focused?, do: hosts_hints(drawer, rows, selected_id), else: []),
-      controls: hosts_controls(drawer, total, upgrade_required, connected),
+      controls: shortcut_labels(controls, shortcuts?),
       banner: nil,
-      empty: hosts_empty(drawer, total),
+      empty: hosts_empty(drawer, total) |> empty_shortcuts(shortcuts?),
       first_retained_id: 0,
       rows: rows
     }
   end
 
-  defp host_row(drawer, entry) do
-    drawer_row(entry, fn {label, verb} ->
-      key = if cp = HostsDrawer.connection_key(verb), do: <<cp>>, else: ""
-      row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), key)
-    end)
+  defp shortcut_labels(controls, true), do: controls
+  defp shortcut_labels(controls, false), do: Enum.map(controls, &%{&1 | key: ""})
+
+  defp empty_shortcuts(nil, _), do: nil
+  defp empty_shortcuts(empty, true), do: empty
+
+  defp empty_shortcuts(empty, false),
+    do: %{empty | actions: shortcut_labels(empty.actions, false)}
+
+  defp host_row(drawer, entry, shortcuts?) do
+    entry = host_probe(entry, drawer.probes[entry.destination])
+
+    row =
+      drawer_row(entry, fn {label, verb} ->
+        key = if shortcuts?, do: host_shortcut(verb), else: ""
+        row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), key)
+      end)
+
+    # These rows remain selectable via visit even if their keyboard shortcuts are hidden.
+    %{row | flags: Bitwise.bor(row.flags, StructuredList.row_actionable())}
   end
 
-  defp hosts_summary(%{loading?: true}, _, _, _), do: {:loading, "", "Reading remote hosts"}
+  defp host_shortcut("open_messages"), do: "m"
+  defp host_shortcut("start_agent"), do: "s"
+  defp host_shortcut("upgrade_host"), do: "u"
+
+  defp host_shortcut(verb) do
+    if cp = HostsDrawer.connection_key(verb), do: <<cp>>, else: ""
+  end
+
+  defp host_probe(entry, nil), do: entry
+  defp host_probe(%{status: :upgrading} = entry, _), do: entry
+
+  defp host_probe(entry, :pending),
+    do: %{entry | glyph: :working, tone: :muted, meta: "Checking status…"}
+
+  defp host_probe(entry, :unavailable) do
+    message = if entry.version, do: "Last known status", else: "Status unavailable"
+    %{entry | glyph: :failed, tone: :error, meta: "Online · " <> message}
+  end
+
+  defp hosts_summary(%{lookup: request}, 0, _, _) when is_integer(request),
+    do: {:loading, "", "Reading remote hosts"}
+
+  defp hosts_summary(%{lookup: request}, _, _, _) when is_integer(request),
+    do: {:working, "", "Refreshing · Last known hosts"}
+
+  defp hosts_summary(%{error: error}, total, _, _) when is_binary(error) and total > 0,
+    do: {:error, "", "Unavailable · Last known hosts"}
+
   defp hosts_summary(%{error: error}, _, _, _) when is_binary(error), do: {:error, "", ""}
   defp hosts_summary(_, 0, _, _), do: {:empty, "", "0 hosts"}
   defp hosts_summary(_, _, 0, _), do: {:ready, "", ""}
@@ -692,7 +736,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     {:error, label, subtitle}
   end
 
-  defp hosts_hints(%{query_active?: true}, _, _), do: []
+  defp hosts_hints(%{query_active?: true}, _, _),
+    do: [%Hint{key: "↩", label: "finish"}, %Hint{key: "esc", label: "clear"}]
+
   defp hosts_hints(_, [], _), do: []
 
   defp hosts_hints(_, rows, selected_id) do
@@ -787,9 +833,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @spec hosts_empty(HostsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil
   defp hosts_empty(%HostsDrawer{rows: [_ | _]}, _total), do: nil
 
-  defp hosts_empty(%HostsDrawer{loading?: true}, _), do: nil
+  defp hosts_empty(%HostsDrawer{lookup: request}, 0) when is_integer(request), do: nil
 
-  defp hosts_empty(%HostsDrawer{error: error}, _) when is_binary(error),
+  defp hosts_empty(%HostsDrawer{error: error}, 0) when is_binary(error),
     do: host_empty("Cannot list remote hosts", error)
 
   defp hosts_empty(%HostsDrawer{conversation: %{} = remote}, 0),

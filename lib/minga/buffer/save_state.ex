@@ -11,7 +11,7 @@ defmodule Minga.Buffer.SaveState do
   @opaque t :: %__MODULE__{
             dirty: boolean(),
             version: non_neg_integer(),
-            saved_version: non_neg_integer(),
+            saved_version: non_neg_integer() | nil,
             next_version: pos_integer(),
             mtime: integer() | nil,
             file_size: non_neg_integer() | nil,
@@ -79,11 +79,16 @@ defmodule Minga.Buffer.SaveState do
 
   @doc "Records the current version as the saved baseline."
   @spec mark_saved(t(), metadata(), String.t()) :: t()
-  def mark_saved(%__MODULE__{} = save_state, {mtime, file_size}, content) do
+  def mark_saved(%__MODULE__{} = save_state, metadata, content),
+    do: acknowledge(save_state, save_state.version, metadata, content)
+
+  @doc "Acknowledges the sent revision, not whatever happens to be current at delivery."
+  @spec acknowledge(t(), non_neg_integer(), metadata(), binary()) :: t()
+  def acknowledge(save_state, revision, {mtime, file_size}, content) do
     %{
       save_state
-      | dirty: false,
-        saved_version: save_state.version,
+      | dirty: revision != save_state.version,
+        saved_version: revision,
         mtime: mtime,
         file_size: file_size,
         file_hash: content_fingerprint(content)
@@ -148,8 +153,12 @@ defmodule Minga.Buffer.SaveState do
   def version(%__MODULE__{} = save_state), do: save_state.version
 
   @doc "Returns the saved baseline revision."
-  @spec saved_version(t()) :: non_neg_integer()
+  @spec saved_version(t()) :: non_neg_integer() | nil
   def saved_version(%__MODULE__{} = save_state), do: save_state.saved_version
+
+  @doc "A missing write receipt leaves no revision safe to quit on, even after undo."
+  @spec uncertain(t()) :: t()
+  def uncertain(state), do: %{state | dirty: true, saved_version: nil}
 
   @doc "Returns the saved file mtime."
   @spec mtime(t()) :: integer() | nil

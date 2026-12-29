@@ -1187,6 +1187,16 @@ defmodule Minga.Buffer do
   @spec replace_generated_content(t(), String.t()) :: :ok
   defdelegate replace_generated_content(server, new_content), to: BufferProcess
 
+  @doc "Publishes a batch from a remote Messages tailer only while its endpoint grant is current."
+  @spec publish_remote_messages(
+          pid(),
+          Minga.Distribution.Work.target(),
+          :replace | :append,
+          String.t()
+        ) ::
+          :ok | {:error, :disconnected}
+  defdelegate publish_remote_messages(server, target, mode, text), to: BufferProcess
+
   @doc "Accept content as the saved base revision and clear dirty state."
   @spec accept_saved_content(t(), String.t()) :: :ok
   defdelegate accept_saved_content(server, new_content), to: BufferProcess

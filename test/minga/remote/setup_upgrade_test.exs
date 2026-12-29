@@ -142,90 +142,98 @@ defmodule Minga.Remote.SetupUpgradeTest do
   end
 
   describe "Bootstrap.upgrade/2" do
-    test "stages release, drains running daemon, and restarts service", %{tmp_dir: dir} do
-      config_path = Path.join(dir, "servers.exs")
-      cookie = String.duplicate("e", 32)
-      node = :"minga_server@100.64.0.12"
+    for {host, args} <- [
+          {"devbox", ["--", "devbox"]},
+          {"alice@devbox", ["-l", "alice", "--", "devbox"]}
+        ] do
+      test "stages, drains and restarts #{host} under the original registry name", %{tmp_dir: dir} do
+        config_path = Path.join(dir, "servers.exs")
+        cookie = String.duplicate("e", 32)
+        node = :"minga_server@100.64.0.12"
 
-      :ok =
-        Config.upsert(config_path, %{name: "devbox", node: node, cookie: String.to_atom(cookie)})
+        :ok =
+          Config.upsert(config_path, %{name: "devbox", node: node, cookie: String.to_atom(cookie)})
 
-      sha = String.duplicate("f", 64)
+        sha = String.duplicate("f", 64)
 
-      release_json =
-        JSON.encode!([
-          %{
-            "tag_name" => "v0.1.0-dev.3450",
-            "draft" => false,
-            "assets" => [
-              %{
-                "name" => "minga_0.1.0-dev.3450_linux_x86_64.tar.gz",
-                "browser_download_url" => "https://example.com/minga.tar.gz",
-                "digest" => "sha256:#{sha}"
-              }
-            ]
-          }
-        ])
+        release_json =
+          JSON.encode!([
+            %{
+              "tag_name" => "v0.1.0-dev.3450",
+              "draft" => false,
+              "assets" => [
+                %{
+                  "name" => "minga_0.1.0-dev.3450_linux_x86_64.tar.gz",
+                  "browser_download_url" => "https://example.com/minga.tar.gz",
+                  "digest" => "sha256:#{sha}"
+                }
+              ]
+            }
+          ])
 
-      test_pid = self()
+        test_pid = self()
 
-      ssh_fun = fn _args, script, _stdin ->
-        cond do
-          script =~ "os_raw=$(uname -s)" ->
-            {"""
-             os=linux
-             arch=x86_64
-             libc=glibc
-             private_ip=100.64.0.12
-             home=/home/alice
-             data_dir=/home/alice/.local/share/minga
-             config_dir=/home/alice/.config/minga
-             state_dir=/home/alice/.local/state/minga
-             service_exec=/home/alice/.local/share/minga/server/current/launchers/minga
-             service_target=tarball
-             """, 0}
+        ssh_fun = fn actual, script, _stdin ->
+          assert actual == unquote(args)
 
-          script =~ "systemctl --user restart minga-headless.service" ->
-            send(test_pid, :restarted_service)
-            {"", 0}
+          cond do
+            script =~ "os_raw=$(uname -s)" ->
+              {"""
+               os=linux
+               arch=x86_64
+               libc=glibc
+               private_ip=100.64.0.12
+               home=/home/alice
+               data_dir=/home/alice/.local/share/minga
+               config_dir=/home/alice/.config/minga
+               state_dir=/home/alice/.local/state/minga
+               service_exec=/home/alice/.local/share/minga/server/current/launchers/minga
+               service_target=tarball
+               """, 0}
 
-          true ->
-            send(test_pid, :staged_release)
+            script =~ "systemctl --user restart minga-headless.service" ->
+              send(test_pid, :restarted_service)
+              {"", 0}
 
-            {~s({"node":"minga_server@100.64.0.12","cookie":"#{cookie}","version":"0.1.0-dev.3450","remote_api_version":1}\n),
-             0}
+            true ->
+              send(test_pid, :staged_release)
+
+              {~s({"node":"minga_server@100.64.0.12","cookie":"#{cookie}","version":"0.1.0-dev.3450","remote_api_version":1}\n),
+               0}
+          end
         end
+
+        assert {:error, :not_authorized} =
+                 Bootstrap.upgrade(unquote(host),
+                   config_path: config_path,
+                   http_get: fn _url -> {:ok, release_json} end,
+                   ssh_fun: ssh_fun
+                 )
+
+        refute_received :staged_release
+        refute_received :restarted_service
+
+        assert {:ok, %{server_name: "devbox", drained?: true, version: "0.1.0-dev.3450"}} =
+                 Bootstrap.upgrade(unquote(host),
+                   config_path: config_path,
+                   now?: true,
+                   http_get: fn _url -> {:ok, release_json} end,
+                   ssh_fun: ssh_fun,
+                   set_cookie_fun: fn _n, _c -> true end,
+                   connect_fun: fn _n -> true end,
+                   monitor_fun: fn _n, _f -> true end,
+                   drain_fun: fn ^node, opts ->
+                     send(test_pid, {:drained, opts})
+                     {:ok, %{draining?: true, mode: :now}}
+                   end,
+                   skip_nodedown_wait: true
+                 )
+
+        assert_received :staged_release
+        assert_received {:drained, [now?: true]}
+        assert_received :restarted_service
+        assert {:ok, [%{name: "devbox", node: ^node}]} = Config.load(config_path)
       end
-
-      assert {:error, :not_authorized} =
-               Bootstrap.upgrade("devbox",
-                 config_path: config_path,
-                 http_get: fn _url -> {:ok, release_json} end,
-                 ssh_fun: ssh_fun
-               )
-
-      refute_received :staged_release
-      refute_received :restarted_service
-
-      assert {:ok, %{drained?: true, version: "0.1.0-dev.3450"}} =
-               Bootstrap.upgrade("devbox",
-                 config_path: config_path,
-                 now?: true,
-                 http_get: fn _url -> {:ok, release_json} end,
-                 ssh_fun: ssh_fun,
-                 set_cookie_fun: fn _n, _c -> true end,
-                 connect_fun: fn _n -> true end,
-                 monitor_fun: fn _n, _f -> true end,
-                 drain_fun: fn ^node, opts ->
-                   send(test_pid, {:drained, opts})
-                   {:ok, %{draining?: true, mode: :now}}
-                 end,
-                 skip_nodedown_wait: true
-               )
-
-      assert_received :staged_release
-      assert_received {:drained, [now?: true]}
-      assert_received :restarted_service
     end
   end
 

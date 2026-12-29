@@ -11,6 +11,14 @@ defmodule MingaEditor.Remote.HostDriftTest do
   alias MingaEditor.Effect.Request
   alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.Remote.HostDrift
+  alias Minga.Distribution.ConnectionManager
+  alias MingaEditor.Remote.Operation
+
+  defmodule UpgradeTransport do
+    @spec upgrade(String.t(), keyword()) :: {:ok, map()}
+    def upgrade(_, _), do: {:ok, %{version: "0.2.0"}}
+  end
+
   alias MingaEditor.State.Feedback
   alias MingaEditor.StatusBar.Data
   alias MingaEditor.UI.NotificationCenter
@@ -41,7 +49,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
     note = NotificationCenter.find(updated.feedback.notifications, note_id)
     assert note != nil
     assert note.dismissable == true
-    assert [%{dispatch: {:command, {:remote_upgrade, "dev-gpu"}}}] = note.actions
+    assert [%{dispatch: {:command, {:remote_upgrade, {"dev-gpu", nil}}}}] = note.actions
 
     # Quiet modeline even while optional version drift notification is active.
     refute Enum.any?(modeline_left_segments(updated), &(&1.id == :problem))
@@ -122,12 +130,31 @@ defmodule MingaEditor.Remote.HostDriftTest do
            ) != nil
 
     # Idle lagging host triggers auto-upgrade once and logs one lifecycle line.
+    server = %{name: "dev-gpu", node: :dev@remote, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [server],
+         events_registry: ctx.events_registry,
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end}
+      )
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [offer]}}
+    ConnectionManager.connect(offer, :dial, manager)
+    assert_receive {:remote_hosts, :dial, {:connected, destination}}
+
     idle =
       HostDrift.apply_remote_status(
         state,
         "dev-gpu",
         %{version: "0.1.0", active_tasks: 0},
-        local_version: "0.2.0"
+        local_version: "0.2.0",
+        destination: destination,
+        bootstrap: UpgradeTransport
       )
 
     assert MapSet.member?(idle.feedback.remote_upgrades_in_flight, "dev-gpu")
@@ -186,7 +213,9 @@ defmodule MingaEditor.Remote.HostDriftTest do
     outcome = Outcome.completed(request, %{server_name: "dev-gpu", version: Minga.version()})
 
     assert RemoteUpgrade.render?(outcome)
-    {updated, ^outcome} = RemoteUpgrade.apply(state, outcome)
+
+    {updated, ^outcome} =
+      RemoteUpgrade.apply(Operation.track_effect(state, request, node()), outcome)
 
     refute MapSet.member?(updated.feedback.remote_upgrades_in_flight, "dev-gpu")
     assert updated.feedback.remote_versions == %{}
@@ -283,7 +312,8 @@ defmodule MingaEditor.Remote.HostDriftTest do
     request = Request.new(effect, {:remote_upgrade, "devbox"}, Policy.latest_wins())
     outcome = Outcome.failed(request, {:package_managed_host, info})
 
-    {updated, ^outcome} = RemoteUpgrade.apply(state, outcome)
+    {updated, ^outcome} =
+      RemoteUpgrade.apply(Operation.track_effect(state, request, node()), outcome)
 
     refute MapSet.member?(updated.feedback.remote_upgrades_in_flight, "devbox")
     assert %{package: :desktop} = Feedback.remote_package_managed(updated.feedback, "devbox")

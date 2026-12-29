@@ -47,6 +47,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.State.Frontend, as: FrontendState
   alias MingaEditor.State.Interaction
   alias MingaEditor.State.QuitPrompt
+  alias MingaEditor.State.Remote
   alias MingaEditor.State.Session, as: SessionState
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
@@ -63,7 +64,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.UI.Popup.Lifecycle, as: PopupLifecycle
 
   @type state :: EditorState.t()
-  @typep save_result :: {:ok, state()} | {:error, state()}
+  @behaviour MingaEditor.Remote.Operation
+  @typep save_result :: {:ok | :error | :pending, state()}
   @type save_action ::
           :save
           | {:save_quit, save_quit_origin()}
@@ -139,6 +141,22 @@ defmodule MingaEditor.Commands.BufferManagement do
           non_neg_integer(),
           MingaEditor.Frontend.Protocol.application_quit_decision()
         ) :: state()
+  def handle_application_quit_decision(
+        %{session: %{application_quit: {:saving, id}, pending_quit: %QuitPrompt{saving: ref}}} =
+          state,
+        id,
+        :cancel
+      )
+      when is_reference(ref),
+      do: cancel_pending_quit(state)
+
+  def handle_application_quit_decision(
+        %{session: %{application_quit: {:saving, _}}} = state,
+        _,
+        _
+      ),
+      do: state
+
   def handle_application_quit_decision(%EditorState{} = state, request_id, decision) do
     state
     |> clear_application_quit_prompt(request_id)
@@ -176,7 +194,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     state
     |> clear_quit_draft_save()
     |> Commands.Formatting.cancel_application_quit_format(request_id)
-    |> answer_quit_prompt(:cancel)
+    |> clear_application_quit_prompt(request_id)
     |> prepare_application_quit_response(request_id, :save, :cancelled, 0, "", "")
   end
 
@@ -476,18 +494,27 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :force_save) do
     with :independent <- InFileReview.defer_reject_input(state, buf, {:command, buf, :force_save}),
+         :local <- Buffer.storage(buf),
          :ok <- Buffer.force_save(buf) do
       name = Helpers.buffer_display_name(buf)
       NoticeWorkflow.publish(state, "Wrote #{name} (force)")
     else
       {:held, state} -> state
+      {:remote, _, _} -> request_remote(state, buf, :force_save, :force_save)
       {:error, :no_file_path} -> NoticeWorkflow.publish(state, "No file name — use :w <filename>")
       {:error, reason} -> NoticeWorkflow.publish(state, "Force save failed: #{inspect(reason)}")
     end
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :reload) do
-    case Buffer.reload(buf) do
+    case Buffer.storage(buf) do
+      {:remote, _, _} -> request_remote(state, buf, :reload, :reload)
+      :local -> execute(state, {:reload_reply, buf, Buffer.reload(buf)})
+    end
+  end
+
+  def execute(state, {:reload_reply, buf, result}) do
+    case result do
       :ok ->
         name = Helpers.buffer_display_name(buf)
 
@@ -677,20 +704,11 @@ defmodule MingaEditor.Commands.BufferManagement do
     save_quit_target(state, buffer, target)
   end
 
-  def execute(state, {:execute_ex_command, {:save_quit_all, []}}) do
-    case require_onboarding_save_idle(state) do
-      {:ok, state} ->
-        after_review_inventory(state, :save_quit_all, fn current ->
-          case save_all_buffers(current) do
-            {:ok, saved} -> finish_quit_save(saved, :editor)
-            {:error, failed} -> failed
-          end
-        end)
+  def execute(state, {:execute_ex_command, {:save_all, []}}),
+    do: save_every_buffer(state, :save_all)
 
-      {:blocked, state} ->
-        state
-    end
-  end
+  def execute(state, {:execute_ex_command, {:save_quit_all, []}}),
+    do: save_every_buffer(state, :save_quit_all)
 
   def execute(state, {:execute_ex_command, {:edit, file_path}}) do
     state
@@ -2153,7 +2171,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   # unconfirmed agent drafts, and the tasks Minga is working on.
   @spec quit_prompt(state(), QuitPrompt.origin(), boolean()) :: QuitPrompt.t() | nil
   defp quit_prompt(state, origin, count_unsaved?) do
-    unsaved = if count_unsaved?, do: length(dirty_quit_buffers(state, origin)), else: 0
+    dirty = dirty_quit_buffers(state, origin)
+    unsaved = if count_unsaved?, do: length(dirty), else: Enum.count(dirty, &remote_dirty?/1)
 
     unsaved_drafts = length(DraftWorkflow.unconfirmed_owners(state, draft_scope_for(origin)))
 
@@ -2368,6 +2387,16 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   @spec answer_quit_prompt(state(), QuitPrompt.choice()) :: state()
+  defp answer_quit_prompt(%{session: %{pending_quit: %QuitPrompt{saving: ref}}} = state, choice)
+       when is_reference(ref) and choice != :cancel, do: state
+
+  defp answer_quit_prompt(
+         %{session: %{application_quit: {:saving, _}, pending_quit: %QuitPrompt{saving: ref}}} =
+           state,
+         :cancel
+       )
+       when is_reference(ref), do: cancel_pending_quit(state)
+
   defp answer_quit_prompt(
          %MingaEditor.State{session: %{pending_quit: %QuitPrompt{origin: origin}}} = state,
          choice
@@ -2714,6 +2743,13 @@ defmodule MingaEditor.Commands.BufferManagement do
       end
     end)
     |> Enum.reverse()
+    |> Enum.sort_by(&remote_dirty?/1)
+  end
+
+  defp remote_dirty?({buf, _}) do
+    Buffer.storage(buf) != :local
+  catch
+    :exit, _ -> false
   end
 
   # The quit prompt's `s`, whichever quit asked, saves each unsaved file through format-on-save, one at a
@@ -3101,27 +3137,45 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  @spec save_all_buffers(state()) :: save_result()
-  defp save_all_buffers(state),
-    do: save_all_buffers(state, BufferRegistry.buffer_inventory(state))
-
-  @spec save_all_buffers(state(), [pid()]) :: save_result()
-  defp save_all_buffers(state, []), do: {:ok, state}
-
-  defp save_all_buffers(state, [buf | rest]) do
-    try do
-      if Buffer.dirty?(buf) do
-        case Buffer.save(buf) do
-          :ok -> save_all_buffers(state, rest)
-          {:error, _reason} -> {:error, state}
-        end
-      else
-        save_all_buffers(state, rest)
-      end
-    catch
-      :exit, _reason -> {:error, state}
+  defp save_every_buffer(state, action) do
+    case require_onboarding_save_idle(state) do
+      {:ok, state} -> after_review_inventory(state, action, &save_inventory(&1, action))
+      {:blocked, state} -> state
     end
   end
+
+  defp save_inventory(state, action) do
+    cond do
+      Enum.any?(BufferRegistry.buffer_inventory(state), &(not Process.alive?(&1))) ->
+        NoticeWorkflow.publish_failure(state, "Save cancelled: a buffer closed")
+
+      action == :save_quit_all ->
+        save_quit_buffers(state, :editor, [])
+
+      true ->
+        save_all_buffers(state, dirty_quit_buffers(state))
+    end
+  end
+
+  defp save_all_buffers(state, []) do
+    if dirty_quit_buffers(state) == [],
+      do: NoticeWorkflow.publish(state, "Saved all files"),
+      else: NoticeWorkflow.publish_failure(state, "Not all changes were saved")
+  end
+
+  defp save_all_buffers(state, [{buf, name} | rest]) do
+    case Buffer.storage(buf) do
+      :local -> save_all_reply(state, name, rest, Buffer.save(buf))
+      {:remote, _, _} -> request_remote(state, buf, :save, {:save_all, name, rest})
+    end
+  catch
+    :exit, _ -> save_all_reply(state, name, rest, {:error, :buffer_closed})
+  end
+
+  defp save_all_reply(state, _, rest, :ok), do: save_all_buffers(state, rest)
+
+  defp save_all_reply(state, name, _, {:error, reason}),
+    do: NoticeWorkflow.publish_failure(state, "Could not save #{name}: #{inspect(reason)}")
 
   @spec complete_active_wait_on_close(state()) :: :ok
   defp complete_active_wait_on_close(%{workspace: %{buffers: %{active: buffer}}}) do
@@ -3362,7 +3416,20 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec prepare_save_as(state(), pid(), Path.t(), boolean(), reference() | nil) :: state()
   defp prepare_save_as(state, buf, path, overwrite, request) do
-    case Buffer.prepare_save_as(buf, path, overwrite) do
+    if Buffer.storage(buf) == :local do
+      prepare_reply(state, buf, path, request, Buffer.prepare_save_as(buf, path, overwrite))
+    else
+      request_remote(
+        state,
+        buf,
+        {:prepare_save_as, path, overwrite},
+        {:prepare, path, request, Buffer.file_sync_revision(buf)}
+      )
+    end
+  end
+
+  defp prepare_reply(state, buf, path, request, result) do
+    case result do
       {:ok, intent} ->
         write_buffer_as(state, buf, intent, request)
 
@@ -3542,23 +3609,59 @@ defmodule MingaEditor.Commands.BufferManagement do
     opts = [drop_minga_waits: drop_tasks] ++ opts ++ save_transform_opts(buffer)
 
     try do
-      saved =
+      request =
         if offer do
-          opts = Keyword.put_new(opts, :expected_snapshot, snapshot)
-          BufferProcess.save_task_reject(buffer, version, offer, opts)
+          {:save_task_reject, version, offer, Keyword.put_new(opts, :expected_snapshot, snapshot)}
         else
           case save_snapshot_for_revision(buffer, snapshot, opts) do
-            {:ok, exact_snapshot} -> Buffer.save_if_snapshot(buffer, exact_snapshot, opts)
-            {:error, :stale} -> {:error, :stale}
+            {:ok, exact} -> {:save_if_snapshot, exact, opts}
+            {:error, :stale} -> :stale
           end
         end
 
+      case {request, Buffer.storage(buffer)} do
+        {:stale, _} ->
+          finish_save_then(state, buffer, then, reject_token, {:error, :stale})
+
+        {_, {:remote, _, _}} ->
+          {:pending, request_remote(state, buffer, request, {:then, then, reject_token})}
+
+        {{:save_task_reject, _, _, options}, :local} ->
+          finish_save_then(
+            state,
+            buffer,
+            then,
+            reject_token,
+            BufferProcess.save_task_reject(buffer, version, offer, options)
+          )
+
+        {{:save_if_snapshot, exact, _}, :local} ->
+          finish_save_then(
+            state,
+            buffer,
+            then,
+            reject_token,
+            Buffer.save_if_snapshot(buffer, exact, opts)
+          )
+      end
+    catch
+      :exit, _reason ->
+        finish_save_then(state, buffer, then, reject_token, {:error, :buffer_closed})
+    end
+  end
+
+  defp finish_save_then(state, buffer, then, reject_token, saved) do
+    try do
       case saved do
         :ok ->
           {:ok, run_save_then(state, then, :saved)}
 
         {:ok, exact} ->
           {:ok, run_save_then(state, then, {:saved, exact})}
+
+        {:error, {:file_changed, row, origin}} ->
+          state = handle_remote_file_changed_on_save(state, buffer, row, origin)
+          {:error, run_save_then(state, then, {:not_saved, :file_changed})}
 
         {:error, :file_changed} ->
           state = handle_file_changed_on_save(state, buffer)
@@ -3921,8 +4024,9 @@ defmodule MingaEditor.Commands.BufferManagement do
           pid(),
           TextSnapshot.identity(),
           keyword(),
-          (TextSnapshot.identity(), keyword() -> :ok | {:error, term()})
-        ) :: :ok | {:error, term()}
+          (TextSnapshot.identity(), keyword() -> result)
+        ) :: result | {:error, :stale}
+        when result: term()
   defp save_with_snapshot(buf, expected_snapshot, opts, save_fn) do
     full_opts = opts ++ save_transform_opts(buf)
 
@@ -3932,14 +4036,77 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp save_continued(state, buf, snapshot, :save, opts) do
-    case save_with_snapshot(buf, snapshot, opts, &Buffer.save_if_snapshot(buf, &1, &2)) do
+  defp save_continued(state, buf, snapshot, action, opts) do
+    case Buffer.storage(buf) do
+      :local ->
+        save_local(state, buf, snapshot, action, opts)
+
+      {:remote, _, _} ->
+        save_with_snapshot(buf, snapshot, opts, fn exact, options ->
+          request =
+            case action do
+              {:save_as, intent} -> {:save_as_if_snapshot, exact, intent, options}
+              {:confirmed_save_as, intent, _} -> {:save_as_if_snapshot, exact, intent, options}
+              _ -> {:save_if_snapshot, exact, options}
+            end
+
+          {:pending, request_remote(state, buf, request, action)}
+        end)
+        |> case do
+          {:error, :stale} -> {:error, remote_reply(state, buf, action, {:error, :stale})}
+          pending -> pending
+        end
+    end
+  end
+
+  defp save_local(state, buf, snapshot, :save, opts),
+    do:
+      saved_reply(
+        state,
+        buf,
+        save_with_snapshot(buf, snapshot, opts, &Buffer.save_if_snapshot(buf, &1, &2))
+      )
+
+  defp save_local(state, buf, snapshot, {:save_quit, origin}, opts) do
+    case save_local(state, buf, snapshot, :save, opts) do
+      {:ok, state} -> {:ok, close_saved_window_or_quit(state, origin)}
+      error -> error
+    end
+  end
+
+  defp save_local(state, buffer, snapshot, {:quit_save, origin, rest, name}, opts) do
+    if quit_origin_current?(state, origin) do
+      reply = save_with_snapshot(buffer, snapshot, opts, &Buffer.save_if_snapshot(buffer, &1, &2))
+      quit_save_reply(state, origin, rest, name, reply)
+    else
+      {:error, state}
+    end
+  catch
+    :exit, reason ->
+      {:error, fail_quit_save(state, origin, name, "buffer closed: #{inspect(reason)}")}
+  end
+
+  defp save_local(state, buf, snapshot, {:confirmed_save_as, intent, _ref}, opts),
+    do: save_local(state, buf, snapshot, {:save_as, intent}, opts)
+
+  defp save_local(state, buf, snapshot, {:save_as, intent}, opts) do
+    reply =
+      save_with_snapshot(buf, snapshot, opts, &Buffer.save_as_if_snapshot(buf, &1, intent, &2))
+
+    save_as_reply(state, buf, intent, reply)
+  end
+
+  defp saved_reply(state, buf, reply) do
+    case reply do
       :ok ->
         name = Helpers.buffer_display_name(buf)
         {:ok, NoticeWorkflow.publish(state, "Wrote #{name}")}
 
       {:error, :stale} ->
         stale_save(state)
+
+      {:error, {:file_changed, row, origin}} ->
+        {:error, handle_remote_file_changed_on_save(state, buf, row, origin)}
 
       {:error, :file_changed} ->
         {:error, handle_file_changed_on_save(state, buf)}
@@ -3952,37 +4119,8 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp save_continued(state, buf, snapshot, {:save_quit, origin}, opts) do
-    case save_continued(state, buf, snapshot, :save, opts) do
-      {:ok, state} -> {:ok, close_saved_window_or_quit(state, origin)}
-      error -> error
-    end
-  end
-
-  defp save_continued(
-         state,
-         buffer,
-         snapshot,
-         {:quit_save, origin, rest, name},
-         opts
-       ) do
-    if quit_origin_current?(state, origin) do
-      save_active_quit_buffer(state, buffer, snapshot, origin, rest, name, opts)
-    else
-      {:error, state}
-    end
-  end
-
-  defp save_continued(state, buf, snapshot, {:confirmed_save_as, intent, _ref}, opts),
-    do: save_continued(state, buf, snapshot, {:save_as, intent}, opts)
-
-  defp save_continued(state, buf, snapshot, {:save_as, intent}, opts) do
-    case save_with_snapshot(
-           buf,
-           snapshot,
-           opts,
-           &Buffer.save_as_if_snapshot(buf, &1, intent, &2)
-         ) do
+  defp save_as_reply(state, buf, intent, reply) do
+    case reply do
       :ok ->
         state =
           state
@@ -3995,6 +4133,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
       {:error, :stale} ->
         stale_save(state)
+
+      {:error, {:file_changed, row, origin}} ->
+        {:error, handle_remote_file_changed_on_save(state, buf, row, origin)}
 
       {:error, :file_changed} ->
         {:error, handle_file_changed_on_save(state, buf)}
@@ -4014,8 +4155,8 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp save_active_quit_buffer(state, buffer, snapshot, origin, rest, name, opts) do
-    case save_with_snapshot(buffer, snapshot, opts, &Buffer.save_if_snapshot(buffer, &1, &2)) do
+  defp quit_save_reply(state, origin, rest, name, reply) do
+    case reply do
       :ok ->
         {:ok, save_quit_buffers(state, origin, rest)}
 
@@ -4114,7 +4255,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   @spec switch_or_add_buffer(state(), pid()) :: state()
-  defp switch_or_add_buffer(state, buffer_pid) do
+  def switch_or_add_buffer(state, buffer_pid) do
     case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
       %Window{content: {:agent_chat, id}} when is_binary(id) ->
         show_buffer_from_conversation(state, id, buffer_pid)
@@ -4490,7 +4631,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp handle_file_changed_on_save(state, buf) do
     case Buffer.storage(buf) do
       {:remote, node, _base_path} ->
-        handle_remote_file_changed_on_save(state, buf, node)
+        handle_remote_file_changed_on_save(state, buf, node, active_quit_target(state))
 
       _ ->
         NoticeWorkflow.publish(
@@ -4506,11 +4647,189 @@ defmodule MingaEditor.Commands.BufferManagement do
       )
   end
 
-  @spec handle_remote_file_changed_on_save(state(), GenServer.server(), node()) :: state()
-  defp handle_remote_file_changed_on_save(state, buf, remote_node) do
-    snapshot = Buffer.text_snapshot(buf)
+  @doc "Requests a remote file operation on the original buffer, not the next active window."
+  @spec request_remote(state(), pid(), term(), term()) :: state()
+  def request_remote(state, buf, request, action) do
+    ref = BufferProcess.request_remote(buf, request)
 
-    case read_remote_conflict_content(remote_node, snapshot.file_path) do
+    remote =
+      MingaEditor.State.Remote.track(
+        state.remote,
+        ref,
+        __MODULE__,
+        {ref, buf, action, active_quit_target(state)},
+        nil
+      )
+
+    state = %{state | remote: remote}
+
+    case action do
+      {:quit_save, origin, _, _} -> await_remote_quit(state, origin, ref)
+      {:save_quit, _} -> await_remote_quit(state, :editor, ref)
+      {:api, _} -> state
+      {:prepare, _, _, _} -> NoticeWorkflow.publish(state, "Checking remote destination…")
+      {:offered, _} -> NoticeWorkflow.publish(state, "Reloading remote file…")
+      {:conflict, _, _, _} -> NoticeWorkflow.publish(state, "Reading remote changes…")
+      :reload -> NoticeWorkflow.publish(state, "Reloading remote file…")
+      :acknowledge_disk_change -> state
+      _ -> NoticeWorkflow.publish(state, "Saving remote changes…")
+    end
+  end
+
+  defp await_remote_quit(state, origin, ref) do
+    %{state | session: SessionState.request_quit(state.session, QuitPrompt.saving(origin, ref))}
+  end
+
+  @impl true
+  @spec remote_result(state(), term(), term()) :: state()
+  def remote_result(state, {ref, buf, action, origin}, reply) do
+    result =
+      case reply do
+        {:error, {:file_changed, row}} -> conflict_result(action, row, origin)
+        {:error, :file_changed} -> conflict_result(action, nil, origin)
+        other -> other
+      end
+
+    settle_remote(state, {ref, buf, action}, result)
+  end
+
+  defp conflict_result(action, _, _) when elem(action, 0) in [:api, :save_all, :quit_save],
+    do: {:error, :file_changed}
+
+  defp conflict_result(_, row, origin), do: {:error, {:file_changed, row, origin}}
+
+  defp settle_remote(state, {_, _, {:api, from}}, reply) do
+    GenServer.reply(from, reply)
+    state
+  end
+
+  defp settle_remote(state, {ref, buf, action}, reply)
+       when elem(action, 0) in [:quit_save, :save_quit] do
+    case state.session.pending_quit do
+      %QuitPrompt{saving: ^ref, origin: origin} ->
+        current = %{state | session: SessionState.clear_quit_request(state.session)}
+
+        if quit_origin_current?(current, origin),
+          do: remote_reply(current, buf, action, checked_write(current, buf, reply)),
+          else: current
+
+      _ ->
+        state
+    end
+  end
+
+  defp settle_remote(state, {_, buf, {:then, then, token}}, reply) do
+    result = checked_write(state, buf, reply)
+    elem(finish_save_then(state, buf, then, token, result), 1)
+  end
+
+  defp settle_remote(state, {_, buf, {:save_all, name, rest}}, reply),
+    do: save_all_reply(state, name, rest, checked_write(state, buf, reply))
+
+  defp settle_remote(state, {_, buf, action}, reply) do
+    if BufferRegistry.buffer_tracked?(state, buf) and Process.alive?(buf),
+      do: remote_reply(state, buf, action, reply),
+      else: state
+  catch
+    :exit, _ -> state
+  end
+
+  defp checked_write(state, buf, :ok) do
+    cond do
+      not BufferRegistry.buffer_tracked?(state, buf) -> {:error, :buffer_closed}
+      Buffer.dirty?(buf) -> {:error, :stale}
+      true -> :ok
+    end
+  catch
+    :exit, _ -> {:error, :buffer_closed}
+  end
+
+  defp checked_write(_, _, error), do: error
+
+  defp remote_reply(state, _, {:quit_save, origin, rest, name}, reply),
+    do: elem(quit_save_reply(state, origin, rest, name, reply), 1)
+
+  defp remote_reply(state, buf, {:save_quit, target}, :ok),
+    do: state |> remote_reply(buf, :save, :ok) |> close_saved_window_or_quit(target)
+
+  defp remote_reply(state, buf, {:save_quit, _}, error),
+    do: remote_reply(state, buf, :save, error)
+
+  defp remote_reply(state, buf, :save, reply),
+    do: elem(saved_reply(state, buf, checked_write(state, buf, reply)), 1)
+
+  defp remote_reply(state, _, {:offered, path}, result),
+    do: MingaEditor.UI.Picker.RemoteFileConflictSource.reload_reply(state, path, result)
+
+  defp remote_reply(state, buf, :reload, result), do: execute(state, {:reload_reply, buf, result})
+  defp remote_reply(state, buf, :force_save, result), do: remote_reply(state, buf, :save, result)
+  defp remote_reply(state, _, :acknowledge_disk_change, :ok), do: state
+
+  defp remote_reply(state, _, :acknowledge_disk_change, _),
+    do: NoticeWorkflow.publish_failure(state, "Could not check remote changes")
+
+  defp remote_reply(state, buf, {:conflict, snapshot, target, row}, result) do
+    if current_review?(state, buf, target) and
+         Buffer.file_sync_revision(buf) == TextSnapshot.identity(snapshot),
+       do: show_remote_conflict(state, buf, snapshot, row, result),
+       else: deferred_conflict(state)
+  end
+
+  defp remote_reply(state, buf, {:prepare, path, request, identity}, result) do
+    if Buffer.file_sync_revision(buf) == identity,
+      do: prepare_reply(state, buf, path, request, result),
+      else: elem(stale_save(state), 1)
+  end
+
+  defp remote_reply(state, buf, {:confirmed_save_as, intent, _}, result),
+    do: remote_reply(state, buf, {:save_as, intent}, result)
+
+  defp remote_reply(state, buf, {:save_as, _intent}, :ok) do
+    remote = state.remote
+
+    case Enum.find(Remote.all_buffers(remote), fn {_, _, pid} -> pid == buf end) do
+      {server, _, _} ->
+        next =
+          remote
+          |> Remote.retire_buffer(buf)
+          |> Remote.put_buffer(server, Buffer.file_path(buf), buf)
+
+        remote_reply(%{state | remote: next}, buf, :save, :ok)
+
+      nil ->
+        remote_reply(state, buf, :save, :ok)
+    end
+  end
+
+  defp remote_reply(state, buf, {:save_as, intent}, error),
+    do: elem(save_as_reply(state, buf, intent, error), 1)
+
+  defp handle_remote_file_changed_on_save(state, buf, target, origin) do
+    if current_review?(state, buf, origin) do
+      snapshot = Buffer.text_snapshot(buf)
+      request = if is_map(target), do: {:review, target, :conflict}, else: :conflict
+      request_remote(state, buf, request, {:conflict, snapshot, origin, target})
+    else
+      deferred_conflict(state)
+    end
+  end
+
+  defp current_review?(state, buf, {_, _, buf} = origin) do
+    active_quit_target(state) == origin and state.session.pending_quit == nil and
+      MingaEditor.State.ModalOverlay.tag(state.shell_runtime.state.modal) == :none
+  end
+
+  defp current_review?(_, _, _), do: false
+
+  defp deferred_conflict(state),
+    do:
+      NoticeWorkflow.publish_failure(
+        state,
+        "File changed on server. Save again to review the conflict."
+      )
+
+  defp show_remote_conflict(state, buf, snapshot, row, result) do
+    case result do
       {:ok, content} ->
         state
         |> NoticeWorkflow.publish(
@@ -4519,6 +4838,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         |> PickerUI.open(MingaEditor.UI.Picker.RemoteFileConflictSource, %{
           buffer: buf,
           snapshot: snapshot,
+          destination: row,
           content: content
         })
 
@@ -4534,16 +4854,6 @@ defmodule MingaEditor.Commands.BufferManagement do
         state,
         "File changed on server since you opened it. Reload first, or force save. Could not inspect remote conflict: #{inspect(reason)}"
       )
-  end
-
-  @spec read_remote_conflict_content(node(), String.t() | nil) ::
-          {:ok, binary()} | {:error, term()}
-  defp read_remote_conflict_content(_remote_node, nil), do: {:error, :no_file_path}
-
-  defp read_remote_conflict_content(remote_node, path) do
-    Minga.Distribution.File.read(remote_node, path,
-      max_bytes: Minga.Distribution.File.max_file_bytes()
-    )
   end
 
   # ── :global command ────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
   alias MingaEditor.Commands.RemoteCredentials
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.Effects.RemoteCredentialTransfer
+  alias MingaEditor.Remote.Operation
   alias MingaEditor.PromptUI
   alias MingaEditor.State.Conversation.RemoteSession
   alias MingaEditor.State.{Conversation, Conversations}
@@ -88,14 +89,28 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
     state = Call.state(ctx.editor)
 
     # 1. Registered remote server action opens RemoteCredentialSource.
-    item = %Item{id: {:remote, "devbox"}, label: "devbox", meta: %{status: :connected}}
+    entry = %{name: "devbox", node: :devbox@remote, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+    manager =
+      start_supervised!({Minga.Distribution.ConnectionManager, name: nil, servers: [entry]})
+
+    Minga.Distribution.ConnectionManager.lookup(:credentials, manager)
+    assert_receive {:remote_hosts, :credentials, {:ok, [row]}}
+    state = %{state | remote: %{state.remote | manager: manager}}
+
+    item = %Item{
+      id: {:remote, "devbox"},
+      label: "devbox",
+      meta: %{status: row.status, destination: row}
+    }
+
     opened = RemoteServerSource.on_action(:send_credentials, item, state)
 
     assert {:picker,
             %{
               picker_ui: %{
                 source: RemoteCredentialSource,
-                context: %{mode: :send, server_name: "devbox"}
+                context: %{mode: :send, server_name: "devbox", transfer_opts: [destination: ^row]}
               }
             }} =
              opened.shell_runtime.state.modal
@@ -192,7 +207,10 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
       )
 
     {after_prepare, _} =
-      RemoteCredentialTransfer.apply(state, Outcome.completed(req, existing_plan))
+      RemoteCredentialTransfer.apply(
+        Operation.track_effect(state, req, node()),
+        Outcome.completed(req, existing_plan)
+      )
 
     assert {:prompt, %{prompt_ui: %{kind: :review_confirm, generation: gen1} = prompt_ui}} =
              after_prepare.shell_runtime.state.modal
@@ -270,7 +288,12 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
       local_unchanged?: true
     }
 
-    {after_rm, _} = RemoteCredentialTransfer.apply(state, Outcome.completed(rm_req, rm_outcome))
+    {after_rm, _} =
+      RemoteCredentialTransfer.apply(
+        Operation.track_effect(state, rm_req, node()),
+        Outcome.completed(rm_req, rm_outcome)
+      )
+
     assert after_rm.shell_runtime.state.notice.message =~ "console.anthropic.com"
 
     assert after_rm.shell_runtime.state.notice.message =~
@@ -291,7 +314,10 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
       )
 
     {after_mismatch, _} =
-      RemoteCredentialTransfer.apply(state, Outcome.completed(mismatch_req, mismatch_plan))
+      RemoteCredentialTransfer.apply(
+        Operation.track_effect(state, mismatch_req, node()),
+        Outcome.completed(mismatch_req, mismatch_plan)
+      )
 
     mismatch_notice = after_mismatch.shell_runtime.state.notice.message
     assert mismatch_notice =~ "different config directory"

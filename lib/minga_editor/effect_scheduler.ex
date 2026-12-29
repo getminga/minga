@@ -56,6 +56,16 @@ defmodule MingaEditor.EffectScheduler do
   def cancel(server, request_id) when is_reference(request_id),
     do: GenServer.call(server, {:cancel, request_id})
 
+  @doc "Immediately releases a retired destination's exact admission, not its successor."
+  @spec revoke(server() | nil, Request.id()) :: :ok | {:error, :scheduler_unavailable}
+  def revoke(nil, _id), do: {:error, :scheduler_unavailable}
+
+  def revoke(server, id) when is_reference(id) do
+    GenServer.call(server, {:revoke, id})
+  catch
+    :exit, _ -> {:error, :scheduler_unavailable}
+  end
+
   @doc "Cancels the admitted request correlated with a semantic operation."
   @spec cancel_operation(server() | nil, MingaEditor.State.Operation.id()) ::
           :ok | {:error, cancel_error()}
@@ -177,6 +187,9 @@ defmodule MingaEditor.EffectScheduler do
 
   def handle_call({:schedule, request}, _from, state),
     do: reply(Engine.schedule(state, request))
+
+  def handle_call({:revoke, request_id}, _from, state),
+    do: reply(Engine.revoke(state, request_id))
 
   def handle_call({:cancel, request_id}, _from, state),
     do: reply(Engine.cancel(state, request_id))

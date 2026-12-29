@@ -324,6 +324,23 @@ defmodule MingaEditor.PickerUI do
   end
 
   defp schedule_fetch(state, request, source, revision) do
+    request =
+      case request do
+        %{
+          peer: peer,
+          effect: %{context: %{picker_ui: %{context: %{target: %{session: session}}}}}
+        }
+        when peer != nil and is_pid(session) ->
+          Request.for_session(
+            request,
+            session,
+            MingaEditor.Remote.SessionClient.driver(state, session)
+          )
+
+        _ ->
+          request
+      end
+
     case EffectScheduler.schedule(state.effect_scheduler, request) do
       {:ok, _request_id, _disposition} -> state
       {:error, reason} -> fetch_admission_failure(state, source, revision, reason)

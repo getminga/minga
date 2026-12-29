@@ -126,6 +126,15 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   defp prepare_modal_preemption(state, {:onboarding, onboarding}, :conflict),
     do: MingaEditor.Commands.Onboarding.teardown_for_preemption(state, onboarding)
 
+  defp prepare_modal_preemption(state, :none, _variant) do
+    case state.remote.effects[:remote_credential_prepare] do
+      {id, _} -> MingaEditor.EffectScheduler.revoke(state.effect_scheduler, id)
+      nil -> :ok
+    end
+
+    %{state | remote: MingaEditor.State.Remote.dismiss_credentials(state.remote)}
+  end
+
   defp prepare_modal_preemption(state, _previous, _variant), do: state
 
   @spec open_admitted?(

@@ -14,31 +14,78 @@ defmodule MingaEditor.Commands.RemoteFiles do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Remote
+  alias MingaEditor.Remote.Operation
+  alias MingaEditor.UI.Picker.RemoteFileSource
+
+  @behaviour Operation
 
   @type state :: EditorState.t()
 
   @doc "Opens a picker for remote files on the active remote session's server."
   @spec find_remote_file(state()) :: state()
   def find_remote_file(state) do
-    with {:ok, server_name, remote_node} <- remote_target(state),
-         {:ok, root} <- remote_cwd(remote_node) do
-      PickerUI.open(state, MingaEditor.UI.Picker.RemoteFileSource, %{
-        server_name: server_name,
-        node: remote_node,
-        root: root
-      })
-    else
-      {:error, message} -> NoticeWorkflow.publish(state, message)
+    rows =
+      Enum.filter(
+        ConnectionManager.destinations(state.remote.manager),
+        &(&1.status == :connected)
+      )
+
+    case MingaEditor.State.Conversations.session(state) do
+      pid when is_pid(pid) and node(pid) != node() ->
+        case Enum.find(rows, &(&1.node == node(pid))) do
+          nil -> NoticeWorkflow.publish(state, "Remote server is not configured")
+          row -> open_listing(state, row, state.remote.file_listing)
+        end
+
+      _ ->
+        case rows do
+          [row] ->
+            open_listing(state, row, state.remote.file_listing)
+
+          [] ->
+            NoticeWorkflow.publish(state, "No connected remote servers")
+
+          _ ->
+            NoticeWorkflow.publish(
+              state,
+              "Open a remote agent session first, or use the remote session picker"
+            )
+        end
     end
+  end
+
+  defp open_listing(state, row, %{row: row, phase: :pending} = pending),
+    do: PickerUI.open(state, RemoteFileSource, pending)
+
+  defp open_listing(state, row, previous) do
+    items =
+      case previous do
+        %{row: ^row, items: items} -> items
+        _ -> []
+      end
+
+    listing = %{row: row, phase: :pending, items: items, id: make_ref()}
+
+    %{state | remote: Remote.put_file_listing(state.remote, listing)}
+    |> PickerUI.open(RemoteFileSource, listing)
+    |> Operation.start(row, __MODULE__, {:listing, listing.id}, fn ->
+      with {:ok, root} <- remote_cwd(row.node),
+           :ok <- Minga.Distribution.Work.authorize(row),
+           {:ok, paths} <- Minga.Distribution.File.list_files(row.node, root) do
+        {:ok, RemoteFileSource.items(row, root, paths, listing.id)}
+      else
+        _ -> {:error, :unavailable}
+      end
+    end)
   end
 
   @doc "Opens a remote file as a local editable buffer backed by remote file I/O."
   @spec open_remote_file(state(), String.t(), String.t()) :: state()
   def open_remote_file(state, server_name, remote_path)
       when is_binary(server_name) and is_binary(remote_path) do
-    case ConnectionManager.node_for_server(server_name) do
-      {:ok, remote_node} ->
-        open_remote_file(state, server_name, remote_node, remote_path)
+    case ConnectionManager.resolve(server_name, state.remote.manager) do
+      {:ok, row} ->
+        open_offered_file(state, row, remote_path)
 
       {:error, :disconnected} ->
         NoticeWorkflow.publish(
@@ -65,13 +112,116 @@ defmodule MingaEditor.Commands.RemoteFiles do
     execute: &find_remote_file/1
   )
 
-  @spec open_remote_file(state(), String.t(), node(), String.t()) :: state()
-  defp open_remote_file(state, server_name, remote_node, remote_path) do
-    start_remote_buffer(state, server_name, remote_node, remote_path)
+  @spec open_offered_file(state(), ConnectionManager.destination(), String.t()) :: state()
+  def open_offered_file(state, row, path) do
+    buffer = Remote.buffer(state.remote, row.name, path)
+
+    cond do
+      not ConnectionManager.offered?(row) ->
+        NoticeWorkflow.publish(state, "Remote server unavailable")
+
+      is_pid(buffer) and Process.alive?(buffer) ->
+        if ConnectionManager.same_consent?(Minga.Buffer.Process.remote_destination(buffer), row) do
+          MingaEditor.Commands.BufferManagement.switch_or_add_buffer(state, buffer)
+        else
+          NoticeWorkflow.publish(
+            state,
+            "This file is open from an earlier connection. Close it before opening a new copy."
+          )
+        end
+
+      true ->
+        load_offered_file(state, row, path)
+    end
   end
 
-  @spec start_remote_buffer(state(), String.t(), node(), String.t()) :: state()
-  defp start_remote_buffer(state, server_name, remote_node, remote_path) do
+  defp load_offered_file(state, row, path) do
+    id = make_ref()
+    origin = origin(state)
+    state = %{state | remote: Remote.put_file_open(state.remote, id)}
+
+    state
+    |> NoticeWorkflow.publish("Opening #{Path.basename(path)} on #{row.name}…")
+    |> Operation.start(
+      row,
+      __MODULE__,
+      {:open, id, origin, row, path},
+      fn ->
+        Minga.Buffer.Persistence.load_content({:remote, row.node, path}, path, "", false)
+      end,
+      key: {:open, path}
+    )
+  end
+
+  defp origin(state) do
+    tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
+
+    {if(tab, do: tab.id), state.workspace.windows.active, state.workspace.buffers.active,
+     state.interaction.generation}
+  end
+
+  @doc "Retires only the listing fetched through the disconnected attempt."
+  @spec disconnect(state(), ConnectionManager.destination() | nil) :: state()
+  def disconnect(%{remote: %{file_listing: %{row: row, id: id}}} = state, row) do
+    remote_result(state, {:listing, id}, {:error, :disconnected})
+  end
+
+  def disconnect(state, _row), do: state
+
+  @impl true
+  @spec remote_result(state(), term(), term()) :: state()
+  def remote_result(
+        %{remote: %{file_listing: %{id: id} = listing}} = state,
+        {:listing, id},
+        result
+      ) do
+    next =
+      case result do
+        {:ok, items} -> %{listing | phase: :ready, items: items}
+        _ -> %{listing | phase: if(listing.items == [], do: :unavailable, else: :stale)}
+      end
+
+    state = %{state | remote: Remote.put_file_listing(state.remote, next)}
+
+    case state.shell_runtime.state.modal do
+      {:picker, %{picker_ui: %{source: RemoteFileSource, context: %{id: ^id}}}} ->
+        state
+        |> PickerUI.update_picker(&%{&1 | context: next})
+        |> PickerUI.refresh_source(RemoteFileSource)
+
+      _ ->
+        state
+    end
+  end
+
+  def remote_result(%{remote: %{file_open: id}} = state, {:open, id, target, row, path}, result) do
+    state = %{state | remote: Remote.put_file_open(state.remote, nil)}
+
+    foreground? =
+      origin(state) == target and state.session.pending_quit == nil and
+        state.shell_runtime.state.modal == :none
+
+    case result do
+      {:error, reason} when foreground? ->
+        NoticeWorkflow.publish(state, "Failed to open remote file: #{format_open_error(reason)}")
+
+      {:error, _} ->
+        state
+
+      {:ok, _, _, _} ->
+        start_remote_buffer(state, row, path, result, foreground?)
+    end
+  end
+
+  def remote_result(state, _, _), do: state
+
+  defp start_remote_buffer(
+         state,
+         %{name: server_name, node: remote_node} = row,
+         remote_path,
+         load,
+         foreground?
+       ) do
     name = "[#{server_name}] #{Path.basename(remote_path)}"
     filetype = Language.detect_filetype(remote_path)
 
@@ -80,12 +230,18 @@ defmodule MingaEditor.Commands.RemoteFiles do
            buffer_name: name,
            filetype: filetype,
            storage: {:remote, remote_node, remote_path},
+           remote_destination: row,
+           remote_load: load,
            read_only: false,
            buffer_type: :file,
            options_server: state.interaction.options_server
          ) do
       {:ok, buffer} ->
-        state = MingaEditor.Handlers.BufferRegistry.add_buffer(state, buffer)
+        state =
+          if foreground?,
+            do: MingaEditor.Handlers.BufferRegistry.add_buffer(state, buffer),
+            else: MingaEditor.Handlers.BufferRegistry.add_background_buffer(state, buffer)
+
         %{state | remote: Remote.put_buffer(state.remote, server_name, remote_path, buffer)}
 
       {:error, reason} ->
@@ -95,43 +251,6 @@ defmodule MingaEditor.Commands.RemoteFiles do
         )
     end
   end
-
-  @spec remote_target(state()) :: {:ok, String.t(), node()} | {:error, String.t()}
-  defp remote_target(state) do
-    case MingaEditor.State.Conversations.session(state) do
-      pid when is_pid(pid) and node(pid) != node() -> target_for_remote_pid(pid)
-      _ -> target_for_connected_servers()
-    end
-  end
-
-  @spec target_for_remote_pid(pid()) :: {:ok, String.t(), node()} | {:error, String.t()}
-  defp target_for_remote_pid(pid) do
-    remote_node = node(pid)
-
-    case ConnectionManager.server_name_for_node(remote_node) do
-      {:ok, server_name} -> {:ok, server_name, remote_node}
-      {:error, :not_found} -> {:error, "Remote server is not configured"}
-    end
-  end
-
-  @spec target_for_connected_servers() :: {:ok, String.t(), node()} | {:error, String.t()}
-  defp target_for_connected_servers do
-    connected =
-      ConnectionManager.connected_nodes()
-      |> Enum.filter(fn {_server_name, _node, status} -> status == :connected end)
-
-    target_for_connected_servers(connected)
-  end
-
-  @spec target_for_connected_servers([{String.t(), node(), atom()}]) ::
-          {:ok, String.t(), node()} | {:error, String.t()}
-  defp target_for_connected_servers([{server_name, remote_node, _status}]),
-    do: {:ok, server_name, remote_node}
-
-  defp target_for_connected_servers([]), do: {:error, "No connected remote servers"}
-
-  defp target_for_connected_servers(_servers),
-    do: {:error, "Open a remote agent session first, or use the remote session picker"}
 
   @spec remote_cwd(node()) :: {:ok, String.t()} | {:error, String.t()}
   defp remote_cwd(remote_node) do

@@ -158,8 +158,85 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
     )
 
     assert_receive {:subscribed, :dev2@lan, ^tailer}
-    assert_receive {:handled, ^tailer, {:resubscribe_result, :dev2@lan, {:ok, _sub}}, _state}
+    HandledObserver.await(tailer, fn state -> not is_nil(state.subscription) end)
     assert Buffer.content(buf_pid) =~ "[dev-gpu] Reconnected; resuming live tail."
+  end
+
+  test "disconnect during initial load cannot replay an old snapshot or log over a newer subscription" do
+    ctx = start_editor("local")
+    test = self()
+    registry = start_remote_registry()
+
+    updated =
+      RemoteMessages.open_on_node(Call.state(ctx.editor), "studio", :dev@lan,
+        events_registry: ctx.events_registry,
+        subscribe_fun: fn peer, tailer, _ ->
+          {:ok, sub} =
+            RemoteAPI.subscribe_messages(tailer, filter: :all, events_registry: registry)
+
+          send(test, {:sub, peer, tailer, sub.ref})
+          {:ok, sub}
+        end,
+        snapshot_fun: fn peer ->
+          send(test, {:snapshot, peer, self()})
+
+          receive do
+            :go ->
+              {:ok,
+               %{
+                 content: "snapshot from #{peer}\n",
+                 total_lines: 1,
+                 truncated?: false,
+                 version: 1
+               }}
+          end
+        end,
+        unsubscribe_fun: fn _, sub ->
+          send(test, {:retired, sub.ref})
+          RemoteAPI.unsubscribe_messages(sub)
+        end
+      )
+
+    assert_receive {:sub, :dev@lan, tailer, obsolete}
+    assert_receive {:snapshot, :dev@lan, first}
+    buffer = Remote.messages_buffer(updated.remote, "studio")
+
+    send(
+      tailer,
+      {:minga_event, :node_disconnected,
+       %NodeDisconnectedEvent{
+         server_name: "studio",
+         node: :dev@lan,
+         reason: :noconnection,
+         disconnected_at: DateTime.utc_now()
+       }}
+    )
+
+    send(
+      tailer,
+      {:minga_event, :node_connected,
+       %NodeConnectedEvent{
+         server_name: "studio",
+         node: :dev2@lan,
+         connected_at: DateTime.utc_now()
+       }}
+    )
+
+    assert_receive {:sub, :dev2@lan, ^tailer, live}
+    assert_receive {:snapshot, :dev2@lan, second}
+    send(second, :go)
+    await_loaded(tailer)
+    send(first, :go)
+    assert_receive {:retired, ^obsolete}
+    event = %LogMessageEvent{text: "newest log", level: :info, subsystem: :editor}
+    send(tailer, {:remote_log_message, obsolete, %{event | text: "obsolete log"}})
+    send(tailer, {:remote_log_message, live, event})
+    assert Call.state(tailer).subscription.ref == live
+    content = Buffer.content(buffer)
+    assert content =~ "snapshot from dev2@lan"
+    assert content =~ "newest log"
+    refute content =~ "obsolete"
+    refute content =~ "snapshot from dev@lan"
   end
 
   # The tailer writes the snapshot into the buffer before it marks itself loaded.

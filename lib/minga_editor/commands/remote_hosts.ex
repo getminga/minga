@@ -21,25 +21,16 @@ defmodule MingaEditor.Commands.RemoteHosts do
   def execute(state, :remote_hosts), do: open(state)
 
   defp open(state, remote \\ nil),
-    do: state |> monitor_owner() |> HostsDrawerWorkflow.open(conversation: remote)
+    do: HostsDrawerWorkflow.open(state, conversation: remote)
 
-  defp monitor_owner(state) do
-    case {GenServer.whereis(state.remote.manager), state.remote.manager_monitor} do
-      {nil, _} ->
-        state
-
-      {pid, {pid, _}} ->
-        state
-
-      {pid, _} ->
-        ref = :erlang.monitor(:process, pid, [{:tag, :remote_manager_down}])
-        %{state | remote: Remote.put_manager_monitor(state.remote, {pid, ref})}
-    end
-  end
+  defp monitor_owner(state),
+    do: MingaEditor.Remote.Operation.watch_manager(state, GenServer.whereis(state.remote.manager))
 
   @spec owner_down(State.t(), pid(), reference()) :: State.t()
   def owner_down(%{remote: %{manager_monitor: {pid, ref}}} = state, pid, ref) do
-    state = %{state | remote: Remote.put_manager_monitor(state.remote, nil)}
+    state = MingaEditor.Remote.Operation.retire_manager(state, pid)
+    remote = state.remote |> Remote.dismiss_credentials() |> Remote.put_manager_monitor(nil)
+    state = %{state | remote: remote}
 
     state =
       Enum.reduce(state.conversations, state, fn
@@ -187,11 +178,16 @@ defmodule MingaEditor.Commands.RemoteHosts do
 
   def receive_result(state, {:host, _}, _), do: state
 
-  def receive_result(state, {:credentials, mode, opts}, result),
-    do: MingaEditor.Commands.RemoteCredentials.loaded(state, mode, opts, result)
+  def receive_result(state, {:credentials, manager, ref}, result),
+    do: MingaEditor.Commands.RemoteCredentials.loaded(state, manager, ref, result)
 
   def receive_result(state, tag, result),
-    do: HostsDrawerWorkflow.receive_result(state, tag, result)
+    do:
+      HostsDrawerWorkflow.receive_result(
+        MingaEditor.Remote.Operation.reconcile(state),
+        tag,
+        result
+      )
 
   defp session_result(state, remote, {:ok, rows}) do
     case Enum.find(

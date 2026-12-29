@@ -59,6 +59,11 @@ defmodule MingaEditor.EffectScheduler.Engine do
     {:ok, cancel_matching(state, &(&1.source == source), :source_canceled, false)}
   end
 
+  @doc "Retires a revoked grant's exact request, including a result already waiting for delivery."
+  @spec revoke(State.t(), Request.id()) :: {:ok, State.t()}
+  def revoke(state, id),
+    do: {:ok, cancel_matching(state, &(&1.id == id), :destination_changed, false)}
+
   @doc "Cancels and terminalizes all work for one semantic resource."
   @spec cancel_resource(State.t(), Request.resource()) :: {:ok, State.t()}
   def cancel_resource(%State{} = state, resource) do
@@ -79,7 +84,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
   @doc "Returns whether an exact request still holds scheduler admission."
   @spec admitted?(State.t(), Request.id()) :: boolean()
   def admitted?(%State{} = state, request_id) when is_reference(request_id) do
-    MapSet.member?(state.admitted, request_id)
+    Map.has_key?(state.admitted, request_id)
   end
 
   @doc "Atomically claims a still-pending candidate without releasing its resource."
@@ -122,7 +127,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
       running: map_size(state.tasks),
       queued: queued,
       pending: map_size(state.pending),
-      admitted: MapSet.size(state.admitted),
+      admitted: map_size(state.admitted),
       capacity: state.max_admitted
     }
   end
@@ -214,11 +219,15 @@ defmodule MingaEditor.EffectScheduler.Engine do
 
   @spec admit(State.t(), Request.t()) :: {admission(), State.t()}
   defp admit(state, %Request{id: request_id, resource: resource} = request) do
-    if MapSet.member?(state.admitted, request_id) do
+    if Map.has_key?(state.admitted, request_id) do
       {{:error, :already_admitted}, state}
     else
       {reply, lane, actions} =
-        Lane.admit(Map.get(state.lanes, resource), request, capacity_available?(state))
+        Lane.admit(
+          Map.get(state.lanes, resource),
+          request,
+          capacity_available?(state, request.peer)
+        )
 
       state = put_lane_or_delete(state, resource, lane)
 
@@ -256,6 +265,9 @@ defmodule MingaEditor.EffectScheduler.Engine do
   end
 
   @spec outcome_from_result(State.t(), Request.resource(), term()) :: Outcome.t()
+  defp outcome_from_result(state, resource, {:reserved, grant, result}),
+    do: %{outcome_from_result(state, resource, result) | grant: grant}
+
   defp outcome_from_result(state, resource, {:ok, result}) do
     Outcome.completed(running_request(state, resource), result)
   end
@@ -275,7 +287,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
          end) do
       {resource, %Lane{running: request}} ->
         state = stop_request(state, request)
-        finish_running(state, resource, Outcome.failed(request, :timeout))
+        finish_running(state, resource, %{Outcome.failed(request, :timeout) | expired?: true})
 
       nil ->
         state
@@ -419,7 +431,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
   defp terminalize_direct(state, %Outcome{} = outcome) do
     request_id = outcome.request.id
 
-    if MapSet.member?(state.admitted, request_id) do
+    if Map.has_key?(state.admitted, request_id) do
       notify_lifecycle(state.owner, outcome)
       notify_terminal(state.observer, outcome)
 
@@ -443,7 +455,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
       |> Map.put(:pending, Map.delete(state.pending, request_id))
       |> Map.put(:claimed, MapSet.delete(state.claimed, request_id))
 
-    if MapSet.member?(state.admitted, request_id) do
+    if Map.has_key?(state.admitted, request_id) do
       if notify_owner?, do: notify_lifecycle(state.owner, outcome)
       notify_terminal(state.observer, outcome)
       release_admission(state, request_id)
@@ -453,17 +465,22 @@ defmodule MingaEditor.EffectScheduler.Engine do
   end
 
   @spec admit_request(State.t(), Request.t()) :: State.t()
-  defp admit_request(state, %Request{id: request_id}) do
-    %{state | admitted: MapSet.put(state.admitted, request_id)}
+  defp admit_request(state, %Request{id: request_id, peer: peer}) do
+    %{state | admitted: Map.put(state.admitted, request_id, peer)}
   end
 
   @spec release_admission(State.t(), Request.id()) :: State.t()
   defp release_admission(state, request_id) do
-    %{state | admitted: MapSet.delete(state.admitted, request_id)}
+    %{state | admitted: Map.delete(state.admitted, request_id)}
   end
 
-  @spec capacity_available?(State.t()) :: boolean()
-  defp capacity_available?(state), do: MapSet.size(state.admitted) < state.max_admitted
+  @spec capacity_available?(State.t(), node() | nil) :: boolean()
+  defp capacity_available?(state, peer) do
+    limit = if peer, do: Minga.Distribution.Work.capacity(), else: state.max_admitted
+
+    map_size(state.admitted) < limit or
+      Enum.count(state.admitted, fn {_, lane} -> lane == peer end) < limit
+  end
 
   @spec release_current(State.t(), Request.t()) :: State.t()
   defp release_current(state, %Request{resource: resource} = request) do
@@ -586,7 +603,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
 
     Enum.each(state.timers, fn {timer_ref, _request_id} -> cancel_timer_ref(timer_ref) end)
 
-    Enum.each(state.admitted, fn request_id ->
+    Enum.each(state.admitted, fn {request_id, _peer} ->
       case Map.fetch(requests, request_id) do
         {:ok, request} -> notify_terminal(state.observer, Outcome.canceled(request, reason))
         :error -> :ok
@@ -598,7 +615,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
       | lanes: %{},
         tasks: %{},
         pending: %{},
-        admitted: MapSet.new(),
+        admitted: %{},
         claimed: MapSet.new(),
         timers: %{}
     }

@@ -49,7 +49,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
         mods
       ) do
     if Process.alive?(buf) do
-      handle_live_conflict_key(state, conflict, cp, mods)
+      answer(state, conflict, cp, mods)
     else
       retire_and_route(state, buf, cp, mods)
     end
@@ -57,6 +57,43 @@ defmodule MingaEditor.Input.ConflictPrompt do
 
   def handle_key(state, _cp, _mods) do
     {:passthrough, state}
+  end
+
+  defp answer(state, conflict, cp, mods) do
+    request =
+      case cp do
+        ?f -> :force_save
+        ?r -> :reload
+        ?k when conflict.allow_keep? -> :acknowledge_disk_change
+        _ -> nil
+      end
+
+    if request && band(mods, @chord_mods) == 0 do
+      case conflict_storage(conflict.buffer) do
+        :local -> handle_live_conflict_key(state, conflict, cp, mods)
+        {:remote, _, _} -> remote_conflict_key(state, conflict, request)
+        {:error, reason} -> handle_conflict_call_exit(state, conflict, reason)
+      end
+    else
+      {:handled, state}
+    end
+  end
+
+  defp conflict_storage(buffer) do
+    Buffer.storage(buffer)
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  defp remote_conflict_key(state, conflict, request) do
+    next =
+      state
+      |> ModalWorkflow.resolve_conflict(conflict.buffer, resume_pending_confirm?: false)
+      |> NoticeWorkflow.dismiss()
+      |> MingaEditor.Commands.BufferManagement.request_remote(conflict.buffer, request, request)
+      |> FileEventHandler.recheck_deferred_conflicts()
+
+    {:handled, next}
   end
 
   @spec handle_live_conflict_key(
@@ -115,11 +152,6 @@ defmodule MingaEditor.Input.ConflictPrompt do
      |> FileEventHandler.recheck_deferred_conflicts()}
   catch
     :exit, reason -> handle_conflict_call_exit(state, conflict, reason)
-  end
-
-  defp handle_live_conflict_key(state, _conflict, _cp, _mods) do
-    # Swallow all other keys while conflict prompt is active
-    {:handled, state}
   end
 
   @spec resolve_conflict_buffer(

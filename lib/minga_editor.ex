@@ -901,17 +901,22 @@ defmodule MingaEditor do
     {:reply, {:error, :no_buffer}, state}
   end
 
-  def handle_call(:api_save, _from, %{workspace: %{buffers: %{active: buf}}} = state) do
-    if InFileReview.rejecting_buffer?(state, buf) do
-      {:reply, {:error, :review_in_progress}, state}
-    else
-      result = Buffer.save(buf)
+  def handle_call(:api_save, from, %{workspace: %{buffers: %{active: buf}}} = state) do
+    cond do
+      InFileReview.rejecting_buffer?(state, buf) ->
+        {:reply, {:error, :review_in_progress}, state}
 
-      if result == :ok do
-        Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
-      end
+      Buffer.storage(buf) != :local ->
+        {:noreply, Commands.BufferManagement.request_remote(state, buf, :save, {:api, from})}
 
-      {:reply, result, Renderer.render_or_async(state)}
+      true ->
+        result = Buffer.save(buf)
+
+        if result == :ok do
+          Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
+        end
+
+        {:reply, result, Renderer.render_or_async(state)}
     end
   end
 
@@ -920,9 +925,11 @@ defmodule MingaEditor do
     {:noreply, next}
   end
 
-  def handle_call(:terminal_detach, _from, state) do
-    {reply, next} = MingaEditor.Commands.AgentSession.detach_terminal(state)
-    {:reply, reply, Renderer.render_or_async(next)}
+  def handle_call(:terminal_detach, from, state) do
+    case MingaEditor.Commands.AgentSession.detach_terminal(state, from) do
+      {:pending, next} -> {:noreply, next}
+      {reply, next} -> {:reply, reply, Renderer.render_or_async(next)}
+    end
   end
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
@@ -1915,6 +1922,17 @@ defmodule MingaEditor do
     {:noreply, state |> Commands.RemoteHosts.owner_down(pid, ref) |> Renderer.render_or_async()}
   end
 
+  def handle_info({:remote_result, ref, tag, result}, state) when tag in [:editor, :buffer] do
+    next = MingaEditor.Remote.Operation.complete(state, ref, result)
+    {:noreply, Renderer.render_or_async(next)}
+  end
+
+  def handle_info({{:remote_failed, tag}, ref, :process, _, _}, state)
+      when tag in [:editor, :buffer] do
+    reason = if tag == :buffer, do: :buffer_closed, else: :remote_unavailable
+    handle_info({:remote_result, ref, tag, {:error, reason}}, state)
+  end
+
   def handle_info({:remote_hosts, tag, result}, state) do
     new_state = Commands.RemoteHosts.receive_result(state, tag, result)
     {:noreply, Renderer.render_or_async(new_state)}
@@ -2359,6 +2377,16 @@ defmodule MingaEditor do
     {:noreply, state |> SessionFollowUp.timeout(token) |> schedule_render(16)}
   end
 
+  def handle_info({:remote_result, ref, {:volatile_recall, failure}, receipt}, state) do
+    case Minga.Distribution.Work.accept(ref, receipt) do
+      {:error, :disconnected} -> handle_info(failure, state)
+      result -> handle_info(result, state)
+    end
+  end
+
+  def handle_info({{:remote_failed, {:volatile_recall, failure}}, _, :process, _, _}, state),
+    do: handle_info(failure, state)
+
   def handle_info({:volatile_queue_recalled, session, conversation, workspace, queued}, state) do
     {:noreply,
      MingaEditor.Agent.DraftWorkflow.apply_volatile_recall(
@@ -2400,17 +2428,21 @@ defmodule MingaEditor do
   end
 
   def handle_info(
-        {:volatile_recall_acked, session, conversation, workspace, recall_ref},
+        {:volatile_recall_acked, session, conversation, workspace, recall_ref, receipt},
         state
       ) do
-    {:noreply,
-     MingaEditor.Agent.DraftWorkflow.ack_volatile_recall_confirmed(
-       state,
-       session,
-       conversation,
-       workspace,
-       recall_ref
-     )}
+    if Minga.Distribution.Work.accept(recall_ref, receipt) == :ok do
+      {:noreply,
+       MingaEditor.Agent.DraftWorkflow.ack_volatile_recall_confirmed(
+         state,
+         session,
+         conversation,
+         workspace,
+         recall_ref
+       )}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:agent_event, session_pid, event}, state) when node(session_pid) == node() do
@@ -2690,6 +2722,26 @@ defmodule MingaEditor do
     {:noreply, MingaEditor.Commands.Agent.deliver_held_send(state, owner, press)}
   end
 
+  def handle_info(
+        {:remote_result, ref, {:draft, session, id, correlation, failure}, reply},
+        state
+      ) do
+    result =
+      case Minga.Distribution.Work.accept(ref, reply) do
+        {:error, :disconnected} -> failure
+        accepted -> accepted
+      end
+
+    handle_info({:composer_draft_result, session, id, correlation, result}, state)
+  end
+
+  def handle_info(
+        {{:remote_failed, {:draft, session, id, correlation, failure}}, _, :process, _, _},
+        state
+      ) do
+    handle_info({:composer_draft_result, session, id, correlation, failure}, state)
+  end
+
   def handle_info({:composer_draft_result, session, id, {owner, ref}, result}, state) do
     {state, outcome} =
       MingaEditor.Agent.DraftWorkflow.handle_result_with_outcome(
@@ -2937,7 +2989,13 @@ defmodule MingaEditor do
 
   @spec apply_effect_outcome(state(), Outcome.t()) :: {state(), Outcome.t()}
   defp apply_effect_outcome(state, %Outcome{request: %Request{handler: handler}} = outcome) do
-    handler.apply(state, outcome)
+    if MingaEditor.Remote.Operation.accept_session?(state, outcome) do
+      handler.apply(state, outcome)
+    else
+      # Let the handler retire any loading state, without publishing a stale value.
+      {state, _} = handler.apply(state, Outcome.failed(outcome.request, :destination_changed))
+      {state, Outcome.stale(outcome, :destination_changed)}
+    end
   end
 
   @spec maybe_render_effect_outcome(state(), Outcome.t()) :: state()

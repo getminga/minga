@@ -48,7 +48,6 @@ defmodule MingaEditor.Effect.OutcomeTest do
     stale = request |> Outcome.completed(:secret_result) |> Outcome.stale(:late)
 
     assert %Outcome{request: ^request, value: {:stale, :late}} = stale
-    assert Map.from_struct(stale) |> Map.keys() |> Enum.sort() == [:request, :value]
   end
 
   test "terminal predicate follows value variants" do

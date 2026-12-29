@@ -1232,6 +1232,14 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert {:ok, %{pending_catchup_events: [^event], remote_session: %{last_seen_event_id: 41}}} =
                Conversations.fetch(registered, record)
 
+      # A status label alone does not authorize a reconnect. The attached
+      # Session's live driver supplies the endpoint for the refresh request.
+      assert {:ok, driver} = Attachment.start(self(), record, session)
+      assert :ok = Attachment.bind(driver, session, nil)
+
+      registered =
+        Conversations.update(registered, record, &Conversation.set_remote_driver(&1, driver))
+
       connected = %{
         registered
         | remote: Remote.put_server_status(registered.remote, "home", :connected)
@@ -1251,21 +1259,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
                           %{effect: %ConversationRestore{key: ^key, last_seen: 41}} = request
                       } = transport_result}
 
-      assert {:ok, driver} = Attachment.start(self(), record, session)
-      assert :ok = Attachment.bind(driver, session, nil)
-
-      assert {:ok, remote} =
-               Remote.stage_attach(
-                 back.remote,
-                 {request.resource, request.id},
-                 {"home", record, session, driver}
-               )
-
       result =
         Outcome.completed(request, {Conversation.set_remote_driver(attached, driver), receipt})
 
       assert :ok = EffectScheduler.claim(scheduler, transport_result)
-      {back, _outcome} = ConversationRestore.apply(%{back | remote: remote}, result)
+      {back, ^result} = ConversationRestore.apply(back, result)
       assert :ok = EffectScheduler.finalize(scheduler, transport_result)
       back = Minga.Test.TranscriptSyncDriver.settle(back)
 

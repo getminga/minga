@@ -109,14 +109,35 @@ defmodule Minga.Distribution.Config do
 
   @doc "Atomically inserts or updates a host entry in `path` with mode `0600` without clobbering existing hosts."
   @spec upsert(String.t(), server_entry()) :: :ok | {:error, term()}
-  def upsert(path, entry) when is_binary(path) do
+  def upsert(path, entry) when is_binary(path), do: update(path, entry, fn _ -> :ok end)
+
+  @doc "Commits an upgrade only if its original endpoint and consent are still current under the writer fence."
+  @spec replace(String.t() | nil, server_entry() | nil, server_entry(), (-> :ok | {:error, term()})) ::
+          :ok | {:error, term()}
+  def replace(path, expected, entry, consent) do
+    update(path || default_path(), entry, fn entries ->
+      if Enum.find(entries, &(&1.name == entry.name)) == expected,
+        do: consent.(),
+        else: {:error, :not_authorized}
+    end)
+  end
+
+  defp update(path, entry, check) do
     with {:ok, normalized_entry} <- validate_single_entry(entry),
          false <- Minga.SafeMode.active?(),
          :ok <- File.mkdir_p(Path.dirname(path)) do
-      with_registry_lock(path, fn _ -> upsert_locked(path, normalized_entry) end)
+      with_registry_lock(path, fn _ -> upsert_locked(path, normalized_entry, check) end)
     else
       true -> {:error, :safe_mode}
       error -> error
+    end
+  end
+
+  defp upsert_locked(path, normalized_entry, check) do
+    with {:ok, existing} <- load(path),
+         :ok <- check.(existing) do
+      updated = upsert_entry(existing, normalized_entry)
+      write_atomic_private(path, format_entries(updated))
     end
   end
 
@@ -146,14 +167,6 @@ defmodule Minga.Distribution.Config do
 
       {:error, _} ->
         {:error, :registry_busy}
-    end
-  end
-
-  @spec upsert_locked(String.t(), server_entry()) :: :ok | {:error, term()}
-  defp upsert_locked(path, normalized_entry) do
-    with {:ok, existing} <- load(path) do
-      updated = upsert_entry(existing, normalized_entry)
-      write_atomic_private(path, format_entries(updated))
     end
   end
 
