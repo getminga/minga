@@ -1751,6 +1751,42 @@ public enum Wire {
     }
 
     /// A picker item from gui_picker (v2 extended format).
+    public struct PickerItemColumns: Sendable, Equatable {
+        public let itemIndex: UInt16
+        public let primary: String
+        public let secondary: String
+        public let tertiary: String
+
+        public init(itemIndex: UInt16, primary: String, secondary: String, tertiary: String) {
+            self.itemIndex = itemIndex
+            self.primary = primary
+            self.secondary = secondary
+            self.tertiary = tertiary
+        }
+
+        public var isEmpty: Bool {
+            primary.isEmpty && secondary.isEmpty && tertiary.isEmpty
+        }
+    }
+
+    public struct PickerGroupNotice: Sendable, Equatable {
+        public let group: String
+        public let status: String
+        public let statusTone: PickerStatusTone
+        public let message: String
+
+        public init(group: String, status: String, statusTone: PickerStatusTone, message: String) {
+            self.group = group
+            self.status = status
+            self.statusTone = statusTone
+            self.message = message
+        }
+
+        public var hasStatus: Bool {
+            !status.isEmpty && statusTone != .absent
+        }
+    }
+
     public struct PickerItem: Sendable {
         public let iconColor: UInt32  // 24-bit RGB
         public let flags: UInt8       // bit 1: marked, bit 3: active (current value); bits 0 and 2 are reserved

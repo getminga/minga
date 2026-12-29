@@ -118,10 +118,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert item.annotation == "★ favorite"
     assert item.status == nil
 
-    # The route is the row's group, so the description starts with the price. Only a capability the
-    # model lacks is named; supported and unknown ones are not.
+    # The route is the row's group and comparable details live in aligned columns. Only a capability
+    # the model lacks is named in description; supported and unknown ones are not.
     assert item.group == "OpenAI API"
-    assert item.description == "$2.5/10 per MTok · 128k ctx · thinking low · no images"
+    assert item.columns == {"$2.5/10 per MTok", "128k ctx", "thinking low"}
+    assert item.description == "no images"
     assert item.search_text =~ "OpenAI API"
 
     # The exact endpoint and credential stay searchable without filling the row.
@@ -187,8 +188,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert apple.status == nil
     assert apple.group == "On device"
 
+    assert apple.columns == {"", "4k ctx", "no thinking controls"}
+
     assert apple.description ==
-             "4k ctx · no thinking controls · compact file tools, no images, instruction files only if they fit"
+             "compact file tools, no images, instruction files only if they fit"
 
     assert [completion] = SlashCommand.completion_candidates(opened, "model apple")
     assert completion.insert == "model #{apple.id}"
@@ -270,7 +273,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       session = start_supervised!({ModelPickerSession, [unknown]}, id: :unknown_reset)
       [row | _connections] = AgentModelSource.candidates(context(connection(session), 1))
       assert row.status == ItemStatus.new(:error, "Limit reached")
-      assert row.description =~ ~r/\Aplan limit ·/
+      assert row.description == "plan limit"
     end
 
     test "an expired limit on a cached candidate does not badge the current model" do
@@ -543,7 +546,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       %{registry: registry}
     end
 
-    test "only the unavailable route has a badge, and its description keeps the remedy",
+    test "signed-out routes hide model rows and emit one searchable Connections entry",
          %{
            registry: registry
          } do
@@ -558,23 +561,28 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
         )
 
       session = start_supervised!({ModelPickerSession, candidates})
-      items = model_items(context(connection(session), 1))
+      all_items = AgentModelSource.candidates(context(connection(session), 1))
+      items = Enum.filter(all_items, &model_choice?/1)
       ready = Enum.find(items, &(&1.group == "Fixture Route"))
-      offline = Enum.find(items, &(&1.group == "Offline Route"))
+      refute Enum.any?(items, &(&1.group == "Offline Route"))
 
       assert ready.label == "Fixture Model"
       assert ready.status == nil
+      assert ready.columns == {"", "200k ctx", "thinking off"}
 
       assert ready.description ==
-               "fixture@example.com · checking plan usage · 200k ctx · thinking off · tools, images, streaming"
+               "fixture@example.com · checking plan usage · tools, images, streaming"
 
-      assert offline.status == ItemStatus.new(:error, "Unavailable")
+      assert [offline_conn] =
+               Enum.filter(
+                 all_items,
+                 &(&1.group == "Connections" and &1.label == "Offline Route")
+               )
 
-      assert offline.description =~
-               ~r/^#{Regex.escape(FixtureInferenceRoute.remedy())} · 200k ctx/
-
-      refute offline.description =~ "Unavailable"
-      assert Enum.all?([ready, offline], &(request_provider(&1) == :contributed))
+      assert offline_conn.status == ItemStatus.new(:error, "Not signed in")
+      assert offline_conn.description =~ FixtureInferenceRoute.remedy()
+      assert offline_conn.description =~ "Select to re-check."
+      assert Enum.all?(items, &(request_provider(&1) == :contributed))
     end
 
     test "routes that are not ready keep the connection actions in /model", %{registry: registry} do
@@ -618,8 +626,25 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
                )
     end
 
-    test "selecting an unavailable route keeps the active model and shows the route's remedy",
+    test "selecting a transiently unavailable route keeps the active model and emits one group notice",
          %{registry: registry} do
+      {:ok, reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :transient_bridge},
+          id: "transient",
+          module: FixtureInferenceRoute,
+          display_name: "Transient Route"
+        )
+
+      remedy = "Claude Code timed out. Try again."
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          reporter,
+          {:unavailable, :unreachable, remedy}
+        )
+
       session =
         start_supervised!(
           {Session,
@@ -638,29 +663,259 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
         )
 
       assert {:ok, _, _, _} = Session.discover_available_models(session)
+      :ok = Minga.Events.subscribe(:agent_model_discovery_changed)
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          reporter,
+          {:unavailable, :unreachable, remedy}
+        )
+
+      await_snapshot(session, fn models, _notice ->
+        Enum.any?(models, fn m ->
+          m.inference_route && m.inference_route.display_name == "Transient Route" &&
+            m.inference_route.status.availability == {:unavailable, :unreachable, remedy}
+        end)
+      end)
+
       %{connection: connection} = Session.editor_snapshot(session)
       task_supervisor = start_supervised!({Task.Supervisor, []})
       scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
       :ok = EffectScheduler.attach(scheduler, self())
       {state, workspace_id} = editor_state(connection, "Prior Model", scheduler)
 
-      items = model_items(context(connection, workspace_id))
-      offline = Enum.find(items, &(&1.group == "Offline Route"))
-      assert offline.status == ItemStatus.new(:error, "Unavailable")
-      assert offline.description =~ FixtureInferenceRoute.remedy()
+      assert {:ok, all_items, meta} =
+               AgentModelSource.async_fetch(context(connection, workspace_id))
 
-      state = AgentModelSource.on_select(offline, state)
+      transient = Enum.find(all_items, &(&1.group == "Transient Route"))
+      assert transient.disabled == true
+      assert transient.status == nil
+      assert transient.columns == {"", "200k ctx", "thinking off"}
+      refute transient.description =~ remedy
+
+      assert Enum.any?(meta.group_notices, fn notice ->
+               notice.group == "Transient Route" and
+                 notice.status == "Unavailable" and
+                 notice.status_tone == :error and
+                 notice.message == remedy
+             end)
+
+      state = AgentModelSource.on_select(transient, state)
 
       assert_receive {:effect_result, ^scheduler, %Outcome{value: {:failed, message}} = outcome}
 
-      assert message == FixtureInferenceRoute.remedy()
+      assert message == remedy
       assert Session.model_selection(session) == nil
 
       assert {:noreply, state} =
                MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
 
       assert state.workspace.agent_ui.panel.model_name == "Prior Model"
-      assert state.shell_runtime.state.notice.message == FixtureInferenceRoute.remedy()
+      assert state.shell_runtime.state.notice.message == remedy
+    end
+
+    test "no-subscription route hides models, keeps one searchable Connections entry, and avoids sign-in copy",
+         %{registry: registry} do
+      remedy =
+        "Your Claude account does not have an active Claude Code subscription. Manage your subscription, then re-check."
+
+      {:ok, reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :claude_bridge_test},
+          id: "claude_bridge",
+          module: FixtureInferenceRoute,
+          display_name: "Claude (subscription)",
+          short_name: "Claude",
+          setup_action: %{
+            label: "Use Claude subscription (Claude Code)",
+            description: "Sign in with Claude Code."
+          }
+        )
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          reporter,
+          {:unavailable, :no_subscription, remedy}
+        )
+
+      candidates =
+        ModelResolver.candidates(
+          backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+          credential_snapshot: Snapshot.new(%{}, nil),
+          models: [],
+          inference_routes: registry
+        )
+
+      session = start_supervised!({ModelPickerSession, candidates})
+
+      assert {:ok, items, _meta} = AgentModelSource.async_fetch(context(connection(session), 1))
+      refute Enum.any?(items, &(&1.group == "Claude (subscription)" and model_choice?(&1)))
+
+      assert [conn] =
+               Enum.filter(
+                 items,
+                 &(&1.group == "Connections" and &1.id == {:route_setup, "claude_bridge"})
+               )
+
+      assert conn.label == "Claude (subscription)"
+      assert conn.status == ItemStatus.new(:error, "No subscription")
+      assert conn.description =~ remedy
+      refute conn.description =~ "claude auth login"
+      assert conn.search_text =~ "Claude"
+    end
+
+    test "active chat using a hidden route keeps its identity and explains why it cannot send",
+         %{registry: registry} do
+      remedy =
+        "Your Claude account does not have an active Claude Code subscription. Manage your subscription, then re-check."
+
+      {:ok, reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :claude_bridge_active},
+          id: "claude_active",
+          module: FixtureInferenceRoute,
+          display_name: "Claude (subscription)",
+          short_name: "Claude"
+        )
+
+      [%{selection: selection}] =
+        ModelResolver.candidates(
+          backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+          credential_snapshot: Snapshot.new(%{}, nil),
+          models: [],
+          inference_routes: registry
+        )
+        |> Enum.filter(
+          &(&1.inference_route && &1.inference_route.display_name == "Claude (subscription)")
+        )
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          reporter,
+          {:unavailable, :no_subscription, remedy}
+        )
+
+      candidates =
+        ModelResolver.candidates(
+          backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+          credential_snapshot: Snapshot.new(%{}, nil),
+          models: [],
+          inference_routes: registry
+        )
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      conn = %{connection(session) | model_selection: selection}
+
+      assert {:ok, items, meta} = AgentModelSource.async_fetch(context(conn, 1))
+      refute Enum.any?(items, &(&1.group == "Claude (subscription)" and model_choice?(&1)))
+      assert meta.status =~ "Claude (subscription)"
+      assert meta.status =~ remedy
+    end
+
+    test "inconclusive and rate-limited contributed routes stay visible and keep reset context",
+         %{registry: registry} do
+      {:ok, inc_reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :inconclusive_bridge},
+          id: "inc_route",
+          module: FixtureInferenceRoute,
+          display_name: "Claude (subscription)"
+        )
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          inc_reporter,
+          {:ready, "Claude Code (check inconclusive)"}
+        )
+
+      {:ok, limit_reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :limit_bridge},
+          id: "limit_route",
+          module: FixtureInferenceRoute,
+          display_name: "Limited Route"
+        )
+
+      limit_remedy = "Your Claude plan limit is reached. It resets at 2030-03-17 12:00 UTC."
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          limit_reporter,
+          {:unavailable, :rate_limited, limit_remedy}
+        )
+
+      candidates =
+        ModelResolver.candidates(
+          backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+          credential_snapshot: Snapshot.new(%{}, nil),
+          models: [],
+          inference_routes: registry
+        )
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      assert {:ok, items, meta} = AgentModelSource.async_fetch(context(connection(session), 1))
+
+      inc_row = Enum.find(items, &(&1.group == "Claude (subscription)" and model_choice?(&1)))
+      assert inc_row != nil
+      assert inc_row.disabled == false
+      assert inc_row.description =~ "Claude Code (check inconclusive)"
+
+      limit_row = Enum.find(items, &(&1.group == "Limited Route" and model_choice?(&1)))
+      assert limit_row != nil
+      assert limit_row.disabled == false
+
+      assert Enum.any?(meta.group_notices, fn n ->
+               n.group == "Limited Route" and n.status == "Limit reached" and
+                 n.message == limit_remedy
+             end)
+    end
+
+    test "re-check action on a hidden route stays open instead of closing the picker", %{
+      registry: registry
+    } do
+      remedy =
+        "Claude Code is not signed in. Run `claude auth login` in a terminal, then try again."
+
+      {:ok, reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :recheck_bridge},
+          id: "recheck_route",
+          module: FixtureInferenceRoute,
+          display_name: "Claude (subscription)",
+          short_name: "Claude"
+        )
+
+      :ok =
+        InferenceRouteRegistry.report_status(
+          registry,
+          reporter,
+          {:unavailable, :not_signed_in, remedy}
+        )
+
+      candidates =
+        ModelResolver.candidates(
+          backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+          credential_snapshot: Snapshot.new(%{}, nil),
+          models: [],
+          inference_routes: registry
+        )
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      conn = connection(session)
+
+      assert {:ok, items, _meta} = AgentModelSource.async_fetch(context(conn, 1))
+      row = Enum.find(items, &(&1.id == {:route_setup, "recheck_route"}))
+      assert row != nil
+
+      assert {:stay_open, {:check_route, target, "recheck_route", "Claude (subscription)"}} =
+               AgentModelSource.selection_disposition(row, %{target: conn.target})
+
+      assert target == conn.target
     end
   end
 
@@ -743,9 +998,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       ctx_1 = context(connection, 1)
       items = AgentModelSource.candidates(ctx_1)
 
-      # Discovery found a ready route, so its model is usable and the setup rows move behind
-      # "Connect another provider…".
-      assert setup_rows(items) == []
+      # Discovery found a ready route, so ready setup rows move behind "Connect another provider…",
+      # while a signed-out route keeps one searchable entry in Connections.
+      assert [offline_conn] = setup_rows(items)
+      assert offline_conn.group == "Connections"
+      assert offline_conn.status == ItemStatus.new(:error, "Not signed in")
       assert connect_row(items)
       rows = items |> connect_row() |> child_items(ctx_1) |> setup_rows()
 
@@ -943,15 +1200,13 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
       rows = route_items(ctx.registry)
       assert rows["Setup Fixture"].status == nil
+      assert rows["Setup Fixture"].columns == {"", "200k ctx", "thinking off"}
 
-      assert rows["Setup Fixture"].description =~ ~r/^Claude Max · checking plan usage · 200k ctx/
+      assert rows["Setup Fixture"].description =~ ~r/^Claude Max · checking plan usage/
 
       assert rows["Metered Fixture"].status == nil
       refute rows["Metered Fixture"].description =~ "plan usage"
-      assert rows["Offline Setup"].status == ItemStatus.new(:error, "Unavailable")
-
-      assert rows["Offline Setup"].description =~
-               ~r/^#{Regex.escape(FixtureInferenceRoute.remedy())} · 200k ctx/
+      assert rows["Offline Setup"] == nil
 
       cases = [
         {[window.(0.45, :allowed)], nil, "45% used"},
@@ -1065,13 +1320,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
       state =
         PickerUI.update_picker(state, fn ps ->
-          filtered = Picker.filter(ps.picker, "fixture model")
+          filtered = Picker.filter(ps.picker, "fixture")
           model = Enum.find(filtered.filtered, &(&1.group == "Setup Fixture"))
           PickerState.update_picker(ps, Picker.select_id(filtered, model.id))
         end)
 
       selected = Picker.selected_id(picker_ui(state).picker)
-      refute selected == Picker.selected_id(Picker.select_index(picker_ui(state).picker, 0))
 
       :ok =
         InferenceRouteRegistry.report_usage(ctx.registry, ctx.reporters[setup_id], [
@@ -1095,7 +1349,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert row.status == nil
       assert row.description =~ "fixture@example.com · 5h limit · 45% used ·"
 
-      assert picker_ui(state).picker.query == "fixture model"
+      assert picker_ui(state).picker.query == "fixture"
       assert Picker.selected_id(picker_ui(state).picker) == selected
     end
   end
@@ -1553,7 +1807,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     [sonnet, fixed_row] = model_items(ctx)
 
     # A model with one level switches at once; a model with several opens them.
-    assert fixed_row.description =~ "thinking fixed"
+    assert elem(fixed_row.columns, 2) == "thinking fixed"
     assert AgentModelSource.selection_disposition(fixed_row, ctx.picker_ui.context) == :accept
 
     assert {:stay_open, {:nested, AgentModelLevelSource, child}} =

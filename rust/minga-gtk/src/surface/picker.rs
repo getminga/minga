@@ -17,7 +17,8 @@ use minga_wire::generated::enums::{
     GuiPickerLabelStyle, GuiPickerRowLayout, PickerKeyPreview, PickerStatusTone,
 };
 use minga_wire::generated::messages::{
-    EmptyList, GuiPickerLoadStatus, KeyHint, PickerItem, PickerKey,
+    EmptyList, GuiPickerLoadStatus, KeyHint, PickerGroupNotice, PickerItem, PickerItemColumns,
+    PickerKey,
 };
 use minga_wire::hand::gui_picker_preview::PreviewLine;
 use minga_wire::outbound::{ActMenuTarget, GuiAction, SemanticActivation};
@@ -39,6 +40,8 @@ pub const ITEM_HEIGHT_PX: i32 = 25;
 pub const STACKED_ITEM_HEIGHT_PX: i32 = 48;
 /// `PickerOverlay.swift:44`: popup section and subgroup header row height.
 pub const SECTION_HEADER_HEIGHT_PX: i32 = 24;
+/// `PickerOverlay.swift`: compact group notice row height.
+pub const GROUP_NOTICE_HEIGHT_PX: i32 = 28;
 /// `PickerOverlay.swift`: drawer section and subgroup header row height.
 pub const DRAWER_SECTION_HEADER_HEIGHT_PX: i32 = 28;
 /// `PickerOverlay.swift:46`: drawer row pitch (`ListDrawerMetrics.rowHeight`).
@@ -347,6 +350,108 @@ pub fn list_content_height(items: &[PickerItem], row_layout: GuiPickerRowLayout)
         .enumerate()
         .map(|(i, item)| item_row_height(item, false, row_layout) + header_height_at(items, i))
         .sum()
+}
+
+/// Height of a group notice drawn under a matching section header.
+pub fn group_notice_height_at(
+    items: &[PickerItem],
+    index: usize,
+    notices: &[PickerGroupNotice],
+) -> i32 {
+    let Some(section) = section_header_at(items, index) else {
+        return 0;
+    };
+    if notices
+        .iter()
+        .any(|n| checked_text(&n.group) == section.as_str())
+    {
+        GROUP_NOTICE_HEIGHT_PX
+    } else {
+        0
+    }
+}
+
+/// Row height accounting for per-row detail columns (`0x0C`).
+pub fn item_row_height_with_columns(
+    item: &PickerItem,
+    is_drawer: bool,
+    row_layout: GuiPickerRowLayout,
+    columns: &[PickerItemColumns],
+    index: usize,
+) -> i32 {
+    if is_drawer {
+        return DRAWER_ITEM_HEIGHT_PX;
+    }
+    let has_cols = columns.iter().any(|c| {
+        usize::from(c.item_index) == index
+            && (!c.primary.is_empty() || !c.secondary.is_empty() || !c.tertiary.is_empty())
+    });
+    if has_cols {
+        if !item.description.is_empty() || !item.annotation.is_empty() || item_has_status(item) {
+            STACKED_ITEM_HEIGHT_PX
+        } else {
+            ITEM_HEIGHT_PX
+        }
+    } else {
+        item_row_height(item, false, row_layout)
+    }
+}
+
+/// Number of whole result rows that fit in popup `list_height` centered around `selected_index` including columns and group notices.
+pub fn visible_popup_row_count_with_extras(
+    items: &[PickerItem],
+    list_height: f64,
+    selected_index: usize,
+    row_layout: GuiPickerRowLayout,
+    columns: &[PickerItemColumns],
+    notices: &[PickerGroupNotice],
+) -> u16 {
+    if items.is_empty() || list_height <= 0.0 {
+        return 0;
+    }
+    let selected = selected_index.min(items.len() - 1);
+    let budget = list_height + 0.5;
+    let row_cost = |idx: usize| -> f64 {
+        f64::from(
+            item_row_height_with_columns(&items[idx], false, row_layout, columns, idx)
+                + header_height_at(items, idx)
+                + group_notice_height_at(items, idx, notices),
+        )
+    };
+    let mut used = row_cost(selected);
+    let mut count = 1usize;
+    let mut below = selected + 1;
+    let mut above = selected.checked_sub(1);
+    let mut grow_below = below < items.len();
+    let mut grow_above = above.is_some();
+
+    while grow_below || grow_above {
+        if grow_below {
+            let cost = row_cost(below);
+            if used + cost <= budget {
+                used += cost;
+                count += 1;
+                below += 1;
+                grow_below = below < items.len();
+            } else {
+                grow_below = false;
+            }
+        }
+        if let Some(a) = above {
+            let cost = row_cost(a);
+            if used + cost <= budget {
+                used += cost;
+                count += 1;
+                above = a.checked_sub(1);
+                grow_above = above.is_some();
+            } else {
+                grow_above = false;
+            }
+        } else {
+            grow_above = false;
+        }
+    }
+    u16::try_from(count).unwrap_or(u16::MAX)
 }
 
 /// Number of whole result rows that fit in popup `list_height` centered around `selected_index` (`PickerOverlay.swift:585-622`).
@@ -1528,6 +1633,8 @@ impl PickerInner {
                     && prev.empty == picker.empty
                     && prev.load_status == picker.load_status
                     && prev.query.text == picker.query.text
+                    && prev.item_columns == picker.item_columns
+                    && prev.group_notices == picker.group_notices
             });
 
         if only_selection_changed {
@@ -1883,15 +1990,35 @@ impl PickerInner {
             if let Some(section) = section_header_at(&picker.items, index) {
                 self.list_box
                     .append(&build_section_row(&section, false, is_switcher));
+                if let Some(notice) = picker
+                    .group_notices
+                    .iter()
+                    .find(|n| checked_text(&n.group) == section.as_str())
+                {
+                    self.list_box
+                        .append(&build_group_notice_row(notice, is_switcher));
+                }
             }
             if let Some(subgroup) = subgroup_header_at(&picker.items, index) {
                 self.list_box
                     .append(&build_section_row(&subgroup, true, is_switcher));
             }
+            let item_columns = if is_switcher || is_next_step {
+                None
+            } else {
+                picker
+                    .item_columns
+                    .iter()
+                    .find(|c| usize::from(c.item_index) == index)
+                    .filter(|c| {
+                        !c.primary.is_empty() || !c.secondary.is_empty() || !c.tertiary.is_empty()
+                    })
+            };
             let is_selected = index == selected_idx;
             let meta = self.build_item_row(
                 item,
                 index,
+                item_columns,
                 query_str.as_ref(),
                 is_selected,
                 is_next_step,
@@ -2016,6 +2143,7 @@ impl PickerInner {
         &self,
         item: &PickerItem,
         index: usize,
+        item_columns: Option<&PickerItemColumns>,
         query: &str,
         is_selected: bool,
         is_next_step: bool,
@@ -2255,7 +2383,62 @@ impl PickerInner {
             None
         };
 
-        if stacks {
+        let is_narrow = self.host.last_size().0 > 0 && self.host.last_size().0 < 760;
+        if let Some(cols) = item_columns {
+            let has_second = !desc.is_empty() || !ann.is_empty() || has_status;
+            let vbox = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(metrics::spacing::HAIRLINE as i32)
+                .hexpand(true)
+                .valign(gtk::Align::Center)
+                .build();
+            let top = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(if is_narrow {
+                    metrics::spacing::MD as i32
+                } else {
+                    metrics::spacing::LG as i32
+                })
+                .hexpand(true)
+                .build();
+            label_widget.set_hexpand(true);
+            top.append(&label_widget);
+            if !is_narrow {
+                top.append(&build_column_cell(&cols.primary, 146, true));
+            }
+            top.append(&build_column_cell(
+                &cols.secondary,
+                if is_narrow { 62 } else { 70 },
+                true,
+            ));
+            top.append(&build_column_cell(
+                &cols.tertiary,
+                if is_narrow { 106 } else { 128 },
+                false,
+            ));
+            vbox.append(&top);
+            if has_second {
+                let bottom = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(metrics::spacing::SM as i32)
+                    .hexpand(true)
+                    .build();
+                if let Some(d) = &desc_widget {
+                    bottom.append(d);
+                } else {
+                    let spacer = gtk::Box::builder().hexpand(true).build();
+                    bottom.append(&spacer);
+                }
+                if let Some(a) = &ann_widget {
+                    bottom.append(a);
+                }
+                if let Some(c) = &chip_widget {
+                    bottom.append(c);
+                }
+                vbox.append(&bottom);
+            }
+            content.append(&vbox);
+        } else if stacks {
             let vbox = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .spacing(metrics::spacing::HAIRLINE as i32)
@@ -2357,8 +2540,12 @@ impl PickerInner {
         outer.append(&content);
 
         let mut row_classes = vec!["minga-picker-row"];
-        if stacks {
+        if stacks || (item_columns.is_some() && (!desc.is_empty() || !ann.is_empty() || has_status))
+        {
             row_classes.push("minga-picker-row-stacked");
+        }
+        if !is_available {
+            row_classes.push("minga-picker-row-disabled");
         }
         if is_next_step {
             row_classes.push("minga-picker-row-next-step");
@@ -2638,11 +2825,13 @@ impl PickerInner {
             } else {
                 picker.row_layout
             };
-            visible_popup_row_count(
+            visible_popup_row_count_with_extras(
                 &picker.items,
                 list_h,
                 usize::from(picker.header.selected_index),
                 row_layout,
+                &picker.item_columns,
+                &picker.group_notices,
             )
         };
         if rows == 0 {
@@ -2891,6 +3080,61 @@ fn build_highlight_attrs(
         attrs.insert(fg);
     }
     Some(attrs)
+}
+
+fn build_column_cell(bytes: &[u8], width: i32, tabular: bool) -> gtk::Label {
+    let text = checked_text(bytes);
+    let mut classes = vec!["minga-text-body", "minga-picker-desc"];
+    if tabular {
+        classes.push("monospace");
+        classes.push("minga-picker-tabular-rail");
+    }
+    let lbl = gtk::Label::builder()
+        .label(text.as_ref())
+        .xalign(0.0)
+        .width_request(width)
+        .single_line_mode(true)
+        .ellipsize(pango::EllipsizeMode::End)
+        .css_classes(classes)
+        .build();
+    if text.is_empty() {
+        lbl.set_accessible_role(gtk::AccessibleRole::Presentation);
+    }
+    lbl
+}
+
+fn build_group_notice_row(notice: &PickerGroupNotice, is_switcher: bool) -> gtk::ListBoxRow {
+    let hbox = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::MD as i32)
+        .valign(gtk::Align::Center)
+        .build();
+    let status = checked_text(&notice.status);
+    if !status.is_empty() && notice.status_tone != PickerStatusTone::None {
+        hbox.append(&build_status_chip(status.as_ref(), notice.status_tone));
+    }
+    let message = checked_text(&notice.message);
+    let msg_lbl = gtk::Label::builder()
+        .label(message.as_ref())
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .css_classes(["minga-text-body", "minga-picker-desc"])
+        .build();
+    hbox.append(&msg_lbl);
+    gtk::ListBoxRow::builder()
+        .child(&hbox)
+        .activatable(false)
+        .selectable(false)
+        .focus_on_click(false)
+        .can_focus(false)
+        .css_classes(if is_switcher {
+            vec!["minga-picker-group-notice", "minga-picker-switcher-notice"]
+        } else {
+            vec!["minga-picker-group-notice"]
+        })
+        .build()
 }
 
 fn build_section_row(title: &str, is_subgroup: bool, is_switcher: bool) -> gtk::ListBoxRow {

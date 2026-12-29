@@ -14,6 +14,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   alias MingaEditor.UI.Picker.{AgentConnectionSource, AgentModelSource}
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FileSource
+  alias MingaEditor.UI.Picker.GroupNotice
   alias MingaEditor.UI.Picker.ProjectFileCandidate
   alias MingaEditor.UI.Picker.SwitcherSource
 
@@ -68,6 +69,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
           length(picker.filtered),
           length(picker.items),
           empty_key,
+          picker.group_notices,
           PickerState.mode_prefix(ps),
           ctx.intent.frame.theme.name,
           ctx.intent.frame.keymap_server
@@ -174,6 +176,9 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
         item_model(item, activation_id)
       end)
 
+    item_columns = build_item_columns(enriched_items)
+    group_notices = build_group_notices(picker.group_notices, enriched_items)
+
     {title, total_count} = list_heading(source, picker)
 
     %PickerModel{
@@ -203,7 +208,9 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
       hints: hints(picker, presentation, display_source, callback_source, bindings),
       row_layout: source_row_layout(display_source, callback_source),
       label_style: source_label_style(display_source, callback_source),
-      placeholder: source_placeholder(display_source, callback_source)
+      placeholder: source_placeholder(display_source, callback_source),
+      item_columns: item_columns,
+      group_notices: group_notices
     }
   end
 
@@ -400,6 +407,45 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   @spec status_fields(Picker.Item.Status.t() | nil) :: {String.t(), PickerModel.status_tone()}
   defp status_fields(nil), do: {"", :none}
   defp status_fields(%Picker.Item.Status{tone: tone, text: text}), do: {text, tone}
+
+  @spec build_item_columns([Picker.Item.t()]) :: [PickerModel.item_columns()]
+  defp build_item_columns(items) do
+    items
+    |> Enum.with_index()
+    |> Enum.flat_map(fn
+      {%Picker.Item{columns: {primary, secondary, tertiary}}, index}
+      when is_binary(primary) and is_binary(secondary) and is_binary(tertiary) ->
+        if primary == "" and secondary == "" and tertiary == "" do
+          []
+        else
+          [%{item_index: index, primary: primary, secondary: secondary, tertiary: tertiary}]
+        end
+
+      _other ->
+        []
+    end)
+  end
+
+  @spec build_group_notices([GroupNotice.t()], [Picker.Item.t()]) :: [PickerModel.group_notice()]
+  defp build_group_notices([], _items), do: []
+
+  defp build_group_notices(notices, items) do
+    visible_groups =
+      for %Picker.Item{group: group} <- items,
+          is_binary(group) and group != "",
+          into: MapSet.new(),
+          do: group
+
+    for %GroupNotice{} = notice <- notices,
+        MapSet.member?(visible_groups, notice.group) do
+      %{
+        group: notice.group,
+        status: notice.status,
+        status_tone: notice.status_tone,
+        message: notice.message
+      }
+    end
+  end
 
   # Build preview content for the currently selected picker item.
   @spec build_picker_preview(Context.t()) :: [[PickerModel.preview_segment()]] | nil

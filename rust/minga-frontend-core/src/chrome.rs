@@ -28,7 +28,7 @@ use minga_wire::generated::messages::{
     GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
     GuiWhichKeyPanel, GuiWindowContentAccessibility, GutterDiagnosticMark, GutterEntry,
     GutterReviewMark, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity, PaneMingaCursor,
-    PaneReviewSource, PickerItem, PickerKey, Rect,
+    PaneReviewSource, PickerGroupNotice, PickerItem, PickerItemColumns, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -147,6 +147,8 @@ pub struct PickerChrome {
     pub row_layout: GuiPickerRowLayout,
     pub label_style: GuiPickerLabelStyle,
     pub placeholder: Vec<u8>,
+    pub item_columns: Vec<PickerItemColumns>,
+    pub group_notices: Vec<PickerGroupNotice>,
 }
 
 impl Default for PickerChrome {
@@ -165,6 +167,8 @@ impl Default for PickerChrome {
             row_layout: GuiPickerRowLayout::Inline,
             label_style: GuiPickerLabelStyle::Proportional,
             placeholder: DEFAULT_PICKER_PLACEHOLDER.as_bytes().to_vec(),
+            item_columns: Vec::new(),
+            group_notices: Vec::new(),
         }
     }
 }
@@ -1008,6 +1012,8 @@ impl Chrome {
                             row_layout,
                             label_style,
                             placeholder,
+                            item_columns: picker.item_columns.clone().unwrap_or_default(),
+                            group_notices: picker.group_notices.clone().unwrap_or_default(),
                         }));
                         chrome.picker_command = Some(Arc::new(()));
                     }

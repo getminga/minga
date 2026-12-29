@@ -23,6 +23,8 @@ defmodule MingaEditor.UI.Picker.Item do
   - `:match_positions`: 0-based character indices of matched characters in the
     label, computed during fuzzy filtering for rendering highlights
   - `:active`: when true, marks this item as the current value (e.g. the current model or thinking level). Frontends draw a current-value marker on the row, such as a filled dot.
+  - `:columns`: optional `{primary, secondary, tertiary}` right-side comparable detail slots (such as price, context size, and thinking level). Empty strings leave that slot blank without shifting remaining slots left.
+  - `:disabled`: when true, marks the item non-selectable (for example an unavailable model row kept visible under a group notice). Emits `activation_id: 0` on the wire and refuses confirmation.
   - `:meta`: opaque source-private map carried alongside the item. Used by
     sources that defer display enrichment (e.g. `FileSource` stashes the git
     status here so the bounded winners can be enriched without re-reading state).
@@ -45,8 +47,13 @@ defmodule MingaEditor.UI.Picker.Item do
     search_text: "",
     match_positions: [],
     active: false,
+    columns: nil,
+    disabled: false,
     meta: %{}
   ]
+
+  @typedoc "Three optional comparable detail slots aligned to the right of the label."
+  @type columns :: {String.t(), String.t(), String.t()}
 
   @type t :: %__MODULE__{
           id: term(),
@@ -60,6 +67,8 @@ defmodule MingaEditor.UI.Picker.Item do
           search_text: String.t(),
           match_positions: [non_neg_integer()],
           active: boolean(),
+          columns: columns() | nil,
+          disabled: boolean(),
           meta: map()
         }
 

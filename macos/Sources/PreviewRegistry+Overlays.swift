@@ -250,28 +250,36 @@ extension PreviewRegistry {
         .environment(\.themeColors, theme)
     }
 
-    /// Model rows grouped by route under section headers, with readiness and plan usage in a status chip, one row per tone, the current model marked and its description on a second line. The setup row has a chip too; the ungrouped long path row keeps its file name inline and has no header.
+    /// Model rows grouped by route under section headers, with comparable right-side columns, a single group notice for the unavailable route (disabled rows share activationID 0), and one searchable signed-out route entry in Connections.
     static func pickerModelRowsPreview() -> some View {
         let theme = PreviewFixtures.theme()
         let state = PickerState()
         let active: UInt8 = 0x08
-        let tail = "1000k ctx · thinking medium · tools, images, streaming"
         let claude = "Claude (subscription)"
+        let offline = "Offline Route"
         let rows: [Wire.PickerItem] = [
-            Wire.PickerItem(iconColor: 0x98BE65, flags: 0, label: "\u{f0e7}picker_item_row_test.exs", description: "test/minga_editor/render_model/ui/picker/agent_model_source/description_overflow/picker_item_row_test.exs", annotation: "", matchPositions: [], activationID: 9),
-            Wire.PickerItem(iconColor: 0, flags: active, label: "Claude Opus 4", description: "Claude Max · 5h limit resets 3:59 PM · \(tail)", annotation: "★ favorite", matchPositions: [], activationID: 1, status: "Ready · 45%", statusTone: .ready, group: claude),
-            Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Sonnet 4", description: "Claude Max · 5h limit resets 3:40 PM · \(tail)", annotation: "", matchPositions: [], activationID: 2, status: "Ready · 82%", statusTone: .warn, group: claude),
-            Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Opus 4.1", description: "Claude Max · 5h limit resets Sun 12:32 AM · \(tail)", annotation: "", matchPositions: [], activationID: 3, status: "Limit reached", statusTone: .error, group: claude),
-            Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Haiku 4", description: "Claude Max · checking plan usage · 200k ctx · thinking fixed", annotation: "", matchPositions: [], activationID: 4, status: "Checking…", statusTone: .checking, group: claude),
-            Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Haiku 3.5", description: "Run claude login in a terminal, then reopen /model. · 200k ctx", annotation: "", matchPositions: [], activationID: 5, status: "Unavailable", statusTone: .error, group: claude),
-            Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Sonnet 4 (API)", description: "$3/15 per MTok · 200k ctx · thinking medium", annotation: "", matchPositions: [], activationID: 6, status: "Ready", statusTone: .ready, group: "anthropic API"),
-            Wire.PickerItem(iconColor: 0, flags: 0, label: "Fixture Model", description: "200k ctx · thinking off · tools, images, streaming", annotation: "", matchPositions: [], activationID: 7, status: "Not checked", statusTone: .neutral, group: "Fixture Route"),
-            Wire.PickerItem(iconColor: 0, flags: 0, label: "Use Claude subscription", description: "Uses the Claude app login. Minga never sees your login. · Claude Max", annotation: "", matchPositions: [], activationID: 8, status: "Ready", statusTone: .ready, group: "Routes"),
+            Wire.PickerItem(iconColor: 0, flags: active, label: "Claude Opus 4", description: "Claude Max · 5h limit resets 3:59 PM", annotation: "★ favorite", matchPositions: [], activationID: 1, status: "Ready · 45%", statusTone: .ready, group: claude),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Sonnet 4", description: "Claude Max · 5h limit resets 3:40 PM", annotation: "", matchPositions: [], activationID: 2, status: "Near limit · 82%", statusTone: .warn, group: claude),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Offline Model A", description: "", annotation: "", matchPositions: [], activationID: 0, group: offline),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Offline Model B", description: "", annotation: "", matchPositions: [], activationID: 0, group: offline),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Claude Sonnet 4.5", description: "", annotation: "", matchPositions: [], activationID: 6, group: "Anthropic API"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Fixture Model", description: "Claude Code (check inconclusive)", annotation: "", matchPositions: [], activationID: 7, group: "Fixture Route"),
             Wire.PickerItem(iconColor: 0, flags: 0, label: "Connect another provider…", description: "Sign in, manage API keys, or retry the connection.", annotation: "", matchPositions: [], activationID: 10, group: "Connections"),
+        ]
+        let columns: [Wire.PickerItemColumns] = [
+            Wire.PickerItemColumns(itemIndex: 0, primary: "", secondary: "1000k ctx", tertiary: "thinking medium"),
+            Wire.PickerItemColumns(itemIndex: 1, primary: "", secondary: "1000k ctx", tertiary: "thinking medium"),
+            Wire.PickerItemColumns(itemIndex: 2, primary: "", secondary: "200k ctx", tertiary: "thinking off"),
+            Wire.PickerItemColumns(itemIndex: 3, primary: "", secondary: "100k ctx", tertiary: "thinking fixed"),
+            Wire.PickerItemColumns(itemIndex: 4, primary: "$3/15 per MTok", secondary: "200k ctx", tertiary: "thinking medium"),
+            Wire.PickerItemColumns(itemIndex: 5, primary: "", secondary: "200k ctx", tertiary: "thinking off"),
+        ]
+        let notices: [Wire.PickerGroupNotice] = [
+            Wire.PickerGroupNotice(group: offline, status: "Unavailable", statusTone: .error, message: "Claude Code timed out. Try again.")
         ]
         state.update(
             visible: true,
-            selectedIndex: 2,
+            selectedIndex: 0,
             filteredCount: UInt16(rows.count),
             totalCount: UInt16(rows.count),
             title: "Models and connections",
@@ -279,14 +287,16 @@ extension PreviewRegistry {
             hasPreview: false,
             rawItems: rows,
             modePrefix: "",
-            activationGeneration: 1
+            activationGeneration: 1,
+            itemColumns: columns,
+            groupNotices: notices
         )
 
         return ZStack {
             theme.editorBg
             PickerOverlay(state: state, sendAction: { _ in })
         }
-        .frame(width: 680, height: 900)
+        .frame(width: 780, height: 640)
         .clipped()
         .environment(theme)
     }

@@ -162,6 +162,92 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
     assert item_bytes < 150_000
   end
 
+  test "build/1 emits item_columns by 0-based offered index for disabled rows and filters group_notices to visible groups" do
+    alias MingaEditor.UI.Picker.GroupNotice
+
+    items = [
+      %Item{
+        id: "m1",
+        label: "Claude Sonnet 4.5",
+        group: "Anthropic API",
+        columns: {"$3/15 per MTok", "200k ctx", "thinking low"}
+      },
+      %Item{
+        id: "m2",
+        label: "Offline A",
+        group: "Offline Route",
+        columns: {"", "200k ctx", "thinking off"},
+        disabled: true
+      },
+      %Item{
+        id: "m3",
+        label: "Offline B",
+        group: "Offline Route",
+        columns: {"", "100k ctx", "thinking fixed"},
+        disabled: true
+      }
+    ]
+
+    notices = [
+      GroupNotice.new("Offline Route", Item.Status.new(:error, "Unavailable"), "Timed out."),
+      GroupNotice.new("Hidden Route", Item.Status.new(:error, "Unavailable"), "Not shown.")
+    ]
+
+    picker = PickerState.new(items, title: "Models and connections", group_notices: notices)
+    {:picker, payload} = picker_modal(picker, AgentModelSource, "", :ready)
+    model = {:picker, payload} |> build_context() |> PickerBuilder.build()
+
+    assert [
+             %{activation_id: id1},
+             %{activation_id: 0},
+             %{activation_id: 0}
+           ] = model.items
+
+    assert id1 > 0
+
+    assert model.item_columns == [
+             %{
+               item_index: 0,
+               primary: "$3/15 per MTok",
+               secondary: "200k ctx",
+               tertiary: "thinking low"
+             },
+             %{item_index: 1, primary: "", secondary: "200k ctx", tertiary: "thinking off"},
+             %{item_index: 2, primary: "", secondary: "100k ctx", tertiary: "thinking fixed"}
+           ]
+
+    assert model.group_notices == [
+             %{
+               group: "Offline Route",
+               status: "Unavailable",
+               status_tone: :error,
+               message: "Timed out."
+             }
+           ]
+
+    # Filtering to one matching Offline row keeps the group notice; zero matches drops it.
+    filtered_one = PickerState.filter(picker, "Offline A")
+    {:picker, payload_one} = picker_modal(filtered_one, AgentModelSource, "", :ready)
+    model_one = {:picker, payload_one} |> build_context() |> PickerBuilder.build()
+    assert [_notice] = model_one.group_notices
+
+    filtered_none = PickerState.filter(picker, "Anthropic")
+    {:picker, payload_none} = picker_modal(filtered_none, AgentModelSource, "", :ready)
+    model_none = {:picker, payload_none} |> build_context() |> PickerBuilder.build()
+    assert model_none.group_notices == []
+
+    # Disabled rows share activation_id 0 and never resolve as selectable.
+    assert :error ==
+             MingaEditor.State.Picker.ActivationOffer.resolve_item(
+               payload.picker_ui.activation_offer,
+               payload.picker_ui.activation_offer.generation,
+               0
+             )
+
+    encoded = PickerEncoder.encode_command(model)
+    assert is_binary(encoded) and byte_size(encoded) > 0
+  end
+
   test "Changes shows the distinguishing directory for files with the same name" do
     source = MingaEditor.UI.Picker.AgentChangesSource
     root = "/Users/agent/projects/a-long-path/with-the-same-prefix"

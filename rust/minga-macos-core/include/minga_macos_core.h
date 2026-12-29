@@ -808,6 +808,8 @@ typedef struct MingaPicker {
     uint8_t row_layout;
     uint8_t label_style;
     MingaBytes placeholder;
+    size_t item_column_count;
+    size_t group_notice_count;
 } MingaPicker;
 
 /** One picker row. `match_positions` borrows `match_position_count` values. */
@@ -852,8 +854,26 @@ typedef struct MingaEmptyListAction {
     MingaBytes label;
 } MingaEmptyListAction;
 
+/** One picker row's optional comparable detail columns keyed by 0-based `item_index` (section 0x0C). */
+typedef struct MingaPickerItemColumns {
+    uint16_t item_index;
+    MingaBytes primary;
+    MingaBytes secondary;
+    MingaBytes tertiary;
+} MingaPickerItemColumns;
+
+/** One non-selectable group notice shown under a matching group header (section 0x0D). */
+typedef struct MingaPickerGroupNotice {
+    MingaBytes group;
+    MingaBytes status;
+    uint8_t status_tone;
+    MingaBytes message;
+} MingaPickerGroupNotice;
+
 bool minga_chrome_snapshot_picker(const MingaChromeSnapshot *snapshot, MingaPicker *out);
 bool minga_chrome_snapshot_picker_item(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerItem *out);
+bool minga_chrome_snapshot_picker_item_columns(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerItemColumns *out);
+bool minga_chrome_snapshot_picker_group_notice(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerGroupNotice *out);
 bool minga_chrome_snapshot_picker_key(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerKey *out);
 bool minga_chrome_snapshot_picker_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaKeyHint *out);
 /** Writes the picker's empty state. Returns false when the picker is closed or offers results. */

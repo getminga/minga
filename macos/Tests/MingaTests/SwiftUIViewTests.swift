@@ -3332,6 +3332,48 @@ struct PickerOverlayActivationTests {
         #expect(!choice.isDisabled())
     }
 
+    @Test("Model columns align by item_index and group notices appear once for matching groups with disabled rows")
+    @MainActor func itemColumnsAndGroupNotices() throws {
+        let state = PickerState()
+        let notice = Wire.PickerGroupNotice(group: "Offline Route", status: "Unavailable", statusTone: .error, message: "Timed out.")
+        state.update(
+            visible: true, selectedIndex: 0, filteredCount: 3, totalCount: 3,
+            title: "Models and connections", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0, flags: 0x08, label: "Claude Sonnet 4.5", description: "", annotation: "", matchPositions: [], activationID: 1, group: "Anthropic API"),
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Offline A", description: "", annotation: "", matchPositions: [], activationID: 0, group: "Offline Route"),
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Offline B", description: "", annotation: "", matchPositions: [], activationID: 0, group: "Offline Route"),
+            ],
+            activationGeneration: 7,
+            itemColumns: [
+                Wire.PickerItemColumns(itemIndex: 0, primary: "$3/15 per MTok", secondary: "200k ctx", tertiary: "thinking medium"),
+                Wire.PickerItemColumns(itemIndex: 1, primary: "", secondary: "200k ctx", tertiary: "thinking off"),
+                Wire.PickerItemColumns(itemIndex: 2, primary: "", secondary: "100k ctx", tertiary: "thinking fixed"),
+            ],
+            groupNotices: [notice]
+        )
+
+        #expect(state.items[0].columns?.primary == "$3/15 per MTok")
+        #expect(state.items[1].columns?.primary == "")
+        #expect(state.items[1].columns?.secondary == "200k ctx")
+        #expect(state.items[2].columns?.secondary == "100k ctx")
+        #expect(!state.items[1].activation.isAvailable)
+        #expect(!state.items[2].activation.isAvailable)
+        #expect(PickerOverlay.groupNotice(for: "Offline Route", in: state.groupNotices) == notice)
+        #expect(PickerOverlay.groupNotice(for: "Anthropic API", in: state.groupNotices) == nil)
+        #expect(PickerOverlay.headerHeight(state.items, at: 1, groupNotices: state.groupNotices) == PickerOverlay.popupSectionHeaderHeight + PickerOverlay.groupNoticeHeight)
+
+        let body = try PickerOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let disabledRow = try #require(body.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Offline A"
+        })
+        #expect(disabledRow.isDisabled())
+        let texts = body.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(texts.filter { $0 == "Timed out." }.count == 1)
+    }
+
     @Test("A stacked status row reads its current marker, status, and description to VoiceOver")
     @MainActor func stackedRowAccessibility() throws {
         let description = "Claude (subscription) · Claude Max · 5h limit resets 2:50 PM"

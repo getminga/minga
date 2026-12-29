@@ -53,6 +53,7 @@ defmodule MingaEditor.UI.Picker do
             search_mode: :fuzzy,
             query_notice: nil,
             source_notice: nil,
+            group_notices: [],
             title: "",
             empty: nil
 
@@ -62,6 +63,7 @@ defmodule MingaEditor.UI.Picker do
   alias MingaEditor.UI.Picker.AproposSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Empty
+  alias MingaEditor.UI.Picker.GroupNotice
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Scorer
 
@@ -89,6 +91,7 @@ defmodule MingaEditor.UI.Picker do
           search_mode: search_mode(),
           query_notice: String.t() | nil,
           source_notice: String.t() | nil,
+          group_notices: [GroupNotice.t()],
           title: String.t(),
           empty: Empty.t() | nil
         }
@@ -99,6 +102,7 @@ defmodule MingaEditor.UI.Picker do
           | {:results, :bounded | :all}
           | {:search_mode, search_mode()}
           | {:source_notice, String.t() | nil}
+          | {:group_notices, [GroupNotice.t()]}
 
   # ── Constructor ──────────────────────────────────────────────────────────────
 
@@ -116,6 +120,7 @@ defmodule MingaEditor.UI.Picker do
       results: Keyword.get(opts, :results, :bounded),
       search_mode: Keyword.get(opts, :search_mode, :fuzzy),
       source_notice: Keyword.get(opts, :source_notice),
+      group_notices: Keyword.get(opts, :group_notices, []),
       filtered: items,
       query: "",
       match_query: "",
@@ -132,6 +137,11 @@ defmodule MingaEditor.UI.Picker do
   @doc "Replaces the title, as a live source does when what its title counts has changed."
   @spec retitle(t(), String.t()) :: t()
   def retitle(%__MODULE__{} = picker, title) when is_binary(title), do: %{picker | title: title}
+
+  @doc "Replaces the group notices carried with the picker."
+  @spec put_group_notices(t(), [GroupNotice.t()]) :: t()
+  def put_group_notices(%__MODULE__{} = picker, notices) when is_list(notices),
+    do: %{picker | group_notices: notices}
 
   @doc """
   Installs an already-built candidate cache (and its source items) and refilters

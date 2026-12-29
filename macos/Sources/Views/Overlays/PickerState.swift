@@ -20,7 +20,7 @@ public struct PickerActivationIdentity: Equatable, Sendable {
 }
 
 public struct PickerItem: Identifiable {
-    public init(id: Int, activation: PickerActivationIdentity = PickerActivationIdentity(generation: 0, activationID: 0), iconColor: UInt32, label: String, description: String, annotation: String, matchPositions: [UInt16], isActive: Bool = false, status: String = "", statusTone: Wire.PickerStatusTone = .absent, group: String = "", subgroup: String = "") {
+    public init(id: Int, activation: PickerActivationIdentity = PickerActivationIdentity(generation: 0, activationID: 0), iconColor: UInt32, label: String, description: String, annotation: String, matchPositions: [UInt16], isActive: Bool = false, status: String = "", statusTone: Wire.PickerStatusTone = .absent, group: String = "", subgroup: String = "", columns: Wire.PickerItemColumns? = nil) {
         self.id = id
         self.activation = activation
         self.iconColor = iconColor
@@ -33,6 +33,7 @@ public struct PickerItem: Identifiable {
         self.statusTone = statusTone
         self.group = group
         self.subgroup = subgroup
+        self.columns = columns
     }
     public let id: Int
     public let activation: PickerActivationIdentity
@@ -50,6 +51,13 @@ public struct PickerItem: Identifiable {
     public let group: String
     /// The BEAM-authored sub-section inside the group, such as one Minga task under Changed. Empty when the item has none.
     public let subgroup: String
+    /// Optional comparable right-side detail columns attached by `item_index` (section 0x0C).
+    public let columns: Wire.PickerItemColumns?
+
+    /// Whether the row shows comparable right-side detail columns.
+    public var hasColumns: Bool {
+        columns.map { !$0.isEmpty } ?? false
+    }
 
     /// Whether the row shows a status chip.
     public var hasStatus: Bool {
@@ -119,7 +127,7 @@ public struct PreviewSegment: Identifiable {
 
 @Observable
 public final class PickerState {
-    public init(visible: Bool = false, selectedIndex: Int = 0, previewSelectedIndex: Int? = nil, filteredCount: Int = 0, totalCount: Int = 0, title: String = "", query: String = "", modePrefix: String = "", hasPreview: Bool = false, loadStatus: Wire.PickerLoadStatus = .ready, items: [PickerItem] = [], previewLines: [PreviewLine] = [], queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, rowLayout: Wire.PickerRowLayout = .inline, labelStyle: Wire.PickerLabelStyle = .proportional, placeholder: String = "Filter…", localPresentationStore: LocalPresentationStore = LocalPresentationStore()) {
+    public init(visible: Bool = false, selectedIndex: Int = 0, previewSelectedIndex: Int? = nil, filteredCount: Int = 0, totalCount: Int = 0, title: String = "", query: String = "", modePrefix: String = "", hasPreview: Bool = false, loadStatus: Wire.PickerLoadStatus = .ready, items: [PickerItem] = [], previewLines: [PreviewLine] = [], queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, rowLayout: Wire.PickerRowLayout = .inline, labelStyle: Wire.PickerLabelStyle = .proportional, placeholder: String = "Filter…", groupNotices: [Wire.PickerGroupNotice] = [], localPresentationStore: LocalPresentationStore = LocalPresentationStore()) {
         self.localPresentationStore = localPresentationStore
         self.visible = visible
         self.selectedIndex = selectedIndex
@@ -138,6 +146,7 @@ public final class PickerState {
         self.rowLayout = rowLayout
         self.labelStyle = labelStyle
         self.placeholder = placeholder
+        self.groupNotices = groupNotices
         self.activationGeneration = items.first?.activation.generation ?? 0
     }
     @ObservationIgnored private let localPresentationStore: LocalPresentationStore
@@ -146,6 +155,7 @@ public final class PickerState {
     public private(set) var rowLayout: Wire.PickerRowLayout = .inline
     public private(set) var labelStyle: Wire.PickerLabelStyle = .proportional
     public private(set) var placeholder: String = "Filter…"
+    public private(set) var groupNotices: [Wire.PickerGroupNotice] = []
     public var switcherVisible: Bool { visible && presentation == .switcher }
     public var selectedIndex: Int = 0
     public var previewSelectedIndex: Int?
@@ -184,7 +194,7 @@ public final class PickerState {
     /// The displayed key hints, resolved by the BEAM from the live keymap.
     public var hints: [Wire.KeyHint] = []
 
-    public func update(visible: Bool, selectedIndex: UInt16, filteredCount: UInt16, totalCount: UInt16, title: String, query: String, hasPreview: Bool, rawItems: [Wire.PickerItem], modePrefix: String = "", loadStatus: Wire.PickerLoadStatus = .ready, queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, activationGeneration: UInt32 = 0, listRevision: UInt32 = 0, empty: Wire.EmptyList? = nil, listKeys: Bool = false, keys: [Wire.PickerKey] = [], enterSelects: Bool = false, hints: [Wire.KeyHint] = [], presentation: Wire.PickerPresentation = .popup, rowLayout: Wire.PickerRowLayout = .inline, labelStyle: Wire.PickerLabelStyle = .proportional, placeholder: String = "Filter…") {
+    public func update(visible: Bool, selectedIndex: UInt16, filteredCount: UInt16, totalCount: UInt16, title: String, query: String, hasPreview: Bool, rawItems: [Wire.PickerItem], modePrefix: String = "", loadStatus: Wire.PickerLoadStatus = .ready, queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, activationGeneration: UInt32 = 0, listRevision: UInt32 = 0, empty: Wire.EmptyList? = nil, listKeys: Bool = false, keys: [Wire.PickerKey] = [], enterSelects: Bool = false, hints: [Wire.KeyHint] = [], presentation: Wire.PickerPresentation = .popup, rowLayout: Wire.PickerRowLayout = .inline, labelStyle: Wire.PickerLabelStyle = .proportional, placeholder: String = "Filter…", itemColumns: [Wire.PickerItemColumns] = [], groupNotices: [Wire.PickerGroupNotice] = []) {
         if !visible {
             pendingNavigationInput = nil
             completionInput = nil
@@ -198,6 +208,7 @@ public final class PickerState {
         self.rowLayout = rowLayout
         self.labelStyle = labelStyle
         self.placeholder = placeholder.isEmpty ? "Filter…" : placeholder
+        self.groupNotices = groupNotices
         self.empty = empty
         self.listKeys = listKeys
         self.keys = keys
@@ -213,6 +224,7 @@ public final class PickerState {
         self.modePrefix = modePrefix
         self.hasPreview = hasPreview
         self.loadStatus = loadStatus
+        let columnsByIndex = Dictionary(itemColumns.map { (Int($0.itemIndex), $0) }, uniquingKeysWith: { _, latest in latest })
         let nextItems = rawItems.enumerated().map { i, item in
             PickerItem(
                 id: i,
@@ -229,7 +241,8 @@ public final class PickerState {
                 status: item.status,
                 statusTone: item.statusTone,
                 group: item.group,
-                subgroup: item.subgroup
+                subgroup: item.subgroup,
+                columns: columnsByIndex[i]
             )
         }
         self.items = nextItems
@@ -366,6 +379,7 @@ public final class PickerState {
         rowLayout = .inline
         labelStyle = .proportional
         placeholder = "Filter…"
+        groupNotices = []
         items = []
         previewLines = []
         previewSelectedIndex = nil

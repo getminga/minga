@@ -1484,6 +1484,8 @@ struct PickerProjection: Sendable {
     let rowLayout: Wire.PickerRowLayout
     let labelStyle: Wire.PickerLabelStyle
     let placeholder: String
+    let itemColumns: [Wire.PickerItemColumns]
+    let groupNotices: [Wire.PickerGroupNotice]
 
     /// The picker as Swift's retired `gui_picker` decoder handed it over.
     nonisolated init(_ picker: MingaPicker) {
@@ -1531,6 +1533,18 @@ struct PickerProjection: Sendable {
         rowLayout = Wire.PickerRowLayout(rawValue: picker.rowLayout) ?? .inline
         labelStyle = Wire.PickerLabelStyle(rawValue: picker.labelStyle) ?? .proportional
         placeholder = picker.placeholder.isEmpty ? "Filter…" : picker.placeholder
+        itemColumns = picker.itemColumns.map {
+            Wire.PickerItemColumns(
+                itemIndex: $0.itemIndex, primary: $0.primary, secondary: $0.secondary, tertiary: $0.tertiary
+            )
+        }
+        groupNotices = picker.groupNotices.map {
+            Wire.PickerGroupNotice(
+                group: $0.group, status: $0.status,
+                statusTone: Wire.PickerStatusTone(rawValue: $0.statusTone) ?? .absent,
+                message: $0.message
+            )
+        }
     }
 }
 
@@ -1545,7 +1559,7 @@ private extension PickerState {
             activationGeneration: picker.activationGeneration, listRevision: picker.listRevision, empty: picker.empty,
             listKeys: picker.listKeys, keys: picker.keys, enterSelects: picker.enterSelects, hints: picker.hints,
             presentation: picker.presentation, rowLayout: picker.rowLayout, labelStyle: picker.labelStyle,
-            placeholder: picker.placeholder
+            placeholder: picker.placeholder, itemColumns: picker.itemColumns, groupNotices: picker.groupNotices
         )
     }
 }

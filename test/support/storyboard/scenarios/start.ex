@@ -176,10 +176,38 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
 
               assert %{group: "OpenAI API", status: "", status_tone: :none} = rows["GPT-4o"]
 
-              assert %{group: "Offline Route", status: "Unavailable", status_tone: :error} =
-                       rows["Offline Model"]
+              assert %{
+                       group: "Offline Route",
+                       status: "",
+                       status_tone: :none,
+                       activation_id: 0
+                     } = rows["Offline Model"]
 
-              assert rows["Offline Model"].description =~ "Not signed in."
+              assert Enum.any?(model.ui.picker.item_columns, fn col ->
+                       col.primary != "" and col.secondary != "" and col.tertiary != ""
+                     end)
+
+              assert [
+                       %{
+                         group: "Offline Route",
+                         status: "Unavailable",
+                         status_tone: :error,
+                         message: msg
+                       }
+                     ] = model.ui.picker.group_notices
+
+              assert msg =~ "Temporarily unreachable."
+
+              assert %{
+                       group: "Connections",
+                       status: "Not signed in",
+                       status_tone: :error,
+                       description: conn_desc
+                     } = rows["Claude (subscription)"]
+
+              assert conn_desc =~ "claude auth login"
+              assert conn_desc =~ "Select to re-check."
+              refute Enum.any?(model.ui.picker.items, &(&1.group == "Claude (subscription)"))
               assert_focus(model, :picker)
             end
           )

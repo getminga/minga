@@ -3617,8 +3617,18 @@ entry.minga-picker-query text selection {{
   padding: {xs}px {xl}px {xs}px {xl}px;
 }}
 .minga-picker-list row.minga-picker-section:hover,
-.minga-picker-list row.minga-picker-subgroup:hover {{
+.minga-picker-list row.minga-picker-subgroup:hover,
+.minga-picker-list row.minga-picker-group-notice:hover {{
   background-color: transparent;
+}}
+.minga-picker-list row.minga-picker-group-notice {{
+  min-height: 28px;
+  padding: {xs}px {lg}px;
+  border-radius: 0;
+  background-color: transparent;
+}}
+.minga-picker-list row.minga-picker-row.minga-picker-row-disabled {{
+  opacity: 0.62;
 }}
 
 .minga-picker-list row.minga-picker-row {{

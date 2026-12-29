@@ -15,7 +15,7 @@ defmodule MingaEditor.State.Picker.ActivationOffer do
   @max_u32 4_294_967_295
 
   @type generation :: non_neg_integer()
-  @type activation_id :: pos_integer()
+  @type activation_id :: non_neg_integer()
   @type item_entry :: {activation_id(), non_neg_integer(), Item.t()}
 
   @type t :: %__MODULE__{
@@ -101,10 +101,12 @@ defmodule MingaEditor.State.Picker.ActivationOffer do
   @doc "Resolves an item only when both opaque identity components match this offer."
   @spec resolve_item(t(), non_neg_integer(), non_neg_integer()) ::
           {:ok, non_neg_integer(), Item.t()} | :error
+  def resolve_item(%__MODULE__{}, _generation, 0), do: :error
+
   def resolve_item(%__MODULE__{generation: generation, items: items}, generation, activation_id) do
     case List.keyfind(items, activation_id, 0) do
-      {^activation_id, index, item} -> {:ok, index, item}
-      nil -> :error
+      {^activation_id, index, %Item{disabled: false} = item} -> {:ok, index, item}
+      _missing_or_disabled -> :error
     end
   end
 
@@ -116,17 +118,24 @@ defmodule MingaEditor.State.Picker.ActivationOffer do
 
   defp build_item_entries(%Picker{} = picker, previous, next_id) do
     prior_ids =
-      Map.new(previous, fn {activation_id, _index, item} -> {item.id, activation_id} end)
+      for {activation_id, _index, item} <- previous,
+          activation_id != 0,
+          into: %{},
+          do: {item.id, activation_id}
 
     {rows, start_index} = window_start(picker)
     {offered, rest} = Enum.split(rows, @max_items)
 
     {items, {next_id, _end_index}} =
-      Enum.map_reduce(offered, {next_id, start_index}, fn item, {candidate_id, index} ->
-        case Map.fetch(prior_ids, item.id) do
-          {:ok, activation_id} -> {{activation_id, index, item}, {candidate_id, index + 1}}
-          :error -> {{candidate_id, index, item}, {advance(candidate_id), index + 1}}
-        end
+      Enum.map_reduce(offered, {next_id, start_index}, fn
+        %Item{disabled: true} = item, {candidate_id, index} ->
+          {{0, index, item}, {candidate_id, index + 1}}
+
+        item, {candidate_id, index} ->
+          case Map.fetch(prior_ids, item.id) do
+            {:ok, activation_id} -> {{activation_id, index, item}, {candidate_id, index + 1}}
+            :error -> {{candidate_id, index, item}, {advance(candidate_id), index + 1}}
+          end
       end)
 
     {items, next_id, start_index == 0 and rest == []}

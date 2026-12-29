@@ -7,7 +7,8 @@ use std::ptr;
 
 use minga_frontend_core::Chrome;
 use minga_wire::generated::messages::{
-    ActMenuRow, GuiActMenu, KeyHint, PickerItem, WhichKeyCrumb, WhichKeyHint, WhichKeyPanelEntry,
+    ActMenuRow, GuiActMenu, KeyHint, PickerGroupNotice, PickerItem, PickerItemColumns,
+    WhichKeyCrumb, WhichKeyHint, WhichKeyPanelEntry,
 };
 use minga_wire::hand::gui_which_key::{Crumb, Entry, Hint, WhichKeyPanel};
 
@@ -653,6 +654,8 @@ pub struct MingaPicker {
     pub row_layout: u8,
     pub label_style: u8,
     pub placeholder: MingaBytes,
+    pub item_column_count: usize,
+    pub group_notice_count: usize,
 }
 
 impl Default for MingaPicker {
@@ -682,6 +685,8 @@ impl Default for MingaPicker {
             row_layout: 0,
             label_style: 0,
             placeholder: NO_BYTES,
+            item_column_count: 0,
+            group_notice_count: 0,
         }
     }
 }
@@ -791,6 +796,48 @@ impl Default for MingaEmptyListAction {
     }
 }
 
+/// One picker row's optional comparable detail columns keyed by 0-based `item_index` (section 0x0C).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaPickerItemColumns {
+    pub item_index: u16,
+    pub primary: MingaBytes,
+    pub secondary: MingaBytes,
+    pub tertiary: MingaBytes,
+}
+
+impl Default for MingaPickerItemColumns {
+    fn default() -> Self {
+        Self {
+            item_index: 0,
+            primary: NO_BYTES,
+            secondary: NO_BYTES,
+            tertiary: NO_BYTES,
+        }
+    }
+}
+
+/// One non-selectable group notice shown under a matching group header (section 0x0D).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaPickerGroupNotice {
+    pub group: MingaBytes,
+    pub status: MingaBytes,
+    pub status_tone: u8,
+    pub message: MingaBytes,
+}
+
+impl Default for MingaPickerGroupNotice {
+    fn default() -> Self {
+        Self {
+            group: NO_BYTES,
+            status: NO_BYTES,
+            status_tone: 0,
+            message: NO_BYTES,
+        }
+    }
+}
+
 fn picker_item(item: &PickerItem) -> MingaPickerItem {
     MingaPickerItem {
         icon_color: item.icon_color,
@@ -853,6 +900,8 @@ pub unsafe extern "C" fn minga_chrome_snapshot_picker(
                 row_layout: p.row_layout.to_wire(),
                 label_style: p.label_style.to_wire(),
                 placeholder: bytes(&p.placeholder),
+                item_column_count: p.item_columns.len(),
+                group_notice_count: p.group_notices.len(),
             })
         })
     }
@@ -872,6 +921,63 @@ pub unsafe extern "C" fn minga_chrome_snapshot_picker_item(
     unsafe {
         read_into(snapshot, out, |c| {
             c.picker()?.items.get(index).map(picker_item)
+        })
+    }
+}
+
+fn picker_item_columns(entry: &PickerItemColumns) -> MingaPickerItemColumns {
+    MingaPickerItemColumns {
+        item_index: entry.item_index,
+        primary: bytes(&entry.primary),
+        secondary: bytes(&entry.secondary),
+        tertiary: bytes(&entry.tertiary),
+    }
+}
+
+fn picker_group_notice(notice: &PickerGroupNotice) -> MingaPickerGroupNotice {
+    MingaPickerGroupNotice {
+        group: bytes(&notice.group),
+        status: bytes(&notice.status),
+        status_tone: notice.status_tone.to_wire(),
+        message: bytes(&notice.message),
+    }
+}
+
+/// Writes picker item column entry `index`. Returns false when the picker is closed or has no such entry.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_picker_item_columns(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaPickerItemColumns,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            c.picker()?.item_columns.get(index).map(picker_item_columns)
+        })
+    }
+}
+
+/// Writes picker group notice `index`. Returns false when the picker is closed or has no such notice.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_picker_group_notice(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaPickerGroupNotice,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            c.picker()?
+                .group_notices
+                .get(index)
+                .map(picker_group_notice)
         })
     }
 }
