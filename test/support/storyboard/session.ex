@@ -94,6 +94,7 @@ defmodule Minga.Test.Storyboard.Session do
   @type click ::
           {:mouse, non_neg_integer(), non_neg_integer()}
           | {:gui_action, term()}
+          | {:panel_action, String.t(), String.t()}
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
           | {:sessions_row, String.t()}
@@ -253,7 +254,12 @@ defmodule Minga.Test.Storyboard.Session do
           ) ++ Keyword.get(opts, :home_overrides, []),
         width: Keyword.get(opts, :width, 120),
         height: Keyword.get(opts, :height, 36),
-        rendering: Keyword.get(opts, :rendering, :disabled),
+        rendering:
+          Keyword.get(
+            opts,
+            :rendering,
+            if(Keyword.has_key?(opts, :panel_fixture), do: :enabled, else: :disabled)
+          ),
         record_packets: Keyword.get(opts, :record_packets, false),
         parser_manager: parser
       ] ++
@@ -402,6 +408,7 @@ defmodule Minga.Test.Storyboard.Session do
     |> seed_lsp_phase(Keyword.get(opts, :lsp_phase))
     |> seed_recovery_problem(Keyword.get(opts, :recovery_problem))
     |> seed_extension_installs(Keyword.get(opts, :extension_installs, []))
+    |> seed_panel_fixture(Keyword.get(opts, :panel_fixture))
     |> seed_file_picker(project_opts[:project_server], inventory)
     |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
@@ -3146,6 +3153,41 @@ defmodule Minga.Test.Storyboard.Session do
     {[extension_registry: registry, extension_installer: installer], [registry]}
   end
 
+  @spec seed_panel_fixture(t(), nil | :initial | :refreshed) :: t()
+  defp seed_panel_fixture(session, nil), do: session
+
+  defp seed_panel_fixture(%__MODULE__{ctx: ctx, children: children} = session, variant) do
+    module = StoryboardBuildHealth
+    name = module.name()
+    %{extension_surfaces: surfaces} = EditorCase.editor_state(ctx)
+    registry = surfaces.extension_registry
+    root = Module.concat(registry, PanelFixtureRoot)
+    admission = Module.concat(registry, PanelFixtureCodeLease)
+
+    ExUnit.Callbacks.start_supervised!({Minga.Extension.CodeLease, name: admission},
+      id: admission
+    )
+
+    ExUnit.Callbacks.start_supervised!({Minga.Extension.Supervisor, name: root}, id: root)
+    {:ok, entry} = Minga.Extension.Registry.get(registry, name)
+
+    {:ok, _child} =
+      Minga.Extension.Supervisor.start_extension(root, registry, name, entry,
+        publication_owner: surfaces.panel_publication,
+        code_lease: admission
+      )
+
+    # The lifecycle event is delivered before start replies and the owner commits before notifying us.
+    :sys.get_state(MingaEditor.Agent.SemanticUI.Registry)
+    session = %{session | children: [root, admission | children]}
+
+    if variant == :refreshed do
+      click(session, {:panel_action, "Build health", "refresh"})
+    else
+      session
+    end
+  end
+
   # A real background installer for the scenario's extensions, with a runner that reports the scripted steps and then holds, so the scene keeps its stages.
   @spec seed_extension_installs(t(), keyword()) :: t()
   defp seed_extension_installs(session, []), do: session
@@ -3572,6 +3614,21 @@ defmodule Minga.Test.Storyboard.Session do
     send(editor, {:minga_input, {:gui_action, action}})
     await_action!(ctx)
     record(session, "click #{inspect(action)}")
+  end
+
+  def click(%__MODULE__{ctx: ctx} = session, {:panel_action, title, id}) do
+    state =
+      EditorCase.wait_until(ctx, fn state ->
+        ui = semantic_ui(state)
+
+        Enum.any?(ui.popover_cards, fn card ->
+          card.surface_id == :extension_panel and card.title == title and
+            Map.has_key?(state.extension_surfaces.displayed_panel_offers, card.offer)
+        end)
+      end)
+
+    %{offer: offer} = Enum.find(semantic_ui(state).popover_cards, &(&1.title == title))
+    click(session, {:gui_action, {:surface_action, 131, offer, id, 0}})
   end
 
   def click(%__MODULE__{} = session, :talk_review) do

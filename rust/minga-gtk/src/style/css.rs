@@ -3888,15 +3888,20 @@ fn popover_card() -> String {
   background-color: alpha(@minga_focus, 0.16);
   border-radius: {btn_radius}px;
 }}
-.minga-popover-progress {{
+.minga-popover-progress trough {{
   min-height: 6px;
   border-radius: {btn_radius}px;
-  background-color: alpha(@minga_border, 0.35);
+  background: alpha(@minga_border, 0.35);
+  border: none;
+  box-shadow: none;
 }}
 .minga-popover-progress progress {{
+  min-width: 0;
   min-height: 6px;
   border-radius: {btn_radius}px;
-  background-color: @minga_focus;
+  background: @minga_focus;
+  border: none;
+  box-shadow: none;
 }}
 .minga-popover-footer {{
   padding-top: {sm}px;
@@ -3906,8 +3911,15 @@ button.minga-popover-action {{
   border-radius: {btn_radius}px;
   color: @minga_focus;
 }}
-button.minga-popover-action:hover {{
+button.minga-popover-action:not(:disabled):hover {{
   background-color: alpha(@minga_focus, 0.14);
+}}
+button.minga-popover-action:disabled {{
+  background-color: transparent;
+  color: @minga_text_muted;
+}}
+button.minga-popover-action:disabled label {{
+  color: inherit;
 }}
 .minga-popover-action-key {{
   color: @minga_text_muted;

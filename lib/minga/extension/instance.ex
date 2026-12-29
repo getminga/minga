@@ -9,7 +9,7 @@ defmodule Minga.Extension.Instance do
 
   use GenServer
 
-  alias Minga.Extension.CodeLease
+  alias Minga.Extension.{CodeLease, Manifest, Publication}
   alias Minga.Extension.Instance.Lifecycle
   alias Minga.Extension.Instance.QuiescenceTransition
   alias Minga.Extension.Instance.Recovery
@@ -52,6 +52,12 @@ defmodule Minga.Extension.Instance do
   @doc "Starts or joins the extension's current start transition."
   @spec start(server()) :: result()
   def start(server), do: GenServer.call(server, :start, :infinity)
+
+  @doc false
+  @spec publication_for_generation(server(), Publication.t()) ::
+          {:ok, Publication.origin(), Manifest.t()} | :unavailable
+  def publication_for_generation(server, host),
+    do: GenServer.call(server, {:publication_for_generation, host})
 
   @doc "Starts only when the captured deferred declaration is still current."
   @spec start_deferred(server(), Minga.Extension.Entry.t()) :: result()
@@ -124,6 +130,28 @@ defmodule Minga.Extension.Instance do
   @impl true
   def handle_call({:declare, declaration, registry, opts}, _from, state),
     do: Lifecycle.declare(state, declaration, registry, opts)
+
+  def handle_call(
+        {:publication_for_generation, host},
+        _from,
+        %{phase: {:running, %{pid: runtime}}, artifact: {:prepared, artifact}} = state
+      ) do
+    server = Keyword.get(state.collaborators, :code_lease, CodeLease)
+
+    reply =
+      with true <- Process.alive?(runtime),
+           {:ok, origin} <-
+             CodeLease.rebind_publication(server, artifact.source, artifact.module, host) do
+        {:ok, origin, artifact.manifest}
+      else
+        _ -> :unavailable
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:publication_for_generation, _host}, _from, state),
+    do: {:reply, :unavailable, state}
 
   def handle_call(:phase, _from, state), do: {:reply, state.phase, state}
   def handle_call(:load_policy, _from, state), do: StartTransition.load_policy_result(state)

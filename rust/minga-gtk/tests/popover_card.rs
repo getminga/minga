@@ -167,6 +167,17 @@ fn verify_popover_cards() {
                 offer: 101,
                 placement: PopoverPlacement::DockBottom,
                 title: b"Panel A".to_vec(),
+                actions: vec![
+                    PopoverAction {
+                        action_id: b"refresh".to_vec(),
+                        label: b"Refresh build".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                    PopoverAction {
+                        label: b"Run tests".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                ],
                 blocks: vec![PopoverBlock {
                     kind: PopoverBlockKind::Progress,
                     label: b"Build".to_vec(),
@@ -182,6 +193,17 @@ fn verify_popover_cards() {
                 offer: 202,
                 placement: PopoverPlacement::DockRight,
                 title: b"Panel B".to_vec(),
+                actions: vec![
+                    PopoverAction {
+                        action_id: b"refresh".to_vec(),
+                        label: b"Check release".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                    PopoverAction {
+                        label: b"Deploy".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                ],
                 blocks: vec![PopoverBlock {
                     kind: PopoverBlockKind::Paragraph,
                     text: b"still open".to_vec(),
@@ -207,6 +229,38 @@ fn verify_popover_cards() {
         .and_downcast::<gtk::ProgressBar>()
         .expect("progress bar");
     assert_eq!(progress.fraction(), 1.0);
+
+    for (label, enabled) in [
+        ("Run tests", false),
+        ("Deploy", false),
+        ("Refresh build", true),
+        ("Check release", true),
+    ] {
+        let button = find_in_ext(&ext, &|w| {
+            w.is::<gtk::Button>() && find_label(w, label).is_some()
+        })
+        .and_downcast::<gtk::Button>()
+        .expect("panel action button");
+        assert_eq!(button.is_sensitive(), enabled, "{label}");
+        button.emit_clicked();
+    }
+    assert_eq!(
+        actions.take(),
+        vec![
+            GuiAction::SurfaceAction {
+                surface_id: 131,
+                offer: 101,
+                action_id: b"refresh".to_vec(),
+                row_id: 0,
+            },
+            GuiAction::SurfaceAction {
+                surface_id: 131,
+                offer: 202,
+                action_id: b"refresh".to_vec(),
+                row_id: 0,
+            },
+        ]
+    );
 
     // Click action button and activate Pango markup link.
     find_button(&hover.widget(), |b| b.has_css_class("minga-popover-action"))
@@ -448,6 +502,17 @@ fn verify_popover_cards() {
                 offer: 301,
                 placement: PopoverPlacement::DockBottom,
                 title: b"Bottom Panel".to_vec(),
+                actions: vec![
+                    PopoverAction {
+                        action_id: b"refresh".to_vec(),
+                        label: b"Refresh build".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                    PopoverAction {
+                        label: b"Run tests".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                ],
                 blocks: vec![PopoverBlock {
                     kind: PopoverBlockKind::Paragraph,
                     text: b"docked at bottom".to_vec(),
@@ -463,6 +528,17 @@ fn verify_popover_cards() {
                 extent_kind: PopoverExtentKind::Percent,
                 extent_value: 30,
                 title: b"Right Panel".to_vec(),
+                actions: vec![
+                    PopoverAction {
+                        action_id: b"refresh".to_vec(),
+                        label: b"Check release".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                    PopoverAction {
+                        label: b"Deploy".to_vec(),
+                        ..PopoverAction::default()
+                    },
+                ],
                 blocks: vec![PopoverBlock {
                     kind: PopoverBlockKind::Paragraph,
                     spans: vec![PopoverSpan {
@@ -506,6 +582,34 @@ fn verify_popover_cards() {
         "expected right panel flush right, got {right_bounds:?} in {}px",
         overlay.width()
     );
+
+    assert!(
+        right_bounds.y() + right_bounds.height() <= bottom_bounds.y() + 1.0,
+        "the right dock must end above the bottom dock: right {right_bounds:?}, bottom {bottom_bounds:?}"
+    );
+    for (card, label, enabled) in [
+        (&bottom_card, "Refresh build", true),
+        (&bottom_card, "Run tests", false),
+        (&right_card, "Check release", true),
+        (&right_card, "Deploy", false),
+    ] {
+        let button = find_button(card, |b| find_label(b.upcast_ref(), label).is_some())
+            .expect("docked footer control");
+        assert_eq!(button.is_sensitive(), enabled, "{label}");
+        let bounds = button
+            .compute_bounds(&overlay)
+            .expect("footer control bounds");
+        let x = f64::from(bounds.x() + bounds.width() / 2.0);
+        let y = f64::from(bounds.y() + bounds.height() / 2.0);
+        let hit = overlay
+            .pick(x, y, gtk::PickFlags::INSENSITIVE)
+            .expect("visible docked control at its centre");
+        let button = button.upcast::<gtk::Widget>();
+        assert!(
+            hit == button || hit.is_ancestor(&button),
+            "{label} was covered by {hit:?}"
+        );
+    }
 
     let editor_hit = overlay
         .pick(400.0, 300.0, gtk::PickFlags::DEFAULT)

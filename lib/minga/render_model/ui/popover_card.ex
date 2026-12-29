@@ -213,12 +213,4 @@ defmodule Minga.RenderModel.UI.PopoverCard do
       :selected_link, acc -> bor(acc, @span_flag_selected_link)
     end)
   end
-
-  @doc "Returns the deterministic non-zero 64-bit card ID for an extension panel."
-  @spec extension_panel_card_id(atom() | String.t(), term()) :: pos_integer()
-  def extension_panel_card_id(extension, panel_id) do
-    key = :erlang.term_to_binary({:extension_panel, to_string(extension), to_string(panel_id)})
-    <<id::64, _rest::binary>> = :crypto.hash(:sha256, key)
-    if id == 0, do: 1, else: id
-  end
 end

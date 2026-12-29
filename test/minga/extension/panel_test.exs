@@ -1,149 +1,169 @@
 defmodule Minga.Extension.PanelTest do
   use ExUnit.Case, async: true
 
-  alias Minga.Extension.Panel
+  alias Minga.Extension.{CodeLease, InvocationContext, Panel, Publication}
+  alias Minga.RenderModel.UI.ExtensionPanel.Content.{Table, Text}
 
-  # Each test owns its table.
-  # A panel set in the application's table reaches every editor state that reads that table, in any test.
   setup do
-    table = Module.concat(__MODULE__, "Table#{System.unique_integer([:positive])}")
-    start_supervised!({Panel, name: table})
-    %{table: table}
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+
+    admission =
+      start_supervised!({CodeLease, name: :"panel_lease_#{System.unique_integer([:positive])}"})
+
+    source = {:extension, :panel_test}
+    {:ok, origin} = CodeLease.prepare_publication(source, [__MODULE__], host, server: admission)
+    :ok = CodeLease.activate_source(source, [__MODULE__], server: admission)
+    %{host: host, origin: origin, admission: admission}
   end
 
-  describe "set/4 and all/1" do
-    test "registers a panel with content blocks", %{table: table} do
-      :ok =
-        Panel.set(table, :test_ext, "main", %{
-          title: "Test Panel",
-          position: :bottom,
-          size: {:percent, 30},
-          visible: true,
-          content: [
-            {:text, "Hello"},
-            {:separator},
-            {:key_value, [{"Key", "Value"}]}
-          ]
-        })
+  test "the default SDK attributes only the host invocation", %{host: host, origin: origin} do
+    assert {:error, :publication_context_unavailable} = Panel.set(:panel_test, "status", %{})
 
-      panels = Panel.all(table)
-      assert Enum.count(panels) == 1
+    in_context(origin, fn ->
+      assert :ok =
+               Panel.set(:panel_test, "status", %{
+                 title: "First",
+                 content: [{:text, "Before render"}]
+               })
 
-      [panel] = panels
-      assert panel.extension == :test_ext
-      assert panel.title == "Test Panel"
-      assert panel.position == :bottom
-      assert panel.visible == true
-      assert Enum.count(panel.content) == 3
-    end
-
-    test "replaces panel with same key", %{table: table} do
-      :ok = Panel.set(table, :test_ext, "main", %{title: "v1"})
-      :ok = Panel.set(table, :test_ext, "main", %{title: "v2"})
-
-      assert Enum.count(Panel.all(table)) == 1
-      assert hd(Panel.all(table)).title == "v2"
-    end
+      assert {:error, :publication_context_unavailable} = Panel.hide(:another_extension, "status")
+      assert [%{title: "First", content: [%Text{text: "Before render"}]}] = visible_models(host)
+      assert :ok = Panel.hide(:panel_test, "status")
+      assert visible_models(host) == []
+      assert :ok = Panel.show(:panel_test, "status")
+      assert [%{title: "First"}] = visible_models(host)
+      assert :ok = Panel.remove(:panel_test, "status")
+      assert visible_models(host) == []
+    end)
   end
 
-  describe "visible/1" do
-    test "returns only visible panels", %{table: table} do
-      :ok = Panel.set(table, :test_ext, "a", %{visible: true, title: "Visible"})
-      :ok = Panel.set(table, :test_ext, "b", %{visible: false, title: "Hidden"})
+  test "an old activation cannot publish, alter visibility, or withdraw a replacement", %{
+    host: host,
+    origin: old,
+    admission: admission
+  } do
+    assert :ok = in_context(old, fn -> Panel.set(:panel_test, "same", %{title: "Old"}) end)
+    {:ok, token} = CodeLease.quiesce_source(old.source, server: admission)
+    :ok = CodeLease.complete_unload(token, server: admission)
+    assert :ok = Publication.retire(old)
 
-      visible = Panel.visible(table)
-      assert Enum.count(visible) == 1
-      assert hd(visible).title == "Visible"
-    end
+    {:ok, replacement} =
+      CodeLease.prepare_publication(old.source, [__MODULE__], host, server: admission)
+
+    :ok = CodeLease.activate_source(old.source, [__MODULE__], server: admission)
+
+    assert :ok =
+             in_context(replacement, fn -> Panel.set(:panel_test, "same", %{title: "New"}) end)
+
+    in_context(old, fn ->
+      assert {:error, :stale_activation} = Panel.set(:panel_test, "same", %{title: "Stale"})
+      assert {:error, _} = Panel.hide(:panel_test, "same")
+      assert :ok = Publication.retire(old)
+    end)
+
+    assert [%{title: "New"}] = visible_models(host)
   end
 
-  describe "hide/3 and show/3" do
-    test "toggles panel visibility", %{table: table} do
-      :ok = Panel.set(table, :test_ext, "main", %{visible: true, title: "Panel"})
-      assert Enum.count(Panel.visible(table)) == 1
+  test "wire and resource limits reject one-over values without replacing the previous panel", %{
+    host: host,
+    origin: origin
+  } do
+    str = &String.duplicate("x", &1)
 
-      :ok = Panel.hide(table, :test_ext, "main")
-      assert Panel.visible(table) == []
-
-      :ok = Panel.show(table, :test_ext, "main")
-      assert Enum.count(Panel.visible(table)) == 1
+    actions = fn n ->
+      for i <- 1..n, do: %{id: "action-#{i}", label: "Action", enabled?: false}
     end
+
+    cells = fn n -> List.duplicate("x", n) end
+
+    limits = [
+      {:title, str.(65_535), str.(65_536)},
+      {:size, {:lines, 65_535}, {:lines, 65_536}},
+      {:size, {:percent, 100}, {:percent, 101}},
+      {:actions, actions.(255), actions.(256)},
+      {:actions, [%{id: str.(255), label: "Label", enabled?: false}],
+       [%{id: str.(256), label: "Label", enabled?: false}]},
+      {:actions, [%{id: "id", label: str.(65_535), enabled?: false}],
+       [%{id: "id", label: str.(65_536), enabled?: false}]},
+      {:content, [{:table, %{columns: cells.(255)}}], [{:table, %{columns: cells.(256)}}]},
+      {:content, [{:table, %{columns: [str.(65_535)]}}], [{:table, %{columns: [str.(65_536)]}}]},
+      {:content, [{:progress, %{label: str.(65_535), percent: 100}}],
+       [{:progress, %{label: str.(65_536), percent: 100}}]},
+      {:content, List.duplicate({:separator}, 4096), List.duplicate({:separator}, 4097)},
+      {:content, [{:styled_text, List.duplicate({"", 0, []}, 65_535)}],
+       [{:styled_text, List.duplicate({"", 0, []}, 65_536)}]},
+      {:content, [{:styled_text, [{"color", 0xFF_FFFF, []}]}],
+       [{:styled_text, [{"color", 0x100_0000, []}]}]}
+    ]
+
+    in_context(origin, fn ->
+      for {key, limit, over} <- limits do
+        assert :ok = Panel.set(:panel_test, "boundary", %{key => limit})
+        {version, [before]} = Publication.visible_panels(host)
+        assert {:error, _} = Panel.set(:panel_test, "boundary", %{key => over})
+        assert {^version, [^before]} = Publication.visible_panels(host)
+      end
+
+      assert :ok =
+               Panel.set(:panel_test, "boundary", %{
+                 content: [
+                   {:text,
+                    str.(
+                      1_048_576 - :erlang.external_size({"boundary", %{content: [{:text, ""}]}})
+                    )}
+                 ]
+               })
+
+      assert {:error, :publication_too_large} =
+               Panel.set(:panel_test, "boundary", %{content: [{:text, str.(1_048_577)}]})
+    end)
   end
 
-  describe "remove/3 and remove_all/2" do
-    test "removes a specific panel", %{table: table} do
-      :ok = Panel.set(table, :test_ext, "a", %{title: "A"})
-      :ok = Panel.set(table, :test_ext, "b", %{title: "B"})
-      :ok = Panel.remove(table, :test_ext, "a")
+  test "malformed UTF-8, enum, nested content and action entries preserve valid state", %{
+    host: host,
+    origin: origin
+  } do
+    in_context(origin, fn ->
+      assert :ok =
+               Panel.set(:panel_test, "current", %{
+                 title: "Good",
+                 content: [{:table, %{columns: ["Name"], rows: [["Minga"]], selected: 0}}]
+               })
 
-      panels = Panel.all(table)
-      assert Enum.count(panels) == 1
-      assert hd(panels).panel_id == "b"
-    end
+      {version, prior} = Publication.visible_panels(host)
 
-    test "removes all panels for an extension", %{table: table} do
-      :ok = Panel.set(table, :test_ext, "a", %{title: "A"})
-      :ok = Panel.set(table, :other_ext, "b", %{title: "B"})
-      :ok = Panel.remove_all(table, :test_ext)
+      for bad <- [
+            %{title: <<255>>},
+            %{title: "before\0after"},
+            %{position: :center},
+            %{visible: :hidden},
+            %{size: {:lines, 0}},
+            %{content: [{:table, %{columns: ["Name"], rows: [[42]]}}]},
+            %{content: [{:tree, %{nodes: [%{label: "root", children: :invalid}]}}]},
+            %{content: [{:progress, %{label: "build", percent: 101}}]},
+            %{actions: [%{id: "go", label: "Go"}]},
+            %{actions: [%{id: "go", label: "Go"}], action_handler: {__MODULE__, :not_exported}},
+            %{actions: [%{id: "go", label: "Go"}], action_handler: {Enum, :reduce}},
+            %{
+              actions: [
+                %{id: "x", label: "One", enabled?: false},
+                %{id: "x", label: "Two", enabled?: false}
+              ]
+            },
+            %{actions: [%{id: "", label: "Empty id", enabled?: false}]}
+          ] do
+        assert {:error, _} = Panel.set(:panel_test, "current", bad)
+        assert {^version, ^prior} = Publication.visible_panels(host)
+      end
 
-      panels = Panel.all(table)
-      assert Enum.count(panels) == 1
-      assert hd(panels).extension == :other_ext
-    end
+      assert [%{content: [%Table{rows: [["Minga"]], selected: 0}]}] = visible_models(host)
+    end)
   end
 
-  describe "unregister_source/2" do
-    test "removes all panels for an extension source", %{table: table} do
-      :ok = Panel.set(table, :test_ext, "a", %{title: "A"})
-      :ok = Panel.unregister_source(table, {:extension, :test_ext})
-      assert Panel.all(table) == []
-    end
-  end
+  defp in_context(origin, fun), do: InvocationContext.with_publication(origin.source, origin, fun)
 
-  describe "content block types" do
-    test "table content block", %{table: table} do
-      :ok =
-        Panel.set(table, :test_ext, "table_test", %{
-          content: [
-            {:table, %{columns: ["Name", "Status"], rows: [["Claude", "thinking"]], selected: 0}}
-          ]
-        })
-
-      [panel] = Panel.all(table)
-      [{:table, block}] = panel.content
-      assert block.columns == ["Name", "Status"]
-      assert block.rows == [["Claude", "thinking"]]
-    end
-
-    test "progress content block", %{table: table} do
-      :ok =
-        Panel.set(table, :test_ext, "progress_test", %{
-          content: [{:progress, %{label: "Loading", percent: 0.75}}]
-        })
-
-      [panel] = Panel.all(table)
-      [{:progress, progress}] = panel.content
-      assert progress.label == "Loading"
-      assert progress.percent == 0.75
-    end
-
-    test "tree content block", %{table: table} do
-      :ok =
-        Panel.set(table, :test_ext, "tree_test", %{
-          content: [
-            {:tree,
-             %{
-               nodes: [
-                 %{label: "Root", expanded: true, children: [%{label: "Child", children: []}]}
-               ]
-             }}
-          ]
-        })
-
-      [panel] = Panel.all(table)
-      [{:tree, tree}] = panel.content
-      assert Enum.count(tree.nodes) == 1
-      assert hd(tree.nodes).label == "Root"
-    end
+  defp visible_models(host) do
+    {_version, slots} = Publication.visible_panels(host)
+    Enum.map(slots, & &1.value.panel)
   end
 end

@@ -244,6 +244,35 @@ defmodule MingaEditor.EffectSchedulerTest do
     finalize_once(scheduler, receive_candidate(scheduler, core.id, :completed))
   end
 
+  test "activation cancellation leaves a different activation and legacy work alone" do
+    scheduler = start_scheduler()
+    source = {:extension, :shared_name}
+    retired = {self(), make_ref()}
+    sibling = {self(), make_ref()}
+
+    [old, current, legacy] =
+      for {tag, activation} <- [old: retired, current: sibling, legacy: nil] do
+        request = EffectProbe.source_request(self(), tag, tag, Policy.fifo(0), source)
+        request = %{request | source_activation: activation}
+        assert {:ok, _, :running} = EffectScheduler.schedule(scheduler, request)
+        assert_receive {:effect_started, ^tag, _worker, [^tag]}
+        request
+      end
+
+    assert :ok = EffectScheduler.cancel_source(scheduler, source, retired)
+    assert_terminal_direct(old.id, :canceled, :source_canceled)
+    assert EffectScheduler.admitted?(scheduler, current.id)
+    assert EffectScheduler.admitted?(scheduler, legacy.id)
+
+    assert :ok = EffectScheduler.cancel_source(scheduler, source, :legacy)
+    assert_terminal_direct(legacy.id, :canceled, :source_canceled)
+    assert EffectScheduler.admitted?(scheduler, current.id)
+
+    assert :ok = EffectScheduler.cancel_source(scheduler, source)
+    assert_terminal_direct(current.id, :canceled, :source_canceled)
+    refute EffectScheduler.active_source?(scheduler, source)
+  end
+
   test "source cancellation terminalizes unclaimed and claimed pending outcomes" do
     scheduler = start_scheduler()
     source = {:extension, :pending_source}

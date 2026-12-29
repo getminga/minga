@@ -288,6 +288,7 @@ defmodule MingaEditor.Renderer do
     state = MingaEditor.refresh_gui_leader_menu(state)
     now_ms = frame_time_ms(state.render)
     state = SessionsSidebarWorkflow.rebind_if_catalog_stale(state, now: now_ms)
+    state = MingaEditor.Extension.PanelOffers.capture(state)
     intent = Intent.from_editor_state(state, revision, now_ms)
 
     {render, submission} =

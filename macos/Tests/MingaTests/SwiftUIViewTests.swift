@@ -271,6 +271,28 @@ struct SemanticPopupViewTests {
         ])
     }
 
+    @Test("An unavailable panel control is labeled but never triggers an action")
+    @MainActor func disabledPanelControlNeverTriggers() throws {
+        let card = Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 71, offer: 84, placement: .dockBottom,
+            actions: [
+                Wire.PopoverAction(actionID: "refresh", label: "Refresh build"),
+                Wire.PopoverAction(actionID: "", label: "Run tests")
+            ],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "Current build")]
+        )
+        var actions: [PopoverCardView.Action] = []
+        let view = PopoverCardView(card: card, sendAction: { actions.append($0) })
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try view.inspect().findAll(ViewType.Button.self)
+        #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Refresh build", "Run tests"])
+        #expect(try !buttons[0].isDisabled())
+        #expect(try buttons[1].isDisabled())
+        try buttons[0].tap()
+        #expect(throws: (any Error).self) { try buttons[1].tap() }
+        #expect(actions == [.trigger(surface: .extensionPanel, offer: 84, actionID: "refresh", rowID: 0)])
+    }
+
     @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")
     @MainActor func focusedHoverControls() throws {
         for hasLinks in [false, true] {

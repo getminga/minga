@@ -83,7 +83,8 @@ defmodule Minga.Config.Loader do
            cleanup_callbacks: %{atom() => ContributionCleanup.cleanup_fun()} | nil,
            config_home: String.t() | nil,
            gateway_registry: GenServer.server() | nil,
-           project_root: String.t() | nil
+           project_root: String.t() | nil,
+           defer_extension_start?: boolean()
          }
 
   @typedoc """
@@ -178,7 +179,8 @@ defmodule Minga.Config.Loader do
       cleanup_callbacks: Keyword.get(opts, :cleanup_callbacks),
       config_home: Keyword.get(opts, :config_home),
       gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
-      project_root: Keyword.get(opts, :project_root)
+      project_root: Keyword.get(opts, :project_root),
+      defer_extension_start?: Keyword.get(opts, :defer_extension_start, false)
     }
 
     artifact_admission = Keyword.get(opts, :artifact_admission, ArtifactAdmission)
@@ -190,9 +192,12 @@ defmodule Minga.Config.Loader do
         :ets.insert(table, {:commands, make_ref(), {:reloading, self()}})
         project = trusted_project(inputs.project_root)
 
+        safe_mode? = Minga.SafeMode.active?()
+        startup_pending? = inputs.defer_extension_start? and not safe_mode? and extensions_load?()
+
         report =
           StartupProgress.during_config_load(fn ->
-            load_all(inputs, Minga.SafeMode.active?(), :compile, project)
+            load_all(inputs, safe_mode?, :compile, project)
           end)
 
         # The load only collects what failed; startup reports each failure once here, and a reload reports its
@@ -203,7 +208,7 @@ defmodule Minga.Config.Loader do
           maybe_seal_artifact_generation(
             artifact_admission,
             Application.get_env(:minga, :seal_extension_artifact_generation, true),
-            report.pending_installs
+            startup_reservations(report.pending_installs, startup_pending?)
           )
 
         :ets.insert(table, {:commands, make_ref(), settled_status(reload_result(report))})
@@ -211,6 +216,8 @@ defmodule Minga.Config.Loader do
         %{
           inputs: inputs,
           report: report,
+          startup_pending?: startup_pending?,
+          publication_host: nil,
           startup_project: %{
             root: project_identity(project, inputs.project_root),
             declarations: declarations_fingerprint(project_declarations(project))
@@ -240,6 +247,87 @@ defmodule Minga.Config.Loader do
   """
   @spec pending_installs(GenServer.server()) :: [atom()]
   def pending_installs(server \\ __MODULE__), do: Agent.get(server, & &1.report.pending_installs)
+
+  @doc false
+  @spec background_pending() :: [atom()]
+  def background_pending do
+    Agent.get(__MODULE__, fn state ->
+      if state.startup_pending?, do: [], else: state.report.pending_installs
+    end)
+  end
+
+  @doc "Binds startup extensions to the exact primary publication before its first Editor frame."
+  @spec start_publications(Minga.Extension.Publication.t(), GenServer.server()) :: :ok
+  def start_publications(%{primary?: true} = host, server \\ __MODULE__) do
+    first_boot? =
+      between_reloads(fn ->
+        state = Agent.get(server, & &1)
+
+        if state.startup_pending? do
+          error =
+            start_all_extensions(state.inputs.cleanup_callbacks, state.report.pending_installs)
+
+          if error, do: Log.warning(:config, error)
+
+          Agent.update(server, fn current ->
+            report = current.report
+
+            report =
+              if error do
+                %{
+                  report
+                  | load_error: merge_error_messages([report.load_error, error]),
+                    failures: report.failures ++ [error]
+                }
+              else
+                report
+              end
+
+            %{current | startup_pending?: false, report: report}
+          end)
+        end
+
+        Enum.each(ExtSupervisor.publications_for_generation(host), fn {origin, manifest} ->
+          MingaEditor.Agent.SemanticUI.Registry.publish_manifest(origin, manifest)
+        end)
+
+        Agent.update(server, &%{&1 | publication_host: host})
+        state.startup_pending?
+      end)
+
+    if server == __MODULE__ do
+      Minga.Events.broadcast(:extension_publications_ready, %{epoch: host.epoch})
+      if first_boot?, do: BackgroundInstall.start_pending()
+    end
+
+    :ok
+  end
+
+  @doc false
+  @spec background_publication() ::
+          {:ready, Minga.Extension.Publication.t() | nil} | :pending
+  def background_publication do
+    case Agent.get(__MODULE__, &{&1.inputs.defer_extension_start?, &1.publication_host}) do
+      {false, _} -> {:ready, nil}
+      {true, %{} = host} -> exact_background_publication(host)
+      {true, nil} -> :pending
+    end
+  end
+
+  @spec exact_background_publication(Minga.Extension.Publication.t()) ::
+          {:ready, Minga.Extension.Publication.t()} | :pending
+  defp exact_background_publication(host) do
+    case Minga.Extension.Publication.host() do
+      {:ok, ^host} -> {:ready, host}
+      _ -> :pending
+    end
+  end
+
+  @spec startup_reservations([atom()], boolean()) :: [atom()]
+  defp startup_reservations(pending, false), do: pending
+
+  defp startup_reservations(_pending, true),
+    do: ExtRegistry |> ExtRegistry.all() |> Enum.map(&elem(&1, 0))
 
   @doc """
   Returns the resolved global config file path.
@@ -1149,7 +1237,9 @@ defmodule Minga.Config.Loader do
         pending_installs = pending_installs_now()
 
         start_all_error =
-          maybe_start_all_extensions(inputs.cleanup_callbacks, busy, pending_installs)
+          unless user_module_mode == :compile and inputs.defer_extension_start? do
+            maybe_start_all_extensions(inputs.cleanup_callbacks, busy, pending_installs)
+          end
 
         StartupTimer.mark(:config_extensions_started)
 

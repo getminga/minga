@@ -1,0 +1,352 @@
+defmodule MingaEditor.Extension.PanelOffers do
+  @moduledoc "Editor authority for actions presented by the panel projection captured in a frame."
+
+  alias Minga.Command
+  alias Minga.Extension.{CallbackInvoker, CodeLease, InvocationContext, Publication}
+  alias Minga.RenderModel.UI.Action
+  alias Minga.RenderModel.UI.ExtensionPanel.Panel, as: PanelModel
+  alias Minga.RenderModel.UI.PopoverCard.Action, as: CardAction
+  alias MingaEditor.Agent.SemanticUI.Registry
+  alias MingaEditor.{Commands, State}
+  alias MingaEditor.Extension.AsyncJob
+
+  defstruct version: nil, slots: %{}, by_offer: %{}, cards: []
+
+  @typep command ::
+           {:registered, atom(), {Command.t(), Command.Registry.registration_id()}}
+           | {:intrinsic, {:select_register, String.t()}}
+  @typep offered_action :: {Action.t(), command() | nil}
+
+  @type target :: %{
+          key: Publication.key(),
+          revision: reference(),
+          origin: Publication.origin(),
+          handler: tuple() | nil,
+          actions: %{String.t() => offered_action()}
+        }
+  @type card :: %{
+          card_id: pos_integer(),
+          offer: pos_integer(),
+          panel: PanelModel.t(),
+          actions: [CardAction.t()]
+        }
+  @type t :: %__MODULE__{
+          version: Publication.version() | nil,
+          slots: %{pos_integer() => {reference(), card()}},
+          by_offer: %{pos_integer() => target()},
+          cards: [card()]
+        }
+
+  @spec capture(State.t()) :: State.t()
+  def capture(
+        %State{extension_surfaces: %{panel_offers: offers, panel_publication: host}} = state
+      ) do
+    registry = state.interaction.command_registry
+
+    case Publication.panel_version(host) do
+      version when version == offers.version ->
+        state
+
+      _ ->
+        State.install_panel_offers(
+          state,
+          rebind(offers, Publication.visible_panels(host), registry)
+        )
+    end
+  end
+
+  @spec cards(State.t()) :: [card()]
+  def cards(%State{extension_surfaces: surfaces}), do: surfaces.panel_offers.cards
+
+  @type frame_binding :: {Publication.version(), %{pos_integer() => target()}} | nil
+  @type wire_action ::
+          {:simple, pos_integer(), String.t(), non_neg_integer()}
+          | {:payload, pos_integer(), String.t(), non_neg_integer(), non_neg_integer(),
+             String.t()}
+
+  @spec frame_binding(State.t()) :: frame_binding()
+  def frame_binding(%State{extension_surfaces: %{panel_offers: %{by_offer: offers}}})
+      when map_size(offers) == 0,
+      do: nil
+
+  def frame_binding(%State{extension_surfaces: %{panel_offers: offers}}),
+    do: {offers.version, offers.by_offer}
+
+  @spec binding_version(frame_binding()) :: Publication.version() | nil
+  def binding_version(nil), do: nil
+  def binding_version({version, _offers}), do: version
+
+  @spec frame_applied(State.t(), frame_binding()) :: State.t()
+  def frame_applied(
+        %State{extension_surfaces: %{panel_publication: %{epoch: epoch}} = surfaces} = state,
+        {{epoch, _}, offers}
+      ) do
+    %{state | extension_surfaces: %{surfaces | displayed_panel_offers: offers}}
+  end
+
+  def frame_applied(%State{extension_surfaces: surfaces} = state, nil),
+    do: %{state | extension_surfaces: %{surfaces | displayed_panel_offers: %{}}}
+
+  def frame_applied(state, _retired), do: state
+
+  @spec offered?(State.t(), wire_action()) :: boolean()
+  def offered?(state, {:simple, offer, id, 0}) when is_binary(id) and id != "" do
+    case Map.get(state.extension_surfaces.displayed_panel_offers, offer) do
+      %{actions: %{^id => _}} -> true
+      _ -> false
+    end
+  end
+
+  def offered?(_state, _unoffered), do: false
+
+  @spec dispatch(State.t(), wire_action()) :: State.t()
+  def dispatch(%State{} = state, {:simple, offer, id, 0}) when is_binary(id) and id != "" do
+    case Map.get(state.extension_surfaces.displayed_panel_offers, offer) do
+      %{actions: %{^id => {action, command}}} = target ->
+        dispatch_target(state, target, action, command, %{
+          row_id: 0,
+          payload: action.payload,
+          contribution_id: contribution_id(target)
+        })
+
+      _ ->
+        state
+    end
+  end
+
+  def dispatch(state, _unoffered), do: state
+
+  @spec dispatch_bound(State.t(), Publication.slot(), Action.t(), map()) :: State.t()
+  def dispatch_bound(state, slot, action, context) do
+    target = target(slot, %{})
+
+    case bind_action(action, slot.origin, state.interaction.command_registry) do
+      {action, command} ->
+        dispatch_target(
+          state,
+          target,
+          action,
+          command,
+          context
+          |> Map.put_new(:payload, action.payload)
+          |> Map.put(:contribution_id, contribution_id(target))
+        )
+
+      nil ->
+        state
+    end
+  end
+
+  @spec dispatch_target(State.t(), target(), Action.t(), command() | nil, map()) :: State.t()
+  defp dispatch_target(state, target, action, command, context) do
+    host = state.extension_surfaces.panel_publication
+    binding = {target.key, target.revision}
+
+    if host == target.origin.host and Publication.current?(host, target.key, target.revision) do
+      registration =
+        case command do
+          {:registered, name, {_command, id}} -> {state.interaction.command_registry, name, id}
+          _ -> nil
+        end
+
+      InvocationContext.with_panel({target.origin, binding}, {:action, registration}, fn ->
+        invoke(state, target, action, command, context)
+      end)
+    else
+      state
+    end
+  end
+
+  @spec contribution_id(target()) :: term()
+  defp contribution_id(target), do: elem(target.key, 3)
+
+  @spec rebind(
+          t(),
+          {Publication.version(), [Publication.slot()]} | nil,
+          Command.Registry.server()
+        ) ::
+          t()
+  defp rebind(_offers, nil, _registry), do: %__MODULE__{}
+
+  defp rebind(offers, {version, visible}, registry) do
+    {slots, by_offer, cards} =
+      Enum.reduce(visible, {%{}, %{}, []}, fn slot, {slots, by_offer, cards} ->
+        card_id = slot.card_id
+
+        case offers.slots do
+          %{^card_id => {revision, card}} when revision == slot.revision ->
+            prior = Map.fetch!(offers.by_offer, card.offer)
+
+            {Map.put(slots, slot.card_id, {revision, card}), Map.put(by_offer, card.offer, prior),
+             [card | cards]}
+
+          _ ->
+            {card, offered} = project(slot, registry)
+
+            {Map.put(slots, slot.card_id, {slot.revision, card}),
+             Map.put(by_offer, card.offer, offered), [card | cards]}
+        end
+      end)
+
+    %__MODULE__{version: version, slots: slots, by_offer: by_offer, cards: Enum.reverse(cards)}
+  end
+
+  @spec project(Publication.slot(), Command.Registry.server()) :: {card(), target()}
+  defp project(slot, registry) do
+    {presented, offered} =
+      Enum.map_reduce(slot.value.actions, %{}, fn action, offered ->
+        case bind_action(action, slot.origin, registry) do
+          nil ->
+            {%CardAction{action_id: "", label: action.label, tone: tone(action.kind)}, offered}
+
+          bound ->
+            {%CardAction{action_id: action.id, label: action.label, tone: tone(action.kind)},
+             Map.put(offered, action.id, bound)}
+        end
+      end)
+
+    panel =
+      case slot.key do
+        {_, _, :panel, _} -> slot.value.panel
+        {_, _, {:semantic, _}, _} -> Registry.panel(slot.value)
+      end
+
+    card = %{
+      card_id: slot.card_id,
+      offer: Publication.next_wire_id(),
+      panel: panel,
+      actions: presented
+    }
+
+    {card, target(slot, offered)}
+  end
+
+  @spec bind_action(Action.t(), Publication.origin(), Command.Registry.server()) ::
+          offered_action() | nil
+  defp bind_action(%Action{enabled?: false}, _origin, _registry), do: nil
+  defp bind_action(%Action{editor_action: nil} = action, _origin, _registry), do: {action, nil}
+
+  defp bind_action(%Action{editor_action: name} = action, origin, registry) when is_atom(name) do
+    case Command.Registry.lookup_owned(registry, name) do
+      {:ok, {:extension, _} = source, command, id}
+      when source == origin.source and is_reference(origin.activation) ->
+        {action, {:registered, name, {command, id}}}
+
+      {:ok, {:extension, _}, _command, _id} ->
+        nil
+
+      {:ok, _source, command, id} ->
+        {action, {:registered, name, {command, id}}}
+
+      :error ->
+        nil
+    end
+  end
+
+  defp bind_action(
+         %Action{editor_action: {:select_register, register} = command} = action,
+         _origin,
+         _registry
+       )
+       when is_binary(register),
+       do: {action, {:intrinsic, command}}
+
+  defp bind_action(_action, _origin, _registry), do: nil
+
+  @spec target(Publication.slot(), %{String.t() => offered_action()}) :: target()
+  defp target(slot, actions) do
+    %{
+      key: slot.key,
+      revision: slot.revision,
+      origin: slot.origin,
+      handler: slot.value.action_handler,
+      actions: actions
+    }
+  end
+
+  @spec tone(Action.kind()) :: Minga.RenderModel.UI.PopoverCard.tone()
+  defp tone(:primary), do: :accent
+  defp tone(:destructive), do: :error
+  defp tone(_), do: :none
+
+  @spec invoke(State.t(), target(), Action.t(), command() | nil, map()) :: State.t()
+  defp invoke(state, %{origin: %{activation: :core}}, _action, command, _context) do
+    if command, do: execute_command(state, command), else: state
+  end
+
+  defp invoke(state, %{origin: origin, key: key, revision: revision}, _action, command, _context)
+       when command != nil do
+    case CodeLease.admit_callback(origin.source, origin.module, :panel_action,
+           activation: origin.activation,
+           server: origin.admission
+         ) do
+      {:ok, lease} ->
+        try do
+          if Publication.current?(origin.host, key, revision) do
+            InvocationContext.with_publication(origin.source, origin, fn ->
+              execute_command(state, command)
+            end)
+          else
+            state
+          end
+        after
+          CodeLease.release(lease)
+        end
+
+      {:error, _} ->
+        state
+    end
+  end
+
+  defp invoke(state, %{origin: origin, handler: handler}, action, nil, context)
+       when is_tuple(handler) do
+    {module, function, extra} =
+      case handler do
+        {module, function} -> {module, function, []}
+        {module, function, extra} -> {module, function, extra}
+      end
+
+    case CallbackInvoker.invoke_in_activation(
+           origin.source,
+           origin.activation,
+           module,
+           function,
+           [state, action.id, context | extra],
+           :panel_action,
+           origin.admission
+         ) do
+      {:ok, %State{} = result} ->
+        result
+
+      {:ok, {:ok, proposal} = returned} ->
+        case AsyncJob.cast(proposal) do
+          {:ok, job} ->
+            AsyncJob.submit(state, origin.source, job)
+
+          :error ->
+            _ = CallbackInvoker.invalid_return(origin.source, module, function, returned)
+            state
+        end
+
+      {:ok, other} ->
+        _ = CallbackInvoker.invalid_return(origin.source, module, function, other)
+        state
+
+      {:error, _} ->
+        state
+    end
+  end
+
+  defp invoke(state, _target, _action, _command, _context), do: state
+
+  @spec execute_command(State.t(), command()) :: State.t()
+  defp execute_command(state, {:registered, name, command}),
+    do: command_state(Commands.execute_offered(state, name, command))
+
+  defp execute_command(state, {:intrinsic, command}),
+    do: command_state(Commands.execute(state, command))
+
+  @spec command_state(State.t() | {State.t(), term()}) :: State.t()
+  defp command_state({%State{} = state, _}), do: state
+  defp command_state(%State{} = state), do: state
+end

@@ -3972,6 +3972,32 @@ exits = [
 ]
 
 [[scenario]]
+id = "settings.extension_panels"
+journey = "settings"
+title = "Build and release panels before a refresh"
+surfaces = ["extension_panel"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "GTK follows the same design and replays the macOS-sized packets."
+status = "designed"
+boards = { macos = "Extension_panels.dc.html" }
+home = true
+notes = "The fixture extension publishes both panels when it loads. Each offers refresh and shows one unavailable control. Both docks stay visible while the file editor keeps keyboard focus."
+
+[[scenario]]
+id = "settings.extension_panels.refreshed"
+journey = "settings"
+title = "The build panel reopened after a refresh"
+surfaces = ["extension_panel"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "GTK follows the same design and replays the macOS-sized packets."
+status = "designed"
+boards = { macos = "Extension_panels.dc.html" }
+home = true
+notes = "Click Refresh build. The Package row changes to Refreshed; the release checklist keeps its contents and controls. Keyboard focus stays in the file editor."
+
+[[scenario]]
 id = "settings.extensions"
 journey = "settings"
 title = "SPC h e l: extensions"

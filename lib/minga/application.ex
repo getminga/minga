@@ -189,7 +189,9 @@ defmodule Minga.Application do
           ]
         else
           [
-            {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},
+            {Minga.Services.Supervisor,
+             startup_directory: startup_workspace_directory(),
+             defer_extension_start: start_editor?() or cli_boot?() or headless_mcp_boot?()},
             MingaAgent.Tools.SandboxPlaceholders,
             MingaAgent.Supervisor,
             {DynamicSupervisor,
@@ -351,11 +353,15 @@ defmodule Minga.Application do
         mcp_server = if minimal?, do: :off, else: :from_config
 
         [
-          {Minga.Runtime.Supervisor, backend: backend, mcp_server: mcp_server}
+          {Minga.Runtime.Supervisor,
+           backend: backend, mcp_server: mcp_server, boot_publication: not minimal?}
         ]
 
       not minimal? and (cli_boot?() or headless_mcp_boot?()) ->
-        [{Minga.Runtime.Supervisor, mode: :headless_mcp, mcp_server: :from_config}]
+        [
+          {Minga.Runtime.Supervisor,
+           mode: :headless_mcp, mcp_server: :from_config, boot_publication: true}
+        ]
 
       true ->
         []

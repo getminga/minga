@@ -8,6 +8,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.ExtensionFixtures
   alias Minga.Test.Storyboard.Model
+  alias Minga.Test.Storyboard.Scenarios.Edit
 
   @command_id "Minga.Config.command/3"
   @command_options_id "Minga.Config.command/4"
@@ -360,6 +361,61 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
       %{title: "Extensions", empty: %{title: title}} -> title =~ ~r/^No extensions/
       _other -> false
     end
+  end
+
+  @doc "The panel pair is narrower than the resting editor or Home scene."
+  @spec panel_entries() :: [Entry.t()]
+  def panel_entries do
+    for {id, variant, status, check} <- [
+          {"settings.extension_panels", :initial, "Ready",
+           "both cards offer Refresh and display an unavailable control"},
+          {"settings.extension_panels.refreshed", :refreshed, "Refreshed",
+           "the reopened build panel changes without changing the release panel"}
+        ] do
+      Entry.built(id,
+        start: [
+          initial_file: true,
+          extensions: [build_health_storyboard: {:module, StoryboardBuildHealth}],
+          panel_fixture: variant
+        ],
+        reach: "",
+        recognize: &panels_show?(&1, status),
+        checks: [Check.new(check, &check_panel_controls/1)]
+      )
+    end
+  end
+
+  @spec panels_show?(Model.t(), String.t()) :: boolean()
+  defp panels_show?(%Model{ui: %{popover_cards: cards}} = model, status) do
+    with true <- Edit.plain?(model),
+         %{blocks: blocks} <- Enum.find(cards, &(&1.title == "Build health")),
+         %{placement: :dock_right} <- Enum.find(cards, &(&1.title == "Release checklist")) do
+      Enum.any?(blocks, &(&1.cells == ["Package", status]))
+    else
+      _ -> false
+    end
+  end
+
+  @spec check_panel_controls(Model.t()) :: Model.t()
+  defp check_panel_controls(%Model{ui: %{popover_cards: cards}} = model) do
+    assert [build, release] =
+             cards
+             |> Enum.filter(&(&1.surface_id == :extension_panel))
+             |> Enum.sort_by(& &1.title)
+
+    assert build.offer != release.offer
+
+    assert Enum.map(build.actions, &{&1.action_id, &1.label}) == [
+             {"refresh", "Refresh build"},
+             {"", "Run tests"}
+           ]
+
+    assert Enum.map(release.actions, &{&1.action_id, &1.label}) == [
+             {"refresh", "Check release"},
+             {"", "Deploy"}
+           ]
+
+    model
   end
 
   @spec install_output?(Model.t()) :: boolean()

@@ -21,7 +21,7 @@ defmodule Minga.Extension.CodeLease do
 
   @typedoc "A process-owned extension code lease."
   @enforce_keys [:id, :server, :source, :module, :owner, :reason, :started_at]
-  defstruct [:id, :server, :source, :module, :owner, :reason, :started_at]
+  defstruct [:id, :server, :source, :module, :owner, :reason, :started_at, :publication]
 
   @type t :: %__MODULE__{
           id: reference(),
@@ -30,7 +30,8 @@ defmodule Minga.Extension.CodeLease do
           module: module(),
           owner: pid(),
           reason: reason(),
-          started_at: integer()
+          started_at: integer(),
+          publication: Minga.Extension.Publication.origin() | nil
         }
 
   @typedoc "Public lease summary safe to include in errors and logs."
@@ -41,12 +42,13 @@ defmodule Minga.Extension.CodeLease do
           reason: reason()
         }
 
-  @type source_status :: :active | {:quiescing, unload_token()} | :inactive
+  @type source_status :: :preparing | :active | {:quiescing, unload_token()} | :inactive
   @type activation :: reference()
   @typep source_record :: %{
            status: source_status(),
            modules: MapSet.t(module()),
-           activation: activation()
+           activation: activation(),
+           publication: Minga.Extension.Publication.origin() | nil
          }
 
   @typep drain_waiter :: {pid(), reference()}
@@ -56,7 +58,9 @@ defmodule Minga.Extension.CodeLease do
            owner_monitors: %{pid() => reference()},
            monitor_owners: %{reference() => pid()},
            sources: %{ContributionCleanup.contribution_source() => source_record()},
-           token_sources: %{unload_token() => ContributionCleanup.contribution_source()},
+           token_sources: %{
+             unload_token() => {ContributionCleanup.contribution_source(), :active | :preparing}
+           },
            drain_waiters: %{ContributionCleanup.contribution_source() => [drain_waiter()]}
          }
 
@@ -73,6 +77,50 @@ defmodule Minga.Extension.CodeLease do
   def activate_source(source, modules, opts \\ []) when is_list(modules) do
     server = Keyword.get(opts, :server, __MODULE__)
     safe_call(server, {:activate_source, source, modules}, {:error, :not_started})
+  end
+
+  @doc "Binds an activation to one publication host before extension setup runs."
+  @spec prepare_publication(
+          ContributionCleanup.contribution_source(),
+          [module()],
+          Minga.Extension.Publication.t() | nil,
+          keyword()
+        ) ::
+          {:ok, Minga.Extension.Publication.origin() | nil} | {:error, term()}
+  def prepare_publication(source, modules, host, opts \\ []) do
+    server = Keyword.get(opts, :server, __MODULE__)
+    safe_call(server, {:prepare_publication, source, modules, host}, {:error, :not_started})
+  end
+
+  @doc false
+  @spec rebind_publication(
+          GenServer.server(),
+          ContributionCleanup.contribution_source(),
+          module(),
+          Minga.Extension.Publication.t()
+        ) :: {:ok, Minga.Extension.Publication.origin()} | :unavailable
+  def rebind_publication(server, source, module, host),
+    do: safe_call(server, {:rebind_publication, source, module, host}, :unavailable)
+
+  @doc "Returns the exact activation authorized to publish to this host."
+  @spec publication_origin(
+          ContributionCleanup.contribution_source(),
+          Minga.Extension.Publication.t() | :bound,
+          keyword()
+        ) ::
+          {:ok, Minga.Extension.Publication.origin()} | {:error, term()}
+  def publication_origin(source, host, opts \\ []) do
+    server = Keyword.get(opts, :server, __MODULE__)
+    handlers = Keyword.get(opts, :handlers, [])
+    safe_call(server, {:publication_origin, source, host, handlers}, {:error, :not_started})
+  end
+
+  @doc "Captures cleanup identity before work leaves the lifecycle authority."
+  @spec retired_publication(ContributionCleanup.contribution_source(), keyword()) ::
+          Minga.Extension.Publication.origin() | nil
+  def retired_publication(source, opts \\ []) do
+    server = Keyword.get(opts, :server, __MODULE__)
+    safe_call(server, {:retired_publication, source}, nil)
   end
 
   @doc "Closes ordinary callback admission and returns unload authority."
@@ -220,8 +268,13 @@ defmodule Minga.Extension.CodeLease do
       {{:ok, _module_set}, %{status: {:quiescing, token}}} ->
         {:reply, {:error, {:source_quiescing, source, token}}, state}
 
-      {{:ok, module_set}, _record} ->
-        record = %{status: :active, modules: module_set, activation: make_ref()}
+      {{:ok, module_set}, previous} ->
+        record =
+          case previous do
+            %{status: :preparing} -> %{previous | status: :active, modules: module_set}
+            _ -> %{status: :active, modules: module_set, activation: make_ref(), publication: nil}
+          end
+
         token_sources = drop_source_tokens(state.token_sources, source)
 
         {:reply, :ok,
@@ -232,9 +285,86 @@ defmodule Minga.Extension.CodeLease do
     end
   end
 
+  def handle_call({:prepare_publication, source, modules, host}, _from, state) do
+    case {validate_modules(modules), Map.get(state.sources, source)} do
+      {{:ok, modules}, previous} when is_nil(previous) or previous.status == :inactive ->
+        activation = make_ref()
+
+        publication =
+          if host, do: publication_origin_for(host, source, activation, Enum.at(modules, 0))
+
+        record = %{
+          status: :preparing,
+          modules: modules,
+          activation: activation,
+          publication: publication
+        }
+
+        {:reply, {:ok, publication}, %{state | sources: Map.put(state.sources, source, record)}}
+
+      {{:ok, _}, _} ->
+        {:reply, {:error, {:source_already_started, source}}, state}
+
+      {{:error, _} = error, _} ->
+        {:reply, error, state}
+    end
+  end
+
+  def handle_call(
+        {:rebind_publication, {:extension, name} = source, module, %{primary?: true} = host},
+        {caller, _},
+        state
+      ) do
+    with ^caller <-
+           Minga.Extension.InstanceRegistry.whereis(
+             Minga.Extension.InstanceRegistry,
+             :instance,
+             name
+           ),
+         {:ok, ^host} <- Minga.Extension.Publication.host() do
+      rebind_active_publication(state, source, module, host)
+    else
+      _ -> {:reply, :unavailable, state}
+    end
+  end
+
+  def handle_call({:rebind_publication, _, _, _}, _from, state),
+    do: {:reply, :unavailable, state}
+
+  def handle_call({:publication_origin, source, host, handlers}, _from, state) do
+    result =
+      case Map.get(state.sources, source) do
+        %{status: status, publication: %{host: actual} = origin, modules: modules}
+        when status in [:preparing, :active] and host in [:bound, actual] ->
+          case Enum.find(handlers, &(not MapSet.member?(modules, &1))) do
+            nil -> {:ok, origin}
+            foreign -> {:error, {:action_handler_not_owned, foreign}}
+          end
+
+        _ ->
+          {:error, :publication_context_unavailable}
+      end
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:retired_publication, source}, _from, state) do
+    result =
+      case Map.get(state.sources, source) do
+        %{status: status, publication: origin}
+        when status == :inactive or elem(status, 0) == :quiescing ->
+          origin
+
+        _ ->
+          nil
+      end
+
+    {:reply, result, state}
+  end
+
   def handle_call({:quiesce_source, source}, _from, state) do
     case Map.get(state.sources, source) do
-      %{status: :active} = record ->
+      %{status: status} = record when status in [:active, :preparing] ->
         token = make_ref()
         record = %{record | status: {:quiescing, token}}
 
@@ -242,7 +372,7 @@ defmodule Minga.Extension.CodeLease do
          %{
            state
            | sources: Map.put(state.sources, source, record),
-             token_sources: Map.put(state.token_sources, token, source)
+             token_sources: Map.put(state.token_sources, token, {source, status})
          }}
 
       %{status: {:quiescing, token}} ->
@@ -282,7 +412,7 @@ defmodule Minga.Extension.CodeLease do
   end
 
   def handle_call({:abort_unload, token}, _from, state) do
-    transition_unload_token(state, token, :active)
+    transition_unload_token(state, token, :restore)
   end
 
   def handle_call({:admit, {:ordinary, source, activation}, module, owner, reason}, _from, state) do
@@ -362,15 +492,20 @@ defmodule Minga.Extension.CodeLease do
     end
   end
 
-  @spec transition_unload_token(state(), unload_token(), source_status()) ::
+  @spec transition_unload_token(state(), unload_token(), :inactive | :restore) ::
           {:reply, :ok | {:error, term()}, state()}
   defp transition_unload_token(state, token, next_status) do
     case Map.get(state.token_sources, token) do
       nil ->
         {:reply, {:error, {:invalid_unload_token, token}}, state}
 
-      source ->
-        transition_current_unload(state, source, token, next_status)
+      {source, previous} ->
+        transition_current_unload(
+          state,
+          source,
+          token,
+          if(next_status == :restore, do: previous, else: next_status)
+        )
     end
   end
 
@@ -393,10 +528,11 @@ defmodule Minga.Extension.CodeLease do
     end
   end
 
-  defp transition_current_unload(state, source, token, :active) do
+  defp transition_current_unload(state, source, token, previous)
+       when previous in [:active, :preparing] do
     case Map.fetch!(state.sources, source) do
       %{status: {:quiescing, ^token}} ->
-        commit_unload_transition(state, source, token, :active)
+        commit_unload_transition(state, source, token, previous)
 
       %{status: status} ->
         {:reply, {:error, {:stale_unload_token, source, status}}, state}
@@ -416,9 +552,10 @@ defmodule Minga.Extension.CodeLease do
     {:reply, :ok, %{state | sources: sources, token_sources: token_sources}}
   end
 
-  @spec drop_source_tokens(%{unload_token() => term()}, term()) :: %{unload_token() => term()}
+  @spec drop_source_tokens(%{unload_token() => {term(), :active | :preparing}}, term()) ::
+          %{unload_token() => {term(), :active | :preparing}}
   defp drop_source_tokens(token_sources, source) do
-    Map.reject(token_sources, fn {_token, token_source} -> token_source == source end)
+    Map.reject(token_sources, fn {_token, {token_source, _status}} -> token_source == source end)
   end
 
   @spec ordinary_source(state(), term(), module(), activation() | nil) ::
@@ -441,7 +578,7 @@ defmodule Minga.Extension.CodeLease do
       %{status: :inactive} ->
         {:error, {:source_inactive, source}}
 
-      nil ->
+      _ ->
         {:error, {:source_not_active, source}}
     end
   end
@@ -450,7 +587,7 @@ defmodule Minga.Extension.CodeLease do
           {:ok, ContributionCleanup.contribution_source()} | {:error, term()}
   defp unload_source(state, token, module) do
     case Map.fetch(state.token_sources, token) do
-      {:ok, source} -> unload_source_module(state, source, token, module)
+      {:ok, {source, _status}} -> unload_source_module(state, source, token, module)
       :error -> {:error, {:invalid_unload_token, token}}
     end
   end
@@ -479,6 +616,50 @@ defmodule Minga.Extension.CodeLease do
     end
   end
 
+  @spec rebind_active_publication(
+          state(),
+          ContributionCleanup.contribution_source(),
+          module(),
+          Minga.Extension.Publication.t()
+        ) ::
+          {:reply, {:ok, Minga.Extension.Publication.origin()} | :unavailable, state()}
+  defp rebind_active_publication(state, source, module, host) do
+    case Map.get(state.sources, source) do
+      %{status: :active, publication: %{host: ^host} = origin} ->
+        {:reply, {:ok, origin}, state}
+
+      %{status: :active, activation: activation, modules: modules, publication: previous} = record ->
+        if retired_primary_publication?(previous) and MapSet.member?(modules, module) do
+          origin = publication_origin_for(host, source, activation, module)
+          sources = Map.put(state.sources, source, %{record | publication: origin})
+          {:reply, {:ok, origin}, %{state | sources: sources}}
+        else
+          {:reply, :unavailable, state}
+        end
+
+      _ ->
+        {:reply, :unavailable, state}
+    end
+  end
+
+  @spec publication_origin_for(
+          Minga.Extension.Publication.t(),
+          ContributionCleanup.contribution_source(),
+          activation(),
+          module()
+        ) ::
+          Minga.Extension.Publication.origin()
+  defp publication_origin_for(host, source, activation, module),
+    do: %{host: host, source: source, activation: activation, admission: self(), module: module}
+
+  @spec retired_primary_publication?(Minga.Extension.Publication.origin() | nil) :: boolean()
+  defp retired_primary_publication?(nil), do: true
+
+  defp retired_primary_publication?(%{host: %{primary?: true, owner: owner}}),
+    do: not Process.alive?(owner)
+
+  defp retired_primary_publication?(_), do: false
+
   @spec put_admitted_lease(state(), term(), module(), pid(), reason()) ::
           {:reply, {:ok, t()}, state()}
   defp put_admitted_lease(state, source, module, owner, reason) do
@@ -489,7 +670,8 @@ defmodule Minga.Extension.CodeLease do
       module: module,
       owner: owner,
       reason: reason,
-      started_at: System.monotonic_time()
+      started_at: System.monotonic_time(),
+      publication: get_in(state.sources, [source, :publication])
     }
 
     {:reply, {:ok, lease}, put_lease(state, lease)}

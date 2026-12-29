@@ -104,6 +104,7 @@ defmodule MingaEditor do
           | {:options_server, GenServer.server() | nil}
           | {:project_server, GenServer.server()}
           | {:events_registry, EventBus.registry()}
+          | {:panel_publication, Minga.Extension.Publication.t() | GenServer.server()}
           | {:effect_scheduler, GenServer.server()}
           | {:file_tree_duplicate_backend, MingaEditor.Commands.FileTree.DuplicateBackend.t()}
           | {:file_tree_new_file_backend, MingaEditor.Commands.FileTree.NewFileBackend.t()}
@@ -327,7 +328,16 @@ defmodule MingaEditor do
       Keyword.get(opts, :events_registry, EventBus.default_registry())
     )
 
-    state = Startup.build_initial_state(opts)
+    {:ok, panel_host} = open_panel_host(Keyword.get(opts, :panel_publication))
+    :ok = Minga.Extension.Publication.attach(panel_host, self())
+
+    state =
+      opts
+      |> Keyword.put(:panel_publication, panel_host)
+      |> Keyword.put(:panel_owner_monitor, Process.monitor(panel_host.owner))
+      |> Startup.build_initial_state()
+      |> MingaEditor.Extension.PanelOffers.capture()
+
     :ok = attach_effect_scheduler(state.effect_scheduler)
     :ok = SourceFinalizer.ensure_cleanup_registered()
 
@@ -1402,8 +1412,8 @@ defmodule MingaEditor do
 
   @impl true
   @spec handle_cast(term(), state()) :: {:noreply, state()}
-  def handle_cast({:finalize_extension_source_request, source, {caller, ref}}, state) do
-    case SourceFinalizer.finalize(state, source) do
+  def handle_cast({:finalize_extension_source_request, source, publication, {caller, ref}}, state) do
+    case SourceFinalizer.finalize(state, source, publication) do
       {:ok, new_state} ->
         send(caller, {:extension_source_finalized, ref, :ok})
         {:noreply, Renderer.render_or_async(new_state)}
@@ -1466,6 +1476,21 @@ defmodule MingaEditor do
   end
 
   def handle_info(
+        {:minga_input, {:gui_action, {:surface_action, 131, offer, id, row}} = event},
+        %{interaction: %{ordered_input: %{dispatching?: false}}} = state
+      ) do
+    if MingaEditor.Extension.PanelOffers.offered?(state, {:simple, offer, id, row}),
+      do: {:noreply, enqueue_durable_input(state, event)},
+      else: {:noreply, state}
+  end
+
+  def handle_info(
+        {:minga_input, {:gui_action, {:surface_action_payload, 131, _, _, _, _, _}}},
+        state
+      ),
+      do: {:noreply, state}
+
+  def handle_info(
         {:minga_input, event},
         %{interaction: %{ordered_input: %{dispatching?: false}}} = state
       )
@@ -1482,12 +1507,7 @@ defmodule MingaEditor do
              :application_quit_request,
              :application_quit_decision
            ] do
-    next =
-      state
-      |> Input.Ordered.admit(event, &dispatch_admitted_input/2)
-      |> present_deferred_extension_confirmation()
-
-    {:noreply, next}
+    {:noreply, enqueue_durable_input(state, event)}
   end
 
   def handle_info(
@@ -1515,6 +1535,11 @@ defmodule MingaEditor do
       ) do
     StartupTimer.mark(:frontend_ready_received)
     state = Input.CUA.SpaceLeader.clear_held_space(state)
+
+    state =
+      if origin == :new_connection,
+        do: MingaEditor.Extension.PanelOffers.frame_applied(state, nil),
+        else: state
 
     # Query capabilities from the frontend (may have been sent in extended ready).
     caps =
@@ -1781,6 +1806,9 @@ defmodule MingaEditor do
 
     {:noreply, Renderer.render_or_async(new_state)}
   end
+
+  def handle_info({:extension_panel_frame_applied, binding}, state),
+    do: {:noreply, MingaEditor.Extension.PanelOffers.frame_applied(state, binding)}
 
   def handle_info(
         {:minga_input, {kind, _, _} = status},
@@ -2590,6 +2618,21 @@ defmodule MingaEditor do
     {:noreply, state |> CommandFindingsWorkflow.worker_down(ref, reason) |> schedule_render(16)}
   end
 
+  def handle_info(
+        {:extension_publication_changed, epoch},
+        %{extension_surfaces: %{panel_publication: %{epoch: epoch}}} = state
+      ),
+      do: {:noreply, state |> MingaEditor.Extension.PanelOffers.capture() |> schedule_render(0)}
+
+  def handle_info({:extension_publication_changed, _epoch}, state), do: {:noreply, state}
+
+  def handle_info(
+        {:DOWN, ref, :process, pid, reason},
+        %{extension_surfaces: %{panel_publication: %{owner: pid}, panel_owner_monitor: ref}} =
+          state
+      ),
+      do: {:stop, {:shutdown, {:extension_publication_down, reason}}, state}
+
   # Process died. Check buffer monitors and git remote tasks.
   # Agent session deaths are handled via :agent_session_stopped events from SessionManager.
   def handle_info({:DOWN, ref, :process, pid, reason} = message, state) do
@@ -2837,6 +2880,13 @@ defmodule MingaEditor do
       {:handled, state} -> {:handled, drain_input(state)}
       :unrelated -> :unrelated
     end
+  end
+
+  @spec enqueue_durable_input(state(), term()) :: state()
+  defp enqueue_durable_input(state, event) do
+    state
+    |> Input.Ordered.admit(event, &dispatch_admitted_input/2)
+    |> present_deferred_extension_confirmation()
   end
 
   @spec dispatch_gui_input(state(), term()) :: state()
@@ -3525,6 +3575,15 @@ defmodule MingaEditor do
       active_or_background_agent_event(state, session_pid)
     end
   end
+
+  @spec open_panel_host(Minga.Extension.Publication.t() | GenServer.server() | nil) ::
+          {:ok, Minga.Extension.Publication.t()} | {:error, term()}
+  defp open_panel_host(nil) do
+    with {:ok, pid} <- Minga.Extension.Publication.start_link(name: nil),
+         do: Minga.Extension.Publication.host(pid)
+  end
+
+  defp open_panel_host(configured), do: Minga.Extension.Publication.host(configured)
 
   @spec active_or_background_agent_event(EditorState.t(), pid()) ::
           :active_agent | :background | :unreachable | {:conversation, String.t()}

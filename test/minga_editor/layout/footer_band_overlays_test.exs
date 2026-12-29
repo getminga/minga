@@ -49,9 +49,6 @@ defmodule MingaEditor.Layout.FooterBandOverlaysTest do
 
   defp with_observatory(state), do: SidebarWorkflow.open_observatory(state, nil)
 
-  defp register_surface(Minga.Extension.Panel, table, _buffer),
-    do: Minga.Extension.Panel.set(table, :footer_test, "main", %{visible: true, title: "Panel"})
-
   defp register_surface(Minga.Extension.Overlay, table, buffer),
     do:
       Minga.Extension.Overlay.set(table, :footer_test, "mark", buffer,
@@ -73,6 +70,17 @@ defmodule MingaEditor.Layout.FooterBandOverlaysTest do
         content: []
       }
     })
+  end
+
+  defp start_surface(SemanticUIRegistry, _table) do
+    pid = start_supervised!({Minga.Extension.Publication, name: nil})
+    {:ok, host} = Minga.Extension.Publication.host(pid)
+    host
+  end
+
+  defp start_surface(Minga.Extension.Overlay = registry, table) do
+    start_supervised!({registry, name: table})
+    table
   end
 
   defp surface_entries(:extension_panel, ctx), do: ExtensionPanelBuilder.build(ctx).panels
@@ -264,19 +272,21 @@ defmodule MingaEditor.Layout.FooterBandOverlaysTest do
     # One row per registry the footer band reads.
     # A surface must reach the state that names its registry, in layout and in the render model, and no other state.
     registrations = [
-      {:extension_panel, :extension_panel_registry, Minga.Extension.Panel},
-      {:extension_panel, :agent_semantic_ui_registry, SemanticUIRegistry},
+      {:extension_panel, :panel_publication, SemanticUIRegistry},
       {:extension_overlay, :extension_overlay_registry, Minga.Extension.Overlay}
     ]
 
     for {surface, option, registry} <- registrations do
       test "#{surface} from #{inspect(registry)} is placed only for the state that names it" do
         table = Module.concat(__MODULE__, "Owned#{System.unique_integer([:positive])}")
-        start_supervised!({unquote(registry), name: table})
+        registry = unquote(registry)
 
-        owner = base_state([{unquote(option), table}])
+        owner_table = start_surface(registry, table)
+
+        owner = base_state([{unquote(option), owner_table}])
         other = base_state()
-        :ok = register_surface(unquote(registry), table, owner.workspace.buffers.active)
+        :ok = register_surface(registry, owner_table, owner.workspace.buffers.active)
+        owner = MingaEditor.Extension.PanelOffers.capture(owner)
 
         for input <- [owner, Input.from_editor_state(owner)] do
           assert SurfaceRegistry.rect_for(input, unquote(surface)) != nil

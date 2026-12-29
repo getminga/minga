@@ -99,7 +99,7 @@ defmodule Minga.Extension.Instance.RuntimeTransition do
     owner = self()
     id = make_ref()
     restarting = State.increment_restart(state)
-    context = StartContext.new([], state.phase)
+    context = StartContext.replacement(state.phase)
     starting = State.starting(restarting, context)
 
     case Projection.publish(starting) do

@@ -3990,6 +3990,8 @@ defmodule MingaEditor.Renderer.ServerTest do
       notifications: [],
       sidebar_registry: extension_surfaces.sidebar_registry,
       extension_surfaces: extension_surfaces,
+      extension_panels: [],
+      extension_panel_binding: nil,
       face_override_registries: %{},
       editing_model: :vim,
       keymap_server: Minga.Keymap.Active,

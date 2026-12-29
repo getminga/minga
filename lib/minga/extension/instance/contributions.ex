@@ -9,6 +9,7 @@ defmodule Minga.Extension.Instance.Contributions do
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.Instance.Artifact
   alias Minga.Extension.InvocationContext
+  alias Minga.Extension.Publication
   alias Minga.Log
 
   @type result :: :ok | {:error, term()}
@@ -17,7 +18,12 @@ defmodule Minga.Extension.Instance.Contributions do
   @spec prepare_runtime(atom(), Artifact.t(), keyword(), keyword()) :: result()
   def prepare_runtime(name, artifact, config, opts) do
     with :ok <- register_options(name, artifact.module, config),
-         {:ok, _setup} <- call_init(name, artifact.module, config) do
+         {:ok, host} <- setup_publication_host(opts),
+         {:ok, origin} <-
+           CodeLease.prepare_publication(artifact.source, artifact.owned_modules, host,
+             server: code_lease(opts)
+           ),
+         {:ok, _setup} <- call_init(name, artifact.module, config, origin) do
       register_modeline_segments(artifact.module, name, opts)
     end
   end
@@ -30,8 +36,12 @@ defmodule Minga.Extension.Instance.Contributions do
 
     with :ok <- register_commands(artifact, name, command_registry, opts),
          :ok <- register_keybinds(artifact.module, name, keymap),
-         :ok <- register_event_handlers(artifact.module, name, opts) do
-      CodeLease.activate_source(artifact.source, artifact.owned_modules, server: code_lease(opts))
+         :ok <- register_event_handlers(artifact.module, name, opts),
+         :ok <-
+           CodeLease.activate_source(artifact.source, artifact.owned_modules,
+             server: code_lease(opts)
+           ) do
+      refresh_panel_commands(artifact, opts)
     end
   end
 
@@ -46,8 +56,26 @@ defmodule Minga.Extension.Instance.Contributions do
     keymap = Keyword.get(opts, :keymap, Minga.Keymap.Active)
 
     with :ok <- register_options(name, artifact.module, config),
-         :ok <- register_commands(artifact, name, command_registry, opts) do
-      register_keybinds(artifact.module, name, keymap)
+         :ok <- register_commands(artifact, name, command_registry, opts),
+         :ok <- register_keybinds(artifact.module, name, keymap) do
+      refresh_panel_commands(artifact, opts)
+    end
+  end
+
+  @spec refresh_panel_commands(Artifact.t(), keyword()) :: result()
+  defp refresh_panel_commands(%Artifact{manifest: %{commands: []}}, _opts), do: :ok
+
+  defp refresh_panel_commands(artifact, opts) do
+    case CodeLease.publication_origin(artifact.source, :bound, server: code_lease(opts)) do
+      {:ok, origin} ->
+        commands = MapSet.new(artifact.manifest.commands, &elem(&1, 0))
+        Publication.refresh_commands(origin, commands)
+
+      {:error, :publication_context_unavailable} ->
+        :ok
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -105,9 +133,29 @@ defmodule Minga.Extension.Instance.Contributions do
     ]
 
     lifecycle_span(name, :cleanup, fn ->
-      ContributionCleanup.unregister_source(source, cleanup_opts)
+      ordinary = ContributionCleanup.unregister_source(source, cleanup_opts)
+
+      publication =
+        case Keyword.get(opts, :retired_publication) do
+          nil ->
+            :ok
+
+          origin ->
+            ContributionCleanup.finalize_source(
+              source,
+              :panel_publication,
+              Keyword.put(cleanup_opts, :context, origin)
+            )
+        end
+
+      combine_cleanup(ordinary, publication)
     end)
   end
+
+  @spec combine_cleanup(:ok | {:error, [map()]}, :ok | {:error, map()}) :: :ok | {:error, [map()]}
+  defp combine_cleanup(result, :ok), do: result
+  defp combine_cleanup(:ok, {:error, failure}), do: {:error, [failure]}
+  defp combine_cleanup({:error, failures}, {:error, failure}), do: {:error, [failure | failures]}
 
   @spec lifecycle_span(atom(), atom(), (-> result)) :: result when result: var
   defp lifecycle_span(name, phase, fun) do
@@ -134,10 +182,27 @@ defmodule Minga.Extension.Instance.Contributions do
     error -> {:error, "__option_schema__/0 crashed: #{Exception.message(error)}"}
   end
 
+  @spec setup_publication_host(keyword()) :: {:ok, Publication.t() | nil} | {:error, term()}
+  defp setup_publication_host(opts) do
+    case Keyword.fetch(opts, :publication_owner) do
+      {:ok, configured} ->
+        Publication.host(configured)
+
+      :error ->
+        case Publication.host() do
+          {:ok, host} -> {:ok, host}
+          {:error, :publication_host_unavailable} -> {:ok, nil}
+        end
+    end
+  end
+
   # init/1 runs with the extension as invocation source, so registration APIs attribute to it.
-  @spec call_init(atom(), module(), keyword()) :: {:ok, term()} | {:error, term()}
-  defp call_init(name, module, config) do
-    case InvocationContext.with_source({:extension, name}, fn -> module.init(config) end) do
+  @spec call_init(atom(), module(), keyword(), Publication.origin() | nil) ::
+          {:ok, term()} | {:error, term()}
+  defp call_init(name, module, config, origin) do
+    case InvocationContext.with_publication({:extension, name}, origin, fn ->
+           module.init(config)
+         end) do
       {:ok, state} -> {:ok, state}
       {:error, reason} -> {:error, "init failed: #{inspect(reason)}"}
       other -> {:error, "init returned unexpected value: #{inspect(other)}"}
@@ -177,10 +242,39 @@ defmodule Minga.Extension.Instance.Contributions do
       agent_help: Keyword.get(command_opts, :agent_help, false),
       execute: fn state ->
         source = {:extension, extension}
-        result = CallbackInvoker.invoke(source, module, function, [state], :command, admission)
+        result = invoke_command(source, module, function, state, admission)
         {:extension_callback, source, module, function, result}
       end
     }
+  end
+
+  @spec invoke_command(CallbackInvoker.source(), module(), atom(), term(), GenServer.server()) ::
+          CallbackInvoker.result(term())
+  defp invoke_command(source, module, function, state, admission) do
+    case InvocationContext.current_panel() do
+      nil ->
+        CallbackInvoker.invoke(source, module, function, [state], :command, admission)
+
+      {_, {%{source: ^source, host: host, activation: activation} = origin, _binding}} ->
+        case CodeLease.publication_origin(source, host, server: admission) do
+          {:ok, ^origin} ->
+            CallbackInvoker.invoke_in_activation(
+              source,
+              activation,
+              module,
+              function,
+              [state],
+              :command,
+              origin.admission
+            )
+
+          _ ->
+            {:error, {:source_unavailable, source, module, function, :stale_activation}}
+        end
+
+      _ ->
+        {:error, {:source_unavailable, source, module, function, :stale_activation}}
+    end
   end
 
   @spec register_modeline_segments(module(), atom(), keyword()) :: result()

@@ -379,6 +379,7 @@ public struct PopoverCardView: View {
                     surface: card.surface,
                     theme: theme,
                     onTrigger: {
+                        guard !action.actionID.isEmpty else { return }
                         sendAction?(.trigger(surface: card.surface, offer: card.offer, actionID: action.actionID, rowID: 0))
                     }
                 )
@@ -601,6 +602,7 @@ private struct PopoverFooterAction: View {
     @State private var isHovered = false
 
     private var partName: String {
+        if action.actionID.isEmpty { return "popover.disabledAction" }
         guard surface == .hover else { return "popover.\(action.actionID)Action" }
         switch action.actionID {
         case "actions": return "hover.actions"
@@ -609,11 +611,15 @@ private struct PopoverFooterAction: View {
     }
 
     var body: some View {
+        let enabled = !action.actionID.isEmpty
+        let foreground = enabled
+            ? popoverToneColor(action.tone == .none ? .accent : action.tone, theme: theme)
+            : theme.popupFg
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Button(action: onTrigger) {
                 Text(action.label)
                     .font(Typography.font(.body))
-                    .foregroundStyle(popoverToneColor(action.tone == .none ? .accent : action.tone, theme: theme))
+                    .foregroundStyle(foreground)
                     .anatomyPart(partName, text: action.label, font: .body)
                     .padding(.horizontal, Spacing.xs)
                     .padding(.vertical, Spacing.hairline)
@@ -624,8 +630,9 @@ private struct PopoverFooterAction: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover { isHovered = $0 }
-            .pointingHandCursor()
+            .disabled(!enabled)
+            .onHover { isHovered = enabled && $0 }
+            .pointingHandCursor(isEnabled: enabled)
             .accessibilityLabel(action.accessibilityLabel.isEmpty ? action.label : action.accessibilityLabel)
             if !action.key.isEmpty {
                 Text(action.key)

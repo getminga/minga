@@ -52,8 +52,9 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
     semantic_table = Module.concat(__MODULE__, "SemanticUI#{System.unique_integer([:positive])}")
     start_supervised!({Sidebar, name: table, notify: false})
-    start_supervised!({SemanticUIRegistry, name: semantic_table, notify: false})
-    %{sidebar_registry: table, semantic_registry: semantic_table}
+    pid = start_supervised!({Minga.Extension.Publication, name: semantic_table})
+    {:ok, host} = Minga.Extension.Publication.host(pid)
+    %{sidebar_registry: table, semantic_registry: host}
   end
 
   describe "Home and New project surface actions" do
@@ -833,7 +834,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert_receive :git_status_toggle_ran
   end
 
-  test "extension panel surface actions route semantic registry entries before legacy extensions",
+  test "dashboard actions execute the command offered by the projected card",
        %{
          sidebar_registry: table,
          semantic_registry: semantic_table
@@ -852,17 +853,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
         ]
       })
 
-    state = base_state(table, agent_semantic_ui_registry: semantic_table)
-    surfaces = ExtensionSurfaces.of(state)
-
-    [panel] =
-      MingaEditor.RenderModel.UI.ExtensionPanelBuilder.build(
-        surfaces.extension_panel_registry,
-        surfaces.agent_semantic_ui_registry
-      ).panels
-
-    offer =
-      Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+    {state, offer} = captured_panel(table, semantic_table)
 
     new_state =
       GuiActionHandler.dispatch(
@@ -1933,23 +1924,22 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   end
 
   defp base_state(sidebar_registry, opts \\ []) do
-    opts = Keyword.put(opts, :sidebar_registry, sidebar_registry)
-    state = TestHelpers.base_state(opts)
+    TestHelpers.base_state(Keyword.put(opts, :sidebar_registry, sidebar_registry))
+  end
 
-    case Keyword.fetch(opts, :agent_semantic_ui_registry) do
-      {:ok, registry} ->
-        %{
-          state
-          | extension_surfaces:
-              MingaEditor.State.ExtensionSurfaces.install_agent_semantic_ui_registry(
-                state.extension_surfaces,
-                registry
-              )
-        }
+  defp captured_panel(sidebar_registry, host) do
+    state =
+      base_state(sidebar_registry, panel_publication: host)
+      |> MingaEditor.Extension.PanelOffers.capture()
 
-      :error ->
-        state
-    end
+    [%{offer: offer}] =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.PopoverCardBuilder.build()
+      |> Enum.filter(&(&1.surface_id == :extension_panel))
+
+    binding = MingaEditor.Extension.PanelOffers.frame_binding(state)
+    {MingaEditor.Extension.PanelOffers.frame_applied(state, binding), offer}
   end
 
   defp cua_state(sidebar_registry) do
@@ -2054,7 +2044,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                nil
     end
 
-    test "extension panel (131) routes actions only for matching card_id offers", %{
+    test "extension panel (131) accepts only the exact offered row and input form", %{
       sidebar_registry: table,
       semantic_registry: semantic_table
     } do
@@ -2072,17 +2062,16 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
           ]
         })
 
-      state = base_state(table, agent_semantic_ui_registry: semantic_table)
-      surfaces = ExtensionSurfaces.of(state)
+      {state, offer} = captured_panel(table, semantic_table)
 
-      [panel] =
-        MingaEditor.RenderModel.UI.ExtensionPanelBuilder.build(
-          surfaces.extension_panel_registry,
-          surfaces.agent_semantic_ui_registry
-        ).panels
-
-      offer =
-        Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+      for input <- [
+            {:surface_action, 131, offer, "choose_register", 1},
+            {:surface_action_payload, 131, offer, "choose_register", 0, 0, ""},
+            {:surface_action_payload, 131, offer, "choose_register", 0, 1, ""},
+            {:surface_action_payload, 131, offer, "choose_register", 0, 0, "unexpected"}
+          ] do
+        assert GuiActionHandler.dispatch(state, input) == state
+      end
 
       stale =
         GuiActionHandler.dispatch(state, {:surface_action, 131, offer + 1, "choose_register", 0})
@@ -2090,7 +2079,10 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       assert Editing.active_register(stale) != "p"
 
       handled =
-        GuiActionHandler.dispatch(state, {:surface_action, 131, offer, "choose_register", 0})
+        GuiActionHandler.dispatch(
+          state,
+          {:surface_action, 131, offer, "choose_register", 0}
+        )
 
       assert Editing.active_register(handled) == "p"
     end

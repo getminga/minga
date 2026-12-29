@@ -58,6 +58,116 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "loading valid config" do
+    test "declares first and gives a replacement editor only fresh manifest publications" do
+      ensure_extension_runtime()
+      previous = Application.get_env(:minga, :load_extensions)
+      Application.put_env(:minga, :load_extensions, true)
+      on_exit(fn -> restore_application_env(:load_extensions, previous) end)
+
+      counter = start_supervised!({Agent, fn -> 0 end})
+      suffix = System.unique_integer([:positive])
+      name = :"generation_publication_#{suffix}"
+
+      module =
+        ExtensionFixture.resident!("""
+        defmodule Minga.TestExtensions.GenerationPublication#{suffix} do
+          use Minga.Extension.Agent
+
+          agent_ui id: "manifest", surface: :dashboard_section,
+                   payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Manifest"}]
+
+          @impl true
+          def name, do: #{inspect(name)}
+          @impl true
+          def description, do: "Generation publication fixture"
+          @impl true
+          def version, do: "1.0.0"
+
+          @impl true
+          def init(_opts) do
+            counter = :erlang.list_to_pid(~c"#{:erlang.pid_to_list(counter)}")
+            Agent.update(counter, &(&1 + 1))
+            :ok = Minga.Extension.Panel.set(name(), "dynamic", %{title: "Dynamic"})
+            {:ok, %{}}
+          end
+        end
+        """)
+
+      {_dir, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+        extension #{inspect(module)}
+        """)
+
+      on_exit(fn ->
+        case ExtRegistry.get(name) do
+          {:ok, entry} -> ExtSupervisor.stop_extension(ExtSupervisor, ExtRegistry, name, entry)
+          :error -> :ok
+        end
+
+        ExtRegistry.unregister(ExtRegistry, name)
+        cleanup.()
+      end)
+
+      loader =
+        start_supervised_loader(
+          name: :"generation_publication_loader_#{suffix}",
+          config_home: config_home,
+          defer_extension_start: true
+        )
+
+      assert {:ok, %{pid: nil}} = ExtRegistry.get(name)
+      assert Agent.get(counter, & &1) == 0
+
+      generation =
+        start_supervised!(
+          {MingaEditor.GenerationSupervisor,
+           boot_publication: true,
+           publication_loader: loader,
+           mcp_server: :off,
+           editor: {MingaEditor, [backend: :headless, rendering: :disabled]}}
+        )
+
+      assert Loader.load_error(loader) == nil
+      assert {:ok, %{pid: runtime}} = ExtRegistry.get(name)
+      assert is_pid(runtime)
+      assert Agent.get(counter, & &1) == 1
+
+      assert {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
+      initial = :sys.get_state(editor)
+      old_host = initial.extension_surfaces.panel_publication
+      assert {:ok, old_origin} = CodeLease.publication_origin({:extension, name}, old_host)
+
+      assert Enum.map(MingaEditor.Extension.PanelOffers.cards(initial), & &1.panel.title) ==
+               ["Dynamic", "Agent Dashboard"]
+
+      host_ref = Process.monitor(old_host.owner)
+      Process.exit(GenServer.whereis(initial.effect_scheduler), :kill)
+      assert_receive {:DOWN, ^host_ref, :process, _, _}
+
+      assert {:ok, replacement} = MingaEditor.GenerationSupervisor.editor_owner(generation)
+      current = :sys.get_state(replacement)
+      new_host = current.extension_surfaces.panel_publication
+      assert new_host.epoch != old_host.epoch
+
+      assert Enum.map(MingaEditor.Extension.PanelOffers.cards(current), & &1.panel.title) ==
+               ["Agent Dashboard"]
+
+      assert {:ok, %{pid: ^runtime}} = ExtRegistry.get(name)
+      assert {:ok, new_origin} = CodeLease.publication_origin({:extension, name}, new_host)
+      assert new_origin.activation == old_origin.activation
+      assert Agent.get(counter, & &1) == 1
+
+      assert {:error, :publication_host_unavailable} =
+               Minga.Extension.InvocationContext.with_publication(
+                 {:extension, name},
+                 old_origin,
+                 fn ->
+                   Minga.Extension.Panel.set(name, "old", %{title: "Old"})
+                 end
+               )
+    end
+
     test "loaded command advice applies to an editor using the application table" do
       {_, config_home, cleanup} =
         make_config_dir("""

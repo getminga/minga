@@ -198,13 +198,19 @@ defmodule MingaEditor.Frontend.Manager do
   @doc """
   Like `send_commands/2` but stamps the synchronous admission request with a monotonic send time. The receiver emits a `[:minga, :render, :hop_latency]` (`hop: :send_commands`) sample measuring the Renderer.Server to Port.Manager scheduling delay. Used only for the per-frame render batch on the keystroke path. A `nil` server means no frontend can receive the frame, so the batch is refused with `{:refused, :not_ready}`.
   """
-  @spec send_render_commands(GenServer.server() | nil, [binary()]) :: frame_admission()
-  def send_render_commands(server \\ __MODULE__, commands)
-  def send_render_commands(nil, commands) when is_list(commands), do: {:refused, :not_ready}
+  @spec send_render_commands(
+          GenServer.server() | nil,
+          [binary()],
+          MingaEditor.Extension.PanelOffers.frame_binding()
+        ) :: frame_admission()
+  def send_render_commands(server, commands, panel_binding \\ nil)
 
-  def send_render_commands(server, commands) when is_list(commands) do
+  def send_render_commands(nil, commands, _panel_binding) when is_list(commands),
+    do: {:refused, :not_ready}
+
+  def send_render_commands(server, commands, panel_binding) when is_list(commands) do
     sent_at = System.monotonic_time(:microsecond)
-    GenServer.call(server, {:send_render_commands, commands, sent_at}, :infinity)
+    GenServer.call(server, {:send_render_commands, commands, sent_at, panel_binding}, :infinity)
   end
 
   @doc "Returns bounded output-pressure diagnostics."
@@ -370,11 +376,11 @@ defmodule MingaEditor.Frontend.Manager do
     {:reply, admission, state}
   end
 
-  def handle_call({:send_render_commands, commands, sent_at}, _from, state) do
+  def handle_call({:send_render_commands, commands, sent_at, panel_binding}, _from, state) do
     Telemetry.hop_latency(:send_commands, sent_at)
     if state.command_observer, do: state.command_observer.(commands)
 
-    {admission, state} = OutputHandler.admit_commands(state, commands)
+    {admission, state} = OutputHandler.admit_commands(state, commands, panel_binding)
     {:reply, admission, state}
   end
 
@@ -1095,7 +1101,10 @@ defmodule MingaEditor.Frontend.Manager do
               foreground: nil,
               terminal_report: nil,
               output_pressure:
-                OutputPressure.reset_connection_state(cleared_state.output_pressure)
+                OutputPressure.reset_connection_state(
+                  cleared_state.output_pressure,
+                  cleared_state.ready_origin
+                )
           }
           |> OutputHandler.drain()
 

@@ -1,0 +1,25 @@
+{"action":"launch","files":{"mix.exs":"# isolated project marker\n","main.ex":"defmodule Sample do\n  def ready?, do: true\nend\n"},"open":"main.ex","width":1440,"height":900,"config":["set :lsp_auto_start, false","extension :build_health_storyboard, path: Path.expand(\"test/support/storyboard/fixtures/build_health\")"]}
+{"action":"targets"}
+{"action":"capture","name":"before"}
+{"action":"assert","capture":"before","that":"buffer","value":"main.ex"}
+{"action":"assert","capture":"before","that":"accessibilityElement","value":{"role":"AXButton","label":"Run tests","identifier":"popover.disabledAction"}}
+{"action":"assert","capture":"before","that":"accessibilityElement","value":{"role":"AXButton","label":"Deploy","identifier":"popover.disabledAction"}}
+{"action":"click","target":"popover/button:Deploy"}
+{"action":"waitFrame","quietMs":150,"timeoutMs":3000}
+{"action":"click","target":"popover/button:Run tests"}
+{"action":"waitFrame","quietMs":150,"timeoutMs":3000}
+{"action":"capture","name":"disabled"}
+{"action":"assert","capture":"disabled","that":"accessibilityElement","op":"!=","value":{"role":"AXStaticText","value":"Refreshed"}}
+{"action":"assert","capture":"disabled","that":"accessibilityElement","op":"!=","value":{"role":"AXStaticText","value":"Release checklist checked"}}
+{"action":"click","target":"popover/button:Check release"}
+{"action":"waitFrame","quietMs":150,"timeoutMs":3000}
+{"action":"capture","name":"release"}
+{"action":"assert","capture":"release","that":"accessibilityElement","value":{"role":"AXStaticText","value":"Release checklist checked"}}
+{"action":"assert","capture":"release","that":"accessibilityElement","op":"!=","value":{"role":"AXStaticText","value":"Refreshed"}}
+{"action":"click","target":"popover/button:Refresh build"}
+{"action":"waitFrame","quietMs":150,"timeoutMs":3000}
+{"action":"capture","name":"refreshed"}
+{"action":"assert","capture":"refreshed","that":"accessibilityElement","value":{"role":"AXStaticText","value":"Refreshed"}}
+{"action":"assert","capture":"refreshed","that":"accessibilityElement","value":{"role":"AXGroup","label":"Release checklist"}}
+{"action":"assert","capture":"refreshed","that":"accessibilityElement","value":{"role":"AXStaticText","value":"Build health refreshed"}}
+{"action":"quit"}

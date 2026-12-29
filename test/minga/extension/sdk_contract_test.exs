@@ -64,24 +64,9 @@ defmodule Minga.Extension.SdkContractTest do
       {:all, 1} => :injected_server,
       {:empty?, 1} => :injected_server
     },
-    Minga.Extension.Panel => %{
-      {:start_link, 1} => :lifecycle,
-      {:unregister_source, 1} => :lifecycle,
-      {:unregister_source, 2} => :injected_server,
-      {:set, 4} => :injected_server,
-      {:hide, 3} => :injected_server,
-      {:show, 3} => :injected_server,
-      {:remove, 3} => :injected_server,
-      {:remove_all, 2} => :injected_server,
-      {:all, 0} => :render_read,
-      {:all, 1} => :render_read,
-      {:empty?, 0} => :render_read,
-      {:empty?, 1} => :render_read,
-      {:visible, 0} => :render_read,
-      {:visible, 1} => :render_read
-    },
     MingaEditor.Extension.AsyncJob => %{
       {:cast, 1} => :host_construction,
+      {:data?, 1} => :host_construction,
       {:owned_proposal, 1} => :host_construction,
       {:submit, 3} => :host_dispatch
     },

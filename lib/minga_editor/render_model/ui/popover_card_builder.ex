@@ -16,6 +16,7 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   alias Minga.RenderModel.UI.ExtensionPanel.Panel
   alias Minga.RenderModel.UI.PopoverCard
   alias Minga.RenderModel.UI.PopoverCard.{Action, Block, Span}
+  alias MingaEditor.Extension.PanelOffers
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.HoverPopup, as: EditorHoverPopup
   alias MingaEditor.HoverPopup.Terminal
@@ -528,27 +529,25 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   @spec build_extension_panels(Context.t()) :: [PopoverCard.t()]
   defp build_extension_panels(%Context{} = ctx) do
     ctx
-    |> ExtensionPanelBuilder.build()
-    |> Map.fetch!(:panels)
-    |> Enum.filter(& &1.visible?)
+    |> ExtensionPanelBuilder.cards()
     |> Enum.map(&extension_panel_card/1)
   end
 
-  @spec extension_panel_card(Panel.t()) :: PopoverCard.t()
-  defp extension_panel_card(%Panel{} = panel) do
-    card_id = PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+  @spec extension_panel_card(PanelOffers.card()) :: PopoverCard.t()
+  defp extension_panel_card(%{panel: panel, card_id: card_id, offer: offer, actions: actions}) do
     {extent_kind, extent_value} = panel_extent(panel.size)
 
     %PopoverCard{
       surface_id: :extension_panel,
       card_id: card_id,
-      offer: card_id,
+      offer: offer,
       placement: panel_placement(panel.position),
       size_hint: :medium,
       extent_kind: extent_kind,
       extent_value: extent_value,
       title: panel.title,
       subtitle: panel.extension,
+      actions: actions,
       blocks: Enum.flat_map(panel.content, &panel_content_blocks/1)
     }
   end

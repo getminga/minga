@@ -11,6 +11,7 @@ defmodule MingaEditor.Extension.SourceFinalizer do
   alias Minga.Extension.CallbackRegistry
   alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.Publication
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.EventWorkflow
   alias MingaEditor.Extension.Notification, as: ExtensionNotification
@@ -28,7 +29,8 @@ defmodule MingaEditor.Extension.SourceFinalizer do
   @type unload_context :: %{
           required(:token) => CodeLease.unload_token(),
           optional(:callback_registry) => CallbackRegistry.registry(),
-          optional(:callback_admission) => GenServer.server()
+          optional(:callback_admission) => GenServer.server(),
+          optional(:publication) => Publication.origin() | nil
         }
 
   @doc "Registers the Editor finalizer with source-owned contribution cleanup."
@@ -37,16 +39,31 @@ defmodule MingaEditor.Extension.SourceFinalizer do
     # Register a module capture, not an Editor or scheduler closure. Re-registering
     # on every Editor generation is idempotent and guarantees a restarted Editor
     # repairs a callback that tests or lifecycle code may have removed.
-    :ok = ContributionCleanup.register(@cleanup_family, &__MODULE__.unregister_source/1)
-    ContributionCleanup.register_contextual(@unload_family, &__MODULE__.unload_source/2)
+    :ok =
+      ContributionCleanup.register_contextual(@cleanup_family, &__MODULE__.unregister_source/2)
+
+    :ok = ContributionCleanup.register_contextual(@unload_family, &__MODULE__.unload_source/2)
+    ContributionCleanup.register(:editor_config_effects, &finalize_config/1)
   end
+
+  @spec finalize_config(source()) :: result()
+  defp finalize_config(:config), do: unregister_source(:config)
+  defp finalize_config(_other), do: :ok
 
   @doc "Finalizes a source against the production Editor, if it is running."
   @spec unregister_source(source()) :: result()
   def unregister_source(source), do: unregister_source(source, MingaEditor)
 
-  @doc "Finalizes a source against an explicit Editor server."
-  @spec unregister_source(source(), GenServer.server() | nil) :: result()
+  @doc "Finalizes a source against an explicit Editor or its lifecycle's captured host."
+  @spec unregister_source(source(), GenServer.server() | map() | nil) :: result()
+  def unregister_source(source, %{publication: %{host: host, source: source} = publication}) do
+    case Publication.attached_editor(host) do
+      pid when is_pid(pid) -> call_editor(pid, source, publication)
+      nil -> :ok
+    end
+  end
+
+  def unregister_source(source, context) when is_map(context), do: unregister_source(source)
   def unregister_source(_source, nil), do: :ok
 
   def unregister_source(source, pid) when is_pid(pid) do
@@ -68,10 +85,13 @@ defmodule MingaEditor.Extension.SourceFinalizer do
   @spec unload_source(CallbackInvoker.source(), unload_context()) :: result()
   def unload_source({:extension, name} = source, context)
       when is_atom(name) and is_map(context) do
-    case Process.whereis(MingaEditor) do
-      nil -> :ok
-      pid -> call_editor_unload(pid, source, context)
-    end
+    editor =
+      case context do
+        %{publication: %{host: host}} -> Publication.attached_editor(host)
+        _ -> Process.whereis(MingaEditor)
+      end
+
+    if editor, do: call_editor_unload(editor, source, context), else: :ok
   end
 
   @doc "Schedules source-filtered unload callbacks and defers the cleanup acknowledgement."
@@ -86,9 +106,12 @@ defmodule MingaEditor.Extension.SourceFinalizer do
   end
 
   @doc "Cancels source work before removing its live editor presentation."
-  @spec finalize(EditorState.t(), source()) :: {result(), EditorState.t()}
-  def finalize(%EditorState{} = state, source) do
-    case EffectScheduler.cancel_source(state.effect_scheduler, source) do
+  @spec finalize(EditorState.t(), source(), Publication.origin() | nil) ::
+          {result(), EditorState.t()}
+  def finalize(state, source, publication \\ nil)
+
+  def finalize(%EditorState{} = state, source, publication) do
+    case cancel_effects(state.effect_scheduler, source, publication) do
       :ok ->
         updated =
           state
@@ -104,9 +127,24 @@ defmodule MingaEditor.Extension.SourceFinalizer do
     end
   end
 
-  @spec call_editor(pid(), source()) :: result()
-  defp call_editor(pid, source) do
-    request_editor(pid, {:finalize_extension_source_request, source})
+  @spec cancel_effects(EffectScheduler.server() | nil, source(), Publication.origin() | nil) ::
+          result()
+  defp cancel_effects(scheduler, source, nil),
+    do: EffectScheduler.cancel_source(scheduler, source)
+
+  defp cancel_effects(scheduler, source, %{admission: admission, activation: activation}) do
+    with :ok <- EffectScheduler.cancel_source(scheduler, source, {admission, activation}) do
+      # Legacy picker workers take leases only on the default CodeLease.
+      # Its quiescence excludes other activations of this source until cleanup finishes.
+      if admission == Process.whereis(CodeLease),
+        do: EffectScheduler.cancel_source(scheduler, source, :legacy),
+        else: :ok
+    end
+  end
+
+  @spec call_editor(pid(), source(), Publication.origin() | nil) :: result()
+  defp call_editor(pid, source, publication \\ nil) do
+    request_editor(pid, {:finalize_extension_source_request, source, publication})
   end
 
   @spec call_editor_unload(pid(), source(), unload_context()) :: result()

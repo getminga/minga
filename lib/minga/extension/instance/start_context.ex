@@ -5,12 +5,13 @@ defmodule Minga.Extension.Instance.StartContext do
   alias Minga.Extension.Instance.Worker
 
   @enforce_keys [:waiters, :stop_waiters, :previous]
-  defstruct [:waiters, :stop_waiters, :previous, runtime: nil, worker: nil]
+  defstruct [:waiters, :stop_waiters, :previous, runtime: nil, worker: nil, replacement?: false]
 
   @type t :: %__MODULE__{
           waiters: [GenServer.from()],
           stop_waiters: [GenServer.from()],
           previous: term(),
+          replacement?: boolean(),
           runtime: Runtime.t() | nil,
           worker: Worker.t() | nil
         }
@@ -19,6 +20,10 @@ defmodule Minga.Extension.Instance.StartContext do
   @spec new([GenServer.from()], term()) :: t()
   def new(waiters, previous),
     do: %__MODULE__{waiters: waiters, stop_waiters: [], previous: previous}
+
+  @doc "Tracks a child replacement within the current activation."
+  @spec replacement(term()) :: t()
+  def replacement(previous), do: %{new([], previous) | replacement?: true}
 
   @doc "Adds a caller waiting for the in-flight start."
   @spec join(t(), GenServer.from()) :: t()

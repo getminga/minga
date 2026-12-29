@@ -266,6 +266,8 @@ defmodule MingaEditor.Startup do
         ExtensionSurfaces.new(
           events_registry: events_registry,
           sidebar_registry: sidebar_registry,
+          panel_publication: Keyword.get(opts, :panel_publication),
+          panel_owner_monitor: Keyword.get(opts, :panel_owner_monitor),
           extension_registry: Keyword.get(opts, :extension_registry, Minga.Extension.Registry),
           extension_installer:
             Keyword.get(opts, :extension_installer, Minga.Extension.BackgroundInstall)

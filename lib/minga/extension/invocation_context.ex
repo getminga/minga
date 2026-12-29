@@ -12,9 +12,12 @@ defmodule Minga.Extension.InvocationContext do
   callers install a source around invocation and consumers only read it.
   """
 
-  alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.{ContributionCleanup, Publication}
 
   @context_key {__MODULE__, :source}
+  @publication_key {__MODULE__, :publication}
+  @panel_key {__MODULE__, :panel}
+  @worker_key {__MODULE__, :worker}
   @missing {__MODULE__, :missing}
 
   @type source :: ContributionCleanup.contribution_source()
@@ -38,6 +41,56 @@ defmodule Minga.Extension.InvocationContext do
     case Process.get(@context_key, @missing) do
       @missing -> :none
       source -> {:ok, source}
+    end
+  end
+
+  @doc "Installs the lifecycle owner's exact publication context for a host-invoked callback."
+  @spec with_publication(source(), Minga.Extension.Publication.origin() | nil, (-> result)) ::
+          result
+        when result: var
+  def with_publication(source, origin, fun) do
+    previous = Process.put(@publication_key, origin)
+
+    try do
+      with_source(source, fun)
+    after
+      if previous,
+        do: Process.put(@publication_key, previous),
+        else: Process.delete(@publication_key)
+    end
+  end
+
+  @doc "Returns the exact host and activation for the current invocation, if one is bound."
+  @spec current_publication() :: Minga.Extension.Publication.origin() | nil
+  def current_publication do
+    unless Process.get(@worker_key), do: Process.get(@publication_key)
+  end
+
+  @type panel_scope :: {Publication.origin(), Publication.binding()}
+  @type registration ::
+          {Minga.Command.Registry.server(), atom(), Minga.Command.Registry.registration_id()}
+  @type panel_phase :: {:action, registration() | nil} | :worker | :result
+
+  @doc "Pins panel provenance across callback invocation and submission of its returned proposal."
+  @spec with_panel(panel_scope(), panel_phase(), (-> result)) :: result when result: var
+  def with_panel(panel, phase, fun), do: scoped(@panel_key, {phase, panel}, fun)
+
+  @doc "Returns the panel binding for an action or a result callback."
+  @spec current_panel() :: {panel_phase(), panel_scope()} | nil
+  def current_panel, do: Process.get(@panel_key)
+
+  @doc "Executes background work without publication authority, including nested callbacks."
+  @spec without_publication((-> result)) :: result when result: var
+  def without_publication(fun), do: scoped(@worker_key, true, fun)
+
+  @spec scoped(tuple(), term(), (-> result)) :: result when result: var
+  defp scoped(key, value, fun) do
+    previous = Process.put(key, value)
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(key, previous), else: Process.delete(key)
     end
   end
 

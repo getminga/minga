@@ -172,8 +172,18 @@ defmodule Minga.Command.Registry do
   @doc "Looks up the command and the identity of that exact registration in one read."
   @spec lookup_registered(server(), atom()) :: {:ok, Command.t(), registration_id()} | :error
   def lookup_registered(server, name) when is_atom(name) do
+    case lookup_owned(server, name) do
+      {:ok, _source, command, id} -> {:ok, command, id}
+      :error -> :error
+    end
+  end
+
+  @doc "Reads an exact registration together with its contribution source."
+  @spec lookup_owned(server(), atom()) ::
+          {:ok, contribution_source(), Command.t(), registration_id()} | :error
+  def lookup_owned(server, name) when is_atom(name) do
     case :ets.lookup(ets_table_name(server), name) do
-      [{^name, _source, command, id, _visibility, _approved}] -> {:ok, command, id}
+      [{^name, source, command, id, _visibility, _approved}] -> {:ok, source, command, id}
       [] -> :error
     end
   rescue

@@ -39,6 +39,7 @@ defmodule MingaEditor.Supervisor do
           {:name, GenServer.name() | nil}
           | {:editor_supervisor_name, GenServer.name() | nil}
           | {:generation_name, GenServer.name() | nil}
+          | {:boot_publication, boolean()}
           | {:options_server, GenServer.server()}
           | {:project_root, String.t() | nil}
           | {:minimal, boolean()}
@@ -91,6 +92,7 @@ defmodule MingaEditor.Supervisor do
       ]
       |> maybe_put_opt(opts, :options_server)
       |> maybe_put_opt(opts, :minimal)
+      |> maybe_put_opt(opts, :boot_publication)
       |> maybe_put_unnamed_gen_names(gen_name, generation_id)
 
     Supervisor.init([{MingaEditor.GenerationSupervisor, gen_opts}], strategy: :one_for_one)
@@ -111,7 +113,8 @@ defmodule MingaEditor.Supervisor do
       |> Enum.concat(
         generation_children(
           backend,
-          Keyword.get(opts, :mcp_server)
+          Keyword.get(opts, :mcp_server),
+          Keyword.get(opts, :boot_publication, false)
         )
       )
       |> Enum.concat(native_ipc_children(backend))
@@ -160,14 +163,16 @@ defmodule MingaEditor.Supervisor do
 
   @spec generation_children(
           MingaEditor.Frontend.Manager.backend(),
-          Minga.CLI.mcp_server_mode() | nil
+          Minga.CLI.mcp_server_mode() | nil,
+          boolean()
         ) ::
           [{module(), keyword()}]
-  defp generation_children(backend, mcp_server) do
+  defp generation_children(backend, mcp_server, boot_publication) do
     [
       {MingaEditor.GenerationSupervisor,
        [
          mcp_server: mcp_server,
+         boot_publication: boot_publication,
          editor:
            {MingaEditor,
             [

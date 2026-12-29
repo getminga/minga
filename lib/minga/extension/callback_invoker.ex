@@ -12,8 +12,10 @@ defmodule Minga.Extension.CallbackInvoker do
   observable failure type while core callbacks continue to run directly.
   """
 
+  alias Minga.Command.Registry
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
+  alias Minga.Extension.Publication
 
   @typedoc "An extension source accepted by the runtime callback boundary."
   @type source :: {:extension, atom()}
@@ -53,11 +55,23 @@ defmodule Minga.Extension.CallbackInvoker do
           module(),
           atom(),
           [term()],
-          semantics()
+          semantics(),
+          GenServer.server()
         ) :: result(term())
-  def invoke_in_activation(source, activation, module, function, args, semantics)
+  def invoke_in_activation(
+        source,
+        activation,
+        module,
+        function,
+        args,
+        semantics,
+        admission \\ CodeLease
+      )
       when is_reference(activation) do
-    invoke_ordinary(source, module, function, args, semantics, activation: activation)
+    invoke_ordinary(source, module, function, args, semantics,
+      activation: activation,
+      server: admission
+    )
   end
 
   @spec invoke_ordinary(source(), module(), atom(), [term()], semantics(), keyword()) ::
@@ -102,6 +116,103 @@ defmodule Minga.Extension.CallbackInvoker do
     end
   end
 
+  @spec apply_callback(source(), module(), atom(), [term()], semantics(), CodeLease.t()) ::
+          result(term())
+  defp apply_callback(source, module, function, args, :async_job, %{publication: origin}) do
+    case InvocationContext.current_panel() do
+      nil ->
+        run_worker(source, module, function, args)
+
+      {:worker, {^origin, {key, revision}}} ->
+        if Publication.current?(origin.host, key, revision),
+          do: run_worker(source, module, function, args),
+          else: panel_result_changed(source, module, function)
+
+      _ ->
+        panel_result_changed(source, module, function)
+    end
+  end
+
+  defp apply_callback(source, module, function, args, :async_job_result, %{publication: origin}) do
+    case InvocationContext.current_panel() do
+      nil ->
+        {:ok, invoke_value(source, origin, module, function, args)}
+
+      {:result, {^origin, binding}} ->
+        result =
+          Publication.with_panel_result(origin, binding, fn ->
+            invoke_value(source, origin, module, function, args)
+          end)
+
+        case result do
+          {:ok, _value} ->
+            result
+
+          {:error, :panel_result_timeout} ->
+            callback_failure(
+              source,
+              module,
+              function,
+              :exit,
+              :panel_result_timeout,
+              :async_job_result,
+              []
+            )
+
+          {:error, _reason} ->
+            panel_result_changed(source, module, function)
+        end
+
+      _ ->
+        panel_result_changed(source, module, function)
+    end
+  end
+
+  defp apply_callback(source, module, function, args, semantics, %{publication: origin})
+       when semantics in [:command, :panel_action] do
+    case InvocationContext.current_panel() do
+      nil ->
+        {:ok, invoke_value(source, origin, module, function, args)}
+
+      {{:action, registration}, {^origin, {key, revision}}} ->
+        if Publication.current?(origin.host, key, revision) and
+             current_registration?(registration),
+           do: {:ok, invoke_value(source, origin, module, function, args)},
+           else: panel_result_changed(source, module, function)
+
+      _ ->
+        panel_result_changed(source, module, function)
+    end
+  end
+
+  defp apply_callback(source, module, function, args, _semantics, lease),
+    do: {:ok, invoke_value(source, lease.publication, module, function, args)}
+
+  @spec run_worker(source(), module(), atom(), [term()]) :: result(term())
+  defp run_worker(source, module, function, args) do
+    {:ok,
+     InvocationContext.without_publication(fn ->
+       invoke_value(source, nil, module, function, args)
+     end)}
+  end
+
+  @spec current_registration?(InvocationContext.registration() | nil) :: boolean()
+  defp current_registration?(nil), do: true
+
+  defp current_registration?({registry, name, id}),
+    do: Registry.current_registration?(registry, name, id)
+
+  @spec invoke_value(source(), Publication.origin() | nil, module(), atom(), [term()]) :: term()
+  defp invoke_value(source, publication, module, function, args),
+    do:
+      InvocationContext.with_publication(source, publication, fn ->
+        apply(module, function, args)
+      end)
+
+  @spec panel_result_changed(source(), module(), atom()) :: {:error, failure()}
+  defp panel_result_changed(source, module, function),
+    do: {:error, {:source_unavailable, source, module, function, :panel_changed}}
+
   @doc "Builds and reports a malformed successful extension return."
   @spec invalid_return(source(), module(), atom(), term()) :: failure()
   def invalid_return({:extension, name} = source, module, function, returned)
@@ -122,10 +233,7 @@ defmodule Minga.Extension.CallbackInvoker do
   defp invoke_admitted(source, module, function, args, semantics, lease) do
     case callback_available(module, function, length(args)) do
       :ok ->
-        {:ok,
-         InvocationContext.with_source(source, fn ->
-           apply(module, function, args)
-         end)}
+        apply_callback(source, module, function, args, semantics, lease)
 
       {:error, reason} ->
         unavailable(source, module, function, reason)

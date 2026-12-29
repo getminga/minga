@@ -194,7 +194,14 @@ defmodule MingaEditor.Frontend.Emit do
           {caches, ctx.font_registry, {:refused, :frame_byte_limit}}
         else
           port_manager = ctx.intent.frame.port_manager
-          admission = MingaEditor.Frontend.send_render_commands(port_manager, commands)
+
+          admission =
+            MingaEditor.Frontend.send_render_commands(
+              port_manager,
+              commands,
+              ctx.intent.frame.extension_panel_binding
+            )
+
           caches = record_emitted_frame(caches, adapter_caches, ctx, frame_seq, keyframe?)
           caches = send_title(render_model, port_manager, caches)
           caches = send_window_bg(render_model, port_manager, caches)

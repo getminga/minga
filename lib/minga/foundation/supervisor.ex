@@ -26,7 +26,7 @@ defmodule Minga.Foundation.Supervisor do
       ├── Minga.Config.Advice            Before/after command advice (ETS)
       ├── Minga.Config.ModelineSegments  Custom modeline segments (ETS)
       ├── Minga.Extension.Overlay        Extension overlay registry (ETS)
-      ├── Minga.Extension.Panel          Extension panel registry (ETS)
+      ├── Minga.Extension.Publication   Editor panel and semantic UI publication (ETS)
       ├── Minga.Extension.Badge          Extension badge registry (ETS)
       ├── MingaAgent.Tool.Registry       Agent tool specs (ETS)
       ├── MingaAgent.ToolPacks.ReadOnly  Bundled read-only agent tools
@@ -70,7 +70,6 @@ defmodule Minga.Foundation.Supervisor do
       StartupTimer.timed_child_spec(:fnd_advice, Minga.Config.Advice),
       StartupTimer.timed_child_spec(:fnd_modeline, Minga.Config.ModelineSegments),
       StartupTimer.timed_child_spec(:fnd_overlay, Minga.Extension.Overlay),
-      StartupTimer.timed_child_spec(:fnd_panel, Minga.Extension.Panel),
       StartupTimer.timed_child_spec(:fnd_badge, Minga.Extension.Badge),
       StartupTimer.timed_child_spec(:fnd_tool_registry, MingaAgent.Tool.Registry),
       StartupTimer.timed_child_spec(:fnd_tool_packs_ro, MingaAgent.ToolPacks.ReadOnly),

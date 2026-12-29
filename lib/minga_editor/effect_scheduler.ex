@@ -80,10 +80,21 @@ defmodule MingaEditor.EffectScheduler do
 
   @doc "Cancels queued, running, and pending work attributed to a source."
   @spec cancel_source(server() | nil, source()) :: :ok | {:error, :scheduler_unavailable}
-  def cancel_source(nil, _source), do: {:error, :scheduler_unavailable}
+  def cancel_source(server, source),
+    do: request_source_cancellation(server, {:cancel_source, source})
 
-  def cancel_source(server, source) do
-    GenServer.call(server, {:cancel_source, source})
+  @doc "Cancels only the exact source activation, or only untagged work via `:legacy`."
+  @spec cancel_source(server() | nil, source(), Request.source_activation() | :legacy) ::
+          :ok | {:error, :scheduler_unavailable}
+  def cancel_source(server, source, scope),
+    do: request_source_cancellation(server, {:cancel_source, source, scope})
+
+  @spec request_source_cancellation(server() | nil, tuple()) ::
+          :ok | {:error, :scheduler_unavailable}
+  defp request_source_cancellation(nil, _request), do: {:error, :scheduler_unavailable}
+
+  defp request_source_cancellation(server, request) do
+    GenServer.call(server, request)
   catch
     :exit, _reason -> {:error, :scheduler_unavailable}
   end
@@ -199,6 +210,9 @@ defmodule MingaEditor.EffectScheduler do
 
   def handle_call({:cancel_source, source}, _from, state),
     do: reply(Engine.cancel_source(state, source))
+
+  def handle_call({:cancel_source, source, scope}, _from, state),
+    do: reply(Engine.cancel_source(state, source, scope))
 
   def handle_call({:cancel_resource, resource}, _from, state),
     do: reply(Engine.cancel_resource(state, resource))

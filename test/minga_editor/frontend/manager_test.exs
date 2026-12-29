@@ -352,6 +352,119 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_receive {:minga_input, {:key_press, ?h, 0, 1}}
     end
 
+    test "only an accepted frame binds the exact panel offered to the following GUI input" do
+      {pid, port} = start_connected(unique_name())
+      :ok = Manager.subscribe(pid)
+      mark_ready(pid, pid, port)
+      assert_receive {:minga_input, {:ready, _, _, _, :new_connection}}
+
+      {:ok, host} =
+        Minga.Extension.Publication.host(
+          start_supervised!({Minga.Extension.Publication, name: nil})
+        )
+
+      alias MingaEditor.Agent.SemanticUI.Registry
+      alias MingaEditor.Extension.PanelOffers
+      alias MingaEditor.Handlers.GuiActionHandler
+
+      entry = %{
+        id: "release",
+        surface: :dashboard_section,
+        payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Ready"}],
+        actions: [
+          %{id: "select", label: "Select register", editor_action: {:select_register, "q"}}
+        ]
+      }
+
+      assert :ok = Registry.register(host, :config, entry)
+
+      captured =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(panel_publication: host)
+        |> PanelOffers.capture()
+
+      [card] =
+        captured
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.PopoverCardBuilder.build()
+        |> Enum.filter(&(&1.surface_id == :extension_panel))
+
+      binding = PanelOffers.frame_binding(captured)
+      encoded = Minga.Frontend.Adapter.GUI.PopoverCardEncoder.encode_command(card)
+
+      assert :accepted =
+               Manager.send_render_commands(pid, frame_commands(42, 0, 7, encoded), binding)
+
+      click = {:surface_action, 131, card.offer, "select", 0}
+      opcode = Minga.Protocol.Opcodes.gui_action()
+      simple = <<opcode, 0x89, 131, card.offer::64, 6, "select", 0::64>>
+      payload = <<opcode, 0x8A, 131, card.offer::64, 6, "select", 0::64, 0::64, 0::16>>
+
+      send_port_data(pid, port, <<0x0A, 7::32, 43::32>>)
+      send_port_data(pid, port, simple)
+      assert_receive {:minga_input, {:gui_action, ^click}}
+      refute_received {:extension_panel_frame_applied, _}
+      assert GuiActionHandler.dispatch(captured, click) == captured
+
+      send_port_data(pid, port, <<0x0A, 7::32, 42::32>>)
+      send_port_data(pid, port, payload)
+      send_port_data(pid, port, simple)
+
+      assert_receive ordered
+                     when elem(ordered, 0) in [:extension_panel_frame_applied, :minga_input]
+
+      assert ordered == {:extension_panel_frame_applied, binding}
+      assert_receive {:minga_input, {:frame_applied, 7, 42}}
+      presented = PanelOffers.frame_applied(captured, binding)
+
+      assert_receive {:minga_input,
+                      {:gui_action,
+                       {:surface_action_payload, 131, _, "select", 0, 0, ""} = unoffered}}
+
+      assert GuiActionHandler.dispatch(presented, unoffered) == presented
+      assert_receive {:minga_input, {:gui_action, ^click}}
+
+      assert MingaEditor.Editing.active_register(GuiActionHandler.dispatch(presented, click)) ==
+               "q"
+
+      assert :ok =
+               Registry.register(host, {:bundle, :other}, %{
+                 entry
+                 | payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Other"}]
+               })
+
+      pending = PanelOffers.capture(presented)
+
+      [sibling_card] =
+        pending
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.PopoverCardBuilder.build()
+        |> Enum.filter(&(&1.surface_id == :extension_panel and &1.offer != card.offer))
+
+      rejected_binding = PanelOffers.frame_binding(pending)
+      sibling_encoded = Minga.Frontend.Adapter.GUI.PopoverCardEncoder.encode_command(sibling_card)
+
+      assert :accepted =
+               Manager.send_render_commands(
+                 pid,
+                 frame_commands(43, 42, 7, sibling_encoded),
+                 rejected_binding
+               )
+
+      send_port_data(pid, port, <<0x0B, 7::32, 43::32, 42::32, 1, 1>>)
+      assert_receive {:minga_input, {:frame_rejected, 7, 43, 42, _, _}}
+      refute_received {:extension_panel_frame_applied, _}
+
+      assert GuiActionHandler.dispatch(
+               pending,
+               {:surface_action, 131, sibling_card.offer, "select", 0}
+             ) == pending
+
+      assert MingaEditor.Editing.active_register(GuiActionHandler.dispatch(pending, click)) == "q"
+
+      :ok = Registry.unregister(host, :config, "release")
+      assert GuiActionHandler.dispatch(presented, click) == presented
+    end
+
     test "request_keyframe is routed when correlated with live flight and observed publication" do
       name = unique_name()
       {pid, fake_port} = start_connected(name)

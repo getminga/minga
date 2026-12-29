@@ -22,6 +22,7 @@ defmodule Minga.Test.Storyboard.Model do
           | :signature_help
           | :hover_popup
           | :float_popup
+          | :extension_panel
           | :file_tree
           | :git_status
           | :agent_chat
@@ -328,6 +329,11 @@ defmodule Minga.Test.Storyboard.Model do
       signature_help: popover_card_open?(ui.popover_cards, :signature_help),
       hover_popup: popover_card_open?(ui.popover_cards, :hover),
       float_popup: popover_card_open?(ui.popover_cards, :float_popup),
+      extension_panel:
+        Enum.any?(
+          ui.popover_cards || [],
+          &(&1.surface_id == :extension_panel and &1.placement in [:dock_bottom, :dock_right])
+        ),
       file_tree: match?(%{status: status} when status != :hidden, ui.file_tree),
       git_status: structured_list_open?(ui.structured_lists, :git_status),
       agent_chat: visible?(ui.agent_chat),

@@ -101,6 +101,10 @@
         "extensions_drawer": {
           "rows": 27
         },
+        "extension_panel:dock_bottom-lines-13:dock_right-percent-28": {
+          "cols": 132,
+          "rows": 34
+        },
         "switcher_drawer": {
           "rows": 27
         },

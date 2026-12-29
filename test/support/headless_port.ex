@@ -102,6 +102,7 @@ defmodule Minga.Test.HeadlessPort do
       last_frame_seq: 0,
       recovery_generation: 0,
       production_outcome: :unknown,
+      displayed_panel_version: nil,
       packets: nil,
       record_only: false,
       sent_assets: MapSet.new()
@@ -129,6 +130,7 @@ defmodule Minga.Test.HeadlessPort do
             recovery_generation: non_neg_integer(),
             production_outcome:
               :unknown | :accepted | :recovery_required | :stale_discarded | :rejected,
+            displayed_panel_version: Minga.Extension.Publication.version() | nil,
             packets: [binary()] | nil,
             record_only: boolean(),
             sent_assets: MapSet.t(String.t())
@@ -516,9 +518,18 @@ defmodule Minga.Test.HeadlessPort do
     {:reply, :accepted, state}
   end
 
-  def handle_call({:send_render_commands, commands, sent_at}, _from, state) do
+  def handle_call({:send_render_commands, commands, sent_at, panel_binding}, _from, state) do
     Minga.Telemetry.hop_latency(:send_commands, sent_at)
-    {:reply, :accepted, apply_commands(state, commands)}
+    next = apply_commands(state, commands)
+    version = MingaEditor.Extension.PanelOffers.binding_version(panel_binding)
+
+    if next.frame_count > state.frame_count and next.production_outcome == :accepted and
+         version != state.displayed_panel_version do
+      Enum.each(next.subscribers, &send(&1, {:extension_panel_frame_applied, panel_binding}))
+      {:reply, :accepted, %{next | displayed_panel_version: version}}
+    else
+      {:reply, :accepted, next}
+    end
   end
 
   def handle_call({:sync_inline_object_assets, cmd, images, session}, from, state) do

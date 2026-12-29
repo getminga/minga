@@ -57,6 +57,7 @@ defmodule Minga.Extension.Instance.QuiescenceTransition do
 
         finalizer_context = %{
           token: token,
+          publication: CodeLease.retired_publication(source, server: lease_server),
           callback_registry:
             Keyword.get(
               state.collaborators,
@@ -216,15 +217,18 @@ defmodule Minga.Extension.Instance.QuiescenceTransition do
         %State{phase: {:stopping, %StopContext{token: token} = context}} = state
       )
       when is_reference(token) do
+    admission = Keyword.get(state.collaborators, :code_lease, CodeLease)
+
     finalizer_context = %{
       token: token,
+      publication: CodeLease.retired_publication({:extension, state.name}, server: admission),
       callback_registry:
         Keyword.get(
           state.collaborators,
           :callback_registry,
           Minga.Extension.CallbackRegistry.default_table()
         ),
-      callback_admission: Keyword.get(state.collaborators, :code_lease, CodeLease)
+      callback_admission: admission
     }
 
     state = State.stopping(state, StopContext.begin_editor_unload(context))

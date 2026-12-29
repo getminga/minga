@@ -129,13 +129,17 @@ defmodule Minga.Extension.Instance.StopTransition do
 
   @spec request_cleanup(State.t()) :: {:noreply, State.t()}
   def request_cleanup(%State{phase: {:stopping, context}} = state) do
+    server = Keyword.get(state.collaborators, :code_lease, CodeLease)
+    origin = CodeLease.retired_publication({:extension, state.name}, server: server)
+    opts = Keyword.put(state.collaborators, :retired_publication, origin)
+
     worker =
       Worker.start(
         self(),
         :cleanup,
         Minga.Extension.Instance.TransitionHandler.callback_timeout(state),
         fn ->
-          Contributions.cleanup(state.name, state.collaborators)
+          Contributions.cleanup(state.name, opts)
         end
       )
 

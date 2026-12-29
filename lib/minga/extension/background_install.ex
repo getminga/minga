@@ -116,6 +116,10 @@ defmodule Minga.Extension.BackgroundInstall do
     ArgumentError -> nil
   end
 
+  @doc false
+  @spec start_pending() :: :ok
+  def start_pending, do: GenServer.cast(__MODULE__, :install_loader_pending)
+
   @doc "Every install this process knows, in config order."
   @spec jobs(GenServer.server()) :: [InstallJob.t()]
   def jobs(server \\ __MODULE__), do: GenServer.call(server, :jobs)
@@ -222,6 +226,7 @@ defmodule Minga.Extension.BackgroundInstall do
           source = install_source(entry),
           source != nil,
           entry.status != :running,
+          not Map.has_key?(state.jobs, name),
           do: {name, source}
 
     state = add_jobs(state, pending)
@@ -287,6 +292,10 @@ defmodule Minga.Extension.BackgroundInstall do
   end
 
   @impl true
+  def handle_cast(:install_loader_pending, state),
+    do: {:noreply, state, {:continue, {:install, :from_loader}}}
+
+  @impl true
   def handle_info({ref, result}, %{running: %{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
     {:noreply, state |> finish_batch(result) |> run_next()}
@@ -303,7 +312,7 @@ defmodule Minga.Extension.BackgroundInstall do
 
   @spec loader_pending() :: [atom()]
   defp loader_pending do
-    Minga.Config.Loader.pending_installs()
+    Minga.Config.Loader.background_pending()
   catch
     :exit, _reason -> []
   end
@@ -723,8 +732,56 @@ defmodule Minga.Extension.BackgroundInstall do
   defp activate(name, report, %{registry: registry, supervisor: supervisor}) do
     report.({:stage, [name], :compiling})
 
-    Minga.Config.Loader.between_reloads(fn ->
-      report.({:done, name, ExtSupervisor.activate(supervisor, registry, name)})
-    end)
+    :ok = Minga.Events.subscribe(:extension_publications_ready)
+
+    try do
+      activate_when_ready(
+        name,
+        report,
+        registry,
+        supervisor,
+        System.monotonic_time(:millisecond) + 30_000
+      )
+    after
+      Minga.Events.unsubscribe(:extension_publications_ready)
+    end
+  end
+
+  @spec activate_when_ready(
+          atom(),
+          (report() -> :ok),
+          GenServer.server(),
+          GenServer.server(),
+          integer()
+        ) ::
+          :ok
+  defp activate_when_ready(name, report, registry, supervisor, deadline) do
+    result =
+      Minga.Config.Loader.between_reloads(fn ->
+        case Minga.Config.Loader.background_publication() do
+          {:ready, host} ->
+            opts = if host, do: [publication_owner: host], else: []
+
+            {:done,
+             report.({:done, name, ExtSupervisor.activate(supervisor, registry, name, opts)})}
+
+          :pending ->
+            :pending
+        end
+      end)
+
+    case result do
+      {:done, :ok} ->
+        :ok
+
+      :pending ->
+        receive do
+          {:minga_event, :extension_publications_ready, _} ->
+            activate_when_ready(name, report, registry, supervisor, deadline)
+        after
+          max(deadline - System.monotonic_time(:millisecond), 0) ->
+            report.({:done, name, {:error, :publication_host_unavailable}})
+        end
+    end
   end
 end

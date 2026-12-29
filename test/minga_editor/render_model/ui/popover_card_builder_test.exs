@@ -2,7 +2,6 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilderTest do
   use ExUnit.Case, async: true
 
   alias Minga.Core.Face
-  alias Minga.RenderModel.UI.PopoverCard
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.HoverPopup
   alias MingaEditor.Observatory.Inspection
@@ -34,19 +33,6 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilderTest do
       assert PopoverCardBuilder.syntax_face_tone("attribute") == :syntax_attribute
       assert PopoverCardBuilder.syntax_face_tone("module") == :syntax_module
       assert PopoverCardBuilder.syntax_face_tone("unknown.face") == :none
-    end
-  end
-
-  describe "extension_panel_card_id/2" do
-    test "produces deterministic non-zero IDs that differentiate panels" do
-      id_a = PopoverCard.extension_panel_card_id(:ext_a, :main)
-      id_b = PopoverCard.extension_panel_card_id(:ext_b, :main)
-      id_c = PopoverCard.extension_panel_card_id(:ext_a, :other)
-
-      assert id_a > 0
-      assert id_a == PopoverCard.extension_panel_card_id("ext_a", "main")
-      assert id_a != id_b
-      assert id_a != id_c
     end
   end
 

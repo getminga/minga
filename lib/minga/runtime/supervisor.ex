@@ -57,6 +57,7 @@ defmodule Minga.Runtime.Supervisor do
     editor_sup_opts =
       [mcp_server: Keyword.get(opts, :mcp_server)]
       |> maybe_put_opt(opts, :backend)
+      |> maybe_put_opt(opts, :boot_publication)
 
     children = [
       # Watchdog starts first so it's ready to receive SIGUSR2 from the
@@ -111,6 +112,7 @@ defmodule Minga.Runtime.Supervisor do
         mcp_server: Keyword.get(opts, :mcp_server, :from_config)
       ]
       |> maybe_put_opt(opts, :generation_name)
+      |> maybe_put_opt(opts, :boot_publication)
       |> maybe_put_opt(opts, :options_server)
       |> maybe_put_opt(opts, :project_root)
       |> maybe_put_opt(opts, :minimal)

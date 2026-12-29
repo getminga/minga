@@ -10,6 +10,7 @@ defmodule MingaEditor.Extension.AsyncJob do
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
+  alias Minga.Extension.Publication
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
@@ -27,6 +28,7 @@ defmodule MingaEditor.Extension.AsyncJob do
   @enforce_keys [
     :source,
     :activation,
+    :admission,
     :key,
     :handler,
     :args,
@@ -47,6 +49,8 @@ defmodule MingaEditor.Extension.AsyncJob do
     :timeout_ms,
     :busy_message,
     :origin,
+    :admission,
+    panel: nil,
     activity: nil
   ]
 
@@ -73,6 +77,8 @@ defmodule MingaEditor.Extension.AsyncJob do
             timeout_ms: pos_integer(),
             busy_message: String.t(),
             origin: term(),
+            admission: pid(),
+            panel: InvocationContext.panel_scope() | nil,
             activity: atom() | nil
           }
 
@@ -134,7 +140,8 @@ defmodule MingaEditor.Extension.AsyncJob do
   @doc "Schedules an admitted async job, or displays a notice describing why it could not run."
   @spec submit(EditorState.t(), CallbackInvoker.source(), t()) :: EditorState.t()
   def submit(%EditorState{} = state, source, %__MODULE__{source: source} = job) do
-    with :ok <- admission_status(state, job),
+    with {:ok, job} <- bind_panel(job),
+         :ok <- admission_status(state, job),
          {:ok, _id, _phase} <- EffectScheduler.schedule(state.effect_scheduler, request(job)) do
       state
     else
@@ -146,10 +153,31 @@ defmodule MingaEditor.Extension.AsyncJob do
   def submit(%EditorState{} = state, _source, %__MODULE__{}),
     do: EditorAPI.notice(state, "Async job does not belong to this extension")
 
+  @spec bind_panel(t()) :: {:ok, t()} | {:error, :stale_activation}
+  defp bind_panel(%__MODULE__{source: source, activation: activation, admission: admission} = job) do
+    case InvocationContext.current_panel() do
+      nil ->
+        {:ok, job}
+
+      {_, {%{source: ^source, activation: ^activation, admission: ^admission}, _} = panel}
+      when job.panel in [nil, panel] ->
+        {:ok, %{job | panel: panel}}
+
+      _ ->
+        {:error, :stale_activation}
+    end
+  end
+
   @impl true
   @spec run(t()) :: Handler.result()
   def run(%__MODULE__{} = job) do
-    case invoke(job, :run, [job.args], :async_job) do
+    run = fn -> invoke(job, :run, [job.args], :async_job) end
+    result = if job.panel, do: InvocationContext.with_panel(job.panel, :worker, run), else: run.()
+
+    case result do
+      {:error, {:source_unavailable, _, _, _, :panel_changed}} ->
+        {:error, :panel_changed}
+
       {:ok, {:ok, _value} = result} ->
         result
 
@@ -170,7 +198,7 @@ defmodule MingaEditor.Extension.AsyncJob do
 
   def apply(state, %Outcome{request: %{effect: job}, value: :running} = outcome) do
     if function_exported?(job.handler, :on_start, 2) and admission_status(state, job) == :ok do
-      {deliver(state, job, :on_start, [job.args]), outcome}
+      deliver(state, job, :on_start, [job.args], outcome)
     else
       {state, outcome}
     end
@@ -180,11 +208,10 @@ defmodule MingaEditor.Extension.AsyncJob do
       when status in [:completed, :failed, :canceled] do
     case admission_status(state, job) do
       :ok ->
-        {deliver(state, job, :on_result, [value, job.args]), outcome}
+        deliver(state, job, :on_result, [value, job.args], outcome)
 
       {:error, reason} ->
-        updated = maybe_deliver_stale(state, job, reason)
-        {updated, Outcome.stale(outcome, reason)}
+        maybe_deliver_stale(state, job, reason, Outcome.stale(outcome, reason))
     end
   end
 
@@ -215,35 +242,55 @@ defmodule MingaEditor.Extension.AsyncJob do
         ) :: result()
   defp build(state, handler, key, args, opts) do
     with {:ok, {:extension, _name} = source} <- InvocationContext.current_source(),
-         {:ok, activation} <- CodeLease.activation(source, handler) do
-      {:ok,
-       %__MODULE__{
-         source: source,
-         activation: activation,
-         key: key,
-         handler: handler,
-         args: args,
-         policy: opts.policy,
-         scope: opts.scope,
-         timeout_ms: opts.timeout_ms,
-         busy_message: opts.busy_message,
-         origin: origin(state, opts.scope),
-         activity: opts.activity
-       }}
+         admission when is_pid(admission) <- admission_server(source),
+         {:ok, activation} <- CodeLease.activation(source, handler, server: admission),
+         {:ok, job} <-
+           bind_panel(%__MODULE__{
+             source: source,
+             activation: activation,
+             key: key,
+             handler: handler,
+             args: args,
+             policy: opts.policy,
+             scope: opts.scope,
+             timeout_ms: opts.timeout_ms,
+             busy_message: opts.busy_message,
+             origin: origin(state, opts.scope),
+             admission: admission,
+             activity: opts.activity
+           }) do
+      {:ok, job}
     else
       _unavailable -> {:error, :source_unavailable}
     end
   end
 
-  @spec maybe_deliver_stale(EditorState.t(), t(), atom()) :: EditorState.t()
-  defp maybe_deliver_stale(state, _job, :source_unavailable), do: state
+  @spec admission_server(CallbackInvoker.source()) :: pid() | nil
+  defp admission_server(source) do
+    case InvocationContext.current_publication() do
+      %{source: ^source, admission: server} -> server
+      _ -> Process.whereis(CodeLease)
+    end
+  end
 
-  defp maybe_deliver_stale(state, job, reason) do
+  @spec panel_current?(InvocationContext.panel_scope() | nil) :: boolean()
+  defp panel_current?(nil), do: true
+
+  defp panel_current?({%{host: host}, {key, revision}}),
+    do: Publication.current?(host, key, revision)
+
+  @spec maybe_deliver_stale(EditorState.t(), t(), atom(), Outcome.t()) ::
+          {EditorState.t(), Outcome.t()}
+  defp maybe_deliver_stale(state, _job, reason, outcome)
+       when reason in [:source_unavailable, :panel_changed], do: {state, outcome}
+
+  defp maybe_deliver_stale(state, job, reason, outcome) do
     if function_exported?(job.handler, :on_stale, 3) and
-         CodeLease.activation(job.source, job.handler) == {:ok, job.activation} do
-      deliver(state, job, :on_stale, [reason, job.args])
+         CodeLease.activation(job.source, job.handler, server: job.admission) ==
+           {:ok, job.activation} do
+      deliver(state, job, :on_stale, [reason, job.args], outcome)
     else
-      state
+      {state, outcome}
     end
   end
 
@@ -253,8 +300,12 @@ defmodule MingaEditor.Extension.AsyncJob do
       state.effect_scheduler == nil ->
         {:error, :scheduler_unavailable}
 
-      CodeLease.activation(job.source, job.handler) != {:ok, job.activation} ->
+      CodeLease.activation(job.source, job.handler, server: job.admission) !=
+          {:ok, job.activation} ->
         {:error, :source_unavailable}
+
+      not panel_current?(job.panel) or not panel_host?(state, job.panel) ->
+        {:error, :panel_changed}
 
       origin(state, job.scope) != job.origin ->
         {:error, :scope_changed}
@@ -264,27 +315,44 @@ defmodule MingaEditor.Extension.AsyncJob do
     end
   end
 
+  @spec panel_host?(EditorState.t(), InvocationContext.panel_scope() | nil) :: boolean()
+  defp panel_host?(_state, nil), do: true
+
+  defp panel_host?(state, {%{host: host}, _binding}),
+    do: state.extension_surfaces.panel_publication == host
+
   @spec request(t()) :: Request.t()
   defp request(%__MODULE__{} = job) do
     Request.new(job, {__MODULE__, job.source, job.key}, job.policy,
       source: job.source,
+      source_activation: {job.admission, job.activation},
       timeout_ms: job.timeout_ms,
       activity: job.activity
     )
   end
 
-  @spec deliver(EditorState.t(), t(), atom(), [term()]) :: EditorState.t()
-  defp deliver(state, job, callback, args) do
-    case invoke(job, callback, [state | args], :async_job_result) do
+  @spec deliver(EditorState.t(), t(), atom(), [term()], Outcome.t()) ::
+          {EditorState.t(), Outcome.t()}
+  defp deliver(state, job, callback, args, outcome) do
+    run = fn -> invoke(job, callback, [state | args], :async_job_result) end
+    result = if job.panel, do: InvocationContext.with_panel(job.panel, :result, run), else: run.()
+
+    case result do
       {:ok, %EditorState{} = updated} ->
-        updated
+        {updated, outcome}
 
       {:ok, other} ->
         _failure = CallbackInvoker.invalid_return(job.source, job.handler, callback, other)
-        state
+        {state, outcome}
+
+      {:error, {:source_unavailable, _, _, _, :panel_changed}} when outcome.value == :running ->
+        {state, outcome}
+
+      {:error, {:source_unavailable, _, _, _, :panel_changed}} ->
+        {state, Outcome.stale(outcome, :panel_changed)}
 
       {:error, _failure} ->
-        state
+        {state, outcome}
     end
   end
 
@@ -296,7 +364,8 @@ defmodule MingaEditor.Extension.AsyncJob do
       job.handler,
       function,
       args,
-      semantics
+      semantics,
+      job.admission
     )
   end
 
@@ -365,7 +434,7 @@ defmodule MingaEditor.Extension.AsyncJob do
   defp normalize_activity(activity) when is_atom(activity), do: {:ok, activity}
   defp normalize_activity(_other), do: {:error, :invalid_options}
 
-  @doc false
+  @doc "Checks that a job argument is immutable plain data."
   @spec data?(term()) :: boolean()
   def data?(value) when is_atom(value) or is_number(value) or is_bitstring(value), do: true
   def data?([]), do: true
