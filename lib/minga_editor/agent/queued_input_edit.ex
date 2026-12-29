@@ -234,12 +234,10 @@ defmodule MingaEditor.Agent.QueuedInputEdit do
           request
       end
 
-    with true <- Request.current?(request, state),
-         {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
-      :ok
-    else
-      _ -> :error
-    end
+    if Request.current?(request, state) and
+         match?({:ok, _, _}, EffectScheduler.schedule(state.effect_scheduler, request)),
+       do: :ok,
+       else: :error
   catch
     :exit, _ -> :error
   end

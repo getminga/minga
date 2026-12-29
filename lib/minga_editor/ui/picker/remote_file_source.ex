@@ -55,7 +55,8 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
         row: row,
         id: id,
         phase: :ready
-      }), do: :accept
+      }),
+      do: :accept
 
   def selection_disposition(_, _), do: {:reject, "Refresh remote files before opening"}
 

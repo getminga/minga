@@ -100,7 +100,8 @@ defmodule MingaEditor.Agent.TranscriptSync do
   def response(
         %EditorState{agent_connection: %{transcript_sync: %{request: {:remote, _, _}}}},
         _
-      ), do: :unrelated
+      ),
+      do: :unrelated
 
   def response(
         %EditorState{agent_connection: %{transcript_sync: %__MODULE__{request: request} = sync}} =

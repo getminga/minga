@@ -38,7 +38,7 @@ defmodule MingaEditor.AgentLifecycle do
   def rebuild_agent_from_session(state, session)
       when is_pid(session) and node(session) != node() do
     MingaEditor.Remote.Operation.session(state, session, __MODULE__, session, fn ->
-      AgentSession.editor_snapshot(session)
+      safe_editor_snapshot(session)
     end)
   end
 

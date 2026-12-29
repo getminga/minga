@@ -1177,7 +1177,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     ConnectionManager.lookup(:redial, manager)
     assert_receive {:remote_hosts, :redial, {:ok, [offer]}}
     ConnectionManager.connect(offer, :dial, manager)
-    assert_receive {:remote_hosts, :dial, {:connected, row}}, 2_000
+    assert_receive {:remote_hosts, :dial, {:connected, row}}
     path = Path.join(root, "dirty.txt")
     File.write!(path, "original")
 
@@ -1206,10 +1206,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert File.read!(path) == "edited"
     refute Buffer.dirty?(buffer)
     ConnectionManager.disconnect(fresh, manager)
-    assert_receive :closed, 2_000
+    assert_receive :closed
     [offer] = ConnectionManager.destinations(manager)
     ConnectionManager.connect(offer, :redial, manager)
-    assert_receive {:remote_hosts, :redial, {:connected, replacement}}, 2_000
+    assert_receive {:remote_hosts, :redial, {:connected, replacement}}
     refute ConnectionManager.same_consent?(replacement, row)
     Buffer.replace_content(buffer, "new edits")
     assert {:error, _} = Buffer.force_save(buffer)
@@ -1265,7 +1265,9 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
             fn state ->
               session = Conversations.session(state)
               is_pid(session) and node(session) == b
-            end, message: "the latest foreground start owns attachment")
+            end,
+            message: "the latest foreground start owns attachment"
+          )
 
         selected = Conversations.session(attached)
 

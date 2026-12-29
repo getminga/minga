@@ -31,7 +31,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaEditor.Handlers.ToolHandler
   alias MingaEditor.MessageLog
   alias MingaEditor.Remote.HostDrift
-  alias MingaEditor.Remote.{Discovery, Operation}
+  alias MingaEditor.Remote.{Discovery, Operation, Viewer}
   @behaviour Operation
   alias MingaEditor.Renderer
   alias MingaEditor.SemanticTokenSync
@@ -372,29 +372,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     if node(handle.pid) == node() do
       install_subagent(state, handle, subscribe_to_session(state, handle.pid))
     else
-      subscriber = state.agent_connection.agent_ingest || self()
-      peer = node(handle.pid)
-      target = Minga.Distribution.ConnectionManager.connected(peer, state.remote.manager) || peer
-
-      case MingaEditor.Remote.Viewer.start(handle.pid, subscriber, target) do
-        {:ok, viewer} ->
-          Operation.start(
-            state,
-            target,
-            __MODULE__,
-            {handle, subscriber, viewer},
-            fn ->
-              MingaEditor.Agent.Ingest.attach_viewer(viewer, handle.pid,
-                session_id: handle.session_id,
-                token: handle.token
-              )
-            end,
-            key: {:viewer, handle.pid}
-          )
-
-        {:error, _} = error ->
-          install_subagent(state, handle, error)
-      end
+      attach_viewer(state, handle)
     end
   end
 
@@ -1028,25 +1006,50 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     :exit, reason -> {:error, {:exit, reason}}
   end
 
+  defp attach_viewer(state, handle) do
+    subscriber = state.agent_connection.agent_ingest || self()
+    peer = node(handle.pid)
+    target = Minga.Distribution.ConnectionManager.connected(peer, state.remote.manager) || peer
+
+    case Viewer.start(handle.pid, subscriber, target) do
+      {:ok, viewer} ->
+        opts = [session_id: handle.session_id, token: handle.token]
+
+        Operation.start(
+          state,
+          target,
+          __MODULE__,
+          {handle, subscriber, viewer},
+          fn -> MingaEditor.Agent.Ingest.attach_viewer(viewer, handle.pid, opts) end,
+          key: {:viewer, handle.pid}
+        )
+
+      {:error, _} = error ->
+        install_subagent(state, handle, error)
+    end
+  end
+
   @impl true
   @spec remote_result(EditorState.t(), term(), term()) :: EditorState.t()
-  def remote_result(state, {handle, subscriber, viewer}, result) do
-    with {:ok, snapshot} <- result,
-         true <- subscriber == (state.agent_connection.agent_ingest || self()),
-         :error <- Conversations.fetch(state, handle.session_id),
-         true <- Process.alive?(viewer) do
+  def remote_result(state, {handle, subscriber, viewer}, {:ok, snapshot}) do
+    if subscriber == (state.agent_connection.agent_ingest || self()) and
+         Conversations.fetch(state, handle.session_id) == :error and Process.alive?(viewer) do
       next =
         state
         |> install_subagent(handle, :ok)
         |> MingaEditor.Agent.TaskWorkflow.hydrate(handle.pid, snapshot)
 
-      :ok = MingaEditor.Remote.Viewer.commit(viewer)
+      :ok = Viewer.commit(viewer)
       next
     else
-      failed ->
-        MingaEditor.Remote.Viewer.retire(viewer)
-        if match?({:error, _}, failed), do: install_subagent(state, handle, failed), else: state
+      Viewer.retire(viewer)
+      state
     end
+  end
+
+  def remote_result(state, {handle, _, viewer}, {:error, _} = error) do
+    Viewer.retire(viewer)
+    install_subagent(state, handle, error)
   end
 
   defp install_subagent(state, handle, :ok) do

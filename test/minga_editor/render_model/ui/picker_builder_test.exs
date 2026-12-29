@@ -12,6 +12,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Highlighting
@@ -777,20 +778,20 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
     shell_state =
       case modal do
         nil ->
-          MingaEditor.Shell.Traditional.State.close_modal(state.shell_runtime.state, nil)
+          TraditionalState.close_modal(state.shell_runtime.state, nil)
 
         {:picker, %MingaEditor.State.ModalOverlay.Picker{}} = real ->
-          MingaEditor.Shell.Traditional.State.open_modal(state.shell_runtime.state, real, nil)
+          TraditionalState.open_modal(state.shell_runtime.state, real, nil)
 
         {:picker, payload} when is_map(payload) ->
-          MingaEditor.Shell.Traditional.State.open_modal(
+          TraditionalState.open_modal(
             state.shell_runtime.state,
             {:picker, struct(MingaEditor.State.ModalOverlay.Picker, payload)},
             nil
           )
 
         other ->
-          MingaEditor.Shell.Traditional.State.open_modal(state.shell_runtime.state, other, nil)
+          TraditionalState.open_modal(state.shell_runtime.state, other, nil)
       end
 
     runtime =
