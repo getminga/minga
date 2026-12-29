@@ -224,9 +224,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     end
   end
 
-  @spec build_grouped_rows([map()], (atom() -> String.t()), (map(), String.t() -> String.t())) ::
-          [StructuredList.Row.t()]
-  defp build_grouped_rows(entries, group_label_fn, wire_action \\ fn _, action -> action end) do
+  @spec build_grouped_rows([map()], (atom() -> String.t())) :: [StructuredList.Row.t()]
+  defp build_grouped_rows(entries, group_label_fn) do
     {rows, _last_group} =
       Enum.reduce(entries, {[], nil}, fn entry, {acc, last_group} ->
         acc =
@@ -247,29 +246,35 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
             acc
           end
 
-        row = %StructuredList.Row{
-          id: entry.id,
-          glyph: entry.glyph,
-          tone: entry.tone,
-          flags: if(entry.edge_mark?, do: @row_edge_mark, else: 0),
-          title: entry.title,
-          subtitle: entry.subtitle,
-          meta: entry.meta,
-          actions:
-            Enum.map(entry.actions, fn {label, action_id} ->
-              %Control{
-                kind: :row_action,
-                label: label,
-                action_id: wire_action.(entry, action_id),
-                accessibility_label: "#{label} #{entry.title}"
-              }
-            end)
-        }
+        row = drawer_row(entry, fn {label, id} -> row_action(entry, label, id, "") end)
 
         {[row | acc], entry.group}
       end)
 
     Enum.reverse(rows)
+  end
+
+  defp drawer_row(entry, control) do
+    %StructuredList.Row{
+      id: entry.id,
+      glyph: entry.glyph,
+      tone: entry.tone,
+      flags: if(entry.edge_mark?, do: @row_edge_mark, else: 0),
+      title: entry.title,
+      subtitle: entry.subtitle,
+      meta: entry.meta,
+      actions: Enum.map(entry.actions, control)
+    }
+  end
+
+  defp row_action(entry, label, id, key) do
+    %Control{
+      kind: :row_action,
+      label: label,
+      key: key,
+      action_id: id,
+      accessibility_label: "#{label} #{entry.title}"
+    }
   end
 
   @spec extension_group_label(ExtensionsDrawer.group()) :: String.t()
@@ -633,12 +638,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     {total, upgrade_required, connected} = HostsDrawer.counts(drawer)
     {status, status_label, subtitle} = hosts_summary(drawer, total, upgrade_required, connected)
 
-    rows =
-      build_grouped_rows(
-        drawer.rows,
-        &hosts_group_label/1,
-        &HostsDrawer.wire_action(drawer, &1, &2)
-      )
+    selected_id = HostsDrawer.selected_id(drawer)
+
+    rows = Enum.map(drawer.rows, &host_row(drawer, &1))
 
     %StructuredList{
       surface_id: :install_output,
@@ -650,7 +652,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       status: status,
       status_label: status_label,
       height_percent: 0,
-      selected_id: HostsDrawer.selected_id(drawer),
+      selected_id: selected_id,
       current_id: 0,
       marked_id: 0,
       anchor_id: 0,
@@ -659,11 +661,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       title:
         if(drawer.conversation,
           do: "Connect session #{drawer.conversation.session_id}",
-          else: "Hosts"
+          else: "Remote Hosts"
         ),
       subtitle: subtitle,
       footer_caption: "",
-      hints: [],
+      hints: if(focused?, do: hosts_hints(drawer, rows, selected_id), else: []),
       controls: hosts_controls(drawer, total, upgrade_required, connected),
       banner: nil,
       empty: hosts_empty(drawer, total),
@@ -672,32 +674,38 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
-  defp hosts_summary(%{loading?: true}, _, _, _), do: {:loading, "", "Reading remote hosts"}
-  defp hosts_summary(%{error: error}, _, _, _) when is_binary(error), do: {:error, "", error}
-  defp hosts_summary(_, 0, _, _), do: {:empty, "", "No remote hosts configured"}
-  defp hosts_summary(_, total, 0, 0), do: {:ready, "", "#{total} registered"}
-
-  defp hosts_summary(_, _, upgrade_required, connected) do
-    parts =
-      [
-        if(upgrade_required > 0, do: "#{upgrade_required} upgrade required"),
-        if(connected > 0, do: "#{connected} connected")
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    subtitle = Enum.join(parts, " · ")
-
-    if upgrade_required > 0 do
-      {:error, "#{upgrade_required} upgrade required", subtitle}
-    else
-      {:ready, "", subtitle}
-    end
+  defp host_row(drawer, entry) do
+    drawer_row(entry, fn {label, verb} ->
+      key = if cp = HostsDrawer.connection_key(verb), do: <<cp>>, else: ""
+      row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), key)
+    end)
   end
 
-  @spec hosts_group_label(HostsDrawer.group()) :: String.t()
-  defp hosts_group_label(:upgrade_required), do: "Upgrade Required"
-  defp hosts_group_label(:connected), do: "Connected"
-  defp hosts_group_label(:available), do: "Registered"
+  defp hosts_summary(%{loading?: true}, _, _, _), do: {:loading, "", "Reading remote hosts"}
+  defp hosts_summary(%{error: error}, _, _, _) when is_binary(error), do: {:error, "", ""}
+  defp hosts_summary(_, 0, _, _), do: {:empty, "", "0 hosts"}
+  defp hosts_summary(_, _, 0, _), do: {:ready, "", ""}
+
+  defp hosts_summary(_, _, upgrade_required, connected) do
+    label = "#{upgrade_required} upgrade required"
+    subtitle = if connected > 0, do: "#{label} · #{connected} connected", else: label
+    {:error, label, subtitle}
+  end
+
+  defp hosts_hints(%{query_active?: true}, _, _), do: []
+  defp hosts_hints(_, [], _), do: []
+
+  defp hosts_hints(_, rows, selected_id) do
+    move = %Hint{key: "j/k", label: "move"}
+
+    case Enum.find(rows, &(&1.id == selected_id)) do
+      %{actions: [%{key: key, label: label} | _]} when key != "" ->
+        [move, %Hint{key: key, label: label}]
+
+      _ ->
+        [move]
+    end
+  end
 
   @spec hosts_controls(
           HostsDrawer.t(),
@@ -706,9 +714,43 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
           non_neg_integer()
         ) :: [Control.t()]
   defp hosts_controls(drawer, total, upgrade_required, connected) do
+    hosts_filters(drawer, total, upgrade_required, connected) ++
+      [
+        %Control{
+          kind: :toolbar,
+          key: "R",
+          label: "Refresh",
+          action_id: "refresh_hosts",
+          accessibility_label: "Refresh remote hosts"
+        },
+        %Control{
+          kind: :toolbar,
+          key: "q",
+          label: "close",
+          action_id: "close",
+          accessibility_label: "Close Remote Hosts"
+        }
+      ]
+  end
+
+  defp hosts_filters(_, 0, _, _), do: []
+
+  defp hosts_filters(%{filter: :all, query: "", query_active?: false}, _, _, _) do
+    [
+      %Control{
+        kind: :toolbar,
+        key: "/",
+        label: "Filter",
+        action_id: "focus_query",
+        accessibility_label: "Filter remote hosts"
+      }
+    ]
+  end
+
+  defp hosts_filters(drawer, total, upgrade_required, connected) do
     active = drawer.filter
 
-    filters = [
+    [
       %Control{
         kind: :filter,
         label: "All (#{total})",
@@ -740,25 +782,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         flags: if(drawer.query_active?, do: @control_active, else: 0)
       }
     ]
-
-    toolbar = [
-      %Control{
-        kind: :toolbar,
-        key: "R",
-        label: "Refresh",
-        action_id: "refresh_hosts",
-        accessibility_label: "Refresh remote hosts"
-      },
-      %Control{
-        kind: :toolbar,
-        key: "q",
-        label: "close",
-        action_id: "close",
-        accessibility_label: "Close Hosts"
-      }
-    ]
-
-    filters ++ toolbar
   end
 
   @spec hosts_empty(HostsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil

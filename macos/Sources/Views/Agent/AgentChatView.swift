@@ -357,7 +357,9 @@ public struct AgentChatView: View {
     /// A non-conversation chat: a glyph, a headline, the BEAM's sentence about the cause, the one action it offers, and the draft note.
     /// The headline, action label, key hint and note are rendered exactly as sent; this view authors no notice copy.
     private var lifecycleNoticeView: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+        let disconnected = if case .disconnected = state.lifecycle { true } else { false }
+        let card = RoundedRectangle(cornerRadius: Radius.md)
+        return HStack(alignment: .firstTextBaseline, spacing: disconnected ? Spacing.lg : Spacing.md) {
             lifecycleGlyph
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 Text(lifecycleCopy?.headline ?? "")
@@ -370,12 +372,19 @@ public struct AgentChatView: View {
                 }
                 if let remedy = lifecycleRemedy {
                     HStack(spacing: Spacing.sm) {
-                        Button(remedy.label) {
+                        Button {
                             sendAction?(remedy.action)
+                        } label: {
+                            HStack(spacing: Spacing.md) {
+                                Text(remedy.label)
+                                if disconnected && !remedy.keyHint.isEmpty {
+                                    Text(remedy.keyHint).font(Typography.monospacedSmall)
+                                }
+                            }
                         }
                         .disabled(sendAction == nil)
                         .fixedSize()
-                        if !remedy.keyHint.isEmpty {
+                        if !disconnected && !remedy.keyHint.isEmpty {
                             Text(remedy.keyHint)
                                 .font(Typography.monospacedSmall)
                                 .foregroundStyle(theme.agentMutedFg)
@@ -391,6 +400,14 @@ public struct AgentChatView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .padding(disconnected ? Spacing.xl : 0)
+        .frame(maxWidth: disconnected ? 640 : nil, alignment: .leading)
+        .background {
+            if disconnected {
+                card.fill(theme.roleColor(.surfaceRaised))
+                    .overlay(card.strokeBorder(theme.roleColor(.border).opacity(0.55), lineWidth: Spacing.pixel))
+            }
+        }
         .padding(.vertical, Spacing.lg)
         .conversationColumn()
         .accessibilityElement(children: .combine)

@@ -197,6 +197,11 @@ impl LifecycleBanner {
         }
         *self.last_lifecycle.borrow_mut() = lifecycle.cloned();
         clear_box(&self.root);
+        if remote {
+            self.root.add_css_class("minga-disconnected");
+        } else {
+            self.root.remove_css_class("minga-disconnected");
+        }
 
         let Some(lc) = lifecycle else {
             self.root.set_visible(false);

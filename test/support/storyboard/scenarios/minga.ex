@@ -1156,31 +1156,33 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.hosts.list",
         start: [remote_hosts: ["studio", "build", "notebook"]],
         reach: "1 SPC a h",
-        recognize: &match?(%{title: "Hosts", status: :ready}, Model.extensions_drawer(&1)),
+        recognize: &match?(%{title: "Remote Hosts", status: :ready}, Model.extensions_drawer(&1)),
         checks: [
           Check.new("each destination offers Connect, not a live connection", fn model ->
             drawer = Model.extensions_drawer(model)
             assert drawer.focused?
-            [section | rows] = drawer.rows
-            assert section.title == "Registered"
-            assert Enum.map(rows, & &1.title) == ["build", "notebook", "studio"]
+            assert Enum.map(drawer.rows, & &1.title) == ["build", "notebook", "studio"]
+            assert [%{key: "j/k"}, %{key: "c", label: "Connect"}] = drawer.hints
 
-            assert Enum.all?(
-                     rows,
-                     &match?(%{meta: "Offline", actions: [%{label: "Connect"}]}, &1)
-                   )
+            for row <- drawer.rows do
+              assert row.subtitle == "minga@#{row.title}.example"
+              assert row.meta == "Offline"
+              assert [%{key: "c", label: "Connect"}] = row.actions
+            end
           end)
         ]
       ),
       Entry.built("minga.hosts.empty",
         start: [remote_hosts: []],
         reach: "1 SPC a h",
-        recognize: &match?(%{title: "Hosts", status: :empty}, Model.extensions_drawer(&1)),
+        recognize: &match?(%{title: "Remote Hosts", status: :empty}, Model.extensions_drawer(&1)),
         checks: [
           Check.new("setup guidance and retry are visible", fn model ->
-            empty = Model.extensions_drawer(model).empty
-            assert empty.why =~ "minga remote setup"
-            assert [%{label: "Retry"}] = empty.actions
+            drawer = Model.extensions_drawer(model)
+            assert drawer.subtitle == "0 hosts"
+            assert drawer.empty.why =~ "minga remote setup"
+            assert drawer.empty.selected == 0
+            assert [%{key: "r", label: "Retry"}] = drawer.empty.actions
           end)
         ]
       ),

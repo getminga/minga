@@ -812,6 +812,9 @@ impl RowWidgets {
             self.sparkline.queue_draw();
         }
 
+        let keyed =
+            state.is_grouped_list && row.actions.iter().any(|action| !action.key.is_empty());
+        toggle_class(&self.outer, "minga-structured-list-keyed", keyed);
         let actions_changed = *self.last_row_actions.borrow() != row.actions;
         if actions_changed {
             self.action_buttons.borrow_mut().clear();
@@ -844,13 +847,18 @@ impl RowWidgets {
                     btn.set_label(btn_label.as_ref());
                 } else {
                     let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
-                    inner.append(&gtk::Label::builder().label(btn_label.as_ref()).build());
+                    let label = gtk::Label::builder().label(btn_label.as_ref()).build();
                     let key_lbl = gtk::Label::builder()
                         .label(safe_text(&control.key).as_ref())
                         .css_classes(["minga-structured-list-inline-key"])
                         .build();
                     key_lbl.set_accessible_role(gtk::AccessibleRole::Presentation);
                     inner.append(&key_lbl);
+                    if keyed {
+                        inner.append(&label);
+                    } else {
+                        inner.prepend(&label);
+                    }
                     btn.set_child(Some(&inner));
                 }
                 if state.is_extension_sidebar {
@@ -983,7 +991,7 @@ impl RowWidgets {
             row.flags & ROW_EDGE_MARK != 0,
         );
 
-        if state.is_grouped_list {
+        if state.is_grouped_list && !keyed {
             self.line.reorder_child_after(&self.meta, Some(&self.title));
             self.line
                 .reorder_child_after(&self.progress_track, Some(&self.meta));
@@ -1005,6 +1013,7 @@ impl RowWidgets {
         );
         self.progress_track.set_visible(
             state.is_grouped_list
+                && !keyed
                 && row.flags & ROW_SECTION_HEADER == 0
                 && row.glyph == StructuredListGlyph::Working,
         );
@@ -2517,8 +2526,13 @@ impl StructuredListDrawer {
             *self.last_hints.borrow_mut() = Some((allows_hits, drawer.offer, drawer.hints.clone()));
             self.clear_hints();
             for hint in &drawer.hints {
-                let (widget, maybe_btn) =
-                    build_hint_widget(hint, &self.actions, allows_hits, drawer.offer);
+                let (widget, maybe_btn) = build_hint_widget(
+                    hint,
+                    &self.actions,
+                    allows_hits,
+                    drawer.offer,
+                    self.surface == StructuredListSurface::InstallOutput,
+                );
                 if let Some(btn) = maybe_btn {
                     self.hint_buttons
                         .borrow_mut()
@@ -2685,6 +2699,15 @@ impl StructuredListDrawer {
             .spacing(metrics::ROW_GAP_PX as i32)
             .css_classes(["minga-structured-list-empty"])
             .build();
+        if self.surface == StructuredListSurface::InstallOutput
+            && drawer.flags & FLAG_CONTIGUOUS_IDS == 0
+            && !drawer
+                .controls
+                .iter()
+                .any(|control| control.kind == StructuredListControlKind::Filter)
+        {
+            wrapper.add_css_class("minga-structured-list-setup");
+        }
         let heading = gtk::Label::builder()
             .label(safe_text(&empty.title).as_ref())
             .xalign(0.0)
@@ -2907,6 +2930,7 @@ fn build_hint_widget(
     actions: &Rc<Actions>,
     allows_hits: bool,
     presented_offer: u64,
+    inline: bool,
 ) -> (gtk::Widget, Option<gtk::Button>) {
     let key_text = safe_text(&hint.key);
     let label_text = safe_text(&hint.label);
@@ -2920,8 +2944,13 @@ fn build_hint_widget(
         .css_classes(["minga-structured-list-key"])
         .build();
     key.set_accessible_role(gtk::AccessibleRole::Presentation);
-    content.append(&label);
     content.append(&key);
+    if inline && hint.action_id.is_empty() {
+        content.append(&label);
+        content.add_css_class("minga-structured-list-inline-hint");
+        return (content.upcast(), None);
+    }
+    content.prepend(&label);
 
     if hint.action_id.is_empty() {
         let pill = gtk::Box::builder()
