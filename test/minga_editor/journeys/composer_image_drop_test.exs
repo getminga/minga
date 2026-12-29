@@ -212,6 +212,40 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       [m4] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
       assert prompt(ctx) == "hello" <> DraftImages.marker(m4) <> " world"
       assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m4))}
+
+      # Before dashes (em dash, en dash, hyphen): inserts no space.
+      for {text, id, pres_id} <- [
+            {"hello—world", 101, 56},
+            {"hello–world", 102, 57},
+            {"hello-world", 103, 58}
+          ] do
+        set_prompt_content(ctx, text)
+        model = install_composer_reader(ctx, pres_id)
+        drop(ctx, id, composer_position(model, text, 5), [shot])
+        await_markers(ctx, 1)
+        [marker_id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+        suffix = binary_part(text, 5, byte_size(text) - 5)
+        assert prompt(ctx) == "hello" <> DraftImages.marker(marker_id) <> suffix
+        assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(marker_id))}
+      end
+
+      # Before closing bracket punctuation: inserts no space.
+      set_prompt_content(ctx, "hello) world")
+      model = install_composer_reader(ctx, 59)
+      drop(ctx, 104, composer_position(model, "hello) world", 5), [shot])
+      await_markers(ctx, 1)
+      [m_paren] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(m_paren) <> ") world"
+      assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m_paren))}
+
+      # Before an @mention: keeps a separator space.
+      set_prompt_content(ctx, "hello@file.ex")
+      model = install_composer_reader(ctx, 60)
+      drop(ctx, 105, composer_position(model, "hello@file.ex", 5), [shot])
+      await_markers(ctx, 1)
+      [m_mention] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(m_mention) <> " @file.ex"
+      assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m_mention)) + 1}
     end
 
     test "rejected drop leaves Vim mode and focus unchanged", %{editor_ctx: ctx, dir: dir} do

@@ -497,17 +497,16 @@ defmodule MingaEditor.Agent.ImageAttach do
     {{:images_not_attached, pending.files, :not_saved, pending.drop}, ui}
   end
 
-  # The markers go in as one edit, so one undo takes them all out. A space follows
-  # them at the end of the draft or before adjacent non-punctuation text, so typing
-  # can go on immediately without duplicating spaces or adding one before punctuation
-  # or a line break.
+  # The markers go in as one edit, so one undo takes them all out. Drops use the
+  # full drop spacing rules (end of draft gets a space; whitespace is reused; line
+  # breaks and punctuation get no space; adjacent word text gets a separator).
+  # Pastes keep their original whitespace-only rule.
   @spec place_markers(pending(), [DraftImages.object_id()]) :: :ok
-  defp place_markers(%{buffer: buffer, mark: mark, mode: mode}, object_ids) do
+  defp place_markers(%{buffer: buffer, mark: mark, mode: mode, drop: drop}, object_ids) do
     with {:ok, {line, col} = position} <- take_mark(buffer, mark) do
       [line_text] = Buffer.lines(buffer, line, 1)
       after_mark = binary_part(line_text, col, byte_size(line_text) - col)
-      line_count = Buffer.line_count(buffer)
-      space = trailing_space(after_mark, line + 1 < line_count)
+      space = trailing_space(buffer, line, after_mark, drop)
       text = Enum.map_join(object_ids, &DraftImages.marker/1) <> space
 
       if mode == :insert and Buffer.cursor(buffer) == position,
@@ -520,12 +519,19 @@ defmodule MingaEditor.Agent.ImageAttach do
     :exit, _reason -> :ok
   end
 
-  @spec trailing_space(String.t(), boolean()) :: String.t()
-  defp trailing_space("", true), do: ""
-  defp trailing_space("", false), do: " "
+  @spec trailing_space(pid(), non_neg_integer(), String.t(), drop() | nil) :: String.t()
+  defp trailing_space(_buffer, _line, after_mark, nil) do
+    if String.match?(after_mark, ~r/\A\s/u), do: "", else: " "
+  end
 
-  defp trailing_space(after_mark, _has_next_line) do
-    if String.match?(after_mark, ~r/\A(?:\s|[.,;:!?)\]}…"'”’»])/u), do: "", else: " "
+  defp trailing_space(buffer, line, "", _drop) do
+    if line + 1 < Buffer.line_count(buffer), do: "", else: " "
+  end
+
+  defp trailing_space(_buffer, _line, after_mark, _drop) do
+    if String.match?(after_mark, ~r/\A(?:\s|(?![@#])[\p{Po}\p{Pe}\p{Pf}\p{Pd}])/u),
+      do: "",
+      else: " "
   end
 
   # Inserts text at a position as one undo step of its own, leaving the cursor after it.

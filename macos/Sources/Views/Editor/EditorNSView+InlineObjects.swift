@@ -78,6 +78,7 @@ struct EditorInlineObjectState {
     var pendingPromises: [UInt32: PendingPromises] = [:]
     var homePromiseDeadlines: [UInt32: Task<Void, Never>] = [:]
     var paneHighlight: CAShapeLayer?
+    var pendingVimDropFocus = false
     var accessibilityElements: [UInt32: EditorInlineObjectAccessibilityElement] = [:]
     var accessibilityObjectIDs: [UInt32] = []
     var previewPopover: NSPopover?
@@ -623,13 +624,65 @@ extension EditorNSView {
         )
     }
 
+    /// Whether a successful conversation drop should release a native panel's keyboard focus
+    /// and reclaim the editor responder for immediate Vim typing.
+    /// CUA drops (never Insert with an `esc` -> `normal` hint and never transitioning Normal -> Insert)
+    /// and unfocused/non-agent states return false.
+    package static func shouldReleaseNativePanelAfterDrop(
+        chatVisible: Bool,
+        promptFocused: Bool,
+        statusMode: EditorMode?,
+        ownsAgentConversation: Bool,
+        composerHints: [AgentComposerHint],
+        transitionedToInsert: Bool
+    ) -> Bool {
+        guard chatVisible, promptFocused, statusMode == .insert, ownsAgentConversation else {
+            return false
+        }
+        let hasVimInsertHint = composerHints.contains { $0.keys == "esc" && $0.action == "normal" }
+        return hasVimInsertHint || transitionedToInsert
+    }
+
+    /// Releases native panel focus once the BEAM's frame transitions a pending Vim drop into Insert mode.
+    func consumePendingVimDropFocusIfReady() {
+        guard inlineObjectState.pendingVimDropFocus else { return }
+        inlineObjectState.pendingVimDropFocus = false
+        let chat = dispatcher.guiState.agentChatState
+        guard Self.shouldReleaseNativePanelAfterDrop(
+            chatVisible: chat.visible,
+            promptFocused: chat.promptFocused,
+            statusMode: statusBarState?.mode,
+            ownsAgentConversation: focusPolicy.decodedOwner?.ownsAgentConversation == true,
+            composerHints: chat.composerHints,
+            transitionedToInsert: true
+        ) else { return }
+        focusPolicy.returnFocusFromNativePanel()
+        focusPolicy.fileDropDidComplete()
+    }
+
     /// The BEAM answered a drop: VoiceOver speaks the result, and a refusal the preview did not foresee flashes the outline once.
     package func dropDidFinish(_ result: DropResult) {
         let acceptable = inlineObjectState.acceptableDrops.remove(result.dropID) != nil
         if acceptable, result.outcome == .refused {
+            inlineObjectState.pendingVimDropFocus = false
             dispatcher.guiState.conversationDropState.flashRefusal()
         } else if acceptable, result.outcome == .attached {
-            focusPolicy.fileDropDidComplete()
+            let chat = dispatcher.guiState.agentChatState
+            let ready = Self.shouldReleaseNativePanelAfterDrop(
+                chatVisible: chat.visible,
+                promptFocused: chat.promptFocused,
+                statusMode: statusBarState?.mode,
+                ownsAgentConversation: focusPolicy.decodedOwner?.ownsAgentConversation == true,
+                composerHints: chat.composerHints,
+                transitionedToInsert: false
+            )
+            if ready {
+                inlineObjectState.pendingVimDropFocus = false
+                focusPolicy.returnFocusFromNativePanel()
+                focusPolicy.fileDropDidComplete()
+            } else {
+                inlineObjectState.pendingVimDropFocus = statusBarState?.mode == .normal
+            }
         }
         // A promised file the BEAM opened in an editor pane is that buffer's file now, so its folder stays.
         if !retireHomePromise(dropID: result.dropID),
@@ -931,6 +984,7 @@ extension EditorNSView {
         dismissInlineObjectPreview()
         setInlineObjectHover(nil)
         inlineObjectState.press = nil
+        inlineObjectState.pendingVimDropFocus = false
         inlineObjectState.acceptableDrops.removeAll()
         for dropID in Array(inlineObjectState.homePromiseDeadlines.keys) {
             retireHomePromise(dropID: dropID)

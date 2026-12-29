@@ -369,6 +369,35 @@ defmodule MingaEditor.Agent.PromptInputTest do
   end
 
   @tag :tmp_dir
+  test "an image-path paste keeps its whitespace-only spacing rule before punctuation", %{
+    tmp_dir: dir
+  } do
+    {state, _regular} = prompt_state("a,b", rendering: :disabled)
+    owner = state.last_conversation
+    {state, session} = attach_draft_session(state, owner, dir)
+    state = panel_keys(state, [27, ?0])
+    assert Minga.Editing.mode(state) == :normal
+    assert composer_cursor(state) == {0, 0}
+
+    image = Path.join(dir, "shot.png")
+    File.write!(image, @png)
+
+    attached =
+      state
+      |> paste_image_paths(image)
+      |> finish_image_attach(session, owner, 1)
+
+    [one] =
+      DraftImages.live_ids(
+        attached.workspace.agent_ui.panel.draft_images,
+        composer_text(attached)
+      )
+
+    assert composer_text(attached) == "a" <> DraftImages.marker(one) <> " ,b"
+    assert Minga.Editing.mode(attached) == :normal
+  end
+
+  @tag :tmp_dir
   test "an image pasted during draft save attaches after the matching save result", %{
     tmp_dir: dir
   } do
