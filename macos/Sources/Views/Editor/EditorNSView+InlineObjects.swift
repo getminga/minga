@@ -178,7 +178,7 @@ extension EditorNSView {
                 // Nothing in it attaches, so releasing does nothing (the preview said why).
                 guard ConversationDropPreview(files: candidates, caret: nil).attachesAnything else { return false }
                 let target: DropFilesTarget = if case .composer(let position, _) = zone { .text(position) } else { .agentTranscript }
-                // Focus and the composer's mode stay as they are: the BEAM attaches without moving either.
+                // The BEAM focuses the composer and enters Insert mode for Vim on a successful drop; rejected/read-only drops leave both unchanged.
                 sendDrop(files, target: target, acceptable: true)
                 return true
             }
@@ -628,6 +628,8 @@ extension EditorNSView {
         let acceptable = inlineObjectState.acceptableDrops.remove(result.dropID) != nil
         if acceptable, result.outcome == .refused {
             dispatcher.guiState.conversationDropState.flashRefusal()
+        } else if acceptable, result.outcome == .attached {
+            focusPolicy.fileDropDidComplete()
         }
         // A promised file the BEAM opened in an editor pane is that buffer's file now, so its folder stays.
         if !retireHomePromise(dropID: result.dropID),

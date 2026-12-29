@@ -31,6 +31,16 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
     do: resolve_with(reader, event, &TextPresentation.resolve_row/7)
 
   @doc """
+  Resolves a row hit to its source boundary, keeping offsets at or past the row end at end-of-line.
+  """
+  @spec resolve_boundary(t(), TextEvent.t()) ::
+          {:ok, TextTarget.t()}
+          | {:error,
+             :inactive | :row_not_found | :row_id_mismatch | :not_source_backed | :unavailable}
+  def resolve_boundary(%__MODULE__{} = reader, %TextEvent{} = event),
+    do: resolve_with(reader, event, &TextPresentation.resolve_row_boundary/7)
+
+  @doc """
   Resolves input only when it lands on displayed source text.
 
   Wrap indentation and the space past a row's text return `{:error, :no_character}` instead of the nearest character.

@@ -260,6 +260,54 @@ defmodule MingaEditor.Renderer.TextPresentation do
     end
   end
 
+  @doc "Resolves one located row hit to a source boundary without clamping row-end offsets onto the last character."
+  @spec resolve_row_boundary(
+          Window.id(),
+          pid(),
+          non_neg_integer(),
+          VisualRow.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: {:ok, TextTarget.t()} | {:error, :row_id_mismatch | :not_source_backed}
+  def resolve_row_boundary(
+        window_id,
+        buffer,
+        source_version,
+        %VisualRow{row: %Row{row_id: row_id}} = row,
+        row_id,
+        utf16_offset,
+        source_sequence
+      ) do
+    case VisualRow.source_position(row, utf16_offset) do
+      {:ok, {line, byte}} ->
+        {:ok,
+         TextTarget.new(%{
+           window_id: window_id,
+           buffer: buffer,
+           source_version: source_version,
+           source_sequence: source_sequence,
+           line: line,
+           byte: byte,
+           painted_source?: VisualRow.painted_source_hit?(row, utf16_offset)
+         })}
+
+      :not_source_backed ->
+        {:error, :not_source_backed}
+    end
+  end
+
+  def resolve_row_boundary(
+        _window_id,
+        _buffer,
+        _version,
+        %VisualRow{},
+        _row_id,
+        _offset,
+        _sequence
+      ),
+      do: {:error, :row_id_mismatch}
+
   @doc "Resolves one located row hit only when it lands on displayed source text, never wrap indentation or past the row end."
   @spec resolve_row_character(
           Window.id(),
