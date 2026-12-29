@@ -14,12 +14,11 @@ package enum ApplicationQuitDecision: UInt8, Sendable {
 package enum ApplicationTerminationPolicy {
     package static func reply(
         coreIsLive: Bool,
-        waitingForFirstFrame: Bool = false,
         coordinator: ApplicationQuitCoordinator?
     ) -> NSApplication.TerminateReply {
         guard coreIsLive else { return .terminateNow }
         guard let coordinator else { return .terminateCancel }
-        return coordinator.begin(waitingForFirstFrame: waitingForFirstFrame) == .pending ? .terminateLater : .terminateCancel
+        return coordinator.begin() == .pending ? .terminateLater : .terminateCancel
     }
 }
 

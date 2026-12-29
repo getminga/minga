@@ -41,16 +41,16 @@ package final class BEAMProcessManager {
 
     /// The running BEAM child process. Its identity decides whether a termination callback is current.
     package private(set) var process: Process?
-    private var pendingStartupRetry: StartupRetry?
+    private var pendingReplacement: Replacement?
     package private(set) var isSafeMode = false
 
-    /// Elapsed time on the injected clock, used for startup stop deadlines.
+    /// Elapsed time on the injected clock, used for child stop deadlines.
     private let elapsed: @Sendable () -> Duration
 
     /// Suspends for a delay on the injected clock. Throws when the waiting task is cancelled.
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    private struct StartupRetry {
+    private struct Replacement {
         /// Elapsed time on the injected clock after which the stopping core has timed out.
         let deadline: Duration
         let inSafeMode: Bool
@@ -86,7 +86,7 @@ package final class BEAMProcessManager {
 
     package enum ExitIntent: Equatable, Sendable {
         case running
-        case transportRestart
+        case transportFailed
         case restartScheduled
         case startupFailed
         case appShutdown
@@ -272,14 +272,21 @@ package final class BEAMProcessManager {
         kill(proc.processIdentifier, SIGUSR2)
     }
 
-    /// Re-spawns the BEAM after the automatic restart budget was exhausted.
-    ///
-    /// Called from the recovery surface (user chose "Restart Editor"). Clears
-    /// the crash-backoff history so the fresh process gets a clean budget.
-    package func restartAfterRecovery() {
-        restartTimestamps.removeAll()
-        exitIntent = .restartScheduled
-        start()
+    /// A socket shutdown can cause an otherwise healthy VM to exit zero. Record
+    /// why we closed it before releasing either descriptor.
+    package func retireFailedTransport() {
+        guard exitIntent == .running else { return }
+        exitIntent = .transportFailed
+    }
+
+    /// Both recovery choices require an explicit new attempt and the old child's exit.
+    package func restartAfterRecovery(
+        stopTimeout: TimeInterval = 3,
+        onFailure: @escaping (StartupFailure) -> Void
+    ) {
+        guard exitIntent != .restartScheduled else { return }
+        retireFailedTransport()
+        replaceCore(inSafeMode: false, stopTimeout: stopTimeout, onFailure: onFailure)
     }
 
     /// Keeps a failed startup's child owned without allowing its exit to launch another core automatically.
@@ -301,41 +308,47 @@ package final class BEAMProcessManager {
         stopTimeout: TimeInterval = 3,
         onFailure: @escaping (StartupFailure) -> Void
     ) {
-        guard exitIntent != .appShutdown, pendingStartupRetry == nil else { return }
+        suppressStartupRestart()
+        replaceCore(inSafeMode: inSafeMode, stopTimeout: stopTimeout, onFailure: onFailure)
+    }
+
+    private func replaceCore(
+        inSafeMode: Bool, stopTimeout: TimeInterval, onFailure: @escaping (StartupFailure) -> Void
+    ) {
+        guard exitIntent != .appShutdown, pendingReplacement == nil else { return }
         restartTimestamps.removeAll()
         guard let stopping = process else {
-            startStartupReplacement(inSafeMode: inSafeMode, onFailure: onFailure)
+            startReplacement(inSafeMode: inSafeMode, onFailure: onFailure)
             return
         }
 
-        exitIntent = .startupFailed
         let deadline = elapsed() + .seconds(stopTimeout)
-        pendingStartupRetry = StartupRetry(deadline: deadline, inSafeMode: inSafeMode, onFailure: onFailure)
+        pendingReplacement = Replacement(deadline: deadline, inSafeMode: inSafeMode, onFailure: onFailure)
         if stopping.isRunning { stopping.terminate() }
-        shutdownWatchdogTask?.cancel()
-        shutdownWatchdogTask = Task { [weak self, sleep] in
+        shutdownWatchdogTask = Task { [weak self, sleep, elapsed] in
             do {
-                try await sleep(.seconds(stopTimeout))
+                try await sleep(deadline - elapsed())
             } catch {
                 return
             }
-            guard let self,
-                  self.process === stopping,
-                  stopping.isRunning,
-                  let retry = self.pendingStartupRetry else { return }
-            self.pendingStartupRetry = nil
+            // A canceled watchdog may already be runnable. Even another
+            // attempt to stop the very same Process must not inherit it.
+            guard !Task.isCancelled, let self, self.process === stopping,
+                  let retry = self.pendingReplacement else { return }
+            self.shutdownWatchdogTask = nil
+            self.pendingReplacement = nil
             retry.onFailure(.previousCoreStopTimedOut)
         }
     }
 
-    private func startStartupReplacement(inSafeMode: Bool, onFailure: @escaping (StartupFailure) -> Void) {
+    private func startReplacement(inSafeMode: Bool, onFailure: @escaping (StartupFailure) -> Void) {
         isSafeMode = isSafeMode || inSafeMode
         start(onStartupFailure: onFailure)
     }
 
     package func beginAppShutdown() {
         exitIntent = .appShutdown
-        pendingStartupRetry = nil
+        pendingReplacement = nil
         cancelPendingTasks()
     }
 
@@ -374,62 +387,12 @@ package final class BEAMProcessManager {
         }
     }
 
-    package enum TransportRestartDisposition: Equatable, Sendable {
-        case terminateForRestart
-        case startImmediately
-        case awaitProcessTermination
-        case awaitScheduledRestart
-        case rejectDuringShutdown
-    }
-
-    package nonisolated static func transportRestartDisposition(
-        managedProcessPresent: Bool,
-        processIsRunning: Bool,
-        exitIntent: ExitIntent
-    ) -> TransportRestartDisposition {
-        switch exitIntent {
-        case .appShutdown, .startupFailed:
-            return .rejectDuringShutdown
-        case .restartScheduled, .transportRestart:
-            return .awaitScheduledRestart
-        case .running:
-            guard managedProcessPresent else { return .startImmediately }
-            return processIsRunning ? .terminateForRestart : .awaitProcessTermination
-        }
-    }
-
-    /// Retires a terminally failed bundled transport and lets the normal crash path install fresh pipes.
-    /// The user explicitly confirms this action after being warned that unsaved changes may be lost.
-    @discardableResult
-    package func restartTransportAfterFailure() -> TransportRestartDisposition {
-        let managedProcess = process
-        let disposition = Self.transportRestartDisposition(
-            managedProcessPresent: managedProcess != nil,
-            processIsRunning: managedProcess?.isRunning ?? false,
-            exitIntent: exitIntent
-        )
-        switch disposition {
-        case .terminateForRestart:
-            restartTimestamps.removeAll()
-            exitIntent = .transportRestart
-            managedProcess?.terminate()
-        case .awaitProcessTermination:
-            restartTimestamps.removeAll()
-            exitIntent = .transportRestart
-        case .startImmediately:
-            restartTimestamps.removeAll()
-            exitIntent = .restartScheduled
-            start()
-        case .awaitScheduledRestart, .rejectDuringShutdown:
-            break
-        }
-        return disposition
-    }
-
     // MARK: - Termination decision (pure, testable)
 
     /// What to do when the BEAM child process exits.
     package enum TerminationOutcome: Equatable {
+        /// Releasing an already retired child never authorizes termination or relaunch.
+        case retired
         /// Expected exit (graceful shutdown or user quit): let the app close.
         case normalExit
         /// Explicit editor restart request (`SPC q r` / `:restart`): respawn immediately without spending crash budget.
@@ -449,8 +412,7 @@ package final class BEAMProcessManager {
         recentRestartCount: Int,
         maxRestarts: Int
     ) -> TerminationOutcome {
-        if exitIntent == .appShutdown || exitIntent == .startupFailed { return .normalExit }
-        if exitIntent == .transportRestart { return .restart(delay: 0) }
+        guard exitIntent == .running else { return .retired }
         if status == restartExitCode { return .intentionalRestart }
         if status == 0 { return .normalExit }
         if recentRestartCount >= maxRestarts { return .giveUp }
@@ -499,11 +461,11 @@ package final class BEAMProcessManager {
         let message = "BEAM exited (status \(status), reason \(reason.rawValue))"
         let level: PortLogger.Level = status == 0 ? .info : .warning
 
-        if let retry = pendingStartupRetry {
+        if let retry = pendingReplacement {
             PortLogger.report(level, message, to: beamLog)
-            pendingStartupRetry = nil
+            pendingReplacement = nil
             if elapsed() < retry.deadline {
-                startStartupReplacement(inSafeMode: retry.inSafeMode, onFailure: retry.onFailure)
+                startReplacement(inSafeMode: retry.inSafeMode, onFailure: retry.onFailure)
             } else {
                 retry.onFailure(.previousCoreStopTimedOut)
             }
@@ -513,7 +475,6 @@ package final class BEAMProcessManager {
         let terminationHandled = onTermination?(status) == true
         PortLogger.report(level, message, to: beamLog)
         if terminationHandled { return }
-        if exitIntent == .startupFailed { return }
 
         // Prune old timestamps outside the restart window.
         let now = Date()
@@ -527,10 +488,9 @@ package final class BEAMProcessManager {
             maxRestarts: maxRestarts
         )
         switch outcome {
+        case .retired:
+            break
         case .normalExit:
-            if exitIntent != .appShutdown {
-                exitIntent = .running
-            }
             onNormalExit?()
 
         case .intentionalRestart:
@@ -538,7 +498,7 @@ package final class BEAMProcessManager {
             exitIntent = .restartScheduled
             PortLogger.report(.info, "Restarting BEAM at editor request", to: beamLog)
             onIntentionalRestart?()
-            start()
+            launchScheduledReplacement()
 
         case .giveUp:
             exitIntent = .running
@@ -557,9 +517,17 @@ package final class BEAMProcessManager {
                 } catch {
                     return
                 }
-                guard let self, self.exitIntent == .restartScheduled else { return }
-                self.start()
+                guard !Task.isCancelled else { return }
+                self?.launchScheduledReplacement()
             }
+        }
+    }
+
+    private func launchScheduledReplacement() {
+        guard exitIntent == .restartScheduled else { return }
+        start { [weak self] _ in
+            self?.exitIntent = .transportFailed
+            self?.onCrash?()
         }
     }
 

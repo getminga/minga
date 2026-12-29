@@ -29,6 +29,8 @@ package final class EditorCoreLifecycle {
     private let closureTimeout: TimeInterval
     private let startupTimeout: TimeInterval
     private var state = State.connected
+    /// Unlike ordinary EOF, a terminal write or framing error is not a normal editor quit.
+    private var terminalFailure: String?
     private var deadlineToken: UInt64?
     private var nextDeadlineToken: UInt64 = 0
 
@@ -52,8 +54,12 @@ package final class EditorCoreLifecycle {
         self.terminateApplication = terminateApplication
     }
 
-    package var isAwaitingFirstFrame: Bool { state == .awaitingFirstFrame }
-    package var startupHasTimedOut: Bool {
+    /// Probes may re-announce the grid, but never reverse closure or commit a frame.
+    package var acceptsResetProbe: Bool {
+        state == .connected || state == .awaitingFirstFrame || state == .startupTimedOut
+    }
+
+    private var startupHasTimedOut: Bool {
         state == .startupTimedOut || state == .awaitingProcessExitDuringStartup(timedOut: true)
     }
 
@@ -67,10 +73,14 @@ package final class EditorCoreLifecycle {
     }
 
     /// Keeps the startup wait bounded even if the peer leaves both pipes open.
-    package func waitForFirstFrame(onTimeout: @escaping @MainActor @Sendable () -> Void) {
+    package func waitForFirstFrame(isReplacement: Bool = false, onTimeout: @escaping @MainActor @Sendable () -> Void) {
         guard state == .connected else { return }
         state = .awaitingFirstFrame
         scheduleDeadline(after: startupTimeout) { lifecycle in
+            if isReplacement {
+                lifecycle.failStartup(message: "The replacement editor core did not send its first frame in time.")
+                return
+            }
             lifecycle.state = .startupTimedOut
             lifecycle.quitCoordinator.startupDidFail()
             onTimeout()
@@ -110,6 +120,7 @@ package final class EditorCoreLifecycle {
     /// Stops neither final reader delivery nor a pending quit when a writer fails before EOF.
     package func transportDidFail(message: String) {
         guard state != .terminated, state != .awaitingQuitConfirmation else { return }
+        terminalFailure = terminalFailure ?? message
         waitForProcessExit(message: message)
     }
 
@@ -120,7 +131,9 @@ package final class EditorCoreLifecycle {
         if let disposition = quitCoordinator.transportDidDisconnect() {
             finishCoreTermination(disposition)
         } else if processManager != nil {
-            waitForProcessExit(message: Self.closureMessage(disconnect, otherwise: "The editor core connection closed unexpectedly."))
+            let message = Self.closureMessage(disconnect, otherwise: "The editor core connection closed unexpectedly.")
+            if case .unexpectedOutput = disconnect { terminalFailure = message }
+            waitForProcessExit(message: message)
         } else if isStarting {
             failStartup(message: Self.closureMessage(disconnect, otherwise: "The editor core connection closed before the first frame."))
         } else {
@@ -132,9 +145,9 @@ package final class EditorCoreLifecycle {
 
     /// Claims startup failures and pending quits before the process manager applies its restart policy.
     package func coreDidExit() -> Bool {
-        guard state != .terminated else { return false }
+        guard state != .terminated, state != .awaitingQuitConfirmation else { return true }
         if isStarting {
-            failStartup(message: "The editor core exited before the first frame.")
+            failStartup(message: terminalFailure ?? "The editor core exited before the first frame.")
             return true
         }
         deadlineToken = nil
@@ -142,6 +155,10 @@ package final class EditorCoreLifecycle {
         if disposition == .awaitingConfirmation {
             state = .awaitingQuitConfirmation
             awaitCoreTermination(message: "The editor core exited before it confirmed quit.")
+            return true
+        }
+        if disposition == .noPendingQuit, let terminalFailure {
+            failTransport(message: terminalFailure)
             return true
         }
         finishCoreTermination(disposition)
@@ -152,6 +169,7 @@ package final class EditorCoreLifecycle {
     package func replaceConnection() {
         deadlineToken = nil
         state = .connected
+        terminalFailure = nil
         quitCoordinator.replaceConnection()
     }
 
@@ -202,18 +220,23 @@ package final class EditorCoreLifecycle {
         presentTransportFailure(message)
     }
 
+    private func failTransport(message: String) {
+        stop()
+        processManager?.retireFailedTransport()
+        quitCoordinator.transportRecoveryDidExpire()
+        retireConnection()
+        presentTransportFailure(message)
+    }
+
     private func awaitCoreTermination(message: String) {
         scheduleDeadline(after: closureTimeout) { lifecycle in
             if lifecycle.state == .awaitingQuitConfirmation,
                let disposition = lifecycle.quitCoordinator.transportDidDisconnect() {
                 lifecycle.finishCoreTermination(disposition)
             } else if lifecycle.isStarting {
-                lifecycle.failStartup(message: message)
+                lifecycle.failStartup(message: lifecycle.terminalFailure ?? message)
             } else {
-                lifecycle.quitCoordinator.transportRecoveryDidExpire()
-                lifecycle.stop()
-                lifecycle.retireConnection()
-                lifecycle.presentTransportFailure(message)
+                lifecycle.failTransport(message: lifecycle.terminalFailure ?? message)
             }
         }
     }

@@ -73,8 +73,8 @@ struct MingaApp: App {
                 .environment(\.agentPromptSurface, appDelegate.appState.editorNSView.map { AgentPromptSurface(editor: $0) })
                 .environment(\.anatomyPartRecorder, appDelegate.anatomyPartRecorder)
                 .frame(minWidth: 160, minHeight: 80)
-                .allowsHitTesting(appDelegate.appState.hasReceivedFirstFrame)
-                .accessibilityHidden(!appDelegate.appState.hasReceivedFirstFrame)
+                .allowsHitTesting(appDelegate.appState.encoder != nil)
+                .accessibilityHidden(appDelegate.appState.encoder == nil)
                 // Disable SwiftUI's focus system so it doesn't steal
                 // first responder from the EditorNSView.
                 .focusable(false)
@@ -947,9 +947,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         disp.onFileDialogRequest = { [weak self] request in
             self?.presentFileDialog(request)
         }
-        disp.onResetProbe = { [weak self] epoch in
-            self?.handleResetProbe(epoch: epoch)
-        }
 
         // Wire the latency HUD (ticket #2215) to the recorder. The snapshot is
         // computed outside the stamp/resolve critical sections, so the HUD's
@@ -996,9 +993,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The core writes every frame status at semantic publication or rejection, never delayed until Metal presentation; this only observes it.
         disp.onTransactionResult = { [weak self] result in
             guard let self else { return }
-            if case .applied = result, self.coreConnectionIsLive {
-                self.protocolConnection?.startLogging()
-            }
             if !self.appState.hasReceivedFirstFrame,
                case .rejected(_, _, _, GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue, _) = result {
                 self.presentStartupFailure("The editor’s first frame exceeds the macOS frontend’s resource limits.", canRetry: false)
@@ -1055,15 +1049,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = delegate.applicationOpenUntitledFile?(NSApp)
     }
 
-    private func installStartupFrameCallback() {
-        // The callback is one-shot, so every new startup connection installs its own.
+    private func installStartupFrameCallback(connectionID: UInt64) {
         dispatcher?.onFirstRender = { [weak self] in
-            guard let self, let disposition = self.coreLifecycle?.firstFrameDidCommit(),
+            guard let self, self.outboundConnectionState.isCurrent(connectionID),
+                  let connection = self.protocolConnection,
+                  let disposition = self.coreLifecycle?.firstFrameDidCommit(),
                   disposition != .ignored else { return }
 
+            self.coreConnectionIsLive = true
+            self.recoveryManager?.dismissRecovery()
+            self.appState.encoder = connection.encoder
+            self.appState.gui.settingsState.sendAction = FrontendActionComposition.settingsStateHandler(encoder: connection.encoder)
+            self.editorNSView?.installConnectionEncoder(connection.encoder)
+            connection.startLogging()
+            self.acceptsOpenRequests = true
+            self.flushPendingOpenRequests()
+            self.editorNSView?.focusPolicy.firstFrameDidRender()
+
+            guard !self.appState.hasReceivedFirstFrame else { return }
             os_signpost(.end, log: startupLog, name: "AppStartup")
             recordStartupPhase("first_frame_committed")
-            self.editorNSView?.focusPolicy.firstFrameDidRender()
 #if MINGA_VISIBLE_RESPONSE
             if let editor = self.editorNSView { VisibleResponse.start(editor) }
 #endif
@@ -1072,22 +1077,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             withAnimation(.easeOut(duration: duration), completionCriteria: .removed) {
                 self.appState.startup = nil
             } completion: { [weak self] in
-                guard let editorNSView = self?.editorNSView else { return }
-                _ = editorNSView.focusPolicy.requestPresentationFocus()
+                guard let self, self.outboundConnectionState.isCurrent(connectionID) else { return }
+                _ = self.editorNSView?.focusPolicy.requestPresentationFocus()
             }
-
-            self.acceptsOpenRequests = true
-            self.flushPendingOpenRequests()
         }
     }
 
     private func startProtocolConnection(_ connection: ProtocolConnection) {
-        coreConnectionIsLive = true
-        if !appState.hasReceivedFirstFrame {
-            appState.startup = .waiting
-            installStartupFrameCallback()
-            coreLifecycle?.waitForFirstFrame { [weak self] in self?.presentStartupTimeout() }
+        let id = connection.connectionID
+        dispatcher?.onResetProbe = { [weak self] epoch in
+            self?.handleResetProbe(epoch: epoch, connectionID: id)
         }
+        installStartupFrameCallback(connectionID: id)
+        let replacingEditor = appState.hasReceivedFirstFrame
+        if !replacingEditor { appState.startup = .waiting }
+        coreLifecycle?.waitForFirstFrame(isReplacement: replacingEditor) { [weak self] in
+            self?.presentStartupTimeout()
+        }
+        editorNSView?.beginHandshake(with: connection.encoder)
         // Start only after every consumer, including the first-frame callback, is installed.
         connection.start()
         recordStartupPhase("protocol_started")
@@ -1199,14 +1206,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if coreLifecycle?.startupHasTimedOut == true || coreApprovedQuit { return .terminateNow }
-        let coreIsLive = coreConnectionIsLive
+        let coreIsLive = !coreApprovedQuit && coreConnectionIsLive
             && (beamManager.map { !$0.isShuttingDown && $0.hasLiveProcess } ?? true)
-        return ApplicationTerminationPolicy.reply(
-            coreIsLive: coreIsLive,
-            waitingForFirstFrame: coreLifecycle?.isAwaitingFirstFrame == true,
-            coordinator: applicationQuitCoordinator
-        )
+        let reply = ApplicationTerminationPolicy.reply(coreIsLive: coreIsLive, coordinator: applicationQuitCoordinator)
+        // A rejected request or an AppKit wait is not permission to stop the editor.
+        if reply == .terminateNow { beginShutdown() }
+        return reply
     }
 
 
@@ -1357,8 +1362,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// handler that triggers it returns immediately and never blocks the main
     /// actor; the alert itself is an interactive, quittable surface (#2698).
     private func presentEditorCoreStoppedRecovery() {
-        recoveryManager?.presentEditorCoreStopped { [weak self] in
-            self?.beamManager?.restartAfterRecovery()
+        recoveryManager?.presentEditorCoreStopped { [weak self] in self?.restartEditorCore() }
+    }
+
+    private func restartEditorCore() {
+        beamManager?.restartAfterRecovery { [weak self] failure in
+            self?.presentStartupProcessFailure(failure)
         }
     }
 
@@ -1380,10 +1389,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             appState.editorWindowFrame?.save(window)
         }
         cancelWorkspaceLifecycleNotifications()
-        beamManager?.beginAppShutdown()
-        coreLifecycle?.stop()
+        beginShutdown()
         retireProtocolConnection()
         beamManager?.abortStartup()
+    }
+
+    private func beginShutdown() {
+        beamManager?.beginAppShutdown()
+        coreLifecycle?.stop()
+        recoveryManager?.dismissRecovery()
     }
 
     /// Handles file URLs in the existing SwiftUI scene without replacing its native window.
@@ -1524,23 +1538,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             readHandle: readHandle,
             writeHandle: writeHandle
         ) else { return }
-        recoveryManager?.transportDidReconnect()
         startProtocolConnection(replacement)
         PortLogger.info("macOS GUI frontend connected (\(beamManager != nil ? "bundle" : "dev") mode)")
-
-        editorNSView?.announceReadyIfLaidOut()
 
         sendCurrentPowerThermalState(reason: "Power state after BEAM connection")
     }
 
-    private func handleResetProbe(epoch: UInt32) {
-        recoveryManager?.transportDidReconnect()
+    private func handleResetProbe(epoch: UInt32, connectionID: UInt64) {
+        guard outboundConnectionState.isCurrent(connectionID), coreLifecycle?.acceptsResetProbe == true else { return }
         dismissInputRejection()
-        coreConnectionIsLive = true
-        if !appState.hasReceivedFirstFrame {
-            appState.startup = .waiting
-            installStartupFrameCallback()
-        }
         editorNSView?.respondToResetProbe(epoch: epoch)
     }
 
@@ -1654,6 +1660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.appState.gui.settingsState.sendAction = nil
                 self.coreLifecycle?.replaceConnection()
                 self.coreConnectionIsLive = false
+                self.acceptsOpenRequests = false
             },
             isCurrent: { [weak self] candidate in
                 self?.outboundConnectionState.isCurrent(candidate) == true
@@ -1685,9 +1692,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let connection else { return nil }
         beamManager?.transferPipeOwnership()
         protocolConnection = connection
-        appState.encoder = connection.encoder
-        appState.gui.settingsState.sendAction = FrontendActionComposition.settingsStateHandler(encoder: connection.encoder)
-        editorNSView?.installConnectionEncoder(connection.encoder)
         return connection
     }
 
@@ -1737,7 +1741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ report: OutboundTransportFailureReport,
         connectionID: UInt64
     ) {
-        guard outboundConnectionState.isCurrent(connectionID) else { return }
+        guard outboundConnectionState.acceptFailure(for: connectionID) else { return }
         if let encoder { PortLogger.clearEncoder(encoder) }
         coreConnectionIsLive = false
         coreLifecycle?.transportDidFail(message: report.userFacingMessage)
@@ -1760,7 +1764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dispatcher?.retireConnection()
         desktopAgentNotifications?.retireConnection()
         outboundConnectionState.retire()
-        recoveryManager?.transportDidReconnect()
+        acceptsOpenRequests = false
         dismissInputRejection()
         protocolConnection?.stop()
         protocolConnection = nil
@@ -1796,15 +1800,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentStartupProcessFailure(_ failure: BEAMProcessManager.StartupFailure) {
+        let message: String
+        let canRetry: Bool
         switch failure {
         case .missingRelease:
-            presentStartupFailure("The bundled editor core is missing. Reinstall Minga and launch it again.", canRetry: false)
+            message = "The bundled editor core is missing. Reinstall Minga and launch it again."
+            canRetry = false
         case .missingDevelopmentProfile:
-            presentStartupFailure("A Debug app cannot start its bundled editor core without an isolated development profile. Quit and use bin/minga-mac from the source checkout.", canRetry: false)
+            message = "A Debug app cannot start its bundled editor core without an isolated development profile. Quit and use bin/minga-mac from the source checkout."
+            canRetry = false
         case .launch(let reason):
-            presentStartupFailure("Minga could not launch the editor core. \(reason)", canRetry: true)
+            message = "Minga could not launch the editor core. \(reason)"
+            canRetry = true
         case .previousCoreStopTimedOut:
-            presentStartupFailure("Minga could not confirm that the previous editor core stopped in time. No replacement was started.", canRetry: false)
+            message = "Minga could not confirm that the previous editor core stopped in time. No replacement was started."
+            canRetry = appState.hasReceivedFirstFrame
+        }
+        if appState.hasReceivedFirstFrame {
+            presentTerminalTransportFailure(message: message, canRetry: canRetry)
+        } else {
+            presentStartupFailure(message, canRetry: canRetry)
         }
     }
 
@@ -1820,7 +1835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appState.startup = .slow(canRetry: beamManager != nil)
     }
 
-    private func presentTerminalTransportFailure(message: String) {
+    private func presentTerminalTransportFailure(message: String, canRetry: Bool = true) {
         guard appState.hasReceivedFirstFrame else {
             if case .failed(_, false) = appState.startup { return }
             let detail = beamManager == nil ? message + " Quit, then relaunch Minga from your terminal." : message
@@ -1828,8 +1843,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let restart: (@MainActor () -> Void)?
-        if let manager = beamManager {
-            restart = { manager.restartTransportAfterFailure() }
+        if beamManager != nil, canRetry {
+            restart = { [weak self] in self?.restartEditorCore() }
         } else {
             restart = nil
         }
@@ -1850,10 +1865,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func presentOutboundTransportInitializationFailure(_ error: OutboundTransportInitializationError) {
         coreConnectionIsLive = false
         applicationQuitCoordinator?.transportRecoveryDidExpire()
-        if !appState.hasReceivedFirstFrame {
-            coreLifecycle?.stop()
-            beamManager?.stopUnconnectedStartup()
-        }
+        coreLifecycle?.stop()
+        outboundConnectionState.retire()
+        beamManager?.stopUnconnectedStartup()
         presentTerminalTransportFailure(message: error.userFacingMessage)
     }
 }

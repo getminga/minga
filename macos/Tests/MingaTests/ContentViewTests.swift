@@ -2881,8 +2881,9 @@ struct ContentViewTests {
         dispatcher.replaceConnection(with: 2)
         view.invalidateConnection()
         let secondConnection = SpyEncoder()
-        view.installConnectionEncoder(secondConnection)
-        view.announceReadyIfLaidOut()
+        view.beginHandshake(with: secondConnection)
+        #expect(!view.interactionSnapshot.inputEnabled)
+        #expect(!view.encoder.send(.executeCommand(name: "quit")).wasAccepted)
 
         let ready = try #require(secondConnection.readyCalls.first)
         #expect(secondConnection.readyCalls.count == 1)
@@ -2891,7 +2892,9 @@ struct ContentViewTests {
         #expect(ready.textInset == normal.textInset)
 
         // A new BEAM that repeats the configured spacing does not re-fit the grid.
+        dispatcher.onFirstRender = { view.installConnectionEncoder(secondConnection) }
         try commitSpacedGutterFrame(dispatcher, spacing: spacing)
+        #expect(view.interactionSnapshot.inputEnabled)
         view.lineSpacingChanged(spacing)
         #expect(secondConnection.resizeCalls.isEmpty)
 
