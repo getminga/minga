@@ -288,6 +288,10 @@ defmodule Minga.Remote.Bootstrap do
 
   @doc "Formats a fail-closed error for a host whose Minga install is managed by an OS package manager."
   @spec format_package_managed_error(map()) :: String.t()
+  def format_package_managed_error(%{command: ""}) do
+    "Upgrade Minga with the host's package manager and restart the headless service."
+  end
+
   def format_package_managed_error(%{package: :desktop, command: command}) do
     "this remote host has the desktop Minga package installed; keep managing it with your package manager instead of a remote tarball. Upgrade with: #{command}"
   end

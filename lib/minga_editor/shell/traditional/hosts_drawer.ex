@@ -385,8 +385,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
           version,
           local_version,
           active_tasks,
-          package_managed?,
-          package_kind
+          package_info
         ),
       meta: meta,
       actions: row_actions(status, connected?, package_managed?, upgrade_command)
@@ -419,10 +418,13 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
           String.t() | nil,
           String.t() | nil,
           non_neg_integer(),
-          boolean(),
-          :desktop | :headless | nil
+          Feedback.remote_package_info() | nil
         ) :: String.t()
-  defp row_subtitle(remote_node, version, local_version, active_tasks, pkg?, package_kind) do
+  defp row_subtitle(remote_node, _version, _local_version, _active_tasks, %{command: ""} = info) do
+    "#{remote_node} · #{Minga.Remote.Bootstrap.format_package_managed_error(info)}"
+  end
+
+  defp row_subtitle(remote_node, version, local_version, active_tasks, package_info) do
     node_str = Atom.to_string(remote_node)
 
     version_part =
@@ -445,10 +447,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       end
 
     package_part =
-      case {pkg?, package_kind} do
-        {true, :desktop} -> "desktop pkg"
-        {true, _headless} -> "pkg"
-        {false, _} -> nil
+      case package_info do
+        %{package: :desktop} -> "desktop pkg"
+        %{} -> "pkg"
+        nil -> nil
       end
 
     [node_str, version_part, tasks_part, package_part]

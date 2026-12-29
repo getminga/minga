@@ -97,7 +97,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
              label: "old-box",
              meta: %{status: :upgrade_required}
            }) == [
-             {"Show terminal upgrade command", :show_upgrade_command}
+             {"Show upgrade instructions", :show_upgrade_instructions}
            ]
   end
 
@@ -148,6 +148,29 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
       drawer = MingaEditor.Shell.Traditional.HostsDrawer.snapshot(1, nodes, state.feedback)
       assert [%{upgrade_command: ^command}] = drawer.rows
     end
+  end
+
+  test "an unrecognized package manager offers instructions but no terminal command" do
+    state = Call.state(start_editor("hello").editor)
+    status = %{version: Minga.version(), install_kind: :package_manager, package_manager: nil}
+
+    state =
+      MingaEditor.Remote.HostDrift.apply_remote_status(state, "studio", status,
+        remote_node: :old@lan
+      )
+
+    nodes = [{"studio", :old@lan, :upgrade_required}]
+    [_local, item] = RemoteServerSource.candidates(picker_context(state, %{nodes: nodes}))
+    [{_, action}] = RemoteServerSource.actions(item)
+    shown = RemoteServerSource.on_action(action, item, state)
+    advice = shown.shell_runtime.state.notice.message
+    assert advice =~ "package manager"
+    assert advice =~ "restart"
+    refute advice =~ "minga remote upgrade"
+
+    drawer = MingaEditor.Shell.Traditional.HostsDrawer.snapshot(1, nodes, state.feedback)
+    assert [%{upgrade_command: nil, actions: [], subtitle: subtitle}] = drawer.rows
+    assert subtitle =~ advice
   end
 
   test "on_action(:upgrade, ...) schedules upgrade and avoids duplicate concurrent runs" do

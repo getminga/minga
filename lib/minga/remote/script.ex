@@ -284,17 +284,9 @@ defmodule Minga.Remote.Script do
       "id_like" => Map.get(probe, :os_id_like) || ""
     }
 
-    fallback_cmd =
-      if os == "macos" do
-        "Update Minga via your package manager and restart com.minga.headless"
-      else
-        "Update #{if(package_kind == :desktop, do: "minga", else: "minga-headless")} via your package manager && systemctl --user restart minga-headless.service"
-      end
-
     %{
       package: package_kind,
-      command:
-        UpdateCheck.remote_package_upgrade_command(os, os_release, package_kind) || fallback_cmd,
+      command: UpdateCheck.remote_package_upgrade_command(os, os_release, package_kind) || "",
       remove_command: UpdateCheck.package_remove_command(os, os_release, package_kind),
       os: os
     }

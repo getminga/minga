@@ -454,6 +454,13 @@ defmodule Minga.Remote.SetupUpgradeTest do
                  ssh_fun: ssh_for.(desktop_probe)
                )
 
+      unknown = String.replace(headless_probe, "os_id=fedora", "os_id=unrecognized")
+
+      assert {:error, {:package_managed_host, %{command: ""} = unknown_info}} =
+               Bootstrap.upgrade("devbox", config_path: config_path, ssh_fun: ssh_for.(unknown))
+
+      assert Bootstrap.format_package_managed_error(unknown_info) =~ "package manager and restart"
+
       assert desktop_info.command ==
                "sudo dnf upgrade minga && systemctl --user restart minga-headless.service"
 

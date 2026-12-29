@@ -79,8 +79,17 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   def on_select(%Item{id: {:remote, name}, meta: %{status: :upgrade_required, node: node}}, state) do
     package = Feedback.remote_package_managed(state.feedback, name, node)
-    command = HostDrift.terminal_upgrade_command(name, package)
-    NoticeWorkflow.publish(state, "Run in a terminal: #{command}")
+
+    case HostDrift.terminal_upgrade_command(name, package) do
+      nil ->
+        NoticeWorkflow.publish(
+          state,
+          Minga.Remote.Bootstrap.format_package_managed_error(package)
+        )
+
+      command ->
+        NoticeWorkflow.publish(state, "Run in a terminal: #{command}")
+    end
   end
 
   def on_select(%Item{id: {:remote, server_name}}, state) do
@@ -108,7 +117,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   def actions(%Item{id: :local}), do: [{"Start agent session", :start_agent}]
 
   def actions(%Item{id: {:remote, _server_name}, meta: %{status: :upgrade_required}}) do
-    [{"Show terminal upgrade command", :show_upgrade_command}]
+    [{"Show upgrade instructions", :show_upgrade_instructions}]
   end
 
   def actions(%Item{id: {:remote, _server_name}}) do
