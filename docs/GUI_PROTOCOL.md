@@ -1577,7 +1577,7 @@ macOS draws the newest three cards at the bottom right (docs/design/anatomy.md, 
 
 The frontend sends user interactions with native chrome back to the BEAM using the `gui_action` opcode (0x07). This opcode lives in the input event range, not the GUI chrome range.
 
-The [blame column](#blame-column) uses `surface_action` (`0x89`) with pane-scoped surface `197`. Unlike a constant singleton offer, its offer names the actual column publication.
+The blame column in `gui_gutter` uses `surface_action` (`0x89`) with pane-scoped surface `197`. Unlike a constant singleton offer, its offer names the actual column publication.
 
 ```
 opcode(1) + action_type(1) + payload...
