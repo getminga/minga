@@ -104,10 +104,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       withdrawal_keys: withdrawal_keys(rows, Keyword.get(opts, :withdrawal_keys, %{})),
       sources: nodes,
       conversation: conversation,
-      filter_offer: filter_offer,
+      filter_offer: if(all_rows != [], do: filter_offer),
       filter: filter,
       query: query,
-      query_active?: query_active?,
+      query_active?: all_rows != [] and query_active?,
       selected: selected,
       all_rows: all_rows,
       rows: rows
@@ -226,6 +226,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   @doc "Activates or deactivates keyboard focus on the query filter input."
   @spec set_query_active(t(), pos_integer(), boolean()) :: t()
+  def set_query_active(%__MODULE__{all_rows: []} = drawer, _offer, true), do: drawer
+
   def set_query_active(drawer, offer, active),
     do: refilter(drawer, GroupedDrawer.set_query_active(drawer, offer, active))
 
@@ -241,6 +243,15 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @doc "Selects the visible row matching `row_id`."
   @spec select_id(t(), pos_integer()) :: t()
   def select_id(%__MODULE__{} = drawer, row_id), do: GroupedDrawer.select_id(drawer, row_id)
+
+  @doc "The shortcut for a connection verb, before the wire action is bound to its grant."
+  @spec connection_key(String.t()) :: non_neg_integer() | nil
+  def connection_key("connect_host"), do: ?c
+  def connection_key("connect_session"), do: ?c
+  def connection_key("cancel_host"), do: ?p
+  def connection_key("retry_host"), do: ?r
+  def connection_key("disconnect_host"), do: ?d
+  def connection_key(_), do: nil
 
   @doc "Returns the wire row ID of the currently selected entry, or 0 when empty."
   @spec selected_id(t()) :: non_neg_integer()
@@ -311,7 +322,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
         :disconnected -> {:waiting, :muted, "Offline", {"Connect", "connect_host"}}
         :connecting -> {:working, :muted, "Connecting", {"Cancel", "cancel_host"}}
         :reconnecting -> {:working, :muted, "Reconnecting", {"Cancel", "cancel_host"}}
-        :failed -> {:failed, :error, error_message(error), {"Retry", "retry_host"}}
+        :failed -> {:failed, :error, "Failed · #{error_message(error)}", {"Retry", "retry_host"}}
       end
 
     %{
@@ -410,8 +421,11 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   defp row_presentation(:upgrade_required, _pkg?), do: {:failed, :error, true, "upgrade required"}
   defp row_presentation(:upgrading, _pkg?), do: {:working, :muted, true, "upgrading..."}
   defp row_presentation(:lagging, _pkg?), do: {:warning, :warning, true, "update available"}
-  defp row_presentation(:connected, true), do: {:done, :success, false, "package-managed"}
-  defp row_presentation(:connected, false), do: {:done, :success, false, "connected"}
+
+  defp row_presentation(:connected, true),
+    do: {:done, :success, false, "Online · package-managed"}
+
+  defp row_presentation(:connected, false), do: {:done, :success, false, "Online"}
 
   @spec row_subtitle(
           node(),

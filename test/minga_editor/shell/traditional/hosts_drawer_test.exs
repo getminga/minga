@@ -78,27 +78,34 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     list = StructuredListBuilder.build_hosts(drawer, true)
     assert list.surface_id == :install_output
     assert Bitwise.band(list.flags, StructuredList.flag_contiguous_ids()) == 0
-    assert list.title == "Hosts"
+    assert list.title == "Remote Hosts"
     assert list.subtitle == "2 upgrade required · 1 connected"
     assert list.status == :error
     assert list.status_label == "2 upgrade required"
 
-    assert Enum.map(list.controls, & &1.action_id) == [
-             "filter_all",
-             "filter_upgrade_required",
-             "filter_connected",
-             "set_query",
-             "refresh_hosts",
-             "close"
-           ]
+    assert Enum.map(list.controls, & &1.action_id) == ["focus_query", "refresh_hosts", "close"]
+    assert Enum.map(list.rows, & &1.title) == ["basement", "devbox", "studio"]
+  end
 
-    assert Enum.map(list.rows, & &1.title) == [
-             "Upgrade Required",
-             "basement",
-             "devbox",
-             "Connected",
-             "studio"
-           ]
+  test "moving between live hosts advertises the selected grant's actual shortcut" do
+    {_, a, b} = connected_hosts()
+
+    for {status, key, label, summary} <- [
+          {:disconnected, "c", "Connect", "Offline"},
+          {:connecting, "p", "Cancel", "Connecting"},
+          {:failed, "r", "Retry", "Failed · No response."},
+          {:connected, "d", "Disconnect", "Online"}
+        ] do
+      destination = %{b | status: status, error: :timeout}
+      drawer = HostsDrawer.snapshot(1, [a, destination], sample_feedback(), selected: b.name)
+      list = StructuredListBuilder.build_hosts(drawer, true)
+      assert [%{key: "j/k"}, %{key: ^key, label: ^label}] = list.hints
+      row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert row.title == b.name
+      assert row.subtitle == Atom.to_string(b.node)
+      assert String.starts_with?(row.meta, summary)
+      assert [%{key: ^key, label: ^label} | _] = row.actions
+    end
   end
 
   test "displayed Cancel withdraws only the original grant after an automatic retry reorders rows" do
@@ -192,7 +199,12 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     drawer = HostsDrawer.snapshot(1, [], sample_feedback())
     list = StructuredListBuilder.build_hosts(drawer, true)
 
-    assert list.empty != nil
+    assert list.subtitle == "0 hosts"
+    assert Enum.map(list.controls, & &1.action_id) == ["refresh_hosts", "close"]
+    assert list.hints == []
+    assert list.empty.selected == 0
+    assert [%{key: "r", label: "Retry"}] = list.empty.actions
+    refute HostsDrawer.set_query_active(drawer, 2, true).query_active?
     assert list.empty.title == "No remote hosts configured."
     assert list.empty.why =~ "minga remote setup user@host"
   end
@@ -202,8 +214,26 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     state = open_drawer(ctx)
     offer = HostsDrawerWorkflow.shown(state).offer
 
+    editing = GuiActionHandler.dispatch(state, {:surface_action, 3, offer, "focus_query", 0})
+    active = HostsDrawerWorkflow.shown(editing)
+    assert active.query_active?
+    list = StructuredListBuilder.build_hosts(active, true)
+    assert list.hints == []
+
+    assert Enum.map(list.controls, & &1.action_id) == [
+             "filter_all",
+             "filter_upgrade_required",
+             "filter_connected",
+             "set_query",
+             "refresh_hosts",
+             "close"
+           ]
+
     filtered =
-      GuiActionHandler.dispatch(state, {:surface_action, 3, offer, "filter_connected", 0})
+      GuiActionHandler.dispatch(
+        editing,
+        {:surface_action, 3, active.offer, "filter_connected", 0}
+      )
 
     assert Enum.map(HostsDrawerWorkflow.shown(filtered).rows, & &1.name) == ["studio"]
 

@@ -349,6 +349,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     do: set_filter(state, :upgrade_required)
 
   defp dispatch_click(state, "filter_connected", 0), do: set_filter(state, :connected)
+  defp dispatch_click(state, "focus_query", 0), do: focus_query(state)
   defp dispatch_click(state, "finish_filter", 0), do: finish_filter(state)
   defp dispatch_click(state, "clear_filter", 0), do: clear_filter(state)
   defp dispatch_click(state, "refresh_hosts", 0), do: refresh(state)
@@ -383,14 +384,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   defp dispatch_click(state, _unknown, _row_id), do: state
 
-  @connection_keys %{
-    "connect_host" => ?c,
-    "connect_session" => ?c,
-    "cancel_host" => ?p,
-    "retry_host" => ?r,
-    "disconnect_host" => ?d
-  }
-
   @spec connection_key(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def connection_key(state, key) do
     case target_entry(state, 0) do
@@ -406,7 +399,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   end
 
   defp run_key(state, row, key) do
-    case Enum.find(row.actions, fn {_, id} -> @connection_keys[id] == key end) do
+    case Enum.find(row.actions, fn {_, id} -> HostsDrawer.connection_key(id) == key end) do
       {_, id} -> connection_action(state, row, id)
       nil -> state
     end

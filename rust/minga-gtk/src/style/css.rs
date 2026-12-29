@@ -1366,6 +1366,15 @@ fn agent_conversation() -> String {
 .minga-agent-chat button.minga-agent-remedy-btn:disabled {{ background-color: alpha(@minga_text, 0.08); border-color: alpha(@minga_border, 0.30); color: @minga_text_muted; }}
 .minga-agent-chat button.minga-agent-remedy-btn:backdrop {{ background-color: alpha(@minga_text, 0.08); border-color: alpha(@minga_border, 0.30); color: @minga_text_muted; }}
 .minga-agent-remedy-hint {{ font-size: {small}px; font-family: monospace; color: @minga_text_muted; }}
+.minga-agent-chat .minga-disconnected .minga-agent-lifecycle-reason,
+.minga-agent-chat .minga-disconnected .minga-agent-remedy-hint {{ color: @minga_text; }}
+.minga-agent-chat .minga-disconnected button.minga-agent-remedy-btn:not(:disabled) {{
+  background-color: alpha(@minga_focus, 0.08);
+  color: @minga_text;
+}}
+.minga-agent-chat .minga-disconnected button.minga-agent-remedy-btn:not(:disabled):hover {{
+  background-color: alpha(@minga_focus, 0.14);
+}}
 
 .minga-agent-transcript-list {{ padding: {lg}px 0 {xl}px 0; }}
 .minga-agent-turn-you {{
@@ -3005,6 +3014,17 @@ button.minga-structured-list-footer-pill:hover {{ background-color: alpha(@minga
 .minga-structured-list-empty {{ padding: {lg}px {xl}px; }}
 .minga-structured-list-empty-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-structured-list-empty-why {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-structured-list-setup button.minga-structured-list-row {{
+  min-height: {pill_height}px;
+  margin-top: {setup_gap}px;
+  padding: 0 {md}px;
+  color: @minga_text;
+}}
+.minga-structured-list-setup button.minga-structured-list-row.minga-structured-list-selected {{
+  background-color: alpha(@minga_focus, 0.12);
+  box-shadow: inset {edge}px 0 @minga_focus;
+}}
+.minga-structured-list-setup .minga-structured-list-key {{ min-width: {xl}px; color: @minga_text; }}
 .minga-structured-list-sidebar {{
     background-color: @minga_surface_bar;
     box-shadow: inset -{pixel}px 0 @minga_border;
@@ -3074,6 +3094,21 @@ button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_
     background-color: alpha(@minga_failure, 0.16);
 }}
 .minga-structured-list-inline-key {{ font-family: monospace; font-size: {small}px; font-weight: 600; color: @minga_text_muted; }}
+.minga-structured-list-inline-hint,
+.minga-structured-list-inline-hint .minga-structured-list-key,
+.minga-structured-list-keyed .minga-structured-list-row-subtitle,
+.minga-structured-list-keyed .minga-structured-list-meta,
+.minga-structured-list-keyed .minga-structured-list-inline-key {{ color: @minga_text; }}
+.minga-structured-list-keyed button.minga-structured-list-row-action:not(:disabled) {{
+  color: @minga_text;
+  background-color: alpha(@minga_focus, 0.08);
+  border-color: alpha(@minga_focus, 0.36);
+  font-size: {body}px;
+  padding: 0 {md}px;
+}}
+.minga-structured-list-keyed button.minga-structured-list-row-action:not(:disabled):hover {{
+  background-color: alpha(@minga_focus, 0.14);
+}}
 .minga-structured-list-codebox {{
     background-color: shade(@minga_surface_bar, 0.94);
     border-radius: {radius_md}px;
@@ -3124,6 +3159,7 @@ button.minga-structured-list-banner {{
         edge = drawer::SELECTION_EDGE_WIDTH_PX,
         icon_width = drawer::ICON_WIDTH_PX,
         pill_height = drawer::PILL_HEIGHT_PX,
+        setup_gap = spacing::XXL - drawer::ROW_GAP_PX,
         pill_side = drawer::PILL_SIDE_PX,
         pill_radius = radius::MD,
         sm_radius = radius::SM,
