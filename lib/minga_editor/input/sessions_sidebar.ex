@@ -9,6 +9,7 @@ defmodule MingaEditor.Input.SessionsSidebar do
 
   alias Minga.Editing
   alias Minga.Keymap
+  alias MingaEditor.Extension.Sidebar.Dispatch
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
@@ -60,53 +61,78 @@ defmodule MingaEditor.Input.SessionsSidebar do
   @spec handle_filter_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           Input.Handler.result()
   defp handle_filter_key(state, 27, 0),
-    do: {:handled, SessionsSidebarWorkflow.clear_filter(state)}
+    do: {:handled, filter_action(state, "clear_filter", &SessionsSidebarWorkflow.clear_filter/1)}
 
   defp handle_filter_key(state, 13, 0),
-    do: {:handled, SessionsSidebarWorkflow.finish_filter(state)}
+    do:
+      {:handled, filter_action(state, "finish_filter", &SessionsSidebarWorkflow.finish_filter/1)}
 
   defp handle_filter_key(state, cp, 0) when cp in [@arrow_down, @arrow_down_mac, 10, 14],
-    do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, 1)}
+    do:
+      {:handled,
+       filter_action(state, "select_next", &SessionsSidebarWorkflow.move_while_filtering(&1, 1))}
 
   defp handle_filter_key(state, cp, 0) when cp in [@arrow_up, @arrow_up_mac, 11, 16],
-    do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, -1)}
+    do:
+      {:handled,
+       filter_action(state, "select_prev", &SessionsSidebarWorkflow.move_while_filtering(&1, -1))}
 
   defp handle_filter_key(state, cp, mods) when cp in [?j, ?n] do
     if mods == Input.mod_ctrl(),
-      do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, 1)},
+      do:
+        {:handled,
+         filter_action(state, "select_next", &SessionsSidebarWorkflow.move_while_filtering(&1, 1))},
       else: handle_printable_filter_key(state, cp, mods)
   end
 
   defp handle_filter_key(state, cp, mods) when cp in [?k, ?p] do
     if mods == Input.mod_ctrl(),
-      do: {:handled, SessionsSidebarWorkflow.move_while_filtering(state, -1)},
+      do:
+        {:handled,
+         filter_action(
+           state,
+           "select_prev",
+           &SessionsSidebarWorkflow.move_while_filtering(&1, -1)
+         )},
       else: handle_printable_filter_key(state, cp, mods)
   end
 
   defp handle_filter_key(state, cp, 0) when cp in [127, 8],
-    do: {:handled, SessionsSidebarWorkflow.backspace_filter(state)}
+    do:
+      {:handled,
+       filter_action(state, "backspace_filter", &SessionsSidebarWorkflow.backspace_filter/1)}
 
   defp handle_filter_key(state, 21, 0),
-    do: {:handled, SessionsSidebarWorkflow.clear_filter_query(state)}
+    do:
+      {:handled,
+       filter_action(state, "clear_filter_query", &SessionsSidebarWorkflow.clear_filter_query/1)}
 
   defp handle_filter_key(state, 23, 0),
-    do: {:handled, SessionsSidebarWorkflow.delete_filter_word(state)}
+    do:
+      {:handled,
+       filter_action(state, "delete_filter_word", &SessionsSidebarWorkflow.delete_filter_word/1)}
 
   defp handle_filter_key(state, ?w, mods) do
     if mods == Input.mod_ctrl(),
-      do: {:handled, SessionsSidebarWorkflow.delete_filter_word(state)},
+      do:
+        {:handled,
+         filter_action(state, "delete_filter_word", &SessionsSidebarWorkflow.delete_filter_word/1)},
       else: handle_printable_filter_key(state, ?w, mods)
   end
 
   defp handle_filter_key(state, ?., mods) do
     if mods == Input.mod_ctrl(),
-      do: {:handled, SessionsSidebarWorkflow.open_act_menu(state, :selected)},
+      do:
+        {:handled,
+         filter_action(state, "act_menu", &SessionsSidebarWorkflow.open_act_menu(&1, :selected))},
       else: handle_printable_filter_key(state, ?., mods)
   end
 
   defp handle_filter_key(state, ?u, mods) do
     if mods == Input.mod_ctrl(),
-      do: {:handled, SessionsSidebarWorkflow.clear_filter_query(state)},
+      do:
+        {:handled,
+         filter_action(state, "clear_filter_query", &SessionsSidebarWorkflow.clear_filter_query/1)},
       else: handle_printable_filter_key(state, ?u, mods)
   end
 
@@ -118,11 +144,21 @@ defmodule MingaEditor.Input.SessionsSidebar do
     non_shift_mods = Bitwise.band(mods, Bitwise.bnot(@mod_shift))
 
     if cp >= 32 and cp != 127 and non_shift_mods == 0 do
-      {:handled, SessionsSidebarWorkflow.append_filter_char(state, <<cp::utf8>>)}
+      {:handled,
+       filter_action(
+         state,
+         "insert_filter",
+         &SessionsSidebarWorkflow.append_filter_char(&1, <<cp::utf8>>)
+       )}
     else
       {:handled, state}
     end
   end
+
+  @spec filter_action(EditorState.t(), String.t(), (EditorState.t() -> EditorState.t())) ::
+          EditorState.t()
+  defp filter_action(state, action, execute),
+    do: Dispatch.run(state, "sessions", action, %{origin: :keyboard}, execute)
 
   @impl true
   @spec handle_paste(EditorState.t(), String.t()) :: Input.Handler.result()

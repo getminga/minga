@@ -128,16 +128,20 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @id)
   end
 
-  for change <- [:unregistered, :replaced, :quiescing] do
+  for change <- [:unregistered, :replaced, :quiescing, :quiescing_replacement] do
     test "a #{change} sidebar selection reports unavailability without dispatching", %{
       ctx: ctx,
       source: source
     } do
+      if unquote(change) == :quiescing_replacement do
+        assert :ok = Sidebar.replace(ctx.sidebar_registry, "sessions", @id)
+      end
+
       send_keys_sync(ctx, "<SPC>os")
       {generation, activation_id, _item} = offered_outline(ctx, source)
 
       case unquote(change) do
-        :quiescing ->
+        quiescing when quiescing in [:quiescing, :quiescing_replacement] ->
           assert {:ok, _token} = CodeLease.quiesce_source(source)
           assert %{source: ^source} = Sidebar.get(ctx.sidebar_registry, @id)
 

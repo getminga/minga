@@ -67,6 +67,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @type index :: %{
           entries: [row_entry()],
+          sessions: [row_entry()],
           by_key: %{String.t() => row_entry()},
           by_id: %{pos_integer() => row_entry()},
           selectable_keys: [String.t()],
@@ -298,6 +299,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     %{
       entries: entries,
+      sessions: all_sessions,
       by_key: Map.new(entries, &{&1.key, &1}),
       by_id: Map.new(entries, &{&1.row_id, &1}),
       selectable_keys: selectable_keys,
@@ -1470,14 +1472,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp format_turns(1), do: "1 turn"
   defp format_turns(count), do: "#{count} turns"
 
+  @doc "Returns the display label derived only from the session state."
   @spec state_label(state_kind()) :: String.t()
-  defp state_label(:needs_you), do: "Needs you"
-  defp state_label(:working), do: "Working…"
-  defp state_label(:failed), do: "Failed"
-  defp state_label(:waiting), do: "Waiting"
-  defp state_label(:stopped), do: "Stopped"
-  defp state_label(:done), do: "Done"
-  defp state_label(:idle), do: "Saved"
+  def state_label(:needs_you), do: "Needs you"
+  def state_label(:working), do: "Working…"
+  def state_label(:failed), do: "Failed"
+  def state_label(:waiting), do: "Waiting"
+  def state_label(:stopped), do: "Stopped"
+  def state_label(:done), do: "Done"
+  def state_label(:idle), do: "Saved"
 
   @spec approval_offer(PendingApproval.t() | nil) :: non_neg_integer()
   defp approval_offer(%PendingApproval{offer: offer}) when is_integer(offer), do: offer

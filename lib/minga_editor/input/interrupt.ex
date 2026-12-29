@@ -167,9 +167,7 @@ defmodule MingaEditor.Input.Interrupt do
   defp maybe_blur_drawer(state), do: state
 
   defp maybe_blur_sessions_sidebar(%EditorState{} = state) do
-    if SessionsSidebarWorkflow.focused?(state),
-      do: SessionsSidebarWorkflow.release(state),
-      else: state
+    SessionsSidebarWorkflow.release(state)
   end
 
   defp maybe_blur_agent_prompt(

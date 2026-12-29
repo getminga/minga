@@ -68,12 +68,15 @@ defmodule Minga.Config.Advice do
   @typedoc "Advice phase."
   @type phase :: :before | :after | :around | :override
 
+  @type key :: atom() | {:sidebar, String.t(), String.t()}
+
   @typedoc "Before/after/override advice: transforms editor state."
   @type state_fun :: (map() -> map())
 
   @typedoc "Around advice: receives the execute function and state."
   @type around_fun :: (state_fun(), map() -> map())
   @type completion :: (map(), state_fun() -> map())
+  @type action_around_fun :: (state_fun(), map(), map() -> map())
   @type completion_around_fun :: (state_fun(), map(), completion() -> map())
 
   @typedoc "Explicit result of a result-returning advised invocation."
@@ -110,14 +113,17 @@ defmodule Minga.Config.Advice do
 
   Returns `:ok` or `{:error, reason}` if the phase is invalid.
   """
-  @spec register(phase(), atom(), function()) :: :ok | {:error, String.t()}
-  def register(phase, command, fun) when is_atom(phase) and is_atom(command),
+  @spec register(phase(), key(), function()) :: :ok | {:error, String.t()}
+  def register(phase, command, fun) when is_atom(phase),
     do: register(@table, phase, command, fun)
 
-  @spec register(atom(), phase(), atom(), function()) :: :ok | {:error, String.t()}
+  @spec register(atom(), phase(), key(), function()) :: :ok | {:error, String.t()}
   def register(table, phase, command, fun)
-      when is_atom(table) and is_atom(phase) and is_atom(command) do
+      when is_atom(table) and is_atom(phase) do
     cond do
+      not valid_key?(command) ->
+        {:error, "expected a command atom or {:sidebar, id, action}"}
+
       phase not in @valid_phases ->
         {:error,
          "invalid advice phase: #{inspect(phase)}. Valid phases: #{inspect(@valid_phases)}"}
@@ -142,6 +148,16 @@ defmodule Minga.Config.Advice do
     end
   end
 
+  @spec valid_key?(term()) :: boolean()
+  defp valid_key?({:sidebar, id, action}), do: is_binary(id) and is_binary(action)
+  defp valid_key?(name), do: is_atom(name)
+
+  @doc "Wraps an identified sidebar action. Three-argument around advice receives the action context."
+  @spec wrap_sidebar(atom(), key(), map(), state_fun()) :: state_fun()
+  def wrap_sidebar(table, key, context, execute) do
+    wrap_chain(table, key, execute, fn state, finish -> finish.(state) end, {:context, context})
+  end
+
   @doc """
   Wraps a command's execute function with all registered advice.
 
@@ -164,7 +180,12 @@ defmodule Minga.Config.Advice do
   @spec wrap_at_completion(atom(), state_fun(), (map(), state_fun() -> map())) :: state_fun()
   @spec wrap_at_completion(atom(), atom(), state_fun(), (map(), state_fun() -> map())) ::
           state_fun()
-  def wrap_at_completion(table \\ @table, command, execute, after_command) do
+  def wrap_at_completion(table \\ @table, command, execute, after_command),
+    do: wrap_chain(table, command, execute, after_command, :completion)
+
+  @spec wrap_chain(atom(), key(), state_fun(), completion(), :completion | {:context, map()}) ::
+          state_fun()
+  defp wrap_chain(table, command, execute, after_command, around_argument) do
     befores = lookup_oldest_first(table, :before, command)
     afters = lookup_oldest_first(table, :after, command)
     arounds = lookup_newest_first(table, :around, command)
@@ -174,7 +195,9 @@ defmodule Minga.Config.Advice do
     if befores == [] and afters == [] and arounds == [] and overrides == [] do
       execute
     else
-      core = build_core(execute, overrides, arounds, table, command, after_command)
+      core =
+        build_core(execute, overrides, arounds, table, command, after_command, around_argument)
+
       finish = finish_advice(table, command, afters, after_command)
 
       fn state ->
@@ -186,7 +209,7 @@ defmodule Minga.Config.Advice do
     end
   end
 
-  @spec finish_advice(atom(), atom(), [state_fun()], (map(), state_fun() -> map())) :: state_fun()
+  @spec finish_advice(atom(), key(), [state_fun()], (map(), state_fun() -> map())) :: state_fun()
   defp finish_advice(_table, _command, [], _after_command), do: &Function.identity/1
 
   defp finish_advice(table, command, afters, after_command),
@@ -262,12 +285,12 @@ defmodule Minga.Config.Advice do
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
-  @spec lookup_oldest_first(atom(), phase(), atom()) :: [function()]
+  @spec lookup_oldest_first(atom(), phase(), key()) :: [function()]
   defp lookup_oldest_first(table, phase, command) do
     Enum.reverse(lookup_newest_first(table, phase, command))
   end
 
-  @spec lookup_newest_first(atom(), phase(), atom()) :: [function()]
+  @spec lookup_newest_first(atom(), phase(), key()) :: [function()]
   defp lookup_newest_first(table, phase, command) do
     case :ets.lookup(table, {phase, command}) do
       [{_, funs}] -> funs
@@ -425,14 +448,14 @@ defmodule Minga.Config.Advice do
 
     Minga.Log.warning(
       :config,
-      "Advice #{phase}:#{command} returned an invalid invocation value: #{inspect(invalid)}"
+      "Advice #{phase}:#{inspect(command)} returned an invalid invocation value: #{inspect(invalid)}"
     )
   end
 
   @spec record_invocation_failure(atom(), phase(), atom(), function(), String.t()) :: :ok
   defp record_invocation_failure(table, phase, command, fun, message) do
     record_failure(table, phase, command, fun)
-    Minga.Log.warning(:config, "Advice #{phase}:#{command} failed: #{message}")
+    Minga.Log.warning(:config, "Advice #{phase}:#{inspect(command)} failed: #{message}")
   end
 
   @spec record_invocation_crash(atom(), phase(), atom(), function(), term(), term()) :: :ok
@@ -441,7 +464,7 @@ defmodule Minga.Config.Advice do
 
     Minga.Log.warning(
       :config,
-      "Advice #{phase}:#{command} crashed: #{inspect(kind)} #{inspect(reason)}"
+      "Advice #{phase}:#{inspect(command)} crashed: #{inspect(kind)} #{inspect(reason)}"
     )
   end
 
@@ -450,12 +473,13 @@ defmodule Minga.Config.Advice do
   @spec build_core(
           state_fun(),
           [state_fun()],
-          [around_fun() | completion_around_fun()],
+          [around_fun() | completion_around_fun() | action_around_fun()],
           atom(),
-          atom(),
-          completion()
+          key(),
+          completion(),
+          :completion | {:context, map()}
         ) :: state_fun()
-  defp build_core(execute, overrides, arounds, table, command, after_command) do
+  defp build_core(execute, overrides, arounds, table, command, after_command, around_argument) do
     base =
       case overrides do
         [] -> execute
@@ -464,21 +488,31 @@ defmodule Minga.Config.Advice do
 
     # Arounds nest: first registered is outermost
     Enum.reduce(arounds, base, fn around_fn, inner ->
-      wrap_around(around_fn, inner, table, command, after_command)
+      wrap_around(around_fn, inner, table, command, after_command, around_argument)
     end)
   end
 
   @spec wrap_around(
-          around_fun() | completion_around_fun(),
+          around_fun() | completion_around_fun() | action_around_fun(),
           state_fun(),
           atom(),
-          atom(),
-          completion()
+          key(),
+          completion(),
+          :completion | {:context, map()}
         ) :: state_fun()
-  defp wrap_around(around, inner, _table, _command, _after_command) when is_function(around, 2),
-    do: &around.(inner, &1)
+  defp wrap_around(around, inner, _table, _command, _after_command, _argument)
+       when is_function(around, 2),
+       do: &around.(inner, &1)
 
-  defp wrap_around(around, inner, table, command, after_command) do
+  defp wrap_around(around, inner, table, key, _after_command, {:context, context}) do
+    fn state ->
+      if cb_disabled?(table, {:cb_disabled, :around, key, around}),
+        do: inner.(state),
+        else: around.(inner, state, context)
+    end
+  end
+
+  defp wrap_around(around, inner, table, command, after_command, :completion) do
     on_completion = fn state, callback ->
       after_command.(state, &invoke_state_callback(table, :around, command, around, &1, callback))
     end
@@ -490,7 +524,7 @@ defmodule Minga.Config.Advice do
     end
   end
 
-  @spec run_chain(map(), atom(), [state_fun()], phase(), atom()) :: map()
+  @spec run_chain(map(), atom(), [state_fun()], phase(), key()) :: map()
   defp run_chain(state, _table, [], _phase, _command), do: state
 
   defp run_chain(state, table, funs, phase, command) do
@@ -510,7 +544,7 @@ defmodule Minga.Config.Advice do
 
             Minga.Log.warning(
               :config,
-              "Advice #{phase}:#{command} failed: #{Exception.message(e)}"
+              "Advice #{phase}:#{inspect(command)} failed: #{Exception.message(e)}"
             )
 
             acc
@@ -520,7 +554,7 @@ defmodule Minga.Config.Advice do
 
             Minga.Log.warning(
               :config,
-              "Advice #{phase}:#{command} crashed: #{inspect(kind)} #{inspect(reason)}"
+              "Advice #{phase}:#{inspect(command)} crashed: #{inspect(kind)} #{inspect(reason)}"
             )
 
             acc
@@ -537,7 +571,7 @@ defmodule Minga.Config.Advice do
     end
   end
 
-  @spec record_failure(atom(), phase(), atom(), function()) :: :ok
+  @spec record_failure(atom(), phase(), key(), function()) :: :ok
   defp record_failure(table, phase, command, fun) do
     failures_key = {:cb_failures, phase, command, fun}
 
@@ -555,14 +589,14 @@ defmodule Minga.Config.Advice do
 
       Minga.Log.warning(
         :config,
-        "Advice #{phase}:#{command} disabled after #{count} consecutive failures#{source}"
+        "Advice #{phase}:#{inspect(command)} disabled after #{count} consecutive failures#{source}"
       )
     end
 
     :ok
   end
 
-  @spec reset_failures(atom(), phase(), atom(), function()) :: :ok
+  @spec reset_failures(atom(), phase(), key(), function()) :: :ok
   defp reset_failures(table, phase, command, fun) do
     failures_key = {:cb_failures, phase, command, fun}
 
@@ -594,18 +628,22 @@ defmodule Minga.Config.Advice do
     end
   end
 
-  @spec run_core(map(), (map() -> map()), atom()) :: map()
+  @spec run_core(map(), (map() -> map()), key()) :: map()
   defp run_core(state, core, command) do
     core.(state)
   rescue
     e ->
-      Minga.Log.warning(:config, "Advice core for #{command} failed: #{Exception.message(e)}")
+      Minga.Log.warning(
+        :config,
+        "Advice core for #{inspect(command)} failed: #{Exception.message(e)}"
+      )
+
       state
   catch
     kind, reason ->
       Minga.Log.warning(
         :config,
-        "Advice core for #{command} crashed: #{inspect(kind)} #{inspect(reason)}"
+        "Advice core for #{inspect(command)} crashed: #{inspect(kind)} #{inspect(reason)}"
       )
 
       state
