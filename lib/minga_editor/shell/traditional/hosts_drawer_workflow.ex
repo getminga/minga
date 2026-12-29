@@ -240,9 +240,9 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     end
   end
 
-  @doc "Activates the primary action for the selected row (or `row_id`), or clears an empty filter."
-  @spec activate(EditorState.t(), non_neg_integer()) :: EditorState.t()
-  def activate(%EditorState{} = state, row_id \\ 0) do
+  @doc "Runs the selected row's first offered action, or the action shown for an empty list."
+  @spec activate(EditorState.t()) :: EditorState.t()
+  def activate(%EditorState{} = state) do
     case shown(state) do
       %HostsDrawer{rows: [], query: q} when q != "" ->
         clear_filter(state)
@@ -253,8 +253,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
       %HostsDrawer{rows: []} ->
         refresh(state)
 
-      %HostsDrawer{} ->
-        activate_entry(state, target_entry(state, row_id), row_id)
+      %HostsDrawer{} = drawer ->
+        activate_entry(state, HostsDrawer.selected_entry(drawer))
 
       nil ->
         state
@@ -296,23 +296,14 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
-  @spec activate_entry(EditorState.t(), HostsDrawer.row_entry() | nil, non_neg_integer()) ::
-          EditorState.t()
-  defp activate_entry(state, nil, _row_id), do: state
-
-  defp activate_entry(state, %{actions: [{_, id} | _]} = row, _)
-       when id in ["connect_host", "connect_session"],
-       do: connect(state, row)
-
-  defp activate_entry(state, %{actions: actions}, row_id) do
-    cond do
-      GroupedDrawer.has_action?(actions, "copy_upgrade_cmd") -> copy_upgrade_cmd(state, row_id)
-      GroupedDrawer.has_action?(actions, "upgrade_host") -> upgrade_host(state, row_id)
-      GroupedDrawer.has_action?(actions, "start_agent") -> start_agent(state, row_id)
-      GroupedDrawer.has_action?(actions, "open_messages") -> open_messages(state, row_id)
-      true -> state
-    end
+  @spec activate_entry(EditorState.t(), HostsDrawer.row_entry() | nil) :: EditorState.t()
+  defp activate_entry(state, %{actions: [{_, id} | _]} = row) do
+    if HostsDrawer.connection_key(id),
+      do: connection_action(state, row, id),
+      else: dispatch_click(state, id, row.id)
   end
+
+  defp activate_entry(state, _), do: state
 
   @spec dispatch_if_allowed(
           EditorState.t(),
@@ -335,6 +326,32 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
     state
   end
+
+  defp dispatch_if_allowed(state, %HostsDrawer{offer: offer} = drawer, offer, "visit", row_id)
+       when row_id > 0 do
+    case HostsDrawer.select_id(drawer, row_id) do
+      nil ->
+        state
+
+      selected ->
+        focus(state, HostsDrawer.set_query_active(selected, GroupedDrawer.next_offer(), false))
+    end
+  end
+
+  defp dispatch_if_allowed(
+         state,
+         %HostsDrawer{
+           offer: offer,
+           all_rows: [_ | _],
+           filter: :all,
+           query: "",
+           query_active?: false
+         } = drawer,
+         offer,
+         "focus_query",
+         0
+       ),
+       do: focus(state, HostsDrawer.set_query_active(drawer, GroupedDrawer.next_offer(), true))
 
   defp dispatch_if_allowed(state, %HostsDrawer{offer: offer}, offer, action_id, row_id),
     do: dispatch_click(state, action_id, row_id)
@@ -375,21 +392,14 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   defp dispatch_click(state, "open_messages", row_id), do: open_messages(state, row_id)
   defp dispatch_click(state, "start_agent", row_id), do: start_agent(state, row_id)
 
-  defp dispatch_click(state, "visit", row_id) when row_id > 0 do
-    state
-    |> change_shown(&HostsDrawer.select_id(&1, row_id))
-    |> activate(row_id)
-  end
-
   defp dispatch_click(state, _unknown, _row_id), do: state
 
-  @connection_keys %{
-    "connect_host" => ?c,
-    "connect_session" => ?c,
-    "cancel_host" => ?p,
-    "retry_host" => ?r,
-    "disconnect_host" => ?d
-  }
+  @spec focus(EditorState.t(), HostsDrawer.t()) :: EditorState.t()
+  defp focus(state, drawer) do
+    update(state, fn shell ->
+      shell |> TraditionalState.focus_drawer() |> TraditionalState.update_hosts_drawer(drawer)
+    end)
+  end
 
   @spec connection_key(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def connection_key(state, key) do
@@ -406,7 +416,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   end
 
   defp run_key(state, row, key) do
-    case Enum.find(row.actions, fn {_, id} -> @connection_keys[id] == key end) do
+    case Enum.find(row.actions, fn {_, id} -> HostsDrawer.connection_key(id) == key end) do
       {_, id} -> connection_action(state, row, id)
       nil -> state
     end

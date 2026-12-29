@@ -25,6 +25,9 @@ defmodule MingaEditor.Input.HostsDrawer do
         %HostsDrawer{query_active?: true} ->
           dispatch_query(state, cp, mods)
 
+        %HostsDrawer{query: query} when query != "" and cp == 27 and mods == 0 ->
+          {:handled, Drawer.clear_filter(state)}
+
         _drawer ->
           mode = Editing.binding_state(state)
           dispatch(state, cp, mods, mode)

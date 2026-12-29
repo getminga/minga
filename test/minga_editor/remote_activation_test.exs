@@ -99,6 +99,10 @@ defmodule MingaEditor.RemoteActivationTest do
       assert_receive :read_registry
       assert [%{node: :"build@remote.example"}] = first.rows
       refute_received {:dial, _}
+      [offered] = first.rows
+      send_gui_action_sync(editor, {:surface_action, 3, first.offer, "visit", offered.id})
+      assert HostsDrawerWorkflow.shown(Minga.Test.Call.state(editor.editor)).selected == "build"
+      refute_received {:dial, _}
       send_keys_sync(editor, "q")
       send_keys_sync(editor, "c")
       current = wait_for_drawer(editor)

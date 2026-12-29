@@ -22,6 +22,9 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
 
   defp sample_feedback, do: %Feedback{}
 
+  defp blur(state),
+    do: %{state | shell_runtime: MingaEditor.Shell.Runtime.blur_drawer(state.shell_runtime)}
+
   defp populated_feedback do
     sample_feedback()
     |> Feedback.report_remote_upgrade_required("basement", :version_mismatch)
@@ -78,27 +81,85 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     list = StructuredListBuilder.build_hosts(drawer, true)
     assert list.surface_id == :install_output
     assert Bitwise.band(list.flags, StructuredList.flag_contiguous_ids()) == 0
-    assert list.title == "Hosts"
+    assert list.title == "Remote Hosts"
     assert list.subtitle == "2 upgrade required · 1 connected"
     assert list.status == :error
     assert list.status_label == "2 upgrade required"
 
-    assert Enum.map(list.controls, & &1.action_id) == [
-             "filter_all",
-             "filter_upgrade_required",
-             "filter_connected",
-             "set_query",
-             "refresh_hosts",
-             "close"
-           ]
+    assert Enum.map(list.controls, & &1.action_id) == ["focus_query", "refresh_hosts", "close"]
+    assert Enum.map(list.rows, & &1.title) == ["basement", "devbox", "studio"]
+  end
 
-    assert Enum.map(list.rows, & &1.title) == [
-             "Upgrade Required",
-             "basement",
-             "devbox",
-             "Connected",
-             "studio"
-           ]
+  test "moving between live hosts advertises the selected grant's actual shortcut" do
+    {_, a, b} = connected_hosts()
+
+    for {status, key, label, summary} <- [
+          {:disconnected, "c", "Connect", "Offline"},
+          {:connecting, "p", "Cancel", "Connecting"},
+          {:failed, "r", "Retry", "Failed · No response."},
+          {:connected, "d", "Disconnect", "Online"}
+        ] do
+      destination = %{b | status: status, error: :timeout}
+      drawer = HostsDrawer.snapshot(1, [a, destination], sample_feedback(), selected: b.name)
+      list = StructuredListBuilder.build_hosts(drawer, true)
+      assert [%{key: "j/k"}, %{key: ^key, label: ^label}] = list.hints
+      row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert row.title == b.name
+      assert row.subtitle == Atom.to_string(b.node)
+      assert String.starts_with?(row.meta, summary)
+      assert [%{key: ^key, label: ^label} | _] = row.actions
+      assert StructuredListBuilder.build_hosts(drawer, false).hints == []
+    end
+  end
+
+  test "a row click selects without dialing, then Return connects, retries and cancels the selected host" do
+    caller = self()
+
+    manager =
+      drawer_manager(fn node ->
+        send(caller, {:dial, node, self()})
+
+        receive do
+          :fail -> false
+        end
+      end)
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [a, b]}}
+    ctx = start_editor("source", connection_manager: manager)
+    state = ctx |> open_drawer([a, b], sample_feedback()) |> blur()
+    refute HostsDrawerWorkflow.focused?(state)
+    {:surface_action, 3, offer, "connect_host", row_id} = displayed_action(state, "b", "Connect")
+    selected = GuiActionHandler.dispatch(state, {:surface_action, 3, offer, "visit", row_id})
+    assert HostsDrawerWorkflow.focused?(selected)
+    assert HostsDrawerWorkflow.shown(selected).selected == "b"
+    ConnectionManager.lookup(:after_click, manager)
+    assert_receive {:remote_hosts, :after_click, {:ok, [^a, ^b]}}
+    refute_received {:dial, _, _}
+
+    {:handled, _} = HostsDrawerInput.handle_key(selected, 13, 0)
+    assert_receive {:dial, :"b@drawer.test", dialer}
+    assert_receive {:remote_hosts, :changed, {:ok, [^a, %{status: :connecting}]}}
+    send(dialer, :fail)
+    assert_receive {:remote_hosts, :changed, {:ok, [^a, %{status: :failed} = failed]}}
+    retry = HostsDrawerWorkflow.receive_result(selected, :changed, {:ok, [a, failed]})
+    {:handled, _} = HostsDrawerInput.handle_key(retry, 13, 0)
+    assert_receive {:dial, :"b@drawer.test", replacement}
+    assert_receive {:remote_hosts, :changed, {:ok, [^a, %{status: :connecting} = pending]}}
+    cancel = HostsDrawerWorkflow.receive_result(retry, :changed, {:ok, [a, pending]})
+    {:handled, _} = HostsDrawerInput.handle_key(cancel, 13, 0)
+    assert_receive {:remote_hosts, :changed, {:ok, [^a, %{status: :disconnected}]}}
+    send(replacement, :fail)
+  end
+
+  test "Return on an online row disconnects only the selected host and leaves the drawer open" do
+    {manager, a, b} = connected_hosts()
+    ctx = start_editor("source", connection_manager: manager)
+    state = open_drawer(ctx, [a, b], sample_feedback())
+    {:handled, after_return} = HostsDrawerInput.handle_key(state, 13, 0)
+    assert HostsDrawerWorkflow.focused?(after_return)
+    refute ConnectionManager.current?(a)
+    assert ConnectionManager.current?(b)
   end
 
   test "displayed Cancel withdraws only the original grant after an automatic retry reorders rows" do
@@ -151,7 +212,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     assert ConnectionManager.current?(b)
   end
 
-  defp connected_hosts do
+  defp drawer_manager(dial) do
     cookie = :abcdefghijklmnopqrstuvwxyz123456
 
     entries = [
@@ -162,16 +223,18 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     registry = :"hosts_drawer_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
 
-    manager =
-      start_supervised!(
-        {ConnectionManager,
-         name: nil,
-         servers: entries,
-         events_registry: registry,
-         connect_fun: fn _ -> true end,
-         set_cookie_fun: fn _, _ -> true end}
-      )
+    start_supervised!(
+      {ConnectionManager,
+       name: nil,
+       servers: entries,
+       events_registry: registry,
+       connect_fun: dial,
+       set_cookie_fun: fn _, _ -> true end}
+    )
+  end
 
+  defp connected_hosts do
+    manager = drawer_manager(fn _ -> true end)
     ConnectionManager.lookup(:list, manager)
     assert_receive {:remote_hosts, :list, {:ok, [first, second]}}
     ConnectionManager.connect(first, :first, manager)
@@ -192,9 +255,63 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     drawer = HostsDrawer.snapshot(1, [], sample_feedback())
     list = StructuredListBuilder.build_hosts(drawer, true)
 
-    assert list.empty != nil
+    assert list.subtitle == "0 hosts"
+    assert Enum.map(list.controls, & &1.action_id) == ["refresh_hosts", "close"]
+    assert list.hints == []
+    assert list.empty.selected == 0
+    assert [%{key: "r", label: "Retry"}] = list.empty.actions
+    refute HostsDrawer.set_query_active(drawer, 2, true).query_active?
     assert list.empty.title == "No remote hosts configured."
     assert list.empty.why =~ "minga remote setup user@host"
+  end
+
+  test "clicking Filter after returning to the editor gives the query the keyboard" do
+    ctx = start_editor("hello")
+    blurred = ctx |> open_drawer() |> blur()
+    offer = HostsDrawerWorkflow.shown(blurred).offer
+    refute HostsDrawerWorkflow.focused?(blurred)
+    editing = GuiActionHandler.dispatch(blurred, {:surface_action, 3, offer, "focus_query", 0})
+    assert HostsDrawerWorkflow.focused?(editing)
+    {:handled, narrowed} = HostsDrawerInput.handle_paste(editing, "stud")
+
+    assert %{rows: [%{name: "studio"} = row], offer: query_offer} =
+             HostsDrawerWorkflow.shown(narrowed)
+
+    selected =
+      GuiActionHandler.dispatch(
+        blur(narrowed),
+        {:surface_action, 3, query_offer, "visit", row.id}
+      )
+
+    assert HostsDrawerWorkflow.focused?(selected)
+
+    assert %{selected: "studio", query_active?: false, query: "stud"} =
+             HostsDrawerWorkflow.shown(selected)
+  end
+
+  test "stale offers, hidden rows and absent filter buttons cannot take the keyboard" do
+    ctx = start_editor("hello")
+    state = ctx |> open_drawer() |> blur()
+    %{offer: offer, rows: [row | _]} = HostsDrawerWorkflow.shown(state)
+    filtered = HostsDrawerWorkflow.set_filter(state, :connected)
+    %{offer: current, rows: [visible]} = HostsDrawerWorkflow.shown(filtered)
+    refute HostsDrawerWorkflow.focused?(filtered)
+
+    for {issued, action, id} <- [
+          {offer, "visit", visible.id},
+          {offer, "focus_query", 0},
+          {current, "visit", row.id},
+          {current, "focus_query", 0}
+        ] do
+      assert GuiActionHandler.dispatch(filtered, {:surface_action, 3, issued, action, id}) ==
+               filtered
+    end
+
+    empty = ctx |> open_drawer([]) |> blur()
+    empty_offer = HostsDrawerWorkflow.shown(empty).offer
+
+    assert GuiActionHandler.dispatch(empty, {:surface_action, 3, empty_offer, "focus_query", 0}) ==
+             empty
   end
 
   test "supports filter pills, query filtering with filter_offer, and rapid query exits" do
@@ -202,8 +319,26 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     state = open_drawer(ctx)
     offer = HostsDrawerWorkflow.shown(state).offer
 
+    editing = GuiActionHandler.dispatch(state, {:surface_action, 3, offer, "focus_query", 0})
+    active = HostsDrawerWorkflow.shown(editing)
+    assert active.query_active?
+    list = StructuredListBuilder.build_hosts(active, true)
+    assert list.hints == []
+
+    assert Enum.map(list.controls, & &1.action_id) == [
+             "filter_all",
+             "filter_upgrade_required",
+             "filter_connected",
+             "set_query",
+             "refresh_hosts",
+             "close"
+           ]
+
     filtered =
-      GuiActionHandler.dispatch(state, {:surface_action, 3, offer, "filter_connected", 0})
+      GuiActionHandler.dispatch(
+        editing,
+        {:surface_action, 3, active.offer, "filter_connected", 0}
+      )
 
     assert Enum.map(HostsDrawerWorkflow.shown(filtered).rows, & &1.name) == ["studio"]
 
@@ -245,6 +380,19 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     assert HostsDrawerWorkflow.shown(cleared).query == ""
     refute HostsDrawerWorkflow.shown(cleared).query_active?
     assert HostsDrawerWorkflow.shown(cleared).filter_offer == nil
+  end
+
+  test "Escape clears a committed no-match query before it closes the drawer" do
+    ctx = start_editor("hello")
+    state = open_drawer(ctx)
+    {:handled, editing} = HostsDrawerInput.handle_key(state, ?/, 0)
+    {:handled, searched} = HostsDrawerInput.handle_paste(editing, "no-such-host")
+    {:handled, committed} = HostsDrawerInput.handle_key(searched, 13, 0)
+    assert %{rows: [], query_active?: false} = HostsDrawerWorkflow.shown(committed)
+    {:handled, cleared} = HostsDrawerInput.handle_key(committed, 27, 0)
+    assert %{query: "", rows: [_ | _]} = HostsDrawerWorkflow.shown(cleared)
+    {:handled, closed} = HostsDrawerInput.handle_key(cleared, 27, 0)
+    assert HostsDrawerWorkflow.shown(closed) == nil
   end
 
   test "keyboard navigation, filter keys, and close work through Input.HostsDrawer" do
