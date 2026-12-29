@@ -13,15 +13,57 @@ defmodule Minga.Test.Storyboard.RemoteScene do
   alias MingaEditor.State.Remote
   alias MingaEditor.UI.Picker.RemoteFileSource
 
+  @type hosts_hold :: {:hosts, :pending | :refreshing, pid()}
   @type t ::
-          nil
-          | {:file_result, reference(), term()}
-          | {:saving, pid(), reference()}
-          | {:hosts, atom()}
+          nil | {:file_result, reference(), term()} | {:saving, pid(), reference()} | hosts_hold()
+
+  @doc "Holds the one inventory read that makes the starting Hosts frame pending or refreshing."
+  @spec hold_hosts(atom()) :: {hosts_hold() | nil, [term()]}
+  def hold_hosts(phase) when phase in [:pending, :refreshing] do
+    id = make_ref()
+    gate = start_supervised!({Task, &release_hosts_reader/0}, id: id)
+    {{:hosts, phase, gate}, [id]}
+  end
+
+  def hold_hosts(_phase), do: {nil, []}
+
+  @spec release_hosts_reader() :: :ok
+  defp release_hosts_reader do
+    receive do
+      {:hosts_reader, reader, ref} ->
+        receive do
+          :refresh_hosts -> send(reader, {ref, :released})
+        end
+    end
+
+    :ok
+  end
+
+  @doc "Runs inside the real manager load task; closing the fixture also unblocks it."
+  @spec await_hosts_release(hosts_hold()) :: :ok | {:error, :unavailable}
+  def await_hosts_release({:hosts, _, gate}) do
+    ref = Process.monitor(gate)
+    send(gate, {:hosts_reader, self(), ref})
+
+    receive do
+      {^ref, :released} ->
+        Process.demonitor(ref, [:flush])
+        :ok
+
+      {:DOWN, ^ref, :process, ^gate, _reason} ->
+        {:error, :unavailable}
+    end
+  end
+
+  @doc "Releases the existing read, even if the manager's load task has not started yet."
+  @spec release_hosts(hosts_hold()) :: :ok
+  def release_hosts({:hosts, _, gate}) do
+    send(gate, :refresh_hosts)
+    :ok
+  end
 
   @spec seed(EditorCase.editor_ctx(), Path.t(), term()) :: {t(), [term()]}
   def seed(_, _, nil), do: {nil, []}
-  def seed(_, _, {:hosts, _} = scene), do: {scene, []}
 
   def seed(ctx, root, :saving) do
     path = Path.join(root, "remote.txt")
