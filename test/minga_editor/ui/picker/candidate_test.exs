@@ -50,4 +50,23 @@ defmodule MingaEditor.UI.Picker.CandidateTest do
 
     assert cand.norm_search == "d y"
   end
+
+  test "norm_search includes populated column values" do
+    cand =
+      Candidate.from_item(
+        %Item{
+          id: 1,
+          label: "GPT-4o",
+          description: "",
+          annotation: "",
+          search_text: "",
+          columns: {"$2.5/10 per MTok", "128k ctx", "thinking default"}
+        },
+        0
+      )
+
+    assert cand.norm_search =~ "$2.5/10 per mtok"
+    assert cand.norm_search =~ "128k ctx"
+    assert cand.norm_search =~ "thinking default"
+  end
 end

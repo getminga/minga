@@ -2557,6 +2557,9 @@ impl PickerInner {
         outer.append(&content);
 
         let mut row_classes = vec!["minga-picker-row"];
+        if item_columns.is_some() {
+            row_classes.push("minga-picker-row-columns");
+        }
         if stacks || (item_columns.is_some() && (!desc.is_empty() || !ann.is_empty() || has_status))
         {
             row_classes.push("minga-picker-row-stacked");

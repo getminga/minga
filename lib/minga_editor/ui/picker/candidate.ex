@@ -63,7 +63,13 @@ defmodule MingaEditor.UI.Picker.Candidate do
 
   @spec searchable_text(Item.t()) :: String.t()
   defp searchable_text(%Item{} = item) do
-    [item.description, item.annotation, item.search_text]
+    column_parts =
+      case item.columns do
+        {primary, secondary, tertiary} -> [primary, secondary, tertiary]
+        nil -> []
+      end
+
+    [item.description, item.annotation, item.search_text | column_parts]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
     |> String.downcase()

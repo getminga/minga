@@ -1290,10 +1290,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     end
   end
 
-  defp registry_hidden_routes(%{target: %{session: session}}) when node(session) == node() do
+  defp registry_hidden_routes(%{target: %{session: session}}) when is_pid(session) do
     # minga:allow-blocking — runs inside async_fetch/1 worker only
-    case Session.inference_route_setups(session) do
-      {:ok, entries} -> hidden_entries_from_specs(entries)
+    case Session.inference_route_display_setups(session) do
+      {:ok, entries} -> hidden_entries_from_display_setups(entries)
       {:error, :unsupported} -> %{}
     end
   catch
@@ -1301,6 +1301,18 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   end
 
   defp registry_hidden_routes(_origin), do: %{}
+
+  @spec hidden_entries_from_display_setups([
+          {String.t(), String.t(), String.t(), InferenceRouteStatus.t(), String.t()}
+        ]) :: %{String.t() => tuple()}
+  defp hidden_entries_from_display_setups(entries) do
+    for {id, display_name, short_name, %{availability: {:unavailable, reason, remedy}},
+         action_label} <- entries,
+        reason in @hidden_route_reasons,
+        into: %{} do
+      {id, {id, display_name, short_name, reason, remedy, action_label}}
+    end
+  end
 
   @spec hidden_entries_from_specs([InferenceRouteRegistry.Entry.t()]) :: %{String.t() => tuple()}
   defp hidden_entries_from_specs(entries) do

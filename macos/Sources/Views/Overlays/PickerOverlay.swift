@@ -752,6 +752,11 @@ public struct PickerOverlay: View {
         if !item.activation.isAvailable {
             values.append("unavailable")
         }
+        if let cols = item.columns {
+            for value in [cols.primary, cols.secondary, cols.tertiary] where !value.isEmpty {
+                values.append(value)
+            }
+        }
         if !item.description.isEmpty {
             values.append(item.description)
         }

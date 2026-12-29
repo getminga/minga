@@ -3642,6 +3642,9 @@ entry.minga-picker-query text selection {{
   min-height: {stacked_content_h}px;
   padding: {xs}px {md}px;
 }}
+.minga-picker-list row.minga-picker-row.minga-picker-row-columns.minga-picker-row-stacked {{
+  padding: {xs}px {lg}px {xs}px 0;
+}}
 .minga-picker-list row.minga-picker-row:hover {{ background-color: alpha(@minga_text, 0.04); }}
 .minga-picker-list row.minga-picker-row.minga-picker-row-selected {{
   background-color: alpha(@minga_focus, 0.12);

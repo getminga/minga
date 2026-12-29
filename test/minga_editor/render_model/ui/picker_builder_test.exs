@@ -231,6 +231,13 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
     model_one = {:picker, payload_one} |> build_context() |> PickerBuilder.build()
     assert [_notice] = model_one.group_notices
 
+    # Filtering by column text matches the row carrying that column value.
+    filtered_col = PickerState.filter(picker, "thinking fixed")
+    {:picker, payload_col} = picker_modal(filtered_col, AgentModelSource, "", :ready)
+    model_col = {:picker, payload_col} |> build_context() |> PickerBuilder.build()
+    assert [%{label: "Offline B"}] = model_col.items
+    assert [_notice] = model_col.group_notices
+
     filtered_none = PickerState.filter(picker, "Anthropic")
     {:picker, payload_none} = picker_modal(filtered_none, AgentModelSource, "", :ready)
     model_none = {:picker, payload_none} |> build_context() |> PickerBuilder.build()

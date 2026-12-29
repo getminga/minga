@@ -3366,10 +3366,22 @@ struct PickerOverlayActivationTests {
         let body = try PickerOverlay(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
+        let sonnetRow = try #require(body.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Claude Sonnet 4.5"
+        })
+        let sonnetValue = try sonnetRow.accessibilityValue().string()
+        #expect(sonnetValue.contains("$3/15 per MTok"))
+        #expect(sonnetValue.contains("200k ctx"))
+        #expect(sonnetValue.contains("thinking medium"))
+
         let disabledRow = try #require(body.findAll(ViewType.Button.self).first {
             (try? $0.accessibilityLabel().string()) == "Offline A"
         })
         #expect(disabledRow.isDisabled())
+        let offlineValue = try disabledRow.accessibilityValue().string()
+        #expect(offlineValue.contains("200k ctx"))
+        #expect(offlineValue.contains("thinking off"))
+        #expect(!offlineValue.contains(", ,"))
         let texts = body.findAll(ViewType.Text.self).compactMap { try? $0.string() }
         #expect(texts.filter { $0 == "Timed out." }.count == 1)
     }
