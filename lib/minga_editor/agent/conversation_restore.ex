@@ -598,12 +598,14 @@ defmodule MingaEditor.Agent.ConversationRestore do
           value: {:completed, attachment}
         } = outcome
       ) do
-    with {:ok, %{remote_session: ^remote}} <- Conversations.fetch(state, remote.session_id),
-         true <- current_attachment?(state, outcome.request, attachment),
-         {:ok, pending} <- MingaEditor.Effects.RemoteAttachmentCheck.schedule(state, outcome, row) do
-      {pending, outcome}
-    else
-      _ -> {confirm(state, outcome, false), outcome}
+    check =
+      if current_candidate?(state, remote, outcome.request, attachment),
+        do: MingaEditor.Effects.RemoteAttachmentCheck.schedule(state, outcome, row),
+        else: :error
+
+    case check do
+      {:ok, pending} -> {pending, outcome}
+      :error -> {confirm(state, outcome, false), outcome}
     end
   end
 
@@ -662,16 +664,19 @@ defmodule MingaEditor.Agent.ConversationRestore do
     %RemoteSession{activation: {:attaching, row}} = remote = outcome.request.effect.activation
 
     updated =
-      with true <- verified?,
-           {:ok, %{remote_session: ^remote}} <- Conversations.fetch(state, remote.session_id),
-           true <- current_attachment?(state, outcome.request, attachment),
-           true <- ConnectionManager.accept(row, remote.offer) do
+      if verified? and current_candidate?(state, remote, outcome.request, attachment) and
+           ConnectionManager.accept(row, remote.offer) do
         state |> register(attachment) |> present(attachment)
       else
-        _ -> fail_activation(state, remote)
+        fail_activation(state, remote)
       end
 
     SessionClient.finish_attachment(updated, outcome)
+  end
+
+  defp current_candidate?(state, remote, request, attachment) do
+    match?({:ok, %{remote_session: ^remote}}, Conversations.fetch(state, remote.session_id)) and
+      current_attachment?(state, request, attachment)
   end
 
   @spec apply_result(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}

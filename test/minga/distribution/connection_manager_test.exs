@@ -97,8 +97,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     refute_receive {:minga_event, :node_disconnected, %NodeDisconnectedEvent{}}, 50
 
     assert_receive {:minga_event, :node_connected,
-                    %NodeConnectedEvent{resumed: %{revision: ^revision, node: ^node} = online}},
-                   3_000
+                    %NodeConnectedEvent{resumed: %{revision: ^revision, node: ^node} = online}}
 
     assert ConnectionManager.current?(online)
   end
