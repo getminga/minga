@@ -134,9 +134,9 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
       {:reference, "Minga.Config.command/4"},
       @extension_command,
       {:reference, "Minga.API.findings/3"},
+      {:reference, "Minga.Config.advise/3"},
       {:reference, "Minga.Config.bind/4"},
       {:reference, "Minga.API.execute/2"},
-      {:reference, "Minga.Config.advise/3"},
       {:reference, "Minga.Config.bind/5"}
     ]
 

@@ -34,6 +34,8 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @typedoc "Action handler invoked through the editor action pipeline."
   @type action_handler :: Entry.action_handler()
+  @typep entry_action :: (entry(), MingaEditor.State.t(), String.t(), map() ->
+                            MingaEditor.State.t())
 
   @typedoc "Registered sidebar entry."
   @type entry :: Entry.t()
@@ -433,29 +435,33 @@ defmodule MingaEditor.Extension.Sidebar do
            slot,
            action,
            context,
-           &invoke_or_keep(entry, &1, action, context),
+           &invoke_picker_selection(entry, &1, action, context),
            &Function.identity/1
          )}
 
       _default ->
-        dispatch_entry_action(entry, state, action, context)
+        dispatch_entry_action(entry, state, action, context, &invoke_picker_selection/4)
     end
   end
 
   @spec dispatch_entry_action(entry(), MingaEditor.State.t(), String.t(), map()) :: selection()
-  defp dispatch_entry_action(%Entry{source: :builtin} = entry, state, action, context),
+  @spec dispatch_entry_action(entry(), MingaEditor.State.t(), String.t(), map(), entry_action()) ::
+          selection()
+  defp dispatch_entry_action(entry, state, action, context, execute \\ &invoke_or_keep/4)
+
+  defp dispatch_entry_action(%Entry{source: :builtin} = entry, state, action, context, _execute),
     do: invoke(entry, state, action, context)
 
-  defp dispatch_entry_action(%Entry{action_handler: nil}, _state, _action, _context),
+  defp dispatch_entry_action(%Entry{action_handler: nil}, _state, _action, _context, _execute),
     do: :no_action_handler
 
-  defp dispatch_entry_action(%Entry{} = entry, state, action, context) do
+  defp dispatch_entry_action(%Entry{} = entry, state, action, context, execute) do
     slot = slot_for(table_for(state), entry)
 
     next =
       Dispatch.run(state, slot, action, Map.put(context, :sidebar_id, entry.id), fn editor ->
         if action_offer_current?(entry, editor, context) do
-          invoke_or_keep(entry, editor, action, context)
+          execute.(entry, editor, action, context)
         else
           editor
         end
@@ -476,6 +482,21 @@ defmodule MingaEditor.Extension.Sidebar do
     case invoke(entry, state, action, context) do
       {:ok, updated} -> updated
       _unhandled -> state
+    end
+  end
+
+  @spec invoke_picker_selection(entry(), MingaEditor.State.t(), String.t(), map()) ::
+          MingaEditor.State.t()
+  defp invoke_picker_selection(entry, state, action, context) do
+    case invoke(entry, state, action, context) do
+      {:ok, updated} ->
+        updated
+
+      :unavailable ->
+        NoticeWorkflow.publish(state, "Sidebar #{entry.display_name} is no longer available")
+
+      :no_action_handler ->
+        report_missing_handler(state, entry.id, action)
     end
   end
 
