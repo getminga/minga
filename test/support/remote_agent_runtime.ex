@@ -15,6 +15,7 @@ defmodule Minga.Test.RemoteAgentRuntime do
 
     File.mkdir_p!(db_dir)
     {:ok, events} = Registry.start_link(keys: :duplicate, name: Minga.Events.default_registry())
+    {:ok, ets_table_registry} = Registry.start_link(keys: :unique, name: Minga.EtsTableRegistry)
     {:ok, buffer_registry} = Registry.start_link(keys: :unique, name: Minga.Buffer.Registry)
     {:ok, options} = Minga.Config.Options.start_link([])
     {:ok, cleanup} = Minga.Extension.ContributionCleanup.start_link([])
@@ -27,6 +28,7 @@ defmodule Minga.Test.RemoteAgentRuntime do
     {:ok,
      %{
        events: events,
+       ets_table_registry: ets_table_registry,
        buffer_registry: buffer_registry,
        options: options,
        cleanup: cleanup,

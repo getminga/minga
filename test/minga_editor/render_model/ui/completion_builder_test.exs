@@ -106,13 +106,44 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilderTest do
       assert String.starts_with?(long_doc, text(model.documentation))
     end
 
-    test "uses buffer cursor, viewport offset, and gutter width for popup anchor" do
+    test "uses captured frame cursor, line count, and line number style for popup anchor" do
       buffer = start_supervised!({Minga.Buffer.Process, content: "zero\none\nhello world"})
       assert {:ok, :absolute} = Buffer.set_option(buffer, :line_numbers, :absolute)
       :ok = Buffer.move_to(buffer, {2, 5})
 
+      state = MingaEditor.RenderPipeline.TestHelpers.base_state(port_manager: nil)
+      buffers = MingaEditor.State.Buffers.add(state.workspace.buffers, buffer)
       viewport = %Viewport{top: 1, left: 2, rows: 10, cols: 80, reserved: 0, visual_row_offset: 0}
       window = Window.new(1, buffer, 10, 80) |> Window.set_viewport(viewport)
+      windows = %Windows{active: 1, map: %{1 => window}}
+
+      workspace =
+        state.workspace
+        |> MingaEditor.Session.State.set_buffers(buffers)
+        |> MingaEditor.Session.State.set_windows(windows)
+
+      base_ctx =
+        MingaEditor.Frontend.Emit.Context.from_editor_state(%{state | workspace: workspace})
+
+      layout = %{window_layouts: %{1 => %{content: {4, 10, 80, 10}}}}
+      completion = EditingCompletion.new([item("world", :text, "word")], {2, 5})
+
+      model = CompletionBuilder.build(%{base_ctx | completion: completion, layout: layout})
+
+      assert model.cursor_row == 5
+      assert model.cursor_col == 19
+    end
+
+    test "falls back to window cursor and render cache when frame status bar data is absent" do
+      buffer = start_supervised!({Minga.Buffer.Process, content: "zero\none\nhello world"})
+      viewport = %Viewport{top: 1, left: 2, rows: 10, cols: 80, reserved: 0, visual_row_offset: 0}
+
+      window = %{
+        (Window.new(1, buffer, 10, 80)
+         |> Window.set_viewport(viewport))
+        | cursor: {2, 5}
+      }
+
       windows = %Windows{active: 1, map: %{1 => window}}
       layout = %{window_layouts: %{1 => %{content: {4, 10, 80, 10}}}}
       completion = EditingCompletion.new([item("world", :text, "word")], {2, 5})

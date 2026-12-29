@@ -21,7 +21,14 @@ config = case args do
     %Minga.LSP.ServerConfig{name: :fixture, command: python, args: [fixture, "--server", root, mode]}
 end
 {:ok, supervisor} = Supervisor.start_link(
-  [Minga.Events, Minga.Config.Options, Minga.Diagnostics, Minga.LSP.Client.Metadata, Minga.LSP.Supervisor],
+  [
+    Minga.Events,
+    {Registry, keys: :unique, name: Minga.EtsTableRegistry},
+    Minga.Config.Options,
+    Minga.Diagnostics,
+    Minga.LSP.Client.Metadata,
+    Minga.LSP.Supervisor
+  ],
   strategy: :one_for_one
 )
 Process.unlink(supervisor)

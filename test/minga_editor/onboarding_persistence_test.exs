@@ -4394,6 +4394,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     Application.put_env(:minga, :start_editor, false)
     Application.put_env(:minga, :backend, :headless)
     Application.put_env(:minga, :start_extension_installs, false)
+    {:ok, _} = Registry.start_link(keys: :unique, name: Minga.EtsTableRegistry)
     {:ok, _} = Minga.Config.Options.start_link([])
     {:ok, _} = Minga.Command.Registry.start_link([])
     {:ok, _} = Minga.Keymap.Active.start_link([])

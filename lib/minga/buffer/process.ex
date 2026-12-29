@@ -4322,7 +4322,8 @@ defmodule Minga.Buffer.Process do
       conflict_count: ConflictIndex.count(state.conflict_index),
       cursor_and_rank: cursor_and_rank,
       indent_with: Map.get(state.options, :indent_with, :error),
-      tab_width: Map.get(state.options, :tab_width, :error)
+      tab_width: Map.get(state.options, :tab_width, :error),
+      line_numbers: resolve_option(state, :line_numbers)
     }
 
     {:reply, snapshot, state}

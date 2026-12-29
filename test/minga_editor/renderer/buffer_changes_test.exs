@@ -280,6 +280,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :minga_tasks,
                :minute_bucket,
                :notifications,
+               :picker_buffer_paths,
                :port_manager,
                :presentation_target,
                :quit_prompt,

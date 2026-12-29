@@ -18,6 +18,7 @@ defmodule Minga.Foundation.Supervisor do
       ├── Minga.Tool.Recipe.Registry     ETS, tool install recipes
       ├── Minga.Extensions.RecipePacks   Bundled recipe packs (sync, no process)
       ├── Minga.Events                   Registry(:duplicate), pub/sub bus
+      ├── Minga.EtsTableRegistry         Registry(:unique), lock-free PID-to-ETS lookup
       ├── Minga.Config.Options           GenServer, typed options
       ├── Minga.Keymap.Scope.Registry    Sole writer of keymap scope registrations
       ├── Minga.Keymap.Active            Active keymap state
@@ -56,6 +57,12 @@ defmodule Minga.Foundation.Supervisor do
       StartupTimer.timed_child_spec(:fnd_recipe_registry, Minga.Tool.Recipe.Registry),
       StartupTimer.timed_child_spec(:fnd_recipe_packs, Minga.Extensions.RecipePacks),
       StartupTimer.timed_child_spec(:fnd_events, Minga.Events),
+      StartupTimer.timed_child_spec(
+        :fnd_ets_table_registry,
+        Supervisor.child_spec({Registry, keys: :unique, name: Minga.EtsTableRegistry},
+          id: Minga.EtsTableRegistry
+        )
+      ),
       StartupTimer.timed_child_spec(:fnd_config_options, Minga.Config.Options),
       StartupTimer.timed_child_spec(:fnd_keymap_scopes, Minga.Keymap.Scope.Registry),
       StartupTimer.timed_child_spec(:fnd_keymap, Minga.Keymap.Active),

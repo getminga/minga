@@ -453,6 +453,14 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
           parser: Parser.accept_highlighting(state.parser, highlighting)
       }
 
+      state =
+        EditorState.record_buffer_identity(
+          state,
+          buffer,
+          {:local,
+           %{key: path, path: path, visit: path, basename: Path.basename(path), root_paths: nil}}
+        )
+
       ctx = path |> file_picker_modal() |> build_context(state)
       fg = ctx.intent.frame.theme.editor.fg
       model = PickerBuilder.build(ctx)
@@ -462,6 +470,46 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
                  "x" -> [{"x", 0x123456, true}]
                  text -> [{text, fg, false}]
                end)
+    end
+
+    test "unsaved buffer preview uses tracked file identities without calling Buffer.file_path" do
+      path = temp_file!("on disk content")
+      buffer = start_supervised!({Buffer, file_path: path})
+      assert :ok = Buffer.replace_content(buffer, "unsaved edit line 1\nunsaved edit line 2")
+
+      {:ok, root} = Root.directory(Path.dirname(path))
+      {:ok, candidate} = ProjectFileCandidate.new(root, Path.basename(path))
+      abs_path = Path.expand(candidate.path, candidate.root.path)
+      item = %Item{id: candidate, label: Path.basename(path)}
+      picker = PickerState.new([item], title: "Files")
+      modal = picker_modal(picker, MingaEditor.UI.Picker.FileSource, "", :ready)
+
+      state = TestHelpers.base_state(port_manager: nil)
+      buffers = Buffers.add_background(state.workspace.buffers, buffer)
+
+      state =
+        %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
+        |> EditorState.record_buffer_identity(
+          buffer,
+          {:local,
+           %{
+             key: abs_path,
+             path: abs_path,
+             visit: abs_path,
+             basename: Path.basename(abs_path),
+             root_paths: nil
+           }}
+        )
+
+      ctx = build_context(modal, state)
+      fg = ctx.intent.frame.theme.editor.fg
+
+      model = PickerBuilder.build(ctx)
+
+      assert model.preview_lines == [
+               [{"unsaved edit line 1", fg, false}],
+               [{"unsaved edit line 2", fg, false}]
+             ]
     end
 
     test "an empty source preview does not fall back to disk" do
@@ -692,9 +740,29 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
 
   @spec build_context(term(), EditorState.t()) :: Context.t()
   defp build_context(modal, state \\ TestHelpers.base_state(port_manager: nil)) do
-    ctx = Context.from_editor_state(state)
-    frame = %{ctx.intent.frame | shell_state: %{modal: modal}}
-    %{ctx | intent: %{ctx.intent | frame: frame}}
+    shell_state =
+      case modal do
+        nil ->
+          MingaEditor.Shell.Traditional.State.close_modal(state.shell_runtime.state, nil)
+
+        {:picker, %MingaEditor.State.ModalOverlay.Picker{}} = real ->
+          MingaEditor.Shell.Traditional.State.open_modal(state.shell_runtime.state, real, nil)
+
+        {:picker, payload} when is_map(payload) ->
+          MingaEditor.Shell.Traditional.State.open_modal(
+            state.shell_runtime.state,
+            {:picker, struct(MingaEditor.State.ModalOverlay.Picker, payload)},
+            nil
+          )
+
+        other ->
+          MingaEditor.Shell.Traditional.State.open_modal(state.shell_runtime.state, other, nil)
+      end
+
+    runtime =
+      MingaEditor.Shell.Runtime.new(MingaEditor.Shell.Runtime.default_entry(), shell_state)
+
+    Context.from_editor_state(%{state | shell_runtime: runtime})
   end
 
   @spec temp_file!(binary()) :: String.t()

@@ -1,7 +1,6 @@
 defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
   @moduledoc false
 
-  alias Minga.Buffer
   alias Minga.Editing.Completion, as: EditingCompletion
   alias Minga.RenderModel.UI.Completion
   alias Minga.RenderModel.UI.Completion.Item
@@ -144,14 +143,7 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
     case {Map.get(layout.window_layouts, active), Map.get(ctx.windows.map, active)} do
       {%{content: {row, col, _w, _h}}, %{content: {:buffer, buf}, viewport: viewport} = window}
       when is_pid(buf) ->
-        {line, column} = Buffer.cursor(buf)
-        total_lines = Buffer.line_count(buf)
-        line_number_style = Buffer.get_option(buf, :line_numbers)
-
-        number_width =
-          if line_number_style == :none, do: 0, else: Viewport.gutter_width(total_lines)
-
-        gutter_width = Gutter.total_width(number_width)
+        {{line, column}, gutter_width} = cursor_and_gutter(ctx, window, buf)
         visible_line = visible_cursor_line(window, line)
 
         {
@@ -165,8 +157,49 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
       _ ->
         {0, 0}
     end
-  catch
-    :exit, _ -> {0, 0}
+  end
+
+  @spec cursor_and_gutter(
+          map(),
+          MingaEditor.Window.t() | MingaEditor.Renderer.RenderWindow.t(),
+          pid()
+        ) ::
+          {{non_neg_integer(), non_neg_integer()}, non_neg_integer()}
+  defp cursor_and_gutter(
+         %{
+           intent: %{
+             frame: %{
+               status_bar_data: %{
+                 common: %{
+                   completion_anchor: {buf, cursor, total_lines, line_number_style}
+                 }
+               }
+             }
+           }
+         },
+         _window,
+         buf
+       ) do
+    number_width =
+      if line_number_style == :none, do: 0, else: Viewport.gutter_width(total_lines)
+
+    {cursor, Gutter.total_width(number_width)}
+  end
+
+  defp cursor_and_gutter(_ctx, %{cursor: cursor, render_cache: cache}, _buf) do
+    gutter_width =
+      case cache do
+        %{last_gutter_w: width} when is_integer(width) and width >= 0 ->
+          width
+
+        %{last_line_count: count} when is_integer(count) and count > 0 ->
+          Gutter.total_width(Viewport.gutter_width(count))
+
+        _other ->
+          Gutter.total_width(Viewport.gutter_width(1))
+      end
+
+    {cursor, gutter_width}
   end
 
   @spec visible_cursor_line(MingaEditor.Window.t(), non_neg_integer()) :: non_neg_integer()

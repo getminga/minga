@@ -54,12 +54,8 @@ defmodule MingaEditor.RenderModel.UI.FloatPopupBuilder do
 
     {title, lines} =
       try do
-        name = Buffer.buffer_name(buffer)
-        line_count = Buffer.line_count(buffer)
-
-        snapshot = Buffer.render_snapshot(buffer, 0, min(line_count, @max_native_popup_lines))
-
-        {name, snapshot.lines}
+        snapshot = Buffer.render_snapshot(buffer, 0, @max_native_popup_lines)
+        {snapshot.name || "", snapshot.lines}
       catch
         :exit, _ -> {"", []}
       end

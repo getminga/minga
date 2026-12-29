@@ -143,7 +143,36 @@ defmodule MingaEditor.RenderModel.UI.EditTimelineBuilderTest do
       )
 
     windows = MingaEditor.State.Windows.replace_window(state.workspace.windows, id, window)
-    state = %{state | workspace: MingaEditor.Session.State.set_windows(state.workspace, windows)}
+
+    buffers = %{
+      state.workspace.buffers
+      | active: buffer,
+        list: if(buffer == nil, do: [], else: [buffer]),
+        active_index: 0
+    }
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> MingaEditor.Session.State.set_windows(windows)
+          |> MingaEditor.Session.State.set_buffers(buffers)
+    }
+
+    state =
+      if is_pid(buffer) do
+        path = Minga.Buffer.file_path(buffer)
+
+        MingaEditor.State.record_buffer_identity(
+          state,
+          buffer,
+          {:local,
+           %{key: path, path: path, visit: path, basename: Path.basename(path), root_paths: nil}}
+        )
+      else
+        state
+      end
+
     ctx = Context.from_editor_state(state)
 
     agent_ui =
@@ -151,14 +180,7 @@ defmodule MingaEditor.RenderModel.UI.EditTimelineBuilderTest do
         do: nil,
         else: UIState.replace_edit_timeline(UIState.new(), timeline)
 
-    buffers = %{
-      ctx.workspace.buffers
-      | active: buffer,
-        list: if(buffer == nil, do: [], else: [buffer]),
-        active_index: 0
-    }
-
-    workspace = %{ctx.workspace | agent_ui: agent_ui, buffers: buffers}
+    workspace = %{ctx.workspace | agent_ui: agent_ui}
 
     %{ctx | workspace: workspace, intent: %{ctx.intent | workspace: workspace}}
   end

@@ -97,6 +97,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     minute_bucket: 0,
     second_bucket: nil,
     active_buffer_path: nil,
+    picker_buffer_paths: %{},
     dirty_paths: MapSet.new(),
     dirty_paths_rev: 0
   ]
@@ -187,6 +188,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           minute_bucket: non_neg_integer(),
           second_bucket: non_neg_integer() | nil,
           active_buffer_path: String.t() | nil,
+          picker_buffer_paths: %{optional(pid()) => String.t()},
           dirty_paths: MapSet.t(String.t()),
           dirty_paths_rev: non_neg_integer()
         }
@@ -380,6 +382,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       minute_bucket: minute_bucket,
       second_bucket: second_bucket,
       active_buffer_path: active_buffer_path(state),
+      picker_buffer_paths: picker_buffer_paths(state),
       dirty_paths: BufferLifecycle.dirty_paths(state.buffer_lifecycle),
       dirty_paths_rev: BufferLifecycle.dirty_paths_rev(state.buffer_lifecycle)
     }
@@ -398,6 +401,22 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   end
 
   defp active_buffer_path(%EditorState{}), do: nil
+
+  @spec picker_buffer_paths(EditorState.t()) :: %{optional(pid()) => String.t()}
+  defp picker_buffer_paths(%EditorState{
+         shell_runtime: %{state: %{modal: {:picker, _}}},
+         workspace: %{buffers: %{list: list}},
+         buffer_lifecycle: %{file_identities: identities}
+       }) do
+    Enum.reduce(list, %{}, fn buf_pid, acc ->
+      case FileIdentities.path(identities, buf_pid) do
+        nil -> acc
+        path -> Map.put(acc, buf_pid, path)
+      end
+    end)
+  end
+
+  defp picker_buffer_paths(%EditorState{}), do: %{}
 
   @spec resolve_now_ms(EditorState.t(), integer() | nil) :: integer() | nil
   defp resolve_now_ms(_state, now_ms) when is_integer(now_ms), do: now_ms

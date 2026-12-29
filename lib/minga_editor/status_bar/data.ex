@@ -596,7 +596,11 @@ defmodule MingaEditor.StatusBar.Data do
       mcp_mode: mcp_mode(state),
       mcp_control?: mcp_control?(state),
       mcp_clients: mcp_clients(state),
-      extensions_installing: extensions_installing(state)
+      extensions_installing: extensions_installing(state),
+      completion_anchor:
+        if(is_pid(buf) and buf_snapshot != nil,
+          do: {buf, {line, col}, line_count, buf_snapshot.line_numbers}
+        )
     }
   end
 

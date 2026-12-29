@@ -547,15 +547,7 @@ defmodule Minga.Config.Options do
   server-aware functions instead of generating per-test atoms.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []) do
-    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
-
-    case Keyword.fetch(opts, :name) do
-      {:ok, nil} -> GenServer.start_link(__MODULE__, {:anonymous, events_registry}, [])
-      {:ok, name} -> GenServer.start_link(__MODULE__, {name, events_registry}, name: name)
-      :error -> GenServer.start_link(__MODULE__, {__MODULE__, events_registry}, name: __MODULE__)
-    end
-  end
+  def start_link(opts \\ []), do: Minga.EtsTableRegistry.start_server(__MODULE__, opts)
 
   @impl GenServer
   def init({:anonymous, events_registry}) do
@@ -566,6 +558,7 @@ defmodule Minga.Config.Options do
     table = :ets.new(:config_options, [:set, :public, read_concurrency: true])
     seed_defaults(table)
     seed_runtime_metadata(table, self(), events_registry)
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
     {:ok, %{table: table, source: self(), events_registry: events_registry}}
   end
 
@@ -573,6 +566,7 @@ defmodule Minga.Config.Options do
     table = :ets.new(table_name(name), [:set, :public, :named_table, read_concurrency: true])
     seed_defaults(table)
     seed_runtime_metadata(table, name, events_registry)
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
     {:ok, %{table: table, source: name, events_registry: events_registry}}
   end
 
@@ -1437,9 +1431,11 @@ defmodule Minga.Config.Options do
     end
   end
 
+  @default_table :"#{__MODULE__}_ets"
+
   @spec table_name(GenServer.server()) :: :ets.table()
-  defp table_name(name) when is_atom(name), do: :"#{name}_ets"
-  defp table_name(pid) when is_pid(pid), do: GenServer.call(pid, :table_name)
+  defp table_name(__MODULE__), do: @default_table
+  defp table_name(server), do: Minga.EtsTableRegistry.table_name(__MODULE__, server)
 
   @spec seed_defaults(:ets.table()) :: true
   defp seed_defaults(table) do
