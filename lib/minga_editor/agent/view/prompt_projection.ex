@@ -14,6 +14,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   alias Minga.Core.WidthOracle
   alias Minga.Core.WidthOracle.Monospace
   alias Minga.Core.WrapMap
+  alias Minga.RenderModel.Window.InlineObject
   alias MingaAgent.DraftImages
   alias MingaEditor.Agent.PromptViewport
   alias MingaEditor.Agent.UIState
@@ -22,12 +23,13 @@ defmodule MingaEditor.Agent.View.PromptProjection do
 
   @type position :: PromptViewport.position()
 
-  @typedoc "An inline object drawn in place of a marker, in display columns of the composed logical line."
+  @typedoc "An inline object drawn in place of a marker or collapsed paste, in display columns of the composed logical line."
   @type inline_object :: %{
+          kind: InlineObject.kind(),
           source_col: non_neg_integer(),
           start_col: non_neg_integer(),
           end_col: non_neg_integer(),
-          object_id: DraftImages.object_id(),
+          object_id: non_neg_integer(),
           label: String.t(),
           accessibility_label: String.t()
         }
@@ -44,6 +46,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
         }
   # The composer grows with a multi-line draft to about ten lines, then scrolls inside itself.
   @max_visible_rows 10
+  # Paste ids start above DraftImages' 0xFFFD cap so paste and image capsules never share an atlas or hover identity.
+  @paste_object_id_base 0x10000
 
   @enforce_keys [
     :buffer,
@@ -169,8 +173,14 @@ defmodule MingaEditor.Agent.View.PromptProjection do
 
   @spec position(t(), position()) :: {non_neg_integer(), non_neg_integer()}
   def position(%__MODULE__{} = projection, {line, byte}) do
-    {[%{offset_map: offset_map} | _] = line_rows, index} =
+    {[%{offset_map: offset_map} = first_row | _] = line_rows, index} =
       rows_from_line(projection.rows, line, 0)
+
+    # A collapsed paste is concealed whole, so any byte inside its placeholder sits at column 0 of the capsule.
+    byte =
+      if first_row.pill? and byte < byte_size(offset_map.source_text),
+        do: 0,
+        else: byte
 
     composed = SourceOffsetMap.source_to_composed_utf16(offset_map, byte, :start)
     {row, index} = row_at_composed_utf16(line_rows, line, composed, index)
@@ -247,7 +257,9 @@ defmodule MingaEditor.Agent.View.PromptProjection do
 
       index ->
         count = UIState.paste_block_line_count(panel.pasted_blocks, index)
-        text = "󰆏 [pasted #{Plural.count(count, "line", "lines")}]"
+        count_label = Plural.count(count, "line", "lines")
+        text = "󰆏 [pasted #{count_label}]"
+        width = Unicode.display_width(text)
 
         {_id, decorations} =
           Decorations.add_conceal(
@@ -257,7 +269,18 @@ defmodule MingaEditor.Agent.View.PromptProjection do
             replacement: text
           )
 
-        {text, SourceOffsetMap.new(source, text, decorations, line), true, [], []}
+        object = %{
+          kind: :paste,
+          source_col: 0,
+          start_col: 0,
+          end_col: width,
+          object_id: @paste_object_id_base + index,
+          label: text,
+          accessibility_label: "Pasted #{count_label}"
+        }
+
+        {text, SourceOffsetMap.new(source, text, decorations, line), true, [object],
+         [{0, byte_size(text)}]}
     end
   end
 
@@ -332,6 +355,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
       if object,
         do: [
           %{
+            kind: :image,
             source_col: acc.source_col,
             start_col: acc.col,
             end_col: acc.col + width,
@@ -375,10 +399,11 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           WidthOracle.t()
         ) :: WrapMap.wrap_entry()
   defp insertion_row(rows, text, columns, oracle) do
-    last = List.last(rows)
+    [last | _] = reversed = Enum.reverse(rows)
 
     if byte_size(text) > 0 and WidthOracle.display_width(oracle, last.text) >= columns do
-      rows ++ [%{text: "", source_text: "", byte_offset: byte_size(text), indent_width: 0}]
+      eof = %{text: "", source_text: "", byte_offset: byte_size(text), indent_width: 0}
+      Enum.reverse([eof | reversed])
     else
       rows
     end

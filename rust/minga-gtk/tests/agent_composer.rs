@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene, pango};
 use gtk4 as gtk;
+use minga_gtk::editor::source::{INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE};
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
@@ -30,13 +31,14 @@ use minga_model::{Frame, FrameEnd, Model};
 use minga_reference::bugs::text_window;
 use minga_reference::build::theme_slots;
 use minga_reference::frame::Frame as ReferenceFrame;
-use minga_reference::generate::full_window;
-use minga_reference::state::StoreMode;
+use minga_reference::generate::{content_hash, full_window};
+use minga_reference::state::{Cursor, InlineObject, StoreMode};
 use minga_wire::Command;
 use minga_wire::generated::messages::{
     ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatDraftAttachments, GuiAgentChatHeader, GuiAgentChatModelPill,
-    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiFocusOwner, ThinkingOption,
+    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiFocusOwner,
+    GuiWindowContentSelection, Span, ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -1012,8 +1014,12 @@ fn child() {
             .collect();
         let bg = frappe.roles.get(ColorRole::Surface);
         let fg = frappe.roles.get(ColorRole::Text);
+        let muted = frappe.roles.get(ColorRole::TextMuted);
+        let sel = minga_gtk::editor::EditorTheme::from_roles(&frappe.roles).selection;
         by_slot.insert(0x01, (bg.0, bg.1, bg.2));
         by_slot.insert(0x02, (fg.0, fg.1, fg.2));
+        by_slot.insert(0x50, (muted.0, muted.1, muted.2));
+        by_slot.insert(0x5B, (sel.0, sel.1, sel.2));
         let slots = theme_slots(1)
             .into_iter()
             .map(|mut s| {
@@ -1172,12 +1178,209 @@ fn child() {
         &mounted_png,
     );
 
+    // 10b. Collapsed paste capsule alongside an image marker in the live GTK composer:
+    // verify Insert (rest), Normal (cursor on paste capsule), and Visual (selection over paste capsule) all render distinctly.
+    let capsule_window = |cursor_row: u16,
+                          cursor_col: u16,
+                          cursor_shape: u8,
+                          selection: Option<GuiWindowContentSelection>| {
+        let mut win = text_window(
+            PROMPT_WINDOW_ID,
+            3,
+            StoreMode::Windowed,
+            &[
+                "Compare \u{F02E9} [Image 1] with this trace:",
+                "\u{F018F} [pasted 12 lines]",
+            ],
+        );
+        let capsule_fg = 0xC6_D0_F5;
+        let capsule_bg = 0x4E_53_69;
+        win.rows[0].spans.push(Span {
+            start_col: 8,
+            end_col: 19,
+            fg: capsule_fg,
+            bg: capsule_bg,
+            attrs: 0,
+            font_weight: 0,
+            font_id: 0,
+        });
+        win.rows[0].inline_objects.push(InlineObject {
+            start_col: 8,
+            end_col: 19,
+            kind: INLINE_OBJECT_IMAGE,
+            object_id: 1,
+            label: "\u{F02E9} [Image 1]".as_bytes().to_vec(),
+            accessibility_label: b"Image 1, before.png, PNG, 10 kilobytes".to_vec(),
+        });
+        win.rows[0].content_hash = content_hash(&win.rows[0]);
+        win.rows[1].spans.push(Span {
+            start_col: 0,
+            end_col: 19,
+            fg: capsule_fg,
+            bg: capsule_bg,
+            attrs: 0,
+            font_weight: 0,
+            font_id: 0,
+        });
+        win.rows[1].inline_objects.push(InlineObject {
+            start_col: 0,
+            end_col: 19,
+            kind: INLINE_OBJECT_PASTE,
+            object_id: 0x10000,
+            label: "\u{F018F} [pasted 12 lines]".as_bytes().to_vec(),
+            accessibility_label: b"Pasted 12 lines".to_vec(),
+        });
+        win.rows[1].content_hash = content_hash(&win.rows[1]);
+        win.cursor = Cursor {
+            visible: true,
+            row: cursor_row,
+            col: cursor_col,
+            shape: cursor_shape,
+        };
+        win.selection = selection;
+        win
+    };
+    let present_capsules = |model: &mut Model,
+                            chrome: &mut Chrome,
+                            seq: u32,
+                            vim_mode: u8,
+                            win: &minga_reference::state::Window| {
+        publish(
+            model,
+            chrome,
+            seq,
+            vec![
+                full_window(&text_window(
+                    1,
+                    4,
+                    StoreMode::Resident,
+                    &["defmodule Demo do", "  def hi, do: :ok", "end"],
+                )),
+                full_window(win),
+                Command::GuiTextPresentation(GuiTextPresentation {
+                    window_id: 1,
+                    presentation_id: 101,
+                }),
+                Command::GuiTextPresentation(GuiTextPresentation {
+                    window_id: PROMPT_WINDOW_ID,
+                    presentation_id: 777,
+                }),
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    responder: 0,
+                    surface: 2,
+                    window_id: u32::from(PROMPT_WINDOW_ID),
+                    generation: 88,
+                }),
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![
+                        AgentChatSection::Header(GuiAgentChatHeader {
+                            visible: 1,
+                            status: 0,
+                        }),
+                        AgentChatSection::Model {
+                            model: b"anthropic:claude-sonnet-4".to_vec(),
+                        },
+                        AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                            label: "claude-sonnet-4 \u{00b7} medium".as_bytes().to_vec(),
+                        }),
+                        AgentChatSection::InputFocused(true),
+                        AgentChatSection::Prompt(ChatPrompt {
+                            prompt: b"Compare [Image 1] with this trace:\n\0PASTE:0".to_vec(),
+                            line_count: 2,
+                            cursor_line: win.cursor.row,
+                            cursor_col: win.cursor.col,
+                            vim_mode,
+                            visible_rows: 2,
+                        }),
+                        AgentChatSection::PromptPresentation(GuiAgentChatPromptPresentation {
+                            generation: 88,
+                        }),
+                    ],
+                }),
+            ],
+        );
+        let p = Presented {
+            committed: model.committed(),
+            chrome: &*chrome,
+        };
+        editor_surface.present(p);
+        agent_surface.present(p);
+        render_png(
+            &integ_win,
+            chat_impl.composer().widget().upcast_ref(),
+            480,
+            140,
+        )
+    };
+
+    let paste_insert_png = present_capsules(
+        &mut model,
+        &mut chrome,
+        2,
+        1,
+        &capsule_window(1, 19, 1, None),
+    );
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-paste-capsule-insert-catppuccin_frappe.png",
+        &paste_insert_png,
+    );
+
+    let paste_cursor_png = present_capsules(
+        &mut model,
+        &mut chrome,
+        3,
+        0,
+        &capsule_window(1, 0, 0, None),
+    );
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-paste-capsule-cursor-catppuccin_frappe.png",
+        &paste_cursor_png,
+    );
+
+    let paste_visual_png = present_capsules(
+        &mut model,
+        &mut chrome,
+        4,
+        2,
+        &capsule_window(
+            0,
+            0,
+            0,
+            Some(GuiWindowContentSelection {
+                type_: 1,
+                start_row: 0,
+                start_col: 0,
+                end_row: 1,
+                end_col: 19,
+            }),
+        ),
+    );
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-paste-capsule-visual-catppuccin_frappe.png",
+        &paste_visual_png,
+    );
+    assert_ne!(
+        paste_insert_png, paste_cursor_png,
+        "block cursor on paste capsule must change rendered pixels"
+    );
+    assert_ne!(
+        paste_insert_png, paste_visual_png,
+        "Visual selection on paste capsule must change rendered pixels"
+    );
+    assert_ne!(
+        paste_cursor_png, paste_visual_png,
+        "cursor and Visual selection on paste capsule must render distinctly"
+    );
+
     // Hide chat -> composer slot hides, completion closes, and 65_534 lease is discarded once.
     integ_sent.borrow_mut().clear();
     publish(
         &mut model,
         &mut chrome,
-        2,
+        5,
         vec![
             full_window(&text_window(
                 1,

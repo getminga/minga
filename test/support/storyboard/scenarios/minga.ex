@@ -194,6 +194,31 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp question_focused?(%Model{}), do: false
 
+  @paste_trace Enum.join(
+                 [
+                   "12:04:11.002 [error] GenServer MingaEditor.Frontend.Manager terminating",
+                   "** (MatchError) no match of right hand side value: {:error, :closed}",
+                   "    (minga 0.1.0) lib/minga_editor/frontend/manager.ex:412: handle_info/2",
+                   "    (stdlib 6.2) gen_server.erl:2345: :gen_server.try_handle_info/3",
+                   "    (stdlib 6.2) gen_server.erl:2433: :gen_server.handle_msg/6",
+                   "    (stdlib 6.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3",
+                   "Last message: {:port_exit, 1}",
+                   "State: %{backend: :gui, capabilities: %{semantic_ui: true}}",
+                   "12:04:11.018 [warning] Reconnecting frontend after exit status 1",
+                   "12:04:11.095 [info] Restoring active composer draft with 1 paste block",
+                   "12:04:11.114 [info] Replayed 24 visible rows on window 65534",
+                   "12:04:11.120 [info] Ready for input"
+                 ],
+                 "\n"
+               )
+
+  @paste_draft [
+    "Compare ",
+    {:image, "before.png"},
+    "with this trace:",
+    {:paste, @paste_trace}
+  ]
+
   @image_draft ["Compare ", {:image, "before.png"}, "with ", {:image, "after.png"}]
   # Image 1 is removed after the others are pasted: its number is not reused.
   @renumbered_draft [
@@ -225,6 +250,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   defp image_labels(%Model{}), do: []
+
+  @spec paste_composer?(Model.t(), :insert | :normal | :visual) :: boolean()
+  defp paste_composer?(%Model{ui: %{agent_chat: %{prompt: prompt}}} = model, mode)
+       when is_binary(prompt) do
+    Model.open?(model, :agent_chat) and not Model.open?(model, :picker) and
+      String.contains?(prompt, "\0PASTE:") and model.mode == mode
+  end
+
+  defp paste_composer?(%Model{}, _mode), do: false
 
   # The draft scenarios differ by mode and by what the draft holds: the two-image
   # sentence, a gap in the numbers, or the one pasted path.
@@ -525,7 +559,52 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @doc "Every `minga` entry."
   @spec entries() :: [Entry.t()]
   def entries do
-    image_entries() ++ other_entries()
+    paste_entries() ++ image_entries() ++ other_entries()
+  end
+
+  # Collapsed paste drafts can sit alongside an image marker, so recognize them before image_entries/0.
+  @spec paste_entries() :: [Entry.t()]
+  defp paste_entries do
+    [
+      Entry.built("minga.composer.paste.draft",
+        start: [conversation: image_conversation(@paste_draft)],
+        reach: "",
+        recognize: &paste_composer?(&1, :insert),
+        checks: [
+          Check.new(
+            "collapsed paste placeholder stays intact beside the image marker",
+            fn model ->
+              assert model.ui.agent_chat.prompt ==
+                       "Compare [Image 1] with this trace:\n\0PASTE:0"
+
+              assert_mode(model, :insert)
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.composer.paste.cursor",
+        start: [conversation: image_conversation(@paste_draft)],
+        reach: "esc",
+        recognize: &paste_composer?(&1, :normal),
+        checks: [
+          Check.new("Normal-mode cursor sits on the collapsed paste line", fn model ->
+            assert model.ui.agent_chat.prompt_cursor_line == 1
+            assert_mode(model, :normal)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.paste.visual",
+        start: [conversation: image_conversation(@paste_draft)],
+        reach: "esc v",
+        recognize: &paste_composer?(&1, :visual),
+        checks: [
+          Check.new("Visual selection sits on the collapsed paste line", fn model ->
+            assert model.ui.agent_chat.prompt_cursor_line == 1
+            assert_mode(model, :visual)
+          end)
+        ]
+      )
+    ]
   end
 
   # Image markers come first: their frames are also open conversations, and a frame

@@ -3,14 +3,110 @@
 use gtk::{gdk, graphene, gsk, prelude::*};
 use gtk4 as gtk;
 
-use super::text::{CellMetrics, DecorationKind, Ink, ShapedRow};
+use super::text::{Capsule, CellMetrics, DecorationKind, Ink, ShapedRow};
 use super::theme::{EditorTheme, mix};
 use crate::style::Rgb;
 
 /// An inline object's capsule is 0.875 of a text line tall (`inlineObjectHeightRatio`, `macos/Sources/Renderer/CoreTextMetalRenderer+InlineObjects.swift`).
-const CAPSULE_HEIGHT_RATIO: f64 = 0.875;
+pub const CAPSULE_HEIGHT_RATIO: f64 = 0.875;
 /// The resting capsule tint: the muted role mixed 30% over the background (`foldCapsuleRestMix`, `CoreTextMetalRenderer+Gutter.swift`).
 const CAPSULE_REST_MIX: f32 = 0.30;
+/// A hovered capsule mixes the same muted role at 48% over the background (`foldCapsuleHoverMix`, `CoreTextMetalRenderer+Gutter.swift`).
+const CAPSULE_HOVER_MIX: f32 = 0.48;
+
+/// Visual state of an inline object capsule (image marker or collapsed paste).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapsuleState {
+    Rest,
+    Hover,
+    Selected,
+    Cursor,
+}
+
+/// The hovered fill of a capsule: `fill` carried further from `surface` at 48% instead of 30% (`foldCapsuleHoverFill`, `CoreTextMetalRenderer+Gutter.swift`).
+pub fn capsule_hover_fill(fill: Rgb, surface: Rgb) -> Rgb {
+    let factor = CAPSULE_HOVER_MIX / CAPSULE_REST_MIX;
+    let channel = |f: u8, s: u8| {
+        (f32::from(s) + (f32::from(f) - f32::from(s)) * factor)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Rgb(
+        channel(fill.0, surface.0),
+        channel(fill.1, surface.1),
+        channel(fill.2, surface.2),
+    )
+}
+
+/// Resolves `(fill, icon_ink, label_ink)` for a capsule in `state`.
+pub fn capsule_colors(
+    tint: Option<Rgb>,
+    label_fg: Option<Rgb>,
+    state: CapsuleState,
+    theme: &EditorTheme,
+) -> (Rgb, Rgb, Rgb) {
+    let rest_tint = tint.unwrap_or_else(|| mix(theme.background, theme.gutter, CAPSULE_REST_MIX));
+    let label = label_fg.unwrap_or(theme.foreground);
+    match state {
+        CapsuleState::Cursor => (theme.caret, theme.background, theme.background),
+        CapsuleState::Selected => (theme.selection, label, label),
+        CapsuleState::Hover => (
+            capsule_hover_fill(rest_tint, theme.background),
+            label,
+            label,
+        ),
+        CapsuleState::Rest => (rest_tint, theme.gutter, label),
+    }
+}
+
+/// Vertical `(y_offset, height)` of a capsule within one row of `metrics`.
+pub fn capsule_vertical_bounds(metrics: &CellMetrics) -> (f64, f64) {
+    let height = (metrics.cell_h * CAPSULE_HEIGHT_RATIO).round();
+    let y = ((metrics.pitch - height) / 2.0).round();
+    (y, height)
+}
+
+/// Draws one inline object capsule (pill, icon slot, and caption glyphs) at row origin `(0, row_y)`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_capsule(
+    snapshot: &gtk::Snapshot,
+    capsule: &Capsule,
+    state: CapsuleState,
+    theme: &EditorTheme,
+    metrics: &CellMetrics,
+    row_y: f64,
+    icon: &gtk::IconPaintable,
+    icon_size: f64,
+) {
+    let (fill, icon_ink, label_ink) = capsule_colors(capsule.tint, capsule.fg, state, theme);
+    let (y_off, height) = capsule_vertical_bounds(metrics);
+    rounded_fill(
+        snapshot,
+        capsule.x,
+        row_y + y_off,
+        capsule.width,
+        height,
+        height / 2.0,
+        fill,
+        1.0,
+    );
+    let slot_x = capsule.x + metrics.cell_w;
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(
+        (slot_x + (2.0 * metrics.cell_w - icon_size) / 2.0) as f32,
+        (row_y + (metrics.pitch - icon_size) / 2.0) as f32,
+    ));
+    icon.snapshot_symbolic(snapshot, icon_size, icon_size, &[rgba(icon_ink)]);
+    snapshot.restore();
+
+    let baseline = graphene::Point::new(0.0, (row_y + metrics.baseline) as f32);
+    for run in &capsule.caption_runs {
+        if let Some(node) = gsk::TextNode::new(&run.font, &run.glyphs, &rgba(label_ink), &baseline)
+        {
+            snapshot.append_node(&node);
+        }
+    }
+}
 
 pub fn rgba(rgb: Rgb) -> gdk::RGBA {
     rgba_alpha(rgb, 1.0)
@@ -36,33 +132,16 @@ fn ink(ink: Ink, text: Rgb) -> Rgb {
     }
 }
 
-/// One row's node in `theme`: span backgrounds, capsules, glyphs and decorations, with the row's top-left at the origin. `text` is the colour of text no span colours.
+/// One row's node in `theme`: span backgrounds, glyphs and decorations, with the row's top-left at the origin. `text` is the colour of text no span colours. Inline object capsules are drawn live over rows so cursor, Visual selection and hover states recolour without rebuilding row nodes.
 pub fn row_node(
     shaped: &ShapedRow,
-    theme: &EditorTheme,
+    _theme: &EditorTheme,
     metrics: &CellMetrics,
     text: Rgb,
 ) -> Option<gsk::RenderNode> {
     let snapshot = gtk::Snapshot::new();
     for &(x, w, bg) in &shaped.backgrounds {
         snapshot.append_color(&rgba(bg), &rect(x, 0.0, w, metrics.pitch));
-    }
-    for capsule in &shaped.capsules {
-        let tint = capsule
-            .tint
-            .unwrap_or_else(|| mix(theme.background, theme.gutter, CAPSULE_REST_MIX));
-        let height = (metrics.cell_h * CAPSULE_HEIGHT_RATIO).round();
-        let y = ((metrics.pitch - height) / 2.0).round();
-        rounded_fill(
-            &snapshot,
-            capsule.x,
-            y,
-            capsule.width,
-            height,
-            height / 2.0,
-            tint,
-            1.0,
-        );
     }
     let baseline = graphene::Point::new(0.0, metrics.baseline as f32);
     for run in &shaped.runs {
@@ -265,4 +344,50 @@ pub fn twist(snapshot: &gtk::Snapshot, twist: Twist, ink: TwistInk, x: f64, y: f
         Twist::You => {}
     }
     snapshot.restore();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::bundled_themes;
+
+    #[test]
+    fn capsule_hover_fill_matches_frappe_board_step() {
+        let surface = Rgb(0x30, 0x34, 0x46);
+        let rest = Rgb(0x4E, 0x53, 0x69);
+        assert_eq!(capsule_hover_fill(rest, surface), Rgb(0x60, 0x66, 0x7E));
+    }
+
+    #[test]
+    fn capsule_colors_switch_fill_and_ink_for_rest_hover_selection_and_cursor() {
+        let roles = bundled_themes().unwrap().remove(1).roles;
+        let theme = EditorTheme::from_roles(&roles);
+        let tint = Some(Rgb(0x4E, 0x53, 0x69));
+        let fg = Some(Rgb(0xC6, 0xD0, 0xF5));
+
+        assert_eq!(
+            capsule_colors(tint, fg, CapsuleState::Rest, &theme),
+            (Rgb(0x4E, 0x53, 0x69), theme.gutter, Rgb(0xC6, 0xD0, 0xF5))
+        );
+        assert_eq!(
+            capsule_colors(tint, fg, CapsuleState::Hover, &theme),
+            (
+                capsule_hover_fill(Rgb(0x4E, 0x53, 0x69), theme.background),
+                Rgb(0xC6, 0xD0, 0xF5),
+                Rgb(0xC6, 0xD0, 0xF5),
+            )
+        );
+        assert_eq!(
+            capsule_colors(tint, fg, CapsuleState::Selected, &theme),
+            (
+                theme.selection,
+                Rgb(0xC6, 0xD0, 0xF5),
+                Rgb(0xC6, 0xD0, 0xF5)
+            )
+        );
+        assert_eq!(
+            capsule_colors(tint, fg, CapsuleState::Cursor, &theme),
+            (theme.caret, theme.background, theme.background)
+        );
+    }
 }

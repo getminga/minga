@@ -19,8 +19,9 @@ use super::chrome::{Gutter, WindowChrome};
 use crate::editor::authorship::AuthorMark;
 use crate::editor::columns::RowColumns;
 use crate::editor::source::{
-    Caret, Diagnostic, EditorSource, FoldMark, GutterCell, GutterLayout, INLINE_OBJECT_IMAGE,
-    IndentGuides, InlineObject, LineAnnotation, Row, Selection, SelectionKind, Sign, SpanStyle,
+    Caret, Diagnostic, EditorSource, FoldMark, GutterCell, GutterLayout, IndentGuides,
+    InlineObject, LineAnnotation, Row, Selection, SelectionKind, Sign, SpanStyle,
+    is_capsule_inline_object,
 };
 use crate::editor::theme::rgb24;
 use crate::style::Rgb;
@@ -558,7 +559,7 @@ impl EditorSource for ModelSource {
         let inline_objects = row
             .inline_objects()
             .iter()
-            .filter(|o| o.kind == INLINE_OBJECT_IMAGE && o.start_col < o.end_col)
+            .filter(|o| is_capsule_inline_object(o.kind) && o.start_col < o.end_col)
             .map(|o| InlineObject {
                 start_col: o.start_col,
                 end_col: o.end_col,

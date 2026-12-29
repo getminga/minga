@@ -363,7 +363,7 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
     assert Buffer.content(panel.prompt_buffer) == "é界abcdeé界abcde"
   end
 
-  test "paste pills wrap with canonical styling and replacement source mapping and expand into actual source" do
+  test "paste capsules stay unbreakable with fold-summary styling, replacement source mapping, and Tab expansion" do
     ui = %UIState{} |> PromptBuffer.ensure() |> PromptBuffer.insert_paste("one\ntwo\nthree")
     panel = Panel.fit_prompt(ui.panel, 5, 8)
 
@@ -374,8 +374,19 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
       )
 
     assert Enum.all?(model.rows, &(not String.contains?(&1.text, "\0")))
-    assert Enum.map_join(model.rows, & &1.text) == "󰆏 [pasted 3 lines]"
-    assert Enum.all?(model.rows, &(Unicode.display_width(&1.text) <= 5))
+    assert Enum.map(model.rows, & &1.text) == ["󰆏 [pasted 3 lines]", ""]
+    [paste_row, _eof_row] = model.rows
+
+    assert [
+             %Minga.RenderModel.Window.InlineObject{
+               kind: :paste,
+               start_col: 0,
+               end_col: 18,
+               label: "󰆏 [pasted 3 lines]",
+               accessibility_label: "Pasted 3 lines"
+             }
+           ] = paste_row.inline_objects
+
     {:windowed, rows} = lease.rows
 
     for entry <- Tuple.to_list(rows) do
@@ -484,6 +495,162 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
                &(&1.start_col == 4 and &1.end_col == 15 and &1.bg == colors.capsule_bg and
                    &1.fg == colors.capsule_fg)
              )
+    end
+  end
+
+  describe "collapsed paste capsules" do
+    test "a paste placeholder row emits a :paste inline object with caption width plus two padding cells" do
+      paste = Enum.map_join(1..12, "\n", &"line #{&1}")
+      ui = %UIState{} |> PromptBuffer.ensure() |> PromptBuffer.insert_paste(paste)
+      projection = PromptProjection.build(ui.panel, 80)
+
+      assert [%{text: "󰆏 [pasted 12 lines]", pill?: true, objects: [object]}] = projection.rows
+
+      assert %{
+               kind: :paste,
+               source_col: 0,
+               start_col: 0,
+               end_col: 19,
+               label: "󰆏 [pasted 12 lines]",
+               accessibility_label: "Pasted 12 lines"
+             } = object
+
+      assert object.object_id >= 0x10000
+    end
+
+    test "singular paste line count uses singular label and matching width" do
+      {:ok, buffer} = Buffer.start_link(content: "\0PASTE:0")
+      Buffer.move_to(buffer, {0, 0})
+
+      panel = %Panel{
+        prompt_buffer: buffer,
+        visible: true,
+        input_focused: true,
+        pasted_blocks: [%{text: "only one line", expanded: false}]
+      }
+
+      assert [%{text: "󰆏 [pasted 1 line]", objects: [object]}] =
+               PromptProjection.build(panel, 80).rows
+
+      assert %{kind: :paste, start_col: 0, end_col: 17, accessibility_label: "Pasted 1 line"} =
+               object
+    end
+
+    test "paste capsule shares the fold-summary tint and keeps object ids disjoint from image markers" do
+      reference = %MingaAgent.Tool.Output.Reference{
+        token: "artifact:1:#{String.duplicate("a", 64)}:#{String.duplicate("b", 32)}",
+        media_type: "image/png",
+        bytes: 10,
+        sha256: String.duplicate("c", 64)
+      }
+
+      images =
+        MingaAgent.DraftImages.new()
+        |> MingaAgent.DraftImages.put(1, MingaAgent.DraftImages.Image.new(1, reference, "/a.png"))
+
+      {:ok, buffer} =
+        Buffer.start_link(content: MingaAgent.DraftImages.marker(1) <> "\n\0PASTE:0")
+
+      Buffer.move_to(buffer, {0, 0})
+
+      panel = %Panel{
+        prompt_buffer: buffer,
+        visible: true,
+        input_focused: true,
+        draft_images: images,
+        pasted_blocks: [%{text: "a\nb\nc", expanded: false}]
+      }
+
+      theme = Theme.get!(:catppuccin_frappe)
+      colors = Theme.fold_summary_colors(theme)
+
+      {model, _lease} =
+        PromptRenderWindow.build_presented(context(panel), 40, nil,
+          project_files: [],
+          project_root: nil
+        )
+
+      [image_row, paste_row] = model.rows
+      [image_obj] = image_row.inline_objects
+      [paste_obj] = paste_row.inline_objects
+
+      assert image_obj.kind == :image
+      assert paste_obj.kind == :paste
+      assert image_obj.object_id != paste_obj.object_id
+
+      assert [%{start_col: 0, end_col: 11, bg: capsule_bg, fg: capsule_fg}] = image_row.spans
+      assert [%{start_col: 0, end_col: 18, bg: ^capsule_bg, fg: ^capsule_fg}] = paste_row.spans
+      assert capsule_bg == colors.capsule_bg
+      assert capsule_fg == colors.capsule_fg
+    end
+
+    test "Normal-mode cursor anywhere inside a paste placeholder lands inside the capsule and Visual selection covers it whole" do
+      paste = "line 1\nline 2\nline 3"
+
+      ui =
+        %UIState{}
+        |> PromptBuffer.ensure()
+        |> PromptBuffer.set_prompt_text("before")
+
+      Buffer.move_to(ui.panel.prompt_buffer, {0, 6})
+      ui = PromptBuffer.insert_paste(ui, paste)
+      panel = ui.panel
+      placeholder = "\0PASTE:0"
+
+      for byte <- 0..(byte_size(placeholder) - 1) do
+        Buffer.move_to(panel.prompt_buffer, {1, byte})
+        projection = PromptProjection.build(panel, 80)
+        assert PromptProjection.position(projection, {1, byte}) == {1, 0}
+      end
+
+      Buffer.move_to(panel.prompt_buffer, {1, byte_size(placeholder)})
+      projection = PromptProjection.build(panel, 80)
+      assert PromptProjection.position(projection, {1, byte_size(placeholder)}) == {1, 18}
+
+      # Char-mode Visual selection touching an interior byte of "\0PASTE:0" covers the entire capsule.
+      Buffer.move_to(panel.prompt_buffer, {1, 4})
+
+      editing =
+        VimState.transition(VimState.new(), :visual, %Minga.Mode.VisualState{
+          visual_type: :char,
+          visual_anchor: {1, 4}
+        })
+
+      ctx = %{context(panel) | editing: editing}
+
+      {model, _lease} =
+        PromptRenderWindow.build_presented(ctx, 80, nil, project_files: [], project_root: nil)
+
+      assert model.selection.type == :char
+      assert {model.selection.start_row, model.selection.start_col} == {1, 0}
+      assert {model.selection.end_row, model.selection.end_col} == {1, 18}
+    end
+
+    test "Tab expand/collapse and saved-draft restore preserve collapsed paste capsules without migration" do
+      paste = "alpha\nbeta\ngamma\ndelta"
+      ui = %UIState{} |> PromptBuffer.ensure() |> PromptBuffer.insert_paste(paste)
+      assert {:ok, saved} = PromptBuffer.draft_snapshot(ui, [])
+      assert saved.text == "\0PASTE:0"
+      assert saved.paste_blocks == [{paste, false}]
+
+      # Restore into a fresh composer and verify the :paste inline object is emitted immediately.
+      assert {:ok, restored} = PromptBuffer.restore_draft(%UIState{}, saved)
+
+      assert [%{text: "󰆏 [pasted 4 lines]", objects: [%{kind: :paste, end_col: 18}]}] =
+               PromptProjection.build(restored.panel, 80).rows
+
+      # Tab expands into the real source lines (no :paste object), and Tab again collapses back to a :paste capsule.
+      Buffer.move_to(restored.panel.prompt_buffer, {0, 0})
+      assert {:handled, expanded} = PromptBuffer.toggle_paste_at_cursor(restored)
+      assert PromptBuffer.input_text(expanded) == paste
+      assert Enum.all?(PromptProjection.build(expanded.panel, 80).rows, &(&1.objects == []))
+
+      Buffer.move_to(expanded.panel.prompt_buffer, {1, 2})
+      assert {:handled, collapsed} = PromptBuffer.toggle_paste_at_cursor(expanded)
+      assert PromptBuffer.input_text(collapsed) == "\0PASTE:0"
+
+      assert [%{text: "󰆏 [pasted 4 lines]", objects: [%{kind: :paste, end_col: 18}]}] =
+               PromptProjection.build(collapsed.panel, 80).rows
     end
   end
 
