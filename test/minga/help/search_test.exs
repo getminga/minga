@@ -239,17 +239,20 @@ defmodule Minga.Help.SearchTest do
       assert reason =~ "read-only"
     end
 
-    assert {:matches, [%{"id" => @extension_picker} | _]} =
-             Search.query(
-               reference,
-               "show charts in an extension picker for assistant messages",
-               3
-             )
+    for query <- [
+          "show charts in an extension picker for assistant messages",
+          "show charts in an extension picker next to assistant messages."
+        ] do
+      assert {:matches, [%{"id" => @extension_picker} | _]} = Search.query(reference, query, 3),
+             query
+    end
 
-    refute match?(
-             {:unsupported, _},
-             Search.query(reference, "how do I attach images to chat messages?", 3)
-           )
+    for query <- [
+          "how do I attach images to chat messages?",
+          "How do I paste an image into a chat message?"
+        ] do
+      refute match?({:unsupported, _}, Search.query(reference, query, 3)), query
+    end
   end
 
   test "stable IDs break ties and prose fragments cannot cross fields" do

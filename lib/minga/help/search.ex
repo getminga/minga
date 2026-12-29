@@ -248,7 +248,10 @@ defmodule Minga.Help.Search do
 
   @spec composer_attachment?([String.t()]) :: boolean()
   defp composer_attachment?(words) do
-    Enum.any?(words, &(&1 in ~w(attach attached attaching upload uploaded uploading))) and
+    Enum.any?(
+      words,
+      &(&1 in ~w(attach attached attaching drop dropped dropping paste pasted pasting upload uploaded uploading))
+    ) and
       not Enum.any?(words, &(&1 in ~w(assistant assistants reply replies response responses)))
   end
 
@@ -258,27 +261,49 @@ defmodule Minga.Help.Search do
     nouns = ~w(message messages reply replies response responses transcript)
     prepositions = ~w(in inside into onto to within)
     determiners = ~w(a an each every individual specific that the this)
+    relational_to_prefix = ~w(according adjacent close compared due near next relative up)
 
-    targets_reply_body?(words, prepositions, determiners, speakers, nouns)
+    targets_reply_body?(
+      nil,
+      words,
+      prepositions,
+      determiners,
+      relational_to_prefix,
+      speakers,
+      nouns
+    )
   end
 
   @spec targets_reply_body?(
+          String.t() | nil,
+          [String.t()],
           [String.t()],
           [String.t()],
           [String.t()],
           [String.t()],
           [String.t()]
         ) :: boolean()
-  defp targets_reply_body?([prep | rest], prepositions, determiners, speakers, nouns) do
-    if prep in prepositions and
+  defp targets_reply_body?(
+         prev,
+         [prep | rest],
+         prepositions,
+         determiners,
+         prefixes,
+         speakers,
+         nouns
+       ) do
+    relational_to? = prep == "to" and prev in prefixes
+
+    if prep in prepositions and not relational_to? and
          reply_phrase?(Enum.drop_while(rest, &(&1 in determiners)), speakers, nouns) do
       true
     else
-      targets_reply_body?(rest, prepositions, determiners, speakers, nouns)
+      targets_reply_body?(prep, rest, prepositions, determiners, prefixes, speakers, nouns)
     end
   end
 
-  defp targets_reply_body?([], _prepositions, _determiners, _speakers, _nouns), do: false
+  defp targets_reply_body?(_prev, [], _prepositions, _determiners, _prefixes, _speakers, _nouns),
+    do: false
 
   @spec reply_phrase?([String.t()], [String.t()], [String.t()]) :: boolean()
   defp reply_phrase?([speaker, noun | _rest], speakers, nouns),
