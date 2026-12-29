@@ -6395,4 +6395,151 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert sidebar_after.origin == nil
     assert sidebar_after.peeking_key == nil
   end
+
+  @tag :state_only
+  @tag :tmp_dir
+  test "two-tab switch keeps Sessions sidebar header, Current scope, and + launch root aligned with project_server",
+       %{tmp_dir: tmp_dir} do
+    now = System.os_time(:millisecond)
+    project = Path.join(tmp_dir, "tab-two-repo")
+    other = Path.join(tmp_dir, "other-repo")
+    File.mkdir_p!(Path.join(project, ".git"))
+    File.mkdir_p!(Path.join(other, ".git"))
+    {:ok, project_canonical} = Minga.Project.Root.canonical_path(project)
+    {:ok, other_canonical} = Minga.Project.Root.canonical_path(other)
+
+    events_name = :"tab_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events_name})
+
+    project_server =
+      start_supervised!(
+        {Minga.Project, name: nil, subscribe: false, events_registry: events_name}
+      )
+
+    test_pid = self()
+
+    manager =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", _from, {:start_session, opts}} ->
+            send(test_pid, {:start_requested, opts})
+            receive(do: (:never -> :ok))
+        end
+      end)
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+    connection = MingaEditor.State.AgentConnection.new(Minga.Test.StubProvider)
+
+    tab1 = MingaEditor.State.Tab.new_file(1, "Tab 1")
+
+    {tab_bar, tab2} =
+      tab1 |> MingaEditor.State.TabBar.new() |> MingaEditor.State.TabBar.add(:file)
+
+    tab1_state =
+      %{
+        base
+        | agent_connection: %{connection | session_manager: manager},
+          interaction: %{base.interaction | project_server: project_server},
+          shell_runtime:
+            MingaEditor.Shell.Runtime.new(
+              base.shell_runtime.entry,
+              TraditionalState.install_tab_bar(base.shell_runtime.state, tab_bar)
+            )
+      }
+
+    # Switch to tab 1 first so its empty file_tree is snapshotted, then activate a Git project in tab 2.
+    tab1_active = MingaEditor.TabWorkflow.switch(tab1_state, tab1.id)
+    tab2_state = MingaEditor.TabWorkflow.switch(tab1_active, tab2.id)
+    {:ok, root} = Minga.Project.Root.directory(project_canonical)
+    {:ok, _snapshot} = Minga.Project.activate(project_server, root)
+
+    tab2_with_project =
+      Map.update!(tab2_state, :workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: project_canonical,
+          original_root: project_canonical,
+          browsing_only?: false
+        })
+      end)
+
+    # Switch back to tab 1 (its saved file_tree has project_root: nil).
+    other_saved = [
+      %{
+        id: "saved-other",
+        title: "Other repo session",
+        working_dir: other_canonical,
+        project_path: other_canonical,
+        updated_at: now
+      },
+      %{
+        id: "saved-current",
+        title: "Active repo session",
+        working_dir: project_canonical,
+        project_path: project_canonical,
+        updated_at: now
+      }
+    ]
+
+    back_on_tab1 =
+      tab2_with_project
+      |> MingaEditor.TabWorkflow.switch(tab1.id)
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: other_saved, remote_sessions: [])
+
+    assert back_on_tab1.workspace.file_tree.project_root == nil
+
+    # Both the direct builder and FrameIntent slice reflect project_server's active project.
+    list =
+      SessionsSidebarBuilder.build_for_editor(back_on_tab1, true,
+        now: now,
+        saved_sessions: other_saved,
+        remote_sessions: []
+      )
+
+    assert list.title == Path.basename(project_canonical)
+    assert list.subtitle == "· Sessions"
+    row_titles = Enum.map(list.rows, & &1.title)
+    assert "Active repo session" in row_titles
+    refute "Other repo session" in row_titles
+
+    slice =
+      MingaEditor.RenderPipeline.FrameIntent.from_editor_state(back_on_tab1).sessions_sidebar_slice
+
+    assert slice.project_root == project_canonical
+
+    slice_list =
+      SessionsSidebarBuilder.build_from_slice(slice,
+        saved_sessions: other_saved,
+        remote_sessions: []
+      )
+
+    assert slice_list.title == Path.basename(project_canonical)
+    assert slice_list.subtitle == "· Sessions"
+
+    # Clicking + roots the new chat in the same project the sidebar shows.
+    _started =
+      SessionsSidebarWorkflow.handle_surface_action(
+        back_on_tab1,
+        list.offer,
+        "new_session",
+        0,
+        now: now,
+        saved_sessions: other_saved,
+        remote_sessions: []
+      )
+
+    assert_receive {:start_requested, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert Keyword.fetch!(provider_opts, :working_folder) == {:project, project_canonical}
+    assert Keyword.fetch!(provider_opts, :project_root) == project_canonical
+
+    # build_from_slice strictly honors an explicit empty project_root instead of consulting global Minga.Project.
+    empty_slice_list =
+      SessionsSidebarBuilder.build_from_slice(%{slice | project_root: ""},
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert empty_slice_list.title == "Sessions"
+    assert empty_slice_list.subtitle == ""
+  end
 end

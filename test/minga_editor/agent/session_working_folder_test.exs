@@ -353,13 +353,13 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
     do: %{state | workspace: SessionState.set_file_tree(state.workspace, file_tree)}
 
   defp start_project_server(root_path) do
-    events =
-      start_supervised!(
-        {Registry, keys: :duplicate, name: :"events_#{System.unique_integer([:positive])}"}
-      )
+    events_name = :"events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events_name})
 
     project =
-      start_supervised!({Minga.Project, name: nil, subscribe: false, events_registry: events})
+      start_supervised!(
+        {Minga.Project, name: nil, subscribe: false, events_registry: events_name}
+      )
 
     {:ok, root} = Minga.Project.Root.directory(root_path)
     {:ok, _snapshot} = Minga.Project.activate(project, root)

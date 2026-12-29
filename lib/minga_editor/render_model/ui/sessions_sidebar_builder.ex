@@ -132,6 +132,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       workspace: %MingaEditor.Session.State{
         file_tree: %MingaEditor.State.FileTree{project_root: project_root}
       },
+      interaction: %MingaEditor.State.Interaction{project_server: nil},
       agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks},
       conversations: conversations,
       last_conversation: last_conversation
@@ -1632,11 +1633,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp header_titles(_scope, root), do: {Path.basename(root), "· Sessions"}
 
   @spec current_project_root(EditorState.t()) :: String.t()
-  defp current_project_root(%EditorState{workspace: %MingaEditor.Session.State{} = workspace}) do
-    MingaEditor.Session.State.project_root(workspace) || ""
+  defp current_project_root(%EditorState{} = state) do
+    WorkspaceStatus.active_project_root(state) || ""
   end
-
-  defp current_project_root(_state), do: ""
 
   @spec project_basename(String.t()) :: String.t()
   defp project_basename(""), do: "minga"
