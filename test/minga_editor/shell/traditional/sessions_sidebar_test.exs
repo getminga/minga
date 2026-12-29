@@ -5484,5 +5484,168 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert Runtime.state(remote_refused.shell_runtime).notice.message =~
                "Attach this remote session"
     end
+
+    test "stale live recall session refuses before mutating windows, peeks, or origin", ctx do
+      now = 1_700_000_000_000
+      dir = Minga.Test.TempDir.create!()
+      {:ok, project_root} = Minga.Project.Root.canonical_path(dir)
+      pid_live = start_sidebar_session()
+      pid_stale = start_sidebar_session()
+
+      base =
+        :sys.get_state(ctx.editor)
+        |> put_in(
+          [Access.key(:workspace), Access.key(:file_tree), Access.key(:project_root)],
+          project_root
+        )
+
+      origin_win_id = base.workspace.windows.active
+      original_tree = base.workspace.windows.tree
+
+      conv =
+        MingaEditor.State.Conversation.new("sess-stale", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid_live)
+        |> Map.put(:project_root, project_root)
+
+      base = Conversations.open(base, conv)
+
+      saved = [
+        %{
+          id: "sess-stale",
+          title: "Stale target",
+          project_path: project_root,
+          last_message_at: now,
+          archived?: false
+        }
+      ]
+
+      opts = [saved_sessions: saved, remote_sessions: [], now: now, config_dir: dir]
+      opened = SessionsSidebarWorkflow.open(base, opts)
+      original_origin = SessionsSidebarWorkflow.state(opened).origin
+
+      stale_entry = %{
+        key: "session:sess-stale",
+        kind: :session,
+        row_id: 1,
+        title: "Stale target",
+        project: Path.basename(project_root),
+        project_path: project_root,
+        cross_project?: false,
+        read_only?: false,
+        archived?: false,
+        state: :idle,
+        session_id: "sess-stale",
+        pid: pid_stale,
+        approval: nil,
+        approval_offer: 0,
+        unreviewed?: false,
+        child_count: 0,
+        parent_key: nil,
+        depth: 0,
+        subtitle: "",
+        detail: "",
+        meta: "",
+        icon: "",
+        bucket: :today,
+        sort_at: now
+      }
+
+      refused = SessionsSidebarWorkflow.open_in_split(opened, stale_entry, :vertical, opts)
+      assert refused.workspace.windows.tree == original_tree
+      assert refused.workspace.windows.active == origin_win_id
+      assert SessionsSidebarWorkflow.state(refused).origin == original_origin
+
+      assert Runtime.state(refused.shell_runtime).notice.message ==
+               "Session changed. Reopen Sessions."
+    end
+
+    test "builder and workflow agree on first session fallback when selected_key is nil or stale over a header",
+         ctx do
+      now = 1_700_000_000_000
+      dir = Minga.Test.TempDir.create!()
+      {:ok, project_root} = Minga.Project.Root.canonical_path(dir)
+      pid = start_sidebar_session()
+
+      base =
+        :sys.get_state(ctx.editor)
+        |> put_in(
+          [Access.key(:workspace), Access.key(:file_tree), Access.key(:project_root)],
+          project_root
+        )
+
+      conv =
+        MingaEditor.State.Conversation.new("sess-1", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid)
+        |> Map.put(:project_root, project_root)
+
+      base = Conversations.open(base, conv)
+
+      saved = [
+        %{
+          id: "sess-1",
+          title: "First session",
+          project_path: project_root,
+          last_message_at: now,
+          archived?: false
+        }
+      ]
+
+      opts = [saved_sessions: saved, remote_sessions: [], now: now, config_dir: dir]
+
+      # All-projects view puts a selectable project header first before the first session row.
+      opened =
+        base
+        |> SessionsSidebarWorkflow.open(Keyword.put(opts, :selected_key, nil))
+        |> SessionsSidebarWorkflow.run(
+          :sessions_toggle_projects,
+          Keyword.put(opts, :now_ms, System.monotonic_time(:millisecond) + 1_000)
+        )
+
+      # Force stale selected_key so both builder and workflow exercise the fallback branch.
+      stale_sidebar =
+        opened
+        |> SessionsSidebarWorkflow.state()
+        |> SessionsSidebar.select("session:missing")
+
+      stale_state = %{
+        opened
+        | shell_runtime:
+            Runtime.install_traditional_state(
+              opened.shell_runtime,
+              TraditionalState.put_sessions_sidebar(
+                Runtime.state(opened.shell_runtime),
+                stale_sidebar
+              )
+            )
+      }
+
+      idx =
+        SessionsSidebarBuilder.index(
+          stale_state,
+          SessionsSidebarWorkflow.state(stale_state),
+          now,
+          saved,
+          []
+        )
+
+      assert hd(idx.entries).kind == :project_header
+      list = SessionsSidebarBuilder.build_for_editor(stale_state, true, opts)
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "First session"
+
+      split_btn = Enum.find(list.controls, &(&1.action_id == "open_split_menu"))
+      assert band(split_btn.flags, StructuredList.control_disabled()) == 0
+
+      unarmed_ms = System.monotonic_time(:millisecond) + 1_000
+
+      split_state =
+        SessionsSidebarWorkflow.run(
+          stale_state,
+          :sessions_open_split_vertical,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert Conversations.focused_id(split_state) == "sess-1"
+    end
   end
 end

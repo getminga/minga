@@ -1671,7 +1671,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           |> SessionsSidebar.set_peeking(entry.key, entry.project, id)
           |> SessionsSidebar.select(entry.key)
         end)
-        |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project || ""))
+        |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project))
       else
         editor
         |> update(fn sidebar ->
@@ -2038,24 +2038,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     idx = current_index(editor, opts)
 
     case Map.get(idx.by_key, target_key) do
-      %{kind: kind} = entry when kind in [:session, :subagent] ->
-        cond do
-          is_nil(entry.session_id) ->
-            NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
-
-          Map.get(entry, :remote_unattached?, false) ->
-            NoticeWorkflow.publish(
-              editor,
-              "Attach this remote session before opening it in a split."
-            )
-
-          Map.get(entry, :legacy_import?, false) ->
-            NoticeWorkflow.publish(
-              editor,
-              "Import this legacy session before opening it in a split."
-            )
-
-          true ->
+      %{} = entry ->
+        case validate_split_target(entry) do
+          :ok ->
             choices = [
               {"Open in split", "v", "Open side by side", "", "", false,
                {:sessions_sidebar, :open_split_vertical}},
@@ -2074,9 +2059,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
               )
 
             ActMenuWorkflow.replace(editor, menu)
+
+          {:error, message} ->
+            NoticeWorkflow.publish(editor, message)
         end
 
-      _header_or_missing ->
+      nil ->
         NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
     end
   end
@@ -2090,24 +2078,26 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         ) :: EditorState.t()
   def open_in_split(editor, entry, direction, opts \\ [])
       when direction in [:vertical, :horizontal] do
+    case validate_split_target(entry) do
+      :ok -> do_open_in_split(editor, entry, direction, opts)
+      {:error, message} -> NoticeWorkflow.publish(editor, message)
+    end
+  end
+
+  @spec validate_split_target(SessionsSidebarBuilder.row_entry()) :: :ok | {:error, String.t()}
+  defp validate_split_target(entry) do
     cond do
       entry.kind not in [:session, :subagent] or is_nil(entry.session_id) ->
-        NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
+        {:error, "Select a session to open it in a split."}
 
       Map.get(entry, :remote_unattached?, false) ->
-        NoticeWorkflow.publish(
-          editor,
-          "Attach this remote session before opening it in a split."
-        )
+        {:error, "Attach this remote session before opening it in a split."}
 
       Map.get(entry, :legacy_import?, false) ->
-        NoticeWorkflow.publish(
-          editor,
-          "Import this legacy session before opening it in a split."
-        )
+        {:error, "Import this legacy session before opening it in a split."}
 
       true ->
-        do_open_in_split(editor, entry, direction, opts)
+        :ok
     end
   end
 
@@ -2119,6 +2109,23 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         ) :: EditorState.t()
   defp do_open_in_split(editor, %{session_id: id} = entry, direction, opts)
        when is_binary(id) do
+    case live_recall_session(editor, entry) do
+      :stale ->
+        NoticeWorkflow.publish(editor, "Session changed. Reopen Sessions.")
+
+      _live_or_nil ->
+        do_open_verified_split(editor, entry, id, direction, opts)
+    end
+  end
+
+  @spec do_open_verified_split(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          String.t(),
+          MingaEditor.WindowTree.direction(),
+          keyword()
+        ) :: EditorState.t()
+  defp do_open_verified_split(editor, entry, id, direction, opts) do
     sidebar = state(editor)
     origin = sidebar.origin
 
@@ -2241,7 +2248,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> SessionsSidebar.select(entry.key)
       |> SessionsSidebar.clear_origin()
     end)
-    |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project || ""))
+    |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project))
     |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
   end
 
@@ -2276,7 +2283,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     opened =
       case live_recall_session(focused, entry) do
         :stale ->
-          NoticeWorkflow.publish(focused, "Session changed. Reopen Sessions.")
+          focused
 
         session when is_pid(session) ->
           focused
@@ -2309,7 +2316,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         |> SessionsSidebar.set_peeking(entry.key, entry.project, id)
       end)
       |> open_saved_or_live(id, opts)
-      |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project || ""))
+      |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project))
       |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
 
     if focus_chat? do
@@ -2903,6 +2910,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :archived?,
       :session_id,
       :pid,
+      :legacy_import?,
       :remote_unattached?,
       :remote_server,
       :remote_token
@@ -2921,6 +2929,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       cross_project?: Map.get(meta, :cross_project?, false),
       read_only?: Map.get(meta, :cross_project?, false),
       archived?: Map.get(meta, :archived?, false),
+      legacy_import?: Map.get(meta, :legacy_import?, false),
       remote_unattached?: Map.get(meta, :remote_unattached?, false),
       remote_server: Map.get(meta, :remote_server),
       remote_token: Map.get(meta, :remote_token),
@@ -3002,26 +3011,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec resolved_selected_key(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
           String.t() | nil
-  defp resolved_selected_key(sidebar, idx) do
-    if is_binary(sidebar.selected_key) and sidebar.selected_key in idx.selectable_keys do
-      sidebar.selected_key
-    else
-      first_session_key(idx) || List.first(idx.selectable_keys)
-    end
-  end
-
-  @spec first_session_key(SessionsSidebarBuilder.index()) :: String.t() | nil
-  defp first_session_key(idx) do
-    Enum.find_value(idx.entries, fn entry ->
-      if entry.kind in [:session, :subagent], do: entry.key
-    end)
-  end
+  defp resolved_selected_key(sidebar, idx),
+    do: SessionsSidebarBuilder.resolve_selected_key(sidebar.selected_key, idx)
 
   @spec preferred_open_key(SessionsSidebarBuilder.index()) :: String.t() | nil
   defp preferred_open_key(idx) do
     Enum.find_value(
       idx.entries,
-      first_session_key(idx) || List.first(idx.selectable_keys),
+      SessionsSidebarBuilder.resolve_selected_key(nil, idx),
       fn entry ->
         if entry.state == :needs_you, do: entry.key
       end

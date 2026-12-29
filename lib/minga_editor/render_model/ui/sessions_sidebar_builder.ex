@@ -324,7 +324,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     project_root = current_project_root(state)
     project_name = project_basename(project_root)
     idx = index(state, sidebar, now, saved_sessions, remote_sessions)
-    selected_key = resolve_selected_key(sidebar.selected_key, idx.selectable_keys)
+    selected_key = resolve_selected_key(sidebar.selected_key, idx)
     selected_entry = selected_key && Map.get(idx.by_key, selected_key)
     selected_id = row_id_for(idx, selected_key)
     current_id = current_row_id(state, idx)
@@ -1638,13 +1638,21 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp project_basename(""), do: "minga"
   defp project_basename(root), do: Path.basename(root)
 
-  @spec resolve_selected_key(String.t() | nil, [String.t()]) :: String.t() | nil
-  defp resolve_selected_key(selected, selectable_keys) do
+  @doc "Resolves the effective selected row key, falling back to the first session row before any selectable header."
+  @spec resolve_selected_key(String.t() | nil, index()) :: String.t() | nil
+  def resolve_selected_key(selected, %{entries: entries, selectable_keys: selectable_keys}) do
     if is_binary(selected) and selected in selectable_keys do
       selected
     else
-      List.first(selectable_keys)
+      first_session_key(entries) || List.first(selectable_keys)
     end
+  end
+
+  @spec first_session_key([row_entry()]) :: String.t() | nil
+  defp first_session_key(entries) do
+    Enum.find_value(entries, fn entry ->
+      if entry.kind in [:session, :subagent], do: entry.key
+    end)
   end
 
   @spec row_id_for(index(), String.t() | nil) :: non_neg_integer()

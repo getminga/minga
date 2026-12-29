@@ -1208,5 +1208,99 @@ fn child() {
     set_backdrop_recursive(&panel, false);
     unfocused.close();
 
+    // Asymmetric 2-button decision bar: when only one button has detail, both stay multi-line
+    // with bottom shortcuts so GTK matches macOS ActMenuOverlay.swift.
+    let asymmetric_menu = GuiActMenu {
+        visible: 1,
+        offer_id: 909,
+        role: 1,
+        anchor_row: 0xFFFF,
+        anchor_column: 0xFFFF,
+        selected: 1,
+        title: b"Asymmetric decisions".to_vec(),
+        query: Vec::new(),
+        lead: vec![
+            ActMenuRow {
+                id: 1,
+                key: b"y".to_vec(),
+                label: b"Keep".to_vec(),
+                hint: b"SPC a y".to_vec(),
+                detail: b"Accept 1 line".to_vec(),
+                section: Vec::new(),
+                destructive: 0,
+            },
+            ActMenuRow {
+                id: 2,
+                key: b"n".to_vec(),
+                label: b"Reject".to_vec(),
+                hint: b"SPC a d".to_vec(),
+                detail: Vec::new(),
+                section: Vec::new(),
+                destructive: 1,
+            },
+        ],
+        rows: Vec::new(),
+        bound_keys: 0,
+    };
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        seq - 1,
+        vec![Command::GuiActMenu(asymmetric_menu)],
+    );
+    act_menu.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    let mut decisions = Vec::new();
+    collect_by_class(&panel, "minga-act-decision", &mut decisions);
+    assert_eq!(decisions.len(), 2);
+    for (idx, btn) in decisions.iter().enumerate() {
+        assert!(
+            !btn.has_css_class("minga-act-decision-compact"),
+            "asymmetric decision {idx} must not be marked compact"
+        );
+        let content = btn
+            .first_child()
+            .expect("decision button has vertical content box");
+        let top = content
+            .first_child()
+            .expect("content box starts with top row");
+        let mut top_shortcuts = Vec::new();
+        collect_by_class(&top, "minga-act-shortcut", &mut top_shortcuts);
+        assert!(
+            top_shortcuts.is_empty(),
+            "asymmetric decision {idx} must place its shortcut in the bottom row, not inline"
+        );
+        let mut all_shortcuts = Vec::new();
+        collect_by_class(&content, "minga-act-shortcut", &mut all_shortcuts);
+        assert_eq!(
+            all_shortcuts.len(),
+            1,
+            "asymmetric decision {idx} must show one bottom shortcut label"
+        );
+        let mut details = Vec::new();
+        collect_by_class(&content, "minga-act-detail", &mut details);
+        assert_eq!(
+            details.len(),
+            usize::from(idx == 0),
+            "only the descriptive decision should render a detail label"
+        );
+    }
+
     window.close();
+}
+
+fn collect_by_class(root: &gtk::Widget, class_name: &str, out: &mut Vec<gtk::Widget>) {
+    if root.has_css_class(class_name) {
+        out.push(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        collect_by_class(&widget, class_name, out);
+        child = widget.next_sibling();
+    }
 }

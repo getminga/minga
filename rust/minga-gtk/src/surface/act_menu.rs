@@ -882,14 +882,13 @@ impl ActMenu {
             .css_classes(["minga-act-decision-label"])
             .build();
         let detail_text = checked_text(&row.detail);
-        let single_line = detail_text.is_empty();
-        if single_line {
+        if compact {
             content.set_vexpand(false);
             content.set_valign(gtk::Align::Center);
         }
         top.append(&key_lbl);
         top.append(&title_lbl);
-        if single_line && shows_shortcut {
+        if compact && shows_shortcut {
             let hint_text = checked_text(&row.hint);
             if !hint_text.is_empty() {
                 let shortcut_lbl = gtk::Label::builder()
@@ -904,7 +903,7 @@ impl ActMenu {
         }
         content.append(&top);
 
-        if !single_line {
+        if !compact && !detail_text.is_empty() {
             let detail_lbl = gtk::Label::builder()
                 .label(detail_text.as_ref())
                 .xalign(0.0)
@@ -919,7 +918,7 @@ impl ActMenu {
             content.append(&detail_lbl);
         }
 
-        if shows_shortcut && !single_line {
+        if shows_shortcut && !compact {
             let spacer = gtk::Box::builder().vexpand(true).build();
             content.append(&spacer);
             let hint_text = checked_text(&row.hint);
