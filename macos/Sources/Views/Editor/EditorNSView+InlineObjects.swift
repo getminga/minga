@@ -626,21 +626,31 @@ extension EditorNSView {
 
     /// Whether a successful conversation drop should release a native panel's keyboard focus
     /// and reclaim the editor responder for immediate Vim typing.
-    /// CUA drops (never Insert with an `esc` -> `normal` hint and never transitioning Normal -> Insert)
-    /// and unfocused/non-agent states return false.
+    /// Handles Vim Insert directly, Vim Insert with a completion popup open (using the last
+    /// non-completion focused composer editing model), and Normal-to-Insert frame transitions.
+    /// CUA drops and unfocused/non-agent states return false.
     package static func shouldReleaseNativePanelAfterDrop(
         chatVisible: Bool,
         promptFocused: Bool,
         statusMode: EditorMode?,
         ownsAgentConversation: Bool,
         composerHints: [AgentComposerHint],
+        completionOpen: Bool,
+        lastFocusedComposerIsVim: Bool?,
         transitionedToInsert: Bool
     ) -> Bool {
         guard chatVisible, promptFocused, statusMode == .insert, ownsAgentConversation else {
             return false
         }
         let hasVimInsertHint = composerHints.contains { $0.keys == "esc" && $0.action == "normal" }
-        return hasVimInsertHint || transitionedToInsert
+        return hasVimInsertHint
+            || transitionedToInsert
+            || (completionOpen && lastFocusedComposerIsVim == true)
+    }
+
+    /// Marks `dropID` as an acceptable conversation drop (used by the send paths and unit tests).
+    package func recordAcceptableConversationDrop(_ dropID: UInt32) {
+        inlineObjectState.acceptableDrops.insert(dropID)
     }
 
     /// Releases native panel focus once the BEAM's frame transitions a pending Vim drop into Insert mode.
@@ -654,6 +664,8 @@ extension EditorNSView {
             statusMode: statusBarState?.mode,
             ownsAgentConversation: focusPolicy.decodedOwner?.ownsAgentConversation == true,
             composerHints: chat.composerHints,
+            completionOpen: chat.promptCompletion != nil,
+            lastFocusedComposerIsVim: chat.lastFocusedComposerIsVim,
             transitionedToInsert: true
         ) else { return }
         focusPolicy.returnFocusFromNativePanel()
@@ -674,6 +686,8 @@ extension EditorNSView {
                 statusMode: statusBarState?.mode,
                 ownsAgentConversation: focusPolicy.decodedOwner?.ownsAgentConversation == true,
                 composerHints: chat.composerHints,
+                completionOpen: chat.promptCompletion != nil,
+                lastFocusedComposerIsVim: chat.lastFocusedComposerIsVim,
                 transitionedToInsert: false
             )
             if ready {
