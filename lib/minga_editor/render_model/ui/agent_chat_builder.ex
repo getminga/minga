@@ -294,8 +294,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     end
   end
 
-  defp remote_notice(%{activation: {:failed, reason}}),
-    do: {"Remote conversation disconnected", reason, "Connect"}
+  defp remote_notice(%{activation: {:failed, reason}} = remote),
+    do:
+      {"Remote conversation disconnected",
+       "Could not connect to session #{remote.session_id} on #{remote.server_name}. #{reason}",
+       "Connect"}
 
   defp remote_notice(%{activation: :idle, endpoint: nil} = remote),
     do:

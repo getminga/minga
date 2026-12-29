@@ -91,6 +91,7 @@ defmodule MingaEditor.RemoteActivationTest do
       reopened = Minga.Test.Call.state(editor.editor)
       assert MingaEditor.State.Conversations.focused_id(reopened) == "my-session"
       remote = RemoteHosts.disconnected(reopened)
+      assert MingaEditor.Agent.WorkspaceStatus.focused_title(reopened) == "my-session · build"
       assert remote.endpoint == unquote(endpoint)
       assert remote.last_seen_event_id == 45
       refute_received :read_registry

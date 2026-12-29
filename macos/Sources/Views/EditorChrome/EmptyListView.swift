@@ -53,6 +53,7 @@ struct EmptyListActions: View {
     let selectionColor: Color
     var selectedTextColor: Color? = nil
     var showsSelectionEdge = false
+    var leadingInset = EmptyStateMetrics.inset
     let activate: (Wire.EmptyListAction) -> Void
 
     @State private var hoveredID: String?
@@ -80,7 +81,7 @@ struct EmptyListActions: View {
                             .anatomyPart("emptyState.actionLabel", text: action.label, font: .body)
                         Spacer(minLength: 0)
                     }
-                    .padding(.leading, EmptyStateMetrics.inset)
+                    .padding(.leading, leadingInset)
                     .padding(.trailing, EmptyStateMetrics.trailingInset)
                     .frame(height: EmptyStateMetrics.actionPitch)
                     .background(rowBackground(selected: selected, hovered: hoveredID == action.id))

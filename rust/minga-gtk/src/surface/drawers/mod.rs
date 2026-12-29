@@ -815,8 +815,9 @@ impl RowWidgets {
             self.sparkline.queue_draw();
         }
 
-        let keyed =
-            state.is_grouped_list && row.actions.iter().any(|action| !action.key.is_empty());
+        let keyed = state.is_grouped_list
+            && (row.flags & ROW_ACTIONABLE != 0
+                || row.actions.iter().any(|action| !action.key.is_empty()));
         toggle_class(&self.outer, "minga-structured-list-keyed", keyed);
         let actions_changed = *self.last_row_actions.borrow() != row.actions;
         if actions_changed {

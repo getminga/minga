@@ -368,7 +368,7 @@ public struct AgentChatView: View {
                 if let reason = lifecycleReason, !reason.isEmpty {
                     Text(reason)
                         .font(Typography.font(.body))
-                        .foregroundStyle(theme.agentSecondaryFg)
+                        .foregroundStyle(disconnected ? theme.agentTextFg : theme.agentSecondaryFg)
                 }
                 if let remedy = lifecycleRemedy {
                     HStack(spacing: Spacing.sm) {

@@ -108,7 +108,17 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
       assert row.subtitle == Atom.to_string(b.node)
       assert String.starts_with?(row.meta, summary)
       assert [%{key: ^key, label: ^label} | _] = row.actions
-      assert StructuredListBuilder.build_hosts(drawer, false).hints == []
+      blurred = StructuredListBuilder.build_hosts(drawer, false)
+      assert blurred.hints == []
+      assert Enum.all?(blurred.controls, &(&1.key == ""))
+      assert Enum.all?(Enum.flat_map(blurred.rows, & &1.actions), &(&1.key == ""))
+      online = Enum.find(list.rows, &(&1.title == a.name))
+
+      assert Enum.map(online.actions, &{&1.key, &1.label}) == [
+               {"d", "Disconnect"},
+               {"m", "Messages"},
+               {"s", "Start Agent"}
+             ]
     end
   end
 
@@ -381,7 +391,9 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     active = HostsDrawerWorkflow.shown(editing)
     assert active.query_active?
     list = StructuredListBuilder.build_hosts(active, true)
-    assert list.hints == []
+    assert [%{key: "↩", label: "finish"}, %{key: "esc", label: "clear"}] = list.hints
+    assert Enum.all?(list.controls, &(&1.key == ""))
+    assert Enum.all?(Enum.flat_map(list.rows, & &1.actions), &(&1.key == ""))
 
     assert Enum.map(list.controls, & &1.action_id) == [
              "filter_all",
