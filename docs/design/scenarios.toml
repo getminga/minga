@@ -2251,7 +2251,7 @@ exits = [
   { key = "", click = "release the drag", to = "minga.composer.image.draft", note = "A drag is a pointer gesture, so no key acts during it." },
   { key = "esc", click = "drag out of the window", to = "minga.conversation", back = true, note = "esc cancels the drag in AppKit; nothing attaches." },
 ]
-notes = "The outline wraps only the conversation and the caption reads Drop to attach shot.png. The images will land at the composer's cursor, which shows a static caret in the focus role. Releasing sends one drop_files with the transcript as its target, and focus stays where it was."
+notes = "The outline wraps only the conversation and the caption reads Drop to attach shot.png. The images will land at the composer's cursor, which shows a static caret in the focus role. Releasing sends one drop_files with the transcript as its target. On a successful writable drop in Vim, the composer is focused and Normal mode switches to Insert mode so the user can type immediately; CUA, rejected, and read-only drops leave focus and mode unchanged."
 
 [[scenario]]
 id = "minga.composer.image.drag.composer"
