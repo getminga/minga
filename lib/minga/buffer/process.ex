@@ -5575,6 +5575,7 @@ defmodule Minga.Buffer.Process do
 
   defp finish_remote_io(state, %{from: {:reject, from, offer}} = pending, result) do
     identity = file_snapshot_identity(state)
+
     reply =
       with :ok <- result,
            ^identity <- pending.snapshot,

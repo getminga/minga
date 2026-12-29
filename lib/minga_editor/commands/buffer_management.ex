@@ -707,6 +707,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   def execute(state, {:execute_ex_command, {:save_all, []}}),
     do: save_every_buffer(state, :save_all)
 
+  def execute(state, {:execute_ex_command, {:save_quit_all, []}}),
+    do: save_every_buffer(state, :save_quit_all)
 
   def execute(state, {:execute_ex_command, {:edit, file_path}}) do
     state

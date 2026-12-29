@@ -382,7 +382,10 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       fn state ->
         Call.state(buffer).remote_io == nil and state.remote.requests == %{} and
           state.session.pending_quit == nil
-      end, observe: [buffer], message: "expected the file result in both owners")
+      end,
+      observe: [buffer],
+      message: "expected the file result in both owners"
+    )
   end
 
   defp local_disk_save(ctx, root) do

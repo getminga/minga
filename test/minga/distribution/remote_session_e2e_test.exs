@@ -1082,12 +1082,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         assert File.read!(path) == "Saved local\n"
         still_held!(ctx, action, owner)
         send_keys_sync(ctx, "<Space>qq")
+
         if action == :save do
           assert %{unsaved: 1} = Call.state(ctx.editor).session.pending_quit
           send_keys_sync(ctx, "<Esc>")
           still_held!(ctx, action, owner)
           send_keys_sync(ctx, "<Space>qqd")
         end
+
         assert_receive {:shutdown, 0}
         still_held!(ctx, action, owner)
         for pid <- held, do: assert(Process.alive?(pid))
@@ -1332,7 +1334,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       &MingaEditor.Commands.AgentSession.detach_current_remote_session/1
     )
 
-    assert nil == Session.subscriber_role(session, endpoint)
+    wait_until(
+      editor,
+      fn state ->
+        is_nil(SessionClient.driver(state, session)) and
+          is_nil(Session.subscriber_role(session, endpoint))
+      end, observe: [session], message: "expected detach to retire the exact installed endpoint")
+
     Call.replace_state(editor.editor, &ConversationRestore.schedule(&1, key, nil, nil))
 
     state =
@@ -1699,6 +1707,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     lose_staged_driver(editor, server, id, session, dir, :before_acceptance)
     lose_staged_driver(editor, server, id, session, dir, :before_commit)
     replace_during_pane_handoff(editor, server, id, session, dir, :accept_first)
+
+    # Acceptance won the registry lock, but the following write invalidated its
+    # permission to read a draft. Reconnect under the restored grant before loading.
+    resume_after_network_loss(editor, id, session, server_name, :renew)
 
     restored =
       wait_until(
@@ -3086,11 +3098,15 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         :ok = :sys.resume(editor.editor, Call.timeout())
         assert :ok = :erpc.receive_response(write, Call.timeout())
 
-        wait_until(
-          editor,
-          &match?(%Attachment{pid: ^endpoint}, SessionClient.driver(&1, session)),
-          message: "acceptance under the lock must precede the writer"
-        )
+        accepted =
+          wait_until(
+            editor,
+            &match?(%Attachment{pid: ^endpoint}, SessionClient.driver(&1, session)),
+            message: "acceptance under the lock must precede the writer"
+          )
+
+        assert {:error, :not_driver} =
+                 SessionClient.drive(SessionClient.driver(accepted, session), {:composer, :read})
       else
         assert :ok = :erpc.receive_response(write, Call.timeout())
         assert {:error, :not_authorized} = ConnectionManager.grant(entry)

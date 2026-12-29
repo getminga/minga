@@ -459,6 +459,7 @@ defmodule MingaEditor.State.Remote do
   @spec messages_buffer(t(), String.t(), map() | nil) :: pid() | nil
   def messages_buffer(remote, name, row) do
     origin = messages_origin(row)
+
     case remote.messages_buffers[name] do
       {buffer, ^origin} -> buffer
       _ -> nil

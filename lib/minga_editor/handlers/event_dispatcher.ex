@@ -387,7 +387,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
             token: handle.token,
             questions?: true
           )
-        end, key: {:viewer, handle.pid})
+        end,
+        key: {:viewer, handle.pid}
+      )
     end
   end
 
@@ -1171,6 +1173,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   @spec handle_node_disconnected(EditorState.t(), NodeDisconnectedEvent.t()) :: EditorState.t()
   defp handle_node_disconnected(state, %{server_name: server_name} = event) do
     state = MingaEditor.Commands.RemoteFiles.disconnect(state, event.destination)
+
     case Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager) do
       %{node: peer} = row
       when peer != event.node or (event.destination != nil and row != event.destination) ->

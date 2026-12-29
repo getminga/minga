@@ -989,7 +989,9 @@ defmodule MingaEditor.Commands.AgentSession do
       {:start, row, start_origin(state)},
       fn ->
         remote_start_session(row.node, opts)
-      end, key: :start_session)
+      end,
+      key: :start_session
+    )
   end
 
   @doc "Resolves the exact displayed tool approval through the local or remote session boundary."
@@ -1069,7 +1071,10 @@ defmodule MingaEditor.Commands.AgentSession do
           {:detach, driver, from},
           fn ->
             SessionClient.drive(driver, :detach)
-          end, key: {:detach, driver.pid}, timeout: 17_000)
+          end,
+          key: {:detach, driver.pid},
+          timeout: 17_000
+        )
 
       {:pending, next}
     else
@@ -1224,7 +1229,10 @@ defmodule MingaEditor.Commands.AgentSession do
       context,
       fn ->
         SessionClient.drive(driver, {:approve, target, decision})
-      end, key: {:approval, session, target}, timeout: 17_000)
+      end,
+      key: {:approval, session, target},
+      timeout: 17_000
+    )
   end
 
   @spec remote_session_opts(state()) :: keyword()
@@ -1260,6 +1268,7 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp stop_remote_session(state, session) do
     target = SessionClient.target(SessionClient.driver(state, session), session)
+
     Operation.session(
       state,
       session,
@@ -1267,7 +1276,9 @@ defmodule MingaEditor.Commands.AgentSession do
       {:stop, session},
       fn ->
         SessionClient.stop_session_pid(session, target)
-      end, key: {:stop, session})
+      end,
+      key: {:stop, session}
+    )
   end
 
   @spec buffer_name_for_language(String.t()) :: String.t()

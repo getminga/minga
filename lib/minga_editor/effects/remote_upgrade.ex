@@ -78,7 +78,9 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
                destination: row
              },
              {:remote_upgrade, server_name},
-             Policy.fifo(0), timeout_ms: @request_timeout_ms)
+             Policy.fifo(0),
+             timeout_ms: @request_timeout_ms
+           )
            |> Request.remote(row),
          {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
       state = MingaEditor.Remote.Operation.track_effect(state, request, row)

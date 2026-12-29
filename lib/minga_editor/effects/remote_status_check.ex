@@ -36,7 +36,9 @@ defmodule MingaEditor.Effects.RemoteStatusCheck do
            Request.new(
              %__MODULE__{server_name: server_name, remote_node: remote_node, destination: row},
              {:remote_status_check, server_name},
-             Policy.latest_wins(), timeout_ms: @request_timeout_ms)
+             Policy.latest_wins(),
+             timeout_ms: @request_timeout_ms
+           )
            |> Request.remote(row),
          {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
       MingaEditor.Remote.Operation.track_effect(state, request, row)

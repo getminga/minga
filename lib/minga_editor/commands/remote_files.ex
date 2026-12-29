@@ -148,7 +148,9 @@ defmodule MingaEditor.Commands.RemoteFiles do
       {:open, id, origin, row, path},
       fn ->
         Minga.Buffer.Persistence.load_content({:remote, row.node, path}, path, "", false)
-      end, key: {:open, path})
+      end,
+      key: {:open, path}
+    )
   end
 
   defp origin(state) do

@@ -48,6 +48,7 @@ defmodule MingaEditor.Commands.RemoteMessages do
     case resolve.(server_name) do
       {:ok, %{node: peer} = row} ->
         open_on_node(state, server_name, peer, Keyword.put(opts, :destination, row))
+
       {:ok, remote_node} ->
         open_on_node(state, server_name, remote_node, opts)
 
@@ -181,6 +182,7 @@ defmodule MingaEditor.Commands.RemoteMessages do
 
       _other ->
         rows = ConnectionManager.destinations(state.remote.manager)
+
         case Enum.filter(rows, &(&1.status == :connected)) do
           [] -> {:error, "No connected remote servers"}
           [%{name: server_name}] -> {:ok, server_name}

@@ -114,6 +114,7 @@ defmodule MingaEditor.Effect.Request do
   @doc "Charges this request, including queued and unclaimed results, to the peer instead of local capacity."
   @spec remote(t(), Minga.Distribution.Work.target()) :: t()
   def remote(request, %{node: peer} = row), do: %{remote(request, peer) | destination: row}
+
   def remote(%__MODULE__{} = request, peer) when is_atom(peer) and not is_nil(peer),
     do: %{request | peer: peer, timeout_ms: request.timeout_ms || 20_000}
 
