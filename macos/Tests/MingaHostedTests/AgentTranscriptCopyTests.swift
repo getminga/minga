@@ -66,7 +66,7 @@ struct AgentTranscriptCopyTests {
         for (index, owner) in handoffOwners.enumerated() {
             fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: UInt32(10 + index)))
             _ = try await selectTranscriptText(in: fixture)
-            #expect(fixture.window.firstResponder === targetView)
+            #expect(fixture.window.firstResponder === targetView, "selection must stay active before handoff to surface \(owner.surface)")
             fixture.policy.focusOwnerDidChange(owner)
             #expect(fixture.window.firstResponder === fixture.editor, "surface \(owner.surface) must reclaim focus from transcript selection")
         }
@@ -106,9 +106,9 @@ struct AgentTranscriptCopyTests {
         #expect(fixture.window.firstResponder === targetView)
         let rect = targetView.convert(targetView.bounds, to: nil)
         let clearPoint = NSPoint(x: rect.minX + 6, y: rect.midY)
-        let now = ProcessInfo.processInfo.systemUptime
-        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: clearPoint, modifierFlags: [], timestamp: now, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 30, clickCount: 1, pressure: 1)))
-        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: clearPoint, modifierFlags: [], timestamp: now + 0.02, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 31, clickCount: 1, pressure: 0)))
+        let downTime = fixture.nextTimestamp(gap: 1.0)
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: clearPoint, modifierFlags: [], timestamp: downTime, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: fixture.nextEventNumber(), clickCount: 1, pressure: 1)))
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: clearPoint, modifierFlags: [], timestamp: fixture.nextTimestamp(), windowNumber: fixture.window.windowNumber, context: nil, eventNumber: fixture.nextEventNumber(), clickCount: 1, pressure: 0)))
         fixture.window.update()
         try await Task.sleep(for: .milliseconds(30))
         #expect(fixture.window.firstResponder === fixture.editor)
@@ -275,9 +275,9 @@ struct AgentTranscriptCopyTests {
 
         // Single-clicking to clear the selection releases focus back to the editor.
         let clearPoint = NSPoint(x: rect.minX + 6, y: rect.midY)
-        let now = ProcessInfo.processInfo.systemUptime
-        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: clearPoint, modifierFlags: [], timestamp: now, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 20, clickCount: 1, pressure: 1)))
-        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: clearPoint, modifierFlags: [], timestamp: now + 0.02, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 21, clickCount: 1, pressure: 0)))
+        let downTime = fixture.nextTimestamp(gap: 1.0)
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: clearPoint, modifierFlags: [], timestamp: downTime, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: fixture.nextEventNumber(), clickCount: 1, pressure: 1)))
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: clearPoint, modifierFlags: [], timestamp: fixture.nextTimestamp(), windowNumber: fixture.window.windowNumber, context: nil, eventNumber: fixture.nextEventNumber(), clickCount: 1, pressure: 0)))
         fixture.window.update()
         try await Task.sleep(for: .milliseconds(30))
 
@@ -370,10 +370,10 @@ struct AgentTranscriptCopyTests {
         let rect = targetView.convert(targetView.bounds, to: nil)
         let start = NSPoint(x: rect.minX + 6, y: rect.midY)
         let end = NSPoint(x: min(rect.maxX - 6, rect.minX + 120), y: rect.midY)
-        let now = ProcessInfo.processInfo.systemUptime
-        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [], timestamp: now, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
-        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDragged, location: end, modifierFlags: [], timestamp: now + 0.02, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1)))
-        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: end, modifierFlags: [], timestamp: now + 0.04, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 0)))
+        let downTime = fixture.nextTimestamp(gap: 1.0)
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [], timestamp: downTime, windowNumber: fixture.window.windowNumber, context: nil, eventNumber: fixture.nextEventNumber(), clickCount: 1, pressure: 1)))
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDragged, location: end, modifierFlags: [], timestamp: fixture.nextTimestamp(), windowNumber: fixture.window.windowNumber, context: nil, eventNumber: fixture.nextEventNumber(), clickCount: 1, pressure: 1)))
+        fixture.window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: end, modifierFlags: [], timestamp: fixture.nextTimestamp(), windowNumber: fixture.window.windowNumber, context: nil, eventNumber: fixture.nextEventNumber(), clickCount: 1, pressure: 0)))
         try await Task.sleep(for: .milliseconds(50))
         return targetView
     }
@@ -389,6 +389,8 @@ struct AgentTranscriptCopyTests {
         let editor: DummyEditorView
         let policy: EditorFocusPolicy
         let window: NSWindow
+        private var eventNumber = 0
+        private var lastTimestamp = ProcessInfo.processInfo.systemUptime
 
         init(state: AgentChatState, hosting: NSView, editor: DummyEditorView, policy: EditorFocusPolicy, window: NSWindow) {
             self.state = state
@@ -396,6 +398,16 @@ struct AgentTranscriptCopyTests {
             self.editor = editor
             self.policy = policy
             self.window = window
+        }
+
+        func nextEventNumber() -> Int {
+            eventNumber += 1
+            return eventNumber
+        }
+
+        func nextTimestamp(gap: TimeInterval = 0.02) -> TimeInterval {
+            lastTimestamp = max(lastTimestamp + gap, ProcessInfo.processInfo.systemUptime)
+            return lastTimestamp
         }
 
         func close() {
