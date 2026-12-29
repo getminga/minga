@@ -1390,6 +1390,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     replace_during_pane_handoff(editor, server, id, session, dir, :broker_wait)
     replace_during_pane_handoff(editor, server, id, session, dir, :queued_result)
     replace_during_pane_handoff(editor, server, id, session, dir, :queued_confirmation)
+    lose_staged_driver(editor, server, id, session, dir, :before_acceptance)
+    lose_staged_driver(editor, server, id, session, dir, :before_commit)
     replace_during_pane_handoff(editor, server, id, session, dir, :accept_first)
 
     restored =
@@ -2636,8 +2638,9 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       {:effect_result, _,
        %Outcome{
          request: %{handler: MingaEditor.Effects.RemoteAttachmentCheck},
-         value: {:completed, _}
+         value: {:completed, {holder, _}}
        }} ->
+        send(caller, {:holder, holder})
         true
 
       _ ->
@@ -2653,6 +2656,86 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     after
       Exqlite.Sqlite3.close(db)
     end
+
+    assert_receive {:holder, holder}
+    holder
+  end
+
+  defp lose_staged_driver(editor, server, id, session, dir, phase) do
+    path = Path.join(dir, "servers.exs")
+    %{source: source, ops: %{load: load}} = Call.state(ConnectionManager)
+    {:ok, [entry]} = load.()
+    assert :ok = Config.upsert(path, entry)
+
+    Call.replace_state(ConnectionManager, fn state ->
+      put_in(%{state | source: path}.ops.load, fn -> Config.load(path) end)
+    end)
+
+    :ok = :sys.suspend({SessionManager, server}, Call.timeout())
+
+    try do
+      send_keys_sync(editor, "c")
+
+      wait_until(
+        editor,
+        &match?(
+          {:ok, %{remote_session: %{activation: {:attaching, _}}}},
+          Conversations.fetch(&1, id)
+        ), message: "expected an outstanding attachment")
+
+      endpoint = hold_queued_result(editor, server, id, session)
+      holder = hold_confirmation(editor, path)
+      interrupt_handoff(editor, session, id, holder, endpoint, phase)
+      assert {:ok, _} = ConnectionManager.grant(entry)
+    after
+      :ok = :sys.resume(editor.editor, Call.timeout())
+      :ok = :sys.resume(session, Call.timeout())
+      :ok = :sys.resume({SessionManager, server}, Call.timeout())
+
+      Call.replace_state(ConnectionManager, fn state ->
+        put_in(%{state | source: source}.ops.load, load)
+      end)
+    end
+  end
+
+  defp interrupt_handoff(editor, session, id, holder, endpoint, :before_acceptance) do
+    # Hold DOWN at the grant holder. A consumed grant must check the exact
+    # endpoint itself even while the healthy host can serve another session.
+    true = :erlang.suspend_process(holder)
+
+    try do
+      ref = Process.monitor(endpoint)
+      Process.exit(endpoint, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^endpoint, :killed}
+      :ok = :sys.resume(editor.editor, Call.timeout())
+      assert_handoff_rejected(editor, id, session, endpoint)
+    after
+      :erlang.resume_process(holder)
+    end
+  end
+
+  defp interrupt_handoff(editor, session, id, _holder, endpoint, :before_commit) do
+    true = :erlang.suspend_process(endpoint)
+    :ok = :sys.resume(editor.editor, Call.timeout())
+
+    wait_until(editor, &match?(%Attachment{pid: ^endpoint}, SessionClient.driver(&1, session)),
+      message: "the pending endpoint should be installed before it handles commit"
+    )
+
+    Process.exit(endpoint, :kill)
+
+    wait_until(
+      editor,
+      fn state ->
+        match?(
+          {:ok, %{remote_driver: nil, remote_session: %{connection_status: :disconnected}}},
+          Conversations.fetch(state, id)
+        ) and
+          is_nil(Session.subscriber_role(session, endpoint))
+      end,
+      observe: [session],
+      message: "death between acceptance and commit must retire the exact driver"
+    )
   end
 
   defp replace_during_pane_handoff(editor, server, id, session, dir, phase) do

@@ -548,7 +548,8 @@ defmodule Minga.Distribution.ConnectionManager do
     case state.servers[row.name] do
       %{revision: revision} = host
       when row.owner == self() and revision == row.revision and
-             (host.attempt == row.attempt or row.status == :connected) ->
+             (host.attempt == row.attempt or
+                row.status in [:connected, :connecting, :reconnecting]) ->
         retire(state, row.name, host, :disconnected)
         {:noreply, publish(state, row.name, new_host(host))}
 

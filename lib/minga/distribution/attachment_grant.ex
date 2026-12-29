@@ -25,7 +25,7 @@ defmodule Minga.Distribution.AttachmentGrant do
 
       result =
         Config.with_registry_lock(source, fn lock ->
-          with :ok <- check.(), do: hold(worker, tag, key, lock)
+          with :ok <- check.(), do: hold(worker, tag, key, driver, lock)
         end)
 
       if result != :ok, do: send(worker, {tag, result})
@@ -45,12 +45,12 @@ defmodule Minga.Distribution.AttachmentGrant do
     end
   end
 
-  defp hold(worker, tag, key, lock) do
+  defp hold(worker, tag, key, driver, lock) do
     table = :ets.new(__MODULE__, [:public, :set])
 
     try do
       expires = System.monotonic_time(:millisecond) + @hold_ms
-      :ets.insert(table, {key, expires, lock})
+      :ets.insert(table, {key, driver, expires, lock})
       send(worker, {tag, {:ok, {self(), table}}})
 
       receive do
@@ -67,8 +67,10 @@ defmodule Minga.Distribution.AttachmentGrant do
   @spec consume(t(), tuple()) :: boolean()
   def consume({holder, table}, key) do
     case :ets.take(table, key) do
-      [{^key, expires, _lock}] ->
-        current = System.monotonic_time(:millisecond) < expires
+      [{^key, driver, expires, _lock}] ->
+        # DOWN can still be queued at the holder. Check after the take, with
+        # the editor already monitoring this driver through installation.
+        current = System.monotonic_time(:millisecond) < expires and Process.alive?(driver)
         send(holder, {:release, table})
         current
 

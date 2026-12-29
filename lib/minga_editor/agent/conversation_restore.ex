@@ -670,7 +670,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     updated =
       with {:completed, grant} <- result,
            true <- current_candidate?(state, remote, outcome.request, attachment),
-           true <- ConnectionManager.accept(row, remote.offer, grant) do
+           true <- accept_driver(row, remote.offer, grant, attachment) do
         state |> register(attachment) |> present(attachment)
       else
         false ->
@@ -683,6 +683,17 @@ defmodule MingaEditor.Agent.ConversationRestore do
       end
 
     SessionClient.finish_attachment(updated, outcome)
+  end
+
+  defp accept_driver(row, offer, grant, {%Conversation{remote_driver: driver}, _}) do
+    ref = :erlang.monitor(:process, driver.pid, [{:tag, {:remote_driver_down, driver.session}}])
+
+    if ConnectionManager.accept(row, offer, grant) do
+      true
+    else
+      Process.demonitor(ref, [:flush])
+      false
+    end
   end
 
   defp current_candidate?(state, remote, request, attachment) do

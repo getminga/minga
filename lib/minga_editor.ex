@@ -2486,6 +2486,11 @@ defmodule MingaEditor do
     end
   end
 
+  # A staged endpoint can die before processing its commit. A live endpoint's
+  # more specific retirement arrives first; the identity check ignores duplicates.
+  def handle_info({{:remote_driver_down, session}, _ref, :process, endpoint, _reason}, state),
+    do: handle_info({:remote_agent_down, endpoint, session, :noconnection}, state)
+
   def handle_info({:remote_agent_down, endpoint, session, reason}, state) do
     case MingaEditor.Remote.SessionClient.driver(state, session) do
       %{pid: ^endpoint, id: id} ->

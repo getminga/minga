@@ -132,6 +132,57 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     end
   end
 
+  test "Cancel from Reconnecting crosses the retry timer but not a fresh Connect" do
+    caller = self()
+
+    entry = %{
+      name: "desk",
+      node: :"timer@activation.test",
+      cookie: :abcdefghijklmnopqrstuvwxyz123456
+    }
+
+    dial = fn _ ->
+      send(caller, {:dialing, self()})
+
+      receive do
+        :finish -> true
+      end
+    end
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [entry],
+         events_registry: start_events_registry(),
+         set_cookie_fun: fn _, _ -> true end,
+         connect_fun: dial,
+         disconnect_fun: fn _ -> send(caller, {:closed, self()}) end}
+      )
+
+    connect(manager)
+    assert_receive {:dialing, first}
+    send(first, :finish)
+    assert_receive {:remote_hosts, :dial, {:connected, live}}
+    send(manager, {:peer_result, live.name, live.attempt, :nodedown})
+    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+    assert_receive {:closed, ^first}
+
+    send(manager, {:retry, retry.name, retry.attempt})
+    assert_receive {:dialing, pending}
+    ConnectionManager.disconnect(retry, manager)
+    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :disconnected} = offline]}}
+    send(pending, :finish)
+    assert_receive {:closed, ^pending}
+
+    ConnectionManager.connect(offline, :again, manager)
+    assert_receive {:dialing, fresh}
+    ConnectionManager.disconnect(retry, manager)
+    send(fresh, :finish)
+    assert_receive {:remote_hosts, :again, {:connected, online}}
+    assert ConnectionManager.current?(online)
+  end
+
   test "status reads do not wait for an in-flight connect attempt" do
     test_pid = self()
     node = :"slow@127.0.0.1"
