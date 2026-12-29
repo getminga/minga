@@ -10,7 +10,7 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
 
   alias Minga.Buffer
   alias Minga.Log
-  alias Minga.Distribution.ConnectionManager
+  alias Minga.Distribution.Work
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.FileChange
@@ -28,9 +28,15 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
            {:info, String.t()} | {:warning, String.t()} | {:error, String.t()}
 
   @doc "Applies a file change and composes buffer reload, UI, render, and logging actions."
-  @spec changed(EditorState.t(), FileChange.t()) :: EditorState.t()
-  def changed(%EditorState{} = state, %FileChange{path: path} = change) do
-    {state, notices} = reload_remote_buffer_if_open(state, change)
+  @spec changed(EditorState.t(), FileChange.t(), Work.target()) :: EditorState.t()
+  def changed(%EditorState{} = state, %FileChange{} = change, source \\ node()) do
+    # The manager can redial before the Editor consumes the disconnect. The
+    # driver's own attempt is the only authority for the queued post-image.
+    if Work.current?(source), do: apply_event(state, change, source), else: state
+  end
+
+  defp apply_event(state, %FileChange{path: path} = change, source) do
+    {state, notices} = reload_remote_buffer_if_open(state, change, source)
 
     state
     |> record_file_activity(path)
@@ -48,29 +54,18 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
     TraditionalWorkflow.install_agent_ui(state, UIState.replace_edit_timeline(ui, timeline))
   end
 
-  @spec reload_remote_buffer_if_open(EditorState.t(), FileChange.t()) ::
+  @spec reload_remote_buffer_if_open(EditorState.t(), FileChange.t(), Work.target()) ::
           {EditorState.t(), [reload_notice()]}
-  defp reload_remote_buffer_if_open(state, %FileChange{after_content: :absent}), do: {state, []}
+  defp reload_remote_buffer_if_open(state, %FileChange{after_content: :absent}, _),
+    do: {state, []}
 
-  defp reload_remote_buffer_if_open(state, %FileChange{path: path, after_content: bytes}) do
-    session = MingaEditor.State.Conversations.session(state)
-    source = if is_pid(session) and node(session) != node(), do: node(session)
+  defp reload_remote_buffer_if_open(state, %FileChange{path: path, after_content: bytes}, source) do
+    files =
+      for {server, _, _} = file <- Remote.all_buffers(state.remote),
+          is_atom(source) or server == source.name,
+          do: file
 
-    state.remote
-    |> Remote.all_buffers()
-    |> Enum.group_by(&elem(&1, 0))
-    |> Enum.reduce({state, []}, fn {server, files}, {current, notices} ->
-      case ConnectionManager.connected(server, state.remote.manager) do
-        %{node: peer} = row when is_nil(source) or peer == source ->
-          apply_change(current, row, files, path, bytes, notices)
-
-        nil when is_nil(source) ->
-          apply_change(current, node(), files, path, bytes, notices)
-
-        _ ->
-          {current, notices}
-      end
-    end)
+    if files == [], do: {state, []}, else: apply_change(state, source, files, path, bytes, [])
   end
 
   defp apply_change(state, target, files, path, bytes, notices) do

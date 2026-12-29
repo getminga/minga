@@ -1014,7 +1014,9 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       end)
 
       ctx = start_editor("source", rendering: :enabled, project_root: root)
-      path = Path.join(root, "local.txt")
+      # A repeated ExUnit run reuses tmp_dir, but this must be a newly opened
+      # file, not a buffer retained under the previous editor's file identity.
+      path = Path.join(root, "local-#{System.unique_integer([:positive])}.txt")
       File.write!(path, "local\n")
       remote = Path.join(root, "remote.txt")
       File.write!(remote, "remote\n")
@@ -1061,6 +1063,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         )
       end
 
+      session = if action == :path, do: file_driver(ctx, row), else: session
+
       gate = RemoteCallBarrier.arm(server, action, session, remote)
 
       try do
@@ -1095,8 +1099,11 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
         assert :ok = MingaEditor.open_file(ctx.editor, path)
         assert Buffer.file_path(active_buffer(ctx)) == path
+        assert Buffer.content(active_buffer(ctx)) == "local\n"
         still_held.()
         send_keys_sync(ctx, "iSaved <Esc>")
+        :ok = Minga.Test.EditorCase.await_input(ctx)
+        assert Buffer.content(active_buffer(ctx)) == "Saved local\n"
         assert Enum.any?(screen_text(ctx), &String.contains?(&1, "Saved local"))
         still_held.()
         send_keys_sync(ctx, ":w<CR>")
@@ -1168,22 +1175,41 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       )
 
     buffer = Remote.buffer(opened.remote, row.name, path)
-    true = Node.disconnect(server)
-    fresh = retry_managed_peer(manager, row)
-    snapshot = Buffer.file_sync_revision(buffer)
-    assert :stale = Minga.Buffer.Process.accept_remote_content(buffer, snapshot, row, "retired")
+    event = {:file_changed, path, "original", "retired", "edit-1", "edit_file"}
+
+    # Neither a local edit nor an event queued before the Editor hears about
+    # disconnection can use the manager's newly connected row.
+    local = self()
+    Call.replace_state(ctx.editor, &MingaEditor.Agent.Events.dispatch(&1, local, event))
     assert Buffer.content(buffer) == "original"
+    driver = file_driver(ctx, row)
+    :ok = :sys.suspend(ctx.editor, Call.timeout())
 
-    change = %MingaEditor.Agent.FileChange{
-      path: path,
-      before_content: "original",
-      after_content: "agent edit",
-      tool_call_id: "edit-1",
-      tool_name: "edit_file"
-    }
+    fresh =
+      try do
+        message = {:remote_agent_event, driver.pid, driver.session, event}
+        send(ctx.editor, message)
+        ReceiveTrace.await_queued(ctx.editor, &(&1 == message))
+        true = Node.disconnect(server)
+        retry_managed_peer(manager, row)
+      after
+        :sys.resume(ctx.editor, Call.timeout())
+      end
 
-    File.write!(path, change.after_content)
-    Call.replace_state(ctx.editor, &MingaEditor.Agent.FileEventWorkflow.changed(&1, change))
+    Call.state(ctx.editor)
+    assert Buffer.content(buffer) == "original"
+    refute Buffer.dirty?(buffer)
+
+    current = file_driver(ctx, fresh)
+    File.write!(path, "agent edit")
+
+    send(
+      ctx.editor,
+      {:remote_agent_event, current.pid, current.session,
+       {:file_changed, path, "original", "agent edit", "edit-2", "edit_file"}}
+    )
+
+    Call.state(ctx.editor)
     assert Buffer.content(buffer) == "agent edit"
     refute Buffer.dirty?(buffer)
     ConnectionManager.disconnect(fresh, manager)
@@ -1203,6 +1229,20 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
              )
 
     assert Buffer.content(buffer) == "agent edit"
+  end
+
+  defp file_driver(ctx, row) do
+    {:ok, record} = SessionClient.start_session(row.node, provider: @stub)
+
+    assert :ok =
+             Call.call(
+               ctx.editor,
+               {:terminal_attach, {record.session_id, row.name}, record.pid, record.token}
+             )
+
+    driver = SessionClient.driver(Call.state(ctx.editor), record.pid)
+    assert driver.destination == row
+    driver
   end
 
   @tag :tmp_dir
@@ -1872,16 +1912,9 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     send_keys_sync(ctx, "iSending <Esc>:w<CR>")
   end
 
-  defp launch_held(:path, ctx, _, _, _) do
-    change = %MingaEditor.Agent.FileChange{
-      path: "remote.txt",
-      before_content: "remote\n",
-      after_content: "new\n",
-      tool_call_id: "write",
-      tool_name: "edit"
-    }
-
-    Call.replace_state(ctx.editor, &MingaEditor.Agent.FileEventWorkflow.changed(&1, change))
+  defp launch_held(:path, ctx, _, driver, _) do
+    event = {:file_changed, "remote.txt", "remote\n", "new\n", "write", "edit"}
+    send(ctx.editor, {:remote_agent_event, driver.pid, driver.session, event})
   end
 
   defp launch_held(action, ctx, _, record, _) when action in [:approval_card, :approval_task] do
