@@ -1705,6 +1705,111 @@ fn child() {
             "bouncing back to the original epoch still rejects an already-superseded release context"
         );
         assert!(outbound.borrow().is_empty());
+
+        // Scrolled-off-screen composer cursor refuses transcript drops with a flash instead of substituting a visible row, while direct composer drops still succeed.
+        let mut scrolled_win = text_window(
+            PROMPT_WINDOW_ID,
+            1,
+            StoreMode::Windowed,
+            &["visible row 5", "visible row 6"],
+        );
+        scrolled_win.rows[0].buf_line = 5;
+        scrolled_win.rows[0].content_hash = content_hash(&scrolled_win.rows[0]);
+        scrolled_win.rows[1].buf_line = 6;
+        scrolled_win.rows[1].content_hash = content_hash(&scrolled_win.rows[1]);
+        scrolled_win.cursor = Cursor {
+            row: 0,
+            col: 0,
+            shape: 1,
+            visible: false,
+        };
+        let scrolled_rf = ReferenceFrame::committed(
+            1,
+            seq,
+            0,
+            vec![
+                Command::GuiTheme(gui_theme_from_roles(&frappe)),
+                full_window(&scrolled_win),
+                Command::GuiTextPresentation(GuiTextPresentation {
+                    window_id: PROMPT_WINDOW_ID,
+                    presentation_id: 200 + u64::from(seq),
+                }),
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![
+                        AgentChatSection::Header(GuiAgentChatHeader {
+                            visible: 1,
+                            status: 0,
+                        }),
+                        AgentChatSection::InputFocused(true),
+                        AgentChatSection::Prompt(ChatPrompt {
+                            prompt: b"line 0\nline 1\nline 2\nline 3\nline 4\nvisible row 5\nvisible row 6".to_vec(),
+                            cursor_line: 0,
+                            cursor_col: 0,
+                            vim_mode: 1,
+                            visible_rows: 2,
+                            line_count: 7,
+                        }),
+                        AgentChatSection::PromptPresentation(GuiAgentChatPromptPresentation {
+                            generation: 200 + u64::from(seq),
+                        }),
+                    ],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 1,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![TranscriptMessage {
+                        id: 10,
+                        body: MessageBody::User {
+                            text: transcript_msg.as_bytes().to_vec(),
+                        },
+                    }],
+                }),
+            ],
+        );
+        seq += 1;
+        let minga_reference::FrameEnd::Commit(scrolled_commit) = scrolled_rf.end() else {
+            unreachable!()
+        };
+        let scrolled_frame = Frame {
+            begin: scrolled_rf.begin(),
+            commands: scrolled_rf.commands(),
+            end: FrameEnd::Commit(scrolled_commit),
+        };
+        let (st_scrolled, staged_scrolled) =
+            model.apply_staged(&scrolled_frame, |next, f| chrome.stage(next, f));
+        assert!(matches!(st_scrolled, Some(minga_model::Status::Applied(_))));
+        chrome = staged_scrolled.expect("scrolled frame staged").chrome;
+        let p_scrolled = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        agent_surface.present(p_scrolled);
+        settle(&window);
+
+        outbound.borrow_mut().clear();
+        assert!(
+            chat.capture_drop_target(None).is_none(),
+            "transcript drop target must be None when composer cursor is scrolled off-screen"
+        );
+        assert!(!chat.commit_drop_paths(&[Path::new("/home/user/offscreen.png")], None));
+        assert!(chat.drop_overlay().is_flashing());
+        assert!(outbound.borrow().is_empty());
+
+        chat.drop_overlay().clear();
+        assert!(!chat.commit_drop_raw_image("image/png", "offscreen.png", "", &png_small, None,));
+        assert!(chat.drop_overlay().is_flashing());
+        assert!(outbound.borrow().is_empty());
+
+        // Direct drop onto the visible composer still resolves the hovered cell and succeeds.
+        assert!(chat.commit_drop_paths(&[Path::new("/home/user/direct.png")], Some((24.0, 8.0))));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropFiles {
+                target: DropTarget::Text(pos),
+                ..
+            })) if pos.window_id == PROMPT_WINDOW_ID && pos.presentation_id != 0
+        ));
     }
 
     // ── Visual PNG captures across ALL THREE bundled themes (AstroDark, Catppuccin Frappé, Catppuccin Latte) ──

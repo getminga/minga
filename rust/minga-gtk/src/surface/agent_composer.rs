@@ -687,6 +687,8 @@ struct SharedState {
     pointer_remainder: ScrollRemainder,
     scroll_remainder_y: f64,
     prompt_presentation: u64,
+    prompt_input_focused: bool,
+    prompt_cursor_line: u16,
     window_presentation: Option<u64>,
     last_grid: Option<GridSize>,
     last_fit: Option<(u64, u16, u16)>,
@@ -966,6 +968,8 @@ impl AgentComposer {
             pointer_remainder: ScrollRemainder::default(),
             scroll_remainder_y: 0.0,
             prompt_presentation: 0,
+            prompt_input_focused: false,
+            prompt_cursor_line: 0,
             window_presentation: None,
             last_grid: None,
             last_fit: None,
@@ -1342,7 +1346,19 @@ impl AgentComposer {
         resolve_text_position(&self.state.borrow(), cell)
     }
 
-    /// Maps the composer's committed cursor to a wire [`TextPosition`] so transcript drops carry the release-time composer presentation for editor validation.
+    /// Returns whether the composer holds a committed presentation that can accept drops.
+    pub fn has_presentation(&self) -> bool {
+        let state = self.state.borrow();
+        let Some(source) = state.prompt_source.as_ref() else {
+            return false;
+        };
+        source
+            .presentation_id()
+            .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))
+            .is_some()
+    }
+
+    /// Maps the composer's committed cursor to a wire [`TextPosition`] so transcript drops carry the release-time composer presentation for editor validation, returning `None` if the draft is scrolled away from its cursor.
     pub fn cursor_text_position(&self) -> Option<TextPosition> {
         resolve_cursor_text_position(&self.state.borrow())
     }
@@ -1519,6 +1535,8 @@ impl AgentComposer {
                 state.last_fit = None;
             }
             state.prompt_presentation = chat.prompt_presentation;
+            state.prompt_input_focused = chat.input_focused;
+            state.prompt_cursor_line = chat.prompt.cursor_line;
             state.last_visible_rows = visible_rows;
             state.prompt_source = prompt_source.clone();
             maybe_report_fit(&mut state, &self.sink);
@@ -2069,7 +2087,7 @@ fn resolve_cursor_text_position(state: &SharedState) -> Option<TextPosition> {
     let presentation_id = source
         .presentation_id()
         .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))?;
-    let hit = source.cursor_hit()?;
+    let hit = source.prompt_cursor_hit(state.prompt_input_focused, state.prompt_cursor_line)?;
     Some(TextPosition {
         window_id: source.window_id(),
         presentation_id,

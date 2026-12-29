@@ -2,6 +2,7 @@
 
 import AppKit
 import MingaCore
+import MingaProtocol
 @testable import MingaUI
 import Foundation
 import Testing
@@ -222,5 +223,112 @@ struct RawImageDropTests {
 
         let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Safari")
         #expect(extracted == .tooLarge(byteCount: DroppedImageData.maxBytes + 1, suggestedName: "huge.png"))
+    }
+
+    @Test("resolves release-time composer cursor presentation for focused and unfocused transcript drops, refusing scrolled-away drafts")
+    @MainActor
+    func transcriptRawImageCursorTargetValidation() {
+        let rows = [
+            EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 101, rowType: 0, sentBufLine: 0, text: "hello"),
+            EditorNSView.ComposerCursorRow(storeIndex: 1, rowID: 102, rowType: 0, sentBufLine: 1, text: "world"),
+        ]
+        let lookup: (Int) -> EditorNSView.ComposerCursorRow? = { idx in
+            rows.indices.contains(idx) ? rows[idx] : nil
+        }
+
+        // Focused with BEAM accessibilityCursor binds exact presentation and UTF-16 offset.
+        let accTarget = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 41,
+            cursorVisible: true,
+            cursorRow: 1,
+            cursorCol: 3,
+            accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: 99),
+            promptFocused: true,
+            promptCursorLine: 0,
+            rowAtPresentationRow: lookup
+        )
+        #expect(accTarget == EditorTextTarget(windowID: EditorNSView.composerWindowID, presentationID: 41, rowIndex: 0, rowID: 101, utf16Offset: 5))
+
+        // Unfocused composer on-screen resolves exact committed cursor row and column.
+        let unfocusedTarget = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 42,
+            cursorVisible: false,
+            cursorRow: 1,
+            cursorCol: 3,
+            accessibilityCursor: nil,
+            promptFocused: false,
+            promptCursorLine: 1,
+            rowAtPresentationRow: lookup
+        )
+        #expect(unfocusedTarget == EditorTextTarget(windowID: EditorNSView.composerWindowID, presentationID: 42, rowIndex: 1, rowID: 102, utf16Offset: 3))
+
+        // Focused composer with cursorVisible == false means the draft is scrolled away from its cursor -> nil.
+        let focusedOffscreen = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 42,
+            cursorVisible: false,
+            cursorRow: 0,
+            cursorCol: 0,
+            accessibilityCursor: nil,
+            promptFocused: true,
+            promptCursorLine: 0,
+            rowAtPresentationRow: lookup
+        )
+        #expect(focusedOffscreen == nil)
+
+        // Unfocused composer scrolled above cursor (row out of visible range) -> nil.
+        let unfocusedAbove = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 42,
+            cursorVisible: false,
+            cursorRow: 8,
+            cursorCol: 2,
+            accessibilityCursor: nil,
+            promptFocused: false,
+            promptCursorLine: 8,
+            rowAtPresentationRow: lookup
+        )
+        #expect(unfocusedAbove == nil)
+
+        // Unfocused composer scrolled below cursor (row's sentBufLine mismatches promptCursorLine) -> nil.
+        let scrolledRows = [
+            EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 201, rowType: 0, sentBufLine: 5, text: "line 5"),
+        ]
+        let unfocusedBelow = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 42,
+            cursorVisible: false,
+            cursorRow: 0,
+            cursorCol: 0,
+            accessibilityCursor: nil,
+            promptFocused: false,
+            promptCursorLine: 0,
+            rowAtPresentationRow: { $0 == 0 ? scrolledRows[0] : nil }
+        )
+        #expect(unfocusedBelow == nil)
+
+        // Unfocused top wrap continuation at row 0 may be scrolled past the cursor -> nil.
+        let wrappedRow = EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 301, rowType: 4, sentBufLine: 5, text: "wrapped")
+        let unfocusedWrapped = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 42,
+            cursorVisible: false,
+            cursorRow: 0,
+            cursorCol: 0,
+            accessibilityCursor: nil,
+            promptFocused: false,
+            promptCursorLine: 5,
+            rowAtPresentationRow: { $0 == 0 ? wrappedRow : nil }
+        )
+        #expect(unfocusedWrapped == nil)
+
+        // Zero presentation ID is always refused.
+        let noPresentation = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 0,
+            cursorVisible: true,
+            cursorRow: 0,
+            cursorCol: 0,
+            accessibilityCursor: nil,
+            promptFocused: true,
+            promptCursorLine: 0,
+            rowAtPresentationRow: lookup
+        )
+        #expect(noPresentation == nil)
     }
 }

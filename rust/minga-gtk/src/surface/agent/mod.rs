@@ -751,6 +751,10 @@ impl AgentChatSurface {
         self.composer.editor_view().clear_drop_caret();
     }
 
+    /// Notice spoken when a transcript drop cannot resolve the composer's cursor (for example when a long draft is scrolled away from its cursor).
+    const UNRESOLVED_CURSOR_DROP_NOTICE: &'static str =
+        "Not attached: scroll the draft back to its cursor or drop directly in the composer";
+
     /// Commits a local file drop onto the conversation (composer point or transcript).
     pub fn commit_drop_paths(
         &self,
@@ -764,6 +768,13 @@ impl AgentChatSurface {
             return false;
         }
         let Some(target) = target else {
+            if self.drop_context.borrow().open {
+                self.drop_overlay.flash_refusal();
+                self.conversation_overlay.announce(
+                    Self::UNRESOLVED_CURSOR_DROP_NOTICE,
+                    gtk::AccessibleAnnouncementPriority::High,
+                );
+            }
             return false;
         };
         let drop_id = self.drop_overlay.next_drop_id(true);
@@ -790,6 +801,13 @@ impl AgentChatSurface {
         let target = self.resolve_drop_target(over_composer_point);
         self.clear_drop_feedback();
         let Some(target) = target else {
+            if self.drop_context.borrow().open {
+                self.drop_overlay.flash_refusal();
+                self.conversation_overlay.announce(
+                    Self::UNRESOLVED_CURSOR_DROP_NOTICE,
+                    gtk::AccessibleAnnouncementPriority::High,
+                );
+            }
             return false;
         };
         if let Err(msg) = validate_raw_image_bytes(data, suggested_name) {
@@ -1211,7 +1229,7 @@ fn install_conversation_drop_target(
                 ) else {
                     return gdk::DragAction::empty();
                 };
-                if !drop_context.borrow().open || composer.cursor_text_position().is_none() {
+                if !drop_context.borrow().open || !composer.has_presentation() {
                     drop_overlay.clear();
                     composer.editor_view().clear_drop_caret();
                     return gdk::DragAction::empty();
@@ -1323,8 +1341,10 @@ fn install_conversation_drop_target(
                 }
                 if let Some((ex, ey)) = map_point_into_composer(&overlay, &composer, x, y) {
                     composer.editor_view().set_drop_caret_at_point(ex, ey);
-                } else {
+                } else if composer.cursor_text_position().is_some() {
                     composer.editor_view().set_drop_caret_at_cursor();
+                } else {
+                    composer.editor_view().clear_drop_caret();
                 }
                 gdk::DragAction::COPY
             },
@@ -1370,6 +1390,11 @@ fn install_conversation_drop_target(
             };
 
             let release_ctx = drop_context.borrow().clone();
+            let attaches = active_drag
+                .borrow()
+                .preview
+                .as_ref()
+                .is_none_or(ConversationDropPreview::attaches_anything);
             let target_pos = if release_ctx.open {
                 map_point_into_composer(&overlay, &composer, x, y)
                     .map(|(ex, ey)| composer.editor_view().snapped_cell_at(ex, ey).0)
@@ -1385,6 +1410,13 @@ fn install_conversation_drop_target(
             composer.editor_view().clear_drop_caret();
 
             let Some(target_pos) = target_pos else {
+                if release_ctx.open && attaches {
+                    drop_overlay.flash_refusal();
+                    overlay.announce(
+                        AgentChatSurface::UNRESOLVED_CURSOR_DROP_NOTICE,
+                        gtk::AccessibleAnnouncementPriority::High,
+                    );
+                }
                 drop.finish(gdk::DragAction::empty());
                 return false;
             };

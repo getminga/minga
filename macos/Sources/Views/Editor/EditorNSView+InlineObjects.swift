@@ -124,7 +124,7 @@ enum EditorDropZone: Equatable {
 }
 
 extension EditorNSView {
-    static let composerWindowID: UInt16 = 65534
+    package static let composerWindowID: UInt16 = 65534
 
     /// Raw image pasteboard types accepted when no file URL or file promise is present (e.g. drags from browsers or Photos).
     package static let draggedImageTypes: [NSPasteboard.PasteboardType] = [
@@ -205,7 +205,12 @@ extension EditorNSView {
                 target = .text(position)
                 acceptable = true
             case .transcript:
-                target = .agentTranscript
+                guard let position = composerCursorTextTarget() else {
+                    dispatcher.guiState.conversationDropState.flashRefusal()
+                    announce("Not attached: scroll the draft back to its cursor or drop directly in the composer")
+                    return false
+                }
+                target = .text(position)
                 acceptable = true
             case .pane:
                 // Raw image bytes have no backing file on disk for an editor pane to open.
@@ -367,6 +372,104 @@ extension EditorNSView {
                 && point.x >= $0.rect.minX && point.x < $0.rect.maxX
         }
         return object?.nearerEdge(to: point.x) ?? hit.target
+    }
+
+    /// One row of the committed composer window, used to resolve transcript drops against the release-time presentation.
+    package struct ComposerCursorRow: Equatable, Sendable {
+        package let storeIndex: UInt32
+        package let rowID: UInt64
+        package let rowType: UInt8
+        package let sentBufLine: UInt32
+        package let text: String
+
+        package init(storeIndex: UInt32, rowID: UInt64, rowType: UInt8, sentBufLine: UInt32, text: String) {
+            self.storeIndex = storeIndex
+            self.rowID = rowID
+            self.rowType = rowType
+            self.sentBufLine = sentBufLine
+            self.text = text
+        }
+    }
+
+    /// Resolves the composer's committed cursor to a wire `EditorTextTarget` without substituting another visible row when the draft is scrolled away from its cursor.
+    package static func resolveComposerCursorTarget(
+        presentationID: UInt64,
+        cursorVisible: Bool,
+        cursorRow: UInt16,
+        cursorCol: UInt16,
+        accessibilityCursor: GUIAccessibilityCursor?,
+        promptFocused: Bool,
+        promptCursorLine: UInt16,
+        rowAtPresentationRow: (Int) -> ComposerCursorRow?
+    ) -> EditorTextTarget? {
+        guard presentationID != 0 else { return nil }
+        if let cursor = accessibilityCursor {
+            guard let row = rowAtPresentationRow(Int(cursor.row)) else { return nil }
+            let clampedUTF16 = min(cursor.utf16, UInt32(row.text.utf16.count))
+            return EditorTextTarget(
+                windowID: composerWindowID,
+                presentationID: presentationID,
+                rowIndex: row.storeIndex,
+                rowID: row.rowID,
+                utf16Offset: clampedUTF16
+            )
+        }
+        if cursorVisible {
+            guard let row = rowAtPresentationRow(Int(cursorRow)) else { return nil }
+            let utf16 = GUIDisplayColumnMap(row.text).utf16Offset(at: Int(cursorCol))
+            return EditorTextTarget(
+                windowID: composerWindowID,
+                presentationID: presentationID,
+                rowIndex: row.storeIndex,
+                rowID: row.rowID,
+                utf16Offset: UInt32(utf16)
+            )
+        }
+        guard !promptFocused else { return nil }
+        guard let row = rowAtPresentationRow(Int(cursorRow)) else { return nil }
+        guard row.sentBufLine == UInt32(promptCursorLine) else { return nil }
+        // A top wrap continuation with an invisible cursor at row 0 may be a scrolled-past continuation of the same logical line.
+        guard !(cursorRow == 0 && row.rowType == 4) else { return nil }
+        let utf16 = GUIDisplayColumnMap(row.text).utf16Offset(at: Int(cursorCol))
+        return EditorTextTarget(
+            windowID: composerWindowID,
+            presentationID: presentationID,
+            rowIndex: row.storeIndex,
+            rowID: row.rowID,
+            utf16Offset: UInt32(utf16)
+        )
+    }
+
+    /// The release-time composer cursor position for raw-image transcript drops, or nil if no composer presentation is committed or the draft is scrolled away from its cursor.
+    private func composerCursorTextTarget() -> EditorTextTarget? {
+        guard let presentation = dispatcher.visibleEditorPresentation,
+              let content = presentation.snapshot.content(for: Self.composerWindowID) else {
+            return nil
+        }
+        let chat = dispatcher.guiState.agentChatState
+        let panePresentation = presentation.textLayout?.panes
+            .first(where: { $0.windowID == Self.composerWindowID && $0.presentationID != 0 })?
+            .presentationID
+        let presentationID = panePresentation ?? chat.promptPresentation
+        return Self.resolveComposerCursorTarget(
+            presentationID: presentationID,
+            cursorVisible: content.cursorVisible,
+            cursorRow: content.cursorRow,
+            cursorCol: content.cursorCol,
+            accessibilityCursor: content.accessibilityCursor,
+            promptFocused: chat.promptFocused,
+            promptCursorLine: chat.promptCursorLine
+        ) { presentationRow in
+            content.row(atPresentationRow: presentationRow).map { row in
+                ComposerCursorRow(
+                    storeIndex: UInt32(row.storeIndex),
+                    rowID: row.rowID,
+                    rowType: row.rowType,
+                    sentBufLine: row.sentBufLine,
+                    text: row.text
+                )
+            }
+        }
     }
 
     /// A caret at the composer's cursor, for a drag over the transcript.

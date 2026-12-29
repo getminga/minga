@@ -493,44 +493,58 @@ impl ModelSource {
         })
     }
 
-    /// The text position at the committed cursor, even when the pane is unfocused (`cursor.visible == false`).
-    ///
-    /// Prefers the BEAM-authored `accessibility_cursor` when present (exact UTF-16 offset), then falls back to the visible caret, resident semantics cursor, or windowed header cursor clamped to the committed row range.
+    /// The text position at the committed cursor when it lies inside the committed rows, without substituting another visible row when scrolled off-screen.
     pub fn cursor_hit(&self) -> Option<TextHit> {
         if self.row_count == 0 {
             return None;
         }
         if let Some((acc_row, utf16)) = self.chrome.accessibility_cursor {
             let presented = self.top.saturating_add(usize::from(acc_row));
-            if let Some(row) = self.store_row(presented) {
-                let max_utf16 = row.text().encode_utf16().count() as u32;
-                return Some(TextHit {
-                    store_index: self.store_index(presented) as u32,
-                    row_id: row.row_id(),
-                    utf16_offset: utf16.min(max_utf16),
-                });
-            }
+            let row = self.store_row(presented)?;
+            let max_utf16 = row.text().encode_utf16().count() as u32;
+            return Some(TextHit {
+                store_index: self.store_index(presented) as u32,
+                row_id: row.row_id(),
+                utf16_offset: utf16.min(max_utf16),
+            });
         }
-        if let Some(caret) = self.caret
-            && let Some(hit) = self.hit(caret.row, u32::from(caret.col))
-        {
-            return Some(hit);
+        if let Some(caret) = self.caret {
+            return self.hit(caret.row, u32::from(caret.col));
         }
         if let Some(semantics) = self.window.semantics() {
-            let raw = semantics.cursor_row() as usize;
-            let presented = self
-                .presented_index(raw)
-                .unwrap_or_else(|| self.nearest_presented(raw))
-                .min(self.row_count - 1);
+            let presented = self.presented_index(semantics.cursor_row() as usize)?;
             return self.hit(presented, u32::from(semantics.cursor_col()));
         }
         let cursor = self.window.cursor();
         let presented = self.top.saturating_add(usize::from(cursor.row));
-        if presented < self.row_count {
-            self.hit(presented, u32::from(cursor.col))
-        } else {
-            self.hit(self.row_count - 1, u32::MAX)
+        self.hit(presented, u32::from(cursor.col))
+    }
+
+    /// The exact cursor text position for the agent prompt window, returning `None` whenever the draft is scrolled away from its cursor so a transcript drop can never substitute another visible row.
+    pub fn prompt_cursor_hit(
+        &self,
+        input_focused: bool,
+        prompt_cursor_line: u16,
+    ) -> Option<TextHit> {
+        if self.chrome.accessibility_cursor.is_some() || self.caret.is_some() {
+            return self.cursor_hit();
         }
+        // When the composer has input focus, the BEAM sets `cursor_visible` iff the cursor row lies inside the visible viewport; an invisible cursor means the draft is scrolled off-screen.
+        if input_focused {
+            return None;
+        }
+        let cursor = self.window.cursor();
+        let presented = self.top.saturating_add(usize::from(cursor.row));
+        let row = self.store_row(presented)?;
+        // When scrolled below the cursor, the BEAM clamps `cursor_row` to 0 on a later logical line; reject any row that does not belong to `prompt_cursor_line`.
+        if row.sent_buf_line() != u32::from(prompt_cursor_line) {
+            return None;
+        }
+        // A top wrap continuation with an invisible cursor at row 0 may be a scrolled-past continuation of the same logical line.
+        if presented == self.top && row.row_type() == ROW_WRAP_CONTINUATION {
+            return None;
+        }
+        self.hit(presented, u32::from(cursor.col))
     }
 
     /// The selected text, for the primary selection: whole rows of a line selection, the columns of a character or block selection, rows joined by newlines except where a wrapped line continues.

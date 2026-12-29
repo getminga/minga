@@ -231,12 +231,43 @@ fn model_source_cursor_hit_resolves_focused_unfocused_and_accessibility_cursors(
     assert_eq!(acc_hit.row_id, window.rows[0].row_id);
     assert_eq!(acc_hit.utf16_offset, 5);
 
-    // Out-of-range windowed cursor row clamps cleanly to the end of the last visible row.
+    // Out-of-range windowed cursor row returns None instead of substituting another visible row.
     window.cursor.row = 9;
     window.cursor.col = 2;
-    let scrolled = source(&window);
-    let clamped_hit = scrolled.cursor_hit().expect("clamped cursor hit");
-    assert_eq!(clamped_hit.store_index, 1);
-    assert_eq!(clamped_hit.row_id, window.rows[1].row_id);
-    assert_eq!(clamped_hit.utf16_offset, 5);
+    let scrolled_above = source(&window);
+    assert_eq!(scrolled_above.cursor_hit(), None);
+    assert_eq!(scrolled_above.prompt_cursor_hit(false, 9), None);
+
+    // Focused composer with invisible cursor means the cursor was scrolled off-screen -> None.
+    window.cursor.row = 0;
+    window.cursor.col = 0;
+    window.cursor.visible = false;
+    let focused_scrolled = source(&window);
+    assert_eq!(focused_scrolled.prompt_cursor_hit(true, 0), None);
+
+    // Unfocused composer scrolled below the cursor (`sent_buf_line` mismatches `prompt_cursor_line`) -> None.
+    let mut below = text_window(65_534, 1, StoreMode::Windowed, &["line 5", "line 6"]);
+    below.rows[0].buf_line = 5;
+    below.rows[0].content_hash = content_hash(&below.rows[0]);
+    below.rows[1].buf_line = 6;
+    below.rows[1].content_hash = content_hash(&below.rows[1]);
+    below.cursor.row = 0;
+    below.cursor.col = 2;
+    below.cursor.visible = false;
+    let scrolled_below = source(&below);
+    assert_eq!(scrolled_below.prompt_cursor_hit(false, 0), None);
+    assert_eq!(
+        scrolled_below.prompt_cursor_hit(false, 5),
+        Some(TextHit {
+            store_index: 0,
+            row_id: below.rows[0].row_id,
+            utf16_offset: 2,
+        })
+    );
+
+    // Unfocused top row that is a wrap continuation at row 0 may be scrolled past the cursor -> None.
+    below.rows[0].row_type = 4;
+    below.rows[0].content_hash = content_hash(&below.rows[0]);
+    let wrapped_top = source(&below);
+    assert_eq!(wrapped_top.prompt_cursor_hit(false, 5), None);
 }
