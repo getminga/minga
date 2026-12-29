@@ -825,7 +825,7 @@ jobs:
         working-directory: rust
         run: rustup toolchain install
       - name: Fuzz the BEAM and Rust wire round trip
-        run: mix run --no-start --no-compile test/minga/protocol/roundtrip_fuzz.exs
+        run: mix run --no-start --no-compile scripts/protocol_roundtrip_fuzz.exs
 
   elixir-native-support:
     name: Build Linux Elixir test artifacts

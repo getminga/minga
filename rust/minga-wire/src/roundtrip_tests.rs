@@ -1,4 +1,4 @@
-//! The Rust peer of test/minga/protocol/roundtrip_fuzz.exs. Fixture JSON is test
+//! The Rust peer of scripts/protocol_roundtrip_fuzz.exs. Fixture JSON is test
 //! metadata; both directions also exchange the actual packet4 streams.
 
 use std::collections::BTreeSet;

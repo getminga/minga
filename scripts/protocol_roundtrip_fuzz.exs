@@ -1,4 +1,4 @@
-# Run explicitly with MIX_ENV=test mix run --no-start test/minga/protocol/roundtrip_fuzz.exs.
+# Run explicitly with MIX_ENV=test mix run --no-start scripts/protocol_roundtrip_fuzz.exs.
 # A normal mix test does not require Cargo. The golden CI gate runs this separately.
 ExUnit.start()
 
@@ -24,7 +24,7 @@ defmodule Minga.Protocol.RoundtripFuzz do
   alias MingaEditor.Frontend.Protocol.GUI
 
   @moduletag timeout: 120_000
-  @root Path.expand("../../..", __DIR__)
+  @root Path.expand("..", __DIR__)
   @max16 0xFFFF
   @max32 0xFFFF_FFFF
   @max64 0xFFFF_FFFF_FFFF_FFFF
