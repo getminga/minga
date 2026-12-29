@@ -9,6 +9,7 @@ defmodule MingaEditor.State.Conversation.RemoteSession do
           server_name: String.t(),
           endpoint: String.t() | nil,
           offer: pos_integer(),
+          retry_revision: :awaiting_nodedown | reference() | nil,
           activation:
             :idle
             | :checking
@@ -27,6 +28,7 @@ defmodule MingaEditor.State.Conversation.RemoteSession do
     :connection_status,
     :endpoint,
     :offer,
+    :retry_revision,
     activation: :idle,
     last_seen_event_id: 0
   ]
@@ -66,7 +68,12 @@ defmodule MingaEditor.State.Conversation.RemoteSession do
     do: %{remote | activation: phase}
 
   def activation(%__MODULE__{} = remote, phase),
-    do: %{remote | activation: phase, offer: System.unique_integer([:positive, :monotonic])}
+    do: %{
+      remote
+      | activation: phase,
+        retry_revision: nil,
+        offer: System.unique_integer([:positive, :monotonic])
+    }
 
   @doc "Updates the last seen event id."
   @spec set_last_seen_event_id(t(), non_neg_integer()) :: t()

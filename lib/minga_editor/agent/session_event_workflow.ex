@@ -186,6 +186,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
         |> TraditionalWorkflow.install_agent_ui(UIState.restore_chat(ui, lifecycle))
         |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
         |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+        |> leave_disconnected_composer()
 
       {:ok, %Conversation{ui: ui}} ->
         Conversations.put_ui(state, id, UIState.restore_chat(ui, lifecycle))
@@ -196,6 +197,13 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
   end
 
   def session_unreachable(%EditorState{} = state, _session, _lifecycle), do: state
+
+  defp leave_disconnected_composer(state) do
+    if state.workspace.keymap_scope == :agent and
+         MingaEditor.Commands.RemoteHosts.disconnected(state) != nil,
+       do: MingaEditor.Commands.Agent.scope_unfocus_input(state),
+       else: state
+  end
 
   @doc "Updates explicit credential readiness and schedules a render."
   @spec credentials_status(EditorState.t(), MingaAgent.Credentials.readiness()) :: EditorState.t()

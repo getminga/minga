@@ -33,6 +33,7 @@ defmodule MingaEditor.State.Remote do
           buffers: %{remote_file_key() => pid()},
           messages_buffers: %{String.t() => pid()},
           pending_attachments: %{term() => {reference(), [pending_endpoint()]}},
+          confirmations: %{reference() => MingaEditor.Effect.Outcome.t()},
           pending_open: {attach_request(), open_intent()} | nil,
           terminal_wait: {attach_request() | pid(), GenServer.from()} | nil,
           withdrawing: withdrawals()
@@ -45,9 +46,21 @@ defmodule MingaEditor.State.Remote do
             buffers: %{},
             messages_buffers: %{},
             pending_attachments: %{},
+            confirmations: %{},
             pending_open: nil,
             terminal_wait: nil,
             withdrawing: %{}
+
+  @doc "Keeps a broker candidate private until the destination check completes."
+  @spec await_confirmation(t(), reference(), MingaEditor.Effect.Outcome.t()) :: t()
+  def await_confirmation(remote, ref, candidate),
+    do: %{remote | confirmations: Map.put(remote.confirmations, ref, candidate)}
+
+  @spec take_confirmation(t(), reference()) :: {MingaEditor.Effect.Outcome.t(), t()}
+  def take_confirmation(remote, ref) do
+    {candidate, remaining} = Map.pop!(remote.confirmations, ref)
+    {candidate, %{remote | confirmations: remaining}}
+  end
 
   @doc "Tracks the terminal waiter from admission until the exact broker endpoint is ready."
   @spec wait_for_terminal(t(), attach_request() | pid(), GenServer.from()) :: t()

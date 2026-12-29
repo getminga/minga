@@ -120,9 +120,9 @@ defmodule Minga.Remote.CLI do
   end
 
   @doc "Detaches the local frontend from the current remote session."
-  @spec detach() :: :ok | {:error, String.t()}
-  def detach do
-    case detach_running_editor(Process.whereis(MingaEditor)) do
+  @spec detach((node() -> :ok | {:error, String.t()})) :: :ok | {:error, String.t()}
+  def detach(start_control \\ fn _ -> :ok end) do
+    case detach_running_editor(Process.whereis(MingaEditor), start_control) do
       :ok ->
         Application.delete_env(:minga, :pending_remote_attach)
         IO.puts("Detached local frontend; remote session keeps running.")
@@ -135,6 +135,9 @@ defmodule Minga.Remote.CLI do
         {:error,
          "no local frontend control endpoint available; remote sessions keep running on the server"}
 
+      {:error, message} when is_binary(message) ->
+        {:error, message}
+
       {:error, _} ->
         {:error, "Failed to detach the remote session"}
     end
@@ -143,13 +146,15 @@ defmodule Minga.Remote.CLI do
     :exit, _reason -> {:error, "Could not confirm detach with the local frontend"}
   end
 
-  defp detach_running_editor(nil) do
-    with {:ok, node} <- ControlEndpoint.read_node(), :ok <- connect_control_node(node) do
+  defp detach_running_editor(nil, start_control) do
+    with {:ok, node} <- ControlEndpoint.read_node(),
+         :ok <- start_control.(node),
+         :ok <- connect_control_node(node) do
       :erpc.call(node, Minga.API, :detach_remote_session, [], 10_000)
     end
   end
 
-  defp detach_running_editor(editor), do: Minga.API.detach_remote_session(editor)
+  defp detach_running_editor(editor, _start_control), do: Minga.API.detach_remote_session(editor)
 
   @doc "Connects the running editor to a pending remote attach, if one exists."
   @spec connect_pending_editor_attach() :: :ok | {:error, term()} | :none

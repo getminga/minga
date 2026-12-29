@@ -105,6 +105,39 @@ defmodule MingaEditor.Commands.RemoteHosts do
     set(state, pending)
   end
 
+  @doc "Only the manager's retry of a lost lease may resume that lease's mounted conversations."
+  @spec resume(State.t(), ConnectionManager.destination() | nil) :: State.t()
+  def resume(state, nil), do: state
+
+  def resume(state, %{revision: revision, name: name} = row) do
+    Enum.reduce(state.conversations, state, fn
+      {id,
+       %{remote_session: %RemoteSession{retry_revision: ^revision, server_name: ^name} = remote}},
+      acc ->
+        if pane_visible?(acc, id) and remote.endpoint == Atom.to_string(row.node),
+          do: connect(acc, remote, row),
+          else: acc
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  @doc "Closing a pane withdraws its outstanding activation, not other users of the host."
+  @spec abandon(State.t(), String.t()) :: State.t()
+  def abandon(state, id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %{remote_session: %RemoteSession{connection_status: :disconnected} = remote}} ->
+        if remote.activation in [:checking, :connecting] or
+             match?({:attaching, _}, remote.activation),
+           do: activate(state, remote),
+           else: set(state, RemoteSession.activation(remote, :idle))
+
+      _ ->
+        state
+    end
+  end
+
   @spec click_session(State.t(), pos_integer()) :: State.t()
   def click_session(state, offer) do
     id = state.last_conversation

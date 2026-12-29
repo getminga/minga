@@ -812,6 +812,7 @@ defmodule Minga.Distribution.ConnectionManager do
         server_name: name,
         node: host.node,
         connected_at: DateTime.utc_now(),
+        resumed: if(host.confirmed?, do: destination(name, online)),
         capabilities: caps
       },
       state.events_registry
@@ -854,13 +855,13 @@ defmodule Minga.Distribution.ConnectionManager do
     do: failed(state, name, host, :failed, :unreachable)
 
   defp lost(state, name, host) do
-    retire(state, name, host, :nodedown)
     retry = new_host(host)
+    retire(state, name, host, :nodedown, retry.revision)
     timer = Process.send_after(self(), {:retry, name, retry.attempt}, backoff_ms(0))
     publish(state, name, %{retry | status: :reconnecting, retry_timer: timer, confirmed?: true})
   end
 
-  defp retire(state, name, host, reason) do
+  defp retire(state, name, host, reason, retry_revision \\ nil) do
     if host.timer, do: Process.cancel_timer(host.timer)
     if host.retry_timer, do: Process.cancel_timer(host.retry_timer)
     if host.lease, do: send(host.lease, {:retire, host.attempt})
@@ -873,6 +874,7 @@ defmodule Minga.Distribution.ConnectionManager do
           server_name: name,
           node: host.node,
           reason: reason,
+          retry_revision: retry_revision,
           disconnected_at: DateTime.utc_now()
         },
         state.events_registry

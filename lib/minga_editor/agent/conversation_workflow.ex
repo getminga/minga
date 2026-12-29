@@ -174,8 +174,13 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
           EditorState.t()
   defp close_conversation(%EditorState{} = state, id, intent) when is_binary(id) do
     case Windows.find_conversation(state.workspace.windows, id) do
-      {window_id, window} -> close_window(state, window_id, window.launched_from, intent)
-      nil -> state
+      {window_id, window} ->
+        state
+        |> MingaEditor.Commands.RemoteHosts.abandon(id)
+        |> close_window(window_id, window.launched_from, intent)
+
+      nil ->
+        state
     end
   end
 

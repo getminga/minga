@@ -22,6 +22,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   alias MingaAgent.Session
   alias MingaAgent.Subagent.Handle
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
+  alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Capabilities
@@ -689,16 +690,34 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     send(ctx.editor, {:minga_event, :node_disconnected, disconnect})
     send(ctx.editor, {:remote_agent_event, endpoint, session, {:connection_changed, connection}})
     send(ctx.editor, {:remote_agent_event, endpoint, session, {:approval_pending, approval}})
-    send_keys_async(ctx, "i<Esc>A stays<Esc>")
+    # Focus and append keys cannot reopen the hidden input. Escape or q
+    # would return to the file rather than leave an Insert mode here.
+    send_keys_async(ctx, "iA")
+    send(ctx.editor, {:minga_input, {:paste_event, "pasted"}})
+    send_gui_action(ctx, {:text_commit, :ordered, "i字"})
 
-    assert %{visible?: true, lifecycle: :unavailable, prompt: "Remote draft stays"} =
-             agent_chat(ctx)
+    assert %{
+             visible?: true,
+             title: "Journey host",
+             lifecycle: {:disconnected, detail, "Connect"},
+             key_hint: "c",
+             input_focused?: false,
+             prompt: ""
+           } = agent_chat(ctx)
 
+    assert detail =~ record
     state = editor_state(ctx)
+    assert PromptBuffer.input_text(state.workspace.agent_ui) == "Remote draft"
+    assert is_nil(SessionClient.driver(state, session))
+    assert FocusOwner.buffer_edit_target(state) == :none
     refute FocusOwner.derive(state).surface == :queue
     refute QueueSurface.visible?(state.workspace.agent_ui.queue)
 
     assert is_nil(Traditional.State.agent(state.shell_runtime.state).pending_approval)
+
+    source = send_keys_sync(ctx, "qiLocal <Esc>")
+    assert FocusOwner.buffer_edit_target(source) == :document
+    assert active_content(ctx) == "Local A file open before Agent starts"
   end
 
   test "promoting an answered Inline Ask opens its Agent composer", %{tmp_dir: dir} do

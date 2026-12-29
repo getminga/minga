@@ -82,6 +82,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
                       server_name: "local",
                       node: disconnected_node,
                       reason: :nodedown,
+                      retry_revision: revision,
                       disconnected_at: %DateTime{}
                     }}
 
@@ -94,6 +95,12 @@ defmodule Minga.Distribution.ConnectionManagerTest do
 
     assert retry_timer(pid, "local") == first_timer
     refute_receive {:minga_event, :node_disconnected, %NodeDisconnectedEvent{}}, 50
+
+    assert_receive {:minga_event, :node_connected,
+                    %NodeConnectedEvent{resumed: %{revision: ^revision, node: ^node} = online}},
+                   3_000
+
+    assert ConnectionManager.current?(online)
   end
 
   test "status reads do not wait for an in-flight connect attempt" do

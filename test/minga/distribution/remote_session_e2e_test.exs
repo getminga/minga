@@ -1387,7 +1387,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
              Conversations.fetch(saved, id)
 
     cancel_during_pane_handoff(editor, server, id)
-    replace_during_pane_handoff(editor, server, id, session, dir)
+    replace_during_pane_handoff(editor, server, id, session, dir, :broker_wait)
+    replace_during_pane_handoff(editor, server, id, session, dir, :queued_result)
     send_keys_sync(editor, "c")
 
     restored =
@@ -1405,6 +1406,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     refute {:user, text} in Session.messages(session)
     refute {:user, text} in Session.messages(other_session)
 
+    resume_after_network_loss(editor, id, session, server_name)
     closed = send_keys_sync(editor, "q")
     source_buffer = closed.workspace.buffers.active
     assert Buffer.file_path(source_buffer) == source
@@ -2460,7 +2462,120 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     Call.replace_state(editor.editor, &MingaEditor.Commands.RemoteHosts.activate(&1, remote))
   end
 
-  defp replace_during_pane_handoff(editor, server, id, session, dir) do
+  defp resume_after_network_loss(editor, id, session, name) do
+    {:ok, [entry]} = Call.state(ConnectionManager).ops.load.()
+    assert {:ok, row} = ConnectionManager.grant(entry)
+    state = Call.state(editor.editor)
+    {:ok, %{remote_session: remote, remote_driver: old}} = Conversations.fetch(state, id)
+    cursor = remote.last_seen_event_id
+
+    loss = %NodeDisconnectedEvent{
+      server_name: name,
+      node: node(session),
+      reason: :nodedown,
+      disconnected_at: DateTime.utc_now(),
+      retry_revision: row.revision
+    }
+
+    resume = %NodeConnectedEvent{
+      server_name: name,
+      node: node(session),
+      connected_at: DateTime.utc_now(),
+      resumed: row
+    }
+
+    send(editor.editor, {:minga_event, :node_disconnected, loss})
+
+    wait_until(
+      editor,
+      fn state ->
+        is_nil(SessionClient.driver(state, session)) and
+          is_nil(Session.subscriber_role(session, old.pid))
+      end,
+      observe: [session],
+      message: "expected the lost driver's retirement"
+    )
+
+    assert {:queued, _} =
+             :erpc.call(node(session), EventLog, :record, [id, :message_changed, %{}])
+
+    assert :ok = :erpc.call(node(session), EventLog, :await_idle, [])
+
+    # A different lease for the same host does not inherit a retry.
+    wrong = %{resume | resumed: %{row | revision: make_ref()}}
+    send(editor.editor, {:minga_event, :node_connected, wrong})
+
+    assert {:ok,
+            %{
+              remote_driver: nil,
+              remote_session: %{last_seen_event_id: ^cursor, activation: :idle}
+            }} =
+             Conversations.fetch(Call.state(editor.editor), id)
+
+    send(editor.editor, {:minga_event, :node_connected, resume})
+
+    resumed =
+      wait_until(
+        editor,
+        fn state ->
+          match?(
+            {:ok,
+             %{
+               session: ^session,
+               remote_driver: %Attachment{},
+               remote_session: %{last_seen_event_id: next}
+             }}
+            when next > cursor,
+            Conversations.fetch(state, id)
+          )
+        end,
+        message: "the authorized session should replay the missed event without a new Connect"
+      )
+
+    assert %Attachment{pid: fresh} = SessionClient.driver(resumed, session)
+    refute fresh == old.pid
+
+    send(
+      editor.editor,
+      {:minga_event, :node_disconnected, %{loss | reason: :disconnected, retry_revision: nil}}
+    )
+
+    send(editor.editor, {:minga_event, :node_connected, resume})
+
+    assert {:ok, %{remote_driver: nil, remote_session: %{activation: :idle, retry_revision: nil}}} =
+             Conversations.fetch(Call.state(editor.editor), id)
+  end
+
+  defp hold_queued_result(editor, server, id, session) do
+    state =
+      Call.replace_state(editor.editor, fn state ->
+        pause_at_stage(
+          state,
+          fn state ->
+            :ok = :sys.resume({SessionManager, server}, Call.timeout())
+            state
+          end,
+          session
+        )
+      end)
+
+    assert {:ok, %{remote_session: %{server_name: name}}} = Conversations.fetch(state, id)
+    key = {id, name}
+    request = Remote.pending_request(state.remote, {:refresh_conversation, key})
+    assert %Attachment{pid: endpoint} = Remote.staged_driver(state.remote, request, key)
+    await_broker_request(editor, session, endpoint)
+    :ok = :sys.suspend(editor.editor, Call.timeout())
+    :ok = :sys.resume(session, Call.timeout())
+
+    ReceiveTrace.await_queued(editor.editor, fn
+      {:effect_result, _, %Outcome{value: {:completed, {%Conversation{id: ^id}, _}}}} -> true
+      _ -> false
+    end)
+
+    endpoint
+  end
+
+  defp replace_during_pane_handoff(editor, server, id, session, dir, phase) do
     path = Path.join(dir, "servers.exs")
     load = Call.state(ConnectionManager).ops.load
     {:ok, [entry]} = load.()
@@ -2485,10 +2600,20 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         message: "expected an outstanding broker lookup"
       )
 
-      assert :ok =
-               Config.upsert(path, %{entry | node: :"replacement@127.0.0.1"})
+      endpoint = if phase == :queued_result, do: hold_queued_result(editor, server, id, session)
 
-      :ok = :sys.resume({SessionManager, server}, Call.timeout())
+      replacement =
+        case phase do
+          :broker_wait -> %{entry | node: :"replacement@127.0.0.1"}
+          :queued_result -> %{entry | cookie: :zyxwvutsrqponmlkjihgfedcba654321}
+        end
+
+      assert :ok = Config.upsert(path, replacement)
+
+      case phase do
+        :broker_wait -> :ok = :sys.resume({SessionManager, server}, Call.timeout())
+        :queued_result -> :ok = :sys.resume(editor.editor, Call.timeout())
+      end
 
       failed =
         wait_until(
@@ -2508,7 +2633,16 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
               }} = Conversations.fetch(failed, id)
 
       assert SessionClient.driver(failed, session) == nil
+
+      if endpoint do
+        wait_until(editor, fn _ -> is_nil(Session.subscriber_role(session, endpoint)) end,
+          observe: [session],
+          message: "a queued broker result with stale credentials must release the driver"
+        )
+      end
     after
+      :ok = :sys.resume(editor.editor, Call.timeout())
+      :ok = :sys.resume(session, Call.timeout())
       :ok = :sys.resume({SessionManager, server}, Call.timeout())
       Call.replace_state(ConnectionManager, &put_in(&1.ops.load, load))
     end

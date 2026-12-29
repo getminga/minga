@@ -111,8 +111,7 @@ defmodule Minga.CLI do
       {:detach, flags} ->
         with :ok <- allow_remote(flags),
              :ok <- maybe_start_debug_log(flags),
-             :ok <- maybe_start_terminal_distribution(flags),
-             :ok <- CLI.detach() do
+             :ok <- CLI.detach(&start_detach_distribution(flags, &1)) do
           System.stop(0)
         else
           {:error, message} -> abort_startup(message)
@@ -1281,17 +1280,26 @@ defmodule Minga.CLI do
     if Node.alive?(), do: :ok, else: Node.start(name, name_domain: mode)
   end
 
-  @spec distribution_node_name(:server | :client | :control, flags()) :: atom()
-  defp distribution_node_name(_role, %{node_name: name}) when is_binary(name) do
-    distribution_atom(name)
+  # A separate detach process must use the naming domain of the editor,
+  # even when the user only supplied --sname to the original attach.
+  defp start_detach_distribution(flags, target) do
+    short_name = String.ends_with?(Atom.to_string(target), "@localhost")
+    maybe_start_terminal_distribution(%{flags | short_name: short_name})
   end
 
+  @spec distribution_node_name(:server | :client | :control, flags()) :: atom()
+  defp distribution_node_name(:server, %{node_name: name}) when is_binary(name),
+    do: distribution_atom(name)
+
   defp distribution_node_name(role, flags) do
+    # A control listener is always private. Keep the requested alive name
+    # but advertise the same loopback address the listener actually binds.
     prefix =
-      case role do
-        :server -> "minga_server"
-        :client -> "minga_client"
-        :control -> "minga_control_#{:os.getpid()}"
+      case {role, flags.node_name} do
+        {:server, nil} -> "minga_server"
+        {:client, nil} -> "minga_client"
+        {:control, nil} -> "minga_control_#{:os.getpid()}"
+        {_, name} -> name |> String.split("@", parts: 2) |> hd()
       end
 
     hostname =

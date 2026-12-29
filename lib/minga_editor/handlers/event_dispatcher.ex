@@ -800,7 +800,14 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       when reason == :noconnection or
              (is_tuple(reason) and elem(reason, 0) in [:noconnection, :nodedown]) ->
         retire_remote_driver(driver)
-        disconnected = RemoteSession.set_connection_status(remote, :disconnected)
+
+        disconnected =
+          if remote.connection_status == :connected do
+            lost = RemoteSession.set_connection_status(remote, :disconnected)
+            %{lost | retry_revision: :awaiting_nodedown}
+          else
+            remote
+          end
 
         state
         |> Conversations.update(id, fn entry ->
@@ -1143,7 +1150,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   # ── Remote / distribution helpers ────────────────────────────────────────────
 
   @spec handle_node_connected(EditorState.t(), NodeConnectedEvent.t()) :: EditorState.t()
-  defp handle_node_connected(state, %{server_name: server_name, node: remote_node}) do
+  defp handle_node_connected(state, %{server_name: server_name, node: remote_node} = event) do
     sessions = discover_remote_sessions(remote_node, server_name)
 
     state = %{
@@ -1159,6 +1166,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
     state =
       state
+      |> MingaEditor.Commands.RemoteHosts.resume(event.resumed)
       |> RemoteStatusCheck.schedule(server_name, remote_node)
       |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
@@ -1168,7 +1176,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   @spec handle_node_disconnected(EditorState.t(), NodeDisconnectedEvent.t()) :: EditorState.t()
-  defp handle_node_disconnected(state, %{server_name: server_name, node: node}) do
+  defp handle_node_disconnected(state, %{server_name: server_name, node: node} = event) do
     state =
       state
       |> MingaEditor.Shell.Workflow.ensure_available()
@@ -1188,7 +1196,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
     state =
       state
-      |> disconnect_remote_conversations(server_name)
+      |> disconnect_remote_conversations(event)
       |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
     if active_remote_server?(state, server_name) and is_pid(Conversations.session(state)) do
@@ -1212,24 +1220,33 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
   end
 
-  @spec disconnect_remote_conversations(EditorState.t(), String.t()) :: EditorState.t()
-  defp disconnect_remote_conversations(state, server) do
+  @spec disconnect_remote_conversations(EditorState.t(), NodeDisconnectedEvent.t()) ::
+          EditorState.t()
+  defp disconnect_remote_conversations(state, %{server_name: server, node: peer} = event) do
     Enum.reduce(state.conversations, state, fn
       {id,
        %Conversation{
+         session: session,
          remote_driver: driver,
-         remote_session:
-           %RemoteSession{server_name: ^server, connection_status: :connected} = remote
+         remote_session: %RemoteSession{server_name: ^server, activation: :idle} = remote
        }},
-      acc ->
-        if driver, do: MingaEditor.Remote.SessionClient.Attachment.retire(driver)
+      acc
+      when is_pid(session) and node(session) == peer and
+             (remote.connection_status == :connected or
+                remote.retry_revision == :awaiting_nodedown) ->
+        # Session DOWN and the manager's nodedown can arrive in either order.
+        # A passive restored reference has no live Session and gets no retry.
+        retire_remote_driver(driver)
         disconnected = RemoteSession.set_connection_status(remote, :disconnected)
+        disconnected = %{disconnected | retry_revision: event.retry_revision}
 
         Conversations.update(acc, id, fn entry ->
+          ui = entry.ui |> UIState.restore_chat(:unavailable) |> UIState.set_input_focused(false)
+
           entry
           |> Conversation.set_remote_driver(nil)
           |> Conversation.set_remote_session(disconnected)
-          |> Conversation.set_ui(UIState.restore_chat(entry.ui, :unavailable))
+          |> Conversation.set_ui(ui)
         end)
 
       _other, acc ->

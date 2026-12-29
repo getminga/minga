@@ -366,18 +366,15 @@ defmodule MingaEditor.Agent.ConversationRestore do
       }) do
     with :ok <- verify_connection(row),
          {:ok, session} <- SessionClient.session_pid(row.node, remote.session_id),
-         :ok <- verify_peer(row, session),
-         {:ok, attachment} <-
-           acquire_remote(
-             context,
-             remote.session_id,
-             row.name,
-             session,
-             nil,
-             remote.last_seen_event_id
-           ),
-         :ok <- ConnectionManager.revalidate(row) do
-      {:ok, attachment}
+         :ok <- verify_peer(row, session) do
+      acquire_remote(
+        context,
+        remote.session_id,
+        row.name,
+        session,
+        nil,
+        remote.last_seen_event_id
+      )
     end
   end
 
@@ -592,6 +589,24 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
   @impl true
   @spec apply(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}
+  def apply(
+        state,
+        %Outcome{
+          request: %{
+            effect: %{activation: %RemoteSession{activation: {:attaching, row}} = remote}
+          },
+          value: {:completed, attachment}
+        } = outcome
+      ) do
+    with {:ok, %{remote_session: ^remote}} <- Conversations.fetch(state, remote.session_id),
+         true <- current_attachment?(state, outcome.request, attachment),
+         {:ok, pending} <- MingaEditor.Effects.RemoteAttachmentCheck.schedule(state, outcome, row) do
+      {pending, outcome}
+    else
+      _ -> {confirm(state, outcome, false), outcome}
+    end
+  end
+
   def apply(state, %Outcome{} = outcome) do
     {updated, result} = apply_result(state, outcome)
     next = SessionClient.finish_attachment(updated, result)
@@ -641,34 +656,32 @@ defmodule MingaEditor.Agent.ConversationRestore do
     end)
   end
 
+  @doc "Adopts only the driver still staged for this pane after the fresh registry check."
+  @spec confirm(State.t(), Outcome.t(), boolean()) :: State.t()
+  def confirm(state, %Outcome{value: {:completed, attachment}} = outcome, verified?) do
+    %RemoteSession{activation: {:attaching, row}} = remote = outcome.request.effect.activation
+
+    updated =
+      with true <- verified?,
+           {:ok, %{remote_session: ^remote}} <- Conversations.fetch(state, remote.session_id),
+           true <- current_attachment?(state, outcome.request, attachment),
+           true <- ConnectionManager.accept(row, remote.offer) do
+        state |> register(attachment) |> present(attachment)
+      else
+        _ -> fail_activation(state, remote)
+      end
+
+    SessionClient.finish_attachment(updated, outcome)
+  end
+
   @spec apply_result(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}
   defp apply_result(
          state,
-         %Outcome{
-           request: %{
-             effect: %__MODULE__{
-               activation: %RemoteSession{activation: {:attaching, row}} = remote
-             }
-           }
-         } = outcome
+         %Outcome{request: %{effect: %{activation: %RemoteSession{} = remote}}} = outcome
        ) do
-    with {:ok, %Conversation{remote_session: ^remote}} <-
-           Conversations.fetch(state, remote.session_id),
-         {:completed, attachment} <- outcome.value do
-      if current_attachment?(state, outcome.request, attachment) and
-           ConnectionManager.accept(row, remote.offer) do
-        {state |> register(attachment) |> present(attachment), outcome}
-      else
-        {state |> retire_unused(outcome.value) |> fail_activation(remote), outcome}
-      end
-    else
-      _ ->
-        state = retire_unused(state, outcome.value)
-
-        if Outcome.terminal?(outcome),
-          do: {fail_activation(state, remote), outcome},
-          else: {state, outcome}
-    end
+    if Outcome.terminal?(outcome),
+      do: {fail_activation(state, remote), outcome},
+      else: {state, outcome}
   end
 
   defp apply_result(
