@@ -102,6 +102,8 @@ package struct StartupRecoveryView: View {
     private var actions: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Spacing.md) { buttons(stacked: false) }
+                // Keep the same breakpoint when Safe Mode or Retry is absent.
+                .frame(minWidth: 400)
             VStack(spacing: Spacing.md) { buttons(stacked: true) }
         }
     }

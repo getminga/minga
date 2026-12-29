@@ -29,8 +29,8 @@ struct StartupText: NSViewRepresentable {
     let editing: StartupEditing
     var retry: ((Bool) -> Void)? = nil
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+    func makeNSView(context: Context) -> ScrollView {
+        let scroll = ScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -64,18 +64,49 @@ struct StartupText: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ scroll: ScrollView, context: Context) {
         guard let view = scroll.documentView as? Document else { return }
         view.active = active
         view.retry = retry
         guard !editable, view.string != text else { return }
         let selection = view.selectedRange()
-        let following = selection.length == 0 && view.visibleRect.maxY >= view.bounds.maxY
+        let following = scroll.followsTail
         view.string = text
         if following {
-            view.scrollToEndOfDocument(nil)
+            scroll.revealTail()
         } else {
             view.setSelectedRange(NSIntersectionRange(selection, NSRange(location: 0, length: text.utf16.count)))
+        }
+    }
+
+    /// AppKit can lay out the log at its provisional height before SwiftUI
+    /// supplies the final window size. Keep the last record in view across
+    /// that resize, but never jump while someone is reading or selecting.
+    final class ScrollView: NSScrollView {
+        private var pendingTail = false
+
+        var followsTail: Bool {
+            guard let view = documentView as? Document, !view.isEditable,
+                  view.selectedRange().length == 0 else { return false }
+            return pendingTail || documentVisibleRect.maxY >= view.bounds.maxY
+        }
+
+        func revealTail() {
+            pendingTail = true
+            needsLayout = true
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            let following = followsTail
+            super.setFrameSize(newSize)
+            if following { revealTail() }
+        }
+
+        override func layout() {
+            super.layout()
+            guard pendingTail else { return }
+            pendingTail = false
+            documentView?.scrollToEndOfDocument(nil)
         }
     }
 
