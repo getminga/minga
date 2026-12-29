@@ -665,7 +665,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         ),
       subtitle: subtitle,
       footer_caption: "",
-      hints: hosts_hints(drawer, rows, selected_id),
+      hints: if(focused?, do: hosts_hints(drawer, rows, selected_id), else: []),
       controls: hosts_controls(drawer, total, upgrade_required, connected),
       banner: nil,
       empty: hosts_empty(drawer, total),
