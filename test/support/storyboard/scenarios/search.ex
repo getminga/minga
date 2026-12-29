@@ -113,14 +113,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
       Entry.built("search.quickfix",
         start: [file_picker_inventory: ["lib/retry_one.ex", "lib/retry_two.ex"]],
         reach: "1 SPC SPC retry ⌃q",
-        recognize: &quickfix_drawer?/1,
+        recognize: fn model -> quickfix_drawer?(model) and is_nil(findings_drawer(model)) end,
         checks: [
           Check.new(
             "the focused drawer names the count and source and offers its keys",
             fn model ->
               drawer = Enum.find(model.ui.structured_lists, &(&1.surface_id == :quickfix))
               assert drawer.focused?
-              assert drawer.title =~ ~r/^Quickfix 2 · from /
+              assert drawer.title == "Quickfix"
+              assert drawer.subtitle =~ ~r/^2 · from /
               assert drawer.selected_id == 1
 
               assert drawer
@@ -140,6 +141,156 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
       )
     ]
   end
+
+  @doc "Findings entries include echo notices that can appear in an otherwise resting editor."
+  @spec findings_entries() :: [Entry.t()]
+  def findings_entries do
+    [
+      Entry.built("search.command_findings",
+        start: findings_start(),
+        reach: "O note esc SPC z u",
+        recognize: fn model ->
+          quickfix_drawer?(model) and findings_drawer(model) != nil and
+            not obsolete_findings?(model)
+        end,
+        checks: [
+          Check.new(
+            "Quickfix names the check and unsaved revision above the shifted rows",
+            fn model ->
+              drawer = findings_drawer(model)
+
+              assert drawer.title == "Quickfix"
+
+              assert drawer.subtitle =~
+                       ~r/^2 · from Unfinished comments · review\.ex · revision [1-9]\d*$/
+
+              assert drawer.selected_id == 1
+
+              assert Enum.map(
+                       Minga.RenderModel.UI.StructuredList.rows(drawer),
+                       &{&1.title, &1.subtitle}
+                     ) ==
+                       [{"review.ex:4", "TODO"}, {"review.ex:7", "TODO"}]
+
+              assert_focus(model, :quickfix)
+            end
+          )
+        ]
+      ),
+      Entry.built("search.command_findings.obsolete",
+        start: findings_start(),
+        reach: "O note esc SPC z u ↩ rF SPC w j ↩",
+        recognize: &obsolete_findings?/1,
+        checks: [
+          Check.new("an obsolete row explains why beside the prior revision", fn model ->
+            assert findings_drawer(model) != nil
+            assert_focus(model, :quickfix)
+
+            assert_notice(
+              model,
+              "This Quickfix finding is obsolete. The buffer changed or closed",
+              []
+            )
+          end)
+        ]
+      ),
+      Entry.built("search.command_findings.empty",
+        start: Keyword.put(findings_start(), :content, "# All notes are resolved\n"),
+        reach: "SPC z u",
+        recognize: fn model ->
+          is_binary(model.echo) and
+            String.contains?(model.echo, "Unfinished comments: 0 findings")
+        end,
+        checks: [
+          Check.new(
+            "the zero count names the check and file while the editor keeps focus",
+            fn model ->
+              refute Model.open?(model, :quickfix_drawer)
+              assert_focus(model, :editor)
+
+              assert_notice(
+                model,
+                "Unfinished comments: 0 findings in review.ex (revision 0)",
+                []
+              )
+            end
+          )
+        ]
+      ),
+      Entry.built("search.command_findings.failed",
+        start: findings_start(),
+        reach: "O note esc SPC z u ↩ g g O failure esc SPC z u",
+        recognize: fn model ->
+          is_binary(model.echo) and
+            String.contains?(model.echo, "failed: could not read the notes")
+        end,
+        checks: [
+          Check.new(
+            "the error keeps the title and revision of the last successful check",
+            fn model ->
+              assert findings_drawer(model).title == "Quickfix"
+
+              assert findings_drawer(model).subtitle =~
+                       ~r/^2 · from Unfinished comments · review\.ex · revision [1-9]\d*$/
+
+              assert_focus(model, :editor)
+
+              assert_notice(
+                model,
+                "Command storyboard_findings failed: could not read the notes",
+                []
+              )
+            end
+          )
+        ]
+      )
+    ]
+  end
+
+  @spec findings_start() :: keyword()
+  defp findings_start do
+    [
+      open: true,
+      file_name: "review.ex",
+      content: "# Intro\n# Notes\n# 雪 TODO\n# More notes\n# Last section\n# 雪 TODO\n",
+      input_command: {:storyboard_findings, "SPC z u", &findings/1}
+    ]
+  end
+
+  @spec findings(Minga.Config.CommandInput.t()) :: term()
+  defp findings(input) do
+    case Minga.API.content(input) do
+      {:ok, text} ->
+        lines = String.split(text, "\n")
+
+        if String.contains?(hd(lines), "failure") do
+          {:error, "could not read the notes"}
+        else
+          rows =
+            for {line, index} <- Enum.with_index(lines),
+                [{column, _}] <- Regex.scan(~r/\bTODO\b/u, line, return: :index) do
+              %{line: index, column: column, message: "TODO"}
+            end
+
+          Minga.API.findings(input, "Unfinished comments", rows)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec findings_drawer(Model.t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  defp findings_drawer(model) do
+    Enum.find(model.ui.structured_lists, fn drawer ->
+      drawer.surface_id == :quickfix and drawer.subtitle =~ "Unfinished comments"
+    end)
+  end
+
+  @spec obsolete_findings?(Model.t()) :: boolean()
+  defp obsolete_findings?(model),
+    do:
+      is_binary(model.echo) and String.contains?(model.echo, "This Quickfix finding is obsolete")
 
   @spec quickfix_drawer?(Model.t()) :: boolean()
   defp quickfix_drawer?(%Model{ui: %{structured_lists: lists}}) when is_list(lists) do

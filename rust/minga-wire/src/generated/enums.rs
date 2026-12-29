@@ -868,6 +868,7 @@ pub enum StructuredListSurface {
     Observatory,
     EditTimeline,
     ExtensionSidebar,
+    SnapshotDrawer,
 }
 
 impl StructuredListSurface {
@@ -881,6 +882,7 @@ impl StructuredListSurface {
             4 => Some(StructuredListSurface::Observatory),
             5 => Some(StructuredListSurface::EditTimeline),
             7 => Some(StructuredListSurface::ExtensionSidebar),
+            8 => Some(StructuredListSurface::SnapshotDrawer),
             _ => None,
         }
     }
@@ -895,6 +897,7 @@ impl StructuredListSurface {
             StructuredListSurface::Observatory => 4,
             StructuredListSurface::EditTimeline => 5,
             StructuredListSurface::ExtensionSidebar => 7,
+            StructuredListSurface::SnapshotDrawer => 8,
         }
     }
 }

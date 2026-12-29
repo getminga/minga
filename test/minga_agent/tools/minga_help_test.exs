@@ -12,6 +12,7 @@ defmodule MingaAgent.Tools.MingaHelpTest do
 
   @phrases Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
   @command "Minga.Config.command/3"
+  @findings "Minga.API.findings/3"
   @picker "MingaEditor.Extension.Picker.open/3"
 
   test "exact lookups include the installed contract, full example, aliases and availability" do
@@ -55,7 +56,37 @@ defmodule MingaAgent.Tools.MingaHelpTest do
     refute config_hits =~ "Restart Minga"
   end
 
-  test "the twelve independent intent queries keep the first three supported Help rows in order" do
+  test "findings lookups include the whole copyable command in the compact route" do
+    assert {:ok, reference} = Reference.load()
+    assert {:ok, entry} = Reference.lookup(reference, @findings)
+    example = fenced_example(entry["examples"]["unfinished_comments"])
+    context = Context.new(project_root: File.cwd!())
+
+    for query <- [@findings, @findings <> "#example"] do
+      assert {:ok, %{"status" => "entry", "text" => text}} = answer(query)
+
+      assert {:ok, ^text} =
+               Executor.execute(
+                 "minga_help",
+                 %{"query" => query},
+                 MingaAgent.Tool.Registry,
+                 :plan,
+                 tool_context: context
+               )
+
+      assert text =~ example
+      assert byte_size(text) <= 2_048
+      refute text =~ "Restart Minga"
+    end
+
+    assert {:ok, %{"status" => "matches", "text" => text}} =
+             answer("Publish jumpable Quickfix results from my config command")
+
+    assert text =~ @findings
+    refute text =~ "Restart Minga"
+  end
+
+  test "independent intent queries keep the first three supported Help rows in order" do
     assert {:ok, reference} = Reference.load()
 
     for %{"query" => query, "target" => target, "rival" => rival} <-
@@ -102,9 +133,9 @@ defmodule MingaAgent.Tools.MingaHelpTest do
     end
 
     assert {:ok, %{"status" => "unsupported", "text" => text}} =
-             answer("Publish jumpable Quickfix results from my config command")
+             answer("Publish jumpable Quickfix results across files from my config command")
 
-    assert text =~ "cannot publish navigable results yet"
+    assert text =~ "one buffer the command read"
 
     for invalid <- [
           nil,

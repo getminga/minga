@@ -178,6 +178,31 @@ defmodule MingaAgent.DraftImages do
   end
 
   @doc """
+  Replaces each live marker with its label and returns `{labelled_text, %{object_id => {start_byte, end_byte}}}`
+  where each span records the first occurrence of that marker in `labelled_text`.
+  """
+  @spec labelled_with_spans(t(), String.t()) ::
+          {String.t(), %{object_id() => {non_neg_integer(), non_neg_integer()}}}
+  def labelled_with_spans(%__MODULE__{} = images, text) when is_binary(text) do
+    if markers?(text) do
+      {chunks, spans, _offset} =
+        Enum.reduce(segments(images, text, :all), {[], %{}, 0}, fn
+          {:text, piece}, {acc, spans, offset} ->
+            {[piece | acc], spans, offset + byte_size(piece)}
+
+          {:image, object_id, image}, {acc, spans, offset} ->
+            marker_label = label(image)
+            end_byte = offset + byte_size(marker_label)
+            {[marker_label | acc], Map.put_new(spans, object_id, {offset, end_byte}), end_byte}
+        end)
+
+      {chunks |> Enum.reverse() |> IO.iodata_to_binary(), spans}
+    else
+      {text, %{}}
+    end
+  end
+
+  @doc """
   Splits text at its markers, in order.
 
   An unknown marker is dropped. A marker that appears again after its first place is dropped too, so a message never carries the same image twice.
@@ -237,17 +262,32 @@ defmodule MingaAgent.DraftImages do
 
   `bytes` maps each live object id to its copied image bytes. Each image follows its label (`[Image 1]`) in the text, so the model can tell which image the words refer to.
   """
-  @spec parts(t(), String.t(), %{object_id() => binary()}) :: [ContentPart.t()]
-  def parts(%__MODULE__{} = images, text, bytes) when is_map(bytes) do
-    images
-    |> segments(text)
-    |> Enum.flat_map(fn
-      {:text, piece} ->
-        [{:text, piece}]
+  @spec parts(
+          t(),
+          String.t(),
+          %{object_id() => binary()},
+          %{object_id() => {non_neg_integer(), non_neg_integer()}}
+        ) :: [ContentPart.t()]
+  def parts(%__MODULE__{} = images, text, bytes, authored_spans \\ %{})
+      when is_map(bytes) and is_map(authored_spans) do
+    {items, _offset} =
+      images
+      |> segments(text)
+      |> Enum.reduce({[], 0}, fn
+        {:text, piece}, {acc, offset} ->
+          {[{:text, piece} | acc], offset + byte_size(piece)}
 
-      {:image, object_id, image} ->
-        [{:text, label(image)}, {:image, Map.fetch!(bytes, object_id), image}]
-    end)
+        {:image, object_id, image}, {acc, offset} ->
+          marker_label = label(image)
+          end_byte = offset + byte_size(marker_label)
+          {span_start, span_end} = Map.get(authored_spans, object_id, {offset, end_byte})
+          data = Map.fetch!(bytes, object_id)
+
+          {[{:image, data, image, span_start, span_end}, {:text, marker_label} | acc], end_byte}
+      end)
+
+    items
+    |> Enum.reverse()
     |> merge_text()
     |> Enum.flat_map(fn
       {:text, ""} ->
@@ -256,7 +296,7 @@ defmodule MingaAgent.DraftImages do
       {:text, piece} ->
         [ContentPart.text(piece)]
 
-      {:image, data, image} ->
+      {:image, data, image, start_byte, end_byte} ->
         [
           ContentPart.image(data, image.media_type, %{
             label: label(image),
@@ -265,7 +305,9 @@ defmodule MingaAgent.DraftImages do
             reference: image.reference,
             sha256: image.sha256,
             media_type: image.media_type,
-            byte_size: image.byte_size
+            byte_size: image.byte_size,
+            start_byte: start_byte,
+            end_byte: end_byte
           })
         ]
     end)

@@ -100,6 +100,9 @@ defmodule MingaAgent.Session do
 
   alias Minga.Help.Lookup, as: HelpLookup
 
+  alias MingaAgent.CommandHelp
+  alias MingaAgent.Tools.MingaHelp
+
   @provider_help_name HelpLookup.name()
 
   defguardp is_registered_external_provider(provider)
@@ -289,6 +292,7 @@ defmodule MingaAgent.Session do
           # The last shell command the sandbox blocked and what it was denied, so the card for its rerun says so.
           sandbox_denial: {String.t(), SandboxDenial.kind()} | nil,
           tool_authority: map(),
+          command_help: {CommandHelp.t(), reference()} | nil,
           provider_help: %{
             binding: {reference(), String.t(), reference()} | nil,
             calls: %{reference() => map()},
@@ -2656,6 +2660,7 @@ defmodule MingaAgent.Session do
       tool_approval_policy: Keyword.get(opts, :tool_approval_policy, :interactive),
       sandbox_fallback_announced?: false,
       sandbox_denial: nil,
+      command_help: nil,
       provider_help: %{
         binding: nil,
         calls: %{},
@@ -4353,6 +4358,24 @@ defmodule MingaAgent.Session do
     start_tool_invocation(state, invocation, worker)
   end
 
+  defp session_call(
+         {:stage_command_help, %Invocation{} = invocation, candidate},
+         {worker, _},
+         state
+       ) do
+    with %{generation: generation, freshness: %MingaAgent.CommandHelp.Freshness{}} <- candidate,
+         :ok <- authorize_command_help_retention(state, invocation, worker, generation) do
+      key = Invocation.key(invocation)
+
+      entries =
+        Map.update!(state.tool_authority.invocations, key, &Map.put(&1, :command_help, candidate))
+
+      {:reply, :ok, put_in(state.tool_authority.invocations, entries)}
+    else
+      _ -> {:reply, {:error, :stale_invocation}, state}
+    end
+  end
+
   defp session_call(:tool_worktree, _from, state), do: {:reply, state.tool_worktree, state}
 
   defp session_call(
@@ -4538,6 +4561,8 @@ defmodule MingaAgent.Session do
     identity = {request_id, checkpoint_id, tool_call_id}
 
     with :ok <- authorize_tool_effect_settlement(state, request_id, identity),
+         {result_message, help_text} =
+           finalize_native_command_help(state, identity, result_message),
          {settled, settled_message} = settle_effect_result(state, tool_call_id, result_message),
          {:ok, changes} <- retain_file_change(settled.file_changes, identity, change),
          {:ok, _outcome, _reason} <- ToolCall.saved_outcome(settled_message.metadata),
@@ -4549,7 +4574,17 @@ defmodule MingaAgent.Session do
              tool_call_id,
              settled_message
            ) do
-      reply_completed_effect(settled, continuation, changes, identity, settled_message, counts)
+      case reply_completed_effect(
+             settled,
+             continuation,
+             changes,
+             identity,
+             settled_message,
+             counts
+           ) do
+        {:reply, :ok, state} when is_binary(help_text) -> {:reply, {:ok, help_text}, state}
+        reply -> reply
+      end
     else
       {:error, reason} ->
         {:reply, {:error, {:tool_outcome_persistence_failed, reason}}, state}
@@ -5472,13 +5507,124 @@ defmodule MingaAgent.Session do
     if CancellationGate.cancelled_ref?(gate), do: {:error, :stale_request}, else: :ok
   end
 
+  @spec finalize_native_command_help(state(), tuple(), ReqLLM.Message.t()) ::
+          {ReqLLM.Message.t(), String.t() | nil}
+  defp finalize_native_command_help(
+         state,
+         {request_id, checkpoint_id, tool_call_id} = identity,
+         message
+       ) do
+    checkpoint = state.continuation.tool_checkpoint
+
+    with %{request_id: ^request_id, checkpoint_id: ^checkpoint_id, calls: calls} <- checkpoint,
+         %{name: @provider_help_name} = call <-
+           Enum.find(calls, &(&1.tool_call_id == tool_call_id)) do
+      case {call.status, Map.get(state.tool_authority.invocations, identity)} do
+        {{:completed, saved}, _entry} ->
+          {saved, Enum.map_join(saved.content, "", & &1.text)}
+
+        {:admitted, %{invocation: invocation, worker: worker, command_help: candidate}} ->
+          retain_native_help_answer(state, invocation, worker, candidate, message)
+
+        _static ->
+          {message, nil}
+      end
+    else
+      _other_tool -> {message, nil}
+    end
+  end
+
+  @spec retain_native_help_answer(
+          state(),
+          Invocation.t(),
+          pid(),
+          CommandHelp.candidate(),
+          ReqLLM.Message.t()
+        ) ::
+          {ReqLLM.Message.t(), String.t()}
+  defp retain_native_help_answer(state, invocation, worker, candidate, message) do
+    text = native_help_text(state, invocation, worker, candidate)
+    output = CommandHelp.output(text)
+    content = [ReqLLM.Message.ContentPart.text(text)]
+    {%{message | content: content, metadata: Map.put(message.metadata, :output, output)}, text}
+  end
+
+  @spec native_help_text(state(), Invocation.t(), pid(), CommandHelp.candidate()) :: String.t()
+  defp native_help_text(state, invocation, worker, candidate) do
+    with :ok <- authorize_command_help_retention(state, invocation, worker, candidate.generation),
+         gate =
+           CancellationGate.ensure_turn_gate(
+             self(),
+             state.session_id,
+             {state.session_id, invocation.request_id}
+           ),
+         answer = CommandHelp.release(candidate, active_command_help(state)),
+         :ok <- check_provider_help_turn(gate) do
+      answer["text"]
+    else
+      _revoked -> CommandHelp.release(candidate, nil)["text"]
+    end
+  end
+
+  @spec active_command_help(state()) :: CommandHelp.t() | nil
+  defp active_command_help(
+         %{
+           session_id: id,
+           background_subagent: false,
+           command_help: {%CommandHelp{conversation: id} = grant, _monitor}
+         } = state
+       ) do
+    if CommandHelp.active?(grant) and
+         grant.working_root == command_help_workspace(state),
+       do: grant
+  end
+
+  defp active_command_help(_state), do: nil
+
+  @spec command_help_workspace(state()) :: String.t() | nil
+  defp command_help_workspace(%{working_folder: nil, provider: %{opts: opts}}),
+    do: CommandHelp.workspace_root(Keyword.get(opts, :working_folder))
+
+  defp command_help_workspace(state), do: CommandHelp.workspace_root(state.working_folder)
+
+  @spec remove_command_help(state()) :: state()
+  defp remove_command_help(%{command_help: {grant, monitor}} = state) do
+    CommandHelp.revoke(grant)
+    Process.demonitor(monitor, [:flush])
+    %{state | command_help: nil}
+  end
+
+  defp remove_command_help(state), do: state
+
+  @spec authorize_command_help_retention(state(), Invocation.t(), pid(), reference()) ::
+          :ok | {:error, :stale_invocation}
+  defp authorize_command_help_retention(state, invocation, worker, generation) do
+    with :ok <- live_admitted_invocation(state, invocation, worker),
+         %CommandHelp{generation: ^generation} <- active_command_help(state),
+         {:ok, %{source: :builtin} = declaration} <-
+           invocation_declaration(state, invocation, :admitted),
+         %{registration: registration} = entry <-
+           Map.get(state.tool_authority.invocations, Invocation.key(invocation)),
+         {:ok, spec, ^registration, ^declaration} <-
+           resolve_invocation(state, declaration, invocation.name),
+         :ok <- MingaHelp.check_canonical(spec),
+         {:ok, _spec} <- authorize_final_start_invocation(state, entry, invocation, declaration) do
+      :ok
+    else
+      _revoked -> {:error, :stale_invocation}
+    end
+  end
+
   @spec start_provider_help(state(), reference(), pid()) :: {:reply, term(), state()}
   defp start_provider_help(state, ticket, worker) do
     case state.provider_help.calls[ticket] do
       %{worker: ^worker, started: false} = entry ->
         case authorize_provider_help_phase(state, entry) do
           :ok ->
-            reply = {:ok, entry.arguments, state.provider_help.host_role, entry.turn_gate}
+            reply =
+              {:ok, entry.arguments, state.provider_help.host_role, entry.turn_gate,
+               active_command_help(state)}
+
             {:reply, reply, put_provider_help_call(state, ticket, %{entry | started: true})}
 
           {:error, _reason} = error ->
@@ -5500,9 +5646,10 @@ defmodule MingaAgent.Session do
   defp run_provider_help(session, ticket, call_id, requirement, timeout) do
     result =
       with :ok <- await_provider_help_approval(session, call_id, requirement, timeout),
-           {:ok, args, role, turn_gate} <- GenServer.call(session, {:start_provider_help, ticket}),
+           {:ok, args, role, turn_gate, grant} <-
+             GenServer.call(session, {:start_provider_help, ticket}),
            :ok <- check_provider_help_turn(turn_gate) do
-        HelpLookup.call(args, role)
+        CommandHelp.lookup(args, role, grant, session)
       end
 
     send(session, {:provider_help_result, ticket, self(), result})
@@ -5536,8 +5683,14 @@ defmodule MingaAgent.Session do
   @spec deliver_provider_help(state(), reference(), pid(), term()) :: state()
   defp deliver_provider_help(state, ticket, worker, result) do
     case {state.provider_help.calls[ticket], result} do
-      {%{worker: ^worker, started: true} = entry, {:ok, _answer}} ->
-        delivery = with :ok <- authorize_provider_help_phase(state, entry), do: result
+      {%{worker: ^worker, started: true} = entry, {:ok, candidate}} ->
+        delivery =
+          with :ok <- authorize_provider_help_phase(state, entry),
+               answer = CommandHelp.release(candidate, active_command_help(state)),
+               :ok <- check_provider_help_turn(entry.turn_gate) do
+            {:ok, answer}
+          end
+
         finish_provider_help(state, ticket, entry, delivery)
 
       {%{worker: ^worker} = entry, {:error, :approval_timeout}} ->
@@ -5710,13 +5863,28 @@ defmodule MingaAgent.Session do
          true <- current == declaration and registration == entry.registration,
          {:ok, selected} <-
            authorize_final_start_invocation(state, entry, invocation, declaration) do
-      admit_and_start_invocation(state, invocation, key, entry, selected)
+      admit_and_start_invocation(state, invocation, key, entry, selected, declaration)
     else
       false -> {:reply, {:refused, :tool_declaration_changed}, state}
       {:refused, reason} -> {:reply, {:refused, reason}, state}
       {:error, reason} -> {:reply, {:refused, reason}, state}
     end
   end
+
+  @spec started_invocation(state(), ToolSpec.t(), term(), map()) :: tuple()
+  defp started_invocation(state, %ToolSpec{name: @provider_help_name} = spec, store, %{
+         source: :builtin
+       }) do
+    grant = if MingaHelp.canonical?(spec), do: active_command_help(state)
+
+    case grant do
+      %CommandHelp{} -> {:ok, spec, store, state.session_id, grant}
+      nil -> {:ok, spec, store, state.session_id}
+    end
+  end
+
+  defp started_invocation(state, spec, store, _declaration),
+    do: {:ok, spec, store, state.session_id}
 
   @spec authorize_final_start_invocation(state(), map(), Invocation.t(), map()) ::
           {:ok, ToolSpec.t()} | {:refused, term()}
@@ -5759,9 +5927,9 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec admit_and_start_invocation(state(), Invocation.t(), tuple(), map(), ToolSpec.t()) ::
+  @spec admit_and_start_invocation(state(), Invocation.t(), tuple(), map(), ToolSpec.t(), map()) ::
           {:reply, term(), state()}
-  defp admit_and_start_invocation(state, invocation, key, entry, selected) do
+  defp admit_and_start_invocation(state, invocation, key, entry, selected, declaration) do
     case Continuation.admit_tool_effect(
            state.continuation,
            invocation.request_id,
@@ -5790,8 +5958,8 @@ defmodule MingaAgent.Session do
 
             authority = %{committed.tool_authority | invocations: entries}
             # The session id names the task this invocation's edits belong to.
-            {:reply, {:ok, selected, store, committed.session_id},
-             %{committed | tool_authority: authority}}
+            reply = started_invocation(committed, selected, store, declaration)
+            {:reply, reply, %{committed | tool_authority: authority}}
 
           {:reply, {:error, reason}, committed} ->
             entries =
@@ -7392,6 +7560,7 @@ defmodule MingaAgent.Session do
       |> settle_active_task_turn(:stopped, "The conversation was replaced.")
       |> interrupt_question()
       |> retire_conversation_children()
+      |> remove_command_help()
 
     source_execution = state.turn_execution
     state = interrupt_execution_approval(state, source_execution)
@@ -7597,6 +7766,22 @@ defmodule MingaAgent.Session do
 
   @impl GenServer
   @spec handle_cast(term(), state()) :: {:noreply, state()}
+  def handle_cast(
+        {:attach_command_help, %CommandHelp{conversation: id} = grant},
+        %{session_id: id, background_subagent: false} = state
+      ) do
+    if node(grant.editor) == node() and CommandHelp.active?(grant) and
+         grant.working_root == command_help_workspace(state) do
+      monitor = Process.monitor(grant.editor)
+      state = remove_command_help(state)
+      {:noreply, %{state | command_help: {grant, monitor}}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_cast({:attach_command_help, _grant}, state), do: {:noreply, state}
+
   def handle_cast({:report_oauth_failure, target, ref, reason, caller}, state) do
     {:noreply, fail_oauth_workflow(state, target, ref, reason, caller)}
   end
@@ -8088,6 +8273,13 @@ defmodule MingaAgent.Session do
       when is_map_key(admissions, ref) do
     {job_id, admissions} = Map.pop!(admissions, ref)
     {:noreply, abandon_job(%{state | job_admissions: admissions}, job_id)}
+  end
+
+  def handle_info(
+        {:DOWN, monitor, :process, editor, _reason},
+        %{command_help: {%CommandHelp{editor: editor}, monitor}} = state
+      ) do
+    {:noreply, remove_command_help(state)}
   end
 
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
@@ -10505,7 +10697,8 @@ defmodule MingaAgent.Session do
     if DraftImages.markers?(text) do
       with {:ok, images, bytes} <- stored_draft_images(state, text),
            :ok <- images_accepted(state, map_size(images.images) + resolved_count) do
-        {:ok, {place_images(content, images, bytes), label_images(authored, images)}}
+        {labelled_authored, authored_spans} = label_images_with_spans(authored, images)
+        {:ok, {place_images(content, images, bytes, authored_spans), labelled_authored}}
       end
     else
       with :ok <- images_accepted(state, resolved_count) do
@@ -10583,26 +10776,31 @@ defmodule MingaAgent.Session do
 
   defp resolved_capabilities(_resolution), do: []
 
-  @spec place_images(TurnExecution.content(), DraftImages.t(), %{
-          DraftImages.object_id() => binary()
-        }) ::
-          [ReqLLM.Message.ContentPart.t()]
-  defp place_images(text, images, bytes) when is_binary(text),
-    do: DraftImages.parts(images, text, bytes)
+  @spec place_images(
+          TurnExecution.content(),
+          DraftImages.t(),
+          %{DraftImages.object_id() => binary()},
+          %{DraftImages.object_id() => {non_neg_integer(), non_neg_integer()}}
+        ) :: [ReqLLM.Message.ContentPart.t()]
+  defp place_images(text, images, bytes, authored_spans) when is_binary(text),
+    do: DraftImages.parts(images, text, bytes, authored_spans)
 
-  defp place_images(parts, images, bytes) when is_list(parts) do
+  defp place_images(parts, images, bytes, authored_spans) when is_list(parts) do
     Enum.flat_map(parts, fn
       %ReqLLM.Message.ContentPart{type: :text, text: text} ->
-        DraftImages.parts(images, text, bytes)
+        DraftImages.parts(images, text, bytes, authored_spans)
 
       part ->
         [part]
     end)
   end
 
-  @spec label_images(String.t() | nil, DraftImages.t()) :: String.t() | nil
-  defp label_images(nil, _images), do: nil
-  defp label_images(authored, images), do: DraftImages.labelled(images, authored)
+  @spec label_images_with_spans(String.t() | nil, DraftImages.t()) ::
+          {String.t() | nil, %{DraftImages.object_id() => {non_neg_integer(), non_neg_integer()}}}
+  defp label_images_with_spans(nil, _images), do: {nil, %{}}
+
+  defp label_images_with_spans(authored, images),
+    do: DraftImages.labelled_with_spans(images, authored)
 
   # A restored conversation that does not belong in this session's folder would be refused further down,
   # for its changed instructions, in words about prefixes.
@@ -18722,6 +18920,8 @@ defmodule MingaAgent.Session do
           now = DateTime.utc_now()
           execution = TurnExecution.restore(state.turn_execution)
 
+          state = remove_command_help(state)
+
           staged = %{
             state
             | session_id: record_id,
@@ -19611,6 +19811,7 @@ defmodule MingaAgent.Session do
       |> cancel_save_timer()
       |> retire_conversation_children()
       |> revoke_provider_help_calls()
+      |> remove_command_help()
       |> restore_turn_execution(execution)
 
     :ok = CancellationGate.register_task_session(staged.session_id, current.session_id)

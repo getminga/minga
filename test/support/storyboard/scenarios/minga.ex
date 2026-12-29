@@ -261,6 +261,22 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Enum.any?(user_messages(model), &match?({:user, _text, [_ | _]}, &1))
   end
 
+  @spec image_queue?(Model.t()) :: boolean()
+  defp image_queue?(%Model{
+         ui: %{
+           agent_queue: %{
+             visible?: true,
+             focused?: true,
+             pending: [_ | _],
+             removed: [_ | _],
+             message_images: [{_, [_ | _]} | _]
+           }
+         }
+       }),
+       do: true
+
+  defp image_queue?(%Model{}), do: false
+
   @spec user_messages(Model.t()) :: [tuple()]
   defp user_messages(%Model{ui: %{agent_chat: %{resident_messages: messages}}}) do
     for message <- messages,
@@ -656,6 +672,38 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.frontend("minga.composer.image.thumbnail", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.preview.hover", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.preview.keyboard", "minga.composer.image.cursor"),
+      Entry.frontend("minga.conversation.image.sent", "minga.composer.image.sent"),
+      Entry.built("minga.queue.image",
+        start: [
+          conversation:
+            image_conversation(@image_draft)
+            |> Keyword.put(:turn, :working)
+            |> Keyword.put(:queue, ["Check the tab bar padding too."])
+        ],
+        reach: "↩ esc esc SPC m q d d",
+        recognize: &image_queue?/1,
+        checks: [
+          Check.new(
+            "the queued message keeps its image spans, row number, and removal note",
+            fn model ->
+              queue = model.ui.agent_queue
+              assert queue.visible?
+              assert queue.focused?
+              assert [pending_row] = queue.pending
+              assert pending_row.label == "1"
+              assert pending_row.preview =~ "[Image 1]"
+              assert pending_row.preview =~ "[Image 2]"
+              assert [_removed_row] = queue.removed
+              assert queue.removed_note != ""
+              assert [{row_id, [img1, img2]}] = queue.message_images
+              assert row_id == pending_row.id
+              assert img1.label == "[Image 1]"
+              assert img2.label == "[Image 2]"
+              model
+            end
+          )
+        ]
+      ),
       Entry.built("minga.composer.image.attachments_list",
         start: [conversation: image_conversation(@image_draft)],
         reach: "esc SPC a x l",

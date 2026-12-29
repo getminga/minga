@@ -345,6 +345,22 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
     end
   end
 
+  test "snapshot drawer has a distinct structured list surface ID", %{schema: schema} do
+    assert %{"repr" => "u8", "values" => values} =
+             Enum.find(schema["enums"], &(&1["name"] == "structured_list_surface"))
+
+    assert Map.new(values, &{&1["name"], &1["value"]}) == %{
+             "diagnostics" => 0,
+             "quickfix" => 1,
+             "output" => 2,
+             "install_output" => 3,
+             "observatory" => 4,
+             "edit_timeline" => 5,
+             "extension_sidebar" => 7,
+             "snapshot_drawer" => 8
+           }
+  end
+
   test "retrofitted enum fields reference declared enums", %{schema: schema} do
     enum_names = MapSet.new(schema["enums"] || [], & &1["name"])
     structures = Map.new(schema["structures"], fn s -> {s["name"], s} end)

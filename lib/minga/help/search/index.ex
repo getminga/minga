@@ -67,6 +67,21 @@ defmodule Minga.Help.Search.Index do
   @spec build([Reference.entry()]) :: [document()]
   def build(entries), do: Enum.map(entries, &document/1)
 
+  @doc "Indexes only the approved public name and description of a live command."
+  @spec command(String.t(), String.t()) :: document()
+  def command(name, description) do
+    %{
+      entry: %{"id" => "command:" <> name, "context" => "live_command"},
+      symbols: [words(name)],
+      name: term_set([name]),
+      phrases: [normalize(name), normalize(description)],
+      intent: MapSet.new(),
+      heading: MapSet.new(),
+      summary: term_set([description]),
+      body: MapSet.new()
+    }
+  end
+
   @doc "Splits text at case changes and punctuation, retaining whole lowercase words."
   @spec words(String.t()) :: [String.t()]
   def words(text) do

@@ -387,6 +387,8 @@ The state map contains `buffers.active` (the active buffer's PID), `vim.mode`, w
 
 ---
 
+Set `agent_help: true` on a command with a literal name and public description to let an admitted agent find it with `minga_help`. The provider can receive those two labels, the generic admitted extension origin, effective keys and dispatch eligibility. Local Help still includes commands that do not opt in. Looking up a lazy command reads the declaration admitted by this Minga process. The lookup leaves the extension dormant and follows the running extension's lifecycle when it is removed or replaced.
+
 ## Keybindings
 
 Bind key sequences to commands. Bindings can be scoped to a filetype so they only activate (and only appear in which-key) when the right kind of file is focused.

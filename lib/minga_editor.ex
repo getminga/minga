@@ -31,6 +31,7 @@ defmodule MingaEditor do
 
   alias Minga.Diagnostics.Decorations, as: DiagDecorations
   alias MingaEditor.Commands
+  alias MingaEditor.CommandFindingsWorkflow
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Request
@@ -626,6 +627,22 @@ defmodule MingaEditor do
 
   @impl true
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
+  def handle_call(
+        {:read_attached_command_help, session, generation, worker, request},
+        {worker, _tag},
+        state
+      ) do
+    result = MingaEditor.Agent.CommandHelp.read(state, session, generation, worker, request)
+    {:reply, result, state}
+  end
+
+  def handle_call(
+        {:read_attached_command_help, _session, _generation, _worker, _request},
+        _from,
+        state
+      ),
+      do: {:reply, {:error, :no_subject}, state}
+
   def handle_call(
         {:stage_remote_attachment, request,
          {server, id, session,
@@ -2430,6 +2447,20 @@ defmodule MingaEditor do
     {:noreply, state |> EditorState.clear_mcp_server() |> schedule_render(16)}
   end
 
+  def handle_info({ref, {:command_findings, id, result}}, state) when is_reference(ref) do
+    next = CommandFindingsWorkflow.complete(state, ref, id, result)
+
+    {:noreply,
+     if(next == state, do: state, else: next |> observe_input_focus() |> schedule_render(16))}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{interaction: %{command_findings: %{task: %Task{ref: ref}}}} = state
+      ) do
+    {:noreply, state |> CommandFindingsWorkflow.worker_down(ref, reason) |> schedule_render(16)}
+  end
+
   # Process died. Check buffer monitors and git remote tasks.
   # Agent session deaths are handled via :agent_session_stopped events from SessionManager.
   def handle_info({:DOWN, ref, :process, pid, reason} = message, state) do
@@ -2592,6 +2623,20 @@ defmodule MingaEditor do
       :unrelated -> {:noreply, state}
     end
   end
+
+  defoverridable handle_call: 3, handle_cast: 2, handle_info: 2
+
+  @impl true
+  def handle_call(request, from, state),
+    do: MingaEditor.Agent.CommandHelp.observe_transition(super(request, from, state), state)
+
+  @impl true
+  def handle_cast(message, state),
+    do: MingaEditor.Agent.CommandHelp.observe_transition(super(message, state), state)
+
+  @impl true
+  def handle_info(message, state),
+    do: MingaEditor.Agent.CommandHelp.observe_transition(super(message, state), state)
 
   @spec ordered_lsp_response(state(), reference(), term()) :: {:handled, state()} | :unrelated
   defp ordered_lsp_response(state, ref, result) do

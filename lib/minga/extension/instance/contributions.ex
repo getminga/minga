@@ -28,7 +28,7 @@ defmodule Minga.Extension.Instance.Contributions do
     command_registry = Keyword.get(opts, :command_registry, Minga.Command.Registry)
     keymap = Keyword.get(opts, :keymap, Minga.Keymap.Active)
 
-    with :ok <- register_commands(artifact.module, name, command_registry, opts),
+    with :ok <- register_commands(artifact, name, command_registry, opts),
          :ok <- register_keybinds(artifact.module, name, keymap),
          :ok <- register_event_handlers(artifact.module, name, opts) do
       CodeLease.activate_source(artifact.source, artifact.owned_modules, server: code_lease(opts))
@@ -46,7 +46,7 @@ defmodule Minga.Extension.Instance.Contributions do
     keymap = Keyword.get(opts, :keymap, Minga.Keymap.Active)
 
     with :ok <- register_options(name, artifact.module, config),
-         :ok <- register_commands(artifact.module, name, command_registry, opts) do
+         :ok <- register_commands(artifact, name, command_registry, opts) do
       register_keybinds(artifact.module, name, keymap)
     end
   end
@@ -66,7 +66,7 @@ defmodule Minga.Extension.Instance.Contributions do
 
     with :ok <- register_options(name, artifact.module, config),
          :ok <-
-           register_stub_commands(instance, name, declaration, artifact.module, command_registry) do
+           register_stub_commands(instance, name, declaration, artifact, command_registry) do
       register_stub_keybinds(name, artifact.module, keymap)
     end
   end
@@ -146,12 +146,17 @@ defmodule Minga.Extension.Instance.Contributions do
     error -> {:error, "init crashed: #{Exception.message(error)}"}
   end
 
-  @spec register_commands(module(), atom(), GenServer.server(), keyword()) :: result()
-  defp register_commands(module, name, registry, opts) do
-    Enum.reduce_while(schema(module, :__command_schema__), :ok, fn spec, :ok ->
+  @spec register_commands(Artifact.t(), atom(), GenServer.server(), keyword()) :: result()
+  defp register_commands(artifact, name, registry, opts) do
+    Enum.reduce_while(schema(artifact.module, :__command_schema__), :ok, fn spec, :ok ->
       command = command_from_spec(spec, name, opts)
 
-      case Command.Registry.register_command(registry, {:extension, name}, command) do
+      case Command.Registry.register_command(
+             registry,
+             artifact.source,
+             command,
+             artifact.command_visibility
+           ) do
         :ok -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -169,6 +174,7 @@ defmodule Minga.Extension.Instance.Contributions do
       name: name,
       description: description,
       requires_buffer: Keyword.get(command_opts, :requires_buffer, false),
+      agent_help: Keyword.get(command_opts, :agent_help, false),
       execute: fn state ->
         source = {:extension, extension}
         result = CallbackInvoker.invoke(source, module, function, [state], :command, admission)
@@ -242,11 +248,11 @@ defmodule Minga.Extension.Instance.Contributions do
           GenServer.server(),
           atom(),
           Minga.Extension.Entry.t(),
-          module(),
+          Artifact.t(),
           GenServer.server()
         ) :: result()
-  defp register_stub_commands(instance, extension, declaration, module, registry) do
-    Enum.reduce_while(schema(module, :__command_schema__), :ok, fn
+  defp register_stub_commands(instance, extension, declaration, artifact, registry) do
+    Enum.reduce_while(schema(artifact.module, :__command_schema__), :ok, fn
       {name, description, command_opts}, :ok ->
         requires_buffer = Keyword.get(command_opts, :requires_buffer, false)
 
@@ -254,6 +260,7 @@ defmodule Minga.Extension.Instance.Contributions do
           name: name,
           description: description,
           requires_buffer: requires_buffer,
+          agent_help: Keyword.get(command_opts, :agent_help, false),
           execute: fn state ->
             case safe_lazy_start(instance, declaration, extension) do
               {:ok, _pid} -> execute_autoloaded(registry, extension, name, state)
@@ -262,7 +269,12 @@ defmodule Minga.Extension.Instance.Contributions do
           end
         }
 
-        case Command.Registry.register_command(registry, {:extension, extension}, command) do
+        case Command.Registry.register_command(
+               registry,
+               artifact.source,
+               command,
+               artifact.command_visibility
+             ) do
           :ok -> {:cont, :ok}
           {:error, reason} -> {:halt, {:error, {:stub_command_rejected, name, reason}}}
         end

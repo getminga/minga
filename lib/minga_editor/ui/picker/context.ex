@@ -31,6 +31,7 @@ defmodule MingaEditor.UI.Picker.Context do
 
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.WorkspaceStatus
+  alias MingaEditor.Help.CommandFacts
   alias MingaEditor.State
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Agent, as: AgentState
@@ -66,6 +67,7 @@ defmodule MingaEditor.UI.Picker.Context do
     :options_server,
     :theme,
     :project_root,
+    :command_help,
     conversations: %{},
     retained_files: MapSet.new(),
     project_server: Minga.Project,
@@ -98,6 +100,10 @@ defmodule MingaEditor.UI.Picker.Context do
           options_server: State.options_server() | nil,
           project_server: GenServer.server(),
           project_root: String.t() | nil,
+          command_help:
+            {CommandFacts.origin() | nil,
+             {:ok, CommandFacts.snapshot()} | {:error, CommandFacts.reason()}}
+            | nil,
           pins: MingaEditor.State.Pins.t(),
           open_buffers: [pid()],
           tasks: [task()],
@@ -148,6 +154,7 @@ defmodule MingaEditor.UI.Picker.Context do
       options_server: state.interaction.options_server,
       project_server: state.interaction.project_server,
       project_root: MingaEditor.Session.State.project_root(state.workspace),
+      command_help: Map.get(picker_ui.context || %{}, :command_help),
       pins: State.pins(state),
       open_buffers: MingaEditor.Handlers.BufferRegistry.buffer_inventory(state),
       tasks: MingaEditor.Agent.Tasks.with_task_ids(state.agent_connection.tasks),

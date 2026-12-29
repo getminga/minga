@@ -110,10 +110,16 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       assert "start_session" in tool_names
       assert "send_prompt" in tool_names
 
-      args = %{"query" => "Minga.Config.command/3"}
-      assert {:ok, expected} = Minga.Help.Lookup.call(args, :host)
-      help = rpc_call(port, 30, "tools/call", %{"name" => "minga_help", "arguments" => args})
-      assert help["result"]["structuredContent"] == expected
+      for query <- [
+            "Minga.Config.command/3",
+            "Minga.API.findings/3",
+            "Minga.API.findings/3#example"
+          ] do
+        args = %{"query" => query}
+        assert {:ok, expected} = Minga.Help.Lookup.call(args, :host)
+        help = rpc_call(port, 30, "tools/call", %{"name" => "minga_help", "arguments" => args})
+        assert help["result"]["structuredContent"] == expected
+      end
 
       ctx_resp = rpc_call(port, 3, "tools/call", %{"name" => "get_context", "arguments" => %{}})
       refute ctx_resp["result"]["isError"] == true
@@ -206,13 +212,13 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       [%{"text" => err_json}] = rejected["result"]["content"]
       err_payload = JSON.decode!(err_json)
       assert err_payload["code"] == "instance_not_selected"
-      assert length(err_payload["candidates"]) == 2
+      assert [_, _] = err_payload["candidates"]
       refute err_json =~ info_a.identity.token
       refute err_json =~ info_b.identity.token
 
       listed = rpc_call(port, 3, "tools/call", %{"name" => "list_instances", "arguments" => %{}})
       instances = listed["result"]["structuredContent"]["instances"]
-      assert length(instances) == 2
+      assert [_, _] = instances
 
       selected =
         rpc_call(port, 4, "tools/call", %{

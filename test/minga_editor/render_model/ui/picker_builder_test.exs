@@ -100,7 +100,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
 
   test "Apropos explains unsupported publication beside legacy rows" do
     {:ok, reference} = Minga.Help.Reference.load()
-    query = "publish a navigable list from config"
+    query = "publish a navigable list across files from config"
     item = %Item{id: {:command, :publish}, label: query, group: "Commands"}
 
     picker =
@@ -114,7 +114,9 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
       |> build_context()
       |> PickerBuilder.build()
 
-    assert model.title == "Config commands cannot publish navigable results yet."
+    assert model.title ==
+             "Config command findings can point to locations in the one buffer the command read."
+
     assert model.empty == nil
     assert model.filtered_count == 1
     assert [%{label: ^query}] = model.items

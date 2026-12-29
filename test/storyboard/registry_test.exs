@@ -274,7 +274,8 @@ defmodule Minga.Storyboard.RegistryTest do
       assert Registry.classify(model) == "search.quickfix"
       drawer = Enum.find(model.ui.structured_lists, &(&1.surface_id == :quickfix))
       assert drawer.focused?
-      assert drawer.title =~ "Quickfix 1"
+      assert drawer.title == "Quickfix"
+      assert drawer.subtitle =~ "1 · from "
       assert [%{title: label}] = Minga.RenderModel.UI.StructuredList.rows(drawer)
       assert label == "lib/ledger/search/project_search.ex:244"
     end)
@@ -725,12 +726,6 @@ defmodule Minga.Storyboard.RegistryTest do
          ui: %{tasks_drawer: %{visible?: true, focused?: true, rows: rows}}
        }),
        do: Enum.any?(rows, &(&1.actions != []))
-
-  defp drawer_offers_action?(%Model{
-         ui: %{install_output_drawer: %{offer: offer, focused?: true, hints: [_ | _]}}
-       })
-       when offer > 0,
-       do: true
 
   defp drawer_offers_action?(%Model{}), do: false
 

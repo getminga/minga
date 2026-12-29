@@ -15,6 +15,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaAgent.SessionCatalog
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.RenderPipeline.WorkspaceIntent
+  alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
@@ -942,7 +943,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
       drawer ->
         job = MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
-        StructuredListBuilder.build_install_output(drawer, job, focused?)
+        InstallOutputDrawerBuilder.build(drawer, job, focused?)
     end
   end
 

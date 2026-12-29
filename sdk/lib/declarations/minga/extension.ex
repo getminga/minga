@@ -147,6 +147,7 @@ defmodule Minga.Extension do
     inside the function body.
   * `:requires_buffer` — when `true`, command is skipped if no buffer
     is active (default: `false`)
+  - `:agent_help` — literal `true` allows the attached editor's Help to share the literal name and short public description with the model provider (default: `false`). The lookup reads admitted metadata without activating a lazy extension.
   """
   @type command_spec :: {atom(), String.t(), keyword()}
 
@@ -305,8 +306,14 @@ defmodule Minga.Extension do
         requires_buffer: true
   """
   defmacro command(name, description, opts) do
+    approved? = Minga.CommandHelpMetadata.declaration!(name, description, opts)
+
     quote do
-      @__extension_commands__ {unquote(name), unquote(description), unquote(opts)}
+      @__extension_commands__ {unquote(name), unquote(description),
+                               Minga.CommandHelpMetadata.check_options!(
+                                 unquote(opts),
+                                 unquote(approved?)
+                               )}
     end
   end
 

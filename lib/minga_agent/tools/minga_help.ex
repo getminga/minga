@@ -2,6 +2,8 @@ defmodule MingaAgent.Tools.MingaHelp do
   @moduledoc "The canonical native adapter for Minga's installed Help lookup."
 
   alias Minga.Help.Lookup
+  alias MingaAgent.CommandHelp
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Spec
 
@@ -30,7 +32,36 @@ defmodule MingaAgent.Tools.MingaHelp do
     candidate == spec()
   end
 
-  @doc false
+  @doc "Accepts only the shipped declaration at a private worker boundary."
+  @spec check_canonical(Spec.t()) :: :ok | {:error, {:tool_refused, :tool_declaration_changed}}
+  def check_canonical(spec) do
+    if canonical?(spec), do: :ok, else: {:error, {:tool_refused, :tool_declaration_changed}}
+  end
+
+  @doc "Stages an admitted lookup for the Session to settle before releasing it."
+  @spec read_admitted(
+          Lookup.arguments(),
+          Lookup.host_role(),
+          GenServer.server(),
+          Invocation.t(),
+          CommandHelp.t()
+        ) ::
+          {:ok, String.t()} | {:error, :invalid_arguments}
+  def read_admitted(args, role, session, invocation, grant) do
+    with {:ok, candidate} <- CommandHelp.lookup(args, role, grant, GenServer.whereis(session)) do
+      if candidate.generation, do: stage_live_answer(session, invocation, candidate)
+      {:ok, candidate.fallback["text"]}
+    end
+  end
+
+  @spec stage_live_answer(GenServer.server(), Invocation.t(), CommandHelp.candidate()) :: term()
+  defp stage_live_answer(session, invocation, candidate) do
+    GenServer.call(session, {:stage_command_help, invocation, candidate}, 400)
+  catch
+    :exit, _ -> :unavailable
+  end
+
+  @doc "Builds the static callback for invocations without an editor attachment."
   @spec build(Context.t()) :: Spec.callback()
   def build(%Context{metadata: metadata}) do
     role = Map.get(metadata, :help_host_role, :host)

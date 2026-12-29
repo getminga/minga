@@ -41,6 +41,7 @@
       <div class="prompt"><b>Apropos</b><span class="query">command</span></div>
       <div class="group">Supported operations</div>
       <div class="row selected"><span>Minga.Config.command/3</span><span class="chip">Config</span></div>
+      <div class="row"><span>Minga.Config.command/4</span><span class="chip">Config</span></div>
       <div class="with-detail"><div class="row"><span>Minga.Extension.Editor.command/3</span><span class="chip">Extension</span></div><div class="detail">Restart Minga to install or change extension code</div></div>
       <div class="row"><span>Minga.API.execute/2</span><span class="chip">Custom command</span></div>
       <div class="group">Options</div>
@@ -76,6 +77,16 @@ command :org_cycle_todo, "Cycle TODO keyword",
   requires_buffer: true
 ```</pre>
     </div>
+    <h2 style="margin-top: 16px">Registered command Help</h2>
+    <div class="help">
+      <pre><strong># Command: describe_bindings</strong>
+
+Description: Describe bindings
+Origin:      Built-in
+Keybinding:  SPC h b
+Scope:       any
+Dispatch:    Eligible in this context (scope and buffer checks passed)</pre>
+    </div>
   </section>
 </div>
 <section class="tui" aria-label="Terminal picker">
@@ -83,6 +94,7 @@ command :org_cycle_todo, "Cycle TODO keyword",
   <pre>Apropos  command
 Supported operations
  Minga.Config.command/3                  Config
+ Minga.Config.command/4                  Config
  Minga.Extension.Editor.command/3       Extension  Restart Minga to install or change extension code.
  Minga.API.execute/2                    Custom command
 Options

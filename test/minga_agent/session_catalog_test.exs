@@ -505,24 +505,33 @@ defmodule MingaAgent.SessionCatalogTest do
       assert [] = SessionStore.list(dir)
 
       assert_receive {:minga_event, :session_catalog_changed,
-                      %ChangedEvent{dir: ^normalized, revision: rev1}}
+                      %ChangedEvent{dir: ^normalized, epoch: epoch, revision: rev1}}
 
       # Updating draft text keeps it listed; revision bumps only if POSIX mtime advanced.
       assert {:ok, 2} =
                SessionStore.save_presentation("only-draft", 1, draft("Hello world"), dir)
 
       assert [{:draft_only, "only-draft", _ts}] = SessionStore.list_recoverable(dir)
-      {_epoch, rev_after_edit} = SessionCatalog.version(dir)
-      assert rev_after_edit >= rev1
+      {^epoch, rev_after_edit} = SessionCatalog.version(dir)
+
+      if rev_after_edit != rev1 do
+        assert rev_after_edit == rev1 + 1
+
+        assert_receive {:minga_event, :session_catalog_changed,
+                        %ChangedEvent{dir: ^normalized, epoch: ^epoch, revision: ^rev_after_edit}}
+      else
+        refute_received {:minga_event, :session_catalog_changed,
+                         %ChangedEvent{dir: ^normalized, epoch: ^epoch}}
+      end
 
       # Clearing draft removes the entry from list_recoverable.
       assert {:ok, 3} = SessionStore.save_presentation("only-draft", 2, nil, dir)
-      assert [] = SessionStore.list_recoverable(dir)
 
       assert_receive {:minga_event, :session_catalog_changed,
-                      %ChangedEvent{dir: ^normalized, revision: rev2}}
+                      %ChangedEvent{dir: ^normalized, epoch: ^epoch, revision: rev2}}
 
       assert rev2 == rev_after_edit + 1
+      assert [] = SessionStore.list_recoverable(dir)
     end
 
     test "editing an older draft-only record refreshes its recovery timestamp and reorders it first",

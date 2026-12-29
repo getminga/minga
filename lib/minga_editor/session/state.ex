@@ -449,6 +449,37 @@ defmodule MingaEditor.Session.State do
     end
   end
 
+  @doc "Projects the routing context of an existing pane without changing focus or reading its cursor."
+  @spec inspect_window(t(), Window.id()) :: t() | nil
+  def inspect_window(%__MODULE__{windows: windows} = workspace, window_id) do
+    case Windows.fetch(windows, window_id) do
+      {:ok, _window} when window_id == windows.active ->
+        workspace
+
+      {:ok, window} ->
+        previous = active_window_struct(workspace)
+        projected = commit_focused_window(workspace, windows, window_id, window)
+
+        if returning_from_conversation?(previous && previous.content, window.content),
+          do: leave_conversation_mode(projected),
+          else: projected
+
+      :error ->
+        nil
+    end
+  end
+
+  @doc "Identifies a focus change from Talk back to an ordinary pane."
+  @spec returning_from_conversation?(Window.Content.t() | nil, Window.Content.t()) :: boolean()
+  def returning_from_conversation?({:agent_chat, id}, {kind, _})
+      when is_binary(id) and kind in [:buffer, :empty], do: true
+
+  def returning_from_conversation?(_previous, _target), do: false
+
+  @doc "Returns an ordinary editor pane to Normal after leaving Talk."
+  @spec leave_conversation_mode(t()) :: t()
+  def leave_conversation_mode(workspace), do: transition_mode(workspace, :normal)
+
   @doc "Stores the active buffer cursor in its matching active window."
   @spec remember_active_window_cursor(t(), Cursor.checkpoint()) :: t()
 

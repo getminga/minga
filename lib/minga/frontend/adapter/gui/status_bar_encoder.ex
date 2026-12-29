@@ -45,8 +45,13 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
   # Format 4 appends each segment's icon name and its dimmer detail text.
   @modeline_format 4
 
-  @spec encode(StatusBar.t(), Caches.t()) :: {binary(), Caches.t()}
-  def encode(%StatusBar{} = model, %Caches{} = caches), do: {encode_command(model), caches}
+  # The renderer keeps the returned cache on the frame's lease until its ack.
+  @spec encode(StatusBar.t(), Caches.t()) :: {binary() | nil, Caches.t()}
+  def encode(%StatusBar{} = model, %Caches{last_status_bar: model} = caches),
+    do: {nil, caches}
+
+  def encode(%StatusBar{} = model, %Caches{} = caches),
+    do: {encode_command(model), %{caches | last_status_bar: model}}
 
   @spec encode_command(StatusBar.t()) :: binary()
   def encode_command(%StatusBar{} = model) do

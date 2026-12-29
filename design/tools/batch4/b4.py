@@ -272,6 +272,23 @@ write("Batch4_search_quickfix.dc.html",board("Batch 4: the quickfix list",(":Min
  [("↩ or click row","edit.plain (the exact file and line; the drawer stays)"),("]q / [q","edit.plain (next / previous item, from anywhere)"),(":cdo / :cfdo","edit.plain (run a command over every item; listed in which-key under SPC s q, not on screen)"),("q / esc","edit.plain (closes the drawer; the list remains for ]q)")],
  "No per-row marks: every item here is one of Minga's changes and the header says so. A list that mixes sources would show a thin authorship strand per row instead. Row activation already uses the BEAM's typed location, whether or not the terminal supports OSC 8. ]q keeps working after the drawer closes, as in Vim."))
 
+# ===== 5a. search.command_findings
+notes = ["note", "# Intro", "# Notes", "# 雪 TODO", "# More notes", "# Last section", "# 雪 TODO"]
+document = "".join(f'<div class="ln"><span class="num" style="color:#7a7c85">{i}</span><span class="sign"></span><span class="bar"></span><span class="code">{line}</span></div>' for i,line in enumerate(notes,1))
+finding_rows = '<div style="padding:4px 0">'+qrow(True,"review.ex","4","TODO")+qrow(False,"review.ex","7","TODO")+'</div>'
+checked = "Unfinished comments · review.ex · revision 5"
+findings_drawer = drawer(("","Quickfix"),f'<span style="color:#8f8d88">2 · from {checked}</span>',f'{hint("↩","jump")}{sp()}{hint("]q [q","next / prev")}{sp()}{hint("q","close")}',finding_rows,h=96)
+mac = macwin(editor_area(document)+findings_drawer+modeline(file="review.ex",pos="1:4"), title="review.ex", path="project")
+g = G.Grid(TW,TH)
+for row,line in enumerate(notes): g.put(row,1,f"{row+1:>3}  {line}",G.CODE)
+d = tbox(g,0,7,TW,[("Quickfix",G.TXT,"b"),(f"  2 · from {checked}",G.DIM)],[("↩",G.TXT),(" jump  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
+d.bgrow(1,1,TW-2,SEL); d.put(1,1,"▌",G.BLUE,SEL); d.put(1,3,"review.ex:4  TODO",G.TXT,SEL)
+d.put(2,3,"review.ex:7  TODO",G.CODE)
+blit(g,d,11); tml(g,18,"NORMAL",[(" review.ex ",G.TXT,"#30313a","b")])
+write("Batch4_search_command_findings.dc.html",board("Quickfix: command findings",("Unfinished comments","a config command checks unsaved text"),mac,"",tterm(g,"TUI","the same title, revision and locations"),
+ [("↩ or click row","visit the exact checked revision"),("]q / [q","next / previous finding"),("q / esc","close Quickfix")],
+ "The echo area names the check and its revision when it finds zero locations. A failed check explains the failure and keeps the previous drawer and its title. An obsolete row leaves the caret and selection in place and shows why."))
+
 # ===== 6. git.blame
 # One row per code line; every line belongs to a commit. Consecutive lines from the same
 # commit form a group: author and age show on the group's first line only, with a hairline above it.

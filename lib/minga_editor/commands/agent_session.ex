@@ -43,9 +43,13 @@ defmodule MingaEditor.Commands.AgentSession do
     {state, id, request} = initialize_conversation(state, opts)
 
     state =
-      if Keyword.get(opts, :background, false),
-        do: state,
-        else: Conversations.open_in_split(state, id)
+      if Keyword.get(opts, :background, false) do
+        state
+      else
+        origin = MingaEditor.Agent.CommandHelp.start_origin(state)
+        state = Conversations.open_in_split(state, id)
+        MingaEditor.Agent.CommandHelp.record_start_origin(state, id, origin)
+      end
 
     start_pinned_conversation(state, id, request, opts)
   end

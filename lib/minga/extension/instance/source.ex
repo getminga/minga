@@ -25,7 +25,14 @@ defmodule Minga.Extension.Instance.Source do
          :ok <- validate_behaviour(module, name),
          :ok <- check_module_sdk_requirement(name, declaration, module),
          {:ok, manifest} <- manifest(module, Entry.source_type(declaration)) do
-      Artifact.build(name, module, manifest, owned_modules, declaration.config)
+      Artifact.build(
+        name,
+        module,
+        manifest,
+        owned_modules,
+        declaration.config,
+        declaration.command_visibility
+      )
     end
   end
 

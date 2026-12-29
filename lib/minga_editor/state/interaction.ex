@@ -15,10 +15,24 @@ defmodule MingaEditor.State.Interaction do
           request_id: reference(),
           snapshot: MingaEditor.State.Onboarding.t()
         }
+  @type command_findings_request :: %{
+          id: reference(),
+          task: Task.t(),
+          editor: pid(),
+          command: atom(),
+          registration: Minga.Command.Registry.registration_id(),
+          pane: MingaEditor.Window.id() | nil,
+          buffer: pid() | nil,
+          revision: Minga.Buffer.TextSnapshot.identity() | :no_buffer,
+          display_name: String.t(),
+          prior_list: Quickfix.id(),
+          focus: Ordered.focus_stamp()
+        }
   @type t :: %__MODULE__{
           editing_model: editing_model(),
           keymap_server: Minga.Keymap.server(),
           command_registry: Minga.Command.Registry.server(),
+          config_loader: GenServer.server(),
           options_server: Minga.Config.Options.server(),
           advice_table: atom(),
           project_server: GenServer.server(),
@@ -45,12 +59,14 @@ defmodule MingaEditor.State.Interaction do
           },
           onboarding_save: onboarding_save() | nil,
           quickfix: Quickfix.t(),
+          command_findings: command_findings_request() | nil,
           pending_onboarding_finish: map() | nil
         }
 
   defstruct editing_model: :vim,
             keymap_server: Minga.Keymap.Active,
             command_registry: Minga.Command.Registry,
+            config_loader: Minga.Config.Loader,
             options_server: Minga.Config.Options,
             advice_table: Minga.Config.Advice,
             project_server: Minga.Project,
@@ -72,6 +88,7 @@ defmodule MingaEditor.State.Interaction do
             review_disk_changes: %{},
             onboarding_save: nil,
             quickfix: %Quickfix{},
+            command_findings: nil,
             pending_onboarding_finish: nil
 
   @doc "Creates interaction state from startup configuration."
@@ -81,6 +98,7 @@ defmodule MingaEditor.State.Interaction do
       editing_model: Keyword.get(opts, :editing_model, :vim),
       keymap_server: Keyword.get(opts, :keymap_server, Minga.Keymap.Active),
       command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
+      config_loader: Keyword.get(opts, :config_loader, Minga.Config.Loader),
       options_server: Keyword.get(opts, :options_server, Minga.Config.Options),
       advice_table: Keyword.get(opts, :advice_table, Minga.Config.Advice),
       project_server: Keyword.get(opts, :project_server, Minga.Project),
@@ -254,4 +272,9 @@ defmodule MingaEditor.State.Interaction do
   @spec put_quickfix(t(), Quickfix.t()) :: t()
   def put_quickfix(%__MODULE__{} = interaction, %Quickfix{} = list),
     do: %{interaction | quickfix: list}
+
+  @doc "Records the newest input command that can publish to Quickfix."
+  @spec put_command_findings(t(), command_findings_request() | nil) :: t()
+  def put_command_findings(%__MODULE__{} = interaction, request),
+    do: %{interaction | command_findings: request}
 end

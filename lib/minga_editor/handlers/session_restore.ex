@@ -235,13 +235,26 @@ defmodule MingaEditor.Handlers.SessionRestore do
   defp restore_conversation_presentation(state, nil, _conversations), do: state
 
   defp restore_conversation_presentation(state, layout, conversations) do
+    panes = Layout.panes(layout)
+
+    help_launchers =
+      MapSet.new(
+        for %Pane{session_id: id, server_name: nil, help_launcher: true} <- panes, do: id
+      )
+
     entries =
-      for %Pane{session_id: id, server_name: server} <- Layout.panes(layout),
+      for %Pane{session_id: id, server_name: server} <- panes,
           {:ok, entry} <- [Map.fetch(conversations, {id, server})],
           do: entry
 
     state =
-      Enum.reduce(entries, state, fn entry, acc -> ConversationRestore.register(acc, entry) end)
+      Enum.reduce(entries, state, fn {conversation, _result} = entry, acc ->
+        origin =
+          if MapSet.member?(help_launchers, conversation.id),
+            do: MingaEditor.Agent.CommandHelp.restored_origin(acc, conversation)
+
+        ConversationRestore.register(acc, entry, origin)
+      end)
 
     focus = Conversations.focused_id(state)
     entry = Enum.find(entries, List.first(entries), fn {%{id: id}, _snapshot} -> id == focus end)

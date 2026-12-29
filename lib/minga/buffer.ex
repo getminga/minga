@@ -1614,6 +1614,10 @@ defmodule Minga.Buffer do
   @spec filetype(t()) :: atom()
   defdelegate filetype(server), to: BufferProcess
 
+  @doc "Reads the current filetype identity without waiting for the buffer."
+  @spec filetype_identity(pid()) :: {atom(), reference()} | nil
+  defdelegate filetype_identity(pid), to: BufferProcess
+
   @doc "Override the detected filetype."
   @spec set_filetype(t(), atom()) :: :ok
   defdelegate set_filetype(server, filetype), to: BufferProcess

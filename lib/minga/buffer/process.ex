@@ -1883,6 +1883,17 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :file_path)
   end
 
+  @doc "Reads the buffer's filetype and its current identity without a mailbox round trip."
+  @spec filetype_identity(pid()) :: {atom(), reference()} | nil
+  def filetype_identity(pid) when is_pid(pid) do
+    key = {__MODULE__, :filetype_identity}
+
+    case Process.info(pid, {:dictionary, key}) do
+      {{:dictionary, ^key}, {filetype, revision}} -> {filetype, revision}
+      _ -> nil
+    end
+  end
+
   @doc "Returns the detected filetype atom for this buffer."
   @spec filetype(GenServer.server()) :: atom()
   def filetype(server) do
@@ -2896,6 +2907,7 @@ defmodule Minga.Buffer.Process do
           events_registry: Keyword.get(opts, :events_registry, Minga.Events.default_registry())
         }
 
+        Process.put({__MODULE__, :filetype_identity}, {filetype, make_ref()})
         register_path(storage, buffer_type, path, state.swap.directory)
         {:ok, state, {:continue, :take_kept_swap}}
 
@@ -8724,7 +8736,9 @@ defmodule Minga.Buffer.Process do
   @spec defer_filetype_changed(state(), state()) :: :ok
   defp defer_filetype_changed(%{filetype: filetype}, %{filetype: filetype}), do: :ok
 
-  defp defer_filetype_changed(_previous, _next) do
+  defp defer_filetype_changed(_previous, %{filetype: filetype}) do
+    Process.put({__MODULE__, :filetype_identity}, {filetype, make_ref()})
+
     send(
       self(),
       {:deferred_broadcast, :buffer_filetype_changed,

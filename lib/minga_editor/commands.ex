@@ -26,8 +26,7 @@ defmodule MingaEditor.Commands do
 
   alias Minga.Buffer
   alias Minga.Config.CommandInput
-  alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Window
+  alias MingaEditor.CommandFindingsWorkflow
   alias Minga.Mode.CommandState
   alias Minga.Extension.CallbackInvoker
   alias MingaEditor.Extension.AsyncJob
@@ -72,6 +71,7 @@ defmodule MingaEditor.Commands do
   @type state :: EditorState.t()
 
   @typep input_command :: {:config_input_command, state(), (CommandInput.t() -> term())}
+  @typep registered_command :: {Command.t(), Command.Registry.registration_id()}
 
   @typedoc "Action the GenServer must dispatch after execute/2."
   @type action ::
@@ -775,9 +775,9 @@ defmodule MingaEditor.Commands do
   def execute(state, :extension_confirm_details), do: ExtCommands.confirm_details(state)
 
   def execute(state, cmd) when is_atom(cmd) do
-    case Command.Registry.lookup(state.interaction.command_registry, cmd) do
-      {:ok, %Command{} = command} ->
-        execute_checked(state, cmd, command)
+    case Command.Registry.lookup_registered(state.interaction.command_registry, cmd) do
+      {:ok, command, registration} ->
+        execute_checked(state, cmd, {command, registration})
 
       :error ->
         state
@@ -847,9 +847,9 @@ defmodule MingaEditor.Commands do
     do: ExtCommands.confirm_details(state)
 
   def execute(state, cmd, leaving_mode_state) when is_atom(cmd) do
-    case Command.Registry.lookup(state.interaction.command_registry, cmd) do
-      {:ok, %Command{} = command} ->
-        execute_checked(state, cmd, command, leaving_mode_state)
+    case Command.Registry.lookup_registered(state.interaction.command_registry, cmd) do
+      {:ok, command, registration} ->
+        execute_checked(state, cmd, {command, registration}, leaving_mode_state)
 
       :error ->
         state
@@ -858,37 +858,51 @@ defmodule MingaEditor.Commands do
 
   def execute(state, cmd, _leaving_mode_state), do: execute(state, cmd)
 
-  # Checks scope and buffer requirements before executing a registry command.
-  # Scope is checked first: a command with `scope: :agent` is a silent
-  # no-op when the current keymap scope is not `:agent`. Buffer requirement is
-  # checked second.
-  @spec execute_checked(state(), atom(), Command.t(), Mode.state() | nil) ::
+  @typedoc "Whether the current editor context passes the registry dispatch checks."
+  @type eligibility :: :eligible | {:unavailable, :wrong_scope | :no_buffer}
+
+  @doc "Checks scope first, then buffer presence, without invoking the command."
+  @spec eligibility(atom() | nil, boolean(), atom(), boolean()) :: eligibility()
+  def eligibility(required, _needed?, scope, _buffer?) when required != nil and required != scope,
+    do: {:unavailable, :wrong_scope}
+
+  def eligibility(_required, true, _scope, false), do: {:unavailable, :no_buffer}
+  def eligibility(_required, _needed?, _scope, _buffer?), do: :eligible
+
+  @spec execute_checked(state(), atom(), registered_command(), Mode.state() | nil) ::
           state() | {state(), action()}
-  defp execute_checked(state, cmd, command, leaving_mode_state \\ nil)
-
-  defp execute_checked(state, _cmd, %Command{scope: scope}, _leaving_mode_state)
-       when is_atom(scope) and scope != nil and scope != state.workspace.keymap_scope do
-    state
+  defp execute_checked(
+         state,
+         cmd,
+         {command, _registration} = registered,
+         leaving_mode_state \\ nil
+       ) do
+    case eligibility(
+           command.scope,
+           command.requires_buffer,
+           state.workspace.keymap_scope,
+           not is_nil(state.workspace.buffers.active)
+         ) do
+      :eligible -> execute_eligible(state, cmd, registered, leaving_mode_state)
+      {:unavailable, _reason} -> state
+    end
   end
 
-  defp execute_checked(state, _cmd, %Command{requires_buffer: true}, _leaving_mode_state)
-       when is_nil(state.workspace.buffers.active) do
-    state
-  end
-
-  defp execute_checked(state, cmd, %Command{} = command, leaving_mode_state)
+  @spec execute_eligible(state(), atom(), registered_command(), Mode.state() | nil) ::
+          state() | {state(), action()}
+  defp execute_eligible(state, cmd, command, leaving_mode_state)
        when cmd in [:undo, :redo, :undo_agent_session] do
     InFileReview.sequence(state, cmd, fn next, cmd ->
       run_checked(next, cmd, command, leaving_mode_state)
     end)
   end
 
-  defp execute_checked(state, cmd, %Command{} = command, leaving_mode_state),
+  defp execute_eligible(state, cmd, command, leaving_mode_state),
     do: run_checked(state, cmd, command, leaving_mode_state)
 
-  @spec run_checked(state(), atom(), Command.t(), Mode.state() | nil) ::
+  @spec run_checked(state(), atom(), registered_command(), Mode.state() | nil) ::
           state() | {state(), action()}
-  defp run_checked(original_state, cmd, %Command{} = command, leaving_mode_state) do
+  defp run_checked(original_state, cmd, {command, registration}, leaving_mode_state) do
     prepared_state =
       original_state
       |> MingaEditor.WindowSync.sync_active_window()
@@ -900,9 +914,16 @@ defmodule MingaEditor.Commands do
           invoke_command(state, cmd, command, leaving_mode_state)
         end)
 
-      result
-      |> normalize_registered_command_result(original_state)
-      |> clear_superseded_sidebar_focus()
+      updated =
+        case result do
+          {:config_input_command, state, callback} ->
+            CommandFindingsWorkflow.start(state, cmd, registration, callback)
+
+          _ ->
+            normalize_registered_command_result(result, original_state)
+        end
+
+      clear_superseded_sidebar_focus(updated)
     end)
   end
 
@@ -944,12 +965,6 @@ defmodule MingaEditor.Commands do
   defp invoke_command(state, _cmd, %Command{execute: fun}, _leaving_mode_state), do: fun.(state)
 
   @spec normalize_registered_command_result(term(), state()) :: state() | {state(), action()}
-  defp normalize_registered_command_result({:config_input_command, state, callback}, _original) do
-    input = capture_command_input(state.workspace)
-    Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn -> callback.(input) end)
-    state
-  end
-
   defp normalize_registered_command_result(
          {:extension_callback, _source, _module, _function,
           {:ok, %EditorState{} = updated_state}},
@@ -995,27 +1010,6 @@ defmodule MingaEditor.Commands do
   defp normalize_registered_command_result(returned, _original_state) do
     raise ArgumentError,
           "registered core command returned invalid state: #{inspect(returned, limit: 20)}"
-  end
-
-  @spec capture_command_input(SessionState.t()) :: CommandInput.t()
-  defp capture_command_input(workspace) do
-    case SessionState.active_window_struct(workspace) do
-      %Window{id: pane, content: {:buffer, buffer}} when is_pid(buffer) ->
-        CommandInput.new(self(), pane, buffer, command_text_snapshot(buffer))
-
-      %Window{id: pane} ->
-        CommandInput.new(self(), pane, nil, :no_buffer)
-
-      nil ->
-        CommandInput.new(self(), nil, nil, :no_buffer)
-    end
-  end
-
-  @spec command_text_snapshot(pid()) :: Minga.Buffer.TextSnapshot.t() | :no_buffer
-  defp command_text_snapshot(buffer) do
-    Buffer.text_snapshot(buffer)
-  catch
-    :exit, {_reason, {GenServer, :call, [^buffer, :text_snapshot, _timeout]}} -> :no_buffer
   end
 
   @spec submit_scheduled_proposal(EditorState.t(), CallbackInvoker.source(), term()) ::
@@ -1242,14 +1236,18 @@ defmodule MingaEditor.Commands do
   Checks the active keymap scope's `c:Minga.Keymap.Scope.localleader_keymap/1` first, then falls back to the active buffer's filetype trie. When a scope provides bindings, the label is that scope's `c:Minga.Keymap.Scope.display_name/0`; otherwise `label` is `nil` so the default `"Filetype"` label applies.
   """
   @spec mode_leader_for(EditorState.t()) :: {Bindings.node_t(), String.t() | nil}
-  def mode_leader_for(state) do
+  def mode_leader_for(state), do: mode_leader_for(state, current_filetype(state))
+
+  @doc "Resolves the mode leader for a known filetype."
+  @spec mode_leader_for(EditorState.t(), atom()) :: {Bindings.node_t(), String.t() | nil}
+  def mode_leader_for(state, filetype) do
     scope = state.workspace.keymap_scope
     scope_trie = Scope.mode_leader_trie(scope, keymap_server: state.interaction.keymap_server)
 
     if map_size(scope_trie.children) > 0 do
       {scope_trie, Scope.mode_leader_label(scope)}
     else
-      {filetype_trie_for(state, current_filetype(state)), nil}
+      {filetype_trie_for(state, filetype), nil}
     end
   end
 
@@ -1283,9 +1281,14 @@ defmodule MingaEditor.Commands do
     :exit, _ -> nil
   end
 
+  @doc "Assembles the dispatch leader trie for the current scope and filetype."
   @spec leader_with_mode_leader(EditorState.t(), Bindings.node_t()) :: Bindings.node_t()
-  defp leader_with_mode_leader(state, root) do
-    {trie, label} = mode_leader_for(state)
+  @spec leader_with_mode_leader(EditorState.t(), Bindings.node_t(), atom()) :: Bindings.node_t()
+  def leader_with_mode_leader(state, root),
+    do: leader_with_mode_leader(state, root, current_filetype(state))
+
+  def leader_with_mode_leader(state, root, filetype) do
+    {trie, label} = mode_leader_for(state, filetype)
     Bindings.with_filetype_group(root, trie, label)
   end
 

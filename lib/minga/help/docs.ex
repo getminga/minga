@@ -71,15 +71,19 @@ defmodule Minga.Help.Docs do
         } = entry
       ) do
     aliases = Enum.map_join(aliases, ", ", &"`#{&1}`")
+    signatures_and_specs = [fenced_elixir(signatures), if(specs != [], do: fenced_elixir(specs))]
+
+    body =
+      if context == "extension" and map_size(entry["examples"]) > 0,
+        do: [markdown | signatures_and_specs],
+        else: signatures_and_specs ++ [markdown]
 
     [
       "# #{id}",
       reference_context(kind, context),
       entry["prerequisite"],
-      if(aliases != "", do: "Also available as #{aliases}."),
-      fenced_elixir(signatures),
-      if(specs != [], do: fenced_elixir(specs)),
-      markdown
+      if(aliases != "", do: "Also available as #{aliases}.")
+      | body
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")

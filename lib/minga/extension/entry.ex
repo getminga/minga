@@ -42,7 +42,8 @@ defmodule Minga.Extension.Entry do
     :last_error,
     config: [],
     status: :stopped,
-    load_policy: nil
+    load_policy: nil,
+    command_visibility: :unknown
   ]
 
   @type t :: %__MODULE__{
@@ -53,7 +54,8 @@ defmodule Minga.Extension.Entry do
           last_error: term() | nil,
           config: keyword(),
           status: Extension.extension_status(),
-          load_policy: Extension.load_policy() | nil
+          load_policy: Extension.load_policy() | nil,
+          command_visibility: Minga.Command.Registry.visibility()
         }
 
   @doc "Creates a path-sourced entry."
@@ -157,6 +159,11 @@ defmodule Minga.Extension.Entry do
   def source_module(%__MODULE__{}), do: nil
 
   # -- Transitions ------------------------------------------------------------
+
+  @doc "Keeps command Help attribution alongside the admitted declaration."
+  @spec with_command_visibility(t(), Minga.Command.Registry.visibility()) :: t()
+  def with_command_visibility(%__MODULE__{} = entry, visibility),
+    do: %{entry | command_visibility: visibility}
 
   @doc "Sets the resolved checkout path on a git-sourced entry."
   @spec resolve_git_path(t(), String.t()) :: t()

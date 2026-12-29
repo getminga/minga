@@ -10,6 +10,7 @@ defmodule MingaEditor.QuickfixWorkflow do
   alias MingaEditor.Layout
   alias MingaEditor.Quickfix
   alias MingaEditor.ResultListWorkflow
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -17,6 +18,15 @@ defmodule MingaEditor.QuickfixWorkflow do
   alias MingaEditor.State
   alias MingaEditor.State.Windows
   alias MingaEditor.{Window, WindowFocus}
+
+  @typep visit_result :: {:ok | :error | :obsolete, State.t()}
+
+  @doc "Installs rows in the editor's shared list without changing drawer focus."
+  @spec install(State.t(), Quickfix.source(), String.t(), [Quickfix.row()]) :: State.t()
+  def install(state, source, origin, rows) do
+    list = Quickfix.replace(source, origin, rows, SessionState.project_root(state.workspace))
+    State.put_quickfix(state, list)
+  end
 
   @doc "Visits the next or previous entry, announcing an empty list or an unavailable location."
   @spec step(State.t(), :next | :previous) :: State.t()
@@ -35,8 +45,7 @@ defmodule MingaEditor.QuickfixWorkflow do
 
       {entry, list} ->
         state
-        |> State.put_quickfix(list)
-        |> visit(entry)
+        |> visit_selected(entry, list, [])
         |> clear_quickfix_selection()
         |> announced()
     end
@@ -56,15 +65,24 @@ defmodule MingaEditor.QuickfixWorkflow do
 
       {entry, list} ->
         state
-        |> State.put_quickfix(list)
-        |> visit(entry, opts)
+        |> visit_selected(entry, list, opts)
         |> clear_quickfix_selection()
         |> announced()
     end
   end
 
-  @spec clear_quickfix_selection({:ok | :error, State.t()}) ::
-          {:ok | :error, State.t()}
+  @spec visit_selected(State.t(), Quickfix.entry(), Quickfix.t(), keyword()) :: visit_result()
+  defp visit_selected(state, {_, _, {:live_buffer, _, _, _}} = entry, list, opts) do
+    case visit(state, entry, opts) do
+      {:ok, focused} -> {:ok, State.put_quickfix(focused, list)}
+      unvisited -> unvisited
+    end
+  end
+
+  defp visit_selected(state, entry, list, opts),
+    do: visit(State.put_quickfix(state, list), entry, opts)
+
+  @spec clear_quickfix_selection(visit_result()) :: visit_result()
   defp clear_quickfix_selection({:ok, state}) do
     runtime = Runtime.clear_quickfix_selection(state.shell_runtime)
     {:ok, %{state | shell_runtime: runtime}}
@@ -72,8 +90,9 @@ defmodule MingaEditor.QuickfixWorkflow do
 
   defp clear_quickfix_selection(visited), do: visited
 
-  @spec announced({:ok | :error, State.t()}) :: {:ok | :error, State.t()}
-  defp announced({result, _state} = visited), do: {result, announce_visit(visited)}
+  @spec announced(visit_result()) :: {:ok | :error, State.t()}
+  defp announced({:ok, _state} = visited), do: visited
+  defp announced(unvisited), do: {:error, announce_visit(unvisited)}
 
   @doc "Runs one Ex command per current location. Refuses to run on a stale or different target."
   @spec each(State.t(), String.t()) :: State.t()
@@ -104,16 +123,27 @@ defmodule MingaEditor.QuickfixWorkflow do
 
   @spec each_item(State.t(), Parser.parsed()) :: State.t()
   defp each_item(state, parsed) do
-    case Quickfix.entries(state.interaction.quickfix) do
+    list = state.interaction.quickfix
+
+    case Quickfix.entries(list) do
       [] -> NoticeWorkflow.publish(state, "The quickfix list is empty")
-      entries -> execute_items(state, entries, parsed)
+      entries -> execute_items(state, entries, list.id, parsed)
     end
   end
 
-  @spec execute_items(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
-  defp execute_items(state, [], _parsed), do: state
+  @spec execute_items(State.t(), [Quickfix.entry()], Quickfix.id(), Parser.parsed()) :: State.t()
+  defp execute_items(state, [], _list_id, _parsed), do: state
 
-  defp execute_items(state, [entry | rest], parsed) do
+  defp execute_items(
+         %{interaction: %{quickfix: %{id: current}}} = state,
+         _entries,
+         list_id,
+         _parsed
+       )
+       when current != list_id,
+       do: NoticeWorkflow.publish(state, "The quickfix list changed during the batch")
+
+  defp execute_items(state, [entry | rest], list_id, parsed) do
     case visit(state, entry) do
       {:ok, focused} ->
         command =
@@ -121,42 +151,57 @@ defmodule MingaEditor.QuickfixWorkflow do
 
         focused
         |> KeyDispatch.dispatch_command({:execute_ex_command, command})
-        |> settle_item(rest, parsed)
+        |> settle_item(rest, list_id, parsed)
 
-      {:error, _} = error ->
+      error ->
         announce_visit(error)
     end
   end
 
-  @spec settle_item(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
-  defp settle_item(state, rest, parsed) do
+  @spec settle_item(State.t(), [Quickfix.entry()], Quickfix.id(), Parser.parsed()) :: State.t()
+  defp settle_item(state, rest, list_id, parsed) do
     if Ordered.suspended_replay?(state) do
       Ordered.after_replay(state, fn
-        state, :resume -> continue_items(state, rest, parsed)
+        state, :resume -> continue_items(state, rest, list_id, parsed)
         state, :abort -> state
       end)
     else
-      continue_items(state, rest, parsed)
+      continue_items(state, rest, list_id, parsed)
     end
   end
 
-  @spec continue_items(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
-  defp continue_items(state, rest, parsed) do
+  @spec continue_items(State.t(), [Quickfix.entry()], Quickfix.id(), Parser.parsed()) :: State.t()
+  defp continue_items(state, rest, list_id, parsed) do
     if state.workspace.editing.pending_keep != nil or Minga.Editing.mode(state) != :normal do
       NoticeWorkflow.publish(
         state,
         "Quickfix stopped at a command that needs another input or decision"
       )
     else
-      execute_items(state, rest, parsed)
+      execute_items(state, rest, list_id, parsed)
     end
   end
 
   @spec normal_at_item({:normal, :whole_buffer, String.t()}) :: Parser.parsed()
   defp normal_at_item({:normal, :whole_buffer, keys}), do: {:normal, :current_line, keys}
 
-  @spec visit(State.t(), Quickfix.entry(), keyword()) :: {:ok | :error, State.t()}
+  @spec visit(State.t(), Quickfix.entry(), keyword()) :: visit_result()
   defp visit(state, entry, opts \\ [])
+
+  defp visit(state, {_path, position, {:live_buffer, pane, buffer, revision}}, _opts) do
+    with :ok <- live_buffer_available(state, pane, buffer),
+         {:ok, prepared} <- WindowFocus.prepare_buffer_focus_result(state, pane, buffer),
+         {:ok, ^position} <- Buffer.move_to_if_snapshot(buffer, revision, position) do
+      focused = WindowFocus.prepared_buffer_focus_state(prepared)
+      focused = %{focused | workspace: SessionState.mark_authoritative_scroll(focused.workspace)}
+      {:ok, WindowFocus.commit_prepared_buffer_focus(prepared, focused) |> Layout.invalidate()}
+    else
+      {:error, :review_in_progress} -> {:error, state}
+      _changed_or_unavailable -> {:obsolete, state}
+    end
+  catch
+    :exit, _reason -> {:obsolete, state}
+  end
 
   defp visit(state, {_path, _, {:review_unit, buffer, unit, _target}}, _opts) do
     window_id =
@@ -185,6 +230,34 @@ defmodule MingaEditor.QuickfixWorkflow do
       visit_plain_file(state, path, position, in_focused_window?)
     end)
   end
+
+  @spec live_buffer_available(State.t(), Window.id(), pid()) :: :ok | {:error, atom()}
+  defp live_buffer_available(state, pane, buffer) do
+    with {:ok, %Window{content: {:buffer, ^buffer}}} <-
+           Windows.fetch(state.workspace.windows, pane),
+         false <- InFileReview.rejecting_buffer?(state, buffer) do
+      :ok
+    else
+      true -> {:error, :review_in_progress}
+      _other -> {:error, :unavailable}
+    end
+  end
+
+  @doc "Checks an exact finding before a row action that does not move the cursor."
+  @spec check_action(State.t(), Quickfix.entry()) :: :ok | {:error, State.t()}
+  def check_action(state, {_path, _position, {:live_buffer, pane, buffer, revision}}) do
+    with :ok <- live_buffer_available(state, pane, buffer),
+         ^revision <- Buffer.file_sync_revision(buffer) do
+      :ok
+    else
+      {:error, :review_in_progress} -> {:error, announce_visit({:error, state})}
+      _changed_or_unavailable -> {:error, announce_visit({:obsolete, state})}
+    end
+  catch
+    :exit, _reason -> {:error, announce_visit({:obsolete, state})}
+  end
+
+  def check_action(_state, _entry), do: :ok
 
   @spec visit_file_path(State.t(), Path.t(), (-> {:ok | :error, State.t()})) ::
           {:ok | :error, State.t()}
@@ -250,9 +323,16 @@ defmodule MingaEditor.QuickfixWorkflow do
     :exit, _ -> {:error, state}
   end
 
-  @spec announce_visit({:ok | :error, State.t()}) :: State.t()
+  @spec announce_visit(visit_result()) :: State.t()
   defp announce_visit({:ok, state}), do: state
 
   defp announce_visit({:error, state}),
     do: NoticeWorkflow.publish(state, "The quickfix location is unavailable")
+
+  defp announce_visit({:obsolete, state}),
+    do:
+      NoticeWorkflow.publish(
+        state,
+        "This Quickfix finding is obsolete. The buffer changed or closed"
+      )
 end

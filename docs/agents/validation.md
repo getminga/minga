@@ -10,7 +10,7 @@ Treat the visual path list in `scripts/lib/visual_receipt.py` as a minimum: if y
 
 Fix known failures before publishing. For touched `.ex` files, check that public functions have `@spec`, modules have `@moduledoc`, and required struct fields have `@enforce_keys`. Run `cargo test --locked --workspace` when `.rs` files change.
 
-A pull request does not change a spec (`specs/`, `rust/proofs/`, `rust/reference/`) and the Elixir or Rust code that spec checks; the required job "Spec and code stay apart" fails it. The same job treats the cross-language golden fixtures as a spec for every file under `rust/`, except the generated sources and the golden lists in `rust/minga-wire/src/golden_tests.rs`; `rust/AGENTS.md` lists the files that make up that spec. Run `python3 scripts/check_spec_code_paths.py --base origin/main` to see the result locally. Rust frontend tickets also follow the checks in `rust/AGENTS.md`.
+A pull request does not change a spec (`specs/`, `rust/proofs/`, `rust/reference/`) and the Elixir, Rust or Swift code that spec checks; the required job "Spec and code stay apart" fails it. The same job treats the cross-language golden fixtures as a spec for every file under `rust/`, except the generated sources and the golden lists in `rust/minga-wire/src/golden_tests.rs`; `rust/AGENTS.md` lists the files that make up that spec. Run `python3 scripts/check_spec_code_paths.py --base origin/main` to see the result locally. Rust frontend tickets also follow the checks in `rust/AGENTS.md`.
 
 In a fresh worktree, run `mix native.build.support` before the first test that needs the parser or native helpers. Rebuild when the native inputs or toolchain change. A test skipped because a binary is missing is not coverage.
 

@@ -1,7 +1,6 @@
 defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
-  @moduledoc "Projects Diagnostics, Quickfix, Output, and Install Output drawers into the shared `Minga.RenderModel.UI.StructuredList` semantic model."
+  @moduledoc "Projects drawers and sidebars into the shared `Minga.RenderModel.UI.StructuredList` semantic model."
 
-  alias Minga.Extension.InstallJob
   alias Minga.RenderModel.UI.{EmptyList, OutputDrawer, StructuredList}
   alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.StructuredList.{Control, Hint, Row, Sample}
@@ -14,7 +13,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias MingaEditor.RenderModel.UI.ObservatoryBuilder
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawer, as: DiagnosticsOffer
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
-  alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
@@ -28,7 +26,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @flag_show_current_arrow 0x04
   @flag_follow 0x08
   @flag_resizable 0x10
-  @flag_contiguous_ids 0x20
   @flag_selectable_text 0x40
   @flag_filters_changed 0x80
 
@@ -55,22 +52,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     %Hint{key: "]q [q", label: "next / prev"},
     %Hint{key: "q", label: "close", action_id: "close", accessibility_label: "Close Quickfix"}
   ]
-
-  @install_output_caption "install output"
-  @install_output_retry %Control{
-    kind: :footer,
-    key: "r",
-    label: "retry",
-    action_id: "retry",
-    accessibility_label: "Retry the install"
-  }
-  @install_output_close %Control{
-    kind: :footer,
-    key: "q",
-    label: "close",
-    action_id: "close",
-    accessibility_label: "Close install output"
-  }
 
   @observatory_close %Hint{
     key: "q",
@@ -123,7 +104,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       flags: Bitwise.bor(@flag_selection_only_when_focused, @flag_show_current_arrow),
       selected_id: row_id(QuickfixDrawer.selected(drawer, list)) || 0,
       current_id: row_id(list.current) || 0,
-      title: quickfix_title(list),
+      title: "Quickfix",
+      subtitle: quickfix_subtitle(list),
       hints: @quickfix_hints,
       empty: nil,
       rows: {:quickfix, Quickfix.labels(list)}
@@ -745,49 +727,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
-  @doc "Builds the Install Output structured list, keeping its `:queue` lines lazy until the encoder needs them."
-  @spec build_install_output(InstallOutputDrawer.t() | nil, InstallJob.t() | nil, boolean()) ::
-          StructuredList.t()
-  def build_install_output(nil, _job, _focused?), do: StructuredList.hidden(:install_output)
-
-  def build_install_output(%InstallOutputDrawer{} = drawer, job, focused?) do
-    stage = install_stage(job, drawer)
-
-    flags =
-      @flag_selection_only_when_focused
-      |> Bitwise.bor(@flag_contiguous_ids)
-      |> maybe_flag(drawer.follow?, @flag_follow)
-
-    %StructuredList{
-      surface_id: :install_output,
-      instance_id: 0,
-      placement: :drawer,
-      offer: drawer.offer,
-      focused?: focused?,
-      flags: flags,
-      status: install_status(stage),
-      status_label: install_status_label(stage),
-      height_percent: 0,
-      selected_id: drawer.selected || 0,
-      current_id: 0,
-      # The protocol marks a line only while the run shows as failed.
-      marked_id: if(stage == :failed, do: drawer.marked || 0, else: 0),
-      anchor_id: 0,
-      resume_generation: 0,
-      scroll_sequence: 0,
-      title: Atom.to_string(drawer.name),
-      subtitle: "",
-      footer_caption: @install_output_caption,
-      hints: [],
-      controls: install_output_controls(stage),
-      banner: nil,
-      empty: nil,
-      first_retained_id: drawer.first_id,
-      rows:
-        {:install_output, %{first_id: drawer.first_id, count: drawer.count, lines: drawer.lines}}
-    }
-  end
-
   @spec output_controls(OutputDrawer.t()) :: [Control.t()]
   defp output_controls(%OutputDrawer{} = view) do
     base = [
@@ -864,53 +803,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     base ++ reset ++ [latest, close]
   end
 
-  @spec install_stage(InstallJob.t() | nil, InstallOutputDrawer.t()) ::
-          :waiting | :resolving | :downloading | :compiling | :ready | :failed
-  defp install_stage(_job, %InstallOutputDrawer{failed?: true}), do: :failed
-
-  defp install_stage(_job, %InstallOutputDrawer{source: :tool, stage: :downloading}),
-    do: :downloading
-
-  defp install_stage(_job, %InstallOutputDrawer{source: :tool, stage: :ready}), do: :ready
-
-  defp install_stage(_job, %InstallOutputDrawer{source: :tool, stage: s}) when s != nil,
-    do: :compiling
-
-  defp install_stage(_job, %InstallOutputDrawer{source: :tool}), do: :waiting
-  defp install_stage(%InstallJob{stage: :failed}, _drawer), do: :waiting
-  defp install_stage(%InstallJob{stage: stage}, _drawer), do: stage
-  defp install_stage(nil, _drawer), do: :waiting
-
-  @spec install_status(:waiting | :resolving | :downloading | :compiling | :ready | :failed) ::
-          StructuredList.status()
-  defp install_status(:waiting), do: :waiting
-  defp install_status(:resolving), do: :working
-  defp install_status(:downloading), do: :working
-  defp install_status(:compiling), do: :working
-  defp install_status(:ready), do: :ready
-  defp install_status(:failed), do: :error
-
-  @spec install_status_label(:waiting | :resolving | :downloading | :compiling | :ready | :failed) ::
-          String.t()
-  defp install_status_label(:waiting), do: "Waiting"
-  defp install_status_label(:resolving), do: "Resolving"
-  defp install_status_label(:downloading), do: "Downloading"
-  defp install_status_label(:compiling), do: "Compiling"
-  defp install_status_label(:ready), do: "Ready"
-  defp install_status_label(:failed), do: "Failed"
-
-  @spec install_output_controls(
-          :waiting
-          | :resolving
-          | :downloading
-          | :compiling
-          | :ready
-          | :failed
-        ) ::
-          [Control.t()]
-  defp install_output_controls(:failed), do: [@install_output_retry, @install_output_close]
-  defp install_output_controls(_stage), do: [@install_output_close]
-
   @spec maybe_flag(byte(), boolean(), byte()) :: byte()
   defp maybe_flag(flags, true, bit), do: Bitwise.bor(flags, bit)
   defp maybe_flag(flags, false, _bit), do: flags
@@ -928,11 +820,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     %EmptyList{title: title, why: why, actions: actions, selected: selected}
   end
 
-  @spec quickfix_title(Quickfix.t()) :: String.t()
-  defp quickfix_title(%Quickfix{origin: ""} = list), do: "Quickfix #{Quickfix.size(list)}"
+  @spec quickfix_subtitle(Quickfix.t()) :: String.t()
+  defp quickfix_subtitle(%Quickfix{origin: ""} = list), do: Integer.to_string(Quickfix.size(list))
 
-  defp quickfix_title(%Quickfix{origin: origin} = list),
-    do: "Quickfix #{Quickfix.size(list)} · from #{origin}"
+  defp quickfix_subtitle(%Quickfix{origin: origin} = list),
+    do: "#{Quickfix.size(list)} · from #{origin}"
 
   @doc "Builds the effective offer token for BEAM Observatory, combining state offer and registry winner offer."
   @spec observatory_offer(ObservatoryState.t() | nil, Sidebar.table() | nil) :: non_neg_integer()
