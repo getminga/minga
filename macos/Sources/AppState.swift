@@ -16,6 +16,8 @@ package final class AppState {
     package var nativeTitleBar: NativeTitleBarGeometry = .standard
     /// Native startup presentation. A committed editor replaces it.
     package var startup: StartupPresentation? = .starting
+    package var startupOutput: StartupOutput?
+    package let startupEditing = StartupEditing()
     package var compilingExtension: String?
     package var hasReceivedFirstFrame: Bool { startup == nil }
     /// All GUI chrome sub-states in a single container.

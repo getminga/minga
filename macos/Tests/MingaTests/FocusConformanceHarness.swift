@@ -1,4 +1,4 @@
-import MingaCore
+@testable import MingaCore
 import AppKit
 import MingaProtocol
 import MingaUI
@@ -140,6 +140,38 @@ private final class FocusConformanceEditor: NSView {
 
 @Suite("Focus lifecycle conformance")
 struct FocusLifecycleConformanceTests {
+    @Test("before the first frame only the active startup document claims focus")
+    @MainActor
+    func startupFocus() {
+        _ = NSApplication.shared
+        let frame = NSRect(x: -20_000, y: -20_000, width: 400, height: 360)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        window.contentView = container
+
+        let log = StartupText.Document(frame: container.bounds)
+        log.isEditable = false
+        log.isSelectable = true
+        log.active = true
+        container.addSubview(log)
+        #expect(window.firstResponder === log)
+
+        log.active = false
+        let draft = StartupText.Document(frame: container.bounds)
+        container.addSubview(draft)
+        draft.active = true
+        #expect(window.firstResponder === draft)
+        EditorFocusPolicy.registerStartupText(log)
+        #expect(window.firstResponder === draft)
+
+        draft.active = false
+        log.active = true
+        #expect(window.firstResponder === log)
+        #expect(!window.isKeyWindow)
+    }
+
     @Test("every public focus lifecycle entry point has a replayed native event")
     @MainActor
     func lifecycleCoverage() throws {
@@ -154,7 +186,9 @@ struct FocusLifecycleConformanceTests {
         // `deferredReclaimSettled` only observes completion of work that a lifecycle entry point already scheduled.
         // Surface-local text fields (such as onboarding's custom font input) have no wire responder kind and are covered by OnboardingViewTests.
         let excluded: Set<String> = ["nativeTextEditingIsActive", "presentationFocusReady", "requestAccessibilityFocus", "requestPresentationFocus", "routeAgentOverlayEvent", "attach", "detach", "focusOwnerDidChange", "routeHoverSelectionKey", "shouldYieldShortcut", "shouldYieldSystemCommandShortcut", "deferredReclaimSettled", "registerLocalTextField", "nativeLocalTextFieldDidAttach", "unregisterLocalTextField", "registerModalKeyHandler", "unregisterModalKeyHandler", "handleModalKeyDown", "registerNativePanel", "unregisterNativePanel", "cycleNativePanelFocus", "returnFocusFromNativePanel"]
-        let mapped = Set(FocusConformanceHarness.eventMethods.values)
+        // startupFocus replays the local pre-frame registration. There is no
+        // committed focus owner or wire transcript until the editor starts.
+        let mapped = Set(FocusConformanceHarness.eventMethods.values).union(["registerStartupText"])
         #expect(methods.subtracting(excluded) == mapped, "unmapped lifecycle methods: \(methods.subtracting(excluded).subtracting(mapped)); obsolete mappings: \(mapped.subtracting(methods))")
         var recorded: Set<String> = []
         let entries = ConformanceTranscriptTests.loadIndex().filter { $0.category == "focus" && !$0.go }

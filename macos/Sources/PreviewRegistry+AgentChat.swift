@@ -547,26 +547,7 @@ extension PreviewRegistry {
     }
 
     static func catppuccinFrappeSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
-        mergingPreviewSlots([
-            ColorRole.you.rawValue: 0x8CAAEE,
-            ColorRole.minga.rawValue: 0xCA9EE6,
-            ColorRole.mingaShade.rawValue: 0x574F6E,
-            ColorRole.needsYou.rawValue: 0xEF9F76,
-            ColorRole.failure.rawValue: 0xF8ADB0,
-            ColorRole.done.rawValue: 0xA6D189,
-            ColorRole.warning.rawValue: 0xE5C890,
-            ColorRole.waiting.rawValue: 0x838BA7,
-            ColorRole.info.rawValue: 0x81C8BE,
-            ColorRole.group.rawValue: 0xBABBF1,
-            ColorRole.text.rawValue: 0xC6D0F5,
-            ColorRole.textMuted.rawValue: 0x949CBB,
-            ColorRole.surface.rawValue: 0x303446,
-            ColorRole.surfaceRaised.rawValue: 0x414559,
-            ColorRole.surfaceBar.rawValue: 0x292C3C,
-            ColorRole.border.rawValue: 0x838BA7,
-            ColorRole.focus.rawValue: 0x8CAAEE,
-            ColorRole.youShade.rawValue: 0x454F6D,
-            ColorRole.mingaKept.rawValue: 0xA484BE,
+        var slots: [UInt8: UInt32] = [
             GUI_COLOR_EDITOR_BG: 0x303446, GUI_COLOR_EDITOR_FG: 0xC6D0F5,
             GUI_COLOR_POPUP_BG: 0x292C3C, GUI_COLOR_POPUP_FG: 0xC6D0F5,
             GUI_COLOR_POPUP_BORDER: 0x838BA7,
@@ -579,7 +560,9 @@ extension PreviewRegistry {
             GUI_COLOR_AGENT_TEXT_FG: 0xC6D0F5, GUI_COLOR_AGENT_TOOL_BORDER: 0xE5C890,
             GUI_COLOR_AGENT_TOOL_HEADER: 0xE5C890, GUI_COLOR_AGENT_CODE_BG: 0x232634,
             GUI_COLOR_AGENT_CODE_BORDER: 0x626880,
-        ])
+        ]
+        for role in ColorRole.allCases { slots[role.rawValue] = BundledFrappe.rgb(role) }
+        return mergingPreviewSlots(slots)
     }
 
     static func astroDarkSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {

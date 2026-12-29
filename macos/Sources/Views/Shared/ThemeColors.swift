@@ -34,6 +34,36 @@ public extension EnvironmentValues {
     }
 }
 
+/// Bundled Frappé roles for native windows before gui_theme exists. Independent
+/// of the editor's mutable ThemeColors. See docs/design/themes.md.
+public enum BundledFrappe {
+    /// The canonical RGB triplet for each generated role.
+    public static func rgb(_ role: ColorRole) -> UInt32 {
+        switch role {
+        case .you, .focus: 0x8CAAEE
+        case .minga: 0xCA9EE6
+        case .mingaShade: 0x574F6E
+        case .needsYou: 0xEF9F76
+        case .failure: 0xF8ADB0
+        case .done: 0xA6D189
+        case .warning: 0xE5C890
+        case .waiting, .border: 0x838BA7
+        case .info: 0x81C8BE
+        case .group: 0xBABBF1
+        case .text: 0xC6D0F5
+        case .textMuted: 0x949CBB
+        case .surface: 0x303446
+        case .surfaceRaised: 0x414559
+        case .surfaceBar: 0x292C3C
+        case .youShade: 0x454F6D
+        case .mingaKept: 0xA484BE
+        }
+    }
+
+    /// Resolves a role without reading or applying an editor theme.
+    public static func roleColor(_ role: ColorRole) -> Color { color(rgb(role)) }
+}
+
 /// Thread-safe observable theme colors for SwiftUI chrome.
 @Observable
 public final class ThemeColors {

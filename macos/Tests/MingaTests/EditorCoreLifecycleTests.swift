@@ -148,9 +148,30 @@ struct EditorCoreLifecycleTests {
         manager.handleTermination(status: 1, reason: .exit)
         waitPastDeadline()
 
-        #expect(fixture.events.failures == ["The editor core exited before the first frame."])
+        #expect(fixture.events.failures == ["The editor core exited before the first frame (status 1)."])
         #expect(fixture.events.startupTimeouts == 0)
         #expect(manager.exitIntent != .restartScheduled)
+    }
+
+    @Test("protocol evidence wins over writer, closure timer and fast exit",
+          arguments: ["writer-timer", "fast-exit", "exit-before-reader"])
+    func startupFailurePrecedence(order: String) {
+        let fixture = Fixture(managed: true)
+        fixture.lifecycle.waitForFirstFrame { Issue.record("Unexpected timeout") }
+        if order == "writer-timer" { fixture.lifecycle.transportDidFail(message: "broken pipe") }
+        if order == "exit-before-reader" { #expect(fixture.lifecycle.coreDidExit(status: 1)) }
+        fixture.lifecycle.readerDidClose(.unexpectedOutput(preview: "boot diagnostic"))
+        if order == "fast-exit" { #expect(fixture.lifecycle.coreDidExit(status: 0)) }
+        runLifecycleModalLoop { !fixture.events.failures.isEmpty }
+        #expect(fixture.events.failures.count == 1)
+        #expect(fixture.events.failures.first?.contains("boot diagnostic") == true)
+        #expect(fixture.events.retirements == 1)
+
+        fixture.lifecycle.replaceConnection()
+        fixture.lifecycle.waitForFirstFrame { Issue.record("Unexpected timeout") }
+        #expect(fixture.lifecycle.firstFrameDidCommit() == .committed)
+        waitPastDeadline()
+        #expect(fixture.events.retirements == 1)
     }
 
     @Test("only a deliberate editor quit closes the app when final writes race exit",

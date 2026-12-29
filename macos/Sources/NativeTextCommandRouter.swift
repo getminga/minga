@@ -67,6 +67,7 @@ package enum NativeMenuTextRouter {
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
         fallbackAllowed: Bool = true,
+        startupResponder: NSResponder? = nil,
         application: NSApplication = NSApp,
         fallback: (OutboundActionEncoding) -> Void
     ) {
@@ -74,9 +75,16 @@ package enum NativeMenuTextRouter {
             command,
             encoder: encoder,
             fallbackAllowed: fallbackAllowed,
-            responder: application.keyWindow?.firstResponder
+            responder: application.keyWindow?.firstResponder ?? startupResponder
         ) { selector, target in
-            application.sendAction(selector, to: target, from: nil)
+            // The native document owns the undo stack. NSTextView does not
+            // implement undo: or redo: as directly targeted menu actions.
+            switch command {
+            case .undo: target.undoManager?.undo()
+            case .redo: target.undoManager?.redo()
+            default: return application.sendAction(selector, to: target, from: nil)
+            }
+            return true
         } fallback: {
             fallback($0)
         }
@@ -86,13 +94,14 @@ package enum NativeMenuTextRouter {
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
         fallbackAvailable: Bool = true,
+        startupResponder: NSResponder? = nil,
         application: NSApplication = NSApp
     ) -> Bool {
         isAvailable(
             command,
             encoder: encoder,
             fallbackAvailable: fallbackAvailable,
-            responder: application.keyWindow?.firstResponder
+            responder: application.keyWindow?.firstResponder ?? startupResponder
         ) { selector, responder in
             application.target(forAction: selector, to: responder, from: nil)
         }
