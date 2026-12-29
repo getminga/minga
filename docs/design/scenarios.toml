@@ -2066,6 +2066,55 @@ exits = [
 notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source. Adjacent finished reads and searches stay on their own rows while the next step runs. Beside the file, both panes carry a one-row label of the same height on a soft fill, the focused one tinted, and the conversation's label names Minga and its goal; the modeline names its state, and its Minga segment opens or closes this exact conversation. Each message and reply sits in its own box with a coloured leading edge, with more space between exchanges than within one. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
+id = "minga.composer.paste.draft"
+journey = "minga"
+title = "A draft with an attached image and a collapsed paste, Insert mode"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+reached_by = "pasting three or more lines of text into the composer"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "esc", click = "collapsed paste", to = "minga.composer.paste.cursor", note = "In Normal mode the cursor sits on the collapsed paste capsule and fills it with the cursor colour." },
+  { key = "esc v k", click = "drag across collapsed paste", to = "minga.composer.paste.visual" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "A 12-line paste collapsed into a whole-line capsule beside an attached image marker, sharing the same fold-capsule tint, icon slot, height, and two padding cells as the image marker while keeping its paste icon and Tab expand/collapse."
+
+[[scenario]]
+id = "minga.composer.paste.cursor"
+journey = "minga"
+title = "The Normal-mode cursor on a collapsed paste capsule"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "v k", click = "drag across collapsed paste", to = "minga.composer.paste.visual" },
+  { key = "esc SPC a v", click = "close split", to = "edit.plain", note = "Normal mode: one esc leaves the composer." },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "In Normal mode on a collapsed paste placeholder line, the whole paste capsule fills with the cursor colour and switches its icon and label to the cursor-text colour; Tab expands it back into its source lines."
+
+[[scenario]]
+id = "minga.composer.paste.visual"
+journey = "minga"
+title = "A Visual selection over a collapsed paste capsule"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "A Visual selection extended up from a collapsed paste onto line 0 places the cursor on line 0 so both the attached image marker and the collapsed paste render in their Visual selected state, filled with the selection colour."
+
+[[scenario]]
 id = "minga.composer.image.draft"
 journey = "minga"
 title = "A draft with two attached images, Insert mode"

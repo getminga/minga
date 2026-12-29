@@ -11,9 +11,10 @@ defmodule MingaEditor.Extension.Sidebar do
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InvocationContext
   alias MingaEditor.Extension.AsyncJob
+  alias MingaEditor.Extension.Sidebar.Dispatch
   alias MingaEditor.Extension.Sidebar.Entry
   alias MingaEditor.Extension.Sidebar.Snapshot
-  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, SessionsSidebarWorkflow}
   alias MingaEditor.State.FileTree, as: FileTreeState
 
   @table __MODULE__
@@ -33,6 +34,8 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @typedoc "Action handler invoked through the editor action pipeline."
   @type action_handler :: Entry.action_handler()
+  @typep entry_action :: (entry(), MingaEditor.State.t(), String.t(), map() ->
+                            MingaEditor.State.t())
 
   @typedoc "Registered sidebar entry."
   @type entry :: Entry.t()
@@ -213,6 +216,51 @@ defmodule MingaEditor.Extension.Sidebar do
   def get(id), do: get(@table, id)
   def get(table, id), do: lookup(table, id)
 
+  @doc """
+  Selects a provider ID from trusted config for the Sessions slot or a registered extension sidebar.
+  The default remains available until the provider registers an action handler. Pass nil to restore
+  the default. A replacement keeps its own registry ID and action offers.
+  """
+  @spec replace(String.t(), String.t() | nil) :: :ok | {:error, term()}
+  @spec replace(table(), String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def replace(table \\ @table, slot, id)
+      when is_binary(slot) and (is_binary(id) or is_nil(id)),
+      do: replace_from_config(table, slot, id)
+
+  @spec replace_from_config(table(), String.t(), String.t() | nil) :: :ok | {:error, term()}
+  defp replace_from_config(table, slot, id) do
+    case InvocationContext.current_source() do
+      {:ok, {:extension, _name}} -> {:error, :requires_config}
+      _config -> call_table(table, {:replace, slot, id})
+    end
+  end
+
+  @doc "Returns the registered provider currently selected for a sidebar slot."
+  @spec replacement(table(), String.t()) :: entry() | nil
+  def replacement(table, slot) do
+    if table_ready?(table), do: lookup_replacement(table, slot), else: nil
+  end
+
+  @spec lookup_replacement(table(), String.t()) :: entry() | nil
+  defp lookup_replacement(table, slot) do
+    with [{{:replacement, ^slot}, id}] <- :ets.lookup(table, {:replacement, slot}),
+         %Entry{source: source, action_handler: handler} = entry
+         when source != :builtin and (is_tuple(handler) or is_function(handler)) <- get(table, id) do
+      entry
+    else
+      _unavailable -> nil
+    end
+  end
+
+  @doc "Returns the logical slot for a registered sidebar, or its ID if it replaces no slot."
+  @spec slot_for(table(), entry()) :: String.t()
+  def slot_for(table, %Entry{id: id}) do
+    case :ets.match_object(table, {{:replacement, :_}, id}) do
+      [{{:replacement, slot}, _owner}] -> slot
+      _none -> id
+    end
+  end
+
   @doc "Finds the visible extension sidebar matching `offer` (excluding built-in reserved sidebars)."
   @spec find_by_offer(table(), pos_integer()) :: entry() | nil
   def find_by_offer(table, offer) when is_integer(offer) and offer > 0 do
@@ -223,6 +271,35 @@ defmodule MingaEditor.Extension.Sidebar do
 
       _ ->
         nil
+    end
+  end
+
+  @doc "Closes the active sidebar identified by the renderer offer through action advice."
+  @spec close_presented(MingaEditor.State.t(), pos_integer()) :: MingaEditor.State.t()
+  def close_presented(state, offer) do
+    table = table_for(state)
+
+    case find_by_offer(table, offer) do
+      %Entry{id: id} = entry ->
+        Dispatch.run(
+          state,
+          slot_for(table, entry),
+          "close",
+          %{sidebar_id: id, row_id: 0},
+          &close_entry_by_offer(&1, table, entry, offer)
+        )
+
+      nil ->
+        state
+    end
+  end
+
+  @spec close_entry_by_offer(MingaEditor.State.t(), table(), entry(), pos_integer()) ::
+          MingaEditor.State.t()
+  defp close_entry_by_offer(editor, table, entry, offer) do
+    case close_by_offer(table, offer) do
+      :ok when entry.notify_on_close? -> invoke_or_keep(entry, editor, "close", %{row_id: 0})
+      _closed_or_stale -> editor
     end
   end
 
@@ -247,7 +324,10 @@ defmodule MingaEditor.Extension.Sidebar do
     if table_ready?(table) do
       table
       |> :ets.tab2list()
-      |> Enum.map(fn {_id, entry} -> entry end)
+      |> Enum.flat_map(fn
+        {_id, %Entry{} = entry} -> [entry]
+        _selection -> []
+      end)
       |> sort_entries()
     else
       []
@@ -330,16 +410,101 @@ defmodule MingaEditor.Extension.Sidebar do
   end
 
   @spec select_entry(entry(), MingaEditor.State.t(), boolean()) :: selection()
+  defp select_entry(%Entry{source: :builtin} = entry, state, active?) do
+    replacement = replacement(table_for(state), entry.id)
+
+    action =
+      if active? or match?(%Entry{focused?: true}, replacement), do: "toggle", else: "activate"
+
+    invoke(entry, state, action, %{kind: entry.semantic_kind})
+  end
+
   defp select_entry(%Entry{} = entry, state, active?) do
     action = if active?, do: "toggle", else: "activate"
-    dispatch_entry_action(entry, state, action, %{kind: entry.semantic_kind})
+    table = table_for(state)
+    slot = slot_for(table, entry)
+    context = %{kind: entry.semantic_kind}
+
+    case replacement(table, slot) do
+      %Entry{id: id} when id != entry.id ->
+        action = if match?(%Entry{id: ^id}, active_left(table)), do: "toggle", else: action
+
+        {:ok,
+         Dispatch.route(
+           state,
+           slot,
+           action,
+           context,
+           &invoke_picker_selection(entry, &1, action, context),
+           &Function.identity/1
+         )}
+
+      _default ->
+        dispatch_entry_action(entry, state, action, context, &invoke_picker_selection/4)
+    end
   end
 
   @spec dispatch_entry_action(entry(), MingaEditor.State.t(), String.t(), map()) :: selection()
-  defp dispatch_entry_action(%Entry{action_handler: nil}, _state, _action, _context),
+  @spec dispatch_entry_action(entry(), MingaEditor.State.t(), String.t(), map(), entry_action()) ::
+          selection()
+  defp dispatch_entry_action(entry, state, action, context, execute \\ &invoke_or_keep/4)
+
+  defp dispatch_entry_action(%Entry{source: :builtin} = entry, state, action, context, _execute),
+    do: invoke(entry, state, action, context)
+
+  defp dispatch_entry_action(%Entry{action_handler: nil}, _state, _action, _context, _execute),
     do: :no_action_handler
 
-  defp dispatch_entry_action(%Entry{} = entry, state, action, context) do
+  defp dispatch_entry_action(%Entry{} = entry, state, action, context, execute) do
+    slot = slot_for(table_for(state), entry)
+
+    next =
+      Dispatch.run(state, slot, action, Map.put(context, :sidebar_id, entry.id), fn editor ->
+        if action_offer_current?(entry, editor, context) do
+          execute.(entry, editor, action, context)
+        else
+          editor
+        end
+      end)
+
+    {:ok, next}
+  end
+
+  @spec action_offer_current?(entry(), MingaEditor.State.t(), map()) :: boolean()
+  defp action_offer_current?(%Entry{id: id}, editor, %{offer: offer}) do
+    match?(%Entry{id: ^id}, find_by_offer(table_for(editor), offer))
+  end
+
+  defp action_offer_current?(_entry, _editor, _context), do: true
+
+  @spec invoke_or_keep(entry(), MingaEditor.State.t(), String.t(), map()) :: MingaEditor.State.t()
+  defp invoke_or_keep(entry, state, action, context) do
+    case invoke(entry, state, action, context) do
+      {:ok, updated} -> updated
+      _unhandled -> state
+    end
+  end
+
+  @spec invoke_picker_selection(entry(), MingaEditor.State.t(), String.t(), map()) ::
+          MingaEditor.State.t()
+  defp invoke_picker_selection(entry, state, action, context) do
+    case invoke(entry, state, action, context) do
+      {:ok, updated} ->
+        updated
+
+      :unavailable ->
+        NoticeWorkflow.publish(state, "Sidebar #{entry.display_name} is no longer available")
+
+      :no_action_handler ->
+        report_missing_handler(state, entry.id, action)
+    end
+  end
+
+  @doc "Invokes a registered handler inside its source scope."
+  @spec invoke(entry(), MingaEditor.State.t(), String.t(), map()) :: selection()
+  def invoke(%Entry{action_handler: nil}, _state, _action, _context), do: :no_action_handler
+
+  def invoke(%Entry{} = entry, state, action, context) do
     run_action_handler(
       entry.action_handler,
       entry.source,
@@ -367,6 +532,9 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @impl true
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
+  def handle_call({:replace, slot, id}, _from, state),
+    do: {:reply, put_replacement(state, slot, id), state}
+
   def handle_call({:register, source, attrs}, _from, state) do
     {:reply, do_register(state, source, attrs), state}
   end
@@ -424,6 +592,76 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
+  @spec put_replacement(state(), String.t(), String.t() | nil) :: :ok | {:error, term()}
+  defp put_replacement(%{table: table} = state, slot, nil) do
+    clear_replacements(state, :ets.lookup(table, {:replacement, slot}))
+    :ok
+  end
+
+  defp put_replacement(%{table: table} = state, slot, id) do
+    cond do
+      not replaceable_slot?(table, slot) ->
+        {:error, :unsupported_sidebar_slot}
+
+      not valid_provider?(table, slot, id) ->
+        {:error, :sidebar_unavailable}
+
+      :ets.match_object(table, {{:replacement, :_}, id}) in [[], [{{:replacement, slot}, id}]] ->
+        set_replacement(state, slot, id)
+
+      true ->
+        {:error, :sidebar_already_replaces_a_slot}
+    end
+  end
+
+  @spec replaceable_slot?(table(), String.t()) :: boolean()
+  defp replaceable_slot?(_table, "sessions"), do: true
+
+  defp replaceable_slot?(table, slot) do
+    match?(%Entry{source: source} when source != :builtin, get(table, slot))
+  end
+
+  @spec valid_provider?(table(), String.t(), String.t()) :: boolean()
+  defp valid_provider?(table, slot, id) do
+    id != "" and id != slot and String.valid?(id) and
+      not MapSet.member?(@reserved_builtin_ids, id) and
+      not match?(%Entry{action_handler: nil}, get(table, id))
+  end
+
+  @spec set_replacement(state(), String.t(), String.t()) :: :ok
+  defp set_replacement(%{table: table} = state, slot, id) do
+    case :ets.lookup(table, {:replacement, slot}) do
+      [{{:replacement, ^slot}, ^id}] ->
+        :ok
+
+      previous ->
+        clear_replacements(state, previous)
+        :ets.insert(table, {{:replacement, slot}, id})
+        notify_changed(state)
+    end
+  end
+
+  @spec clear_replacements(state(), list()) :: :ok
+  defp clear_replacements(state, selections) do
+    Enum.each(selections, fn {{:replacement, _slot} = key, id} ->
+      :ets.delete(state.table, key)
+      hide_replacement(state, id)
+    end)
+  end
+
+  @spec hide_replacement(state(), String.t()) :: :ok
+  defp hide_replacement(state, id) do
+    case get(state.table, id) do
+      %Entry{source: source} when source != :builtin ->
+        update_owned(state, source, id, fn entry ->
+          entry |> Entry.set_visible(false) |> Entry.set_focused(false)
+        end)
+
+      _unregistered ->
+        :ok
+    end
+  end
+
   @spec do_register(state(), source(), register_attrs() | keyword()) :: :ok | {:error, term()}
   defp do_register(%{table: table} = state, source, attrs) do
     with {:ok, entry} <- build_entry(source, attrs),
@@ -462,6 +700,10 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec do_unregister_source(state(), source()) :: :ok
   defp do_unregister_source(%{table: table} = state, source) do
+    if source == :config do
+      clear_replacements(state, :ets.match_object(table, {{:replacement, :_}, :_}))
+    end
+
     prev_active_id = active_left_id(table)
 
     if remove_source_entries(table, source) do
@@ -621,9 +863,13 @@ defmodule MingaEditor.Extension.Sidebar do
 
     table
     |> :ets.tab2list()
-    |> Enum.each(fn {entry_id, entry} ->
-      focused? = entry.placement == :left and entry.visible? and entry_id == id
-      :ets.insert(table, {entry_id, Entry.set_focused(entry, focused?)})
+    |> Enum.each(fn
+      {entry_id, %Entry{} = entry} ->
+        focused? = entry.placement == :left and entry.visible? and entry_id == id
+        :ets.insert(table, {entry_id, Entry.set_focused(entry, focused?)})
+
+      _selection ->
+        :ok
     end)
 
     maybe_rotate_activated_offer(table, prev_active_id)
@@ -666,7 +912,7 @@ defmodule MingaEditor.Extension.Sidebar do
     true
   end
 
-  defp remove_source_entry(_table, _source, _id, %Entry{}, removed?), do: removed?
+  defp remove_source_entry(_table, _source, _id, _record, removed?), do: removed?
 
   @spec reject_reserved_entry(entry()) :: :ok | {:error, term()}
   defp reject_reserved_entry(%Entry{source: source, id: id}),
@@ -764,7 +1010,7 @@ defmodule MingaEditor.Extension.Sidebar do
           {:ok, MingaEditor.State.t()} | :unavailable
   defp run_action_handler(fun, source, state, action, context) when is_function(fun, 3) do
     returned = InvocationContext.with_source(source, fn -> fun.(state, action, context) end)
-    {:ok, validate_core_action_result(returned, source)}
+    core_action_result(returned, source)
   end
 
   defp run_action_handler({module, function}, source, state, action, context) do
@@ -793,6 +1039,9 @@ defmodule MingaEditor.Extension.Sidebar do
           returned
         )
 
+      {:ok, :unhandled} ->
+        :unavailable
+
       {:ok, returned} ->
         _failure = CallbackInvoker.invalid_return(source, module, function, returned)
         {:ok, original_state}
@@ -807,8 +1056,12 @@ defmodule MingaEditor.Extension.Sidebar do
 
   defp invoke_action_mfa(source, module, function, args, _original_state) do
     result = InvocationContext.with_source(source, fn -> apply(module, function, args) end)
-    {:ok, validate_core_action_result(result, source)}
+    core_action_result(result, source)
   end
+
+  @spec core_action_result(term(), source()) :: {:ok, MingaEditor.State.t()} | :unavailable
+  defp core_action_result(:unhandled, _source), do: :unavailable
+  defp core_action_result(result, source), do: {:ok, validate_core_action_result(result, source)}
 
   @spec schedule_extension_action_job(
           source(),
@@ -844,28 +1097,30 @@ defmodule MingaEditor.Extension.Sidebar do
     table = table_for(state)
 
     case active_left(table) do
-      %Entry{source: source, id: id, focused?: true}
+      %Entry{source: source, id: id, focused?: true} = entry
       when id not in ["file_tree", "observatory", "sessions"] ->
-        _ = set_focused(table, source, id, false)
-        state
+        Dispatch.run(state, slot_for(table, entry), "release", %{sidebar_id: id}, fn editor ->
+          _ = set_focused(table, source, id, false)
+          editor
+        end)
 
       _ ->
         state
     end
   end
 
-  @doc "Clears File Tree and Sessions focus when another left sidebar took focus."
+  @doc "Reconciles File Tree and Sessions when another left sidebar takes focus."
   @spec clear_file_tree_focus_if_superseded(MingaEditor.State.t()) :: MingaEditor.State.t()
   def clear_file_tree_focus_if_superseded(%MingaEditor.State{} = state) do
     if state.workspace.keymap_scope == :file_tree or file_tree_focused?(state.workspace.file_tree) or
-         MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state) do
+         SessionsSidebarWorkflow.state(state).visible? do
       clear_file_tree_focus_if_superseded(state, table_for(state))
     else
       state
     end
   end
 
-  @doc "Clears File Tree and Sessions focus when another left sidebar in `table` took focus."
+  @doc "Reconciles File Tree and Sessions with the focused sidebar in the registry."
   @spec clear_file_tree_focus_if_superseded(MingaEditor.State.t(), table()) ::
           MingaEditor.State.t()
   def clear_file_tree_focus_if_superseded(state, table) do
@@ -873,7 +1128,7 @@ defmodule MingaEditor.Extension.Sidebar do
       %Entry{id: id, focused?: true} ->
         state
         |> maybe_clear_file_tree_focus(id)
-        |> maybe_release_sessions_focus(id)
+        |> SessionsSidebarWorkflow.sidebar_focused(id)
 
       _ ->
         state
@@ -905,17 +1160,6 @@ defmodule MingaEditor.Extension.Sidebar do
 
     if state.workspace.keymap_scope == :file_tree do
       MingaEditor.State.focus_keymap_scope(state, :editor)
-    else
-      state
-    end
-  end
-
-  @spec maybe_release_sessions_focus(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
-  defp maybe_release_sessions_focus(state, "sessions"), do: state
-
-  defp maybe_release_sessions_focus(state, _id) do
-    if MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state) do
-      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release(state)
     else
       state
     end

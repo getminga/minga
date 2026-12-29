@@ -1679,6 +1679,120 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert Buffer.content(regular) == "regular source"
   end
 
+  describe "collapsed paste characterwise Visual commands" do
+    setup do
+      stub(Minga.Clipboard.Mock, :write, fn _ -> :ok end)
+      :ok
+    end
+
+    test "Esc 0 l v d deletes the whole collapsed paste placeholder, keeps surrounding text intact, and undo restores Tab expansion" do
+      state = pasted_prompt_state("before", "one\ntwo\nthree")
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "before\n\0PASTE:0"
+
+      state = press_keys(state, [27, ?0, ?l, ?v])
+      {_state, _output, model, _lease, _registry} = present(state, 80, 701)
+      assert model.selection.type == :char
+      assert {model.selection.start_row, model.selection.start_col} == {1, 0}
+      assert {model.selection.end_row, model.selection.end_col} == {1, 18}
+
+      state = press_keys(state, [?d])
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "before\n"
+      assert PromptBuffer.prompt_text(state.workspace.agent_ui) == "before\n"
+
+      # Undo restores the intact placeholder at column 0 so Tab still expands it.
+      state = press_keys(state, [?u])
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "before\n\0PASTE:0"
+      assert {:handled, expanded} = MingaEditor.Input.Scoped.handle_key(state, 9, 0)
+      assert PromptBuffer.input_text(expanded.workspace.agent_ui) == "before\none\ntwo\nthree"
+    end
+
+    test "Visual delete on a middle paste leaves both before and after text intact and cross-line delete never leaves a broken placeholder" do
+      state = pasted_prompt_state("before", "one\ntwo\nthree", "\nafter")
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "before\n\0PASTE:0\nafter"
+
+      # Delete only the middle collapsed paste line via Esc k 0 l v d.
+      deleted_middle = press_keys(state, [27, ?k, ?0, ?l, ?v, ?d])
+      assert PromptBuffer.input_text(deleted_middle.workspace.agent_ui) == "before\n\nafter"
+
+      # Cross-line Visual delete starting inside the paste and extending up to 'e' in "before".
+      up_state = pasted_prompt_state("before", "one\ntwo\nthree", "\nafter")
+      deleted_up = press_keys(up_state, [27, ?k, ?0, ?l, ?v, ?k, ?l, ?d])
+      assert PromptBuffer.input_text(deleted_up.workspace.agent_ui) == "b\nafter"
+      refute String.contains?(PromptBuffer.input_text(deleted_up.workspace.agent_ui), "\0")
+    end
+
+    test "Visual change, yank, wrap, and cmd_copy all operate on the whole paste placeholder" do
+      # Visual change (Esc 0 l v c + type "fixed") replaces the entire placeholder cleanly.
+      changed =
+        pasted_prompt_state("before", "one\ntwo\nthree")
+        |> press_keys([27, ?0, ?l, ?v, ?c, ?f, ?i, ?x, ?e, ?d])
+
+      assert PromptBuffer.input_text(changed.workspace.agent_ui) == "before\nfixed"
+
+      # Visual yank (Esc 0 l v y) puts the entire placeholder in the unnamed register.
+      yanked =
+        pasted_prompt_state("before", "one\ntwo\nthree")
+        |> press_keys([27, ?0, ?l, ?v, ?y])
+
+      assert MingaEditor.State.Registers.get(yanked.workspace.editing.reg, "") ==
+               {"\0PASTE:0", :charwise}
+
+      # cmd_copy over a characterwise Visual selection inside the placeholder copies the whole placeholder.
+      selected_for_copy =
+        pasted_prompt_state("before", "one\ntwo\nthree")
+        |> press_keys([27, ?0, ?l, ?v])
+
+      copied =
+        AgentPanel.with_prompt_buffer(selected_for_copy, fn scoped ->
+          MingaEditor.Commands.Editing.execute(scoped, :cmd_copy)
+        end)
+
+      assert MingaEditor.State.Registers.get(copied.workspace.editing.reg, "") ==
+               {"\0PASTE:0", :charwise}
+
+      # Visual wrap (Esc 0 l v ") wraps around the whole placeholder rather than splitting it.
+      wrapped =
+        pasted_prompt_state("before", "one\ntwo\nthree")
+        |> press_keys([27, ?0, ?l, ?v, ?"])
+
+      assert PromptBuffer.input_text(wrapped.workspace.agent_ui) == "before\n\"\0PASTE:0\""
+    end
+
+    test "pasting digits right after a collapsed paste falls back without emitting an out-of-range inline object id" do
+      state = pasted_prompt_state("", "one\ntwo\nthree", "5551234567")
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "\0PASTE:05551234567"
+
+      {_state, _output, model, _lease, _registry} = present(state, 80, 702)
+      assert [row] = model.rows
+      assert row.text == "󰆏 [pasted 0 lines]"
+      assert row.inline_objects == []
+
+      # Encoding the rendered window must succeed without overflowing the 32-bit inline_object_id field.
+      {commands, _cache} = GUI.encode_windows([model], Caches.new())
+      assert commands != []
+    end
+  end
+
+  defp pasted_prompt_state(prefix, paste, suffix \\ nil) do
+    {state, _regular} = prompt_state(prefix)
+    Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, byte_size(prefix)})
+    assert {:handled, state} = AgentPanel.handle_paste(state, paste)
+
+    if is_binary(suffix) do
+      assert {:handled, state} = AgentPanel.handle_paste(state, suffix)
+      state
+    else
+      state
+    end
+  end
+
+  defp press_keys(state, keys) do
+    Enum.reduce(keys, state, fn cp, acc ->
+      assert {:handled, next} = AgentPanel.handle_key(acc, cp, 0)
+      next
+    end)
+  end
+
   test "chat metadata reads the same immutable prompt projection even after a later source edit" do
     {state, _regular} = prompt_state("a\nb\nc\n")
     {state, output, model, _lease, _registry} = present(state, 4, 401)

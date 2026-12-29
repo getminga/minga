@@ -641,6 +641,34 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert SidebarWorkflow.active_id(observatory_active) == "observatory"
   end
 
+  test "the native Sessions launcher invokes the same advice as the shortcuts", %{
+    sidebar_registry: table
+  } do
+    alias Minga.Config.Advice
+
+    advice_table = Module.concat(__MODULE__, "SessionsAdvice")
+    start_supervised!({Advice, name: advice_table})
+    assert :ok = BuiltinSurfaces.register_contributions(table)
+
+    state = base_state(table)
+    state = %{state | interaction: %{state.interaction | advice_table: advice_table}}
+    caller = self()
+
+    for command <- [:agent_session_history, :agent_tasks] do
+      assert :ok =
+               Advice.register(advice_table, :override, command, fn state ->
+                 send(caller, {:sessions_launch, command})
+                 state
+               end)
+    end
+
+    assert Sidebar.dispatch_action(table, state, "sessions", "activate", %{}) == state
+    assert_received {:sessions_launch, :agent_session_history}
+
+    assert Sidebar.dispatch_action(table, state, "sessions", "toggle", %{}) == state
+    assert_received {:sessions_launch, :agent_tasks}
+  end
+
   @tag :tmp_dir
   test "file tree sidebar actions use the registered FileTree action handler", %{
     sidebar_registry: table,

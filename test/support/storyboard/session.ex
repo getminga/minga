@@ -787,12 +787,15 @@ defmodule Minga.Test.Storyboard.Session do
           {Minga.Buffer.Document.position(), non_neg_integer(), binary(), EditSource.t()}
 
   @typedoc """
-  One piece of a composer draft built in order: text typed as keys, or an image file whose path is pasted the way a terminal pastes a dropped file.
+  One piece of a composer draft built in order: text typed as keys, a multi-line text paste that collapses into a paste capsule (`{:paste, text}`), or an image file whose path is pasted the way a terminal pastes a dropped file.
 
   `{:image, name}` is a small PNG that attaches. `{:image, name, :too_large}` is 7.2 MB and `{:image, name, :unsupported}` is a BMP; both are refused.
   """
   @type draft_piece ::
-          String.t() | {:image, String.t()} | {:image, String.t(), :too_large | :unsupported}
+          String.t()
+          | {:paste, String.t()}
+          | {:image, String.t()}
+          | {:image, String.t(), :too_large | :unsupported}
 
   @typedoc "The `:conversation` start option."
   @type conversation :: [
@@ -1359,6 +1362,18 @@ defmodule Minga.Test.Storyboard.Session do
   defp seed_draft_piece(ctx, _dir, text, paste_draft?) when is_binary(text),
     do: seed_conversation_draft(ctx, text, paste_draft?)
 
+  defp seed_draft_piece(ctx, _dir, {:paste, text}, _paste_draft?) when is_binary(text) do
+    before = composer_paste_count(ctx)
+    :ok = send_paste(ctx, text)
+
+    EditorCase.wait_until(ctx, fn _state -> composer_paste_count(ctx) == before + 1 end,
+      observe: [prompt_buffer(ctx)],
+      message: "expected the pasted text to become a collapsed paste"
+    )
+
+    :ok
+  end
+
   defp seed_draft_piece(ctx, dir, {:image, name}, _paste_draft?) do
     path = Path.join(dir, name)
     File.write!(path, fixture_png(name))
@@ -1410,6 +1425,12 @@ defmodule Minga.Test.Storyboard.Session do
     ui = EditorCase.editor_state(ctx).workspace.agent_ui
     text = MingaEditor.Agent.PromptBuffer.input_text(ui)
     length(MingaAgent.DraftImages.live_ids(ui.panel.draft_images, text))
+  end
+
+  @spec composer_paste_count(EditorCase.editor_ctx()) :: non_neg_integer()
+  defp composer_paste_count(ctx) do
+    ui = EditorCase.editor_state(ctx).workspace.agent_ui
+    length(ui.panel.pasted_blocks)
   end
 
   @spec seed_conversation_review(

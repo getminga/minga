@@ -86,7 +86,6 @@ defmodule MingaEditor.Frontend.Protocol do
   @op_editor_text_event Opcodes.editor_text_event()
   @op_text_presentation_state Opcodes.text_presentation_state()
 
-  alias Minga.Parser.StructuralNavResult
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.TerminalReport
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
@@ -140,7 +139,7 @@ defmodule MingaEditor.Frontend.Protocol do
   # ── Types ──
 
   @typedoc "Modifier flag bitmask."
-  @type modifiers :: non_neg_integer()
+  @type modifiers :: byte()
 
   @typedoc "Mouse button identifier."
   @type mouse_button ::
@@ -167,7 +166,7 @@ defmodule MingaEditor.Frontend.Protocol do
   instrumentation (ticket #2215). The BEAM echoes the latest processed sequence
   back on `commit_frame`. `0` means "no correlation".
   """
-  @type input_seq :: non_neg_integer()
+  @type input_seq :: 0..0xFFFFFFFF
 
   @typedoc "A decision from the native application termination prompt."
   @type application_quit_decision :: :save | :discard | :cancel
@@ -215,50 +214,24 @@ defmodule MingaEditor.Frontend.Protocol do
   @type input_event ::
           {:key_press, codepoint :: non_neg_integer(), modifiers(), input_seq()}
           | {:key_press, codepoint :: non_neg_integer(), modifiers(), input_seq(), pos_integer()}
-          | {:resize, width :: pos_integer(), height :: pos_integer()}
-          | {:resize, width :: pos_integer(), height :: pos_integer(), text_inset()}
-          | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
-             protocol_version :: non_neg_integer()}
-          | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
-             protocol_version :: non_neg_integer(), text_inset()}
-          | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
-             protocol_version :: non_neg_integer(), text_inset(), conn_epoch :: non_neg_integer()}
+          | {:resize, width :: 0..65_535, height :: 0..65_535}
+          | {:resize, width :: 0..65_535, height :: 0..65_535, text_inset()}
+          | {:ready, width :: 0..65_535, height :: 0..65_535, Capabilities.t(),
+             protocol_version :: 0..65_535}
+          | {:ready, width :: 0..65_535, height :: 0..65_535, Capabilities.t(),
+             protocol_version :: 0..65_535, text_inset()}
+          | {:ready, width :: 0..65_535, height :: 0..65_535, Capabilities.t(),
+             protocol_version :: 0..65_535, text_inset(), conn_epoch :: non_neg_integer()}
           | {:capabilities_updated, Capabilities.t()}
           | {:frontend_foreground, :foreground | :background}
           | {:terminal_report, TerminalReport.t()}
           | {:paste_event, text :: String.t()}
           | {:mouse_event, row :: integer(), col :: integer(), mouse_button(), modifiers(),
-             mouse_event_type(), click_count :: pos_integer()}
+             mouse_event_type(), click_count :: byte()}
           | {:editor_text_event, TextEvent.t()}
           | {:text_presentation_state, window_id :: non_neg_integer(),
              presentation_id :: non_neg_integer(), text_presentation_state()}
-          | {:highlight_line_spans, buffer_id :: non_neg_integer(), version :: non_neg_integer(),
-             Minga.Language.Highlight.LineSpans.lines()}
-          | {:highlight_names, buffer_id :: non_neg_integer(), [String.t()]}
-          | {:conceal_spans, buffer_id :: non_neg_integer(), version :: non_neg_integer(),
-             [conceal_span()]}
-          | {:grammar_loaded, success :: boolean(), name :: String.t()}
-          | {:injection_ranges, buffer_id :: non_neg_integer(),
-             [Minga.Language.Highlight.InjectionRange.t()]}
-          | {:language_at_response, request_id :: non_neg_integer(), language :: String.t()}
-          | {:fold_ranges, buffer_id :: non_neg_integer(), version :: non_neg_integer(),
-             [{start_line :: non_neg_integer(), end_line :: non_neg_integer()}]}
-          | {:indent_result, request_id :: non_neg_integer(), line :: non_neg_integer(),
-             indent_level :: integer()}
-          | {:indent_unavailable, request_id :: non_neg_integer()}
-          | {:textobject_result, request_id :: non_neg_integer(),
-             result ::
-               {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
-               | nil}
-          | {:node_info, request_id :: non_neg_integer(), StructuralNavResult.t() | nil}
-          | {:match_item_result, request_id :: non_neg_integer(),
-             result :: {non_neg_integer(), non_neg_integer()} | nil}
-          | {:textobject_target_result, request_id :: non_neg_integer(),
-             target :: {non_neg_integer(), non_neg_integer()} | nil}
-          | {:document_symbols_result, request_id :: non_neg_integer(),
-             [Minga.Language.Symbol.t()]}
-          | {:request_reparse, buffer_id :: non_neg_integer()}
-          | {:log_message, level :: String.t(), text :: String.t()}
+          | Minga.Parser.Protocol.shared_event()
           | {:gui_action, ProtocolGUI.gui_action()}
           | {:request_keyframe, last_good_frame_seq :: non_neg_integer(),
              generation :: non_neg_integer()}
@@ -269,8 +242,6 @@ defmodule MingaEditor.Frontend.Protocol do
           | {:window_ref_miss, generation :: non_neg_integer(), frame_seq :: non_neg_integer(),
              last_applied_frame_seq :: non_neg_integer(), window_id :: non_neg_integer()}
           | {:scroll_batch, ScrollBatch.t()}
-          | {:scroll_batch, window_id :: non_neg_integer(), delta :: integer(),
-             direction :: :down | :up}
           | {:horizontal_pan, window_id :: non_neg_integer(), delta :: integer(),
              input_seq :: pos_integer()}
           | {:input_barrier, input_seq :: pos_integer()}
@@ -597,47 +568,53 @@ defmodule MingaEditor.Frontend.Protocol do
 
   @type edit_delta :: Minga.Parser.Protocol.edit_delta()
 
-  @spec encode_edit_buffer(term(), term(), term()) :: term()
+  @spec encode_edit_buffer(non_neg_integer(), non_neg_integer(), [edit_delta()]) :: binary()
   def encode_edit_buffer(buffer_id, version, edits),
     do: Minga.Parser.Protocol.encode_edit_buffer(buffer_id, version, edits)
 
-  @spec encode_set_language(term(), term()) :: term()
+  @spec encode_set_language(non_neg_integer(), String.t()) :: binary()
   def encode_set_language(buffer_id, name),
     do: Minga.Parser.Protocol.encode_set_language(buffer_id, name)
 
-  @spec encode_parse_buffer(term(), term(), term()) :: term()
+  @spec encode_parse_buffer(non_neg_integer(), non_neg_integer(), String.t()) :: binary()
   def encode_parse_buffer(buffer_id, version, source),
     do: Minga.Parser.Protocol.encode_parse_buffer(buffer_id, version, source)
 
-  @spec encode_set_highlight_query(term(), term()) :: term()
+  @spec encode_set_highlight_query(non_neg_integer(), String.t()) :: binary()
   def encode_set_highlight_query(buffer_id, query),
     do: Minga.Parser.Protocol.encode_set_highlight_query(buffer_id, query)
 
-  @spec encode_set_injection_query(term(), term()) :: term()
+  @spec encode_set_injection_query(non_neg_integer(), String.t()) :: binary()
   def encode_set_injection_query(buffer_id, query),
     do: Minga.Parser.Protocol.encode_set_injection_query(buffer_id, query)
 
-  @spec encode_set_fold_query(term(), term()) :: term()
+  @spec encode_set_fold_query(non_neg_integer(), String.t()) :: binary()
   def encode_set_fold_query(buffer_id, query),
     do: Minga.Parser.Protocol.encode_set_fold_query(buffer_id, query)
 
-  @spec encode_set_indent_query(term(), term()) :: term()
+  @spec encode_set_indent_query(non_neg_integer(), String.t()) :: binary()
   def encode_set_indent_query(buffer_id, query),
     do: Minga.Parser.Protocol.encode_set_indent_query(buffer_id, query)
 
-  @spec encode_request_indent(term(), term(), term()) :: term()
+  @spec encode_request_indent(non_neg_integer(), non_neg_integer(), non_neg_integer()) :: binary()
   def encode_request_indent(buffer_id, request_id, line),
     do: Minga.Parser.Protocol.encode_request_indent(buffer_id, request_id, line)
 
-  @spec encode_set_textobject_query(term(), term()) :: term()
+  @spec encode_set_textobject_query(non_neg_integer(), String.t()) :: binary()
   def encode_set_textobject_query(buffer_id, query),
     do: Minga.Parser.Protocol.encode_set_textobject_query(buffer_id, query)
 
-  @spec encode_set_tags_query(term(), term()) :: term()
+  @spec encode_set_tags_query(non_neg_integer(), String.t()) :: binary()
   def encode_set_tags_query(buffer_id, query),
     do: Minga.Parser.Protocol.encode_set_tags_query(buffer_id, query)
 
-  @spec encode_request_textobject(term(), term(), term(), term(), term()) :: term()
+  @spec encode_request_textobject(
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          String.t()
+        ) :: binary()
   def encode_request_textobject(buffer_id, request_id, row, col, capture_name),
     do:
       Minga.Parser.Protocol.encode_request_textobject(
@@ -648,7 +625,12 @@ defmodule MingaEditor.Frontend.Protocol do
         capture_name
       )
 
-  @spec encode_request_match_item(term(), term(), term(), term()) :: term()
+  @spec encode_request_match_item(
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: binary()
   def encode_request_match_item(buffer_id, request_id, row, col),
     do: Minga.Parser.Protocol.encode_request_match_item(buffer_id, request_id, row, col)
 
@@ -663,17 +645,18 @@ defmodule MingaEditor.Frontend.Protocol do
     do:
       Minga.Parser.Protocol.encode_request_structural_nav(buffer_id, request_id, row, col, action)
 
-  @spec encode_load_grammar(term(), term()) :: term()
+  @spec encode_load_grammar(String.t(), String.t()) :: binary()
   def encode_load_grammar(name, path), do: Minga.Parser.Protocol.encode_load_grammar(name, path)
 
-  @spec encode_query_language_at(term(), term(), term()) :: term()
+  @spec encode_query_language_at(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          binary()
   def encode_query_language_at(buffer_id, request_id, byte_offset),
     do: Minga.Parser.Protocol.encode_query_language_at(buffer_id, request_id, byte_offset)
 
-  @spec encode_close_buffer(term()) :: term()
+  @spec encode_close_buffer(non_neg_integer()) :: binary()
   def encode_close_buffer(buffer_id), do: Minga.Parser.Protocol.encode_close_buffer(buffer_id)
 
-  # ── Decoding (Zig → BEAM) ──
+  # ── Decoding (native ports → BEAM) ──
 
   @doc "Decodes an input event from a binary payload."
   @spec decode_event(binary()) :: {:ok, input_event()} | {:error, :unknown_opcode | :malformed}

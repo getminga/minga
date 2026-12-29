@@ -6,7 +6,9 @@ use gtk::pango;
 use gtk4 as gtk;
 
 use super::columns::{Cluster, RowColumns};
-use super::source::{INLINE_OBJECT_IMAGE, Row, SpanStyle, attrs};
+use super::source::{
+    INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE, Row, SpanStyle, attrs, is_capsule_inline_object,
+};
 use crate::style::Rgb;
 
 /// Pango's empty glyph: draws nothing. Used for zero-width graphemes such as a tab, which the BEAM expands itself.
@@ -140,13 +142,38 @@ pub struct Decoration {
     pub ink: Ink,
 }
 
+/// Which icon and behaviour an inline object capsule carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapsuleKind {
+    Image,
+    Paste,
+}
+
+impl CapsuleKind {
+    pub fn from_wire(kind: u8) -> Option<CapsuleKind> {
+        match kind {
+            INLINE_OBJECT_IMAGE => Some(CapsuleKind::Image),
+            INLINE_OBJECT_PASTE => Some(CapsuleKind::Paste),
+            _ => None,
+        }
+    }
+}
+
 /// An inline object's capsule over its columns.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Capsule {
+    pub kind: CapsuleKind,
+    pub object_id: u32,
+    pub start_col: u16,
+    pub end_col: u16,
     pub x: f64,
     pub width: f64,
     /// The span background the BEAM tinted the object's cells with, or `None` for the resting tint.
     pub tint: Option<Rgb>,
+    /// The span foreground for the caption label, or `None` for the theme foreground.
+    pub fg: Option<Rgb>,
+    /// The shaped caption glyphs ("Image 1", "pasted 12 lines") positioned at their display columns so cursor, selection, hover and rest states can recolour them without reshaping.
+    pub caption_runs: Vec<GlyphRun>,
 }
 
 /// One row ready to draw in any theme.
@@ -189,7 +216,7 @@ impl RunStyle {
     }
 }
 
-/// The text of an image object's capsule, as columns inside the object: "Image 1" of "󰋩 [Image 1]" (`inlineObjectCaption` on macOS).
+/// The text of an inline object's capsule, as columns inside the object: "Image 1" of "󰋩 [Image 1]" or "pasted 12 lines" of "󰆏 [pasted 12 lines]" (`inlineObjectCaption` on macOS).
 fn caption_cols(label: &str, start_col: u32) -> Option<(u32, u32)> {
     let columns = RowColumns::new(label);
     let (open, close) = (label.find('[')?, label.rfind(']')?);
@@ -199,6 +226,28 @@ fn caption_cols(label: &str, start_col: u32) -> Option<(u32, u32)> {
             start_col + columns.col_at_byte(close as u32),
         )
     })
+}
+
+/// Subtracts half-open `exclusions` from `[start, end)` and yields the remaining non-empty column intervals.
+fn subtract_ranges(start: u32, end: u32, exclusions: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut intervals = vec![(start, end)];
+    for &(ex_start, ex_end) in exclusions {
+        let mut next = Vec::with_capacity(intervals.len());
+        for (a, b) in intervals {
+            if ex_end <= a || ex_start >= b {
+                next.push((a, b));
+            } else {
+                if ex_start > a {
+                    next.push((a, ex_start));
+                }
+                if ex_end < b {
+                    next.push((ex_end, b));
+                }
+            }
+        }
+        intervals = next;
+    }
+    intervals
 }
 
 /// The graphemes whose first column is in `start..end`. Clusters are in column order, so two binary searches find them, and a span costs the graphemes it covers rather than the whole row.
@@ -224,48 +273,92 @@ pub fn shape_row(
         ..ShapedRow::default()
     };
 
+    let capsule_ranges: Vec<(u32, u32)> = row
+        .inline_objects
+        .iter()
+        .filter(|o| is_capsule_inline_object(o.kind) && o.start_col < o.end_col)
+        .map(|o| (u32::from(o.start_col), u32::from(o.end_col)))
+        .collect();
+
     // Each grapheme's style, and whether an inline object hides it.
     let mut style_of: Vec<Option<RunStyle>> = vec![Some(RunStyle::PLAIN); clusters.len()];
-    let in_cols = |c: &Cluster, start: u32, end: u32| c.col >= start && c.col < end;
     for span in &row.spans {
         let (start, end) = (u32::from(span.start_col), u32::from(span.end_col));
         if let Some(bg) = span.bg {
-            shaped.backgrounds.push((
-                f64::from(start) * cw,
-                f64::from(end.saturating_sub(start)) * cw,
-                bg,
-            ));
+            if capsule_ranges.is_empty() {
+                if end > start {
+                    shaped.backgrounds.push((
+                        f64::from(start) * cw,
+                        f64::from(end - start) * cw,
+                        bg,
+                    ));
+                }
+            } else {
+                for (bg_start, bg_end) in subtract_ranges(start, end, &capsule_ranges) {
+                    if bg_end > bg_start {
+                        shaped.backgrounds.push((
+                            f64::from(bg_start) * cw,
+                            f64::from(bg_end - bg_start) * cw,
+                            bg,
+                        ));
+                    }
+                }
+            }
         }
         let style = RunStyle::of(span);
         for slot in &mut style_of[cluster_range(clusters, start, end)] {
             *slot = Some(style);
         }
     }
-    for object in row
-        .inline_objects
-        .iter()
-        .filter(|o| o.kind == INLINE_OBJECT_IMAGE)
-    {
+    for object in &row.inline_objects {
+        let Some(kind) = CapsuleKind::from_wire(object.kind) else {
+            continue;
+        };
         let (start, end) = (u32::from(object.start_col), u32::from(object.end_col));
         if end <= start {
             continue;
         }
-        let tint = row
+        let covering_span = row
             .spans
             .iter()
-            .find(|s| s.start_col <= object.start_col && s.end_col >= object.end_col)
-            .and_then(|s| s.bg);
+            .find(|s| s.start_col <= object.start_col && s.end_col >= object.end_col);
+        let tint = covering_span.and_then(|s| s.bg);
+        let fg = covering_span.and_then(|s| s.fg);
+        let mut caption_runs = Vec::new();
+        if let Some((cap_start, cap_end)) = caption_cols(&object.label, start) {
+            let cap_range = cluster_range(clusters, cap_start, cap_end);
+            if !cap_range.is_empty() {
+                let start_byte = clusters[cap_range.start].byte as usize;
+                let last = &clusters[cap_range.end - 1];
+                let end_byte = (last.byte + last.len) as usize;
+                let mut temp = ShapedRow::default();
+                shape_run(
+                    context,
+                    font,
+                    metrics,
+                    text,
+                    &columns,
+                    start_byte,
+                    end_byte,
+                    RunStyle::PLAIN,
+                    &mut temp,
+                );
+                caption_runs = temp.runs;
+            }
+        }
         shaped.capsules.push(Capsule {
+            kind,
+            object_id: object.object_id,
+            start_col: object.start_col,
+            end_col: object.end_col,
             x: f64::from(start) * cw,
             width: f64::from(end - start) * cw,
             tint,
+            fg,
+            caption_runs,
         });
-        let caption = caption_cols(&object.label, start);
-        let range = cluster_range(clusters, start, end);
-        for (c, slot) in clusters[range.clone()].iter().zip(&mut style_of[range]) {
-            if !caption.is_some_and(|(s, e)| in_cols(c, s, e)) {
-                *slot = None;
-            }
+        for slot in &mut style_of[cluster_range(clusters, start, end)] {
+            *slot = None;
         }
     }
 
@@ -446,9 +539,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_image_caption_sits_inside_its_brackets() {
+    fn an_image_or_paste_caption_sits_inside_its_brackets() {
         assert_eq!(caption_cols("󰋩 [Image 1]", 10), Some((13, 20)));
+        assert_eq!(caption_cols("󰆏 [pasted 12 lines]", 0), Some((3, 18)));
+        assert_eq!(caption_cols("󰆏 [pasted 1 line]", 0), Some((3, 16)));
         assert_eq!(caption_cols("plain", 0), None);
+    }
+
+    #[test]
+    fn subtract_ranges_omits_capsule_span_backgrounds() {
+        assert_eq!(subtract_ranges(0, 19, &[(0, 19)]), Vec::<(u32, u32)>::new());
+        assert_eq!(subtract_ranges(0, 25, &[(4, 15)]), vec![(0, 4), (15, 25)]);
+        assert_eq!(subtract_ranges(0, 10, &[]), vec![(0, 10)]);
+    }
+
+    #[test]
+    fn capsule_kind_decodes_image_and_paste_and_skips_unknown() {
+        assert_eq!(
+            CapsuleKind::from_wire(INLINE_OBJECT_IMAGE),
+            Some(CapsuleKind::Image)
+        );
+        assert_eq!(
+            CapsuleKind::from_wire(INLINE_OBJECT_PASTE),
+            Some(CapsuleKind::Paste)
+        );
+        assert_eq!(CapsuleKind::from_wire(0), None);
+        assert_eq!(CapsuleKind::from_wire(99), None);
     }
 
     #[test]

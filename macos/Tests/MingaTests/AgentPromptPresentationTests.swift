@@ -1099,17 +1099,70 @@ struct AgentPromptPresentationTests {
         let scale: CGFloat = 2
         let fontManager = FontManager(name: "Menlo", size: fontSize, scale: scale)
         let renderer = WindowContentRenderer(device: device, fontManager: fontManager, rasterizer: BitmapRasterizer())
-        let label = "󰋩 [Image 1]"
-        let row = GUIVisualRow(kind: .normal, rowId: 42, bufLine: 0, contentHash: 42, text: label, spans: [])
-        let ctLine = renderer.textLayout(row: RenderRow(row), windowId: 65_534, contentEpoch: 0)
-        let captionOffset = (label as NSString).range(of: "Image 1").location
-        let left = CTLineGetOffsetForStringIndex(ctLine, 0, nil)
-        let labelX = CTLineGetOffsetForStringIndex(ctLine, captionOffset, nil)
-        let iconLeft = left + Spacing.xs
-        let iconSlotWidth = labelX - iconLeft - Spacing.hairline
-        #expect(iconSlotWidth >= 10,
-                "Expected icon slot >= 10 pt at editor \(fontSize) pt, got \(iconSlotWidth) pt (labelX=\(labelX))")
-        #expect(iconLeft + iconSlotWidth < labelX)
+        for (label, caption) in [("󰋩 [Image 1]", "Image 1"), ("󰆏 [pasted 12 lines]", "pasted 12 lines")] {
+            let row = GUIVisualRow(kind: .normal, rowId: 42, bufLine: 0, contentHash: 42, text: label, spans: [])
+            let ctLine = renderer.textLayout(row: RenderRow(row), windowId: 65_534, contentEpoch: 0)
+            let extracted = CoreTextMetalRenderer.inlineObjectCaption(label)
+            #expect(extracted.text == caption)
+            let captionOffset = (label as NSString).range(of: caption).location
+            #expect(extracted.utf16Offset == captionOffset)
+            let left = CTLineGetOffsetForStringIndex(ctLine, 0, nil)
+            let labelX = CTLineGetOffsetForStringIndex(ctLine, captionOffset, nil)
+            let iconLeft = left + Spacing.xs
+            let iconSlotWidth = labelX - iconLeft - Spacing.hairline
+            #expect(iconSlotWidth >= 10,
+                    "Expected icon slot >= 10 pt at editor \(fontSize) pt for \(label), got \(iconSlotWidth) pt (labelX=\(labelX))")
+            #expect(iconLeft + iconSlotWidth < labelX)
+        }
+    }
+
+    @Test("Collapsed paste capsules decode kind 2, render paste icons, and never expose image remove hit targets")
+    func collapsedPasteCapsuleBehavior() throws {
+        #expect(GUIInlineObject.Kind(rawValue: 1) == .image)
+        #expect(GUIInlineObject.Kind(rawValue: 2) == .paste)
+        #expect(GUIInlineObject.Kind(rawValue: 99) == nil)
+
+        let edge = EditorTextTarget(windowID: 65_534, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
+        let rect = CGRect(x: 10, y: 20, width: 120, height: 14)
+        let iconRect = CGRect(x: 14, y: 20, width: 16, height: 14)
+        let imageObj = PresentedEditorGeometry.InlineObject(
+            windowID: 65_534, objectID: 1, kind: .image, rect: rect, iconRect: iconRect,
+            start: edge, end: edge, label: "Image 1", accessibilityLabel: "Image 1"
+        )
+        let pasteObj = PresentedEditorGeometry.InlineObject(
+            windowID: 65_534, objectID: 0x10000, kind: .paste, rect: rect, iconRect: iconRect,
+            start: edge, end: edge, label: "pasted 12 lines", accessibilityLabel: "Pasted 12 lines"
+        )
+        let onIcon = CGPoint(x: 20, y: 27)
+        let onBody = CGPoint(x: 80, y: 27)
+        #expect(imageObj.part(at: onIcon) == .remove)
+        #expect(imageObj.part(at: onBody) == .body)
+        #expect(pasteObj.part(at: onIcon) == .body)
+        #expect(pasteObj.part(at: onBody) == .body)
+
+        let pasteElement = EditorInlineObjectAccessibilityElement(objectID: 0x10000, kind: .paste) { _ in
+            Issue.record("paste capsule accessibility element must not emit inlineObjectAction")
+        }
+        #expect(pasteElement.accessibilityRole() == .staticText)
+        #expect((pasteElement.accessibilityCustomActions() ?? []).isEmpty)
+        #expect(!pasteElement.accessibilityPerformPress())
+
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let fontManager = FontManager(name: "Menlo", size: 13, scale: 2)
+        let renderer = WindowContentRenderer(device: device, fontManager: fontManager, rasterizer: BitmapRasterizer())
+        let atlas = LineTextureAtlas(device: device, slotHeight: renderer.linePixelHeight)
+        _ = atlas.ensureCapacity(maxSlots: 8, width: 256)
+        atlas.beginFrame()
+        var metrics = FrameMetrics()
+        var slots: Set<Int> = []
+        for icon: WindowContentRenderer.InlineObjectIcon in [.paste, .pasteOnCursor, .pasteHighlighted] {
+            let entry = renderer.renderInlineObjectIcon(
+                icon, ink: 0xC6D0F5, backdrop: 0x303446, width: 32, windowId: 65_534, atlas: atlas, metrics: &metrics
+            )
+            let unwrapped = try #require(entry)
+            slots.insert(unwrapped.slotIndex)
+        }
+        #expect(slots.count == 3)
     }
 
     func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {

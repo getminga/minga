@@ -14,6 +14,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   alias Minga.Core.WidthOracle
   alias Minga.Core.WidthOracle.Monospace
   alias Minga.Core.WrapMap
+  alias Minga.RenderModel.Window.InlineObject
   alias MingaAgent.DraftImages
   alias MingaEditor.Agent.PromptViewport
   alias MingaEditor.Agent.UIState
@@ -22,12 +23,13 @@ defmodule MingaEditor.Agent.View.PromptProjection do
 
   @type position :: PromptViewport.position()
 
-  @typedoc "An inline object drawn in place of a marker, in display columns of the composed logical line."
+  @typedoc "An inline object drawn in place of a marker or collapsed paste, in display columns of the composed logical line."
   @type inline_object :: %{
+          kind: InlineObject.kind(),
           source_col: non_neg_integer(),
           start_col: non_neg_integer(),
           end_col: non_neg_integer(),
-          object_id: DraftImages.object_id(),
+          object_id: non_neg_integer(),
           label: String.t(),
           accessibility_label: String.t()
         }
@@ -44,6 +46,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
         }
   # The composer grows with a multi-line draft to about ten lines, then scrolls inside itself.
   @max_visible_rows 10
+  # Paste ids start above DraftImages' 0xFFFD cap so paste and image capsules never share an atlas or hover identity.
+  @paste_object_id_base 0x10000
 
   @enforce_keys [
     :buffer,
@@ -167,10 +171,88 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     {row.logical_line, row.visual_index}
   end
 
+  @doc """
+  Snaps an interior byte offset on a collapsed paste line to `0` (`:start`) or `byte_size(source)` (`:end`).
+
+  Leaves non-paste lines and offsets at or past the end of the placeholder unchanged.
+  """
+  @spec snap_paste_byte(String.t(), non_neg_integer(), :start | :end) :: non_neg_integer()
+  def snap_paste_byte(source, byte, side \\ :start)
+
+  def snap_paste_byte(source, byte, side)
+      when is_binary(source) and is_integer(byte) and byte >= 0 and side in [:start, :end] do
+    if UIState.paste_block_index(source) != nil and byte < byte_size(source) do
+      if side == :start, do: 0, else: byte_size(source)
+    else
+      byte
+    end
+  end
+
+  @doc """
+  Widens a characterwise selection `{anchor, cursor}` across any collapsed paste placeholder touched by either end.
+
+  Returns ordered inclusive `{from, to}` positions for both selection highlighting and Visual commands.
+  """
+  @spec characterwise_selection_bounds([String.t()], position(), position()) ::
+          {position(), position()}
+  def characterwise_selection_bounds(lines, anchor, cursor) do
+    {from, to} = if anchor <= cursor, do: {anchor, cursor}, else: {cursor, anchor}
+
+    snap_characterwise_endpoints(
+      from,
+      Enum.at(lines, elem(from, 0), ""),
+      to,
+      Enum.at(lines, elem(to, 0), "")
+    )
+  end
+
+  @doc """
+  Resolves characterwise `{anchor, cursor}` against a prompt buffer, widening touched collapsed paste placeholders.
+  """
+  @spec buffer_characterwise_selection_bounds(pid(), position(), position()) ::
+          {position(), position()}
+  def buffer_characterwise_selection_bounds(buffer, anchor, cursor) when is_pid(buffer) do
+    {{from_line, _} = from, {to_line, _} = to} =
+      if anchor <= cursor, do: {anchor, cursor}, else: {cursor, anchor}
+
+    from_source = buffer_line(buffer, from_line)
+    to_source = if to_line == from_line, do: from_source, else: buffer_line(buffer, to_line)
+    snap_characterwise_endpoints(from, from_source, to, to_source)
+  end
+
+  @spec buffer_line(pid(), non_neg_integer()) :: String.t()
+  defp buffer_line(buffer, line) do
+    case Buffer.lines(buffer, line, 1) do
+      [text] -> text
+      _ -> ""
+    end
+  end
+
+  @spec snap_characterwise_endpoints(position(), String.t(), position(), String.t()) ::
+          {position(), position()}
+  defp snap_characterwise_endpoints(
+         {from_line, from_byte},
+         from_source,
+         {to_line, to_byte},
+         to_source
+       ) do
+    snapped_from = {from_line, snap_paste_byte(from_source, from_byte, :start)}
+    snapped_end = snap_paste_byte(to_source, to_byte, :end)
+
+    snapped_to =
+      if snapped_end > to_byte,
+        do: {to_line, snapped_end - 1},
+        else: {to_line, to_byte}
+
+    {snapped_from, snapped_to}
+  end
+
   @spec position(t(), position()) :: {non_neg_integer(), non_neg_integer()}
   def position(%__MODULE__{} = projection, {line, byte}) do
     {[%{offset_map: offset_map} | _] = line_rows, index} =
       rows_from_line(projection.rows, line, 0)
+
+    byte = snap_paste_byte(offset_map.source_text, byte)
 
     composed = SourceOffsetMap.source_to_composed_utf16(offset_map, byte, :start)
     {row, index} = row_at_composed_utf16(line_rows, line, composed, index)
@@ -247,7 +329,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
 
       index ->
         count = UIState.paste_block_line_count(panel.pasted_blocks, index)
-        text = "󰆏 [pasted #{Plural.count(count, "line", "lines")}]"
+        count_label = Plural.count(count, "line", "lines")
+        text = "󰆏 [pasted #{count_label}]"
 
         {_id, decorations} =
           Decorations.add_conceal(
@@ -257,8 +340,30 @@ defmodule MingaEditor.Agent.View.PromptProjection do
             replacement: text
           )
 
-        {text, SourceOffsetMap.new(source, text, decorations, line), true, [], []}
+        {objects, unbreakable} =
+          if stored_paste_block?(panel.pasted_blocks, index) do
+            object = %{
+              kind: :paste,
+              source_col: 0,
+              start_col: 0,
+              end_col: Unicode.display_width(text),
+              object_id: @paste_object_id_base + index,
+              label: text,
+              accessibility_label: "Pasted #{count_label}"
+            }
+
+            {[object], [{0, byte_size(text)}]}
+          else
+            {[], []}
+          end
+
+        {text, SourceOffsetMap.new(source, text, decorations, line), true, objects, unbreakable}
     end
+  end
+
+  @spec stored_paste_block?([Panel.paste_block()], non_neg_integer()) :: boolean()
+  defp stored_paste_block?(blocks, index) when is_list(blocks) and is_integer(index) do
+    @paste_object_id_base + index <= 0xFFFFFFFF and Enum.at(blocks, index) != nil
   end
 
   # A marker character is concealed behind its label, so cursor placement and click
@@ -332,6 +437,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
       if object,
         do: [
           %{
+            kind: :image,
             source_col: acc.source_col,
             start_col: acc.col,
             end_col: acc.col + width,
@@ -375,10 +481,11 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           WidthOracle.t()
         ) :: WrapMap.wrap_entry()
   defp insertion_row(rows, text, columns, oracle) do
-    last = List.last(rows)
+    [last | _] = reversed = Enum.reverse(rows)
 
     if byte_size(text) > 0 and WidthOracle.display_width(oracle, last.text) >= columns do
-      rows ++ [%{text: "", source_text: "", byte_offset: byte_size(text), indent_width: 0}]
+      eof = %{text: "", source_text: "", byte_offset: byte_size(text), indent_width: 0}
+      Enum.reverse([eof | reversed])
     else
       rows
     end

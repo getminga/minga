@@ -11,9 +11,11 @@ use super::accessible::{AccessibleModel, changed_middle, ordered};
 use super::authorship::{AuthorMark, AuthorRole};
 use super::cache::{RowCache, RowKey};
 use super::motion::{Blink, CaretMotion, CaretPoint};
-use super::paint::{self, Twist, TwistInk, rect, rgba, rgba_alpha};
-use super::source::{EditorSource, EmptySource, FoldMark, SelectionKind, Sign, annotation_kind};
-use super::text::{CellMetrics, FontSpec, ShapedRow, shape_label, shape_row};
+use super::paint::{self, CapsuleState, Twist, TwistInk, rect, rgba, rgba_alpha};
+use super::source::{
+    EditorSource, EmptySource, FoldMark, Selection, SelectionKind, Sign, annotation_kind,
+};
+use super::text::{CapsuleKind, CellMetrics, FontSpec, ShapedRow, shape_label, shape_row};
 use super::theme::EditorTheme;
 use super::{
     GridSize, OwedRelease, PointerArea, PointerCell, PointerEvent, Preedit, ReleaseLedger,
@@ -60,6 +62,8 @@ struct Presented {
     scroll_left: u16,
     metrics: Option<CellMetrics>,
     chip: Option<(graphene::Rect, String)>,
+    /// Inline object capsules drawn in the last frame, in widget coordinates, for hover hit testing.
+    capsules: Vec<(usize, u32, graphene::Rect)>,
     /// The caret's row and the column it was drawn at, after the end-of-row clamp.
     caret: Option<(usize, u16)>,
 }
@@ -89,6 +93,10 @@ pub(super) struct State {
     releases: ReleaseLedger,
     /// The inline image icon, looked up once per font size and scale.
     icon: Option<gtk::IconPaintable>,
+    /// The collapsed paste icon, looked up once per font size and scale.
+    paste_icon: Option<gtk::IconPaintable>,
+    /// The inline object capsule currently under the pointer: `(presented_row, object_id)`.
+    hovered_capsule: Option<(usize, u32)>,
     grid: Option<GridSize>,
     presented: Presented,
     accessible: AccessibleModel,
@@ -121,6 +129,8 @@ impl Default for State {
             preedit: None,
             releases: ReleaseLedger::default(),
             icon: None,
+            paste_icon: None,
+            hovered_capsule: None,
             grid: None,
             presented: Presented::default(),
             accessible: AccessibleModel::default(),
@@ -489,6 +499,7 @@ impl EditorView {
             state.metrics = Some(CellMetrics::measure(&context, &state.font));
             state.scale = self.scale_factor();
             state.icon = None;
+            state.paste_icon = None;
             state.shaped.clear();
             state.nodes.clear();
             state.gutter_nodes.clear();
@@ -710,6 +721,47 @@ impl EditorView {
             glib::Propagation::Stop
         });
         self.add_controller(scroll);
+
+        let motion = gtk::EventControllerMotion::new();
+        let weak = self.downgrade();
+        motion.connect_motion(move |_, x, y| {
+            if let Some(view) = weak.upgrade() {
+                view.update_capsule_hover(Some((x, y)));
+            }
+        });
+        let weak = self.downgrade();
+        motion.connect_leave(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.update_capsule_hover(None);
+            }
+        });
+        self.add_controller(motion);
+    }
+
+    fn update_capsule_hover(&self, point: Option<(f64, f64)>) {
+        let next = point.and_then(|(x, y)| {
+            let state = self.state();
+            let p = graphene::Point::new(x as f32, y as f32);
+            state
+                .presented
+                .capsules
+                .iter()
+                .rev()
+                .find(|(_, _, bounds)| bounds.contains_point(&p))
+                .map(|&(row, id, _)| (row, id))
+        });
+        let changed = {
+            let mut state = self.state_mut();
+            if state.hovered_capsule == next {
+                false
+            } else {
+                state.hovered_capsule = next;
+                true
+            }
+        };
+        if changed {
+            self.queue_draw();
+        }
     }
 
     #[cfg(feature = "visible-response")]
@@ -887,6 +939,7 @@ impl EditorView {
         // The caret: where the committed caret is, gliding there when it moved.
         let caret = source.caret().filter(|c| c.row < count);
         let mut resolved_caret = None;
+        let mut block_cursor_fills_capsule = false;
         let target = caret.map(|c| {
             let mut col = c.col;
             // A block caret past the end of a row covers the last character, not the empty cell after it (`resolvedSemanticCursorCol`).
@@ -894,16 +947,18 @@ impl EditorView {
             if c.shape == CursorShape::Block
                 && let Some(identity) = source.row_identity(c.row)
             {
-                let width_cols = state
-                    .shaped
-                    .get_or_build(row_key(epoch, identity), || {
-                        let row = source.row(c.row).expect("a row the source just named");
-                        Rc::new(shape_row(&context, &font, &metrics, &row))
-                    })
-                    .width_cols;
+                let shaped = state.shaped.get_or_build(row_key(epoch, identity), || {
+                    let row = source.row(c.row).expect("a row the source just named");
+                    Rc::new(shape_row(&context, &font, &metrics, &row))
+                });
+                let width_cols = shaped.width_cols;
                 if width_cols > 0 && u32::from(col) >= width_cols {
                     col = (width_cols - 1) as u16;
                 }
+                block_cursor_fills_capsule = shaped
+                    .capsules
+                    .iter()
+                    .any(|cap| col >= cap.start_col && col < cap.end_col);
             }
             resolved_caret = Some((c.row, col));
             let point = CaretPoint {
@@ -925,10 +980,15 @@ impl EditorView {
         if let Some((x, y, CursorShape::Block)) = caret_rect
             && blink_on
             && !lost_focus
+            && !block_cursor_fills_capsule
         {
             snapshot.append_color(&rgba(theme.caret), &rect(x, y, snap(cw), snap(pitch)));
         }
 
+        let selection = source.selection();
+        let hovered_capsule = state.hovered_capsule;
+        let (capsule_y_off, capsule_h) = paint::capsule_vertical_bounds(&metrics);
+        let mut presented_capsules = Vec::new();
         snapshot.save();
         snapshot.translate(&graphene::Point::new(origin_x as f32, 0.0));
         for index in first..last {
@@ -949,21 +1009,63 @@ impl EditorView {
                 snapshot.append_node(&node);
                 snapshot.restore();
             }
-            // An image object's icon slot: the two cells after the capsule's leading padding cell, the photo symbol at 72% of the font size in the muted ink (`CoreTextMetalRenderer+InlineObjects.swift`, `WindowContentRenderer.renderInlineObjectIcon`).
+            // Inline object capsules (image markers and collapsed pastes): pill, 2-cell icon slot, and caption in their active state (cursor, Visual selection, hover, or rest).
             for capsule in &shaped.capsules {
+                let on_cursor = !lost_focus
+                    && blink_on
+                    && caret.is_some_and(|c| c.shape == CursorShape::Block)
+                    && resolved_caret.is_some_and(|(r, col)| {
+                        r == index && col >= capsule.start_col && col < capsule.end_col
+                    });
+                let selected = !on_cursor
+                    && selection_covers_capsule(
+                        selection,
+                        index,
+                        capsule.start_col,
+                        capsule.end_col,
+                    );
+                let hovered =
+                    !on_cursor && !selected && hovered_capsule == Some((index, capsule.object_id));
+                let capsule_state = if on_cursor {
+                    CapsuleState::Cursor
+                } else if selected {
+                    CapsuleState::Selected
+                } else if hovered {
+                    CapsuleState::Hover
+                } else {
+                    CapsuleState::Rest
+                };
                 let size = (font.size_px * 0.72).round();
-                let icon = state
-                    .icon
-                    .get_or_insert_with(|| self.photo_icon(size))
-                    .clone();
-                let slot_x = capsule.x + cw;
-                snapshot.save();
-                snapshot.translate(&graphene::Point::new(
-                    (slot_x + (2.0 * cw - size) / 2.0) as f32,
-                    (row_y(index) + (pitch - size) / 2.0) as f32,
+                let icon = match capsule.kind {
+                    CapsuleKind::Image => state
+                        .icon
+                        .get_or_insert_with(|| self.photo_icon(size))
+                        .clone(),
+                    CapsuleKind::Paste => state
+                        .paste_icon
+                        .get_or_insert_with(|| self.paste_icon(size))
+                        .clone(),
+                };
+                paint::draw_capsule(
+                    snapshot,
+                    capsule,
+                    capsule_state,
+                    &theme,
+                    &metrics,
+                    row_y(index),
+                    &icon,
+                    size,
+                );
+                presented_capsules.push((
+                    index,
+                    capsule.object_id,
+                    rect(
+                        origin_x + capsule.x,
+                        row_y(index) + capsule_y_off,
+                        capsule.width,
+                        capsule_h,
+                    ),
                 ));
-                icon.snapshot_symbolic(snapshot, size, size, &[rgba(theme.gutter)]);
-                snapshot.restore();
             }
         }
         snapshot.restore();
@@ -1295,8 +1397,18 @@ impl EditorView {
             scroll_left,
             metrics: Some(metrics),
             chip,
+            capsules: presented_capsules,
             caret: resolved_caret,
         };
+        if let Some(hover) = state.hovered_capsule
+            && !state
+                .presented
+                .capsules
+                .iter()
+                .any(|&(row, id, _)| (row, id) == hover)
+        {
+            state.hovered_capsule = None;
+        }
 
         // The accessible text follows what was presented.
         let accessible_key = (state.source_generation, first, last);
@@ -1513,6 +1625,19 @@ impl EditorView {
         )
     }
 
+    /// The desktop's paste icon in its symbolic form, which recolours to the ink it is given.
+    fn paste_icon(&self, size: f64) -> gtk::IconPaintable {
+        let theme = gtk::IconTheme::for_display(&self.display());
+        theme.lookup_icon(
+            "edit-paste-symbolic",
+            &[],
+            size as i32,
+            self.scale_factor(),
+            self.direction(),
+            gtk::IconLookupFlags::FORCE_SYMBOLIC,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn append_label(
         &self,
@@ -1535,6 +1660,33 @@ impl EditorView {
             snapshot.restore();
         }
     }
+}
+
+/// Whether `selection` touches any column of `[start_col, end_col)` on presented `row`, matching `CoreTextMetalRenderer.selectionCovers` on macOS.
+fn selection_covers_capsule(
+    selection: Option<Selection>,
+    row: usize,
+    start_col: u16,
+    end_col: u16,
+) -> bool {
+    let Some(selection) = selection else {
+        return false;
+    };
+    if row < selection.start_row || row > selection.end_row {
+        return false;
+    }
+    let bounded = selection.kind == SelectionKind::Block;
+    let low = if bounded || (selection.kind == SelectionKind::Char && row == selection.start_row) {
+        u32::from(selection.start_col)
+    } else {
+        0
+    };
+    let high = if bounded || (selection.kind == SelectionKind::Char && row == selection.end_row) {
+        u32::from(selection.end_col)
+    } else {
+        u32::MAX
+    };
+    u32::from(start_col) < high && u32::from(end_col) > low
 }
 
 fn row_key(content_epoch: u32, (row_id, content_hash): (u64, u32)) -> RowKey {
@@ -1588,4 +1740,44 @@ fn draw_preedit(
         &rgba(theme.caret),
         &rect(x + cursor_x, y, 1.0, metrics.pitch),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_covers_capsule_matches_char_line_and_block_modes() {
+        let char_sel = Some(Selection {
+            kind: SelectionKind::Char,
+            start_row: 1,
+            start_col: 0,
+            end_row: 1,
+            end_col: 19,
+        });
+        assert!(selection_covers_capsule(char_sel, 1, 0, 19));
+        assert!(!selection_covers_capsule(char_sel, 0, 0, 19));
+        assert!(!selection_covers_capsule(char_sel, 1, 19, 25));
+
+        let line_sel = Some(Selection {
+            kind: SelectionKind::Line,
+            start_row: 0,
+            start_col: 5,
+            end_row: 2,
+            end_col: 2,
+        });
+        assert!(selection_covers_capsule(line_sel, 1, 0, 19));
+        assert!(selection_covers_capsule(line_sel, 2, 10, 19));
+
+        let block_sel = Some(Selection {
+            kind: SelectionKind::Block,
+            start_row: 0,
+            start_col: 4,
+            end_row: 2,
+            end_col: 10,
+        });
+        assert!(selection_covers_capsule(block_sel, 1, 0, 19));
+        assert!(!selection_covers_capsule(block_sel, 1, 10, 19));
+        assert!(!selection_covers_capsule(None, 1, 0, 19));
+    }
 }

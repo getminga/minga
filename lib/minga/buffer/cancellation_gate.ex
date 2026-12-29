@@ -688,69 +688,78 @@ defmodule Minga.Buffer.CancellationGate do
 
   defp current_file_identity(_remote), do: nil
 
-  @doc "Synchronizes ETS turn-gate entries for a session's active turn target transition."
-  @spec sync_turn(pid(), String.t(), turn_target() | nil, turn_target() | nil) ::
-          :atomics.atomics_ref() | nil
-  def sync_turn(session_pid, session_id, prev_target, next_target)
-      when is_pid(session_pid) and is_binary(session_id) do
-    init()
+  @doc "Synchronizes the gate with the Session's new stop target."
+  @spec sync_turn(pid(), String.t(), turn_target() | nil) :: :atomics.atomics_ref() | nil
+  def sync_turn(pid, id, {id, _} = target), do: ensure_turn_gate(pid, id, target)
 
-    case next_target do
-      {^session_id, _request_id} = target ->
-        ensure_turn_gate(session_pid, session_id, target)
+  def sync_turn(pid, id, nil) when is_pid(pid) and is_binary(id) do
+    # Completion can clear active_request before announcing idle. The owner index still names the actual turn.
+    case session_turn_entry(pid) do
+      {{^id, _}, gate} = entry ->
+        # Stop must fence late writes until this owner exits or publishes its next turn.
+        unless cancelled_ref?(gate), do: forget_turn(pid, entry)
 
-      nil ->
-        clear_inactive_turn(session_pid, session_id, prev_target)
-        nil
+      _ ->
+        :ok
     end
+
+    nil
   end
 
   @doc "Ensures and returns the `:atomics` stop gate for an active `{session_id, request_id}` turn."
   @spec ensure_turn_gate(pid(), String.t(), turn_target()) :: :atomics.atomics_ref()
-  def ensure_turn_gate(session_pid, session_id, {session_id, _request_id} = target)
-      when is_pid(session_pid) and is_binary(session_id) do
+  def ensure_turn_gate(pid, id, {id, _} = target) when is_pid(pid) and is_binary(id) do
     init()
 
-    gate =
-      case :ets.lookup(@turn_table, {:turn, target}) do
-        [{{:turn, ^target}, existing}] ->
-          existing
+    case session_turn_entry(pid) do
+      {^target, gate} ->
+        gate
 
-        [] ->
-          fresh = :atomics.new(1, [])
+      previous ->
+        # Keep a stopped turn's task and owner fenced until the insert replaces both indexes.
+        case previous do
+          {{^id, _} = old_target, old_gate} ->
+            :ets.delete_object(@turn_table, {{:turn, old_target}, old_gate})
 
-          if :ets.insert_new(@turn_table, {{:turn, target}, fresh}) do
-            fresh
-          else
-            [{{:turn, ^target}, existing}] = :ets.lookup(@turn_table, {:turn, target})
-            existing
-          end
-      end
+          nil ->
+            :ok
 
-    :ets.insert(@turn_table, {{:session_pid, session_pid}, {target, gate}})
-    :ets.insert(@turn_table, {{:task_turn, session_id}, {target, gate}})
-    gate
+          other_session ->
+            forget_turn(pid, other_session)
+        end
+
+        # Only the Session publishes its turn. A kill must never leave a turn without an owner index.
+        gate = :atomics.new(1, [])
+
+        :ets.insert(@turn_table, [
+          {{:turn, target}, gate},
+          {{:session_pid, pid}, {target, gate}},
+          {{:task_turn, id}, {target, gate}}
+        ])
+
+        gate
+    end
   end
 
-  @doc "Removes a terminating session's ETS turn-gate entries."
-  @spec retire_session(pid(), String.t(), turn_target() | nil) :: :ok
-  def retire_session(session_pid, session_id, active_target)
-      when is_pid(session_pid) and is_binary(session_id) do
-    if :ets.whereis(@turn_table) != :undefined do
-      :ets.delete(@turn_table, {:session_pid, session_pid})
+  @doc "Cancels the owner's outstanding writes on conversation replacement, termination or monitored death."
+  @spec retire_session(pid()) :: :ok
+  def retire_session(pid) when is_pid(pid) do
+    case session_turn_entry(pid) do
+      {_, gate} = entry ->
+        :atomics.put(gate, 1, 1)
+        forget_turn(pid, entry)
 
-      case :ets.lookup(@turn_table, {:task_turn, session_id}) do
-        [{{:task_turn, ^session_id}, {target, _gate}}] ->
-          :ets.delete(@turn_table, {:task_turn, session_id})
-          :ets.delete(@turn_table, {:turn, target})
-
-        [] ->
-          :ok
-      end
-
-      if active_target, do: :ets.delete(@turn_table, {:turn, active_target})
+      nil ->
+        :ok
     end
+  end
 
+  @spec forget_turn(pid(), {turn_target(), :atomics.atomics_ref()}) :: :ok
+  defp forget_turn(pid, {{id, _} = target, gate} = entry) do
+    # Keep the owner index until last so the monitor can finish interrupted cleanup.
+    :ets.delete_object(@turn_table, {{:turn, target}, gate})
+    :ets.delete_object(@turn_table, {{:task_turn, id}, entry})
+    :ets.delete_object(@turn_table, {{:session_pid, pid}, entry})
     :ok
   end
 
@@ -928,43 +937,6 @@ defmodule Minga.Buffer.CancellationGate do
 
     cancelled_ref?(Map.get(wait, :turn_gate)) or
       check_mutation(buffer, wait.source, admission) != :ok
-  end
-
-  @spec clear_inactive_turn(pid(), String.t(), turn_target() | nil) :: :ok
-  defp clear_inactive_turn(session_pid, session_id, prev_target) do
-    :ets.delete(@turn_table, {:session_pid, session_pid})
-    clear_turn_target(session_id, prev_target)
-  end
-
-  @spec clear_turn_target(String.t(), turn_target() | nil) :: :ok
-  defp clear_turn_target(_session_id, nil), do: :ok
-
-  defp clear_turn_target(session_id, prev_target) do
-    case :ets.lookup(@turn_table, {:turn, prev_target}) do
-      [{{:turn, ^prev_target}, gate}] ->
-        if :atomics.get(gate, 1) == 0 do
-          :ets.delete(@turn_table, {:turn, prev_target})
-          delete_matching_task_turn(session_id, prev_target)
-        end
-
-      [] ->
-        delete_matching_task_turn(session_id, prev_target)
-    end
-
-    :ok
-  end
-
-  @spec delete_matching_task_turn(String.t(), turn_target()) :: :ok
-  defp delete_matching_task_turn(session_id, target) do
-    case :ets.lookup(@turn_table, {:task_turn, session_id}) do
-      [{{:task_turn, ^session_id}, {^target, _gate}}] ->
-        :ets.delete(@turn_table, {:task_turn, session_id})
-
-      _ ->
-        :ok
-    end
-
-    :ok
   end
 
   @spec session_cancelled_or_rejected?(pid(), pid(), String.t() | nil) :: boolean()

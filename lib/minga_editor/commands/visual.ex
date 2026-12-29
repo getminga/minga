@@ -8,6 +8,7 @@ defmodule MingaEditor.Commands.Visual do
 
   alias Minga.Buffer
   alias Minga.Buffer.Document
+  alias MingaEditor.Agent.View.PromptProjection
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.Input.ParserQuery
   alias MingaEditor.State, as: EditorState
@@ -171,8 +172,9 @@ defmodule MingaEditor.Commands.Visual do
       end
 
     action = if command == :change_visual_selection, do: :change, else: :delete
+    anchor = prepare_selection_anchor(state, buf, kind, ms.visual_anchor)
 
-    case Buffer.cut_selection(buf, kind, ms.visual_anchor, action) do
+    case Buffer.cut_selection(buf, kind, anchor, action) do
       {:ok, text} when command == :cmd_cut ->
         state = Helpers.put_register_and_sync(state, text, :delete, register_type)
         %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
@@ -196,32 +198,23 @@ defmodule MingaEditor.Commands.Visual do
     visual_type = ms.visual_type
     cursor = Buffer.cursor(buf)
 
-    {yanked, reg_type} =
+    {yanked, reg_type, flash_start, flash_end} =
       case visual_type do
         :char ->
-          {Buffer.text_between_inclusive(buf, anchor, cursor), :charwise}
+          {from, to} = resolve_charwise_selection(state, buf, anchor, cursor)
+          {Buffer.text_between_inclusive(buf, from, to), :charwise, from, to}
 
         :line ->
           {anchor_line, _} = anchor
           {cursor_line, _} = cursor
           start_line = min(anchor_line, cursor_line)
           end_line = max(anchor_line, cursor_line)
-          {Buffer.linewise_register_text(buf, start_line, end_line), :linewise}
+
+          {Buffer.linewise_register_text(buf, start_line, end_line), :linewise, {start_line, 0},
+           {end_line, 0}}
       end
 
     state = put_register(state, yanked, :yank, reg_type)
-
-    {flash_start, flash_end} =
-      case visual_type do
-        :char ->
-          Helpers.sort_positions(anchor, cursor)
-
-        :line ->
-          {anchor_line, _} = anchor
-          {cursor_line, _} = cursor
-          {{min(anchor_line, cursor_line), 0}, {max(anchor_line, cursor_line), 0}}
-      end
-
     Helpers.maybe_start_yank_flash(state, buf, flash_start, flash_end, reg_type)
   end
 
@@ -231,8 +224,9 @@ defmodule MingaEditor.Commands.Visual do
         %VisualState{} = ms
       ) do
     kind = if ms.visual_type == :line, do: :linewise, else: :characterwise
+    anchor = prepare_selection_anchor(state, buf, kind, ms.visual_anchor)
 
-    case Buffer.wrap_selection(buf, kind, ms.visual_anchor, open, close) do
+    case Buffer.wrap_selection(buf, kind, anchor, open, close) do
       :ok ->
         state
 
@@ -240,6 +234,56 @@ defmodule MingaEditor.Commands.Visual do
         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
     end
   end
+
+  @doc """
+  Resolves ordered inclusive `{from, to}` bounds for a characterwise selection.
+
+  In the agent composer, widens either endpoint that touches a collapsed paste placeholder.
+  """
+  @spec resolve_charwise_selection(state(), pid(), Document.position(), Document.position()) ::
+          {Document.position(), Document.position()}
+  def resolve_charwise_selection(
+        %{workspace: %{agent_ui: %{panel: %{prompt_buffer: buf}}}},
+        buf,
+        anchor,
+        cursor
+      )
+      when is_pid(buf) do
+    PromptProjection.buffer_characterwise_selection_bounds(buf, anchor, cursor)
+  end
+
+  def resolve_charwise_selection(_state, _buf, anchor, cursor) do
+    Helpers.sort_positions(anchor, cursor)
+  end
+
+  @doc """
+  Aligns the live caret and returns the anchor for a selection edit.
+
+  In the agent composer, widens characterwise edits across any touched collapsed paste placeholder.
+  """
+  @spec prepare_selection_anchor(
+          state(),
+          pid(),
+          Minga.Buffer.Selection.kind(),
+          Document.position()
+        ) ::
+          Document.position()
+  def prepare_selection_anchor(
+        %{workspace: %{agent_ui: %{panel: %{prompt_buffer: buf}}}},
+        buf,
+        :characterwise,
+        anchor
+      )
+      when is_pid(buf) do
+    cursor = Buffer.cursor(buf)
+    {from, to} = PromptProjection.buffer_characterwise_selection_bounds(buf, anchor, cursor)
+
+    # Move caret to `from` and return `to` as anchor so edits cover the full placeholder and undo lands at `from`.
+    if from != cursor, do: Buffer.move_to(buf, from)
+    to
+  end
+
+  def prepare_selection_anchor(_state, _buf, _kind, anchor), do: anchor
 
   @spec set_object_selection(
           state(),

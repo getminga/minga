@@ -13,6 +13,7 @@ defmodule MingaAgent.SessionManager do
 
   use GenServer
 
+  alias Minga.Buffer.CancellationGate
   alias MingaAgent.ArtifactStores.Runtime, as: ArtifactRuntime
   alias MingaAgent.Session
   alias MingaAgent.SessionListing
@@ -860,6 +861,7 @@ defmodule MingaAgent.SessionManager do
 
     case find_session_by_ref(state.sessions, ref) do
       {session_id, entry} ->
+        CancellationGate.retire_session(entry.pid)
         {waiters, state} = pop_pending_stops(state, pid)
         reply_stopped_to_waiters(waiters)
 

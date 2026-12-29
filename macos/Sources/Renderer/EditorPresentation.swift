@@ -334,29 +334,46 @@ package struct PresentedEditorGeometry: Sendable {
         package var countText: String? { countColumns.map { CoreTextMetalRenderer.columnText(rowText, $0) } }
     }
 
-    /// An inline object's capsule as this frame drew it, in view points (#5297). Clicks, hover, drags and accessibility read it.
+    /// An inline object's capsule as this frame drew it, in view points (#5297, #5301). Clicks, hover, drags and accessibility read it.
     package struct InlineObject: Sendable, Equatable {
-        enum Part: Equatable, Sendable {
-            /// The 2-cell icon slot, which shows × while the pointer is on the capsule.
+        package enum Part: Equatable, Sendable {
+            /// The 2-cell icon slot on an image capsule, which shows × while the pointer is on the capsule.
             case remove
             case body
         }
 
-        let windowID: UInt16
-        let objectID: UInt32
+        package let windowID: UInt16
+        package let objectID: UInt32
+        package let kind: GUIInlineObject.Kind
         /// The capsule's pill, clipped to the pane.
-        let rect: CGRect
-        /// The icon slot, the remove button's target.
-        let iconRect: CGRect
+        package let rect: CGRect
+        /// The icon slot, the remove button's target for image markers.
+        package let iconRect: CGRect
         /// The text positions at the capsule's two edges, where a drop or a moved object lands.
-        let start: EditorTextTarget
-        let end: EditorTextTarget
-        let label: String
-        let accessibilityLabel: String
+        package let start: EditorTextTarget
+        package let end: EditorTextTarget
+        package let label: String
+        package let accessibilityLabel: String
 
-        func part(at point: CGPoint) -> Part? {
+        package init(
+            windowID: UInt16, objectID: UInt32, kind: GUIInlineObject.Kind, rect: CGRect,
+            iconRect: CGRect, start: EditorTextTarget, end: EditorTextTarget,
+            label: String, accessibilityLabel: String
+        ) {
+            self.windowID = windowID
+            self.objectID = objectID
+            self.kind = kind
+            self.rect = rect
+            self.iconRect = iconRect
+            self.start = start
+            self.end = end
+            self.label = label
+            self.accessibilityLabel = accessibilityLabel
+        }
+
+        package func part(at point: CGPoint) -> Part? {
             guard rect.contains(point) else { return nil }
-            return iconRect.contains(point) ? .remove : .body
+            return kind == .image && iconRect.contains(point) ? .remove : .body
         }
 
         /// The capsule edge nearer `x`.

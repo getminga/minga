@@ -487,19 +487,19 @@ extension EditorNSView {
     /// The capsule and part under `point` in the frame on screen, or nil.
     func inlineObjectHover(at point: CGPoint) -> InlineObjectHover? {
         guard let object = dispatcher.visibleEditorPresentation?.geometry?.inlineObjectHit(at: point) else { return nil }
-        return InlineObjectHover(windowID: object.windowID, objectID: object.objectID, onRemove: object.part(at: point) == .remove)
+        return InlineObjectHover(windowID: object.windowID, objectID: object.objectID, kind: object.kind, onRemove: object.part(at: point) == .remove)
     }
 
-    /// Hover is local presentation: it lightens the capsule, turns its icon into × and shows the pointing hand.
-    /// Resting the pointer on a capsule for 400 ms opens its preview popover; leaving closes it after 150 ms.
+    /// Hover is local presentation: it lightens the capsule; for image markers it also turns the icon into ×, shows the pointing hand, and opens a preview popover after a 400 ms rest.
     func setInlineObjectHover(_ hover: InlineObjectHover?) {
         guard hover != inlineObjectState.hover else { return }
         inlineObjectState.hover = hover
-        if (hover != nil) != inlineObjectState.handCursorPushed {
-            inlineObjectState.handCursorPushed = hover != nil
-            if hover != nil { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        let wantsHand = hover?.kind == .image
+        if wantsHand != inlineObjectState.handCursorPushed {
+            inlineObjectState.handCursorPushed = wantsHand
+            if wantsHand { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
-        scheduleInlineObjectPreview(for: hover)
+        scheduleInlineObjectPreview(for: hover?.kind == .image ? hover : nil)
         invalidateLocalPresentation()
     }
 
@@ -554,7 +554,7 @@ extension EditorNSView {
     /// Opens the preview popover anchored to the capsule for `(windowID, objectID)`.
     package func showInlineObjectPreview(windowID: UInt16, objectID: UInt32, focused: Bool = false) {
         guard let object = dispatcher.visibleEditorPresentation?.geometry?.inlineObjects.first(where: {
-            $0.windowID == windowID && $0.objectID == objectID
+            $0.windowID == windowID && $0.objectID == objectID && $0.kind == .image
         }) else { return }
         let cache = dispatcher.guiState.assetThumbnailCache
 
@@ -646,11 +646,11 @@ extension EditorNSView {
         inlineObjectState.previewPopover?.contentViewController?.view.window
     }
 
-    /// Shows the preview popover for the first inline object on screen (Storyboard capture only).
+    /// Shows the preview popover for the first image inline object on screen (Storyboard capture only).
     package func showStoryboardInlineObjectPreview(focused: Bool) -> Bool {
-        guard let first = dispatcher.visibleEditorPresentation?.geometry?.inlineObjects.first else { return false }
+        guard let first = dispatcher.visibleEditorPresentation?.geometry?.inlineObjects.first(where: { $0.kind == .image }) else { return false }
         if !focused {
-            setInlineObjectHover(InlineObjectHover(windowID: first.windowID, objectID: first.objectID, onRemove: false))
+            setInlineObjectHover(InlineObjectHover(windowID: first.windowID, objectID: first.objectID, kind: first.kind, onRemove: false))
         }
         showInlineObjectPreview(windowID: first.windowID, objectID: first.objectID, focused: focused)
         return true
@@ -677,11 +677,13 @@ extension EditorNSView {
         inlineObjectState.previewFocused = false
     }
 
-    /// A left press on a capsule, without Shift (Shift extends a selection through it as text). Returns whether it took the press.
+    /// A left press on an image capsule, without Shift (Shift extends a selection through it as text). Returns whether it took the press.
+    /// Paste capsules fall through to ordinary text clicks so clicking one places the cursor on its line for Tab expand/collapse or drag selection.
     func beginInlineObjectPress(_ event: NSEvent) -> Bool {
         guard !event.modifierFlags.contains(.shift) else { return false }
         let point = convert(event.locationInWindow, from: nil)
         guard let object = dispatcher.visibleEditorPresentation?.geometry?.inlineObjectHit(at: point),
+              object.kind == .image,
               let part = object.part(at: point) else { return false }
         inlineObjectState.press = EditorInlineObjectState.Press(object: object, part: part, origin: point)
         return true
@@ -721,9 +723,10 @@ extension EditorNSView {
         return true
     }
 
-    /// A right-click on a capsule opens its act menu. Returns whether there was a capsule.
+    /// A right-click on an image capsule opens its act menu. Returns whether an image capsule took the click.
     func inlineObjectSecondaryPress(at point: CGPoint) -> Bool {
-        guard let object = dispatcher.visibleEditorPresentation?.geometry?.inlineObjectHit(at: point) else { return false }
+        guard let object = dispatcher.visibleEditorPresentation?.geometry?.inlineObjectHit(at: point),
+              object.kind == .image else { return false }
         encoder.send(.inlineObjectAction(objectID: object.objectID, intent: .actMenu))
         return true
     }
@@ -782,18 +785,24 @@ extension EditorNSView {
 
     // MARK: Accessibility
 
-    /// One accessibility button per capsule the composer pane shows, anchored to its frame, with Open and Remove actions.
+    /// One accessibility element per capsule the composer pane shows, anchored to its frame. Image markers expose Open and Remove actions; collapsed pastes expose their spoken label without image actions.
     func inlineObjectAccessibilityElements(windowID: UInt16, parent: NSAccessibilityElement) -> [NSAccessibilityElement] {
         let objects = dispatcher.visibleEditorPresentation?.geometry?.inlineObjects.filter { $0.windowID == windowID } ?? []
         var cache = inlineObjectState.accessibilityElements
         let elements = objects.map { object -> NSAccessibilityElement in
-            let element = cache[object.objectID] ?? EditorInlineObjectAccessibilityElement(objectID: object.objectID) { [weak self] intent in
-                self?.encoder.send(.inlineObjectAction(objectID: object.objectID, intent: intent))
+            let element: EditorInlineObjectAccessibilityElement
+            if let existing = cache[object.objectID], existing.kind == object.kind {
+                element = existing
+            } else {
+                element = EditorInlineObjectAccessibilityElement(objectID: object.objectID, kind: object.kind) { [weak self] intent in
+                    self?.encoder.send(.inlineObjectAction(objectID: object.objectID, intent: intent))
+                }
             }
             cache[object.objectID] = element
             let baseLabel = object.accessibilityLabel.isEmpty ? object.label : object.accessibilityLabel
             let label: String
-            if let decoded = dispatcher.guiState.assetThumbnailCache.image(windowID: windowID, objectID: object.objectID) {
+            if object.kind == .image,
+               let decoded = dispatcher.guiState.assetThumbnailCache.image(windowID: windowID, objectID: object.objectID) {
                 label = "\(baseLabel), \(decoded.pixelWidth) by \(decoded.pixelHeight) pixels"
             } else {
                 label = baseLabel
@@ -827,28 +836,36 @@ private struct DraggedFiles {
     }
 }
 
-/// A composer capsule as VoiceOver sees it: a button read as the BEAM's spoken label, with Open and Remove actions.
-final class EditorInlineObjectAccessibilityElement: NSAccessibilityElement {
+/// A composer capsule as VoiceOver sees it: an image marker is a button with Open and Remove actions; a collapsed paste is read as its spoken label without image actions.
+package final class EditorInlineObjectAccessibilityElement: NSAccessibilityElement {
+    package let kind: GUIInlineObject.Kind
     private let perform: @MainActor @Sendable (InlineObjectIntent) -> Void
 
     @MainActor
-    init(objectID: UInt32, perform: @escaping @MainActor @Sendable (InlineObjectIntent) -> Void) {
+    package init(objectID: UInt32, kind: GUIInlineObject.Kind, perform: @escaping @MainActor @Sendable (InlineObjectIntent) -> Void) {
+        self.kind = kind
         self.perform = perform
         super.init()
-        setAccessibilityRole(.button)
         setAccessibilityIdentifier("minga.inline-object.\(objectID)")
-        setAccessibilityEnabled(true)
-        let perform = perform
-        setAccessibilityCustomActions([
-            NSAccessibilityCustomAction(name: "Open") {
-                Task { @MainActor in perform(.open) }
-                return true
-            },
-            NSAccessibilityCustomAction(name: "Remove") {
-                Task { @MainActor in perform(.remove) }
-                return true
-            },
-        ])
+        switch kind {
+        case .image:
+            setAccessibilityRole(.button)
+            setAccessibilityEnabled(true)
+            let perform = perform
+            setAccessibilityCustomActions([
+                NSAccessibilityCustomAction(name: "Open") {
+                    Task { @MainActor in perform(.open) }
+                    return true
+                },
+                NSAccessibilityCustomAction(name: "Remove") {
+                    Task { @MainActor in perform(.remove) }
+                    return true
+                },
+            ])
+        case .paste:
+            setAccessibilityRole(.staticText)
+            setAccessibilityEnabled(true)
+        }
     }
 
     @MainActor
@@ -858,8 +875,9 @@ final class EditorInlineObjectAccessibilityElement: NSAccessibilityElement {
         setAccessibilityFrame(frame)
     }
 
-    /// Pressing the button opens the image, as a click on the capsule does.
+    /// Pressing an image button opens the image, as a click on the capsule does.
     package override func accessibilityPerformPress() -> Bool {
+        guard kind == .image else { return false }
         let perform = perform
         Task { @MainActor in perform(.open) }
         return true
