@@ -36,6 +36,7 @@ struct GUIObservationGuardrailTests {
     /// Every production `@Observable` type is classified here.
     private static let observationTypeAllowlist: [String: String] = [
         "Sources/AppState.swift#AppState": "application-owned observable state",
+        "Sources/StartupReport.swift#StartupReport": "attempt-local draft safety as late startup output arrives",
         "Sources/Extensions/FrontendExtensionRuntime.swift#FrontendExtensionRuntimeRegistry": "extension registry observable state",
         "Sources/Views/Agent/AgentChatState.swift#AgentChatState": "protocol presentation owner",
         "Sources/Views/Agent/AgentHelpState.swift#AgentHelpState": "protocol presentation owner",
@@ -78,6 +79,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/LocalPresentationStore.swift#LocalPresentationStore": "local presentation identity owner",
         "Sources/Views/Shared/ThemeColors.swift#ThemeColors": "observable theme slots",
         "Sources/Views/Sidebar/FileTreeState.swift#FileTreeState": "protocol presentation owner",
+        "Sources/Views/StartupText.swift#StartupEditing": "pre-frame native Edit menu responder",
     ]
 
     /// Path-qualified declarations make both a new ignored owner and a new ignored rendered field fail.
@@ -121,6 +123,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var shellInput: ShellHostInput = ShellHostInput(": "stable host dependency bundle, not rendered state",
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var windowOverlayInput = WindowOverlayHostInput(": "stable host dependency bundle, not rendered state",
         "Sources/Views/Sidebar/FileTreeState.swift: @ObservationIgnored private let localPresentationStore: LocalPresentationStore": "stable local presentation dependency; owned preview fields remain observed",
+        "Sources/Views/StartupText.swift: @ObservationIgnored private weak var document: StartupText.Document?": "mounted native view handle; the active responder is observed separately",
     ]
 
     /// Review field identities cancel native press tracking on a replacement
