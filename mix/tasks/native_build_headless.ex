@@ -6,7 +6,7 @@ defmodule Mix.Tasks.Native.Build.Headless do
 
     - the Rust MCP stdio bridge (`minga-mcp`);
     - the Rust POSIX helpers (`minga-hook-runner`, `minga-shell-output-reader`,
-      `minga-lsp-guard`, `minga-run`, and `minga-atomic-save`);
+      `minga-lsp-guard`, `minga-run`, `minga-atomic-save`, and `minga-read-file`);
     - the Rust tree-sitter parser (`minga-parser`);
     - the macOS Apple inference helper (`minga-apple-inference`, on macOS).
   """

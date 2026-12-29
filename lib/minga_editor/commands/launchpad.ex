@@ -12,6 +12,9 @@ defmodule MingaEditor.Commands.Launchpad do
   alias MingaEditor.Commands
   alias MingaEditor.Commands.AgentSession
   alias MingaEditor.Commands.BufferManagement
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.Effects.HomeImageDrop
+  alias MingaEditor.Frontend
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.SessionRestore
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
@@ -200,10 +203,158 @@ defmodule MingaEditor.Commands.Launchpad do
 
   def insert_composer_newline(state), do: state
 
+  @doc "Records a native file promise before its paths arrive, so Send cannot overtake it."
+  @spec reserve_composer_image(state(), non_neg_integer(), non_neg_integer()) :: state()
+  def reserve_composer_image(state, offer, drop_id) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      case Launchpad.reserve_composer_image(state.workspace.launchpad, offer, drop_id) do
+        {:ok, pending} ->
+          Process.send_after(self(), {:home_image_promise_expired, offer, drop_id}, 30_000)
+          put_home(state, pending)
+
+        {:error, reason} ->
+          answer_image_drop(state, drop_id, :refused, reason)
+      end
+    else
+      answer_image_drop(state, drop_id, :refused, "The Home draft changed. Drop the files again.")
+    end
+  end
+
+  @doc "Releases Send if an outstanding native promise is canceled or expires."
+  @spec cancel_composer_image(state(), non_neg_integer(), non_neg_integer()) :: state()
+  def cancel_composer_image(
+        %{workspace: %{launchpad: %Launchpad{} = home}} = state,
+        offer,
+        drop_id
+      ),
+      do: put_home(state, Launchpad.cancel_composer_image(home, offer, drop_id))
+
+  def cancel_composer_image(state, _offer, _drop_id), do: state
+
+  @doc "Captures image bytes from a drop onto the currently offered Home composer."
+  @spec drop_composer_images(state(), non_neg_integer(), non_neg_integer(), [String.t(), ...]) ::
+          state()
+  def drop_composer_images(state, offer, drop_id, paths) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      home = state.workspace.launchpad
+
+      with {:ok, pending} <-
+             Launchpad.begin_composer_image_drop(home, offer, length(paths), drop_id),
+           {:ok, _, _} <-
+             EffectScheduler.schedule(
+               state.effect_scheduler,
+               HomeImageDrop.request(offer, drop_id, paths)
+             ) do
+        put_home(state, pending)
+      else
+        {:error, message} when is_binary(message) ->
+          state
+          |> cancel_composer_image(offer, drop_id)
+          |> answer_image_drop(drop_id, :refused, message)
+
+        {:error, _reason} ->
+          state
+          |> cancel_composer_image(offer, drop_id)
+          |> answer_image_drop(drop_id, :refused, "The dropped images could not be read.")
+      end
+    else
+      state |> cancel_composer_image(offer, drop_id) |> refuse_stale_drop(drop_id)
+    end
+  end
+
+  @doc "Settles a file read and acknowledges the drop after taking ownership of its bytes."
+  @spec composer_images_read(
+          state(),
+          non_neg_integer(),
+          non_neg_integer(),
+          HomeImageDrop.result()
+        ) ::
+          state()
+  def composer_images_read(
+        %{workspace: %{launchpad: %Launchpad{} = home}} = state,
+        offer,
+        drop_id,
+        result
+      ) do
+    images =
+      case result do
+        {:ok, images} -> images
+        {:error, _message} -> []
+      end
+
+    case Launchpad.finish_composer_image_drop(home, offer, images) do
+      {:ok, updated} ->
+        report_image_drop(put_home(state, updated), drop_id, result)
+
+      {:refused, updated} ->
+        answer_image_drop(
+          put_home(state, updated),
+          drop_id,
+          :refused,
+          "The Home draft has too many images."
+        )
+
+      :stale ->
+        refuse_stale_drop(state, drop_id)
+    end
+  end
+
+  def composer_images_read(state, _offer, drop_id, _result), do: refuse_stale_drop(state, drop_id)
+
+  @spec refuse_stale_drop(state(), non_neg_integer()) :: state()
+  defp refuse_stale_drop(state, drop_id),
+    do:
+      answer_image_drop(state, drop_id, :refused, "The Home draft changed. Drop the files again.")
+
+  @spec report_image_drop(state(), non_neg_integer(), HomeImageDrop.result()) :: state()
+  defp report_image_drop(state, drop_id, {:ok, [image]}),
+    do: answer_image_drop(state, drop_id, :attached, "Attached #{Path.basename(image.path)}")
+
+  defp report_image_drop(state, drop_id, {:ok, images}),
+    do: answer_image_drop(state, drop_id, :attached, "Attached #{length(images)} images")
+
+  defp report_image_drop(state, drop_id, {:error, message}),
+    do: answer_image_drop(state, drop_id, :refused, message)
+
+  @spec answer_image_drop(state(), non_neg_integer(), :attached | :refused, String.t()) :: state()
+  defp answer_image_drop(state, drop_id, outcome, message) do
+    :ok = Frontend.send_drop_result(state.frontend, drop_id, outcome, message)
+    if outcome == :refused, do: NoticeWorkflow.publish(state, message), else: state
+  end
+
+  @doc "Removes a captured image from the offered Home draft."
+  @spec remove_composer_image(state(), non_neg_integer()) :: state()
+  def remove_composer_image(state, id) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      put_home(state, Launchpad.remove_composer_image(state.workspace.launchpad, id))
+    else
+      state
+    end
+  end
+
+  @doc "Restores an image prompt to Home when the conversation could not start or send it."
+  @spec restore_image_prompt(state(), Launchpad.image_prompt()) :: state()
+  def restore_image_prompt(state, %{root: root} = draft) do
+    if MingaEditor.Session.State.project_root(state.workspace) == root do
+      home =
+        state.workspace.launchpad ||
+          Launchpad.new(
+            project_root: root,
+            project_server: state.interaction.project_server,
+            events_registry: state.extension_surfaces.events_registry,
+            editing_model: state.interaction.editing_model
+          )
+
+      put_home(state, Launchpad.restore_image_prompt(home, draft))
+    else
+      state
+    end
+  end
+
   @doc """
   Submits the BEAM-owned `*home*` prompt composer draft.
 
-  Empty or whitespace-only text is a no-op. When no provider is connected (`:none`), preserves `composer_text` and opens provider setup/auth. Otherwise clears Home's draft, starts a new conversation with the chosen Home model, and submits the prompt once the started session binds.
+  A draft with neither text nor images is a no-op. When no provider is connected, preserves the draft and opens provider setup. Otherwise starts a conversation with the chosen model and submits the draft once the session binds.
   """
   @spec submit_composer(state()) :: state()
   def submit_composer(%{workspace: %{launchpad: %Launchpad{}}} = state) do
@@ -212,7 +363,10 @@ defmodule MingaEditor.Commands.Launchpad do
     trimmed = String.trim(home.composer_text)
 
     cond do
-      trimmed == "" ->
+      home.composer_image_reading? or home.composer_image_promise != nil ->
+        NoticeWorkflow.publish(state, "Wait for the images to attach before sending.")
+
+      trimmed == "" and home.composer_images == [] ->
         state
 
       Launchpad.discovery_loading?(state, home) ->
@@ -236,7 +390,7 @@ defmodule MingaEditor.Commands.Launchpad do
         |> open_unavailable_picker(home, reason)
 
       true ->
-        draft = home.composer_text
+        draft = Launchpad.composer_submission(home)
         model_opts = selected_model_opts(state)
 
         if model_opts == [] and Launchpad.requires_resolved_choice?(state) do

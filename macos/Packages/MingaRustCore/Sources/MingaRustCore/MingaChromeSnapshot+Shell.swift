@@ -68,6 +68,11 @@ extension MingaChromeSnapshot {
                 empty: MingaText.display(section.empty), activeCount: section.active_count, items: items
             )
         }
+        let images: [MingaHomeImage] = (0..<raw.composer_image_count).compactMap { index in
+            var image = CMingaMacosCore.MingaHomeImage()
+            guard minga_chrome_snapshot_home_image(handle, index, &image) else { return nil }
+            return MingaHomeImage(id: image.id, name: MingaText.display(image.name))
+        }
         return MingaEmptyState(
             version: raw.version, place: raw.place,
             title: MingaText.display(raw.title), path: MingaText.display(raw.path),
@@ -79,6 +84,7 @@ extension MingaChromeSnapshot {
             status: MingaText.display(raw.status), note: MingaText.display(raw.note),
             focusedID: MingaText.string(raw.focused_id),
             composerFocused: raw.composer_focused != 0, composerText: MingaText.display(raw.composer_text),
+            composerImageOffer: raw.composer_image_offer, composerImages: images,
             composerTargetLabel: MingaText.display(raw.composer_target_label),
             composerIsScratch: raw.composer_is_scratch != 0,
             composerPlaceholder: MingaText.display(raw.composer_placeholder),
@@ -600,6 +606,8 @@ public struct MingaEmptyState: Sendable, Equatable {
     public let focusedID: String
     public let composerFocused: Bool
     public let composerText: String
+    public let composerImageOffer: UInt64
+    public let composerImages: [MingaHomeImage]
     public let composerTargetLabel: String
     public let composerIsScratch: Bool
     public let composerPlaceholder: String
@@ -609,6 +617,12 @@ public struct MingaEmptyState: Sendable, Equatable {
     public let providerStatus: UInt8
     public let installingLabel: String
     public let sections: [MingaEmptyStateSection]
+}
+
+/// An image in the committed Home draft, named by the BEAM.
+public struct MingaHomeImage: Sendable, Equatable, Identifiable {
+    public let id: UInt64
+    public let name: String
 }
 
 /// One project home section; `sectionID` is the wire byte.

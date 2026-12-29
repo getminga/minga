@@ -14,7 +14,8 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.{Conversation, Conversations}
+  alias MingaEditor.State.{Conversation, Conversations, Launchpad}
+  alias ReqLLM.Message.ContentPart
 
   @timeout_ms 15_000
   @pending_connect_key :pending_connects
@@ -22,7 +23,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   @typedoc "Work a session start can carry until the session binds. `{:prompt, goal}` starts a task from the tasks drawer."
   @type work ::
           {:seed, [{:user | :assistant, String.t()}]}
-          | {:home_prompt, String.t()}
+          | {:home_prompt, Launchpad.composer_submission()}
           | {:prompt, String.t(), reference()}
           | {:attached_task, String.t(), reference(),
              [MingaAgent.DraftAttachment.text_snapshot()]}
@@ -102,16 +103,18 @@ defmodule MingaEditor.Agent.SessionFollowUp do
           Session.request_seed_messages(session, messages)
         )
 
-  def run(state, workspace_id, session, {:home_prompt, prompt} = work)
+  def run(state, workspace_id, session, {:home_prompt, draft} = work)
       when is_pid(session) and node(session) == node() do
+    {content, text} = home_prompt_content(draft)
+
     state
-    |> MingaEditor.Commands.AgentSession.clear_matching_home_draft(workspace_id, prompt)
-    |> MingaEditor.Commands.AgentSession.track_pending_home_draft(workspace_id, session, prompt)
+    |> MingaEditor.Commands.AgentSession.clear_matching_home_draft(workspace_id, text)
+    |> MingaEditor.Commands.AgentSession.track_pending_home_draft(workspace_id, session, draft)
     |> track(
       workspace_id,
       session,
       work,
-      Session.request_composer_send(session, :prompt, prompt, prompt)
+      Session.request_composer_send(session, :prompt, content, text)
     )
   end
 
@@ -169,6 +172,19 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   def run(state, _workspace_id, session, work) when is_pid(session),
     do: NoticeWorkflow.publish(state, remote_message(work))
+
+  @spec home_prompt_content(Launchpad.composer_submission()) ::
+          {String.t() | [ContentPart.t()], String.t()}
+  defp home_prompt_content(text) when is_binary(text), do: {text, text}
+
+  defp home_prompt_content(%{text: text, images: images}) do
+    parts =
+      Enum.map(images, fn {_id, image} ->
+        ContentPart.image(image.bytes, image.media_type, %{filename: Path.basename(image.path)})
+      end)
+
+    {if(String.trim(text) == "", do: parts, else: [ContentPart.text(text) | parts]), text}
+  end
 
   @doc "Returns the deferred `{session, method}` waiting for `workspace_id`'s connection snapshot, or nil."
   @spec pending_connect(EditorState.t(), String.t()) ::
@@ -871,6 +887,8 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   defp prompt_error(:attachment_route_unsupported),
     do: "the selected model cannot accept text attachments"
+
+  defp prompt_error({:images_unsupported, _count}), do: "the selected model cannot accept images"
 
   defp prompt_error(:draft_attachments_too_large), do: "context exceeds the model's prompt limit"
   defp prompt_error({:stale_draft_revision, _}), do: "the new conversation's draft changed"

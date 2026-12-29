@@ -67,6 +67,8 @@ pub struct MingaEmptyState {
     pub focused_id: MingaBytes,
     pub composer_focused: u8,
     pub composer_text: MingaBytes,
+    pub composer_image_offer: u64,
+    pub composer_image_count: usize,
     pub composer_target_label: MingaBytes,
     pub composer_is_scratch: u8,
     pub composer_placeholder: MingaBytes,
@@ -399,6 +401,8 @@ pub unsafe extern "C" fn minga_chrome_snapshot_empty_state(
                 focused_id: bytes(&h.focused_id),
                 composer_focused: h.composer_focused,
                 composer_text: bytes(&h.composer_text),
+                composer_image_offer: h.composer_image_offer,
+                composer_image_count: h.composer_images.len(),
                 composer_target_label: bytes(&h.composer_target_label),
                 composer_is_scratch: h.composer_is_scratch,
                 composer_placeholder: bytes(&h.composer_placeholder),
@@ -408,6 +412,36 @@ pub unsafe extern "C" fn minga_chrome_snapshot_empty_state(
                 provider_status: h.provider_status,
                 installing_label: bytes(&h.installing_label),
                 section_count: h.sections.len(),
+            })
+        })
+    }
+}
+
+/// An image attached to the Home composer. The filename is borrowed from the snapshot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaHomeImage {
+    pub id: u64,
+    pub name: MingaBytes,
+}
+
+/// Writes Home composer image `index`, or returns false when there is no such image.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_home_image(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaHomeImage,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let image = home(c)?.composer_images.get(index)?;
+            Some(MingaHomeImage {
+                id: image.id,
+                name: bytes(&image.name),
             })
         })
     }

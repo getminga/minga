@@ -92,9 +92,25 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     if Admission.admits?(state, action) do
       dispatch_action(state, action)
     else
-      state
+      refuse_covered_drop(state, action)
     end
   end
+
+  @spec refuse_covered_drop(state(), ProtocolGUI.gui_action()) :: state()
+  defp refuse_covered_drop(state, {:drop_files, drop_id, {:home, offer}, _paths}) do
+    # The native window uses the answer to release any files received from a promise.
+    :ok =
+      MingaEditor.Frontend.send_drop_result(
+        state.frontend,
+        drop_id,
+        :refused,
+        "Home is covered by another panel. Drop the files again after closing it."
+      )
+
+    Commands.Launchpad.cancel_composer_image(state, offer, drop_id)
+  end
+
+  defp refuse_covered_drop(state, _action), do: state
 
   @doc "Executes a typed modeline target, shared by direct chrome clicks and inspected actions."
   @spec execute_modeline_target(
@@ -538,6 +554,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:surface_action, 192, 1, "composer_remove_image", id}),
+    do: Commands.Launchpad.remove_composer_image(state, id)
+
   defp dispatch_action(state, {:surface_action, 192, 1, action_id, row_id}) do
     if EmptyStateBuilder.home_actionable?(state) do
       case {action_id, row_id} do
@@ -553,6 +572,20 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       state
     end
   end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 192, 1, "composer_image_promise", drop_id, offer, ""}
+       )
+       when drop_id in 1..0xFFFF_FFFF and offer > 0,
+       do: Commands.Launchpad.reserve_composer_image(state, offer, drop_id)
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 192, 1, "composer_image_cancel", drop_id, offer, ""}
+       )
+       when drop_id in 1..0xFFFF_FFFF and offer > 0,
+       do: Commands.Launchpad.cancel_composer_image(state, offer, drop_id)
 
   defp dispatch_action(
          state,
@@ -1560,6 +1593,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           ProtocolGUI.drop_target(),
           [String.t(), ...]
         ) :: state()
+  defp drop_files(state, drop_id, {:home, offer}, paths),
+    do: Commands.Launchpad.drop_composer_images(state, offer, drop_id, paths)
+
   defp drop_files(state, drop_id, :transcript, paths),
     do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
 

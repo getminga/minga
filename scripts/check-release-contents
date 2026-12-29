@@ -396,10 +396,11 @@ def check(release, target, app=None, *, rolling_version=None, source=None):
     rust_helpers = "rust/minga-helpers/Cargo.toml"
     if source.is_file(rust_helpers):
         helpers.extend(["minga-lsp-guard", "minga-run"])
-        # Older releases already shipped this crate without the atomic-save binary.
+        # Require helpers introduced after the crate only in source revisions that build them.
         bins = tomllib.loads(source.read_bytes(rust_helpers).decode()).get("bin", [])
-        if any(binary.get("name") == "minga-atomic-save" for binary in bins):
-            helpers.append("minga-atomic-save")
+        for name in ("minga-atomic-save", "minga-read-file"):
+            if any(binary.get("name") == name for binary in bins):
+                helpers.append(name)
     for name in helpers:
         path = priv / name
         require_file(path, executable=True)

@@ -203,7 +203,8 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoder do
     writer = Enum.reduce(model.sections, writer, &encode_section/2)
 
     writer =
-      if model.composer_generation != 0 or model.composer_acknowledged_edit_seq != 0 do
+      if model.composer_generation != 0 or model.composer_acknowledged_edit_seq != 0 or
+           model.composer_image_offer != 0 do
         writer
         |> Writer.uint32(:composer_generation, model.composer_generation)
         |> Writer.uint32(:composer_acknowledged_edit_seq, model.composer_acknowledged_edit_seq)
@@ -211,7 +212,26 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoder do
         writer
       end
 
+    writer =
+      if model.composer_image_offer != 0 do
+        writer
+        |> Writer.uint64(:composer_image_offer, model.composer_image_offer)
+        |> Writer.uint8(:composer_image_count, length(model.composer_images))
+        |> encode_composer_images(model.composer_images)
+      else
+        writer
+      end
+
     Writer.finish(writer)
+  end
+
+  @spec encode_composer_images(Writer.t(), [{pos_integer(), String.t()}]) :: Writer.t()
+  defp encode_composer_images(writer, images) do
+    Enum.reduce(images, writer, fn {id, name}, writer ->
+      writer
+      |> Writer.uint64(:composer_image_id, id)
+      |> Writer.string8(:composer_image_name, name)
+    end)
   end
 
   @spec encode_section(Section.t(), Writer.t()) :: Writer.t()

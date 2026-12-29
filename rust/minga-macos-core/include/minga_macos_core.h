@@ -1487,6 +1487,8 @@ typedef struct MingaEmptyState {
     MingaBytes focused_id;
     uint8_t composer_focused;
     MingaBytes composer_text;
+    uint64_t composer_image_offer;
+    size_t composer_image_count;
     MingaBytes composer_target_label;
     uint8_t composer_is_scratch;
     MingaBytes composer_placeholder;
@@ -1497,6 +1499,12 @@ typedef struct MingaEmptyState {
     MingaBytes installing_label;
     size_t section_count;
 } MingaEmptyState;
+
+/** One image attached to Home. The name is borrowed from the snapshot. */
+typedef struct MingaHomeImage {
+    uint64_t id;
+    MingaBytes name;
+} MingaHomeImage;
 
 /** One project home section; `section_id` is the wire byte. */
 typedef struct MingaEmptyStateSection {
@@ -1923,6 +1931,7 @@ bool minga_chrome_snapshot_notification_action(const MingaChromeSnapshot *snapsh
 bool minga_chrome_snapshot_same_notifications(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 /** Writes the visible project home; false while it is hidden or not sent since the last keyframe. */
 bool minga_chrome_snapshot_empty_state(const MingaChromeSnapshot *snapshot, MingaEmptyState *out);
+bool minga_chrome_snapshot_home_image(const MingaChromeSnapshot *snapshot, size_t index, MingaHomeImage *out);
 bool minga_chrome_snapshot_empty_state_section(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyStateSection *out);
 bool minga_chrome_snapshot_empty_state_item(const MingaChromeSnapshot *snapshot, size_t index, size_t item, MingaEmptyStateItem *out);
 bool minga_chrome_snapshot_same_empty_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);

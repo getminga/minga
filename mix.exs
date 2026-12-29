@@ -8,7 +8,7 @@ defmodule Minga.MixProject do
   @rolling_version_pattern ~r/\A#{Regex.escape(@version)}-dev\.[1-9][0-9]*\z/
   # Compile the shared declarations, not the SDK-only stubs alongside them.
   @elixirc_paths ["generated/elixir", "lib", "sdk/lib/declarations"]
-  @native_release_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run minga-atomic-save)
+  @native_release_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run minga-atomic-save minga-read-file)
   @release_priv_entries @native_release_artifacts ++
                           ~w(queries tree_sitter tutor.txt minga-apple-inference help-reference.json)
   @headless_release_files ~w(mix/release_erts.ex mix/tasks/release.headless.ex)

@@ -132,6 +132,8 @@ nonisolated public enum FrontendActionComposition {
             .surfaceActionPayload(surface: surface, offer: offer, actionID: "composer_change", rowID: 0, auxID: 0, payload: text)
         case .submitComposer:
             .surfaceAction(surface: surface, offer: offer, actionID: "composer_submit", rowID: 0)
+        case .removeComposerImage(let id):
+            .surfaceAction(surface: surface, offer: offer, actionID: "composer_remove_image", rowID: id)
         case .insertComposerNewline:
             .surfaceAction(surface: surface, offer: offer, actionID: "composer_insert_newline", rowID: 0)
         case .pickModel:

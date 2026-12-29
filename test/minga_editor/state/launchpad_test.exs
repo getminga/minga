@@ -8,6 +8,55 @@ defmodule MingaEditor.State.LaunchpadTest do
     Launchpad.new(Keyword.merge(defaults, opts))
   end
 
+  test "changing Home attachments cancels Send deferred by model discovery" do
+    draft = home(composer_text: "Send this") |> Launchpad.mark_pending_submit()
+    offer = draft.composer_image_offer
+    assert {:ok, reading} = Launchpad.begin_composer_image_drop(draft, offer, 1, 1)
+    refute reading.pending_submit?
+    assert reading.composer_text == "Send this"
+
+    image = %{
+      path: "/capture/Screenshot.png",
+      bytes: "image",
+      media_type: "image/png",
+      byte_size: 5,
+      sha256: ""
+    }
+
+    assert {:ok, attached} = Launchpad.finish_composer_image_drop(reading, offer, [image])
+    assert %{images: [{id, ^image}]} = Launchpad.composer_submission(attached)
+
+    draft = Launchpad.mark_pending_submit(attached)
+    removed = Launchpad.remove_composer_image(draft, id)
+    refute removed.pending_submit?
+    assert Launchpad.composer_submission(removed) == "Send this"
+  end
+
+  test "restoring an unsent image prompt leaves a newer promise and read alone" do
+    home = home([])
+    offer = home.composer_image_offer
+
+    old_image = %{
+      path: "/capture/Old.png",
+      bytes: "old",
+      media_type: "image/png",
+      byte_size: 3,
+      sha256: ""
+    }
+
+    old_draft = %{text: "Try again", images: [{1, old_image}], root: home.root}
+    new_image = %{old_image | path: "/capture/New.png", bytes: "new"}
+
+    assert {:ok, promised} = Launchpad.reserve_composer_image(home, offer, 1)
+    promised = Launchpad.restore_image_prompt(promised, old_draft)
+
+    assert {:ok, reading} = Launchpad.begin_composer_image_drop(promised, offer, 1, 1)
+    reading = Launchpad.restore_image_prompt(reading, old_draft)
+
+    assert {:ok, attached} = Launchpad.finish_composer_image_drop(reading, offer, [new_image])
+    assert %{text: "", images: [{_id, ^new_image}]} = Launchpad.composer_submission(attached)
+  end
+
   describe "item_ids/2" do
     test "recent files, then Minga's tasks, then the next actions, then All sessions" do
       lp = home(recents: ["a.ex", "b.ex"])

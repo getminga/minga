@@ -12,6 +12,7 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
   alias MingaEditor.RenderModel.UI.TaskReviewBuilder
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State.BufferLifecycle.FileIdentities
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Windows
   alias MingaEditor.WindowTree
 
@@ -96,7 +97,7 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
       last_search_pattern: workspace.search.last_pattern,
       last_search_options: workspace.search.last_options,
       keymap_scope: workspace.keymap_scope,
-      launchpad: workspace.launchpad,
+      launchpad: Launchpad.render_snapshot(workspace.launchpad),
       agent_transcript: {:source, workspace.agent_ui.panel.transcript},
       agent_transcript_lines:
         TranscriptProjection.line_count(workspace.agent_ui.panel.transcript),

@@ -3,7 +3,9 @@ defmodule MingaEditor.ProjectHomeTest do
   The project home, `*home*`, in the running editor: a resting view where `q` does nothing, number keys open recent files, `SPC p h` brings it back over open buffers without letting keys reach a hidden buffer, and `SPC q n` starts fresh into it.
   """
 
-  use Minga.Test.EditorCase, async: true
+  # The screenshot regression drives the real native file reader.
+  use Minga.Test.EditorCase, async: false
+  @moduletag timeout: 30_000
 
   alias Minga.Command.Registry
   alias Minga.Config.Options
@@ -474,6 +476,273 @@ defmodule MingaEditor.ProjectHomeTest do
     assert_receive {:scripted_provider_prompt, provider, "Draft prompt\n"}
     session = assert_completed_home_turn(connected, "Draft prompt\n", "Reply")
     assert_one_scripted_prompt(session, provider)
+  end
+
+  test "a warm Home frame publishes attachment changes and a renewed drop offer" do
+    alias MingaEditor.Frontend.Emit.Context
+    alias MingaEditor.RenderModel.UI.Builder
+    alias MingaEditor.Renderer.SurfaceCache
+
+    state = home_state(options_server: home_options())
+    home = state.workspace.launchpad
+    offer = home.composer_image_offer
+
+    render = fn home, surface_cache ->
+      workspace = SessionState.set_launchpad(state.workspace, home)
+      ctx = Context.from_editor_state(%{state | workspace: workspace})
+      Builder.build_ui_cached(%{ctx | surface_cache: surface_cache}, nil, nil)
+    end
+
+    {%{empty_state: before}, cache} = render.(home, SurfaceCache.new())
+    assert %{composer_image_offer: ^offer, composer_images: []} = before
+    {before_command, encoder_cache} = EmptyStateEncoder.encode(before, Caches.new())
+
+    image = %{
+      path: "/capture/From Finder.png",
+      bytes: "image",
+      media_type: "image/png",
+      byte_size: 5,
+      sha256: ""
+    }
+
+    assert {:ok, reading} = Launchpad.begin_composer_image_drop(home, offer, 1, 1)
+    assert {:ok, attached} = Launchpad.finish_composer_image_drop(reading, offer, [image])
+    {%{empty_state: with_image}, cache} = render.(attached, cache)
+    assert %{composer_images: [{id, "From Finder.png"}]} = with_image
+    {command, encoder_cache} = EmptyStateEncoder.encode(with_image, encoder_cache)
+    assert is_binary(command) and command =~ "From Finder.png"
+
+    removed = Launchpad.remove_composer_image(attached, id)
+    {%{empty_state: without_image}, cache} = render.(removed, cache)
+    assert %{composer_images: []} = without_image
+
+    assert {^before_command, encoder_cache} =
+             EmptyStateEncoder.encode(without_image, encoder_cache)
+
+    assert {:ok, pending} = Launchpad.reserve_composer_image(removed, offer, 2)
+    canceled = Launchpad.cancel_composer_image(pending, offer, 2)
+    {%{empty_state: renewed}, _cache} = render.(canceled, cache)
+    assert %{composer_image_offer: new_offer, composer_images: []} = renewed
+    assert new_offer != offer
+    {command, _encoder_cache} = EmptyStateEncoder.encode(renewed, encoder_cache)
+    assert is_binary(command)
+  end
+
+  test "Home sends the remaining screenshot with its first prompt after the source is removed",
+       ctx do
+    provider_opts =
+      Minga.Test.ScriptedProvider.script([
+        {:event, %MingaAgent.Event.AgentStart{}},
+        {:event, %MingaAgent.Event.TextDelta{delta: "I see the screenshot"}},
+        {:event, %MingaAgent.Event.AgentEnd{}}
+      ])
+
+    session_manager = MingaAgent.ArtifactRuntimeCase.start_session_manager()
+    owner = self()
+    start_proxy = start_supervised!({Task, fn -> home_start_manager(owner) end}, id: make_ref())
+
+    editor =
+      open_home(ctx,
+        agent_session_manager: start_proxy,
+        agent_provider_opts: [observe_requests?: true] ++ provider_opts
+      )
+
+    source = Path.join(ctx.root, "Screenshot.png")
+    other = Path.join(ctx.root, "From Finder.png")
+    bytes = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<1>>, 150_000)
+    File.write!(source, bytes)
+    File.write!(other, <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "other">>)
+
+    draft = "Explain this screenshot."
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, draft}}}
+    )
+
+    before = editor_state(editor).workspace
+    offer = before.launchpad.composer_image_offer
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_image_promise", 1, offer, ""}}}
+    )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.composer_image_promise == 1
+    refute_receive {:home_start_requested, _, _}, 0
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:drop_files, 1, {:home, offer}, [source]}}}
+    )
+
+    wait_until(editor, fn state ->
+      match?([{_, %{path: ^source}}], state.workspace.launchpad.composer_images)
+    end)
+
+    send(editor.editor, {:minga_input, {:gui_action, {:drop_files, 2, {:home, offer}, [other]}}})
+
+    wait_until(editor, fn state ->
+      match?(
+        [{_, %{path: ^source}}, {_, %{path: ^other}}],
+        state.workspace.launchpad.composer_images
+      )
+    end)
+
+    assert showing_home?(editor)
+    attached = editor_state(editor)
+    assert attached.workspace.buffers == before.buffers
+    refute_receive {:scripted_provider_request, _}, 0
+
+    assert %{state: :redacted} =
+             MingaEditor.format_status(%{state: attached, message: :unrelated})
+
+    intent = MingaEditor.RenderPipeline.Intent.from_editor_state(attached)
+    assert intent.workspace.launchpad.composer_images == []
+    assert [{_, "Screenshot.png"}, {_, "From Finder.png"}] = intent.frame.home_composer_images
+
+    home = attached.workspace.launchpad
+    [{keep, _}, {remove, _}] = home.composer_images
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_remove_image", remove}}}
+    )
+
+    assert [{^keep, _}] = editor_state(editor).workspace.launchpad.composer_images
+    File.rm!(source)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
+    assert_receive {:home_start_requested, from, opts}
+
+    assert {:ok, _id, _session} =
+             started =
+             MingaAgent.SessionManager.start_session(
+               session_manager,
+               Keyword.put(opts, :provider_capabilities, [:images])
+             )
+
+    send(start_proxy, {:reply, from, started})
+
+    assert_receive {:scripted_provider_request, request}
+
+    assert [
+             %{
+               content: [
+                 %ReqLLM.Message.ContentPart{type: :text, text: ^draft},
+                 %ReqLLM.Message.ContentPart{type: :image, media_type: "image/png", data: ^bytes}
+               ]
+             }
+           ] = Enum.filter(request.messages, &(&1.role == :user))
+
+    refute showing_home?(editor)
+    assert editor_state(editor).workspace.launchpad.composer_images == []
+    session = Conversations.session(editor_state(editor))
+
+    assert HandledObserver.await(session, fn _ ->
+             {:assistant, "I see the screenshot"} in Session.messages(session)
+           end)
+
+    assert [{:user, ^draft, [_attachment]}] =
+             Enum.filter(Session.messages(session), &match?({:user, _, _}, &1))
+
+    state = editor_state(editor)
+    failed_draft = %{text: draft, root: home.root, images: [hd(home.composer_images)]}
+    origin = state.last_conversation
+
+    state =
+      state
+      |> MingaEditor.State.show_home()
+      |> MingaEditor.Commands.Launchpad.change_composer("New draft")
+      |> MingaEditor.Commands.AgentSession.track_pending_home_draft(origin, session, failed_draft)
+
+    retained =
+      MingaEditor.Handlers.EventDispatcher.background_conversation_event(
+        state,
+        origin,
+        session,
+        {:error, "First send failed"}
+      )
+
+    assert {:ok, %{restored_home_draft_error: "First send failed"}} =
+             Conversations.fetch(retained, origin)
+
+    assert retained.workspace.launchpad.composer_text == "New draft"
+    assert retained.workspace.launchpad.composer_images == []
+
+    empty = MingaEditor.Commands.Launchpad.change_composer(retained, "")
+    offer = empty.workspace.launchpad.composer_image_offer
+
+    receiving =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        empty,
+        {:surface_action_payload, 192, 1, "composer_image_promise", 3, offer, ""}
+      )
+
+    assert ^receiving = Launchpad.recover_home_image_prompt(receiving)
+
+    recovered =
+      receiving
+      |> MingaEditor.Commands.Launchpad.cancel_composer_image(offer, 3)
+      |> MingaEditor.State.show_home()
+
+    assert ^failed_draft =
+             MingaEditor.State.Launchpad.composer_submission(recovered.workspace.launchpad)
+
+    assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(recovered, origin)
+
+    offer = recovered.workspace.launchpad.composer_image_offer
+
+    covered =
+      recovered
+      |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+        {:surface_action_payload, 192, 1, "composer_image_promise", 3, offer, ""}
+      )
+      |> MingaEditor.Commands.Launchpad.pick_model()
+
+    covered =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        covered,
+        {:drop_files, 3, {:home, offer}, [other]}
+      )
+
+    assert covered.workspace.launchpad.composer_image_promise == nil
+    assert covered.workspace.launchpad.composer_image_offer != offer
+
+    assert ^failed_draft =
+             MingaEditor.State.Launchpad.composer_submission(covered.workspace.launchpad)
+  end
+
+  test "Home reports an expired image promise and ignores an older expiry" do
+    home = home_state()
+    offer = home.workspace.launchpad.composer_image_offer
+
+    pending =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        home,
+        {:surface_action_payload, 192, 1, "composer_image_promise", 1, offer, ""}
+      )
+
+    assert {:noreply, ^pending} =
+             MingaEditor.handle_info({:home_image_promise_expired, offer, 2}, pending)
+
+    assert {:noreply, expired} =
+             MingaEditor.handle_info({:home_image_promise_expired, offer, 1}, pending)
+
+    assert expired.workspace.launchpad.composer_image_promise == nil
+    assert expired.workspace.launchpad.composer_image_offer != offer
+    assert NoticeWorkflow.message(expired) == "The dropped image did not arrive. Drop it again."
   end
 
   test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do

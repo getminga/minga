@@ -503,6 +503,7 @@ defmodule MingaEditor do
 
     cond do
       private_attachment_modal?(Map.get(status, :state)) or
+        private_home_images?(Map.get(status, :state)) or
           private_attachment_message?(Map.get(status, :message)) ->
         status
         |> Map.replace(:state, :redacted)
@@ -596,12 +597,38 @@ defmodule MingaEditor do
 
   defp private_attachment_modal?(_state), do: false
 
+  @spec private_home_images?(term()) :: boolean()
+  defp private_home_images?(%EditorState{workspace: %{launchpad: %{composer_images: [_ | _]}}}),
+    do: true
+
+  defp private_home_images?(%EditorState{
+         conversations: conversations,
+         agent_connection: connection
+       }) do
+    Enum.any?(conversations, &match?({_, %{pending_home_draft: %{images: [_ | _]}}}, &1)) or
+      Enum.any?(
+        connection.session_starts,
+        &match?({_, %{start_request: %{follow_up: {:home_prompt, %{images: [_ | _]}}}}}, &1)
+      ) or
+      Enum.any?(
+        connection.session_follow_ups,
+        &match?({_, %{work: {:home_prompt, %{images: [_ | _]}}}}, &1)
+      )
+  end
+
+  defp private_home_images?(_state), do: false
+
   @spec private_attachment_message?(term()) :: boolean()
   defp private_attachment_message?({:effect_result, _, %Outcome{} = outcome}),
     do: private_attachment_outcome?(outcome)
 
   defp private_attachment_message?({:effect_lifecycle, %Outcome{} = outcome}),
     do: private_attachment_outcome?(outcome)
+
+  defp private_attachment_message?(
+         {:minga_input, {:gui_action, {:drop_files, _, {:home, _}, _}}}
+       ),
+       do: true
 
   defp private_attachment_message?(_message), do: false
 
@@ -610,6 +637,11 @@ defmodule MingaEditor do
          request: %Request{effect: %MingaEditor.UI.Picker.FetchEffect{} = effect}
        }),
        do: MingaEditor.UI.Picker.FetchEffect.sensitive?(effect)
+
+  defp private_attachment_outcome?(%Outcome{
+         request: %Request{effect: %MingaEditor.Effects.HomeImageDrop{}}
+       }),
+       do: true
 
   defp private_attachment_outcome?(_outcome), do: false
 
@@ -1475,6 +1507,22 @@ defmodule MingaEditor do
       end
 
     {:noreply, new_state |> Renderer.frontend_ready(origin) |> Startup.ensure_session_started()}
+  end
+
+  def handle_info({:home_image_promise_expired, offer, drop_id}, state) do
+    case Commands.Launchpad.cancel_composer_image(state, offer, drop_id) do
+      ^state ->
+        {:noreply, state}
+
+      updated ->
+        updated =
+          MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+            updated,
+            "The dropped image did not arrive. Drop it again."
+          )
+
+        {:noreply, schedule_render(updated, 16)}
+    end
   end
 
   def handle_info({:minga_input, {:capabilities_updated, caps}}, state) do

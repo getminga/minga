@@ -63,6 +63,8 @@ nonisolated public enum DropFilesTarget: Equatable, Sendable {
     case text(EditorTextTarget)
     /// The agent transcript: the BEAM attaches at the composer's cursor.
     case agentTranscript
+    /// The BEAM-owned Home draft identified by the last committed image offer.
+    case homeComposer(offer: UInt64)
 }
 
 /// What the user did to an inline object the frontend drew, such as a composer image capsule.

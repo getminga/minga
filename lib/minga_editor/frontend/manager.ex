@@ -349,6 +349,7 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   @op_gui_action Opcodes.gui_action()
+  @gui_action_drop_files Opcodes.gui_action_drop_files()
   @gui_action_onboarding_api_key_save Opcodes.gui_action_onboarding_api_key_save()
   @gui_action_onboarding_gateway_update Opcodes.gui_action_onboarding_gateway_update()
 
@@ -357,9 +358,9 @@ defmodule MingaEditor.Frontend.Manager do
   def format_status(status) do
     status = status |> Map.replace(:log, :redacted) |> redact_status_queue()
 
-    if sensitive_port_message?(Map.get(status, :message)) do
+    if marker = port_redaction(Map.get(status, :message)) do
       status
-      |> Map.replace(:message, :redacted_credential_frame)
+      |> Map.replace(:message, marker)
       |> Map.replace(:reason, :redacted)
     else
       status
@@ -370,13 +371,26 @@ defmodule MingaEditor.Frontend.Manager do
   defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
     redacted =
       Enum.map(queue, fn msg ->
-        if sensitive_port_message?(msg), do: :redacted_credential_frame, else: msg
+        port_redaction(msg) || msg
       end)
 
     Map.put(status, :queue, redacted)
   end
 
   defp redact_status_queue(status), do: status
+
+  @spec port_redaction(term()) :: atom() | nil
+  defp port_redaction(
+         {_port, {:data, <<@op_gui_action, @gui_action_drop_files, _id::32, 2, _::binary>>}}
+       ),
+       do: :redacted_home_drop_frame
+
+  defp port_redaction({:minga_input, {:gui_action, {:drop_files, _, {:home, _}, _}}}),
+    do: :redacted_home_drop_frame
+
+  defp port_redaction(message) do
+    if sensitive_port_message?(message), do: :redacted_credential_frame
+  end
 
   @spec sensitive_port_message?(term()) :: boolean()
   defp sensitive_port_message?(

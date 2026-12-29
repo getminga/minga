@@ -242,6 +242,7 @@ defmodule MingaEditor.EffectScheduler do
     |> Map.replace(:message, :redacted)
     |> Map.replace(:reason, :redacted)
     |> Map.replace(:log, :redacted)
+    |> Map.replace(:queue, :redacted)
   end
 
   @spec reply({term(), State.t()}) :: {:reply, term(), State.t()}

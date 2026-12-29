@@ -184,7 +184,8 @@ version = "2.0.0"
 # protocol_version 140 (#5299) adds gui_message_images (0xC3, len32) carrying inline image attachment spans and availability for sent transcript messages (surface 0) and queued messages (surface 1), and reserves singleton surface_id 195 on surface_action_payload (0x8A) for opening a sent or queued image by sha256.
 # protocol_version 141 (#6348) gives gui_subagent_peek a state-led activity report and non-inspectable empty tokens, and gives a single task tool summary the delegated role.
 # protocol_version 142 (#6451) reserves structured_list_surface 8 (snapshot_drawer) on 0xBB, 0x89, and 0x8A. Production still sends the existing surfaces until #6446.
-protocol_version = 142
+# protocol_version 143 (#6326) appends the Home composer image offer and attachment names to gui_empty_state (0xA5 v3), adds target 2 (Home composer, followed by its u64 offer) to drop_files (0x84), and uses surface_action (0x89) to remove a Home attachment by ID.
+protocol_version = 143
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1753,7 +1754,7 @@ value = 0x7F
 
 # Files dropped on the frontend. drop_id(u32), which gui_drop_result echoes, then target(u8): 0 a text position, followed by window_id(u16), presentation_id(u64),
 # row_index(u32), row_id(u64) and utf16_offset(u32), as editor_text_event names one; 1 the agent transcript, which
-# attaches at the composer's cursor. Then path_count(u16) and each path(string16). The BEAM decides what the drop means.
+# attaches at the composer's cursor; 2 the Home composer, followed by its current attachment offer(u64). Then path_count(u16) and each path(string16). The BEAM decides what the drop means.
 [[gui_actions]]
 name = "drop_files"
 value = 0x84

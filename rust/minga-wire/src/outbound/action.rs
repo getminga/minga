@@ -159,6 +159,7 @@ impl TextPosition {
 pub enum DropTarget {
     Text(TextPosition),
     Transcript,
+    Home(u64),
 }
 
 /// What a click or key on the tasks drawer did.
@@ -1715,6 +1716,10 @@ impl GuiAction {
                         position.encode(out);
                     }
                     DropTarget::Transcript => out.push(1),
+                    DropTarget::Home(offer) => {
+                        out.push(2);
+                        write_u64(out, *offer);
+                    }
                 }
                 check!(write_string16_list(out, paths));
             }

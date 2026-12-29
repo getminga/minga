@@ -146,6 +146,24 @@ exits = [
 notes = "Focused Vim composer in INSERT mode with draft text, clickable model chip, active Send button, and inline legend (↩ send to Scratch, ⌥↩ newline, esc list)."
 
 [[scenario]]
+id = "start.empty.composer_image"
+journey = "start"
+title = "Outside Home with a screenshot attached to the first prompt"
+surfaces = ["home", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The floating screenshot thumbnail is a macOS drag source."
+status = "designed"
+boards = { macos = "Chrome_Home.dc.html" }
+home = true
+reached_by = "dropping a macOS screenshot thumbnail or a PNG onto the Home composer"
+exits = [
+  { key = "", click = "Remove Screenshot.png", to = "start.empty.composer", note = "The Remove button clears just the image, not the text." },
+  { key = "↩", click = "Send button", to = "minga.conversation.whole_window" },
+]
+notes = "The screenshot stays unsent in a filename chip with a remove button between the writing area and controls."
+
+[[scenario]]
 id = "start.empty.checking_models"
 journey = "start"
 title = "Outside Home while checking available models"

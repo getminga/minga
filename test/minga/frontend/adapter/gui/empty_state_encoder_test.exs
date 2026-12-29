@@ -290,6 +290,16 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoderTest do
     assert tagged_payload == <<base_payload::binary, 4::32, 9::32>>
   end
 
+  test "Home image metadata follows reconciliation and contains only the attachment ID and name" do
+    {without, _} = EmptyStateEncoder.encode(model(), Caches.new())
+    <<@op_gui_empty_state, len::16, base::binary-size(len)>> = without
+    attached = %{model() | composer_image_offer: 29, composer_images: [{42, "Screenshot.png"}]}
+    {wire, _} = EmptyStateEncoder.encode(attached, Caches.new())
+
+    assert <<@op_gui_empty_state, _::16, ^base::binary-size(^len), 0::32, 0::32, 29::64, 1,
+             42::64, 14, "Screenshot.png">> = wire
+  end
+
   test "NewProjectModalEncoder appends generation and acknowledged_edit_seq u32 fields" do
     modal = %NewProjectModal{
       visible?: true,

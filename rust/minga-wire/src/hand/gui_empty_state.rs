@@ -58,6 +58,10 @@ pub struct EmptyStateHome {
     pub composer_generation: u32,
     /// Last acknowledged client composer edit sequence for `composer_generation` (v132, optional trailing).
     pub composer_acknowledged_edit_seq: u32,
+    /// Offer for file drops onto the Home composer. Zero when not offered.
+    pub composer_image_offer: u64,
+    /// Captured Home images in drop order.
+    pub composer_images: Vec<HomeComposerImage>,
     /// "Scratch" or project/folder name (v3).
     pub composer_target_label: Vec<u8>,
     /// Whether the composer targets Scratch (nonzero = true, v3).
@@ -75,6 +79,13 @@ pub struct EmptyStateHome {
     /// "Installing N extensions…" or "Installing…" (v3).
     pub installing_label: Vec<u8>,
     pub sections: Vec<EmptyStateSection>,
+}
+
+/// One captured image in the Home composer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeComposerImage {
+    pub id: u64,
+    pub name: Vec<u8>,
 }
 
 /// One section of the home.
@@ -421,6 +432,10 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+    let (composer_image_offer, composer_images) = match decode_home_image_section(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(EmptyStateHome {
         version: 3,
         place: header.0,
@@ -442,6 +457,8 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
         composer_text: composer.1,
         composer_generation,
         composer_acknowledged_edit_seq,
+        composer_image_offer,
+        composer_images,
         composer_target_label: composer.2,
         composer_is_scratch: composer.3,
         composer_placeholder: composer.4,
@@ -483,6 +500,48 @@ fn decode_home_v3_reconciliation(cursor: &mut Cursor<'_>) -> Result<(u32, u32), 
         Err(e) => return Err(e),
     };
     Ok((generation, acknowledged))
+}
+
+type HomeImageSection = (u64, Vec<HomeComposerImage>);
+
+fn decode_home_image_section(cursor: &mut Cursor<'_>) -> Result<HomeImageSection, ErrorKind> {
+    if cursor.remaining() == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    // Each entry needs an ID and a string length.
+    if count > cursor.remaining() / 9 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut images = Vec::with_capacity(count);
+    let mut index = 0;
+    while index < count {
+        match read_home_image(cursor) {
+            Ok(image) => images.push(image),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok((offer, images))
+}
+
+fn read_home_image(cursor: &mut Cursor<'_>) -> Result<HomeComposerImage, ErrorKind> {
+    let id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let name = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(HomeComposerImage { id, name })
 }
 
 #[allow(clippy::type_complexity)]

@@ -25,7 +25,7 @@ defmodule MingaEditor.Commands.AgentSession do
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.{Conversation, Conversations, Windows}
+  alias MingaEditor.State.{Conversation, Conversations, Launchpad, Windows}
   alias MingaEditor.Window
   alias MingaEditor.State.Conversation.RemoteSession
   @type state :: EditorState.t()
@@ -318,8 +318,22 @@ defmodule MingaEditor.Commands.AgentSession do
     |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_conversation_change()
   end
 
-  @doc "Restores an unsent Home draft into conversation `id`'s composer if start or send failed."
-  @spec restore_home_draft(state(), String.t(), String.t()) :: state()
+  @doc "Restores an unsent Home draft if start or send failed."
+  @spec restore_home_draft(state(), String.t(), Launchpad.composer_submission()) :: state()
+  def restore_home_draft(state, id, %{images: [_ | _]} = draft) do
+    restored = MingaEditor.Commands.Launchpad.restore_image_prompt(state, draft)
+
+    if restored === state do
+      state
+      |> Conversations.update(id, &Conversation.retain_home_image_draft(&1, draft))
+      |> NoticeWorkflow.publish(
+        "Your unsent screenshot prompt was kept. Reopen its project Home with an empty draft to recover it."
+      )
+    else
+      restored
+    end
+  end
+
   def restore_home_draft(state, id, draft)
       when is_binary(id) and is_binary(draft) and draft != "" do
     update_workspace_ui(state, id, fn ui ->
@@ -346,9 +360,10 @@ defmodule MingaEditor.Commands.AgentSession do
   def restore_home_draft(state, _id, _draft), do: state
 
   @doc "Records a Home draft awaiting the started session's initial provider outcome."
-  @spec track_pending_home_draft(state(), String.t(), pid(), String.t()) :: state()
+  @spec track_pending_home_draft(state(), String.t(), pid(), Launchpad.composer_submission()) ::
+          state()
   def track_pending_home_draft(state, id, session, draft)
-      when is_binary(id) and is_pid(session) and is_binary(draft) and draft != "" do
+      when is_binary(id) and is_pid(session) and draft != "" do
     Conversations.update(state, id, fn
       %Conversation{session: ^session} = conv ->
         Conversation.set_pending_home_draft(conv, draft, session)
@@ -381,19 +396,28 @@ defmodule MingaEditor.Commands.AgentSession do
   def restore_pending_home_draft_with_error(state, session, message) do
     case restore_pending_home_draft_with_error_result(state, session, message) do
       {:restored, _reason, restored} -> restored
+      {:retained, _reason, retained} -> retained
       :unchanged -> state
     end
   end
 
-  @doc "Restores a pending Home draft with a non-empty failure reason and reports `{:restored, reason, state}` when a matching draft was armed."
+  @doc "Returns whether the failed Home draft was restored, retained for later recovery, or already settled."
   @spec restore_pending_home_draft_with_error_result(state(), pid() | nil, term()) ::
-          {:restored, String.t(), state()} | :unchanged
+          {:restored | :retained, String.t(), state()} | :unchanged
   def restore_pending_home_draft_with_error_result(state, session, message)
       when is_pid(session) do
     case pending_home_draft_for_session(state, session) do
       {id, draft} ->
         reason = normalize_home_draft_error(message)
-        {:restored, reason, apply_pending_home_draft_restore(state, id, session, draft, reason)}
+        updated = apply_pending_home_draft_restore(state, id, session, draft, reason)
+
+        case Conversations.fetch(updated, id) do
+          {:ok, %Conversation{pending_home_draft: ^draft, pending_home_draft_session: nil}} ->
+            {:retained, reason, updated}
+
+          _ ->
+            {:restored, reason, updated}
+        end
 
       nil ->
         :unchanged
@@ -429,13 +453,13 @@ defmodule MingaEditor.Commands.AgentSession do
           state(),
           String.t(),
           pid() | nil,
-          String.t(),
+          Launchpad.composer_submission(),
           String.t() | nil
         ) :: state()
   def restore_pending_home_draft_for(state, id, session, draft, error_reason \\ nil)
 
   def restore_pending_home_draft_for(state, id, session, draft, error_reason)
-      when is_binary(id) and is_pid(session) and is_binary(draft) and draft != "" do
+      when is_binary(id) and is_pid(session) and draft != "" do
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{pending_home_draft: ^draft, pending_home_draft_session: ^session}} ->
         apply_pending_home_draft_restore(state, id, session, draft, error_reason)
@@ -451,7 +475,7 @@ defmodule MingaEditor.Commands.AgentSession do
           state(),
           String.t(),
           pid(),
-          String.t(),
+          Launchpad.composer_submission(),
           String.t() | nil
         ) :: state()
   defp apply_pending_home_draft_restore(state, id, session, draft, error_reason) do
@@ -478,11 +502,12 @@ defmodule MingaEditor.Commands.AgentSession do
 
   def clear_pending_home_draft(state, _session), do: state
 
-  @spec pending_home_draft_for_session(state(), pid()) :: {String.t(), String.t()} | nil
+  @spec pending_home_draft_for_session(state(), pid()) ::
+          {String.t(), Launchpad.composer_submission()} | nil
   defp pending_home_draft_for_session(%{conversations: conversations}, session) do
     Enum.find_value(conversations, fn
       {id, %Conversation{pending_home_draft: draft, pending_home_draft_session: ^session}}
-      when is_binary(draft) and draft != "" ->
+      when draft not in [nil, ""] ->
         {id, draft}
 
       _other ->

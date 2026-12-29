@@ -87,6 +87,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Agent/AgentHelpState.swift: @ObservationIgnored let scrollAttachment = AgentHelpScrollAttachment()": "discardable mounted scroll attachment, not rendered state",
         "Sources/Views/Agent/SubagentPeekView.swift: @ObservationIgnored private var visibleEntries: Set<UInt32> = []": "mounted transcript entry identity for keyboard navigation, not rendered state",
         "Sources/Views/EditorChrome/StructuredListState.swift: @ObservationIgnored let viewport = ListDrawerViewport()": "discardable native reading position; committed list fields remain observed",
+        "Sources/Views/EditorChrome/EmptyStateState.swift: @ObservationIgnored private weak var composerDropView: NSView?": "discardable hit-test geometry handle; the committed drop offer and attachments remain observed",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private let handlerID = UUID()": "modal key handler registration identity, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var state: OnboardingState?": "snapshot reference for key routing, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var sendAction: ViewActionHandler<OnboardingView.Action>?": "action callback for key routing, not rendered state",

@@ -2427,6 +2427,8 @@ struct EmptyStateProjection: Sendable {
                     focusedId: home.focusedID,
                     composerFocused: home.composerFocused,
                     composerText: home.composerText,
+                    composerImageOffer: home.composerImageOffer,
+                    composerImages: home.composerImages.map { HomeComposerImage(id: $0.id, name: $0.name) },
                     composerTargetLabel: home.composerTargetLabel,
                     composerIsScratch: home.composerIsScratch,
                     composerPlaceholder: home.composerPlaceholder,

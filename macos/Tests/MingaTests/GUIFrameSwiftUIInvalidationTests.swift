@@ -861,7 +861,9 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("StructuredListState", "Sources/Views/EditorChrome/StructuredListState.swift", [
                 "@ObservationIgnored let viewport = ListDrawerViewport()",
             ]),
-            ("EmptyStateState", "Sources/Views/EditorChrome/EmptyStateState.swift", []),
+            ("EmptyStateState", "Sources/Views/EditorChrome/EmptyStateState.swift", [
+                "@ObservationIgnored private weak var composerDropView: NSView?",
+            ]),
             ("SearchState", "Sources/Views/EditorChrome/SearchState.swift", []),
             ("StatusBarState", "Sources/Views/EditorChrome/StatusBarState.swift", [
                 "@ObservationIgnored public var announce: @MainActor (String) -> Void = { message in",
@@ -915,6 +917,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "@ObservationIgnored private var decoders: [String: Decoder] = [:]": "decoder",
             "@ObservationIgnored private var viewBuilders: [String: ViewBuilder] = [:]": "builder",
             "@ObservationIgnored private let localPresentationStore: LocalPresentationStore": "dependency",
+            "@ObservationIgnored private weak var composerDropView: NSView?": "dependency",
             "@ObservationIgnored private weak var pointerSurface: NSView?": "dependency",
             "@ObservationIgnored private weak var scrollingDocument: NSView?": "dependency",
             "@ObservationIgnored private var scrollingOfferID: UInt64?": "cache",

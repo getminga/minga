@@ -352,6 +352,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = %{session | home_window: home_window(ctx)}
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     session = seed_home_fixture(session, opts[:home_fixture])
+    session = seed_home_composer_image(session, opts[:home_composer_image])
     session = maybe_open_new_project_modal(session, opts[:new_project_modal])
     session = maybe_seed_onboarding_ai(session, opts[:onboarding_ai])
     session = maybe_seed_onboarding_integrations(session, opts[:onboarding_integrations])
@@ -1725,6 +1726,39 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp seed_home_fixture(session, :outside), do: seed_home_task(session)
   defp seed_home_fixture(session, _other), do: session
+
+  @spec seed_home_composer_image(t(), boolean() | nil) :: t()
+  defp seed_home_composer_image(%__MODULE__{ctx: ctx, root: root} = session, true) do
+    path = Path.join(root, "Screenshot.png")
+
+    bytes =
+      Base.decode64!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8XcAAAAASUVORK5CYII="
+      )
+
+    image = %{
+      path: path,
+      bytes: bytes,
+      media_type: "image/png",
+      byte_size: byte_size(bytes),
+      sha256: ""
+    }
+
+    Call.replace_state(ctx.editor, fn state ->
+      home = state.workspace.launchpad
+      offer = home.composer_image_offer
+      {:ok, reading} = MingaEditor.State.Launchpad.begin_composer_image_drop(home, offer, 1, 1)
+
+      {:ok, attached} =
+        MingaEditor.State.Launchpad.finish_composer_image_drop(reading, offer, [image])
+
+      %{state | workspace: MingaEditor.Session.State.set_launchpad(state.workspace, attached)}
+    end)
+
+    session
+  end
+
+  defp seed_home_composer_image(session, _), do: session
 
   @spec maybe_open_new_project_modal(t(), boolean() | nil) :: t()
   defp maybe_open_new_project_modal(%__MODULE__{ctx: ctx, root: root} = session, true) do

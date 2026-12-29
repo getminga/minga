@@ -221,6 +221,17 @@ nonisolated public struct EmptyStateSectionModel: Identifiable, Equatable, Senda
     public var kindEnum: EmptyStateSectionKind? { EmptyStateSectionKind(rawValue: sectionId) }
 }
 
+/// One committed image chip in the Home composer.
+nonisolated public struct HomeComposerImage: Identifiable, Sendable, Equatable {
+    public let id: UInt64
+    public let name: String
+
+    package init(id: UInt64, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 /// Complete v3 snapshot DTO carried between `CommandDispatcher` and `EmptyStateState`.
 nonisolated public struct EmptyStateSnapshot: Sendable, Equatable {
     public let version: UInt8
@@ -241,6 +252,8 @@ nonisolated public struct EmptyStateSnapshot: Sendable, Equatable {
     public let focusedId: String
     public let composerFocused: Bool
     public let composerText: String
+    public let composerImageOffer: UInt64
+    public let composerImages: [HomeComposerImage]
     public let composerTargetLabel: String
     public let composerIsScratch: Bool
     public let composerPlaceholder: String
@@ -270,6 +283,8 @@ nonisolated public struct EmptyStateSnapshot: Sendable, Equatable {
         focusedId: String = "",
         composerFocused: Bool = false,
         composerText: String = "",
+        composerImageOffer: UInt64 = 0,
+        composerImages: [HomeComposerImage] = [],
         composerTargetLabel: String = "Scratch",
         composerIsScratch: Bool = true,
         composerPlaceholder: String = "",
@@ -298,6 +313,8 @@ nonisolated public struct EmptyStateSnapshot: Sendable, Equatable {
         self.focusedId = focusedId
         self.composerFocused = composerFocused
         self.composerText = composerText
+        self.composerImageOffer = composerImageOffer
+        self.composerImages = composerImages
         self.composerTargetLabel = composerTargetLabel
         self.composerIsScratch = composerIsScratch
         self.composerPlaceholder = composerPlaceholder
@@ -333,6 +350,8 @@ public final class EmptyStateState {
         focusedId: String = "",
         composerFocused: Bool = false,
         composerText: String = "",
+        composerImageOffer: UInt64 = 0,
+        composerImages: [HomeComposerImage] = [],
         composerTargetLabel: String = "Scratch",
         composerIsScratch: Bool = true,
         composerPlaceholder: String = "",
@@ -360,6 +379,8 @@ public final class EmptyStateState {
         self.focusedId = focusedId
         self.composerFocused = composerFocused
         self.composerText = composerText
+        self.composerImageOffer = composerImageOffer
+        self.composerImages = composerImages
         self.composerTargetLabel = composerTargetLabel
         self.composerIsScratch = composerIsScratch
         self.composerPlaceholder = composerPlaceholder
@@ -395,6 +416,8 @@ public final class EmptyStateState {
     public var focusedId: String = ""
     public var composerFocused: Bool = false
     public var composerText: String = ""
+    public private(set) var composerImageOffer: UInt64 = 0
+    public private(set) var composerImages: [HomeComposerImage] = []
     public var composerTargetLabel: String = "Scratch"
     public var composerIsScratch: Bool = true
     public var composerPlaceholder: String = ""
@@ -404,6 +427,20 @@ public final class EmptyStateState {
     public var providerStatus: UInt8 = 1
     public var installingLabel: String = ""
     public var sections: [EmptyStateSectionModel] = []
+
+    @ObservationIgnored private weak var composerDropView: NSView?
+
+    func registerComposerDropView(_ view: NSView) {
+        composerDropView = view
+    }
+
+    /// The offer and visible bounds of the native composer in the editor view's coordinate space.
+    package func composerDropRegion(in view: NSView) -> (offer: UInt64, rect: CGRect)? {
+        guard visible, composerImageOffer != 0, let composerDropView,
+              let window = view.window, composerDropView.window === window,
+              !composerDropView.isHiddenOrHasHiddenAncestor else { return nil }
+        return (composerImageOffer, view.convert(composerDropView.visibleRect, from: composerDropView))
+    }
 
     public var placeEnum: EmptyStatePlace { EmptyStatePlace(rawValue: place) ?? .outside }
     public var providerStatusEnum: EmptyStateProviderStatus {
@@ -436,6 +473,8 @@ public final class EmptyStateState {
         self.focusedId = snapshot.focusedId
         self.composerFocused = snapshot.composerFocused
         self.composerText = snapshot.composerText
+        self.composerImageOffer = snapshot.composerImageOffer
+        self.composerImages = snapshot.composerImages
         self.composerTargetLabel = snapshot.composerTargetLabel
         self.composerIsScratch = snapshot.composerIsScratch
         self.composerPlaceholder = snapshot.composerPlaceholder
@@ -470,6 +509,8 @@ public final class EmptyStateState {
         self.focusedId = focusedId
         self.composerFocused = false
         self.composerText = ""
+        self.composerImageOffer = 0
+        self.composerImages = []
         self.composerTargetLabel = self.place == EmptyStatePlace.outside.rawValue ? "Scratch" : header.title
         self.composerIsScratch = self.place == EmptyStatePlace.outside.rawValue
         self.composerPlaceholder = ""
@@ -528,6 +569,8 @@ public final class EmptyStateState {
         focusedId = ""
         composerFocused = false
         composerText = ""
+        composerImageOffer = 0
+        composerImages = []
         composerTargetLabel = "Scratch"
         composerIsScratch = true
         composerPlaceholder = ""
