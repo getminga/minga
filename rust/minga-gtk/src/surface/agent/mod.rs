@@ -396,7 +396,7 @@ impl ConversationDropContext {
         &mut self,
         chat: &Chat,
         transcript: &HeldTranscript,
-        pane_target: Option<GuiAgentChatPaneTarget>,
+        pane_target: Option<&GuiAgentChatPaneTarget>,
     ) {
         self.update_fields(
             chat.visible && chat.lifecycle.is_none(),
@@ -1060,7 +1060,7 @@ impl AgentChatSurface {
         *self.last_chat.borrow_mut() = chat.clone();
         self.drop_context
             .borrow_mut()
-            .update(chat, transcript, pane_target);
+            .update(chat, transcript, pane_target.as_ref());
         if !chat.visible {
             self.clear_drop_feedback();
             self.composer.dismiss_inline_object_preview();

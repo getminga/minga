@@ -957,8 +957,8 @@ mod tests {
     #[test]
     fn split_single_line_preserves_image_after_blank_line_and_indentation() {
         let raw = "\n\n    Compare [Image 1]\n  next";
-        let start = raw.find("[Image 1]").unwrap();
-        let end = start + "[Image 1]".len();
+        let start = raw.find("[Image 1]").unwrap() as u32;
+        let end = start + "[Image 1]".len() as u32;
         let img = MessageImageAttachment {
             start_byte: start,
             end_byte: end,
@@ -979,10 +979,10 @@ mod tests {
         );
 
         let leading_only = "\n    [Image 1]\n  check";
-        let s2 = leading_only.find("[Image 1]").unwrap();
+        let s2 = leading_only.find("[Image 1]").unwrap() as u32;
         let img2 = MessageImageAttachment {
             start_byte: s2,
-            end_byte: s2 + "[Image 1]".len(),
+            end_byte: s2 + "[Image 1]".len() as u32,
             ..img
         };
         assert_eq!(
