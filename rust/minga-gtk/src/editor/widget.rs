@@ -617,21 +617,17 @@ impl EditorView {
         Some(cell)
     }
 
-    /// Draws a static 2 pt focus-role drop landing caret at the composer's current cursor (for drags over the transcript).
-    pub fn set_drop_caret_at_cursor(&self) {
+    /// Draws a static 2 pt focus-role drop landing caret at the presented `(row, display_col)` cell (for drags over the transcript, independent of input focus).
+    pub fn set_drop_caret_at_cell(&self, row: usize, col: u32) {
         let caret = {
             let state = self.state();
             let metrics = state.presented.metrics.or(state.metrics);
-            metrics.and_then(|m| {
-                let (row, col) = state
-                    .presented
-                    .caret
-                    .or_else(|| state.source.caret().map(|c| (c.row, c.col)))?;
+            metrics.map(|m| {
                 let origin_x =
                     state.presented.text_x - f64::from(state.presented.scroll_left) * m.cell_w;
                 let x = origin_x + f64::from(col) * m.cell_w;
                 let y = row as f64 * m.pitch - state.presented.top_px;
-                Some((x, y, m.pitch))
+                (x, y, m.pitch)
             })
         };
         let changed = {

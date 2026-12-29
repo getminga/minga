@@ -741,7 +741,7 @@ impl AgentChatSurface {
         } else if let Some((ex, ey)) = over_composer_point {
             self.composer.editor_view().set_drop_caret_at_point(ex, ey);
         } else {
-            self.composer.editor_view().set_drop_caret_at_cursor();
+            self.composer.show_cursor_drop_caret();
         }
     }
 
@@ -1341,10 +1341,8 @@ fn install_conversation_drop_target(
                 }
                 if let Some((ex, ey)) = map_point_into_composer(&overlay, &composer, x, y) {
                     composer.editor_view().set_drop_caret_at_point(ex, ey);
-                } else if composer.cursor_text_position().is_some() {
-                    composer.editor_view().set_drop_caret_at_cursor();
                 } else {
-                    composer.editor_view().clear_drop_caret();
+                    composer.show_cursor_drop_caret();
                 }
                 gdk::DragAction::COPY
             },

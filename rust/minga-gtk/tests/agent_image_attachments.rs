@@ -1812,6 +1812,14 @@ fn child() {
         settle(&window);
 
         outbound.borrow_mut().clear();
+        let offscreen_preview =
+            chat.preview_drop_paths(&[Path::new("/home/user/offscreen.png")], None);
+        assert!(offscreen_preview.attaches_anything());
+        assert!(
+            chat.composer().editor_view().drop_caret_rect().is_none(),
+            "transcript drag preview must not paint a landing caret when the unfocused wrapped draft is scrolled past its cursor"
+        );
+        chat.clear_drop_feedback();
         assert!(
             chat.capture_drop_target(None).is_none(),
             "transcript drop target must be None when unfocused wrapped draft is scrolled past its cursor"
@@ -1901,6 +1909,19 @@ fn child() {
         settle(&window);
 
         outbound.borrow_mut().clear();
+        let unfocused_preview =
+            chat.preview_drop_paths(&[Path::new("/home/user/unfocused.png")], None);
+        assert!(unfocused_preview.attaches_anything());
+        let (caret_x, _caret_y, caret_h) = chat
+            .composer()
+            .editor_view()
+            .drop_caret_rect()
+            .expect("unfocused on-screen transcript drag preview must draw the landing caret");
+        assert!(
+            caret_x > 0.0 && caret_h > 0.0,
+            "landing caret must sit at column 1 of row 0 with positive height, got ({caret_x}, {caret_h})"
+        );
+        chat.clear_drop_feedback();
         assert!(chat.commit_drop_paths(&[Path::new("/home/user/unfocused.png")], None));
         assert!(matches!(
             outbound.borrow().last(),

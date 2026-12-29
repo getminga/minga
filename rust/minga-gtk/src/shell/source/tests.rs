@@ -252,6 +252,7 @@ fn model_source_prompt_cursor_hit_uses_real_wrapped_composer_accessibility_curso
     assert_eq!(offscreen.row(0).unwrap().row_type, 0);
     assert_eq!(offscreen.row(0).unwrap().text.as_ref(), "eeee");
     assert_eq!(offscreen.prompt_cursor_hit(), None);
+    assert_eq!(offscreen.prompt_cursor_cell(), None);
 
     let onscreen = commit_prompt_wire_hex(ONSCREEN_UNFOCUSED_HEX);
     assert!(onscreen.caret().is_none());
@@ -264,12 +265,24 @@ fn model_source_prompt_cursor_hit_uses_real_wrapped_composer_accessibility_curso
             utf16_offset: 1,
         })
     );
+    assert_eq!(onscreen.prompt_cursor_cell(), Some((0, 1)));
+
+    // Wide glyphs and supplementary-plane characters map their UTF-16 offset to exact display columns.
+    let wide_win = text_window(65_534, 1, StoreMode::Windowed, &["é界x"]);
+    let wide_base = source(&wide_win);
+    let wide_chrome = WindowChrome {
+        accessibility_cursor: Some((0, 2)),
+        ..WindowChrome::default()
+    };
+    let wide_src = ModelSource::new(wide_base.window(), Some(&wide_chrome));
+    assert_eq!(wide_src.prompt_cursor_cell(), Some((0, 3)));
 
     // Accessibility cursor clamps UTF-16 to the row length and returns None when its row is out of range or absent.
     let mut window = text_window(65_534, 1, StoreMode::Windowed, &["hello", "world"]);
     window.cursor.visible = true;
     let base = source(&window);
     assert_eq!(base.prompt_cursor_hit(), None);
+    assert_eq!(base.prompt_cursor_cell(), None);
 
     let clamped_chrome = WindowChrome {
         accessibility_cursor: Some((0, 99)),
@@ -284,6 +297,7 @@ fn model_source_prompt_cursor_hit_uses_real_wrapped_composer_accessibility_curso
             utf16_offset: 5,
         })
     );
+    assert_eq!(clamped.prompt_cursor_cell(), Some((0, 5)));
 
     let oob_chrome = WindowChrome {
         accessibility_cursor: Some((9, 0)),
@@ -291,4 +305,5 @@ fn model_source_prompt_cursor_hit_uses_real_wrapped_composer_accessibility_curso
     };
     let oob = ModelSource::new(base.window(), Some(&oob_chrome));
     assert_eq!(oob.prompt_cursor_hit(), None);
+    assert_eq!(oob.prompt_cursor_cell(), None);
 }

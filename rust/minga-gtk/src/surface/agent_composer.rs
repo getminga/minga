@@ -1359,6 +1359,34 @@ impl AgentComposer {
         resolve_cursor_text_position(&self.state.borrow())
     }
 
+    /// Draws a static 2 pt drop landing caret at the exact committed composer cursor (independent of input focus), or clears it when the cursor is absent from the presented rows.
+    pub fn show_cursor_drop_caret(&self) -> bool {
+        let cell = {
+            let state = self.state.borrow();
+            let has_pres = state
+                .prompt_source
+                .as_ref()
+                .and_then(|s| s.presentation_id())
+                .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))
+                .is_some();
+            if has_pres {
+                state
+                    .prompt_source
+                    .as_ref()
+                    .and_then(|src| src.prompt_cursor_cell())
+            } else {
+                None
+            }
+        };
+        if let Some((row, col)) = cell {
+            self.editor_view.set_drop_caret_at_cell(row, col);
+            true
+        } else {
+            self.editor_view.clear_drop_caret();
+            false
+        }
+    }
+
     pub fn overflow_menu_button(&self) -> &gtk::MenuButton {
         &self.overflow_btn
     }
