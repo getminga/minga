@@ -2,7 +2,7 @@ defmodule MingaEditor.Control.Screen do
   @moduledoc """
   The BEAM-owned read contract for what Minga's chrome shows right now, in plain JSON-ready maps.
 
-  `read/2` builds the same semantic UI model the render pipeline hands every frontend (`MingaEditor.RenderModel.UI.Builder`), so the macOS app and the terminal show exactly what this returns, and a reader needs no screenshot or screen recording. It returns the status line, every open popup and its entries, notifications, and the agent conversation: its status, model, thinking level, composer text, completion list and queue. Message bodies (the composer's draft, transcript messages, notification bodies and queued-input previews) are included only with `bodies: true`, so the same contract serves a reader that must not see them. Even then a composer draft that is a credential command (`/login`, `/auth` with a key, or one indented to dodge detection) is masked, because the user is typing a secret.
+  `read/2` builds the same semantic UI model the render pipeline hands every frontend (`MingaEditor.RenderModel.UI.Builder`), so the macOS app and the terminal show exactly what this returns, and a reader needs no screenshot or screen recording. It returns the status line, every open popup and its entries, notifications, and the agent conversation: its status, model, thinking level, composer text, completion list and queue. Message bodies (the composer's draft, transcript messages, notification bodies, queued-input previews and conversation excerpts from a Sessions replacement) are included only with `bodies: true`, so the same contract serves a reader that must not see them. Even then a composer draft that is a credential command (`/login`, `/auth` with a key, or one indented to dodge detection) is masked, because the user is typing a secret.
 
   Every list and string is bounded, so one read always fits in a frame. Reading never changes editor state.
   """
@@ -62,7 +62,7 @@ defmodule MingaEditor.Control.Screen do
     ui =
       UIBuilder.build_ui(ctx, ctx.intent.frame.status_bar_data, MinibufferData.from_state(state))
 
-    project(ui, picker_entries(state), opts)
+    project(ui, picker_entries(state, Keyword.get(opts, :bodies) == true), opts)
   end
 
   @doc """
@@ -262,10 +262,11 @@ defmodule MingaEditor.Control.Screen do
 
   Each entry's `index` identifies the row to activate. For a Sessions replacement, send back the
   displayed `offer` with the index. Its index identifies a row in the provider's full snapshot and
-  can skip headings or other rows editor control cannot select.
+  can skip headings or other rows editor control cannot select. Provider labels and details are
+  included only when `bodies?` is true.
   """
-  @spec picker_entries(EditorState.t()) :: [map()] | nil
-  def picker_entries(%EditorState{} = state) do
+  @spec picker_entries(EditorState.t(), boolean()) :: [map()] | nil
+  def picker_entries(%EditorState{} = state, bodies? \\ false) do
     case Control.current_picker(state) do
       {:ok, %Picker{activation_offer: %ActivationOffer{} = offer}} ->
         offer
@@ -281,16 +282,16 @@ defmodule MingaEditor.Control.Screen do
         end)
 
       _other ->
-        sessions_sidebar_entries(state)
+        sessions_sidebar_entries(state, bodies?)
     end
   end
 
-  @spec sessions_sidebar_entries(EditorState.t()) :: [map()] | nil
-  defp sessions_sidebar_entries(%EditorState{} = state) do
+  @spec sessions_sidebar_entries(EditorState.t(), boolean()) :: [map()] | nil
+  defp sessions_sidebar_entries(%EditorState{} = state, bodies?) do
     if SessionsSidebarWorkflow.control_focused?(state) and is_nil(ActMenuWorkflow.current(state)) do
       active_id = Conversations.focused_id(state) || state.last_conversation
 
-      {offer, entries} = SessionsSidebarWorkflow.control_session_choices(state)
+      {offer, entries} = SessionsSidebarWorkflow.control_session_choices(state, bodies?)
 
       entries
       |> Enum.with_index()

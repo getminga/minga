@@ -6,7 +6,7 @@ defmodule MingaEditor.MCP.CommandsTest do
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaAgent.Test.ModelPickerSession
   alias MingaAgent.Test.ModelSelectionFixture
-  alias MingaEditor.Agent.Tasks.Entry
+  alias MingaEditor.Agent.{Activity, Tasks.Entry}
   alias MingaEditor.Control.Screen
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.MCP.Commands
@@ -204,7 +204,10 @@ defmodule MingaEditor.MCP.CommandsTest do
   end
 
   describe "Sessions sidebar routing for picker_accept and picker_close" do
-    test "replacement choices use the published rows and require the offer that displayed them" do
+    @tag :tmp_dir
+    test "replacement choices respect body access and require the offer that displayed them", %{
+      tmp_dir: dir
+    } do
       table = Module.concat(__MODULE__, "Replacement#{System.unique_integer([:positive])}")
       start_supervised!({Sidebar, name: table})
 
@@ -214,6 +217,22 @@ defmodule MingaEditor.MCP.CommandsTest do
       on_exit(fn -> Process.exit(other_pid, :kill) end)
       now = System.os_time(:millisecond)
 
+      time = now |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+      assert :ok =
+               MingaAgent.SessionStore.save(
+                 %{
+                   id: "second",
+                   timestamp: time,
+                   custom_title: "Private task goal used as a title",
+                   model_name: "test-model",
+                   messages: [{:user, "Private saved prompt"}],
+                   continuation: MingaAgent.Session.Continuation.new(),
+                   usage: MingaAgent.TurnUsage.new()
+                 },
+                 dir
+               )
+
       entries =
         for {pid, id, seq} <- [{self(), "first", 1}, {other_pid, "second", 2}], into: %{} do
           {pid,
@@ -221,10 +240,11 @@ defmodule MingaEditor.MCP.CommandsTest do
              pid: pid,
              seq: seq,
              task_id: id,
-             title: "Stock #{id}",
+             title: "Private first prompt for #{id}",
              started_at: now,
              changed_at: now,
-             status: :running
+             status: :tool_executing,
+             activity: %Activity{active_action: "Private tool argument"}
            }}
         end
 
@@ -234,7 +254,18 @@ defmodule MingaEditor.MCP.CommandsTest do
           [Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)],
           entries
         )
-        |> SessionsSidebarWorkflow.open()
+        |> SessionsSidebarWorkflow.open(config_dir: dir)
+
+      stock_choices = SessionsSidebarWorkflow.selectable_sessions(stock)
+      assert Enum.any?(stock_choices, &(&1.title == "Private task goal used as a title"))
+
+      assert Enum.any?(stock_choices, fn entry ->
+               entry.title == "Private first prompt for first" and
+                 entry.subtitle == "Private tool argument"
+             end)
+
+      stock =
+        stock
         |> SessionsSidebarWorkflow.append_filter_char("No matching stock row")
         |> SessionsSidebarWorkflow.finish_filter()
 
@@ -247,7 +278,7 @@ defmodule MingaEditor.MCP.CommandsTest do
                  id: id,
                  display_name: "Replacement Sessions",
                  action_handler: fn
-                   editor, "activate", _context ->
+                   editor, "toggle", _context ->
                      :ok = Sidebar.focus(table, :config, id)
                      editor
 
@@ -260,15 +291,37 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert :ok = Sidebar.replace(table, "sessions", id)
       heading = %{id: "projects", text: "Projects"}
       first = %{id: "session:first", text: "First choice"}
-      second = %{id: "session:second", text: "Second choice"}
+
+      second = %{
+        id: "session:second",
+        text: "Provider title",
+        subtitle: "Private prompt excerpt"
+      }
+
       assert :ok = Sidebar.publish_snapshot(table, :config, id, rows: [heading, second, first])
 
-      opened = SessionsSidebarWorkflow.open(stock)
+      opened = SessionsSidebarWorkflow.toggle(stock)
+      opened = put_in(opened.shell_runtime.state.sidebars.sessions_sidebar.config_dir, dir)
 
       assert [
-               %{"index" => 1, "label" => "Second choice", "offer" => offer},
-               %{"index" => 2, "label" => "First choice", "offer" => offer}
-             ] = Screen.picker_entries(opened)
+               %{
+                 "index" => 1,
+                 "label" => "Session",
+                 "detail" => "Working…",
+                 "offer" => offer
+               },
+               %{"index" => 2, "label" => "Session", "detail" => "Working…", "offer" => offer}
+             ] = sessions_on_screen(opened, bodies: false)
+
+      assert [
+               %{
+                 "index" => 1,
+                 "label" => "Provider title",
+                 "detail" => "Private prompt excerpt",
+                 "offer" => ^offer
+               },
+               %{"index" => 2, "label" => "First choice", "offer" => ^offer}
+             ] = sessions_on_screen(opened, bodies: true)
 
       assert {:ok, no_offer} = Commands.validate("picker_accept", %{"index" => 1})
       assert {:error, :not_available} = Commands.run(opened, no_offer)
@@ -279,10 +332,16 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert {:ok, ^opened} = Commands.run(opened, original)
       assert_received {:visited, "session:second"}
 
-      assert :ok = Sidebar.publish_snapshot(table, :config, id, rows: [heading, first])
+      assert :ok =
+               Sidebar.publish_snapshot(table, :config, id,
+                 rows: [heading, first, %{id: second.id}]
+               )
 
-      assert [%{"index" => 1, "label" => "First choice", "offer" => new_offer}] =
-               Screen.picker_entries(opened)
+      assert [%{"index" => 1, "label" => "Session", "offer" => new_offer}] =
+               sessions_on_screen(opened, bodies: false)
+
+      assert [%{"index" => 1, "label" => "First choice", "offer" => ^new_offer}] =
+               sessions_on_screen(opened, bodies: true)
 
       assert new_offer != offer
       assert {:error, :not_available} = Commands.run(opened, original)
@@ -413,6 +472,14 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert {:ok, closed} = Commands.run(refocused, cmd_close)
       refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(closed).visible?
     end
+  end
+
+  defp sessions_on_screen(state, opts) do
+    state
+    |> Screen.read(opts)
+    |> Map.fetch!("popups")
+    |> Enum.find(&(&1["kind"] == "sessions_sidebar"))
+    |> Map.fetch!("entries")
   end
 
   defp picker_context(session) do

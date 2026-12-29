@@ -222,28 +222,43 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec selectable_sessions(EditorState.t()) :: [SessionsSidebarBuilder.row_entry()]
   def selectable_sessions(%EditorState{} = editor), do: elem(control_session_choices(editor), 1)
 
-  @doc "Returns the replacement offer, if any, and the Sessions rows that editor control can select."
-  @spec control_session_choices(EditorState.t()) ::
+  @doc """
+  Returns the replacement offer, if any, and the Sessions rows that editor control can select.
+  A Sessions replacement can expose its labels and details when the caller can read message bodies.
+  Without body access, even stored session titles can come from prompts. Use a generic label and the session state.
+  """
+  @spec control_session_choices(EditorState.t(), boolean()) ::
           {pos_integer() | nil, [SessionsSidebarBuilder.row_entry()]}
-  def control_session_choices(%EditorState{} = editor) do
+  def control_session_choices(%EditorState{} = editor, bodies? \\ false) do
     index = current_index(editor, [])
 
     case active_replacement(editor) do
       nil -> {nil, Enum.filter(index.entries, &control_session?/1)}
-      provider -> {provider.offer, presented_control_sessions(index, provider)}
+      provider -> {provider.offer, presented_control_sessions(index, provider, bodies?)}
     end
   end
 
-  @spec presented_control_sessions(SessionsSidebarBuilder.index(), Sidebar.entry()) ::
+  @spec presented_control_sessions(SessionsSidebarBuilder.index(), Sidebar.entry(), boolean()) ::
           [SessionsSidebarBuilder.row_entry()]
-  defp presented_control_sessions(index, provider) do
+  defp presented_control_sessions(index, provider, bodies?) do
     by_key = index.sessions |> Enum.filter(&control_session?/1) |> Map.new(&{&1.key, &1})
 
-    for {%{id: id, text: label} = row, row_id} <- Enum.with_index(provider.snapshot.rows, 1),
+    for {%{id: id, text: _label} = row, row_id} <- Enum.with_index(provider.snapshot.rows, 1),
         %{title: _title} = session <- [Map.get(by_key, id)] do
-      %{session | row_id: row_id, title: label, subtitle: Map.get(row, :subtitle) || ""}
+      control_session_text(%{session | row_id: row_id}, row, bodies?)
     end
   end
+
+  @spec control_session_text(
+          SessionsSidebarBuilder.row_entry(),
+          Sidebar.Snapshot.row(),
+          boolean()
+        ) :: SessionsSidebarBuilder.row_entry()
+  defp control_session_text(session, %{text: label} = row, true),
+    do: %{session | title: label, subtitle: Map.get(row, :subtitle) || ""}
+
+  defp control_session_text(session, _row, false),
+    do: %{session | title: "Session", subtitle: SessionsSidebarBuilder.state_label(session.state)}
 
   @spec control_session?(SessionsSidebarBuilder.row_entry()) :: boolean()
   defp control_session?(row), do: row.kind == :session and is_binary(row.session_id)
