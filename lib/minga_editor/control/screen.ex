@@ -260,7 +260,9 @@ defmodule MingaEditor.Control.Screen do
   @doc """
   Returns the open picker's offered choices (or the focused Sessions sidebar's session rows) in activation order, or nil when neither is open.
 
-  Each entry's `index` is its position in this list, the same position `MingaEditor.MCP.Commands` resolves when it activates a choice.
+  Each entry's `index` identifies the row to activate. For a Sessions replacement, send back the
+  displayed `offer` with the index. Its index identifies a row in the provider's full snapshot and
+  can skip headings or other rows editor control cannot select.
   """
   @spec picker_entries(EditorState.t()) :: [map()] | nil
   def picker_entries(%EditorState{} = state) do
@@ -285,21 +287,29 @@ defmodule MingaEditor.Control.Screen do
 
   @spec sessions_sidebar_entries(EditorState.t()) :: [map()] | nil
   defp sessions_sidebar_entries(%EditorState{} = state) do
-    if SessionsSidebarWorkflow.focused?(state) and is_nil(ActMenuWorkflow.current(state)) do
+    if SessionsSidebarWorkflow.control_focused?(state) and is_nil(ActMenuWorkflow.current(state)) do
       active_id = Conversations.focused_id(state) || state.last_conversation
 
-      state
-      |> SessionsSidebarWorkflow.selectable_sessions()
+      {offer, entries} = SessionsSidebarWorkflow.control_session_choices(state)
+
+      entries
       |> Enum.with_index()
-      |> Enum.map(fn {entry, position} ->
-        %{
-          "index" => position,
-          "label" => bounded(entry.title, @max_label_bytes),
-          "detail" => bounded(entry.subtitle, @max_label_bytes),
-          "active" => entry.session_id == active_id
-        }
-      end)
+      |> Enum.map(fn {entry, position} -> session_choice(entry, position, active_id, offer) end)
     end
+  end
+
+  @spec session_choice(map(), non_neg_integer(), String.t() | nil, pos_integer() | nil) :: map()
+  defp session_choice(entry, position, active_id, offer) do
+    choice = %{
+      "index" => position,
+      "label" => bounded(entry.title, @max_label_bytes),
+      "detail" => bounded(entry.subtitle, @max_label_bytes),
+      "active" => entry.session_id == active_id
+    }
+
+    if is_integer(offer),
+      do: Map.merge(choice, %{"index" => entry.row_id - 1, "offer" => offer}),
+      else: choice
   end
 
   # ── Notifications ────────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ defmodule MingaEditor.Sidebar.BuiltinSurfaces do
 
   alias MingaEditor.Commands
   alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.KeyDispatch
   alias MingaEditor.Layout
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Session.State
@@ -59,10 +60,10 @@ defmodule MingaEditor.Sidebar.BuiltinSurfaces do
   @doc "Handles native sidebar actions for the Sessions surface."
   @spec handle_sessions_action(EditorState.t(), String.t(), map()) :: EditorState.t()
   def handle_sessions_action(%EditorState{} = state, "toggle", _context),
-    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.toggle(state)
+    do: KeyDispatch.dispatch_command(state, :agent_tasks)
 
   def handle_sessions_action(%EditorState{} = state, "activate", _context),
-    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(state)
+    do: KeyDispatch.dispatch_command(state, :agent_session_history)
 
   def handle_sessions_action(%EditorState{} = state, _action, _context), do: state
 

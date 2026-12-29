@@ -67,6 +67,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @type index :: %{
           entries: [row_entry()],
+          sessions: [row_entry()],
           by_key: %{String.t() => row_entry()},
           by_id: %{pos_integer() => row_entry()},
           selectable_keys: [String.t()],
@@ -298,6 +299,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     %{
       entries: entries,
+      sessions: all_sessions,
       by_key: Map.new(entries, &{&1.key, &1}),
       by_id: Map.new(entries, &{&1.row_id, &1}),
       selectable_keys: selectable_keys,

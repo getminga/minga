@@ -3,10 +3,14 @@ defmodule MingaEditor.Extension.SidebarTest do
 
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
+  alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.Snapshot
+  alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.State.ExtensionSurfaces
   alias MingaEditor.Test.SidebarActionProbe
 
   defmodule ScheduleWorker do
@@ -47,6 +51,14 @@ defmodule MingaEditor.Extension.SidebarTest do
       :ok = Sidebar.focus(table, entry.source, id)
       state
     end
+  end
+
+  defmodule DecliningHandler do
+    @spec reveal(MingaEditor.State.t(), String.t(), map()) :: :unhandled
+    def reveal(_state, "reveal", %{item_id: "session:other-project", origin: :notification}),
+      do: :unhandled
+
+    def reveal(_state, "toggle", _context), do: :unhandled
   end
 
   setup do
@@ -256,6 +268,54 @@ defmodule MingaEditor.Extension.SidebarTest do
 
     assert test_pid == self()
     assert InvocationContext.current_source() == :none
+  end
+
+  test "a Sessions replacement supplied by an extension can delegate a task notification to stock",
+       %{table: table} do
+    source = activate_source(DecliningHandler)
+    alert = <<42::128>>
+    pid = self()
+    now = System.os_time(:millisecond)
+
+    task = %Entry{
+      pid: pid,
+      seq: 1,
+      task_id: "other-project",
+      title: "Edit in another project",
+      started_at: now,
+      changed_at: now,
+      status: :running,
+      alert: {:posted, alert}
+    }
+
+    state = %{base_state() | extension_surfaces: ExtensionSurfaces.new(sidebar_registry: table)}
+    state = put_in(state.agent_connection.tasks.entries[pid], task)
+
+    assert {:error, :unsupported_sidebar_slot} =
+             Sidebar.replace(table, "file_tree", "custom_sessions")
+
+    assert :ok = Sidebar.replace(table, "sessions", "custom_sessions")
+    assert Sidebar.replacement(table, "sessions") == nil
+    assert SessionsSidebarWorkflow.focused?(SessionsSidebarWorkflow.toggle(state))
+
+    assert :ok =
+             Sidebar.register(table, source, %{
+               id: "custom_sessions",
+               display_name: "Custom Sessions",
+               action_handler: {DecliningHandler, :reveal}
+             })
+
+    assert %{id: "custom_sessions"} = Sidebar.replacement(table, "sessions")
+
+    after_notification = GuiActionHandler.dispatch(state, {:agent_notification_open, alert})
+
+    assert SessionsSidebarWorkflow.focused?(after_notification)
+
+    assert SessionsSidebarWorkflow.state(after_notification).selected_key ==
+             "session:other-project"
+
+    after_toggle = SessionsSidebarWorkflow.toggle(after_notification)
+    refute SessionsSidebarWorkflow.state(after_toggle).visible?
   end
 
   test "extension action handlers require an MFA", %{table: table} do

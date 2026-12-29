@@ -845,7 +845,6 @@ defmodule MingaEditor.Mouse do
         {:ok,
          focused
          |> MingaEditor.Commands.FileTree.leave_focus()
-         |> MingaEditor.Extension.Sidebar.leave_extension_focus()
          |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()}
 
       error ->

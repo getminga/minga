@@ -17,7 +17,8 @@ defmodule MingaEditor.Extension.Sidebar do
   Registration attributes for `register/2`.
 
   Action handlers return `state` or `{:schedule, state, async_job}` to run work
-  off the editor process via `MingaEditor.Extension.AsyncJob`.
+  off the editor process via `MingaEditor.Extension.AsyncJob`. A replacement can
+  return `:unhandled` to let the stock implementation handle a logical action.
 
   Optional `:notify_on_close?` (boolean, default `false`) opts an entry with an
   `:action_handler` into receiving `"close"` with `%{row_id: 0}` after the host

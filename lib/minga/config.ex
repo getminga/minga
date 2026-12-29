@@ -452,46 +452,31 @@ defmodule Minga.Config do
   end
 
   @doc """
-  Wraps an existing command with advice.
+  Wraps a command or a named sidebar action with advice.
 
-  Four phases are supported, matching Emacs's advice system:
+  Use `:before` or `:after` to transform editor state, `:override` to replace the operation, and `:around` to decide whether to call the original. Before, after, and override callbacks receive the editor state. Around callbacks receive the original operation and state. A third argument receives an on-completion function for commands, or the action context for sidebars. Before and after advice run in registration order, the first around advice is outermost, and the last override wins.
 
-  * `:before` — `fn state -> state end` — transforms state before the command
-  * `:after` — `fn state -> state end` — transforms state after the command
-  * `:around` — `fn execute, state -> state end` — controls whether and how the command runs. For Editor commands, `fn execute, state, on_completion -> state end` can attach work that must wait for the command to finish.
-  * `:override` — `fn state -> state end` — completely replaces the command
+  Use `{:sidebar, id, action}` to address a sidebar action. For Sessions, `"activate"` opens the sidebar, `"toggle"` toggles it, `"reveal"` follows a notification, and `"view_diff"` opens approval review. To choose another Sessions implementation, register a sidebar and call `MingaEditor.Extension.Sidebar.replace("sessions", your_id)` in trusted config.
 
-  Multiple advice functions for the same phase and command run in
-  registration order. For `:around`, they nest outward (first registered
-  is outermost). Crashes in advice are logged but don't affect the editor.
+  ## Wrap approval review
 
-  ## Examples
-
-      # Run before save
-      advise :before, :save, fn state ->
-        state
-      end
-
-      # Conditionally skip formatting
-      advise :around, :format_buffer, fn execute, state ->
-        if state.diagnostics_count == 0 do
-          execute.(state)
-        else
-          # In production, use a focused editor workflow to publish feedback;
-          # advice itself remains an opaque state transformation.
-          state
-        end
-      end
-
-      # Replace a command entirely
-      advise :override, :save, fn state ->
-        my_custom_save(state)
-      end
+  ```elixir
+  advise :around, {:sidebar, "sessions", "view_diff"}, fn review, editor, _context ->
+    review.(editor)
+  end
+  ```
   """
-  @doc minga_help: :config
-  @spec advise(Advice.phase(), atom(), function()) :: :ok
+  @doc minga_help: :config,
+       minga_search: [
+         "override a built-in command",
+         "override the built-in sessions sidebar",
+         "customize how the sidebar session list looks",
+         "replace the sessions sidebar launcher"
+       ],
+       minga_examples: [review_sidebar_approval: "Wrap approval review"]
+  @spec advise(Advice.phase(), Advice.key(), function()) :: :ok
   def advise(phase, command_name, fun)
-      when is_atom(phase) and is_atom(command_name) and is_function(fun) do
+      when is_atom(phase) and is_function(fun) do
     case Advice.register(phase, command_name, fun) do
       :ok -> :ok
       {:error, reason} -> raise ArgumentError, "advise failed: #{reason}"

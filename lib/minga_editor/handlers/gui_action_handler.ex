@@ -446,14 +446,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        do: state
 
   defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}) do
-    sessions = SessionsSidebarWorkflow.state(state)
-
-    if SessionsSidebarWorkflow.matches_surface_offer?(
-         sessions,
-         offer,
-         action_id,
-         row_id
-       ) do
+    if SessionsSidebarWorkflow.accepts_offer?(state, offer, action_id, row_id) do
       SessionsSidebarWorkflow.handle_surface_action(
         state,
         offer,
@@ -469,14 +462,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          state,
          {:surface_action_payload, 7, offer, action_id, row_id, aux_id, payload}
        ) do
-    sessions = SessionsSidebarWorkflow.state(state)
-
-    if SessionsSidebarWorkflow.matches_surface_offer?(
-         sessions,
-         offer,
-         action_id,
-         row_id
-       ) do
+    if SessionsSidebarWorkflow.accepts_offer?(state, offer, action_id, row_id) do
       SessionsSidebarWorkflow.handle_surface_action_payload(
         state,
         offer,
@@ -1286,7 +1272,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       case state |> Commands.FileTree.leave_focus() |> WindowFocus.focus_result(window.id) do
         {:ok, focused} ->
           focused
-          |> Sidebar.leave_extension_focus()
           |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()
 
         {:error, _reason} ->
@@ -2071,16 +2056,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           non_neg_integer(),
           map()
         ) :: state()
-  defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra) do
-    table = Sidebar.table_for(state)
-
-    with %{} = entry <- Sidebar.find_by_offer(table, offer),
-         :ok <- Sidebar.close_by_offer(table, offer) do
-      notify_sidebar_closed(state, entry)
-    else
-      _ -> state
-    end
-  end
+  defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra),
+    do: Sidebar.close_presented(state, offer)
 
   defp dispatch_extension_sidebar_action(state, offer, action_id, row_id, extra) do
     table = Sidebar.table_for(state)
@@ -2095,32 +2072,29 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       entry ->
         context =
           extra
-          |> Map.put(:row_id, row_id)
-          |> put_extension_sidebar_row_key(entry, row_id)
+          |> Map.merge(%{row_id: row_id, offer: offer, origin: :surface})
+          |> put_extension_sidebar_row_context(entry, action_id, row_id)
 
         Sidebar.dispatch_action_for_entry(state, entry, action_id, context)
     end
   end
 
-  @spec notify_sidebar_closed(state(), Sidebar.entry()) :: state()
-  defp notify_sidebar_closed(state, %{action_handler: nil}), do: state
-
-  defp notify_sidebar_closed(state, %{notify_on_close?: true} = entry),
-    do: Sidebar.dispatch_action_for_entry(state, entry, "close", %{row_id: 0})
-
-  defp notify_sidebar_closed(state, _entry), do: state
-
-  @spec put_extension_sidebar_row_key(
-          map(),
-          Sidebar.entry(),
-          non_neg_integer()
-        ) :: map()
-  defp put_extension_sidebar_row_key(context, entry, row_id) when row_id > 0 do
+  @spec put_extension_sidebar_row_context(map(), Sidebar.entry(), String.t(), non_neg_integer()) ::
+          map()
+  defp put_extension_sidebar_row_context(context, entry, action_id, row_id) when row_id > 0 do
     case Enum.at(entry.snapshot.rows, row_id - 1) do
-      %{id: key} -> Map.put(context, :item_id, key)
-      _ -> context
+      %{id: key} = row ->
+        context = Map.put(context, :item_id, key)
+
+        case Enum.find(Map.get(row, :actions, []), &(&1.action_id == action_id)) do
+          %{value: value} -> Map.put(context, :control_value, value)
+          nil -> context
+        end
+
+      _missing ->
+        context
     end
   end
 
-  defp put_extension_sidebar_row_key(context, _entry, _row_id), do: context
+  defp put_extension_sidebar_row_context(context, _entry, _action, _row_id), do: context
 end

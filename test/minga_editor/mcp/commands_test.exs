@@ -6,8 +6,12 @@ defmodule MingaEditor.MCP.CommandsTest do
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaAgent.Test.ModelPickerSession
   alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaEditor.Agent.Tasks.Entry
+  alias MingaEditor.Control.Screen
+  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.MCP.Commands
-  alias MingaEditor.State.Search
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.State.{ExtensionSurfaces, Search}
   alias MingaEditor.UI.Picker.AgentConnectionSource
   alias MingaEditor.UI.Picker.AgentModelSource
   alias MingaEditor.UI.Picker.Context
@@ -200,6 +204,97 @@ defmodule MingaEditor.MCP.CommandsTest do
   end
 
   describe "Sessions sidebar routing for picker_accept and picker_close" do
+    test "replacement choices use the published rows and require the offer that displayed them" do
+      table = Module.concat(__MODULE__, "Replacement#{System.unique_integer([:positive])}")
+      start_supervised!({Sidebar, name: table})
+
+      state = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+      state = %{state | extension_surfaces: ExtensionSurfaces.new(sidebar_registry: table)}
+      other_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(other_pid, :kill) end)
+      now = System.os_time(:millisecond)
+
+      entries =
+        for {pid, id, seq} <- [{self(), "first", 1}, {other_pid, "second", 2}], into: %{} do
+          {pid,
+           %Entry{
+             pid: pid,
+             seq: seq,
+             task_id: id,
+             title: "Stock #{id}",
+             started_at: now,
+             changed_at: now,
+             status: :running
+           }}
+        end
+
+      stock =
+        state
+        |> put_in(
+          [Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)],
+          entries
+        )
+        |> SessionsSidebarWorkflow.open()
+        |> SessionsSidebarWorkflow.append_filter_char("No matching stock row")
+        |> SessionsSidebarWorkflow.finish_filter()
+
+      assert SessionsSidebarWorkflow.selectable_sessions(stock) == []
+      parent = self()
+      id = "replacement_sessions"
+
+      assert :ok =
+               Sidebar.register(table, :config, %{
+                 id: id,
+                 display_name: "Replacement Sessions",
+                 action_handler: fn
+                   editor, "activate", _context ->
+                     :ok = Sidebar.focus(table, :config, id)
+                     editor
+
+                   editor, "visit", %{item_id: item, origin: :control} ->
+                     send(parent, {:visited, item})
+                     editor
+                 end
+               })
+
+      assert :ok = Sidebar.replace(table, "sessions", id)
+      heading = %{id: "projects", text: "Projects"}
+      first = %{id: "session:first", text: "First choice"}
+      second = %{id: "session:second", text: "Second choice"}
+      assert :ok = Sidebar.publish_snapshot(table, :config, id, rows: [heading, second, first])
+
+      opened = SessionsSidebarWorkflow.open(stock)
+
+      assert [
+               %{"index" => 1, "label" => "Second choice", "offer" => offer},
+               %{"index" => 2, "label" => "First choice", "offer" => offer}
+             ] = Screen.picker_entries(opened)
+
+      assert {:ok, no_offer} = Commands.validate("picker_accept", %{"index" => 1})
+      assert {:error, :not_available} = Commands.run(opened, no_offer)
+
+      assert {:ok, original} =
+               Commands.validate("picker_accept", %{"index" => 1, "offer" => offer})
+
+      assert {:ok, ^opened} = Commands.run(opened, original)
+      assert_received {:visited, "session:second"}
+
+      assert :ok = Sidebar.publish_snapshot(table, :config, id, rows: [heading, first])
+
+      assert [%{"index" => 1, "label" => "First choice", "offer" => new_offer}] =
+               Screen.picker_entries(opened)
+
+      assert new_offer != offer
+      assert {:error, :not_available} = Commands.run(opened, original)
+      refute_received {:visited, _item}
+
+      assert {:ok, current} =
+               Commands.validate("picker_accept", %{"index" => 1, "offer" => new_offer})
+
+      assert {:ok, ^opened} = Commands.run(opened, current)
+      assert_received {:visited, "session:first"}
+    end
+
     @tag :tmp_dir
     test "accepts eligible live and saved sessions by label and index, refuses legacy and remote rows, and closes on picker_close",
          %{tmp_dir: dir} do

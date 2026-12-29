@@ -31,6 +31,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.BufferActivation
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.Sidebar.Dispatch
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Layout
   alias MingaEditor.PromptUI
@@ -53,6 +54,33 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.UI.Prompt.{AgentSessionDeleteConfirm, AgentSessionRename}
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
+
+  @slot "sessions"
+
+  @keyboard_actions %{
+    sessions_next: "select_next",
+    sessions_prev: "select_prev",
+    sessions_peek: "peek",
+    sessions_open: "visit",
+    sessions_prev_scope: "previous_scope",
+    sessions_next_scope: "next_scope",
+    sessions_toggle_projects: "toggle_projects",
+    sessions_filter: "toggle_filter",
+    sessions_toggle_expand: "toggle_expand",
+    sessions_new: "new_session",
+    sessions_rename: "rename",
+    sessions_toggle_archive: "toggle_archive",
+    sessions_review: "review",
+    sessions_approve: "approve_once",
+    sessions_approve_session: "approve_session",
+    sessions_approve_turn: "approve_turn",
+    sessions_approve_rule: "approve_rule",
+    sessions_show_diff: "view_diff",
+    sessions_deny: "deny_once",
+    sessions_act_menu: "act_menu",
+    sessions_close: "close",
+    sessions_escape: "escape"
+  }
 
   @arming_ms 300
   @max_ephemeral_peeks 5
@@ -192,10 +220,48 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @doc "Returns the sidebar's selectable session rows in activation order."
   @spec selectable_sessions(EditorState.t()) :: [SessionsSidebarBuilder.row_entry()]
-  def selectable_sessions(%EditorState{} = editor) do
-    editor
-    |> entries()
-    |> Enum.filter(&(&1.kind == :session and is_binary(&1.session_id)))
+  def selectable_sessions(%EditorState{} = editor), do: elem(control_session_choices(editor), 1)
+
+  @doc "Returns the replacement offer, if any, and the Sessions rows that editor control can select."
+  @spec control_session_choices(EditorState.t()) ::
+          {pos_integer() | nil, [SessionsSidebarBuilder.row_entry()]}
+  def control_session_choices(%EditorState{} = editor) do
+    index = current_index(editor, [])
+
+    case active_replacement(editor) do
+      nil -> {nil, Enum.filter(index.entries, &control_session?/1)}
+      provider -> {provider.offer, presented_control_sessions(index, provider)}
+    end
+  end
+
+  @spec presented_control_sessions(SessionsSidebarBuilder.index(), Sidebar.entry()) ::
+          [SessionsSidebarBuilder.row_entry()]
+  defp presented_control_sessions(index, provider) do
+    by_key = index.sessions |> Enum.filter(&control_session?/1) |> Map.new(&{&1.key, &1})
+
+    for {%{id: id, text: label} = row, row_id} <- Enum.with_index(provider.snapshot.rows, 1),
+        %{title: _title} = session <- [Map.get(by_key, id)] do
+      %{session | row_id: row_id, title: label, subtitle: Map.get(row, :subtitle) || ""}
+    end
+  end
+
+  @spec control_session?(SessionsSidebarBuilder.row_entry()) :: boolean()
+  defp control_session?(row), do: row.kind == :session and is_binary(row.session_id)
+
+  @doc "Reports whether the stock Sessions sidebar or its replacement holds keyboard focus."
+  @spec control_focused?(EditorState.t()) :: boolean()
+  def control_focused?(editor), do: focused?(editor) or active_replacement(editor) != nil
+
+  @spec active_replacement(EditorState.t()) :: Sidebar.entry() | nil
+  defp active_replacement(editor) do
+    table = Sidebar.table_for(editor)
+
+    with %Sidebar.Entry{id: id} <- Sidebar.replacement(table, @slot),
+         %Sidebar.Entry{id: ^id, focused?: true} = active <- Sidebar.active_left(table) do
+      active
+    else
+      _inactive -> nil
+    end
   end
 
   @doc "Returns the current `SessionsSidebar` state."
@@ -217,7 +283,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "`SPC a l`: toggles and focuses the Sessions sidebar."
   @spec toggle(EditorState.t()) :: EditorState.t()
   def toggle(%EditorState{} = editor) do
-    if focused?(editor), do: close(editor), else: open(editor)
+    route_activation(editor, "toggle", %{}, fn current ->
+      if focused?(current), do: do_close(current), else: do_open(current, [])
+    end)
   end
 
   @doc "Rebinds the visible Sessions sidebar's pinned `offered_rows` and `catalog_version` when `:session_catalog_changed` arrives."
@@ -238,7 +306,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver, bucket))
       |> sync_registry_only()
     else
-      editor
+      refresh_replacement(editor, :catalog)
     end
   end
 
@@ -293,7 +361,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
         sync_registry_only(next)
       else
-        sync_registry_only(editor)
+        editor |> sync_registry_only() |> refresh_replacement(:tasks)
       end
     end
   end
@@ -320,6 +388,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Opens and focuses the Sessions sidebar, defaulting to the first Needs you row when newly opened."
   @spec open(EditorState.t(), keyword()) :: EditorState.t()
   def open(%EditorState{} = editor, opts \\ []) do
+    context = %{item_id: opts[:selected_key], config_dir: opts[:config_dir]}
+    route_activation(editor, "activate", context, &do_open(&1, opts))
+  end
+
+  @spec do_open(EditorState.t(), keyword()) :: EditorState.t()
+  defp do_open(%EditorState{} = editor, opts) do
     editor = leave_text_entry(editor)
     current = state(editor)
     bucket = offer_minute_bucket(editor, opts)
@@ -389,14 +463,38 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec open_on(EditorState.t(), pid(), keyword()) :: EditorState.t()
   def open_on(%EditorState{} = editor, session_pid, opts \\ []) when is_pid(session_pid) do
     now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+    opts = Keyword.put(opts, :armed_until_ms, now_ms + @arming_ms)
+
+    case Map.get(editor.agent_connection.tasks.entries, session_pid) do
+      %Entry{} = task ->
+        id =
+          if is_binary(task.task_id),
+            do: "session:#{task.task_id}",
+            else: "live:#{inspect(task.pid)}"
+
+        context = %{
+          item_id: id,
+          label: task.title,
+          armed_until_ms: opts[:armed_until_ms],
+          origin: Keyword.get(opts, :origin_kind, :navigation)
+        }
+
+        route_activation(editor, "reveal", context, &do_open_on(&1, session_pid, opts))
+
+      nil ->
+        reveal_without_target(editor, opts)
+    end
+  end
+
+  @spec do_open_on(EditorState.t(), pid(), keyword()) :: EditorState.t()
+  defp do_open_on(editor, session_pid, opts) do
     {editor, target_key} = reveal_task(editor, session_pid, opts)
 
     open_opts =
       opts
-      |> Keyword.put(:armed_until_ms, now_ms + @arming_ms)
       |> maybe_put(:selected_key, target_key)
 
-    open(editor, open_opts)
+    do_open(editor, open_opts)
   end
 
   @doc "Opens the Sessions sidebar focused on the task entry owning `alert_id`, or opens normally."
@@ -407,10 +505,33 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         if entry.alert == {:posted, alert_id}, do: pid
       end)
 
-    if is_pid(matching_pid) do
-      open_on(editor, matching_pid, opts)
-    else
-      open(editor, opts)
+    opts = Keyword.put(opts, :origin_kind, :notification)
+
+    if is_pid(matching_pid),
+      do: open_on(editor, matching_pid, opts),
+      else: reveal_without_target(editor, opts)
+  end
+
+  @spec reveal_without_target(EditorState.t(), keyword()) :: EditorState.t()
+  defp reveal_without_target(editor, opts) do
+    context = %{item_id: nil, origin: Keyword.get(opts, :origin_kind, :navigation)}
+    route_activation(editor, "reveal", context, &do_open(&1, opts))
+  end
+
+  @spec route_activation(EditorState.t(), String.t(), map(), (EditorState.t() -> EditorState.t())) ::
+          EditorState.t()
+  defp route_activation(editor, action, context, stock) do
+    Dispatch.route(editor, @slot, action, context, stock, fn current ->
+      if state(current).visible?, do: do_close(current), else: current
+    end)
+  end
+
+  @doc "Checks whether an action still belongs to the presented stock Sessions sidebar."
+  @spec accepts_offer?(EditorState.t(), pos_integer(), String.t(), non_neg_integer()) :: boolean()
+  def accepts_offer?(editor, offer, action, row) do
+    case editor |> Sidebar.table_for() |> Sidebar.active_left() do
+      %{id: id} when id != @slot -> false
+      _stock -> matches_surface_offer?(state(editor), offer, action, row)
     end
   end
 
@@ -524,6 +645,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Closes the Sessions sidebar, restores origin if a live preview changed the main pane, and releases focus."
   @spec close(EditorState.t()) :: EditorState.t()
   def close(%EditorState{} = editor) do
+    case active_replacement(editor) do
+      %Sidebar.Entry{offer: offer} -> Sidebar.close_presented(editor, offer)
+      nil -> Dispatch.run(editor, @slot, "close", %{}, &do_close/1)
+    end
+  end
+
+  @spec do_close(EditorState.t()) :: EditorState.t()
+  defp do_close(%EditorState{} = editor) do
     sidebar = state(editor)
 
     editor =
@@ -545,6 +674,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec release(EditorState.t(), keyword()) :: EditorState.t()
   def release(%EditorState{} = editor, opts \\ []) do
     if focused?(editor) do
+      Dispatch.run(editor, @slot, "release", %{}, &do_release(&1, opts))
+    else
+      Sidebar.leave_extension_focus(editor)
+    end
+  end
+
+  @spec do_release(EditorState.t(), keyword()) :: EditorState.t()
+  defp do_release(editor, opts) do
+    if focused?(editor) do
       editor
       |> update(&SessionsSidebar.release_focus/1)
       |> sync_registry(opts)
@@ -562,7 +700,60 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     if command in @single_letter_commands and SessionsSidebar.armed?(sidebar, now_ms) do
       editor
     else
-      dispatch_command(editor, sidebar, command, opts)
+      run_key_action(editor, sidebar, command, opts)
+    end
+  end
+
+  @spec run_key_action(EditorState.t(), SessionsSidebar.t(), command(), keyword()) ::
+          EditorState.t()
+  defp run_key_action(editor, sidebar, command, opts)
+       when is_map_key(@approval_decisions, command) or command == :sessions_show_diff do
+    idx = current_index(editor, opts)
+    key = resolved_selected_key(sidebar, idx)
+
+    case Map.get(idx.by_key, key) do
+      %{row_id: row} = entry ->
+        if offered_approval_matches?(sidebar, row, entry) do
+          Dispatch.run(
+            editor,
+            @slot,
+            Map.fetch!(@keyboard_actions, command),
+            %{origin: :keyboard, item_id: key},
+            &run_presented_key_approval(&1, sidebar, entry, command)
+          )
+        else
+          editor
+        end
+
+      nil ->
+        editor
+    end
+  end
+
+  defp run_key_action(editor, sidebar, command, opts) do
+    action = Map.fetch!(@keyboard_actions, command)
+    context = %{origin: :keyboard, item_id: sidebar.selected_key}
+
+    Dispatch.run(editor, @slot, action, context, fn current ->
+      dispatch_command(current, state(current), command, opts)
+    end)
+  end
+
+  @spec run_presented_key_approval(
+          EditorState.t(),
+          SessionsSidebar.t(),
+          SessionsSidebarBuilder.row_entry(),
+          command()
+        ) :: EditorState.t()
+  defp run_presented_key_approval(editor, sidebar, entry, command) do
+    presented = state(editor)
+    approval = Tasks.approval(editor.agent_connection.tasks, entry.pid)
+
+    if presented.offer == sidebar.offer and presented.selected_key == sidebar.selected_key and
+         match?(%{offer: offer} when offer == entry.approval_offer, approval) do
+      run_key_approval(editor, entry, command)
+    else
+      editor
     end
   end
 
@@ -678,24 +869,83 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     cond do
       filter_exit_action?(action_id, row_id) and filter_offer_matches?(sidebar, offer) ->
-        dispatch_filter_exit(editor, action_id, opts)
+        Dispatch.run(
+          editor,
+          @slot,
+          action_id,
+          %{origin: :surface},
+          &dispatch_filter_exit(&1, action_id, opts)
+        )
 
       filter_nav_action?(action_id, row_id) and filter_offer_matches?(sidebar, offer) ->
-        dispatch_filter_nav(editor, action_id, opts)
+        Dispatch.run(
+          editor,
+          @slot,
+          action_id,
+          %{origin: :surface},
+          &dispatch_filter_nav(&1, action_id, opts)
+        )
 
       sidebar.visible? and offer == sidebar.offer and offer > 0 ->
-        idx = current_index(editor, opts)
-        entry = resolve_offered_entry(sidebar, idx, row_id)
-
-        if approval_action?(action_id) and not offered_approval_matches?(sidebar, row_id, entry) do
-          editor
-        else
-          dispatch_surface_action(editor, sidebar, action_id, entry, idx, opts)
-        end
+        run_offered_surface_action(editor, sidebar, offer, action_id, row_id, opts)
 
       true ->
         editor
     end
+  end
+
+  @spec run_offered_surface_action(
+          EditorState.t(),
+          SessionsSidebar.t(),
+          pos_integer(),
+          String.t(),
+          non_neg_integer(),
+          keyword()
+        ) :: EditorState.t()
+  defp run_offered_surface_action(editor, sidebar, offer, action_id, row_id, opts) do
+    entry = resolve_offered_entry(sidebar, current_index(editor, opts), row_id)
+
+    if offered_action_matches?(sidebar, row_id, action_id, entry) do
+      action = if action_id == "toggle" and is_map(entry), do: "toggle_expand", else: action_id
+      context = %{origin: :surface, item_id: entry && entry.key}
+
+      Dispatch.run(editor, @slot, action, context, fn current ->
+        execute_offered_surface_action(current, offer, action_id, row_id, opts)
+      end)
+    else
+      editor
+    end
+  end
+
+  @spec execute_offered_surface_action(
+          EditorState.t(),
+          pos_integer(),
+          String.t(),
+          non_neg_integer(),
+          keyword()
+        ) :: EditorState.t()
+  defp execute_offered_surface_action(editor, offer, action_id, row_id, opts) do
+    if accepts_offer?(editor, offer, action_id, row_id) do
+      sidebar = state(editor)
+      idx = current_index(editor, opts)
+      entry = resolve_offered_entry(sidebar, idx, row_id)
+
+      if offered_action_matches?(sidebar, row_id, action_id, entry),
+        do: dispatch_surface_action(editor, sidebar, action_id, entry, idx, opts),
+        else: editor
+    else
+      editor
+    end
+  end
+
+  @spec offered_action_matches?(
+          SessionsSidebar.t(),
+          non_neg_integer(),
+          String.t(),
+          SessionsSidebarBuilder.row_entry() | nil
+        ) :: boolean()
+  defp offered_action_matches?(sidebar, row_id, action_id, entry) do
+    not approval_action?(action_id) or offered_approval_matches?(sidebar, row_id, entry)
   end
 
   @doc "Returns true when `offer` is valid for the given Sessions sidebar action."
@@ -736,6 +986,22 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sidebar = state(editor)
 
     if filter_offer_matches?(sidebar, offer) and action_id == "set_query" do
+      Dispatch.run(
+        editor,
+        @slot,
+        action_id,
+        %{origin: :surface, payload: payload},
+        &set_offered_query(&1, payload, offer, opts)
+      )
+    else
+      editor
+    end
+  end
+
+  @spec set_offered_query(EditorState.t(), String.t(), non_neg_integer(), keyword()) ::
+          EditorState.t()
+  defp set_offered_query(editor, payload, offer, opts) do
+    if filter_offer_matches?(state(editor), offer) do
       editor
       |> update(&SessionsSidebar.set_query(&1, payload, offer))
       |> sync_registry(opts)
@@ -809,9 +1075,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec run_act_menu_action(EditorState.t(), String.t(), map(), atom(), keyword()) ::
           EditorState.t()
   def run_act_menu_action(%EditorState{} = editor, row_key, meta, action, opts \\ []) do
-    idx = current_index(editor, opts)
-    entry = Map.get(idx.by_key, row_key) || meta_to_entry(meta, row_key)
-    dispatch_session_action(editor, entry, action, opts)
+    action_id = if action == :open, do: "visit", else: Atom.to_string(action)
+
+    Dispatch.run(editor, @slot, action_id, %{origin: :menu, item_id: row_key}, fn current ->
+      idx = current_index(current, opts)
+      entry = Map.get(idx.by_key, row_key) || meta_to_entry(meta, row_key)
+      dispatch_session_action(current, entry, action, opts)
+    end)
   end
 
   @doc """
@@ -912,7 +1182,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_command(editor, sidebar, :sessions_review, opts),
     do: with_selected(editor, sidebar, opts, &review_entry(&1, &2, opts))
 
-  defp dispatch_command(editor, _sidebar, :sessions_close, _opts), do: close(editor)
+  defp dispatch_command(editor, _sidebar, :sessions_close, _opts), do: do_close(editor)
 
   defp dispatch_command(editor, sidebar, :sessions_escape, opts) do
     if sidebar.query != "" or sidebar.filter_open? do
@@ -945,24 +1215,20 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_command(editor, sidebar, :sessions_act_menu, opts),
     do: open_act_menu(editor, resolved_selected_key(sidebar, current_index(editor, opts)), opts)
 
-  defp dispatch_command(editor, sidebar, :sessions_show_diff, opts) do
-    with_selected(editor, sidebar, opts, fn ed, entry ->
-      if entry.state == :needs_you and is_pid(entry.pid) and entry.approval_offer > 0 do
-        ed |> release() |> TasksDrawerWorkflow.open_approval_diff(entry.pid, entry.approval_offer)
-      else
-        ed
-      end
-    end)
+  @spec run_key_approval(EditorState.t(), SessionsSidebarBuilder.row_entry(), command()) ::
+          EditorState.t()
+  defp run_key_approval(editor, entry, :sessions_show_diff) do
+    if entry.state == :needs_you do
+      editor
+      |> do_release([])
+      |> TasksDrawerWorkflow.open_approval_diff(entry.pid, entry.approval_offer)
+    else
+      editor
+    end
   end
 
-  defp dispatch_command(editor, sidebar, command, opts)
-       when is_map_key(@approval_decisions, command) do
-    key = Map.fetch!(@approval_decisions, command)
-
-    with_selected(editor, sidebar, opts, fn ed, entry ->
-      answer_approval(ed, entry, key)
-    end)
-  end
+  defp run_key_approval(editor, entry, command),
+    do: answer_approval(editor, entry, Map.fetch!(@approval_decisions, command))
 
   # ── Surface action dispatch ─────────────────────────────────────────────────
 
@@ -974,7 +1240,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           SessionsSidebarBuilder.index(),
           keyword()
         ) :: EditorState.t()
-  defp dispatch_surface_action(editor, _sidebar, "close", _entry, _idx, _opts), do: close(editor)
+  defp dispatch_surface_action(editor, _sidebar, "close", _entry, _idx, _opts),
+    do: do_close(editor)
 
   defp dispatch_surface_action(editor, _sidebar, "new_session", _entry, _idx, _opts),
     do: AgentCommands.new_agent_session(editor)
@@ -1045,7 +1312,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "view_diff", %{} = entry, _idx, _opts) do
     if entry.state == :needs_you and is_pid(entry.pid) and entry.approval_offer > 0 do
       editor
-      |> release()
+      |> do_release([])
       |> TasksDrawerWorkflow.open_approval_diff(entry.pid, entry.approval_offer)
     else
       editor
@@ -1356,6 +1623,25 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
+  @doc "Visits the Sessions row selected by an editor-control client through action advice."
+  @spec accept_session(EditorState.t(), SessionsSidebarBuilder.row_entry(), pos_integer() | nil) ::
+          EditorState.t()
+  def accept_session(editor, entry, offer) do
+    context = %{origin: :control, item_id: entry.key}
+
+    case active_replacement(editor) do
+      %Sidebar.Entry{offer: ^offer} = provider ->
+        context = Map.merge(context, %{offer: offer, row_id: entry.row_id})
+        Sidebar.dispatch_action_for_entry(editor, provider, "visit", context)
+
+      nil when is_nil(offer) ->
+        Dispatch.run(editor, @slot, "visit", context, &commit_entry(&1, entry))
+
+      _changed ->
+        editor
+    end
+  end
+
   @doc "Commits a selected session entry: opens or restores it, handles legacy imports, and finishes quick-switch."
   @spec commit_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
           EditorState.t()
@@ -1513,7 +1799,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp finish_after_commit(editor, opts) do
     editor
     |> update(&SessionsSidebar.clear_origin/1)
-    |> release(opts)
+    |> do_release(opts)
   end
 
   @spec prune_ephemeral_peeks(EditorState.t()) :: EditorState.t()
@@ -1678,7 +1964,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
 
     if focus_chat? do
-      release(editor, opts)
+      do_release(editor, opts)
     else
       update(editor, &SessionsSidebar.select(&1, entry.key))
     end
@@ -1700,7 +1986,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     if focus_chat? do
       editor
-      |> release(opts)
+      |> do_release(opts)
       |> maybe_focus_question(entry)
     else
       update(editor, &SessionsSidebar.select(&1, entry.key))
@@ -1866,7 +2152,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
       editor
       |> ConversationRestore.schedule_reload(id, restore_opts)
-      |> release(opts)
+      |> do_release(opts)
     else
       {:error, _reason} ->
         NoticeWorkflow.publish(editor, "Could not switch to #{project}.")
@@ -2081,6 +2367,17 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     Enum.reduce(live_pids, editor, &EditorState.forget_agent_task(&2, &1))
   end
 
+  @spec refresh_replacement(EditorState.t(), atom()) :: EditorState.t()
+  defp refresh_replacement(editor, origin) do
+    case Sidebar.replacement(Sidebar.table_for(editor), @slot) do
+      %Sidebar.Entry{visible?: true} = provider ->
+        Sidebar.dispatch_action_for_entry(editor, provider, "refresh", %{origin: origin})
+
+      _inactive ->
+        editor
+    end
+  end
+
   @doc "Refreshes the visible Sessions sidebar row snapshot and offer after a rename or archive mutation."
   @spec refresh_after_session_change(EditorState.t(), keyword()) :: EditorState.t()
   def refresh_after_session_change(%EditorState{} = editor, opts \\ []) do
@@ -2115,7 +2412,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       end)
       |> sync_registry_only()
     else
-      sync_registry_only(editor)
+      editor |> sync_registry_only() |> refresh_replacement(:conversations)
     end
   end
 
