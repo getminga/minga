@@ -288,7 +288,11 @@ defmodule MingaAgent.ModelGatewayTest do
       ModelGateway.new(:work,
         base_url: "https://gateway.example/v1",
         models: [
-          {"team/custom-code", context_window: 64_000, max_output: 8_000, tools: true},
+          {"team/custom-code",
+           context_window: 64_000,
+           max_output: 8_000,
+           tools: true,
+           reasoning_levels: ["off", "low", "medium", "high"]},
           {"gpt-4o", context_window: 48_000, max_output: 6_000, tools: true}
         ]
       )
@@ -303,17 +307,58 @@ defmodule MingaAgent.ModelGatewayTest do
     assert manual.policy.limits.context == 64_000
     assert manual.policy.limits.output == 8_000
     assert ModelSelection.tools?(manual)
+    assert manual.policy.reasoning.options == ["off", "low", "medium", "high"]
+    assert manual.policy.reasoning.effort == "off"
+
+    assert {:ok, thinking} =
+             ModelResolver.resolve(
+               %{
+                 "model" => "gateway-work:team/custom-code",
+                 "reasoning_effort" => "high"
+               },
+               resolution_opts(registry)
+             )
+
+    assert thinking.policy.reasoning.effort == "high"
+
+    assert {:ok, restored} =
+             ModelResolver.restore(ModelSelection.encode(thinking), resolution_opts(registry))
+
+    assert restored.policy.reasoning == thinking.policy.reasoning
 
     assert {:ok, discovered} =
              ModelResolver.resolve("gateway-work:opaque-model", resolution_opts(registry))
 
     refute ModelSelection.tools?(discovered)
+    assert discovered.policy.reasoning.options == ["off"]
 
     assert {:ok, overridden} =
              ModelResolver.resolve("gateway-work:gpt-4o", resolution_opts(registry))
 
     assert ModelSelection.tools?(overridden)
     assert overridden.policy.limits.context == 48_000
+  end
+
+  test "explicit gateway models validate reasoning level declarations" do
+    url = "https://gateway.example.invalid/v1"
+    limits = [context_window: 32_768, max_output: 4_096]
+
+    for levels <- [[], ["off", ""], ["off", 1], "high"] do
+      opts = Keyword.put(limits, :reasoning_levels, levels)
+
+      assert {:error, reason} =
+               ModelGateway.new(:work, base_url: url, models: [{"model", opts}])
+
+      assert reason =~ "reasoning_levels"
+    end
+
+    assert {:ok, gateway} =
+             ModelGateway.new(:work,
+               base_url: url,
+               models: [{"model", Keyword.put(limits, :reasoning_levels, ["off", "high", "low"])}]
+             )
+
+    assert gateway.models["model"].reasoning_levels == ["off", "high", "low"]
   end
 
   @tag :tmp_dir

@@ -12,6 +12,7 @@ defmodule MingaAgent.ModelGateway.Route do
 
   # A just-verified credential does not need another GET before users can pick its models.
   @fresh_seconds 30
+  @default_reasoning_levels ["off"]
 
   @impl true
   @spec models(keyword()) :: [Model.t()]
@@ -141,13 +142,19 @@ defmodule MingaAgent.ModelGateway.Route do
         {:error, "each gateway model ID can be configured only once"}
 
       true ->
-        case model(id, opts[:context_window], opts[:max_output], Keyword.get(opts, :tools, false)) do
+        case model(
+               id,
+               opts[:context_window],
+               opts[:max_output],
+               Keyword.get(opts, :tools, false),
+               Keyword.get(opts, :reasoning_levels, @default_reasoning_levels)
+             ) do
           {:ok, model} ->
             {:ok, model}
 
           {:error, _reason} ->
             {:error,
-             "gateway models need :context_window and :max_output (positive integers, with :max_output smaller than :context_window) and can set :tools to true or false"}
+             "gateway models need :context_window and :max_output (positive integers, with :max_output smaller than :context_window), can set :tools to true or false, and can set :reasoning_levels to a nonempty list of thinking levels"}
         end
     end
   end
@@ -175,19 +182,20 @@ defmodule MingaAgent.ModelGateway.Route do
   @spec discovered_model(String.t()) :: Model.t()
   defp discovered_model(id) do
     # /models supplies an ID, not evidence of tools or context limits.
-    {:ok, model} = model(id, 32_768, 4_096, false)
+    {:ok, model} = model(id, 32_768, 4_096, false, @default_reasoning_levels)
     model
   end
 
-  @spec model(String.t(), term(), term(), term()) :: {:ok, Model.t()} | {:error, Model.error()}
-  defp model(id, context, output, tools)
+  @spec model(String.t(), term(), term(), term(), term()) ::
+          {:ok, Model.t()} | {:error, Model.error()}
+  defp model(id, context, output, tools, reasoning_levels)
        when is_integer(context) and is_integer(output) and output < context do
     Model.new(
       id: id,
       display_name: id,
       context_window: context,
       max_output: output,
-      reasoning_levels: ["off"],
+      reasoning_levels: reasoning_levels,
       tools?: tools,
       images_in?: false,
       tool_result_images?: false,
@@ -197,7 +205,8 @@ defmodule MingaAgent.ModelGateway.Route do
     )
   end
 
-  defp model(_id, _context, _output, _tools), do: {:error, {:invalid_model_field, :max_output}}
+  defp model(_id, _context, _output, _tools, _reasoning_levels),
+    do: {:error, {:invalid_model_field, :max_output}}
 
   @spec unavailable(ModelGateway.t(), ModelGateway.catalog_error() | :not_connected) ::
           InferenceRoute.availability()

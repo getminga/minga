@@ -295,11 +295,17 @@ You normally do not need to list models. A gateway's model list provides IDs, no
 model_gateway :work,
   base_url: "https://gateway.example.com/v1",
   models: [
-    {"team-coder", context_window: 65_536, max_output: 8_192, tools: true}
+    {"team-coder",
+     context_window: 65_536,
+     max_output: 8_192,
+     tools: true,
+     reasoning_levels: ["off", "low", "medium", "high"]}
   ]
 ```
 
-Use limits documented by your gateway and set `tools: true` only if the model accepts Chat Completions function calls. Minga's normal tool approvals still apply. Minga keeps the first 512 distinct usable IDs a gateway advertises, and you can declare up to 512 entries of your own. IDs must be at most 255 UTF-8 bytes. An explicit entry overrides discovery for the same ID; other discovered models stay searchable.
+Use limits documented by your gateway and set `tools: true` only if the model accepts Chat Completions function calls. Minga's normal tool approvals still apply. Set `reasoning_levels` only if the model accepts the Chat Completions `reasoning_effort` field. Minga presents the levels in the order you list them, uses the first as the model's default, and sends the selected level as `reasoning_effort`. Selecting `off` or `default` omits the field; discovered models and explicit models without `reasoning_levels` remain at `off` only.
+
+Minga keeps the first 512 distinct usable IDs a gateway advertises, and you can declare up to 512 entries of your own. IDs must be at most 255 UTF-8 bytes. An explicit entry overrides discovery for the same ID; other discovered models stay searchable.
 
 ### Route credentials
 
