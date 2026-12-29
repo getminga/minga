@@ -27,6 +27,10 @@ pub const MAX_PREVIEW_WIDTH: i32 = 320;
 pub const MAX_PREVIEW_HEIGHT: i32 = 240;
 /// Square thumbnail pixel dimension (`AssetImageDecoder.thumbnailPixels`, 2× for 12 pt slot).
 pub const THUMBNAIL_PIXELS: i32 = 24;
+/// Maximum size of one `asset_put` binary payload (16 MiB, matching the protocol's bounded asset ceiling).
+pub const MAX_ASSET_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum aggregate in-flight bytes held across concurrent `asset_put` assemblies before rejecting new transfers.
+pub const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 
 /// Content-addressed image metadata bound to one inline object inside a window (`0xC1`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,7 +280,7 @@ struct DecodeCompletion {
     pixels: Option<DecodedPixels>,
 }
 
-type ChangeListener = Box<dyn Fn()>;
+type ChangeListener = Rc<dyn Fn(&AssetCache)>;
 
 struct Inner {
     pending: HashMap<String, PendingAssembly>,
@@ -332,11 +336,11 @@ impl AssetCache {
     }
 
     /// Registers a listener notified when thumbnails decode, assets release, bindings update, or message images change.
-    pub fn connect_changed(&self, callback: impl Fn() + 'static) -> u64 {
+    pub fn connect_changed(&self, callback: impl Fn(&AssetCache) + 'static) -> u64 {
         let mut inner = self.inner.borrow_mut();
         let id = inner.next_listener_id;
         inner.next_listener_id += 1;
-        inner.listeners.push((id, Box::new(callback)));
+        inner.listeners.push((id, Rc::new(callback)));
         id
     }
 
@@ -353,18 +357,33 @@ impl AssetCache {
         !inner.pending.is_empty() || !inner.active_generations.is_empty()
     }
 
+    /// Aggregate bytes currently reserved across in-flight `asset_put` chunk assemblies.
+    pub fn pending_bytes(&self) -> usize {
+        self.inner
+            .borrow()
+            .pending
+            .values()
+            .map(|p| p.total_bytes)
+            .sum()
+    }
+
     /// True when decoding `sha256` completed with an error (missing codec or invalid bytes), so fallback is active.
     pub fn decode_failed(&self, sha256: &str) -> bool {
         self.inner.borrow().failed.contains(sha256)
     }
 
     /// Handles one `asset_put` (`0xBF`) chunk. Once all bytes arrive, dispatches off-main-thread decoding.
+    ///
+    /// Rejects empty (`total_bytes == 0`), zero-length, out-of-bounds, oversized (`> MAX_ASSET_BYTES`), or aggregate-cap-exceeding (`> MAX_PENDING_BYTES`) transfers before allocating. Chunks may arrive in any order; an existing assembly for `sha256` is reset only if `total_bytes` changes.
     pub fn put_chunk(&self, chunk: &AssetPut) {
         let sha256 = checked_text(&chunk.sha256).into_owned();
-        if sha256.is_empty() {
+        if sha256.is_empty() || chunk.data.is_empty() {
             return;
         }
         let total = chunk.total_bytes as usize;
+        if total == 0 || total > MAX_ASSET_BYTES {
+            return;
+        }
         let start = chunk.offset as usize;
         let end = match start.checked_add(chunk.data.len()) {
             Some(end) if end <= total => end,
@@ -376,29 +395,29 @@ impl AssetCache {
             if inner.decoded.contains_key(&sha256) {
                 return;
             }
-            inner.failed.remove(&sha256);
 
-            let reset = start == 0
-                || inner
-                    .pending
-                    .get(&sha256)
-                    .is_none_or(|p| p.total_bytes != total);
-            let assembly = if reset {
+            let need_new = inner
+                .pending
+                .get(&sha256)
+                .is_none_or(|p| p.total_bytes != total);
+            if need_new {
+                let existing_bytes = inner.pending.get(&sha256).map_or(0, |p| p.total_bytes);
+                let current_pending: usize = inner.pending.values().map(|p| p.total_bytes).sum();
+                let next_pending = current_pending
+                    .saturating_sub(existing_bytes)
+                    .checked_add(total);
+                if next_pending.is_none_or(|sum| sum > MAX_PENDING_BYTES) {
+                    return;
+                }
                 inner
                     .pending
                     .insert(sha256.clone(), PendingAssembly::new(total));
-                inner.pending.get_mut(&sha256).expect("just inserted")
-            } else {
-                match inner.pending.get_mut(&sha256) {
-                    Some(existing) => existing,
-                    None => return,
-                }
-            };
-
-            if !chunk.data.is_empty() {
-                assembly.buffer[start..end].copy_from_slice(&chunk.data);
-                assembly.insert_range(start..end);
             }
+            inner.failed.remove(&sha256);
+
+            let assembly = inner.pending.get_mut(&sha256).expect("present");
+            assembly.buffer[start..end].copy_from_slice(&chunk.data);
+            assembly.insert_range(start..end);
 
             if !assembly.is_complete() {
                 return;
@@ -683,28 +702,16 @@ impl AssetCache {
     }
 
     fn notify(&self) {
-        let ids: Vec<u64> = self
-            .inner
-            .borrow()
-            .listeners
-            .iter()
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            // Re-borrow minimally; avoid holding borrow while invoking callbacks by extracting indices cleanly.
-            // Listeners never mutate `AssetCache` listeners inside the borrow because we defer lookup via a temporary take.
-            let cb = {
-                let mut inner = self.inner.borrow_mut();
-                inner
-                    .listeners
-                    .iter()
-                    .position(|(lid, _)| *lid == id)
-                    .map(|idx| inner.listeners.remove(idx))
-            };
-            if let Some((lid, func)) = cb {
-                func();
-                let mut inner = self.inner.borrow_mut();
-                inner.listeners.push((lid, func));
+        let snapshot: Vec<(u64, ChangeListener)> = self.inner.borrow().listeners.clone();
+        for (id, func) in snapshot {
+            let still_registered = self
+                .inner
+                .borrow()
+                .listeners
+                .iter()
+                .any(|(lid, _)| *lid == id);
+            if still_registered {
+                func(self);
             }
         }
     }
@@ -965,5 +972,140 @@ mod tests {
         assert!(!assembly.is_complete());
         assembly.insert_range(0..6);
         assert!(assembly.is_complete());
+    }
+
+    #[test]
+    fn put_chunk_reassembles_out_of_order_chunks_without_wiping_on_zero_offset() {
+        let cache = AssetCache::new();
+        let png = tiny_png();
+        let split = png.len() / 2;
+        let sha = b"out-of-order-sha".to_vec();
+
+        // Deliver tail chunk first (offset > 0).
+        cache.put_chunk(&AssetPut {
+            sha256: sha.clone(),
+            total_bytes: png.len() as u32,
+            offset: split as u32,
+            media_type: b"image/png".to_vec(),
+            data: png[split..].to_vec(),
+        });
+        assert_eq!(cache.pending_bytes(), png.len());
+        assert!(cache.has_pending_decodes());
+
+        // Deliver head chunk second (offset == 0): must merge with tail, not wipe it, and dispatch decode.
+        cache.put_chunk(&AssetPut {
+            sha256: sha,
+            total_bytes: png.len() as u32,
+            offset: 0,
+            media_type: b"image/png".to_vec(),
+            data: png[..split].to_vec(),
+        });
+        assert_eq!(
+            cache.pending_bytes(),
+            0,
+            "completed out-of-order assembly must leave pending map and start decode"
+        );
+        assert!(
+            cache.has_pending_decodes(),
+            "completed assembly must have dispatched active decode generation"
+        );
+    }
+
+    #[test]
+    fn put_chunk_rejects_zero_oversized_and_aggregate_cap_transfers() {
+        let cache = AssetCache::new();
+
+        // total_bytes == 0 rejected without allocating or scheduling decode.
+        cache.put_chunk(&AssetPut {
+            sha256: b"zero".to_vec(),
+            total_bytes: 0,
+            offset: 0,
+            media_type: b"image/png".to_vec(),
+            data: Vec::new(),
+        });
+        assert_eq!(cache.pending_bytes(), 0);
+        assert!(!cache.has_pending_decodes());
+
+        // total_bytes > MAX_ASSET_BYTES rejected without allocating (including u32::MAX).
+        for bad_total in [(MAX_ASSET_BYTES + 1) as u32, u32::MAX] {
+            cache.put_chunk(&AssetPut {
+                sha256: b"oversized".to_vec(),
+                total_bytes: bad_total,
+                offset: 0,
+                media_type: b"image/png".to_vec(),
+                data: vec![0x89, b'P', b'N', b'G'],
+            });
+            assert_eq!(cache.pending_bytes(), 0);
+            assert!(!cache.has_pending_decodes());
+        }
+
+        // Aggregate cap across concurrent in-flight transfers.
+        cache.put_chunk(&AssetPut {
+            sha256: b"inflight-1".to_vec(),
+            total_bytes: MAX_ASSET_BYTES as u32,
+            offset: 0,
+            media_type: b"image/png".to_vec(),
+            data: vec![1, 2, 3],
+        });
+        cache.put_chunk(&AssetPut {
+            sha256: b"inflight-2".to_vec(),
+            total_bytes: MAX_ASSET_BYTES as u32,
+            offset: 0,
+            media_type: b"image/png".to_vec(),
+            data: vec![4, 5, 6],
+        });
+        assert_eq!(cache.pending_bytes(), MAX_PENDING_BYTES);
+
+        // A third concurrent transfer would exceed MAX_PENDING_BYTES and is rejected.
+        cache.put_chunk(&AssetPut {
+            sha256: b"inflight-3".to_vec(),
+            total_bytes: 1024,
+            offset: 0,
+            media_type: b"image/png".to_vec(),
+            data: vec![7, 8],
+        });
+        assert_eq!(cache.pending_bytes(), MAX_PENDING_BYTES);
+    }
+
+    #[test]
+    fn self_disconnecting_listener_is_not_readded_and_cache_drops_without_cycle() {
+        use std::cell::Cell;
+
+        let cache = AssetCache::new();
+        let weak_inner = Rc::downgrade(&cache.inner);
+        let calls = Rc::new(Cell::new(0u32));
+        let self_id = Rc::new(Cell::new(0u64));
+
+        let calls_cb = Rc::clone(&calls);
+        let self_id_cb = Rc::clone(&self_id);
+        let id = cache.connect_changed(move |c| {
+            calls_cb.set(calls_cb.get() + 1);
+            c.disconnect_changed(self_id_cb.get());
+        });
+        self_id.set(id);
+
+        cache.notify();
+        cache.notify();
+        assert_eq!(
+            calls.get(),
+            1,
+            "listener that disconnects itself during notify must not be re-added"
+        );
+
+        // Register a listener that uses the &AssetCache parameter instead of capturing AssetCache.
+        let passive_calls = Rc::new(Cell::new(0u32));
+        let passive_cb = Rc::clone(&passive_calls);
+        let _ = cache.connect_changed(move |c| {
+            let _ = c.pending_bytes();
+            passive_cb.set(passive_cb.get() + 1);
+        });
+        cache.notify();
+        assert_eq!(passive_calls.get(), 1);
+
+        drop(cache);
+        assert!(
+            weak_inner.upgrade().is_none(),
+            "AssetCache must drop cleanly with no Rc reference cycle"
+        );
     }
 }

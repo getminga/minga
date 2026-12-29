@@ -1518,7 +1518,7 @@ impl TranscriptView {
     /// Connects the shared asset cache so sent user messages render inline image capsules and refresh when thumbnails finish decoding.
     pub fn set_asset_cache(self: &Rc<Self>, cache: AssetCache) {
         let weak = Rc::downgrade(self);
-        let id = cache.connect_changed(move || {
+        let id = cache.connect_changed(move |_| {
             if let Some(view) = weak.upgrade()
                 && let Some(transcript) = view.last_transcript.borrow().clone()
             {

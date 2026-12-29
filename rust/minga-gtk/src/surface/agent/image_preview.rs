@@ -289,10 +289,9 @@ impl ImagePreviewPopover {
     /// Subscribes to `cache` so an already-open popover updates immediately when decoding finishes.
     pub fn bind_cache(self: &Rc<Self>, cache: AssetCache) {
         let weak = Rc::downgrade(self);
-        let cache_for_cb = cache.clone();
-        let id = cache.connect_changed(move || {
+        let id = cache.connect_changed(move |cache| {
             if let Some(pop) = weak.upgrade() {
-                pop.refresh_from_cache(&cache_for_cb);
+                pop.refresh_from_cache(cache);
             }
         });
         if let Some((old_cache, old_id)) = self.cache_listener.borrow_mut().replace((cache, id)) {

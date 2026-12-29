@@ -534,7 +534,7 @@ impl EditorView {
     /// Binds a shared [`AssetCache`] and window id so image capsules draw decoded thumbnails and report pixel dimensions to Orca.
     pub fn set_asset_cache(&self, window_id: u16, cache: AssetCache) {
         let weak = self.downgrade();
-        let listener_id = cache.connect_changed(move || {
+        let listener_id = cache.connect_changed(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.queue_draw();
             }
@@ -659,6 +659,72 @@ impl EditorView {
     /// Returns the active drop landing caret rectangle `(x, y, height)` if one is currently shown.
     pub fn drop_caret_rect(&self) -> Option<(f64, f64, f64)> {
         self.state().drop_caret
+    }
+
+    /// Clears any in-flight inline image capsule press and any drag-move drop caret it owned.
+    pub fn cancel_capsule_press(&self) {
+        let had_drag = {
+            let mut state = self.state_mut();
+            state.capsule_press.take().is_some_and(|p| p.dragging)
+        };
+        if had_drag {
+            self.clear_drop_caret();
+        }
+    }
+
+    /// Clears transient inline capsule press, hover, and drop-caret state (for example on BEAM reconnect).
+    pub fn reset_inline_interaction(&self) {
+        let (cleared_hover, needs_draw) = {
+            let mut state = self.state_mut();
+            let had_press = state.capsule_press.take().is_some();
+            let had_caret = state.drop_caret.take().is_some();
+            let had_hover = state.hovered_capsule.take().is_some();
+            (had_hover, had_press || had_caret || had_hover)
+        };
+        if cleared_hover {
+            self.set_cursor_from_name(None);
+            self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
+        }
+        if needs_draw {
+            self.queue_draw();
+        }
+    }
+
+    /// Returns true while a primary-button press on an inline image capsule is in flight.
+    #[doc(hidden)]
+    pub fn has_capsule_press(&self) -> bool {
+        self.state().capsule_press.is_some()
+    }
+
+    /// Drives the pointer-press handler directly (used by headless Xvfb interaction tests).
+    #[doc(hidden)]
+    pub fn dispatch_pointer_press(
+        &self,
+        button: u32,
+        n_press: i32,
+        x: f64,
+        y: f64,
+        modifiers: gdk::ModifierType,
+    ) {
+        self.handle_pointer_press(button, n_press, x, y, modifiers);
+    }
+
+    /// Drives the pointer-release handler directly (used by headless Xvfb interaction tests).
+    #[doc(hidden)]
+    pub fn dispatch_pointer_release(
+        &self,
+        button: u32,
+        x: f64,
+        y: f64,
+        modifiers: gdk::ModifierType,
+    ) {
+        self.handle_pointer_release(button, x, y, modifiers);
+    }
+
+    /// Drives the capsule drag-update handler directly (used by headless Xvfb interaction tests).
+    #[doc(hidden)]
+    pub fn dispatch_capsule_drag(&self, dx: f64, dy: f64, px: f64, py: f64) -> bool {
+        self.update_capsule_drag(dx, dy, px, py)
     }
 
     /// Snaps `(x, y)` to the nearest character boundary or nearer edge of any inline object capsule on that row.
@@ -988,77 +1054,25 @@ impl EditorView {
 
         let click = gtk::GestureClick::new();
         click.set_button(0);
+        // Every button, so a middle or right drag past the double-click distance still reports its release; only the primary button drags a selection.
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(0);
+
         let weak = self.downgrade();
         click.connect_pressed(move |gesture, n_press, x, y| {
             let Some(view) = weak.upgrade() else { return };
-            view.grab_focus();
-            view.restart_blink();
-            let button = gesture.current_button();
-            let modifiers = gesture.current_event_state();
-
-            if let Some(cap) = view.capsule_at(x, y)
-                && cap.kind == CapsuleKind::Image
-            {
-                if button == gdk::BUTTON_SECONDARY {
-                    let earlier = view.state_mut().releases.press(None);
-                    if let Some(earlier) = earlier {
-                        view.send_release(earlier, x, y, modifiers);
-                    }
-                    view.emit_inline_object(&InlineObjectEvent::Menu {
-                        object_id: cap.object_id,
-                    });
-                    return;
-                }
-                if button == gdk::BUTTON_PRIMARY
-                    && !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
-                {
-                    let earlier = view.state_mut().releases.press(None);
-                    if let Some(earlier) = earlier {
-                        view.send_release(earlier, x, y, modifiers);
-                    }
-                    let on_remove = cap
-                        .icon_bounds
-                        .contains_point(&graphene::Point::new(x as f32, y as f32));
-                    view.state_mut().capsule_press = Some(CapsulePress {
-                        object_id: cap.object_id,
-                        on_remove,
-                        dragging: false,
-                    });
-                    return;
-                }
-            }
-
-            let event = match view.chip_at(x, y) {
-                Some(target) if button == gdk::BUTTON_PRIMARY => PointerEvent::MingaChip { target },
-                _ => PointerEvent::Press {
-                    cell: view.cell_at(x, y),
-                    button,
-                    n_press: n_press as u32,
-                    modifiers,
-                },
-            };
-            let owed = match &event {
-                PointerEvent::Press { cell, .. } => Some(OwedRelease {
-                    button,
-                    on_text: cell.area == PointerArea::Text,
-                }),
-                _ => None,
-            };
-            let earlier = view.state_mut().releases.press(owed);
-            if let Some(earlier) = earlier {
-                view.send_release(earlier, x, y, modifiers);
-            }
-            view.emit_pointer(&event);
+            view.handle_pointer_press(
+                gesture.current_button(),
+                n_press,
+                x,
+                y,
+                gesture.current_event_state(),
+            );
         });
         let weak = self.downgrade();
         click.connect_released(move |gesture, _, x, y| {
             if let Some(view) = weak.upgrade() {
-                if gesture.current_button() == gdk::BUTTON_PRIMARY
-                    && view.finish_capsule_press(x, y)
-                {
-                    return;
-                }
-                view.release(
+                view.handle_pointer_release(
                     gesture.current_button(),
                     x,
                     y,
@@ -1066,11 +1080,19 @@ impl EditorView {
                 );
             }
         });
+        let weak = self.downgrade();
+        let drag_for_click_cancel = drag.downgrade();
+        click.connect_cancel(move |_, _| {
+            if let Some(view) = weak.upgrade()
+                && !drag_for_click_cancel
+                    .upgrade()
+                    .is_some_and(|d| d.is_active())
+            {
+                view.cancel_capsule_press();
+            }
+        });
         self.add_controller(click);
 
-        // Every button, so a middle or right drag past the double-click distance still reports its release; only the primary button drags a selection.
-        let drag = gtk::GestureDrag::new();
-        drag.set_button(0);
         let weak = self.downgrade();
         drag.connect_drag_update(move |gesture, dx, dy| {
             if gesture.current_button() != gdk::BUTTON_PRIMARY {
@@ -1105,17 +1127,18 @@ impl EditorView {
         drag.connect_drag_end(move |gesture, dx, dy| {
             if let (Some(view), Some((x, y))) = (weak.upgrade(), gesture.start_point()) {
                 let (px, py) = (x + dx, y + dy);
-                if gesture.current_button() == gdk::BUTTON_PRIMARY
-                    && view.finish_capsule_press(px, py)
-                {
-                    return;
-                }
-                view.release(
+                view.handle_pointer_release(
                     gesture.current_button(),
                     px,
                     py,
                     gesture.current_event_state(),
                 );
+            }
+        });
+        let weak = self.downgrade();
+        drag.connect_cancel(move |_, _| {
+            if let Some(view) = weak.upgrade() {
+                view.cancel_capsule_press();
             }
         });
         self.add_controller(drag);
@@ -1151,6 +1174,83 @@ impl EditorView {
             }
         });
         self.add_controller(motion);
+    }
+
+    fn handle_pointer_press(
+        &self,
+        button: u32,
+        n_press: i32,
+        x: f64,
+        y: f64,
+        modifiers: gdk::ModifierType,
+    ) {
+        self.grab_focus();
+        self.restart_blink();
+
+        if let Some(cap) = self.capsule_at(x, y)
+            && cap.kind == CapsuleKind::Image
+        {
+            if button == gdk::BUTTON_SECONDARY {
+                self.cancel_capsule_press();
+                let earlier = self.state_mut().releases.press(None);
+                if let Some(earlier) = earlier {
+                    self.send_release(earlier, x, y, modifiers);
+                }
+                self.emit_inline_object(&InlineObjectEvent::Menu {
+                    object_id: cap.object_id,
+                });
+                return;
+            }
+            if button == gdk::BUTTON_PRIMARY && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                self.cancel_capsule_press();
+                let earlier = self.state_mut().releases.press(None);
+                if let Some(earlier) = earlier {
+                    self.send_release(earlier, x, y, modifiers);
+                }
+                let on_remove = cap
+                    .icon_bounds
+                    .contains_point(&graphene::Point::new(x as f32, y as f32));
+                self.state_mut().capsule_press = Some(CapsulePress {
+                    object_id: cap.object_id,
+                    on_remove,
+                    dragging: false,
+                });
+                return;
+            }
+        }
+
+        if button == gdk::BUTTON_PRIMARY {
+            self.cancel_capsule_press();
+        }
+
+        let event = match self.chip_at(x, y) {
+            Some(target) if button == gdk::BUTTON_PRIMARY => PointerEvent::MingaChip { target },
+            _ => PointerEvent::Press {
+                cell: self.cell_at(x, y),
+                button,
+                n_press: n_press as u32,
+                modifiers,
+            },
+        };
+        let owed = match &event {
+            PointerEvent::Press { cell, .. } => Some(OwedRelease {
+                button,
+                on_text: cell.area == PointerArea::Text,
+            }),
+            _ => None,
+        };
+        let earlier = self.state_mut().releases.press(owed);
+        if let Some(earlier) = earlier {
+            self.send_release(earlier, x, y, modifiers);
+        }
+        self.emit_pointer(&event);
+    }
+
+    fn handle_pointer_release(&self, button: u32, x: f64, y: f64, modifiers: gdk::ModifierType) {
+        if button == gdk::BUTTON_PRIMARY && self.finish_capsule_press(x, y) {
+            return;
+        }
+        self.release(button, x, y, modifiers);
     }
 
     fn capsule_at(&self, x: f64, y: f64) -> Option<PresentedCapsule> {
@@ -1660,6 +1760,17 @@ impl EditorView {
             }
         }
         snapshot.restore();
+
+        if let Some(press) = state.capsule_press
+            && !presented_capsules
+                .iter()
+                .any(|c| c.object_id == press.object_id)
+        {
+            state.capsule_press = None;
+            if press.dragging {
+                state.drop_caret = None;
+            }
+        }
 
         if let Some((dx, dy, dh)) = state.drop_caret {
             paint::draw_drop_caret(snapshot, snap(dx), snap(dy), snap(dh), theme.focus);

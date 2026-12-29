@@ -547,23 +547,24 @@ fn child() {
     let sha_missing = "6666666666666666666666666666666666666666666666666666666666666666";
 
     let split_at = png_small.len() / 2;
-    cache.put_chunk(&AssetPut {
-        sha256: sha_small.as_bytes().to_vec(),
-        total_bytes: png_small.len() as u32,
-        offset: 0,
-        media_type: b"image/png".to_vec(),
-        data: png_small[..split_at].to_vec(),
-    });
-    assert!(
-        cache.image(sha_small).is_none(),
-        "incomplete chunk not decoded"
-    );
+    // Deliver chunks out of order (offset > 0 first, then offset == 0) to verify zero-offset does not wipe tail bytes.
     cache.put_chunk(&AssetPut {
         sha256: sha_small.as_bytes().to_vec(),
         total_bytes: png_small.len() as u32,
         offset: split_at as u32,
         media_type: b"image/png".to_vec(),
         data: png_small[split_at..].to_vec(),
+    });
+    assert!(
+        cache.image(sha_small).is_none(),
+        "incomplete out-of-order chunk not decoded"
+    );
+    cache.put_chunk(&AssetPut {
+        sha256: sha_small.as_bytes().to_vec(),
+        total_bytes: png_small.len() as u32,
+        offset: 0,
+        media_type: b"image/png".to_vec(),
+        data: png_small[..split_at].to_vec(),
     });
     cache.put_chunk(&AssetPut {
         sha256: sha_large.as_bytes().to_vec(),
@@ -861,6 +862,10 @@ fn child() {
     assert!(chat.drop_overlay().outline_widget().is_visible());
     assert!(chat.drop_overlay().caption_widget().is_visible());
     assert!(
+        chat.composer().editor_view().drop_caret_rect().is_some(),
+        "valid drag preview over composer must draw a live drop landing caret"
+    );
+    assert!(
         !editor_surface
             .active_view()
             .is_some_and(|v| v.has_css_class("minga-editor-drop-active")),
@@ -869,6 +874,10 @@ fn child() {
 
     let p_multi = chat.preview_drop_paths(&[Path::new("/a/1.png"), Path::new("/a/2.webp")], None);
     assert_eq!(p_multi.caption, "Drop to attach 2 images");
+    assert!(
+        chat.composer().editor_view().drop_caret_rect().is_some(),
+        "valid drag preview over transcript must draw a static drop landing caret"
+    );
 
     let p_mixed = chat.preview_drop_paths(
         &[
@@ -882,11 +891,20 @@ fn child() {
     assert_eq!(p_mixed.caption, "Attach 2");
     assert_eq!(p_mixed.reason, "\u{00b7} skip 1");
 
-    let p_refused = chat.preview_drop_paths(&[Path::new("/a/notes.txt")], None);
+    let p_refused = chat.preview_drop_paths(&[Path::new("/a/notes.txt")], Some((50.0, 8.0)));
     assert_eq!(p_refused.verdict, DropVerdict::Refused);
     assert!(!p_refused.attaches_anything());
     assert_eq!(p_refused.caption, "Can't attach notes.txt");
     assert_eq!(p_refused.reason, "\u{00b7} PNG, JPEG, GIF or WebP only");
+    assert!(
+        chat.composer().editor_view().drop_caret_rect().is_none(),
+        "refused drag preview over composer must clear the drop landing caret"
+    );
+    let _ = chat.preview_drop_paths(&[Path::new("/a/notes.txt")], None);
+    assert!(
+        chat.composer().editor_view().drop_caret_rect().is_none(),
+        "refused drag preview over transcript must keep the drop landing caret cleared"
+    );
 
     // Releasing refused files does nothing.
     assert!(!chat.commit_drop_paths(&[Path::new("/a/notes.txt")], Some((20.0, 8.0))));
@@ -1133,6 +1151,212 @@ fn child() {
             area: PointerArea::Text,
         },
     };
+
+    // ── Blocker 3 regressions: cancelled, stale, reconnected, and disappeared capsule press cleanup ──
+    {
+        let view = chat.composer().editor_view();
+        let cap1 = view.capsule_bounds(1).expect("capsule 1 bounds");
+        let cx = f64::from(cap1.x()) + f64::from(cap1.width()) * 0.75;
+        let cy = f64::from(cap1.y()) + f64::from(cap1.height()) * 0.5;
+
+        // 1) Gesture cancel clears capsule_press and drag drop_caret; subsequent plain-text click is not swallowed.
+        outbound.borrow_mut().clear();
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, cx, cy, gdk::ModifierType::empty());
+        assert!(view.has_capsule_press());
+        assert!(view.dispatch_capsule_drag(24.0, 0.0, cx + 24.0, cy));
+        assert!(view.drop_caret_rect().is_some());
+        view.cancel_capsule_press();
+        assert!(!view.has_capsule_press());
+        assert!(view.drop_caret_rect().is_none());
+
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, 2.0, cy, gdk::ModifierType::empty());
+        view.dispatch_pointer_release(gdk::BUTTON_PRIMARY, 2.0, cy, gdk::ModifierType::empty());
+        assert!(
+            outbound
+                .borrow()
+                .iter()
+                .all(|m| !matches!(m, Outbound::GuiAction(GuiAction::InlineObjectAction { .. }))),
+            "cancelled capsule press must not emit stale InlineObjectAction"
+        );
+        assert!(
+            outbound
+                .borrow()
+                .iter()
+                .any(|m| matches!(m, Outbound::EditorTextEvent(_))),
+            "subsequent plain-text click after cancel must not be swallowed"
+        );
+
+        // 2) Stale capsule_press before a non-capsule plain-text primary press is cleared immediately.
+        outbound.borrow_mut().clear();
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, cx, cy, gdk::ModifierType::empty());
+        assert!(view.has_capsule_press());
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, 2.0, cy, gdk::ModifierType::empty());
+        assert!(
+            !view.has_capsule_press(),
+            "plain-text press must clear any stale capsule_press"
+        );
+        view.dispatch_pointer_release(gdk::BUTTON_PRIMARY, 2.0, cy, gdk::ModifierType::empty());
+        assert!(
+            outbound
+                .borrow()
+                .iter()
+                .all(|m| !matches!(m, Outbound::GuiAction(GuiAction::InlineObjectAction { .. }))),
+            "stale capsule_press must not fire on plain-text release"
+        );
+
+        // 3) Reconnect (`reset_connection_state`) clears capsule_press, hovered_capsule, and drop_caret.
+        view.set_hovered_capsule(Some(HoveredCapsule {
+            row: 0,
+            object_id: 1,
+            kind: CapsuleKind::Image,
+            on_remove: false,
+        }));
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, cx, cy, gdk::ModifierType::empty());
+        assert!(view.dispatch_capsule_drag(24.0, 0.0, cx + 24.0, cy));
+        assert!(view.has_capsule_press() && view.drop_caret_rect().is_some());
+        chat.reset_connection_state();
+        assert!(!view.has_capsule_press());
+        assert!(view.drop_caret_rect().is_none());
+
+        // 4) Capsule disappearing while pressed+dragged is reconciled in `snapshot()`, clearing press & drop_caret.
+        outbound.borrow_mut().clear();
+        view.dispatch_pointer_press(gdk::BUTTON_PRIMARY, 1, cx, cy, gdk::ModifierType::empty());
+        assert!(view.dispatch_capsule_drag(24.0, 0.0, cx + 24.0, cy));
+        assert!(view.has_capsule_press() && view.drop_caret_rect().is_some());
+
+        stage_split_frame(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe,
+            "Plain text after capsule removed",
+            Vec::new(),
+            0,
+            1,
+            vec![
+                TranscriptMessage {
+                    id: 10,
+                    body: MessageBody::User {
+                        text: transcript_msg.as_bytes().to_vec(),
+                    },
+                },
+                TranscriptMessage {
+                    id: 11,
+                    body: MessageBody::Assistant {
+                        text: b"Share another screenshot or inspect Image 1 above.".to_vec(),
+                    },
+                },
+            ],
+            None,
+        );
+        seq += 1;
+        let p = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        editor_surface.present(p);
+        agent_surface.present(p);
+        settle(&window);
+
+        assert!(
+            !view.has_capsule_press(),
+            "snapshot must clear capsule_press when the pressed object disappears"
+        );
+        assert!(
+            view.drop_caret_rect().is_none(),
+            "snapshot must clear drag-move drop_caret when the pressed object disappears"
+        );
+        view.dispatch_pointer_release(gdk::BUTTON_PRIMARY, 2.0, cy, gdk::ModifierType::empty());
+        assert!(
+            outbound
+                .borrow()
+                .iter()
+                .all(|m| !matches!(m, Outbound::GuiAction(GuiAction::InlineObjectAction { .. }))),
+            "release after capsule disappeared must not emit stale InlineObjectAction"
+        );
+    }
+
+    // Re-present queue and transcript for Test 8 assertions.
+    let queue_msg_t8 = GuiAgentQueue {
+        visible: 1,
+        focused: 0,
+        workspace_id: 1,
+        record_id: b"q1".to_vec(),
+        title: b"Queued".to_vec(),
+        summary: b"1 waiting".to_vec(),
+        selected_id: 0,
+        hints: Vec::new(),
+        empty: EmptyList {
+            glyph: Vec::new(),
+            title: Vec::new(),
+            why: Vec::new(),
+            selected: 0,
+            actions: Vec::new(),
+        },
+        pending: vec![AgentQueueRow {
+            id: 99,
+            revision: 1,
+            kind: 0,
+            label: b"1".to_vec(),
+            preview: b"Compare [Image 1] next".to_vec(),
+            more_lines: 0,
+            attachment_count: 0,
+            attachments: Vec::new(),
+            send_now: 1,
+        }],
+        removed_note: Vec::new(),
+        removed: Vec::new(),
+    };
+    stage_split_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        &frappe,
+        &prompt_text,
+        vec![
+            InlineObject {
+                start_col: img_start,
+                end_col: img_end,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 1,
+                label: img_marker.as_bytes().to_vec(),
+                accessibility_label: b"Image 1, shot.png".to_vec(),
+            },
+            InlineObject {
+                start_col: paste_start,
+                end_col: paste_end,
+                kind: INLINE_OBJECT_PASTE,
+                object_id: 2,
+                label: paste_marker.as_bytes().to_vec(),
+                accessibility_label: b"Pasted 12 lines".to_vec(),
+            },
+        ],
+        0,
+        1,
+        vec![
+            TranscriptMessage {
+                id: 10,
+                body: MessageBody::User {
+                    text: transcript_msg.as_bytes().to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 11,
+                body: MessageBody::Assistant {
+                    text: b"Share another screenshot or inspect Image 1 above.".to_vec(),
+                },
+            },
+        ],
+        Some(queue_msg_t8),
+    );
+    seq += 1;
+    let p_t8 = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    editor_surface.present(p_t8);
+    agent_surface.present(p_t8);
+    settle(&window);
 
     // ── Test 8: Sent transcript and queued MessageImages capsules + missing fallback ──
     let mut t_buttons = Vec::new();

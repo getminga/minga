@@ -589,7 +589,7 @@ impl AgentChatSurface {
         self.transcript.set_asset_cache(cache.clone());
         self.queue.set_asset_cache(cache.clone());
         let queue_weak = Rc::downgrade(&self.queue);
-        let listener_id = cache.connect_changed(move || {
+        let listener_id = cache.connect_changed(move |_| {
             if let Some(queue) = queue_weak.upgrade() {
                 queue.refresh_assets();
             }
@@ -630,8 +630,11 @@ impl AgentChatSurface {
         preview: ConversationDropPreview,
         over_composer_point: Option<(f64, f64)>,
     ) {
+        let attaches = preview.attaches_anything();
         self.drop_overlay.show(preview);
-        if let Some((ex, ey)) = over_composer_point {
+        if !attaches {
+            self.composer.editor_view().clear_drop_caret();
+        } else if let Some((ex, ey)) = over_composer_point {
             self.composer.editor_view().set_drop_caret_at_point(ex, ey);
         } else {
             self.composer.editor_view().set_drop_caret_at_cursor();
@@ -726,7 +729,7 @@ impl AgentChatSurface {
     /// Clears transient drop/preview state on BEAM reconnect.
     pub fn reset_connection_state(&self) {
         self.composer.dismiss_inline_object_preview();
-        self.composer.editor_view().clear_drop_caret();
+        self.composer.editor_view().reset_inline_interaction();
         self.drop_overlay.reset();
     }
 
@@ -1006,12 +1009,6 @@ fn install_conversation_drop_target(
                     return gdk::DragAction::empty();
                 };
 
-                if let Some((ex, ey)) = map_point_into_composer(&overlay, &composer, x, y) {
-                    composer.editor_view().set_drop_caret_at_point(ex, ey);
-                } else {
-                    composer.editor_view().set_drop_caret_at_cursor();
-                }
-
                 let is_same = active_drag
                     .borrow()
                     .drop
@@ -1034,6 +1031,7 @@ fn install_conversation_drop_target(
                         let drop_weak = gdk_drop.downgrade();
                         let active_for_cb = Rc::clone(&active_drag);
                         let overlay_for_cb = Rc::downgrade(&drop_overlay);
+                        let composer_for_cb = Rc::downgrade(&composer);
                         let has_raw = preferred_raw_image_mime(&formats).is_some()
                             || formats.contains_type(gdk::Texture::static_type());
                         gdk_drop.read_value_async(
@@ -1077,9 +1075,13 @@ fn install_conversation_drop_target(
                                         ])
                                     }
                                 };
+                                let attaches = refined.attaches_anything();
                                 active_for_cb.borrow_mut().preview = Some(refined.clone());
                                 if let Some(do_ref) = overlay_for_cb.upgrade() {
                                     do_ref.show(refined);
+                                }
+                                if !attaches && let Some(c) = composer_for_cb.upgrade() {
+                                    c.editor_view().clear_drop_caret();
                                 }
                             },
                         );
@@ -1107,11 +1109,16 @@ fn install_conversation_drop_target(
                     .preview
                     .as_ref()
                     .is_none_or(ConversationDropPreview::attaches_anything);
-                if accepts {
-                    gdk::DragAction::COPY
-                } else {
-                    gdk::DragAction::empty()
+                if !accepts {
+                    composer.editor_view().clear_drop_caret();
+                    return gdk::DragAction::empty();
                 }
+                if let Some((ex, ey)) = map_point_into_composer(&overlay, &composer, x, y) {
+                    composer.editor_view().set_drop_caret_at_point(ex, ey);
+                } else {
+                    composer.editor_view().set_drop_caret_at_cursor();
+                }
+                gdk::DragAction::COPY
             },
         )
     };
