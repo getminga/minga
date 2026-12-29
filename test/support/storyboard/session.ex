@@ -3213,7 +3213,7 @@ defmodule Minga.Test.Storyboard.Session do
     )
   end
 
-  @doc "Pastes setup text through the frontend input path without adding keys to a grid-only drive."
+  @doc "Pastes setup text through the frontend input path without recording it as a key path."
   @spec paste(t(), String.t()) :: t()
   def paste(%__MODULE__{ctx: ctx} = session, text) do
     :ok = send_paste(ctx, text)

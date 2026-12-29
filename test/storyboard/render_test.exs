@@ -571,7 +571,7 @@ defmodule Minga.Storyboard.RenderTest do
   end
 
   # These grids only observe the settled prompt result. Paste the complete command or query
-  # rather than rendering every partial input. Registry checks and transcript drives still type it.
+  # rather than rendering every partial input. Registry checks and exports of these scenes still type it.
   @spec press_grid_reach(Session.t(), String.t()) :: Session.t()
   defp press_grid_reach(session, "1 : checkhealth SPC terminal ↩"),
     do: paste_grid_prompt(session, "1 :", "checkhealth terminal")
