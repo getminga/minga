@@ -21,7 +21,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.PopoverCardBuilder
   alias MingaEditor.RenderModel.UI.SearchStateBuilder
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
-  alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderModel.UI.SplitSeparatorsBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
@@ -62,8 +61,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       notifications: NotificationsBuilder.build(ctx.intent.frame.notifications),
       search_state: SearchStateBuilder.build(ctx.workspace.search),
       status_bar: build_status_bar(sb_data, ctx),
-      observatory: nil,
-      sidebars: SidebarsBuilder.build(ctx),
       file_tree: file_tree,
       picker: picker,
       minibuffer: MinibufferBuilder.build(minibuffer_data),
@@ -76,12 +73,9 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       empty_state: empty_state,
       new_project_modal: NewProjectModalBuilder.build(ctx),
       onboarding: OnboardingBuilder.build(ctx),
-      edit_timeline: nil,
       tasks_drawer: tasks_drawer,
       structured_lists: structured_lists,
-      install_output_drawer: nil,
       task_review: ctx.workspace.task_review,
-      output_drawer: nil,
       extension_overlay: ExtensionOverlayBuilder.build(ctx),
       popover_cards: PopoverCardBuilder.build(ctx),
       gutter_separator: GutterSeparatorBuilder.build(ctx),

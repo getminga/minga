@@ -5,6 +5,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
   alias Minga.Tool.Recipe
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
@@ -260,7 +261,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
              :tools
            ]
 
-    list = StructuredListBuilder.build_install_output(output_drawer, nil, true)
+    list = InstallOutputDrawerBuilder.build(output_drawer, nil, true)
     assert list.surface_id == :install_output
     assert Bitwise.band(list.flags, 0x20) != 0
     assert list.status == :working

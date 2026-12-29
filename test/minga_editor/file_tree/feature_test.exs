@@ -2,13 +2,18 @@ defmodule MingaEditor.FileTree.FeatureTest do
   # File-tree toggle reads the process-global Minga.Project singleton.
   use ExUnit.Case, async: false
 
+  alias Minga.Frontend.Adapter.GUI
+  alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Project.FileTree
+  alias Minga.Protocol.Opcodes
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Frontend.Emit.Context
-  alias MingaEditor.RenderModel.UI.SidebarsBuilder
+  alias MingaEditor.RenderModel.UI.Builder
   alias MingaEditor.State.FileTree, as: FileTreeState
 
   import MingaEditor.RenderPipeline.TestHelpers
+
+  @op_file_tree Opcodes.gui_file_tree()
 
   setup do
     table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
@@ -28,54 +33,37 @@ defmodule MingaEditor.FileTree.FeatureTest do
     assert MingaEditor.Session.State.get_feature_state(workspace, :builtin, :file_tree) == nil
   end
 
-  test "semantic sidebar metadata uses FileTree registry visibility and width", %{
+  test "native File Tree publishes its width on open and clears visibility on close", %{
     sidebar_registry: table
   } do
-    # The BEAM no longer reserves cell columns for the file tree; the frontend
-    # renders it natively. The surviving behavior is that the file tree's
-    # visibility and width flow into the semantic sidebar metadata the frontend
-    # reads, and that closing it marks the sidebar hidden.
-    state = gui_state(cols: 80, rows: 24, sidebar_registry: table)
+    state = gui_state(sidebar_registry: table)
     tree = FileTree.new(File.cwd!(), width: 26)
-    file_tree = %FileTreeState{} |> FileTreeState.open(tree, nil)
+    file_tree = FileTreeState.open(%FileTreeState{}, tree, nil)
 
-    state =
-      then(state, fn state ->
-        %{
-          state
-          | workspace:
-              then(state.workspace, fn workspace ->
-                MingaEditor.Session.State.set_file_tree(workspace, file_tree)
-              end)
-        }
-      end)
+    {visible, caches} = file_tree_command(state, file_tree, Caches.new())
 
-    :ok = MingaEditor.FileTree.Feature.sync_sidebar(file_tree, table)
+    assert <<@op_file_tree, _len::32, 4, flags, _status, _generation::32, sel_len::16,
+             _::binary-size(sel_len), root_len::16, _::binary-size(root_len), 26::16, _::binary>> =
+             visible
 
-    %{sidebars: sidebars, active_id: active_id} =
-      SidebarsBuilder.build(Context.from_editor_state(state))
+    assert Bitwise.band(flags, 1) == 1
 
-    assert active_id == "file_tree"
-    entry = Enum.find(sidebars, &(&1.id == "file_tree"))
-    assert entry.visible?
-    assert entry.preferred_width == 26
+    {hidden, _caches} = file_tree_command(state, FileTreeState.close(file_tree), caches)
+    assert <<@op_file_tree, _len::32, 4, flags, 0, _::binary>> = hidden
+    assert Bitwise.band(flags, 1) == 0
+  end
 
-    state =
-      then(state, fn state ->
-        %{
-          state
-          | workspace:
-              then(state.workspace, fn workspace ->
-                MingaEditor.Session.State.set_file_tree(workspace, FileTreeState.close(file_tree))
-              end)
-        }
-      end)
+  defp file_tree_command(state, file_tree, caches) do
+    :ok = MingaEditor.FileTree.Feature.sync_sidebar(file_tree, Sidebar.table_for(state))
 
-    :ok = MingaEditor.FileTree.Feature.sync_sidebar(FileTreeState.close(file_tree), table)
+    updated = %{
+      state
+      | workspace: MingaEditor.Session.State.set_file_tree(state.workspace, file_tree)
+    }
 
-    %{sidebars: sidebars} = SidebarsBuilder.build(Context.from_editor_state(state))
-    entry = Enum.find(sidebars, &(&1.id == "file_tree"))
-    refute entry.visible?
+    ui = updated |> Context.from_editor_state() |> Builder.build_ui()
+    {commands, caches} = GUI.encode_ui(ui, caches)
+    {Enum.find(commands, &match?(<<@op_file_tree, _::binary>>, &1)), caches}
   end
 
   test "workspace replacement re-syncs the active FileTree sidebar", %{sidebar_registry: table} do

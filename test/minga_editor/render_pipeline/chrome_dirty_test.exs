@@ -2,13 +2,22 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Protocol.{Encode, Opcodes}
+  alias Minga.RenderModel.UI.StructuredList
   alias Minga.Test.Call
   alias Minga.Test.RecordingFrontend
   alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.Sidebar, as: SidebarInput
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Test.FakeShell
+
+  @op_begin_frame Opcodes.begin_frame()
+  @op_structured_list Opcodes.gui_structured_list()
+  @extension_sidebar Encode.encode_structured_list_surface(:extension_sidebar)
+  @sidebar_placement Encode.encode_structured_list_placement(:sidebar)
 
   setup do
     table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
@@ -122,67 +131,6 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       assert fp1 != fp2
     end
 
-    test "sidebar registry snapshot and visibility changes change fingerprint", %{
-      sidebar_registry: table
-    } do
-      assert :ok =
-               Sidebar.register(table, {:extension, :outline}, %{
-                 id: "outline",
-                 display_name: "Outline",
-                 visible?: true,
-                 preferred_width: 25,
-                 semantic_kind: "outline",
-                 snapshot: [rows: [%{id: "a", text: "alpha"}]]
-               })
-
-      state = base_state(sidebar_registry: table)
-      fp_visible = state |> Input.from_editor_state() |> Input.chrome_fingerprint()
-
-      assert :ok = Sidebar.set_visible(table, {:extension, :outline}, "outline", false)
-      fp_hidden = state |> Input.from_editor_state() |> Input.chrome_fingerprint()
-      assert fp_visible != fp_hidden
-
-      assert :ok =
-               Sidebar.publish_snapshot(table, {:extension, :outline}, "outline",
-                 rows: [%{id: "a", text: "beta"}]
-               )
-
-      fp_snapshot = state |> Input.from_editor_state() |> Input.chrome_fingerprint()
-      assert fp_hidden != fp_snapshot
-    end
-
-    test "second frame rebuilds chrome after a sidebar snapshot changes", %{
-      sidebar_registry: table
-    } do
-      # The frontend renders sidebar rows natively from the registry snapshot; the
-      # BEAM no longer paints sidebar cells into chrome.file_tree. The surviving
-      # cross-frame behavior is that a snapshot change invalidates the chrome
-      # fingerprint, forcing a rebuild so the next frame re-emits sidebar metadata.
-      assert :ok =
-               Sidebar.register(table, {:extension, :outline}, %{
-                 id: "outline",
-                 display_name: "Outline",
-                 visible?: true,
-                 preferred_width: 25,
-                 semantic_kind: "outline",
-                 snapshot: [rows: [%{id: "a", text: "alpha"}]]
-               })
-
-      state = base_state(sidebar_registry: table)
-      state1 = TestHelpers.run_pipeline(state)
-      fingerprint1 = Call.state(state1.render.renderer).caches.chrome_prev_fingerprint
-
-      assert :ok =
-               Sidebar.publish_snapshot(table, {:extension, :outline}, "outline",
-                 rows: [%{id: "a", text: "beta"}]
-               )
-
-      state2 = TestHelpers.run_pipeline(state1)
-      fingerprint2 = Call.state(state2.render.renderer).caches.chrome_prev_fingerprint
-
-      assert fingerprint2 != fingerprint1
-    end
-
     test "shell-owned chrome state changes fingerprint through shell hook" do
       state = base_state()
       input = Input.from_editor_state(state)
@@ -239,6 +187,85 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
   end
 
   describe "chrome skip integration" do
+    test "cached chrome does not hide sidebar row, layout, or input changes", %{
+      sidebar_registry: table
+    } do
+      source = :config
+      test_pid = self()
+
+      assert :ok =
+               Sidebar.register(table, source, %{
+                 id: "outline",
+                 display_name: "Outline",
+                 visible?: true,
+                 preferred_width: 25,
+                 semantic_kind: "outline",
+                 snapshot: [rows: [%{id: "a", text: "initial-outline-row"}]],
+                 action_handler: fn state, action, context ->
+                   send(test_pid, {action, context})
+                   state
+                 end
+               })
+
+      frontend = Process.get(:chrome_dirty_frontend)
+      state = TestHelpers.gui_state(sidebar_registry: table, port_manager: frontend)
+      {state, commands} = render_commands(state)
+      assert {offer, 0, rows} = outline_command(commands)
+      assert offer > 0
+      assert rows =~ "initial-outline-row"
+      # The native sidebar is outside the reported editor grid; its placement
+      # travels in the list command, not in a BEAM cell rectangle.
+      editor_area = state.render.layout.editor_area
+      original_fingerprint = chrome_fingerprint(state)
+
+      assert :ok =
+               Sidebar.publish_snapshot(table, source, "outline",
+                 rows: [%{id: "b", text: "updated-outline-row"}]
+               )
+
+      {state, commands} = render_commands(state)
+      assert {changed_offer, 0, rows} = outline_command(commands)
+      assert changed_offer != offer
+      assert rows =~ "updated-outline-row"
+      refute rows =~ "initial-outline-row"
+      assert chrome_fingerprint(state) == original_fingerprint
+
+      _ =
+        GuiActionHandler.dispatch(state, {:surface_action, @extension_sidebar, offer, "visit", 1})
+
+      refute_received {"visit", _}
+
+      assert :ok = Sidebar.set_visible(table, source, "outline", false)
+      {state, commands} = render_commands(state)
+      assert {0, 0, _} = outline_command(commands)
+      assert state.render.layout.editor_area == editor_area
+
+      _ =
+        GuiActionHandler.dispatch(
+          state,
+          {:surface_action, @extension_sidebar, changed_offer, "visit", 1}
+        )
+
+      refute_received {"visit", _}
+      assert {:passthrough, _} = SidebarInput.handle_key(state, 13, 0)
+      assert chrome_fingerprint(state) == original_fingerprint
+
+      assert :ok = Sidebar.focus(table, source, "outline")
+      {state, commands} = render_commands(state)
+      assert {offer, 1, rows} = outline_command(commands)
+      assert offer > 0
+      assert rows =~ "updated-outline-row"
+      assert state.render.layout.editor_area == editor_area
+
+      _ =
+        GuiActionHandler.dispatch(state, {:surface_action, @extension_sidebar, offer, "visit", 1})
+
+      assert_receive {"visit", %{item_id: "b"}}
+      assert {:handled, _} = SidebarInput.handle_key(state, 13, 0)
+      assert_receive {"key", %{codepoint: 13, sidebar_id: "outline"}}
+      assert chrome_fingerprint(state) == original_fingerprint
+    end
+
     test "second render with unchanged state skips chrome rebuild" do
       state = base_state()
 
@@ -329,6 +356,29 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       assert status.file.name == "second.ex"
     end
   end
+
+  defp render_commands(state) do
+    frontend = Process.get(:chrome_dirty_frontend)
+    updated = TestHelpers.run_pipeline(state)
+    assert_receive {:frontend_commands, ^frontend, [<<@op_begin_frame, _::binary>> | _] = cmds}
+    {updated, cmds}
+  end
+
+  defp outline_command(commands) do
+    id = StructuredList.extension_sidebar_instance_id("outline")
+
+    Enum.find_value(commands, fn
+      <<@op_structured_list, _length::32, @extension_sidebar, ^id::64, @sidebar_placement,
+        offer::64, focused, rows::binary>> ->
+        {offer, focused, rows}
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp chrome_fingerprint(state),
+    do: Call.state(state.render.renderer).caches.chrome_prev_fingerprint
 
   defp put_frame(input, frame) do
     %{input | intent: %{input.intent | frame: frame}}

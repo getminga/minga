@@ -7,12 +7,6 @@ defmodule MingaEditor.RenderModel.UI.BuilderTest do
   alias MingaEditor.RenderPipeline.TestHelpers
 
   describe "build_ui/1" do
-    test "module is defined and exports build_ui/1" do
-      # Ensure module is loaded before checking exports
-      Code.ensure_loaded!(Builder)
-      assert function_exported?(Builder, :build_ui, 1)
-    end
-
     test "returns a UI struct with theme, notifications and search populated" do
       ctx = build_minimal_context()
       ui = Builder.build_ui(ctx)
@@ -25,10 +19,10 @@ defmodule MingaEditor.RenderModel.UI.BuilderTest do
       assert ui.notifications.items == []
       assert %Minga.RenderModel.UI.SearchState{} = ui.search_state
       assert ui.search_state.active == false
-      assert ui.output_drawer == nil
-      assert ui.install_output_drawer == nil
-      assert ui.observatory == nil
-      assert ui.edit_timeline == nil
+
+      for surface <- [:output, :install_output, :observatory, :edit_timeline] do
+        assert %{offer: 0} = Enum.find(ui.structured_lists, &(&1.surface_id == surface))
+      end
     end
 
     # The builder fills UI fields from the emit context; values are stubs here.
