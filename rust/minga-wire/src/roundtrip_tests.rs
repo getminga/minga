@@ -1,12 +1,12 @@
-//! The Rust peer of scripts/protocol_roundtrip_fuzz.exs. Fixture JSON is test
-//! metadata; both directions also exchange the actual packet4 streams.
+//! The Rust peer of scripts/protocol_roundtrip_fuzz.exs. Fixture JSON and
+//! omitted case indexes are test metadata, separate from the packet4 streams.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use crate::generated::opcodes::{self, framing_of};
-use crate::golden_tests::{encode_outbound, hand_golden};
+use crate::golden_tests::{declared_without_outbound_encoder, encode_outbound, hand_golden};
 use crate::test_support::{Json, matches, opcode_of, parse_json, payload_of};
 use crate::{
     Command, Cursor, EncodeErrorKind, ErrorKind, Framing, MAX_PACKET_BYTES, decode_command,
@@ -30,12 +30,25 @@ fn beam_roundtrip() {
 
     let outbound = read_json(dir, "outbound.json");
     let mut stream = Vec::new();
-    for case in outbound.as_array().unwrap() {
-        let payload = encode_outbound(case).unwrap_or_else(|| panic!("{}: no encoder", name(case)));
-        stream.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
-        stream.extend_from_slice(&payload);
+    // The separate result holds only omitted indexes, in fixture order.
+    let mut omitted = Vec::new();
+    for (index, case) in outbound.as_array().unwrap().iter().enumerate() {
+        let name = name(case);
+        let declared = declared_without_outbound_encoder(name);
+        match (encode_outbound(case), declared) {
+            (Some(payload), false) => {
+                stream.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+                stream.extend_from_slice(&payload);
+            }
+            (None, true) => {
+                omitted.extend_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+            }
+            (None, false) => panic!("{name}: no encoder and not in NOT_ENCODED_YET"),
+            (Some(_), true) => panic!("{name}: has an encoder but is still in NOT_ENCODED_YET"),
+        }
     }
     fs::write(dir.join("from_rust.packet4"), stream).unwrap();
+    fs::write(dir.join("without_rust_encoder.index32"), omitted).unwrap();
 }
 
 fn read_json(dir: &Path, file: &str) -> Json {

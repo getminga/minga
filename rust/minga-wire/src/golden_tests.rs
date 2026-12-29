@@ -122,6 +122,10 @@ pub(crate) fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
     crate::outbound::golden::encode_fixture(fixture)
 }
 
+pub(crate) fn declared_without_outbound_encoder(name: &str) -> bool {
+    NOT_ENCODED_YET.contains(&name)
+}
+
 /// Every fixture in `beam_to_frontend.json` except the ones `NOT_DECODED_YET` lists. The decoders' own tests (cut, corrupted and hand-built input) read the fixtures through this, so a PR that changes a BEAM encoder, regenerates the fixtures and lists the ones the Rust decoder cannot read yet does not fail those tests while the decoder catches up in a later PR.
 pub(crate) fn decoded_inbound_fixtures() -> Vec<Json> {
     without_listed(inbound_fixtures(), NOT_DECODED_YET)

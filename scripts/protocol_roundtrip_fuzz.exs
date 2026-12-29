@@ -56,7 +56,9 @@ defmodule Minga.Protocol.RoundtripFuzz do
     IO.write(output)
 
     stream = File.read!(Path.join(dir, "from_rust.packet4"))
-    assert_returned_events(outbound, stream)
+    omitted = File.read!(Path.join(dir, "without_rust_encoder.index32"))
+    assert_returned_events(outbound, stream, omitted, 0)
+    IO.puts("#{length(outbound) - div(byte_size(omitted), 4)} packets checked from Rust encoders")
     assert_retired_actions()
   end
 
@@ -277,26 +279,38 @@ defmodule Minga.Protocol.RoundtripFuzz do
     [batch | group(rest)]
   end
 
-  defp assert_returned_events([], stream), do: assert(stream == <<>>)
+  defp assert_returned_events([], stream, omitted, _index) do
+    assert stream == <<>>, "extra packets from Rust"
+    assert omitted == <<>>, "unused omitted fixture indexes from Rust"
+  end
 
-  defp assert_returned_events([fixture | more], stream) do
+  defp assert_returned_events([fixture | more], stream, <<index::32, rest::binary>>, index) do
+    IO.puts("#{fixture.name}: no Rust encoder; checking authored bytes")
+    assert_decoded_event(fixture, fixture.payload, "authored bytes")
+    assert_returned_events(more, stream, rest, index + 1)
+  end
+
+  defp assert_returned_events([fixture | more], stream, omitted, index) do
     assert <<length::32, payload::binary-size(length), rest::binary>> = stream,
            "missing or truncated packet for #{fixture.name}"
 
     assert payload == fixture.payload, "different Rust encoding for #{fixture.name}"
+    assert_decoded_event(fixture, payload, "Rust packet")
+    assert_outbound_errors(fixture, payload)
+    assert_returned_events(more, rest, omitted, index + 1)
+  end
 
-    # Building the golden or generated fixture already compared the reference
-    # bytes with an explicit BEAM term (or the documented-not-decoded contract).
+  defp assert_decoded_event(fixture, payload, origin) do
+    # Building the fixture compared the authored bytes with an explicit BEAM
+    # term (or the documented :malformed contract). Rust bytes must match them.
     decoded = Protocol.decode_event(payload)
+    label = "#{fixture.name} (#{origin})"
 
     if Map.get(fixture, :beam_decoded) == false do
-      assert decoded == {:error, :malformed}, fixture.name
+      assert decoded == {:error, :malformed}, label
     else
-      assert {:ok, _event} = decoded, fixture.name
+      assert {:ok, _event} = decoded, label
     end
-
-    assert_outbound_errors(fixture, payload)
-    assert_returned_events(more, rest)
   end
 
   defp assert_outbound_errors(%{message: "paste_event"}, <<opcode, length::16, text::binary>>)
