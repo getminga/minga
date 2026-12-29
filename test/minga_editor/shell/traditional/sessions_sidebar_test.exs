@@ -6542,4 +6542,58 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert empty_slice_list.title == "Sessions"
     assert empty_slice_list.subtitle == ""
   end
+
+  @tag :state_only
+  @tag :tmp_dir
+  test "frame capture does not block on a busy project_server when tab has no file_tree project_root",
+       %{tmp_dir: tmp_dir} do
+    now = System.os_time(:millisecond)
+    project = Path.join(tmp_dir, "cached-repo")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, project_canonical} = Minga.Project.Root.canonical_path(project)
+
+    events_name = :"blocked_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events_name})
+
+    project_server =
+      start_supervised!(
+        {Minga.Project, name: nil, subscribe: false, events_registry: events_name}
+      )
+
+    {:ok, root} = Minga.Project.Root.directory(project_canonical)
+    {:ok, _snapshot} = Minga.Project.activate(project_server, root)
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+
+    state =
+      %{base | interaction: %{base.interaction | project_server: project_server}}
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], remote_sessions: [])
+
+    assert state.workspace.file_tree.project_root == nil
+
+    # Suspend project_server so any synchronous GenServer.call would hang or time out.
+    :sys.suspend(project_server)
+    on_exit(fn -> if Process.alive?(project_server), do: :sys.resume(project_server) end)
+
+    slice =
+      MingaEditor.RenderPipeline.FrameIntent.from_editor_state(state).sessions_sidebar_slice
+
+    assert slice.project_root == project_canonical
+
+    list =
+      SessionsSidebarBuilder.build_for_editor(state, true,
+        now: now,
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert list.title == Path.basename(project_canonical)
+    assert list.subtitle == "· Sessions"
+
+    # Closing the project clears the cached root once the server resumes.
+    :sys.resume(project_server)
+    Minga.Project.close(project_server)
+    assert Minga.Project.root(project_server) == nil
+    assert Minga.Project.cached_root(project_server) == nil
+  end
 end

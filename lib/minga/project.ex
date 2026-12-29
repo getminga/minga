@@ -79,8 +79,55 @@ defmodule Minga.Project do
   @command_frecency_file "command-frecency"
   @frecency_events_per_file_limit 10
   @command_frecency_events_limit 20
+  @root_cache_table :minga_project_roots
 
   # ── Client API ──────────────────────────────────────────────────────────────
+
+  @doc "Creates the shared ETS table used by `cached_root/1` for lock-free root reads."
+  @spec init_root_cache() :: :ok
+  def init_root_cache do
+    if :ets.whereis(@root_cache_table) == :undefined do
+      :ets.new(@root_cache_table, [:named_table, :set, :public, read_concurrency: true])
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc "Returns the last published project root without calling the Project process."
+  @spec cached_root(GenServer.server()) :: String.t() | nil
+  def cached_root(server \\ __MODULE__) do
+    case resolve_local_pid(server) do
+      pid when is_pid(pid) -> lookup_cached_root(pid)
+      nil -> nil
+    end
+  end
+
+  @spec resolve_local_pid(GenServer.server()) :: pid() | nil
+  defp resolve_local_pid(pid) when is_pid(pid), do: pid
+
+  defp resolve_local_pid(server) do
+    case GenServer.whereis(server) do
+      pid when is_pid(pid) -> pid
+      _other -> nil
+    end
+  end
+
+  @spec lookup_cached_root(pid()) :: String.t() | nil
+  defp lookup_cached_root(pid) do
+    if (node(pid) != node() or Process.alive?(pid)) and
+         :ets.whereis(@root_cache_table) != :undefined do
+      case :ets.lookup(@root_cache_table, pid) do
+        [{^pid, root}] -> root
+        [] -> nil
+      end
+    else
+      nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
 
   @doc "Starts the project GenServer, using `:options_server` for project and recent-file history settings when supplied."
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -389,7 +436,10 @@ defmodule Minga.Project do
       options_server: options
     }
 
-    {:ok, install_startup_workspace(state, Keyword.get(opts, :startup_directory))}
+    {:ok,
+     state
+     |> install_startup_workspace(Keyword.get(opts, :startup_directory))
+     |> publish_root()}
   end
 
   @spec install_startup_workspace(t(), String.t() | nil) :: t()
@@ -546,7 +596,7 @@ defmodule Minga.Project do
 
   def handle_cast(:close, state) do
     state = cancel_rebuild(state)
-    {:noreply, %{state | workspace: nil}}
+    {:noreply, publish_root(%{state | workspace: nil})}
   end
 
   def handle_cast(:invalidate, %{workspace: nil} = state), do: {:noreply, state}
@@ -678,7 +728,19 @@ defmodule Minga.Project do
   @spec terminate(term(), t()) :: :ok
   def terminate(_reason, state) do
     if is_pid(state.rebuild_pid), do: cancel_discovery(state, state.rebuild_pid)
+
+    if :ets.whereis(@root_cache_table) != :undefined do
+      :ets.delete(@root_cache_table, self())
+    end
+
     :ok
+  end
+
+  @spec publish_root(t()) :: t()
+  defp publish_root(%__MODULE__{workspace: workspace} = state) do
+    init_root_cache()
+    :ets.insert(@root_cache_table, {self(), workspace_path(workspace)})
+    state
   end
 
   # ── Private ─────────────────────────────────────────────────────────────────
@@ -789,6 +851,7 @@ defmodule Minga.Project do
     state
     |> cancel_rebuild()
     |> then(&%{&1 | workspace: WorkspaceSnapshot.activate(root)})
+    |> publish_root()
     |> add_to_known(root.path)
     |> start_rebuild()
   end

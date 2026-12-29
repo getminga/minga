@@ -367,9 +367,7 @@ defmodule MingaEditor.Agent.WorkspaceStatus do
   defp project_server_root(%EditorState{interaction: %{project_server: nil}}), do: nil
 
   defp project_server_root(%EditorState{interaction: %{project_server: server}}) do
-    Minga.Project.root(server)
-  catch
-    :exit, _reason -> nil
+    Minga.Project.cached_root(server)
   end
 
   @spec live_status(AgentState.t() | nil, UIState.t() | nil) :: t()
