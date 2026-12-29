@@ -4098,6 +4098,265 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(runs[1].backgroundColor == theme.agentCodeBg)
     }
 
+    @Test("User prompt parser renders underscore and asterisk emphasis alongside inline code while preserving literal identifiers and escapes (#6523)")
+    @MainActor func agentInlineCodeParsesEmphasisAndPreservesLiterals() {
+        #expect(AgentInlineCode.parse("If we move `home`, we move it for _both_.") == [
+            AgentInlineRun(text: "If we move "),
+            AgentInlineRun(text: "home", code: true),
+            AgentInlineRun(text: ", we move it for "),
+            AgentInlineRun(text: "both", italic: true),
+            AgentInlineRun(text: "."),
+        ])
+
+        #expect(AgentInlineCode.parse("Use *star* and _under_ with **strong** and __also__.") == [
+            AgentInlineRun(text: "Use "),
+            AgentInlineRun(text: "star", italic: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "under", italic: true),
+            AgentInlineRun(text: " with "),
+            AgentInlineRun(text: "strong", bold: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "also", bold: true),
+            AgentInlineRun(text: "."),
+        ])
+
+        #expect(AgentInlineCode.parse("***both*** and **_nested_** and _**other**_") == [
+            AgentInlineRun(text: "both", bold: true, italic: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "nested", bold: true, italic: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "other", bold: true, italic: true),
+        ])
+
+        // Intraword underscores, snake_case, and spaces around asterisks remain literal.
+        #expect(AgentInlineCode.parse("Check foo_bar_baz and usage_limit_reached and a * b * c.") == [
+            AgentInlineRun(text: "Check foo_bar_baz and usage_limit_reached and a * b * c."),
+        ])
+
+        // Punctuation adjacent to underscore emphasis still opens and closes.
+        #expect(AgentInlineCode.parse("(_both_) and _\"quoted\"_ and foo—_bar_—baz") == [
+            AgentInlineRun(text: "("),
+            AgentInlineRun(text: "both", italic: true),
+            AgentInlineRun(text: ") and "),
+            AgentInlineRun(text: "\"quoted\"", italic: true),
+            AgentInlineRun(text: " and foo—"),
+            AgentInlineRun(text: "bar", italic: true),
+            AgentInlineRun(text: "—baz"),
+        ])
+
+        // Escaped inline styling delimiters stay literal; backslashes outside styling syntax stay intact.
+        #expect(AgentInlineCode.parse(#"\_both\_ and \*star\* and foo\_bar and \\_ok_ and \\\_no_ and C:\Users\name"#) == [
+            AgentInlineRun(text: #"_both_ and *star* and foo_bar and \"#),
+            AgentInlineRun(text: "ok", italic: true),
+            AgentInlineRun(text: #" and \_no_ and C:\Users\name"#),
+        ])
+
+        // Literal regexes, UNC paths, and trailing backslashes are never corrupted by escaping rules.
+        #expect(AgentInlineCode.parse(#"Use the regex ^v1\.2$ and \\server\share and \\\\_ok_ and foo\\"#) == [
+            AgentInlineRun(text: #"Use the regex ^v1\.2$ and \\server\share and \\"#),
+            AgentInlineRun(text: "ok", italic: true),
+            AgentInlineRun(text: #" and foo\\"#),
+        ])
+
+        // Backslash-escaped backticks do not start code spans.
+        #expect(AgentInlineCode.parse(#"\`not code\`"#) == [
+            AgentInlineRun(text: "`not code`"),
+        ])
+
+        // Delimiters inside backtick code spans stay literal, and code spans do not break outer emphasis.
+        #expect(AgentInlineCode.parse("`_both_` and `*star*` and `foo_bar_baz` and _see `a_b` here_ and **run `mix test`**") == [
+            AgentInlineRun(text: "_both_", code: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "*star*", code: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "foo_bar_baz", code: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "see ", italic: true),
+            AgentInlineRun(text: "a_b", code: true),
+            AgentInlineRun(text: " here", italic: true),
+            AgentInlineRun(text: " and "),
+            AgentInlineRun(text: "run ", bold: true),
+            AgentInlineRun(text: "mix test", bold: true, code: true),
+        ])
+
+        // Unmatched delimiters stay literal.
+        #expect(AgentInlineCode.parse("Keep _open and *also and ____ literal") == [
+            AgentInlineRun(text: "Keep _open and *also and ____ literal"),
+        ])
+
+        // Crossing delimiters obey CommonMark nesting without corrupting the later unmatched mark.
+        #expect(AgentInlineCode.parse("*a _b* c_") == [
+            AgentInlineRun(text: "a _b", italic: true),
+            AgentInlineRun(text: " c_"),
+        ])
+
+        // AttributedString strips emphasis delimiters and applies italic/semibold fonts alongside inline code.
+        let theme = ThemeColors()
+        theme.applySlots([
+            (ColorRole.done.rawValue, 0x38, 0x8E, 0x25),
+            (GUI_COLOR_AGENT_CODE_BG, 0xE6, 0xE9, 0xEF),
+        ])
+        let attributed = AgentInlineCode.attributedString(
+            "Move `home` for _both_ and **all**.",
+            fontSize: ConversationMetrics.proseFontSize,
+            color: theme.agentTextFg,
+            theme: theme
+        )
+        let plainText = String(attributed.characters)
+        #expect(plainText == "Move home for both and all.")
+        let runs = Array(attributed.runs)
+        let codeRun = runs.first { String(attributed[$0.range].characters) == "home" }
+        let italicRun = runs.first { String(attributed[$0.range].characters) == "both" }
+        let boldRun = runs.first { String(attributed[$0.range].characters) == "all" }
+        #expect(codeRun?.foregroundColor == theme.roleColor(.done))
+        #expect(codeRun?.backgroundColor == theme.agentCodeBg)
+        #expect(italicRun?.font == Typography.relative(to: ConversationMetrics.proseFontSize).italic())
+        #expect(boldRun?.font == Typography.relative(to: ConversationMetrics.proseFontSize, weight: .semibold))
+    }
+
+    @Test("AgentInlineCode wordGroups keep multi-word emphasis and code spans with trailing punctuation intact for image messages (#6523)")
+    @MainActor func agentInlineCodeWordGroupsPreserveEmphasisAndCode() throws {
+        let runs = AgentInlineCode.parse("Move `home`, for _both sides_ ")
+        let groups = AgentInlineCode.wordGroups(from: runs)
+        #expect(groups == [
+            [AgentInlineRun(text: "Move ")],
+            [AgentInlineRun(text: "home", code: true), AgentInlineRun(text: ", ")],
+            [AgentInlineRun(text: "for ")],
+            [AgentInlineRun(text: "both ", italic: true)],
+            [AgentInlineRun(text: "sides", italic: true), AgentInlineRun(text: " ")],
+        ])
+
+        let theme = ThemeColors()
+        let cache = AssetThumbnailCache()
+        let prompt = "If we move `home`, we move it for _both_. [Image 1]"
+        let imgRange = try #require(prompt.range(of: "[Image 1]"))
+        let imgStart = prompt.utf8.distance(from: prompt.utf8.startIndex, to: imgRange.lowerBound)
+        let attachment = MessageImageAttachment(
+            startByte: UInt32(imgStart),
+            endByte: UInt32(prompt.utf8.count),
+            label: "[Image 1]",
+            filename: "home.png",
+            mediaType: "image/png",
+            byteSize: 128,
+            sha256: "abc123",
+            available: true
+        )
+        let view = InlineMessageTextView(
+            text: prompt,
+            images: [attachment],
+            font: Typography.relative(to: ConversationMetrics.proseFontSize),
+            textColor: theme.agentTextFg,
+            rowLead: ConversationMetrics.proseLineSpacing,
+            inlineMarkdownFontSize: ConversationMetrics.proseFontSize,
+            themeColors: theme,
+            cache: cache,
+            onOpen: { _ in }
+        )
+        let image = ImageRenderer(content: view.frame(width: 400)).cgImage
+        #expect(image != nil)
+    }
+
+    @Test("Whole-prompt parsing preserves emphasis across newlines and inline images (#6523)")
+    @MainActor func agentInlineCodeParsesEmphasisAcrossNewlinesAndImages() throws {
+        func imageAttachment(in text: String, label: String = "[Image 1]") throws -> MessageImageAttachment {
+            let range = try #require(text.range(of: label))
+            let start = text.utf8.distance(from: text.utf8.startIndex, to: range.lowerBound)
+            let end = text.utf8.distance(from: text.utf8.startIndex, to: range.upperBound)
+            return MessageImageAttachment(
+                startByte: UInt32(start),
+                endByte: UInt32(end),
+                label: label,
+                filename: "panel.png",
+                mediaType: "image/png",
+                byteSize: 256,
+                sha256: "def456",
+                available: true
+            )
+        }
+
+        // Exact review repro: emphasis opens on line 1 and closes on line 2 with an image attached at the end.
+        let multilinePrompt = "Please check _both panels\nbefore changing them_. [Image 1]"
+        let multilineImage = try imageAttachment(in: multilinePrompt)
+        #expect(AgentInlineCode.parseSegments(text: multilinePrompt, images: [multilineImage]) == [
+            .run(AgentInlineRun(text: "Please check ")),
+            .run(AgentInlineRun(text: "both panels\nbefore changing them", italic: true)),
+            .run(AgentInlineRun(text: ". ")),
+            .image(multilineImage),
+        ])
+
+        // Emphasis wrapping an inline image capsule preserves italic on both sides.
+        let aroundImagePrompt = "Check _before [Image 1] after_ and `home`."
+        let aroundImage = try imageAttachment(in: aroundImagePrompt)
+        #expect(AgentInlineCode.parseSegments(text: aroundImagePrompt, images: [aroundImage]) == [
+            .run(AgentInlineRun(text: "Check ")),
+            .run(AgentInlineRun(text: "before ", italic: true)),
+            .image(aroundImage),
+            .run(AgentInlineRun(text: " after", italic: true)),
+            .run(AgentInlineRun(text: " and ")),
+            .run(AgentInlineRun(text: "home", code: true)),
+            .run(AgentInlineRun(text: ".")),
+        ])
+
+        // Image labels containing underscores or backticks are opaque and never trigger emphasis, and adjacent delimiters work cleanly.
+        let labelPrompt = "foo_[my_image]_bar"
+        let labelImage = try imageAttachment(in: labelPrompt, label: "[my_image]")
+        #expect(AgentInlineCode.parseSegments(text: labelPrompt, images: [labelImage]) == [
+            .run(AgentInlineRun(text: "foo_")),
+            .image(labelImage),
+            .run(AgentInlineRun(text: "_bar")),
+        ])
+
+        // Render both an image capsule, multi-line emphasis, and a code pill together through AgentChatView and verify pixels.
+        let theme = ThemeColors()
+        theme.applySlots([
+            (ColorRole.done.rawValue, 0x38, 0x8E, 0x25),
+            (GUI_COLOR_AGENT_CODE_BG, 0xE6, 0xE9, 0xEF),
+        ])
+        let cache = AssetThumbnailCache()
+        let combinedPrompt = "Move `home` and check _both panels\nbefore changing them_. [Image 1]"
+        let combinedImage = try imageAttachment(in: combinedPrompt)
+        let rendered = InlineMessageTextView(
+            text: combinedPrompt,
+            images: [combinedImage],
+            font: Typography.relative(to: ConversationMetrics.proseFontSize),
+            textColor: theme.agentTextFg,
+            rowLead: ConversationMetrics.proseLineSpacing,
+            inlineMarkdownFontSize: ConversationMetrics.proseFontSize,
+            themeColors: theme,
+            cache: cache,
+            onOpen: { _ in }
+        )
+        let combinedCG = ImageRenderer(content: rendered.frame(width: 480)).cgImage
+        #expect(combinedCG != nil)
+        let inspectedTexts = try rendered.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let joined = inspectedTexts.joined()
+        #expect(!joined.contains("_both"))
+        #expect(!joined.contains("them_"))
+        #expect(!joined.contains("`home`"))
+        #expect(joined.contains("home"))
+        #expect(joined.contains("both panels"))
+        #expect(joined.contains("before changing them"))
+    }
+
+    @Test("AgentChatView renders emphasis in user and sent-now bubbles while keeping raw prompt text unchanged (#6523)")
+    @MainActor func agentChatViewRendersUserEmphasisWithoutMutatingRawText() {
+        let chatState = AgentChatState()
+        chatState.visible = true
+        let rawPrompt = "If we move `home`, we move it for _both_."
+        chatState.publishRows([
+            (.user(id: 1, text: rawPrompt), nil),
+            (.sentNow(id: 2, text: "Check *this* and `foo_bar`."), nil),
+        ])
+        if case .user(_, let stored) = chatState.messages[0] {
+            #expect(stored == rawPrompt)
+        } else {
+            Issue.record("Expected user message")
+        }
+        let view = AgentChatView(state: chatState, isInsertMode: false, sendAction: nil)
+            .frame(width: 600, height: 300)
+        #expect(ImageRenderer(content: view).cgImage != nil)
+    }
+
     @Test("InlineCodePillTextRenderer keeps zero horizontal displayPadding so wrapped prose stays inside the reading column")
     @MainActor func inlineCodePillTextRendererDoesNotInflateWrapWidth() {
         let renderer = InlineCodePillTextRenderer(fillColor: .black, borderColor: .gray)
