@@ -49,7 +49,7 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
 
   @spec bind(t(), pid(), String.t() | nil) :: :ok | {:error, term()}
   def bind(%__MODULE__{session: session} = attachment, session, token),
-    do: control(attachment, {:bind, token})
+    do: control(attachment, {:bind, token, attachment.destination})
 
   def bind(%__MODULE__{}, _changed, _token), do: {:error, :stale_attachment}
 
@@ -97,6 +97,7 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
       editor: editor,
       editor_monitor: Process.monitor(editor),
       remote_monitor: Process.monitor(session),
+      manager_monitor: nil,
       deadline: :erlang.start_timer(@pending_timeout, self(), :unclaimed),
       session: session,
       capability: capability,
@@ -147,8 +148,10 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
       :stop
   end
 
-  defp handle_control({:bind, token}, %{phase: :unbound} = state),
-    do: {:reply, :ok, %{state | token: token, phase: :pending}}
+  defp handle_control({:bind, token, target}, %{phase: :unbound} = state) do
+    monitor = if is_map(target), do: Process.monitor(target.owner)
+    {:reply, :ok, %{state | token: token, phase: :pending, manager_monitor: monitor}}
+  end
 
   defp handle_control({:catch_up, token, cursor}, %{phase: :live} = state) do
     result =
@@ -237,6 +240,12 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
   end
 
   defp handle_event({:DOWN, ref, :process, _, _}, %{editor_monitor: ref}), do: :stop
+
+  defp handle_event({:DOWN, ref, :process, _, _}, %{manager_monitor: ref} = state)
+       when is_reference(ref) do
+    notify_retirement(state, :noconnection)
+    :stop
+  end
 
   defp handle_event({:DOWN, ref, :process, _, reason}, %{remote_monitor: ref} = state) do
     reason =

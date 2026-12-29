@@ -1339,7 +1339,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       fn state ->
         is_nil(SessionClient.driver(state, session)) and
           is_nil(Session.subscriber_role(session, endpoint))
-      end, observe: [session], message: "expected detach to retire the exact installed endpoint")
+      end,
+      observe: [session],
+      message: "expected detach to retire the exact installed endpoint"
+    )
 
     Call.replace_state(editor.editor, &ConversationRestore.schedule(&1, key, nil, nil))
 

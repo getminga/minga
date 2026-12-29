@@ -36,6 +36,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
            loaded?: boolean(),
            pending_count: non_neg_integer(),
            manager: GenServer.server(),
+           owner_monitor: reference() | nil,
            destination: Work.target() | nil,
            request: reference() | nil,
            pending_events: [{reference(), LogMessageEvent.t()}]
@@ -56,6 +57,10 @@ defmodule MingaEditor.Remote.MessagesTailer do
     events_registry = Keyword.get(opts, :events_registry, Events.default_registry())
 
     buffer_monitor = Process.monitor(buffer)
+
+    target =
+      Keyword.get(opts, :destination) || if(Keyword.has_key?(opts, :subscribe_fun), do: node())
+
     Events.subscribe(:node_disconnected, events_registry)
     Events.subscribe(:node_connected, events_registry)
 
@@ -65,8 +70,8 @@ defmodule MingaEditor.Remote.MessagesTailer do
       server_name: server_name,
       remote_node: remote_node,
       manager: Keyword.get(opts, :manager, ConnectionManager),
-      destination:
-        Keyword.get(opts, :destination) || if(Keyword.has_key?(opts, :subscribe_fun), do: node()),
+      destination: target,
+      owner_monitor: if(is_map(target), do: Process.monitor(target.owner)),
       request: nil,
       events_registry: events_registry,
       snapshot_fun: Keyword.get(opts, :snapshot_fun, &default_snapshot/1),
@@ -180,6 +185,12 @@ defmodule MingaEditor.Remote.MessagesTailer do
       ) do
     state = clear_subscription(state, notify_remote?: true)
     {:stop, :normal, state}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{owner_monitor: ref} = state)
+      when is_reference(ref) do
+    next = clear_subscription(state, notify_remote?: false)
+    {:noreply, unavailable(%{next | owner_monitor: nil})}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{sub_monitor: ref} = state) do

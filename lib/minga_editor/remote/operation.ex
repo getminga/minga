@@ -8,11 +8,47 @@ defmodule MingaEditor.Remote.Operation do
 
   @callback remote_result(State.t(), term(), term()) :: State.t()
 
+  @doc "Keeps the editor's cached offers tied to the manager that issued them, even between requests."
+  @spec watch_manager(State.t(), pid() | nil) :: State.t()
+  def watch_manager(state, nil), do: state
+  def watch_manager(%{remote: %{manager_monitor: {pid, _}}} = state, pid), do: state
+
+  def watch_manager(%{remote: %{manager_monitor: {old, ref}}} = state, pid) do
+    Process.demonitor(ref, [:flush])
+    state = retire_manager(state, old)
+    watch_manager(%{state | remote: Remote.put_manager_monitor(state.remote, nil)}, pid)
+  end
+
+  def watch_manager(state, pid) do
+    ref = :erlang.monitor(:process, pid, [{:tag, :remote_manager_down}])
+    %{state | remote: Remote.put_manager_monitor(state.remote, {pid, ref})}
+  end
+
+  @doc "Revokes cached results only for the dead incarnation, not another manager at the same name."
+  @spec retire_manager(State.t(), pid()) :: State.t()
+  def retire_manager(state, pid) do
+    state =
+      for {name, %{row: %{owner: ^pid}}} <- state.remote.session_lists, reduce: state do
+        current ->
+          remote = Remote.put_server_status(current.remote, name, :disconnected)
+          MingaEditor.Remote.Discovery.disconnect(%{current | remote: remote}, name)
+      end
+
+    case state.remote.file_listing do
+      %{row: %{owner: ^pid} = row} -> MingaEditor.Commands.RemoteFiles.disconnect(state, row)
+      _ -> state
+    end
+  end
+
   @spec start(State.t(), Work.target(), module(), term(), (-> term()), keyword()) :: State.t()
   def start(state, target, handler, context, work, opts \\ []) do
     case Work.start(target, :editor, work, opts) do
-      {:ok, ref} -> %{state | remote: Remote.track(state.remote, ref, handler, context, target)}
-      {:error, _} = error -> handler.remote_result(state, context, error)
+      {:ok, ref} ->
+        next = %{state | remote: Remote.track(state.remote, ref, handler, context, target)}
+        if is_map(target), do: watch_manager(next, target.owner), else: next
+
+      {:error, _} = error ->
+        handler.remote_result(state, context, error)
     end
   end
 

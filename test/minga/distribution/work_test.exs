@@ -33,6 +33,7 @@ defmodule Minga.Distribution.WorkTest do
     state = Call.state(ctx.editor)
 
     %{
+      ctx: ctx,
       state: %{state | remote: %{state.remote | manager: manager}},
       manager: manager,
       row: row,
@@ -102,6 +103,41 @@ defmodule Minga.Distribution.WorkTest do
     {ref, worker} = hold(row)
     GenServer.stop(manager)
     assert_receive {{:remote_failed, :held}, ^ref, :process, ^worker, _}
+    assert {:error, :disconnected} = Work.start(row, :stale, &self/0)
+  end
+
+  test "loss of a grant owner retires the endpoint and leaves cached files visible but unavailable",
+       %{
+         row: row,
+         ctx: ctx,
+         manager: manager
+       } do
+    alias MingaEditor.Remote.SessionClient.Attachment
+    {:ok, endpoint} = Attachment.start(self(), "saved", self())
+    endpoint = %{endpoint | destination: row}
+    assert :ok = Attachment.bind(endpoint, self(), nil)
+    Attachment.commit(endpoint)
+    ref = Process.monitor(endpoint.pid)
+    files = MingaEditor.UI.Picker.RemoteFileSource.items(row, "/project", ["README"])
+    listing = %{id: make_ref(), row: row, phase: :ready, items: files}
+
+    Call.replace_state(ctx.editor, fn state ->
+      remote =
+        MingaEditor.State.Remote.put_file_listing(%{state.remote | manager: manager}, listing)
+
+      Operation.watch_manager(%{state | remote: remote}, manager)
+    end)
+
+    send(ctx.editor, {:remote_manager_down, make_ref(), :process, manager, :killed})
+    assert Call.state(ctx.editor).remote.file_listing.phase == :ready
+    GenServer.stop(manager)
+    pid = endpoint.pid
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+
+    state =
+      wait_until(ctx, &is_nil(&1.remote.manager_monitor), message: "expected manager retirement")
+
+    assert %{phase: :stale, items: ^files} = state.remote.file_listing
     assert {:error, :disconnected} = Work.start(row, :stale, &self/0)
   end
 

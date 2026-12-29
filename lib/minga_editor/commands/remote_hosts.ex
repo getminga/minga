@@ -23,22 +23,12 @@ defmodule MingaEditor.Commands.RemoteHosts do
   defp open(state, remote \\ nil),
     do: state |> monitor_owner() |> HostsDrawerWorkflow.open(conversation: remote)
 
-  defp monitor_owner(state) do
-    case {GenServer.whereis(state.remote.manager), state.remote.manager_monitor} do
-      {nil, _} ->
-        state
-
-      {pid, {pid, _}} ->
-        state
-
-      {pid, _} ->
-        ref = :erlang.monitor(:process, pid, [{:tag, :remote_manager_down}])
-        %{state | remote: Remote.put_manager_monitor(state.remote, {pid, ref})}
-    end
-  end
+  defp monitor_owner(state),
+    do: MingaEditor.Remote.Operation.watch_manager(state, GenServer.whereis(state.remote.manager))
 
   @spec owner_down(State.t(), pid(), reference()) :: State.t()
   def owner_down(%{remote: %{manager_monitor: {pid, ref}}} = state, pid, ref) do
+    state = MingaEditor.Remote.Operation.retire_manager(state, pid)
     state = %{state | remote: Remote.put_manager_monitor(state.remote, nil)}
 
     state =
