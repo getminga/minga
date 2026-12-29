@@ -327,6 +327,32 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     state
   end
 
+  defp dispatch_if_allowed(state, %HostsDrawer{offer: offer} = drawer, offer, "visit", row_id)
+       when row_id > 0 do
+    case HostsDrawer.select_id(drawer, row_id) do
+      nil ->
+        state
+
+      selected ->
+        focus(state, HostsDrawer.set_query_active(selected, GroupedDrawer.next_offer(), false))
+    end
+  end
+
+  defp dispatch_if_allowed(
+         state,
+         %HostsDrawer{
+           offer: offer,
+           all_rows: [_ | _],
+           filter: :all,
+           query: "",
+           query_active?: false
+         } = drawer,
+         offer,
+         "focus_query",
+         0
+       ),
+       do: focus(state, HostsDrawer.set_query_active(drawer, GroupedDrawer.next_offer(), true))
+
   defp dispatch_if_allowed(state, %HostsDrawer{offer: offer}, offer, action_id, row_id),
     do: dispatch_click(state, action_id, row_id)
 
@@ -340,7 +366,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     do: set_filter(state, :upgrade_required)
 
   defp dispatch_click(state, "filter_connected", 0), do: set_filter(state, :connected)
-  defp dispatch_click(state, "focus_query", 0), do: focus_query(state)
   defp dispatch_click(state, "finish_filter", 0), do: finish_filter(state)
   defp dispatch_click(state, "clear_filter", 0), do: clear_filter(state)
   defp dispatch_click(state, "refresh_hosts", 0), do: refresh(state)
@@ -367,10 +392,14 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   defp dispatch_click(state, "open_messages", row_id), do: open_messages(state, row_id)
   defp dispatch_click(state, "start_agent", row_id), do: start_agent(state, row_id)
 
-  defp dispatch_click(state, "visit", row_id) when row_id > 0,
-    do: change_shown(state, &HostsDrawer.select_id(&1, row_id))
-
   defp dispatch_click(state, _unknown, _row_id), do: state
+
+  @spec focus(EditorState.t(), HostsDrawer.t()) :: EditorState.t()
+  defp focus(state, drawer) do
+    update(state, fn shell ->
+      shell |> TraditionalState.focus_drawer() |> TraditionalState.update_hosts_drawer(drawer)
+    end)
+  end
 
   @spec connection_key(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def connection_key(state, key) do

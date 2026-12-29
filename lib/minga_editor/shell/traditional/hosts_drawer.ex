@@ -240,9 +240,14 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @spec move(t(), :next | :previous) :: t()
   def move(%__MODULE__{} = drawer, direction), do: GroupedDrawer.move(drawer, direction)
 
-  @doc "Selects the visible row matching `row_id`."
-  @spec select_id(t(), pos_integer()) :: t()
-  def select_id(%__MODULE__{} = drawer, row_id), do: GroupedDrawer.select_id(drawer, row_id)
+  @doc "Selects a visible row, or returns nil when the click names no row."
+  @spec select_id(t(), pos_integer()) :: t() | nil
+  def select_id(%__MODULE__{} = drawer, row_id) do
+    case entry_by_id(drawer, row_id) do
+      %{name: name} -> %{drawer | selected: name}
+      nil -> nil
+    end
+  end
 
   @doc "The shortcut for a connection verb, before the wire action is bound to its grant."
   @spec connection_key(String.t()) :: non_neg_integer() | nil

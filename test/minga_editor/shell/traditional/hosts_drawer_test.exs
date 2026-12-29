@@ -22,6 +22,9 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
 
   defp sample_feedback, do: %Feedback{}
 
+  defp blur(state),
+    do: %{state | shell_runtime: MingaEditor.Shell.Runtime.blur_drawer(state.shell_runtime)}
+
   defp populated_feedback do
     sample_feedback()
     |> Feedback.report_remote_upgrade_required("basement", :version_mismatch)
@@ -124,9 +127,11 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     ConnectionManager.lookup(:list, manager)
     assert_receive {:remote_hosts, :list, {:ok, [a, b]}}
     ctx = start_editor("source", connection_manager: manager)
-    state = open_drawer(ctx, [a, b], sample_feedback())
+    state = ctx |> open_drawer([a, b], sample_feedback()) |> blur()
+    refute HostsDrawerWorkflow.focused?(state)
     {:surface_action, 3, offer, "connect_host", row_id} = displayed_action(state, "b", "Connect")
     selected = GuiActionHandler.dispatch(state, {:surface_action, 3, offer, "visit", row_id})
+    assert HostsDrawerWorkflow.focused?(selected)
     assert HostsDrawerWorkflow.shown(selected).selected == "b"
     ConnectionManager.lookup(:after_click, manager)
     assert_receive {:remote_hosts, :after_click, {:ok, [^a, ^b]}}
@@ -258,6 +263,55 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     refute HostsDrawer.set_query_active(drawer, 2, true).query_active?
     assert list.empty.title == "No remote hosts configured."
     assert list.empty.why =~ "minga remote setup user@host"
+  end
+
+  test "clicking Filter after returning to the editor gives the query the keyboard" do
+    ctx = start_editor("hello")
+    blurred = ctx |> open_drawer() |> blur()
+    offer = HostsDrawerWorkflow.shown(blurred).offer
+    refute HostsDrawerWorkflow.focused?(blurred)
+    editing = GuiActionHandler.dispatch(blurred, {:surface_action, 3, offer, "focus_query", 0})
+    assert HostsDrawerWorkflow.focused?(editing)
+    {:handled, narrowed} = HostsDrawerInput.handle_paste(editing, "stud")
+
+    assert %{rows: [%{name: "studio"} = row], offer: query_offer} =
+             HostsDrawerWorkflow.shown(narrowed)
+
+    selected =
+      GuiActionHandler.dispatch(
+        blur(narrowed),
+        {:surface_action, 3, query_offer, "visit", row.id}
+      )
+
+    assert HostsDrawerWorkflow.focused?(selected)
+
+    assert %{selected: "studio", query_active?: false, query: "stud"} =
+             HostsDrawerWorkflow.shown(selected)
+  end
+
+  test "stale offers, hidden rows and absent filter buttons cannot take the keyboard" do
+    ctx = start_editor("hello")
+    state = ctx |> open_drawer() |> blur()
+    %{offer: offer, rows: [row | _]} = HostsDrawerWorkflow.shown(state)
+    filtered = HostsDrawerWorkflow.set_filter(state, :connected)
+    %{offer: current, rows: [visible]} = HostsDrawerWorkflow.shown(filtered)
+    refute HostsDrawerWorkflow.focused?(filtered)
+
+    for {issued, action, id} <- [
+          {offer, "visit", visible.id},
+          {offer, "focus_query", 0},
+          {current, "visit", row.id},
+          {current, "focus_query", 0}
+        ] do
+      assert GuiActionHandler.dispatch(filtered, {:surface_action, 3, issued, action, id}) ==
+               filtered
+    end
+
+    empty = ctx |> open_drawer([]) |> blur()
+    empty_offer = HostsDrawerWorkflow.shown(empty).offer
+
+    assert GuiActionHandler.dispatch(empty, {:surface_action, 3, empty_offer, "focus_query", 0}) ==
+             empty
   end
 
   test "supports filter pills, query filtering with filter_offer, and rapid query exits" do
