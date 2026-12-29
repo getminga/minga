@@ -1392,14 +1392,25 @@ fn child() {
         sibling = c.next_sibling();
     }
     let transcript_pop = pop_found.expect("transcript capsule owns preview popover");
+    let closed_count = Rc::new(Cell::new(0u32));
+    let closed_cb = Rc::clone(&closed_count);
+    transcript_pop.connect_closed(move |_| closed_cb.set(closed_cb.get() + 1));
     img_capsules[0].emit_clicked();
     let visible_immediately = transcript_pop.is_visible();
     settle(&window);
+    let (pop_min, pop_nat) = transcript_pop.preferred_size();
     assert!(
         transcript_pop.is_visible(),
-        "clicking transcript capsule opens preview (immediate={visible_immediately}, visible={}, mapped={}, btn_visible={}, btn_mapped={}, btn_size={}x{})",
+        "clicking transcript capsule opens preview (immediate={visible_immediately}, visible={}, mapped={}, closed={}, pop_size={}x{}, pop_min={}x{}, pop_nat={}x{}, btn_visible={}, btn_mapped={}, btn_size={}x{})",
         transcript_pop.is_visible(),
         transcript_pop.is_mapped(),
+        closed_count.get(),
+        transcript_pop.width(),
+        transcript_pop.height(),
+        pop_min.width(),
+        pop_min.height(),
+        pop_nat.width(),
+        pop_nat.height(),
         img_capsules[0].is_visible(),
         img_capsules[0].is_mapped(),
         img_capsules[0].width(),

@@ -330,7 +330,8 @@ impl ImagePreviewPopover {
     }
 
     pub fn picture_size_request(&self) -> (i32, i32) {
-        self.picture.size_request()
+        let (_, nat) = self.picture.preferred_size();
+        (nat.width(), nat.height())
     }
 
     /// Shows the popover anchored to `anchor_rect` with `position`.
@@ -595,9 +596,13 @@ impl ImagePreviewPopover {
         focused: bool,
     ) {
         let display = display_filename(filename);
-        if let (Some(tex), Some((w, h))) = (preview, size) {
+        if let (Some(tex), Some((w, h))) = (preview, size)
+            && w > 0
+            && h > 0
+        {
             self.picture.set_paintable(Some(tex));
-            self.picture.set_size_request(w, h);
+            // Let `decoded.preview`'s intrinsic size (`<= 320x240`, never upscaled) drive the natural size while `can_shrink(true)` keeps minimum requisition at 0 so GTK 4.14's `gtk_popover_native_layout` does not auto-popdown when `GDK_ANCHOR_RESIZE` tightens the popup.
+            self.picture.set_size_request(-1, -1);
             self.picture
                 .update_property(&[gtk::accessible::Property::Label(&format!(
                     "Preview of {display}"
