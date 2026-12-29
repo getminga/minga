@@ -402,14 +402,17 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
        }}
     ]
 
-    for {label, model} <- cases do
-      Messages.inbound(
-        "gui_picker",
-        label,
-        picker_bytes(model),
-        sections(32, picker_sections(model))
-      )
-    end
+    encoded_cases =
+      for {label, model} <- cases do
+        Messages.inbound(
+          "gui_picker",
+          label,
+          picker_bytes(model),
+          sections(32, picker_sections(model))
+        )
+      end
+
+    encoded_cases ++ [picker_columns_and_group_notices_fixture(base)]
   end
 
   # encode_command/1 ends with the picker's gui_picker_preview command; the fixture is the picker alone. With no preview lines that command is `0x7D, 0`.
@@ -424,6 +427,89 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   @previews %{none: 0, next: 1, previous: 2}
   @row_layouts %{inline: 0, aligned_rail: 1, aligned_value_rail: 2}
   @label_styles %{proportional: 0, monospaced: 1}
+
+  defp picker_columns_and_group_notices_fixture(%Picker{} = base) do
+    grouped_items = [
+      %{
+        icon_color: 0,
+        flags: 0,
+        label: "Default (recommended)",
+        description: "",
+        annotation: "",
+        match_positions: [],
+        activation_id: 0,
+        status: "",
+        status_tone: :none,
+        group: "Subscription",
+        subgroup: ""
+      },
+      %{
+        icon_color: 0,
+        flags: 0,
+        label: "Fast",
+        description: "",
+        annotation: "",
+        match_positions: [],
+        activation_id: 0,
+        status: "",
+        status_tone: :none,
+        group: "Subscription",
+        subgroup: ""
+      },
+      %{
+        icon_color: 0x33AA77,
+        flags: 8,
+        label: "Standard",
+        description: "Provider",
+        annotation: "★ favorite",
+        match_positions: [0, 1],
+        activation_id: 42,
+        status: "Ready",
+        status_tone: :ready,
+        group: "API Key",
+        subgroup: ""
+      }
+    ]
+
+    model = %{
+      base
+      | title: "Models and connections",
+        query: "",
+        selected_index: 2,
+        filtered_count: 3,
+        total_count: 3,
+        has_preview?: false,
+        items: grouped_items,
+        mode_prefix: ""
+    }
+
+    item_columns = [
+      %{item_index: 0, primary: "", secondary: "200K", tertiary: "Low–High"},
+      %{item_index: 1, primary: "$1 / $5", secondary: "", tertiary: "Low"},
+      %{item_index: 2, primary: "$3 / $15", secondary: "1M", tertiary: "Low–Max"}
+    ]
+
+    group_notices = [
+      %{
+        group: "Subscription",
+        status: "Unavailable",
+        status_tone: Map.fetch!(@tones, :warn),
+        message: "Sign in to restore access"
+      }
+    ]
+
+    body =
+      sections(
+        32,
+        picker_sections(model) ++
+          [
+            Schema.section_entry("gui_picker", "item_columns", item_columns),
+            Schema.section_entry("gui_picker", "group_notices", group_notices)
+          ]
+      )
+
+    Messages.documented_inbound("gui_picker", "columns_and_group_notices", body)
+  end
 
   defp picker_sections(%Picker{visible?: false}), do: []
 

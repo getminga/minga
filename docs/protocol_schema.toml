@@ -190,7 +190,8 @@ version = "2.0.0"
 # protocol_version 146 (#6485) reserves gui_focus_owner surface 21 for the snapshot drawer with the editor-view responder. The ten-byte 0xAA payload is unchanged; production activation belongs to #6446.
 # protocol_version 147 (#6467) adds disconnected conversation lifecycle kind 4. Its action is
 # surface_action (196, displayed presentation, "activate_remote", 0), not agent_start_remedy.
-protocol_version = 147
+# protocol_version 148 (#6474, #6526) adds optional gui_picker (0x77) sections 0x0C (item_columns) for per-row comparable detail slots indexed by item_index and 0x0D (group_notices) for semantic group-level status chips and instructions.
+protocol_version = 148
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2555,6 +2556,28 @@ fields = [
   { name = "subgroup", type = "string16" },
 ]
 
+# Per-row comparable detail columns attached to gui_picker items by item_index (section 0x0C, #6474, #6526).
+# Uses item_index (0-based position in section 0x03) rather than activation_id because unavailable rows share activation_id == 0 while keeping distinct detail columns.
+# Any slot may be empty ("") without shifting remaining columns left.
+[[structures]]
+name = "picker_item_columns"
+fields = [
+  { name = "item_index", type = "u16" },
+  { name = "primary", type = "string16" },
+  { name = "secondary", type = "string16" },
+  { name = "tertiary", type = "string16" },
+]
+
+# Group-level status notice rendered once under a matching picker group header (section 0x0D, #6474, #6526).
+[[structures]]
+name = "picker_group_notice"
+fields = [
+  { name = "group", type = "string16" },
+  { name = "status", type = "string16" },
+  { name = "status_tone", type = "enum", enum = "picker_status_tone" },
+  { name = "message", type = "string16" },
+]
+
 # One next step of an empty list: the opaque id a frontend echoes back, the key that runs it, and its label.
 [[structures]]
 name = "empty_list_action"
@@ -4547,6 +4570,24 @@ fields = [
   { name = "label_style", type = "enum", enum = "gui_picker_label_style" },
   { name = "placeholder", type = "string16" },
 ]
+
+[[sections]]
+opcode = "gui_picker"
+id = 0x0C
+name = "item_columns"
+# Optional comparable right-side detail columns for picker items, keyed by 0-based item_index in section 0x03. Omitted when empty.
+layout = "counted_array"
+count_type = "u16"
+element = "picker_item_columns"
+
+[[sections]]
+opcode = "gui_picker"
+id = 0x0D
+name = "group_notices"
+# Optional group-level status notices rendered once under the matching group header when filtering leaves at least one matching item in that group. Omitted when empty.
+layout = "counted_array"
+count_type = "u16"
+element = "picker_group_notice"
 
 # gui_agent_chat (0x78) sections
 
