@@ -281,6 +281,23 @@ defmodule Minga.Storyboard.RegistryTest do
     end)
   end
 
+  @tag scenario: "minga.reject_all.confirm"
+  test "a pending Reject all cannot stop a second editor preparing the same review" do
+    rejection = Registry.fetch!("minga.reject_all.confirm")
+    task = rejection.start[:review_task][:id]
+    assert {:ok, halt} = Minga.Buffer.CancellationGate.begin_task_halt(task)
+
+    try do
+      Explorer.with_session(fn -> Registry.drive("minga.review.buffer") end, fn session ->
+        model = Session.model(session)
+        assert model.review_text =~ "Unreviewed · 2 changes / 2 files"
+        assert model.review_text =~ "Kept · 2 changes"
+      end)
+    after
+      Minga.Buffer.CancellationGate.end_task_halt(halt)
+    end
+  end
+
   @tag scenario: "files.switcher"
   test "opening the same file in a split and closing it restores the original window" do
     Explorer.with_session(fn -> Registry.drive("files.switcher") end, fn session ->

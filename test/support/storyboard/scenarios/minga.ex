@@ -1807,15 +1807,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec reject_all_start() :: keyword()
   defp reject_all_start do
-    [first, second, human] = review_edits()
+    # Reject all fences the task ID across every file, even in another editor. A rejection
+    # must not stop a concurrent journey that happens to use the same example edits.
+    task = "reject-#{System.unique_integer([:positive])}"
+    [first, second, human] = review_edits(task)
 
     [
       review_edits: [first, second, put_elem(human, 3, EditSource.user())],
       review_created:
         {"lib/ledger/workspace/usage_limit.ex", "# Plan limit\n",
-         EditSource.minga(@review_task[:id], "create")},
+         EditSource.minga(task, "create")},
       save_review_edits?: true,
-      review_task: [completed?: true] ++ @review_task
+      review_task: [id: task, title: @review_task[:title], completed?: true]
     ]
   end
 
