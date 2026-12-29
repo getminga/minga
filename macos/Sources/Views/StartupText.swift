@@ -85,66 +85,97 @@ struct StartupText: NSViewRepresentable {
     /// supplies the final window size. Keep the last record in view across
     /// that resize, but never jump while someone is reading or selecting.
     final class ScrollView: NSScrollView {
-        private var pendingTail = true
+        private enum Position {
+            case tail
+            case reading(character: Int, offset: CGFloat)
+        }
+
+        private var pending: Position? = .tail
         private var start = 0
+        private var clampedToEnd = false
 
         func updateLog(_ text: String, start: Int) {
             guard let view = documentView as? Document, self.start != start || view.string != text else { return }
+            rememberPosition(in: view)
             let dropped = start - self.start
             self.start = start
-            if followsTail {
-                view.string = text
-                revealTail()
-                return
-            }
-
-            // Eviction removes whole records. Subtract their laid-out height,
-            // not a line count: a single record can wrap across several rows.
-            var origin = contentView.bounds.origin
-            if dropped >= view.string.utf16.count {
-                origin = .zero
-            } else if dropped > 0, let layout = view.layoutManager {
-                let glyph = layout.glyphIndexForCharacter(at: dropped)
-                let removedHeight = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
-                origin.y = max(0, origin.y - removedHeight)
-            }
             let selection = view.selectedRange()
             view.string = text
-            let length = text.utf16.count
-            let first = min(length, max(0, selection.location - dropped))
-            let last = min(length, max(0, NSMaxRange(selection) - dropped))
-            view.setSelectedRange(NSRange(location: first, length: last - first))
-            contentView.scroll(to: origin)
-            reflectScrolledClipView(contentView)
-        }
-
-        private var followsTail: Bool {
-            guard let view = documentView as? Document, !view.isEditable,
-                  view.selectedRange().length == 0 else { return false }
-            return pendingTail || documentVisibleRect.maxY >= view.bounds.maxY
-        }
-
-        private func revealTail() {
-            pendingTail = true
+            if case .reading = pending {
+                let length = text.utf16.count
+                let first = min(length, max(0, selection.location - dropped))
+                let last = min(length, max(0, NSMaxRange(selection) - dropped))
+                view.setSelectedRange(NSRange(location: first, length: last - first))
+            }
             needsLayout = true
         }
 
         override func setFrameSize(_ newSize: NSSize) {
-            let following = followsTail
+            if newSize != frame.size, let view = documentView as? Document, !view.isEditable {
+                rememberPosition(in: view)
+            }
             super.setFrameSize(newSize)
-            if following { revealTail() }
+        }
+
+        // A wider window can fit the entire remainder of a scrolled log.
+        // That clamp is not an instruction to resume following new output.
+        override func reflectScrolledClipView(_ clipView: NSClipView) {
+            super.reflectScrolledClipView(clipView)
+            if clampedToEnd, let view = documentView, documentVisibleRect.maxY < view.bounds.maxY {
+                clampedToEnd = false
+            }
+        }
+
+        private func rememberPosition(in view: Document) {
+            guard pending == nil else { return }
+            let selection = view.selectedRange()
+            if selection.length == 0 && !clampedToEnd && documentVisibleRect.maxY >= view.bounds.maxY {
+                pending = .tail
+                return
+            }
+
+            // Pixel offsets are unstable when records wrap or roll off the
+            // front. Keep a visible selection, otherwise the first visible
+            // character, at the same distance from the top of the viewport.
+            guard let layout = view.layoutManager, let container = view.textContainer else { return }
+            let rect = documentVisibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+            let visible = layout.glyphRange(forBoundingRect: rect, in: container)
+            guard visible.length > 0 else { return }
+            let selected = layout.glyphRange(forCharacterRange: selection, actualCharacterRange: nil)
+            let intersection = NSIntersectionRange(visible, selected)
+            let glyph = intersection.length > 0 ? intersection.location : visible.location
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            pending = .reading(character: start + layout.characterIndexForGlyph(at: glyph), offset: line.minY - rect.minY)
         }
 
         override func layout() {
             super.layout()
-            guard pendingTail, let view = documentView as? Document, !view.isEditable,
+            guard let position = pending, let view = documentView as? Document, !view.isEditable,
                   contentSize.width > 2 * view.textContainerInset.width,
                   let container = view.textContainer, let layout = view.layoutManager else { return }
-            pendingTail = false
-            guard view.selectedRange().length == 0 else { return }
+            pending = nil
             layout.ensureLayout(for: container)
-            contentView.scroll(to: NSPoint(x: 0, y: max(0, view.bounds.height - contentSize.height)))
+            let bottom = max(0, view.bounds.height - contentSize.height)
+            let y: CGFloat
+            switch position {
+            case .tail:
+                guard view.selectedRange().length == 0 else { return }
+                y = bottom
+            case let .reading(character, offset):
+                let index = character - start
+                if index >= 0 && index < view.string.utf16.count {
+                    let glyph = layout.glyphIndexForCharacter(at: index)
+                    let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    y = min(bottom, max(0, view.textContainerOrigin.y + line.minY - offset))
+                } else {
+                    y = 0
+                }
+            }
+            contentView.scroll(to: NSPoint(x: 0, y: y))
             reflectScrolledClipView(contentView)
+            if case .reading = position {
+                clampedToEnd = view.selectedRange().length == 0 && y == bottom && bottom > 0
+            }
         }
     }
 

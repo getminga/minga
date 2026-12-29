@@ -277,6 +277,37 @@ struct StartupViewportTests {
         }
     }
 
+    @Test("widening a wrapped log keeps the top record and does not resume following late output",
+          arguments: [12, 32])
+    func rewrap(lines: Int) throws {
+        let rows = (0..<120).map { "record \($0) long enough to wrap in the narrow log" }
+        let text = rows.joined(separator: "\n")
+        try withDocument(text) { scroll, view in
+            scroll.setFrameSize(NSSize(width: 344, height: 238))
+            scroll.layoutSubtreeIfNeeded()
+            let target = (text as NSString).range(of: rows[rows.count - lines])
+            let layout = try #require(view.layoutManager)
+            let glyph = layout.glyphIndexForCharacter(at: target.location)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: view.textContainerOrigin.y + line.minY))
+            scroll.setFrameSize(NSSize(width: 656, height: 251))
+            scroll.layoutSubtreeIfNeeded()
+            let visible = view.accessibilityVisibleCharacterRange()
+            if lines == 12 {
+                // Widening fits the remainder of the log. It should not
+                // behave like manually scrolling back to the tail.
+                #expect(scroll.verticalScroller?.doubleValue == 1)
+                #expect(NSLocationInRange(target.location, visible))
+            } else {
+                #expect(visible.location == target.location)
+            }
+            scroll.updateLog(text + "\n" + String(repeating: "more output\n", count: 40), start: 0)
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.accessibilityVisibleCharacterRange().location == visible.location)
+            #expect(scroll.verticalScroller?.doubleValue != 1)
+        }
+    }
+
     @Test("selected log and report text contrast with both active and inactive fills",
           arguments: [false, true], [NSAppearance.Name.aqua, .darkAqua])
     func contrast(editable: Bool, appearance: NSAppearance.Name) throws {
