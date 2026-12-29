@@ -242,6 +242,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
              [
                :act_menu,
                :active_buffer_path,
+               :active_remote_driver,
                :agent_stop_key_hint,
                :backend,
                :capabilities,
