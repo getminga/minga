@@ -1,5 +1,5 @@
 ------------------------------ MODULE ModalFSM ------------------------------
-\* Broad structural model of modal modes, pending state, overlay exclusion and focus in the absence of ActMenu and inline surfaces. ModalConformance supplies concrete keyboard and asynchronous identity checks; this module does not model paste or prove the complete focus order.
+\* Broad structural model of modal modes, pending state, overlay exclusion and focus in the absence of ActMenu and inline surfaces. RailConformance composes the modal and leader transitions with left-rail focus. ModalConformance supplies concrete keyboard and asynchronous identity checks; this module does not model paste or prove the complete focus order.
 \*
 \* Modes modeled explicitly:
 \*   "normal", "insert", "visual", "operator_pending", "replace",
@@ -25,6 +25,13 @@
 \*   ClearPending, EscapeCancelPending, EscapeExitMode: lib/minga/mode.ex; lib/minga_editor/vim_state.ex; lib/minga_editor/mode_transitions.ex; lib/minga_editor/state/tab/context.ex; lib/minga_editor/shell/traditional/deactivation_workflow.ex; lib/minga_editor/input/interrupt.ex
 \*   OpenOverlay, CompletionArrives, CloseOverlay, ResolveConflict, PickerNavigate, CompletionNavigate, CompletionAccept: lib/minga_editor/state/modal_overlay.ex; lib/minga_editor/state/modal_overlay/conflict.ex; lib/minga_editor/state/modal_overlay/picker.ex; lib/minga_editor/state/modal_overlay/prompt.ex; lib/minga_editor/state/modal_overlay/completion.ex; lib/minga_editor/completion_handling.ex; lib/minga_editor/completion_trigger.ex; lib/minga_editor/handlers/lsp_event_handler.ex; lib/minga_editor/picker_ui.ex; lib/minga_editor/file_watcher_helpers.ex; lib/minga_editor/focus_owner.ex; lib/minga_editor/input/router.ex; lib/minga_editor/input/mode_fsm.ex; lib/minga_editor/input/conflict_prompt.ex; lib/minga_editor/input/picker.ex; lib/minga_editor/input/completion.ex; lib/minga_editor/shell/traditional/modal_workflow.ex; lib/minga_editor/shell/traditional/state.ex
 \*   RequestQuit, DecideQuit: lib/minga_editor/state/session.ex; lib/minga_editor/session/state.ex; lib/minga_editor/state/quit_prompt.ex; lib/minga_editor/commands/buffer_management.ex; lib/minga_editor/shell/traditional/modal_workflow.ex
+\*   RailShow, RailSDKFocus, RailSDKBlur, RailHide, RailWithdraw: sdk/lib/minga_editor/extension/sidebar.ex (focus, set_focused, set_visible, unregister); lib/minga_editor/extension/sidebar.ex; lib/minga_editor/extension/source_finalizer.ex (finalize); lib/minga_editor/shell/traditional/sidebar_workflow.ex; lib/minga_editor/shell/traditional/sessions_sidebar_workflow.ex; lib/minga_editor/sidebar/builtin_surfaces.ex; lib/minga_editor/file_tree/feature.ex (sync_sidebar).
+\*   RailPickerSelect: lib/minga_editor/input/picker.ex and lib/minga_editor/picker_ui.ex (close before on_select); lib/minga_editor/ui/picker/sidebar_source.ex (on_select); lib/minga_editor/extension/sidebar.ex (select); lib/minga_editor/sidebar/builtin_surfaces.ex (built-in actions); lib/minga_editor/shell/traditional/sessions_sidebar_workflow.ex (toggle closes only when focused).
+\*   RailPointerFocus: lib/minga_editor/input/router.ex (dispatch_mouse); lib/minga_editor/focus_tree.ex (left sidebar hit path); lib/minga_editor/input/sidebar.ex (extension mouse handler); lib/minga_editor/handlers/gui_action_handler.ex and lib/minga_editor/handlers/gui_action_handler/admission.ex (admitted built-in GUI actions).
+\*   RailPointerBlur: lib/minga_editor/mouse.ex (focus_target for raw document clicks).
+\*   RailPickerWindowBlur: lib/minga_editor/handlers/gui_action_handler/admission.ex (picker_background); lib/minga_editor/handlers/gui_action_handler.ex (focus_window); lib/minga_editor/window_focus.ex (focus_result for the active window).
+\*   RailTakeFocus: lib/minga_editor/commands/file_tree.ex (focus_tree and leave_text_entry); lib/minga_editor/shell/traditional/sessions_sidebar_workflow.ex (open and leave_text_entry); lib/minga_editor/completion_handling.ex (dismiss); lib/minga_editor/session/state.ex (transition_mode).
+\*   RailEffectiveOwner, RailSpaceOwner, RailScope, RailLayout: lib/minga_editor/focus_owner.ex; lib/minga_editor/input/router.ex; lib/minga_editor/input/sidebar.ex; lib/minga_editor/input/sessions_sidebar.ex; lib/minga_editor/input/file_tree_handler.ex (browse); lib/minga_editor/state/file_tree.ex; lib/minga_editor/focus_tree.ex; lib/minga_editor/render_model/ui/builder.ex (sidebar projection).
 
 EXTENDS ModalConformance
 
@@ -48,7 +55,7 @@ VARIABLES
     text_object_mod,      \* Text-object modifier ("none", "inner", "around")
     modal_overlay,        \* Active modal overlay tag
     pending_quit,         \* Whether an unsaved/working quit confirmation prompt is active
-    focus_owner,          \* Keyboard focus owner
+    focus_owner,          \* Keyboard focus owner before the left-rail fallback (see RailEffectiveOwner)
     incoming_key,         \* Whether a key bound in mode_trie has arrived for dispatch ("idle" or "bound")
     last_resolution,      \* Resolution path of the last ModeTrieModes key step ("none", "mode_trie", "builtin")
     last_pending_outcome, \* Outcome of the last Normal pending resolution ("none", "target", "cancel")
@@ -1126,6 +1133,184 @@ WorkConformance == (Init /\ WorkInit) /\ [][WorkNext /\ UNCHANGED vars]_AllVars
 KeyConformance == (Init /\ KeyInit) /\ [][KeyNext /\ UNCHANGED vars]_AllVars /\ KeyFairness
 DebounceConformance == (Init /\ DebounceInit) /\ [][DebounceNext /\ UNCHANGED vars]_AllVars
 InputConformance == (Init /\ InputInit) /\ [][InputNext /\ UNCHANGED vars]_AllVars /\ InputFairness
+
+-----------------------------------------------------------------------------
+(* Left-rail selection and keyboard precedence *)
+
+\* One admitted default-priority extension and three always-admitted built-ins. Priority values stand for the existing 10/20/30/100 defaults; picker order and layout need only the relative order here. The admitted set abstracts the result of lifecycle cleanup (ADR-0003). Offer identity, row actions, and publication versions belong to surface-revisions (ADR-0013).
+RailBuiltins == {"file_tree", "sessions", "observatory"}
+RailIDs == RailBuiltins \cup {"extension"}
+RailLeaveInsertOnFocus == {"file_tree", "sessions"}
+Rail == conformance
+
+RailInit == Rail = [admitted |-> RailIDs, visible |-> {}, selected |-> "none", saved |-> "none"]
+
+\* Layout uses the focused selection when present and the first visible candidate otherwise. File Tree's browse flag and workspace scope follow the underlying selection, even while modal or leader routing covers it. Sessions uses its own handler scope; the owner values here name input destinations without prescribing a wire enum.
+RailLayout ==
+    CASE Rail.selected # "none" -> Rail.selected
+      [] "file_tree" \in Rail.visible -> "file_tree"
+      [] "sessions" \in Rail.visible -> "sessions"
+      [] "observatory" \in Rail.visible -> "observatory"
+      [] "extension" \in Rail.visible -> "extension"
+      [] OTHER -> "none"
+
+RailFileTreeFocused == Rail.selected = "file_tree"
+RailScope ==
+    IF RailFileTreeFocused \/ (Fault = "rail_stale_file_tree_scope" /\ Rail.selected = "extension" /\ "file_tree" \in Rail.visible)
+    THEN "file_tree" ELSE "editor"
+
+RailEffectiveOwner ==
+    IF (focus_owner # "editor" /\ Fault # "rail_bypasses_modal") \/ leader_depth > 0 \/ Rail.selected = "none"
+    THEN focus_owner ELSE Rail.selected
+
+\* Unmodified Space in Normal can start the leader when no modal owns input. The File Tree fixture is in browse mode with a buffer and no Space binding. Native tree editing, help, filters and extension callbacks are outside this slice.
+RailSpaceOwner == IF focus_owner = "editor" /\ mode = "normal" THEN "editor" ELSE RailEffectiveOwner
+
+RailSelect(rail, id) == [rail EXCEPT !.visible = @ \cup {id}, !.selected = id]
+RailClear(rail, id) == [rail EXCEPT !.selected = IF @ = id THEN "none" ELSE @]
+RailRemove(rail, id) == [RailClear(rail, id) EXCEPT !.visible = @ \ {id}]
+
+RailShow(id) ==
+    /\ id \in Rail.admitted
+    /\ Rail' = [Rail EXCEPT !.visible = @ \cup {id}]
+    /\ UNCHANGED vars
+
+RailSDKFocus ==
+    /\ Rail' = IF "extension" \in Rail.admitted THEN RailSelect(Rail, "extension") ELSE Rail
+    /\ UNCHANGED vars
+
+RailSDKBlur ==
+    /\ Rail' = RailClear(Rail, "extension")
+    /\ UNCHANGED vars
+
+RailHide(id) ==
+    /\ id \in Rail.visible
+    /\ Rail' = RailRemove(Rail, id)
+    /\ UNCHANGED vars
+
+RailWithdraw ==
+    /\ "extension" \in Rail.admitted
+    /\ Rail' = [RailRemove(Rail, "extension") EXCEPT !.admitted = @ \ {"extension"}]
+    /\ UNCHANGED vars
+
+\* The File Tree and Sessions focus workflows dismiss document completion and leave Insert mode. The other modes that can enter those workflows are outside this slice.
+RailTakeFocus(id, retainMode) ==
+    /\ Rail' = RailSelect(Rail, id)
+    /\ LET keepsInsert == (Fault = "rail_picker_focus_keeps_insert" /\ modal_overlay = "picker")
+                           \/ (Fault = "rail_pointer_focus_keeps_completion" /\ modal_overlay \in {"completion_pending", "completion_ready"})
+       IN IF id \in RailLeaveInsertOnFocus /\ mode = "insert" /\ ~keepsInsert
+          THEN /\ TransitionToNormal("none", pending_quit)
+               /\ last_resolution' = "none"
+               /\ last_pending_outcome' = "none"
+               /\ last_open_target' = "none"
+          ELSE retainMode
+
+RailPickerCloses(id) ==
+    IF id = "sessions" /\ Fault # "rail_closes_unfocused_sessions"
+    THEN Rail.selected = id
+    ELSE RailLayout = id
+
+\* A picker item accepts and closes in one Editor transition. The item can still name an extension withdrawn after opening the picker. The extension fixture supplies a handler that successfully toggles or activates its rail.
+RailPickerSelect(id) ==
+    /\ modal_overlay = "picker"
+    /\ incoming_key = "idle"
+    /\ CASE id \notin Rail.admitted -> CloseOverlay /\ UNCHANGED Rail
+         [] RailPickerCloses(id) -> CloseOverlay /\ Rail' = RailRemove(Rail, id)
+         [] OTHER -> RailTakeFocus(id, CloseOverlay)
+
+\* A built-in can take focus from nonexclusive Insert completion. Row action admission belongs to surface-revisions.
+RailPointerFocus(id) ==
+    /\ focus_owner = "editor" \/ (focus_owner = "completion" /\ id \in RailLeaveInsertOnFocus)
+    /\ incoming_key = "idle"
+    /\ id \in RailIDs
+    /\ id = RailLayout
+    /\ RailTakeFocus(id, UNCHANGED vars)
+
+\* Raw document clicks can release focus when the editor owns input.
+RailPointerBlur ==
+    /\ focus_owner = "editor"
+    /\ Rail' = [Rail EXCEPT !.selected = "none"]
+    /\ UNCHANGED vars
+
+\* The picker admits a semantic focus_window for the current document as background input. It releases the rail's keyboard selection and leaves the picker open.
+RailPickerWindowBlur ==
+    /\ modal_overlay = "picker"
+    /\ Rail.selected \in {"file_tree", "sessions", "extension"}
+    /\ Rail' = RailClear(Rail, Rail.selected)
+    /\ UNCHANGED vars
+
+RailCover ==
+    /\ \/ \E target \in {"conflict", "picker", "prompt", "completion_pending"} : OpenOverlay(target)
+       \/ RequestQuit
+       \/ CompletionArrives
+    /\ Rail' = IF focus_owner = "editor" /\ focus_owner' # "editor"
+               THEN CASE Fault = "rail_forgets_selection" -> [Rail EXCEPT !.selected = "none"]
+                      [] Fault \in {"rail_restores_removed", "rail_restores_replaced"} -> [Rail EXCEPT !.saved = Rail.selected]
+                      [] OTHER -> Rail
+               ELSE Rail
+
+RailDismiss ==
+    /\ \/ CloseOverlay
+       \/ ResolveConflict
+       \/ DecideQuit("cancel")
+       \/ CompletionAccept
+    /\ LET replaysRemoved == Fault = "rail_restores_removed" /\ Rail.saved \in RailIDs /\ Rail.saved \notin Rail.visible
+           replaysReplaced == Fault = "rail_restores_replaced" /\ Rail.saved \in Rail.visible /\ Rail.selected \in RailIDs /\ Rail.selected # Rail.saved
+       IN Rail' = IF replaysRemoved \/ replaysReplaced
+                  THEN [Rail EXCEPT !.selected = Rail.saved, !.saved = "none"]
+                  ELSE [Rail EXCEPT !.saved = "none"]
+
+RailNext ==
+    \/ \E id \in RailIDs : RailShow(id) \/ RailHide(id) \/ RailPickerSelect(id) \/ RailPointerFocus(id)
+    \/ RailSDKFocus
+    \/ RailSDKBlur
+    \/ RailWithdraw
+    \/ RailPointerBlur
+    \/ RailPickerWindowBlur
+    \/ RailCover
+    \/ RailDismiss
+    \/ /\ UNCHANGED Rail
+       /\ \/ RailSpaceOwner = "editor" /\ EnterLeader
+          \/ RailEffectiveOwner = "editor" /\ (LeaderCompleteOrMiss \/ EscapeExitMode)
+          \/ RailEffectiveOwner = "editor" /\ NormalEnterMode("insert")
+
+RailConformance == (Init /\ RailInit) /\ [][RailNext]_AllVars
+
+RailSelectionVisible ==
+    /\ Rail.visible \subseteq Rail.admitted
+    /\ Rail.selected = "none" \/ Rail.selected \in Rail.visible
+    /\ RailLayout = "none" <=> Rail.visible = {}
+
+RailInputPrecedence ==
+    /\ (focus_owner # "editor" => RailEffectiveOwner = focus_owner /\ RailSpaceOwner = focus_owner)
+    /\ (focus_owner = "editor" /\ (leader_depth > 0 \/ Rail.selected = "none") => RailEffectiveOwner = "editor")
+    /\ (focus_owner = "editor" /\ leader_depth = 0 /\ Rail.selected # "none" => RailEffectiveOwner = RailLayout)
+    /\ (focus_owner = "editor" /\ mode = "normal" => RailSpaceOwner = "editor")
+
+RailFileTreeScopeMatches ==
+    /\ (RailScope = "file_tree" <=> RailFileTreeFocused)
+    /\ (RailFileTreeFocused => RailLayout = "file_tree")
+
+RailCoverPreservesSelection ==
+    [][RailCover => UNCHANGED <<Rail.admitted, Rail.visible, Rail.selected>>]_AllVars
+
+RailDismissUsesCurrentSelection ==
+    [][RailDismiss => UNCHANGED <<Rail.admitted, Rail.visible, Rail.selected>>]_AllVars
+
+RailSDKFocusSelectsAdmitted ==
+    [][RailSDKFocus =>
+        IF "extension" \in Rail.admitted
+        THEN RailLayout' = "extension" /\ Rail.selected' = "extension" /\ ~RailFileTreeFocused' /\ RailScope' = "editor"
+        ELSE UNCHANGED Rail]_AllVars
+
+RailPickerRefocusesSessions ==
+    [][(RailPickerSelect("sessions") /\ RailLayout = "sessions" /\ Rail.selected # "sessions")
+       => Rail.selected' = "sessions" /\ "sessions" \in Rail.visible']_AllVars
+
+RailBuiltinFocusLeavesInsert ==
+    [][\A id \in RailLeaveInsertOnFocus :
+       (mode = "insert" /\ (RailPickerSelect(id) \/ RailPointerFocus(id)) /\ Rail.selected' = id)
+       => mode' = "normal" /\ modal_overlay' = "none" /\ RailSpaceOwner' = "editor"]_AllVars
 
 -----------------------------------------------------------------------------
 (* First-principles safety invariants and temporal properties *)
