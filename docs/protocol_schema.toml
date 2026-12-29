@@ -190,7 +190,9 @@ version = "2.0.0"
 # protocol_version 146 (#6485) reserves gui_focus_owner surface 21 for the snapshot drawer with the editor-view responder. The ten-byte 0xAA payload is unchanged; production activation belongs to #6446.
 # protocol_version 147 (#6467) adds disconnected conversation lifecycle kind 4. Its action is
 # surface_action (196, displayed presentation, "activate_remote", 0), not agent_start_remedy.
-protocol_version = 147
+# protocol_version 148 (#6507) reserves exact Remote Hosts withdrawal receipts on plain
+# surface_action (0x89) for snapshot drawer 8. No wire layout changes; #6446 owns activation.
+protocol_version = 148
 description = "Minga port protocol opcode registry"
 
 # Directions:

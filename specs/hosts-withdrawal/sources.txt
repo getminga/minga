@@ -1,0 +1,25 @@
+# v148 authority; the snapshot-drawer-filter model independently maps filter and focus.
+docs/GUI_PROTOCOL.md
+docs/protocol_schema.toml
+# Hosts projection, drawer ownership and action dispatch (current anchors and #6446).
+lib/minga_editor/shell/traditional/hosts_drawer.ex
+lib/minga_editor/shell/traditional/hosts_drawer_workflow.ex
+lib/minga_editor/shell/traditional/grouped_drawer.ex
+lib/minga_editor/shell/traditional/drawers.ex
+lib/minga_editor/shell/traditional/state.ex
+lib/minga_editor/render_model/ui/builder.ex
+lib/minga_editor/render_model/ui/structured_list_builder.ex
+lib/minga/frontend/adapter/gui/structured_list_encoder.ex
+lib/minga_editor/handlers/gui_action_handler.ex
+lib/minga_editor/handlers/gui_action_handler/admission.ex
+lib/minga/distribution/connection_manager.ex
+# Publication, action echo and connection retirement.
+lib/minga_editor/frontend/manager.ex
+lib/minga_editor/frontend/manager/output_handler.ex
+rust/minga-frontend-core/src/chrome.rs
+rust/minga-frontend-core/src/chrome/drawers.rs
+rust/minga-macos-core/src/ffi/drawers.rs
+macos/Sources/Renderer/CommandDispatcher.swift
+macos/Sources/Views/EditorChrome/StructuredListView.swift
+rust/minga-gtk/src/app.rs
+rust/minga-gtk/src/surface/drawers/mod.rs
