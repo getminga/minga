@@ -24,13 +24,13 @@ defmodule MingaEditor.Frontend.AssetChannel do
   @type t :: %__MODULE__{
           known: MapSet.t(String.t()),
           referenced: MapSet.t(String.t()),
-          in_flight: MapSet.t(String.t()),
+          in_flight: %{optional(String.t()) => {reference(), term()}},
           queue: [chunk()]
         }
 
   defstruct known: MapSet.new(),
             referenced: MapSet.new(),
-            in_flight: MapSet.new(),
+            in_flight: %{},
             queue: []
 
   @doc "Maximum bytes carried by one `asset_put` chunk."
@@ -88,6 +88,20 @@ defmodule MingaEditor.Frontend.AssetChannel do
   """
   @spec plan_async(t(), MapSet.t(String.t())) :: {t(), [String.t()], [binary()]}
   def plan_async(%__MODULE__{} = channel, %MapSet{} = referenced) do
+    {next_channel, to_load, release_commands} =
+      plan_async_with_source(channel, referenced, :default)
+
+    {next_channel, Enum.map(to_load, &elem(&1, 0)), release_commands}
+  end
+
+  @doc """
+  Updates the live referenced set and starts a fresh load whenever an uncached asset has no in-flight load for `source_key`.
+
+  Changing `source_key` (for example after reattaching to a remote session with a new driver) supersedes any stalled load from the old source without waiting for it to time out, returning `{updated_channel, [{sha256, load_ref}], release_commands}`.
+  """
+  @spec plan_async_with_source(t(), MapSet.t(String.t()), term()) ::
+          {t(), [{String.t(), reference()}], [binary()]}
+  def plan_async_with_source(%__MODULE__{} = channel, %MapSet{} = referenced, source_key) do
     removed = MapSet.difference(channel.known, referenced)
 
     {kept_queue, release_commands} =
@@ -105,15 +119,28 @@ defmodule MingaEditor.Frontend.AssetChannel do
       end
 
     known_after_remove = MapSet.difference(channel.known, removed)
-    in_flight_kept = MapSet.intersection(channel.in_flight, referenced)
 
-    missing =
+    in_flight_kept =
+      Map.filter(channel.in_flight, fn {sha256, _entry} ->
+        MapSet.member?(referenced, sha256)
+      end)
+
+    {next_in_flight, to_load_rev} =
       referenced
       |> MapSet.difference(known_after_remove)
-      |> MapSet.difference(in_flight_kept)
       |> Enum.sort()
+      |> Enum.reduce({in_flight_kept, []}, fn sha256, {in_flight_acc, load_acc} ->
+        case Map.get(in_flight_acc, sha256) do
+          {_existing_ref, ^source_key} ->
+            {in_flight_acc, load_acc}
 
-    next_in_flight = Enum.reduce(missing, in_flight_kept, &MapSet.put(&2, &1))
+          _missing_or_different_source ->
+            load_ref = make_ref()
+
+            {Map.put(in_flight_acc, sha256, {load_ref, source_key}),
+             [{sha256, load_ref} | load_acc]}
+        end
+      end)
 
     next_channel = %__MODULE__{
       known: known_after_remove,
@@ -122,7 +149,7 @@ defmodule MingaEditor.Frontend.AssetChannel do
       queue: kept_queue
     }
 
-    {next_channel, missing, release_commands}
+    {next_channel, Enum.reverse(to_load_rev), release_commands}
   end
 
   @doc """
@@ -134,7 +161,7 @@ defmodule MingaEditor.Frontend.AssetChannel do
   @spec enqueue_loaded(t(), String.t(), String.t(), binary()) :: {t(), boolean()}
   def enqueue_loaded(%__MODULE__{} = channel, sha256, media_type, bytes)
       when is_binary(sha256) and is_binary(media_type) and is_binary(bytes) do
-    in_flight = MapSet.delete(channel.in_flight, sha256)
+    in_flight = Map.delete(channel.in_flight, sha256)
 
     if MapSet.member?(channel.referenced, sha256) and not MapSet.member?(channel.known, sha256) do
       chunks = chunk_asset(sha256, media_type, bytes)
@@ -154,7 +181,17 @@ defmodule MingaEditor.Frontend.AssetChannel do
   @doc "Clears an in-flight load marker after a failed read so a later sync or reconnect can retry."
   @spec mark_load_failed(t(), String.t()) :: t()
   def mark_load_failed(%__MODULE__{} = channel, sha256) when is_binary(sha256) do
-    %{channel | in_flight: MapSet.delete(channel.in_flight, sha256)}
+    %{channel | in_flight: Map.delete(channel.in_flight, sha256)}
+  end
+
+  @doc "Clears an in-flight load marker only when it still matches `load_ref`, ignoring stale failures from superseded reads."
+  @spec mark_load_failed(t(), String.t(), reference()) :: t()
+  def mark_load_failed(%__MODULE__{in_flight: in_flight} = channel, sha256, load_ref)
+      when is_binary(sha256) and is_reference(load_ref) do
+    case Map.get(in_flight, sha256) do
+      {^load_ref, _source} -> %{channel | in_flight: Map.delete(in_flight, sha256)}
+      _stale_or_missing -> channel
+    end
   end
 
   @doc """

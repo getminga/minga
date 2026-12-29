@@ -904,6 +904,24 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp capture_connected_images(
          state,
          %UIState{
+           draft_save: %DraftSave{buffer: buffer, replaced_buffer: old_buffer},
+           panel: %{prompt_buffer: buffer}
+         } = ui,
+         owner,
+         images,
+         %{buffer: old_buffer} = attempt
+       )
+       when is_pid(old_buffer) and old_buffer != buffer do
+    rebound = rebind_attempt_to_buffer(attempt, buffer)
+    capture_connected_images(state, ui, owner, images, rebound)
+  catch
+    :exit, _reason ->
+      {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
+  end
+
+  defp capture_connected_images(
+         state,
+         %UIState{
            draft_save:
              %DraftSave{buffer: buffer, request: {:awaiting_authority, _}, target: {session, _}} =
                _save,
@@ -3795,6 +3813,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     with ^initial <- Buffer.inspection_marker(buffer),
          {:ok, restored} <- PromptBuffer.restore_draft(UIState.detach_prompt_buffer(ui), draft) do
       restored_buffer = restored.panel.prompt_buffer
+      restored = rebind_held_image_attaches(restored, buffer, restored_buffer)
       GenServer.stop(buffer, :normal)
 
       {:ok, restored, DraftSave.restore_buffer(save, restored_buffer),
@@ -3804,6 +3823,26 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     end
   catch
     :exit, _reason -> :edited
+  end
+
+  @spec rebind_held_image_attaches(UIState.t(), pid(), pid()) :: UIState.t()
+  defp rebind_held_image_attaches(ui, old_buffer, new_buffer) do
+    {rebound_attempts, updated_ui} =
+      UIState.rebind_held_image_attaches(ui, old_buffer, new_buffer)
+
+    cursor = Buffer.cursor(new_buffer)
+
+    Enum.each(rebound_attempts, fn %{mark: mark} ->
+      :ok = Buffer.set_local_mark_at(new_buffer, mark, cursor)
+    end)
+
+    updated_ui
+  end
+
+  @spec rebind_attempt_to_buffer(ImageAttach.attempt(), pid()) :: ImageAttach.attempt()
+  defp rebind_attempt_to_buffer(%{mark: mark} = attempt, new_buffer) do
+    :ok = Buffer.set_local_mark_at(new_buffer, mark, Buffer.cursor(new_buffer))
+    %{attempt | buffer: new_buffer}
   end
 
   # The composer changed after the press. The text the press took leaves it and

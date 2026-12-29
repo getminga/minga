@@ -548,6 +548,10 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.write_due_reset_probe(state, epoch, generation, frame_seq)}
   end
 
+  def handle_info({:asset_bytes_loaded, _load_ref, sha256, media_type, bytes}, state) do
+    handle_info({:asset_bytes_loaded, sha256, media_type, bytes}, state)
+  end
+
   def handle_info({:asset_bytes_loaded, sha256, media_type, bytes}, state) do
     was_empty? = MingaEditor.Frontend.AssetChannel.pending_count(state.asset_channel) == 0
 
@@ -562,6 +566,13 @@ defmodule MingaEditor.Frontend.Manager do
     if enqueued? and was_empty? do
       send(self(), :send_next_asset_chunk)
     end
+
+    {:noreply, %{state | asset_channel: channel}}
+  end
+
+  def handle_info({:asset_bytes_failed, load_ref, sha256}, state) do
+    channel =
+      MingaEditor.Frontend.AssetChannel.mark_load_failed(state.asset_channel, sha256, load_ref)
 
     {:noreply, %{state | asset_channel: channel}}
   end
@@ -640,9 +651,14 @@ defmodule MingaEditor.Frontend.Manager do
   defp reconcile_session_assets(state, images, session, driver) do
     by_sha = Map.new(images, fn img -> {img.sha256, img} end)
     referenced = by_sha |> Map.keys() |> MapSet.new()
+    source_key = asset_source_key(session, driver)
 
     {channel, missing, release_commands} =
-      MingaEditor.Frontend.AssetChannel.plan_async(state.asset_channel, referenced)
+      MingaEditor.Frontend.AssetChannel.plan_async_with_source(
+        state.asset_channel,
+        referenced,
+        source_key
+      )
 
     state = %{state | asset_channel: channel}
 
@@ -658,21 +674,34 @@ defmodule MingaEditor.Frontend.Manager do
 
     manager = self()
 
-    Enum.reduce(missing, state, fn sha256, acc ->
+    Enum.reduce(missing, state, fn {sha256, load_ref}, acc ->
       case {session, Map.get(by_sha, sha256)} do
         {pid, %{media_type: media_type, reference: reference}} when is_pid(pid) ->
-          start_asset_reader(manager, pid, sha256, media_type, reference, driver)
+          start_asset_reader(manager, load_ref, pid, sha256, media_type, reference, driver)
           acc
 
         _unavailable ->
           %{
             acc
             | asset_channel:
-                MingaEditor.Frontend.AssetChannel.mark_load_failed(acc.asset_channel, sha256)
+                MingaEditor.Frontend.AssetChannel.mark_load_failed(
+                  acc.asset_channel,
+                  sha256,
+                  load_ref
+                )
           }
       end
     end)
   end
+
+  @spec asset_source_key(pid() | nil, MingaEditor.Remote.SessionClient.Attachment.t() | nil) ::
+          {pid(), pid() | nil} | nil
+  defp asset_source_key(pid, %MingaEditor.Remote.SessionClient.Attachment{pid: driver_pid})
+       when is_pid(pid),
+       do: {pid, driver_pid}
+
+  defp asset_source_key(pid, _driver) when is_pid(pid), do: {pid, nil}
+  defp asset_source_key(_session, _driver), do: nil
 
   @spec send_peeked_asset_chunk(state(), binary()) :: {:noreply, state()}
   defp send_peeked_asset_chunk(state, command) do
@@ -697,15 +726,16 @@ defmodule MingaEditor.Frontend.Manager do
 
   @spec start_asset_reader(
           pid(),
+          reference(),
           pid(),
           String.t(),
           String.t(),
           term(),
           MingaEditor.Remote.SessionClient.Attachment.t() | nil
         ) :: :ok
-  defp start_asset_reader(manager, session, sha256, media_type, reference, driver) do
+  defp start_asset_reader(manager, load_ref, session, sha256, media_type, reference, driver) do
     reader = fn ->
-      send(manager, read_asset_bytes(session, sha256, media_type, reference, driver))
+      send(manager, read_asset_bytes(load_ref, session, sha256, media_type, reference, driver))
     end
 
     case Process.whereis(Minga.Eval.TaskSupervisor) do
@@ -715,44 +745,45 @@ defmodule MingaEditor.Frontend.Manager do
       supervisor ->
         case Task.Supervisor.start_child(supervisor, reader) do
           {:ok, _pid} -> :ok
-          {:error, _reason} -> send(manager, {:asset_bytes_failed, sha256})
+          {:error, _reason} -> send(manager, {:asset_bytes_failed, load_ref, sha256})
         end
     end
 
     :ok
   catch
     :exit, _reason ->
-      send(manager, {:asset_bytes_failed, sha256})
+      send(manager, {:asset_bytes_failed, load_ref, sha256})
       :ok
   end
 
   @spec read_asset_bytes(
+          reference(),
           pid(),
           String.t(),
           String.t(),
           term(),
           MingaEditor.Remote.SessionClient.Attachment.t() | nil
         ) :: tuple()
-  defp read_asset_bytes(session, sha256, media_type, reference, driver)
+  defp read_asset_bytes(load_ref, session, sha256, media_type, reference, driver)
        when node(session) != node() do
     case MingaEditor.Remote.SessionClient.read_image_bytes(session, reference, driver) do
-      {:ok, bytes} -> {:asset_bytes_loaded, sha256, media_type, bytes}
-      _error -> {:asset_bytes_failed, sha256}
+      {:ok, bytes} -> {:asset_bytes_loaded, load_ref, sha256, media_type, bytes}
+      _error -> {:asset_bytes_failed, load_ref, sha256}
     end
   catch
-    :exit, _reason -> {:asset_bytes_failed, sha256}
+    :exit, _reason -> {:asset_bytes_failed, load_ref, sha256}
   end
 
-  defp read_asset_bytes(session, sha256, media_type, reference, _driver) do
+  defp read_asset_bytes(load_ref, session, sha256, media_type, reference, _driver) do
     # minga:allow-blocking — runs in an async asset-reader task, never on Editor or Manager
     with {:ok, store} <- MingaAgent.Session.artifact_store(session),
          {:ok, bytes} <- MingaAgent.DraftAttachment.read_bytes(store, reference) do
-      {:asset_bytes_loaded, sha256, media_type, bytes}
+      {:asset_bytes_loaded, load_ref, sha256, media_type, bytes}
     else
-      _error -> {:asset_bytes_failed, sha256}
+      _error -> {:asset_bytes_failed, load_ref, sha256}
     end
   catch
-    :exit, _reason -> {:asset_bytes_failed, sha256}
+    :exit, _reason -> {:asset_bytes_failed, load_ref, sha256}
   end
 
   @impl true

@@ -393,6 +393,7 @@ defmodule MingaAgent.Session do
       DraftAttachment.read_bytes(store, reference)
     end
   catch
+    :exit, {:timeout, _call} -> {:error, :timeout}
     :exit, reason -> {:error, {:session_unavailable, reason}}
   end
 

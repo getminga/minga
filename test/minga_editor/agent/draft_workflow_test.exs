@@ -1079,4 +1079,118 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
     assert {:failed, _next, "awaiting-1", "saved draft is waiting for remote authority"} =
              DraftWorkflow.flush_for_quit(state, :all)
   end
+
+  @tag :tmp_dir
+  test "restoring a nonempty saved draft rebinds held drops and in-flight reads to the restored prompt buffer",
+       %{tmp_dir: dir} do
+    alias MingaAgent.DraftImages
+    alias MingaAgent.DraftSnapshot
+    alias MingaAgent.Session
+    alias MingaEditor.Agent.ImageAttach
+    alias MingaEditor.Frontend.Capabilities
+
+    store_dir = Path.join(dir, "sessions")
+    File.mkdir_p!(store_dir)
+    id = "restore-nonempty-held-drop"
+
+    session =
+      start_supervised!(
+        {Session,
+         session_id: id,
+         provider: Minga.Test.StubProvider,
+         persist?: true,
+         session_store_dir: store_dir,
+         hooks_enabled?: false,
+         start_job_owner?: false},
+        id: {:session, id}
+      )
+
+    saved_snapshot = %DraftSnapshot{
+      text: "Unsent draft text ",
+      cursor: {0, 18},
+      paste_blocks: [],
+      attachments: [],
+      images: DraftImages.new()
+    }
+
+    seed_ref = make_ref()
+    :ok = Session.request_composer_draft(session, id, seed_ref, {:save, 0, saved_snapshot})
+    assert_receive {:composer_draft_result, ^session, ^id, ^seed_ref, {:ok, 1}}
+
+    old_buffer = start_supervised!({Buffer, content: ""}, id: {:old_buf, id})
+    initial_marker = Buffer.inspection_marker(old_buffer)
+    load_ref = make_ref()
+
+    frontend_port =
+      start_supervised!(
+        {Minga.Test.RecordingFrontend, owner: self()},
+        id: {:restore_frontend, id}
+      )
+
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "restore-held-png">>
+    file1 = Path.join(dir, "held_during_restore.png")
+    file2 = Path.join(dir, "in_flight_during_restore.png")
+    File.write!(file1, png)
+    File.write!(file2, png)
+
+    save = DraftSave.loading({session, id}, old_buffer, load_ref, initial_marker)
+
+    ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(old_buffer)
+      |> UIState.project_draft_save(save)
+
+    state =
+      %State{
+        workspace: %Workspace{agent_ui: ui},
+        frontend: %State.Frontend{
+          port_manager: frontend_port,
+          capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
+          rendering: :disabled
+        }
+      }
+      |> Conversations.open(Conversation.new(id, ui) |> Conversation.attach(session))
+      |> Conversations.remember(id)
+
+    # Drop 1 finishes reading while draft is still loading and gets held on old_buffer.
+    state = ImageAttach.drop(state, 501, [file1], :cursor)
+    assert_receive {:composer_images_read, attempt1, results1}
+    state = ImageAttach.read(state, attempt1, results1)
+    assert [_] = state.workspace.agent_ui.panel.held_image_attaches
+
+    # Drop 2 starts reading on old_buffer, but its read message arrives AFTER restore replaces old_buffer.
+    state = ImageAttach.drop(state, 502, [file2], :cursor)
+    assert_receive {:composer_images_read, in_flight_attempt2, in_flight_results2}
+    assert in_flight_attempt2.buffer == old_buffer
+
+    # Now the nonempty saved draft finishes loading, replacing old_buffer with a new restored_buffer.
+    state =
+      DraftWorkflow.handle_result(state, session, id, id, load_ref, {:ok, 1, saved_snapshot})
+
+    restored_buffer = state.workspace.agent_ui.panel.prompt_buffer
+    assert is_pid(restored_buffer) and restored_buffer != old_buffer
+    refute Process.alive?(old_buffer)
+    assert Buffer.content(restored_buffer) == "Unsent draft text "
+
+    # Held drop 1 replays cleanly onto restored_buffer and attaches instead of refusing as not ready.
+    assert_receive {:composer_images_read, replayed_attempt1, replayed_results1}
+    assert replayed_attempt1.buffer == restored_buffer
+    state = ImageAttach.read(state, replayed_attempt1, replayed_results1)
+
+    assert_receive {:composer_draft_result, ^session, ^id, {^id, attach1_ref},
+                    {:ok, 2, {:images, [{oid1, _img1}]}} = attach1_reply}
+
+    state = DraftWorkflow.handle_result(state, session, id, id, attach1_ref, attach1_reply)
+    assert Buffer.content(restored_buffer) =~ "Unsent draft text "
+    assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid1)
+
+    # In-flight drop 2 (whose attempt still pointed to old_buffer) also rebinds onto restored_buffer.
+    state = ImageAttach.read(state, in_flight_attempt2, in_flight_results2)
+
+    assert_receive {:composer_draft_result, ^session, ^id, {^id, attach2_ref},
+                    {:ok, 3, {:images, [{oid2, _img2}]}} = attach2_reply}
+
+    _state = DraftWorkflow.handle_result(state, session, id, id, attach2_ref, attach2_reply)
+    assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid2)
+  end
 end

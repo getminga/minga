@@ -176,7 +176,13 @@ defmodule MingaEditor.Agent.InlineObjectsTest do
     assert ImageOpen.remote_read_error(:unsupported) ==
              "the remote server needs an upgrade to open images"
 
+    assert ImageOpen.remote_read_error(:timeout) ==
+             "reading the image from the remote server timed out"
+
     assert ImageOpen.remote_read_error({:remote_unavailable, :timeout}) ==
+             "reading the image from the remote server timed out"
+
+    assert ImageOpen.remote_read_error({:session_unavailable, {:timeout, {GenServer, :call, []}}}) ==
              "reading the image from the remote server timed out"
 
     assert ImageOpen.remote_read_error({:remote_unavailable, :noconnection}) ==

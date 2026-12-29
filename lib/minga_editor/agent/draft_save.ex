@@ -56,6 +56,7 @@ defmodule MingaEditor.Agent.DraftSave do
   @type t :: %__MODULE__{
           target: target(),
           buffer: pid(),
+          replaced_buffer: pid() | nil,
           request: request(),
           timer: reference() | nil,
           offer: pos_integer() | nil,
@@ -74,6 +75,7 @@ defmodule MingaEditor.Agent.DraftSave do
   defstruct [
     :target,
     :buffer,
+    :replaced_buffer,
     :request,
     :timer,
     :offer,
@@ -269,7 +271,8 @@ defmodule MingaEditor.Agent.DraftSave do
 
   @doc "Associates a restored prompt process with the same saved record."
   @spec restore_buffer(t(), pid()) :: t()
-  def restore_buffer(%__MODULE__{} = save, buffer), do: %{save | buffer: buffer}
+  def restore_buffer(%__MODULE__{buffer: previous} = save, buffer),
+    do: %{save | buffer: buffer, replaced_buffer: previous}
 
   @doc "Admits a save only when the composer is newer than its last durable marker."
   @spec begin_save(t(), reference(), marker()) :: {:ok, revision(), t()} | :unchanged | :pending

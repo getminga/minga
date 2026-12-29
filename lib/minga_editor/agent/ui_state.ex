@@ -497,6 +497,25 @@ defmodule MingaEditor.Agent.UIState do
       {Enum.reverse(panel.held_image_attaches),
        %{state | panel: %{panel | held_image_attaches: []}}}
 
+  @doc "Rebinds held image attaches targeting `old_buffer` to `new_buffer` after a saved draft replaces the prompt buffer."
+  @spec rebind_held_image_attaches(t(), pid(), pid()) ::
+          {[MingaEditor.Agent.ImageAttach.attempt()], t()}
+  def rebind_held_image_attaches(%__MODULE__{panel: panel} = state, old_buffer, new_buffer)
+      when is_pid(old_buffer) and is_pid(new_buffer) do
+    {rebound_attaches, rebound_attempts} =
+      Enum.map_reduce(panel.held_image_attaches, [], fn
+        {%{buffer: ^old_buffer} = attempt, results}, acc ->
+          updated = %{attempt | buffer: new_buffer}
+          {{updated, results}, [updated | acc]}
+
+        other, acc ->
+          {other, acc}
+      end)
+
+    {Enum.reverse(rebound_attempts),
+     %{state | panel: %{panel | held_image_attaches: rebound_attaches}}}
+  end
+
   @doc "Takes the image attach a session answer belongs to, if any."
   @spec take_image_attach(t(), reference()) ::
           {MingaEditor.Agent.ImageAttach.pending() | nil, t()}

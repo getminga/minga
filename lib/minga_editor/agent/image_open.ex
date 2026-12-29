@@ -61,7 +61,10 @@ defmodule MingaEditor.Agent.ImageOpen do
   def remote_read_error(:unsupported),
     do: "the remote server needs an upgrade to open images"
 
-  def remote_read_error({:remote_unavailable, :timeout}),
+  def remote_read_error(reason) when reason in [:timeout, {:remote_unavailable, :timeout}],
+    do: "reading the image from the remote server timed out"
+
+  def remote_read_error({:session_unavailable, {:timeout, _call}}),
     do: "reading the image from the remote server timed out"
 
   def remote_read_error({:remote_unavailable, _reason}),

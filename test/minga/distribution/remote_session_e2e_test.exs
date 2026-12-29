@@ -4673,6 +4673,25 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert {:ok, %{session_id: record, pid: session, token: token}} =
                SessionClient.start_session(server, provider: @stub)
 
+      # Seed a nonempty saved draft on the remote session so initial draft restoration
+      # replaces the initial empty prompt buffer while pre-bind drops are held.
+      seeded_draft = %DraftSnapshot{
+        text: "Unsent remote draft ",
+        cursor: {0, 20},
+        paste_blocks: [],
+        attachments: [],
+        images: DraftImages.new()
+      }
+
+      assert {:ok, seed_driver, _seed_attached} =
+               SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row)
+
+      Attachment.commit(seed_driver)
+      seed_endpoint = seed_driver.pid
+      assert_receive {:remote_agent_authority_ready, ^seed_endpoint, ^session}
+      assert {:ok, 1} = SessionClient.drive(seed_driver, {:composer, {:save, 0, seeded_draft}})
+      assert :ok = SessionClient.drive(seed_driver, :detach)
+
       assert {:ok, driver, _attached} =
                SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row)
 
@@ -4775,16 +4794,37 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
 
       state = DraftWorkflow.driver_reattached(state, session)
-      {read_ref, {:ok, 0, nil}} = receive_draft(session, record, record)
-      state = DraftWorkflow.handle_result(state, session, record, record, read_ref, {:ok, 0, nil})
 
-      # Both held drops drain in order and upload to the remote store.
+      {read_ref, {:ok, 1, %DraftSnapshot{text: "Unsent remote draft "} = loaded_draft}} =
+        receive_draft(session, record, record)
+
+      state =
+        DraftWorkflow.handle_result(
+          state,
+          session,
+          record,
+          record,
+          read_ref,
+          {:ok, 1, loaded_draft}
+        )
+
+      # Restoring the nonempty draft replaces the initial empty buffer and rebinds held drops.
+      restored_buffer = state.workspace.agent_ui.panel.prompt_buffer
+      assert is_pid(restored_buffer)
+      refute restored_buffer == buffer
+      refute Process.alive?(buffer)
+      assert state.workspace.agent_ui.draft_save.replaced_buffer == buffer
+      assert Buffer.content(restored_buffer) == "Unsent remote draft "
+
+      # Both held drops drain in order on the restored buffer and upload to the remote store.
       assert_receive {:composer_images_read, held_attempt1, held_results1}
       assert_receive {:composer_images_read, held_attempt2, held_results2}
+      assert held_attempt1.buffer == restored_buffer
+      assert held_attempt2.buffer == restored_buffer
       state = ImageAttach.read(state, held_attempt1, held_results1)
       assert state.workspace.agent_ui.panel.held_image_attaches == []
 
-      {attach1_ref, {:ok, 1, {:images, [{oid1, img1}]}} = attach1_reply} =
+      {attach1_ref, {:ok, 2, {:images, [{oid1, img1}]}} = attach1_reply} =
         receive_draft(session, record, record)
 
       # Second held drop arrives while first attach is in flight and re-holds until attach1 settles.
@@ -4795,7 +4835,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         DraftWorkflow.handle_result(state, session, record, record, attach1_ref, attach1_reply)
 
       assert {:ok, ^img1} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid1)
-      assert Buffer.content(buffer) =~ DraftImages.marker(oid1)
+      assert Buffer.content(restored_buffer) =~ "Unsent remote draft "
+      assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid1)
       assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res1]}
       assert res1 =~ "Attached local_only_shot.png as Image 1"
       assert {:ok, @png_bytes} = SessionClient.read_image_bytes(session, img1.reference, driver)
@@ -4804,7 +4845,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       state = ImageAttach.read(state, held_attempt2_retry, held_results2_retry)
       assert state.workspace.agent_ui.panel.held_image_attaches == []
 
-      {attach2_ref, {:ok, 2, {:images, [{oid2, img2}]}} = attach2_reply} =
+      {attach2_ref, {:ok, 3, {:images, [{oid2, img2}]}} = attach2_reply} =
         receive_draft(session, record, record)
 
       state =
@@ -4812,17 +4853,17 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
       assert {:ok, ^img2} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid2)
       assert img2.number == 2
-      assert Buffer.content(buffer) =~ DraftImages.marker(oid2)
+      assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid2)
       assert {:ok, @jpeg_bytes} = SessionClient.read_image_bytes(session, img2.reference, driver)
       assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res2]}
       assert res2 =~ "Attached browser_clip.jpg as Image 2"
 
       # 1d. A genuine post-authority load failure transitions to :load_failed and refuses held drops once.
       fail_ref = make_ref()
-      fail_marker = Buffer.inspection_marker(buffer)
+      fail_marker = Buffer.inspection_marker(restored_buffer)
 
       fail_save =
-        DraftSave.loading({session, record}, buffer, fail_ref, fail_marker)
+        DraftSave.loading({session, record}, restored_buffer, fail_ref, fail_marker)
 
       fail_ui =
         state.workspace.agent_ui
@@ -4848,7 +4889,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert_receive {:composer_images_read, refused_attempt, refused_results}
       fail_state = ImageAttach.read(fail_state, refused_attempt, refused_results)
       assert fail_state.workspace.agent_ui.panel.held_image_attaches == []
-      assert Buffer.local_mark(buffer, refused_attempt.mark) == :unset
+      assert Buffer.local_mark(restored_buffer, refused_attempt.mark) == :unset
 
       assert_receive {:frontend_commands, ^frontend_port,
                       [<<^op_drop_result, _::binary>> = fail_res]}
@@ -4859,7 +4900,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       # 1e. If driver_reattached cannot start a load while {:awaiting_authority, _}, held drops flush immediately.
       await_save = %DraftSave{
         target: {session, record},
-        buffer: buffer,
+        buffer: restored_buffer,
         request: {:awaiting_authority, fail_marker}
       }
 
@@ -4876,7 +4917,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         |> DraftWorkflow.driver_reattached(session)
 
       assert flushed_await.workspace.agent_ui.panel.held_image_attaches == []
-      assert Buffer.local_mark(buffer, await_attempt.mark) == :unset
+      assert Buffer.local_mark(restored_buffer, await_attempt.mark) == :unset
 
       assert_receive {:frontend_commands, ^frontend_port,
                       [<<^op_drop_result, _::binary>> = await_res]}
@@ -4893,7 +4934,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       File.rm!(local_webp)
       state = ImageAttach.read(state, attempt3, results3)
 
-      {attach3_ref, {:ok, 3, {:images, [{oid3, img3}]}} = attach3_reply} =
+      {attach3_ref, {:ok, 4, {:images, [{oid3, img3}]}} = attach3_reply} =
         receive_draft(session, record, record)
 
       state =
@@ -4901,7 +4942,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
       assert {:ok, ^img3} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid3)
       assert img3.number == 3
-      assert Buffer.content(buffer) =~ DraftImages.marker(oid3)
+      assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid3)
       assert {:ok, @webp_bytes} = SessionClient.read_image_bytes(session, img3.reference, driver)
 
       # 4. Large ~4.5 MB payload uploads cleanly without hitting a 5-second RPC or GenServer timeout.
@@ -4919,7 +4960,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert_receive {:composer_images_read, attempt4, results4}
       state = ImageAttach.read(state, attempt4, results4)
 
-      {attach4_ref, {:ok, 4, {:images, [{_oid4, img4}]}} = attach4_reply} =
+      {attach4_ref, {:ok, 5, {:images, [{_oid4, img4}]}} = attach4_reply} =
         receive_draft(session, record, record)
 
       state =
@@ -5816,14 +5857,103 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert put_cmd =~ image.sha256
       assert put_cmd =~ @png_bytes
 
+      # Reattaching while an older driver's thumbnail read is still pending supersedes it immediately
+      # and ignores any late failure from the superseded read.
+      {supersede_mgr, supersede_port} = start_test_frontend_manager()
+      sha = image.sha256
+
+      supersede_ctx = fn active_driver, seq ->
+        base_ctx = emit_ctx.(active_driver, restored_ui.panel.draft_images, seq)
+
+        %{
+          base_ctx
+          | intent: %{
+              base_ctx.intent
+              | frame: %{base_ctx.intent.frame | port_manager: supersede_mgr}
+            }
+        }
+      end
+
+      assert :ok = :erpc.call(server, :sys, :suspend, [remote_store])
+
+      driver3 =
+        try do
+          {caches_stalled, _font, _admission} =
+            Emit.emit(frame, supersede_ctx.(driver2, 1), nil, %Caches{})
+
+          send(supersede_mgr, {supersede_port, {:data, <<0x0A, 0::32, 1::32>>}})
+
+          assert %{^sha => {old_load_ref, {^session, ^endpoint2}}} =
+                   Call.state(supersede_mgr).asset_channel.in_flight
+
+          refute_receive {:port_written, <<^op_asset_put, _::binary>>}, 50
+
+          # Detach driver2 and reattach driver3 while driver2's thumbnail read is still pending.
+          assert :ok = SessionClient.drive(driver2, :detach)
+
+          assert %{^sha => {^old_load_ref, {^session, ^endpoint2}}} =
+                   Call.state(supersede_mgr).asset_channel.in_flight
+
+          assert {:ok, driver3, _attached} =
+                   SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row2)
+
+          Attachment.commit(driver3)
+          endpoint3 = driver3.pid
+          assert_receive {:remote_agent_authority_ready, ^endpoint3, ^session}
+          refute endpoint3 == endpoint2
+
+          {caches_superseded, _font, _admission} =
+            Emit.emit(frame, supersede_ctx.(driver3, 2), nil, caches_stalled)
+
+          assert caches_superseded.last_synced_assets == {[sha], session, endpoint3}
+
+          assert %{^sha => {new_load_ref, {^session, ^endpoint3}}} =
+                   Call.state(supersede_mgr).asset_channel.in_flight
+
+          refute new_load_ref == old_load_ref
+
+          # A stale failure from driver2's superseded load must not clear driver3's active load.
+          send(supersede_mgr, {:asset_bytes_failed, old_load_ref, sha})
+
+          assert %{^sha => {^new_load_ref, {^session, ^endpoint3}}} =
+                   Call.state(supersede_mgr).asset_channel.in_flight
+
+          # Resuming the ArtifactStore lets driver3's superseded load deliver asset_put directly.
+          assert :ok = :erpc.call(server, :sys, :resume, [remote_store])
+
+          assert_receive {:port_written, <<^op_asset_put, _::binary>> = recovered_put}
+          assert recovered_put =~ sha
+          assert recovered_put =~ @png_bytes
+
+          # When the remote ArtifactStore stalls past its call timeout, brokered reads and Open image report timeout.
+          assert :ok = :erpc.call(server, :sys, :suspend, [remote_store])
+
+          read_task =
+            Task.async(fn ->
+              SessionClient.read_image_bytes(session, image.reference, driver3)
+            end)
+
+          open_task =
+            Task.async(fn -> ImageOpen.open(session, image, driver3) end)
+
+          assert {:error, :timeout} = Task.await(read_task, 15_000)
+
+          assert {:error, "reading the image from the remote server timed out"} =
+                   Task.await(open_task, 15_000)
+
+          driver3
+        after
+          :erpc.call(server, :sys, :resume, [remote_store])
+        end
+
       # Mixed-version v2 peer without read_image_bytes/4 returns :unsupported and a clear open error.
       strip_remote_api_function(server, :read_image_bytes, 4)
 
       assert {:error, :unsupported} =
-               SessionClient.read_image_bytes(session, image.reference, driver2)
+               SessionClient.read_image_bytes(session, image.reference, driver3)
 
       assert {:error, "the remote server needs an upgrade to open images"} =
-               ImageOpen.open(session, image, driver2)
+               ImageOpen.open(session, image, driver3)
     end
 
     defp strip_remote_api_function(server, fun_name, arity) do
