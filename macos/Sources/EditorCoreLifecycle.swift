@@ -200,12 +200,19 @@ package final class EditorCoreLifecycle {
         state = .terminated
     }
 
+    private nonisolated static let previewSeparator = " The output began: "
+
+    nonisolated static func reportableReason(_ reason: String) -> String {
+        guard let marker = reason.range(of: previewSeparator) else { return reason }
+        return String(reason[..<marker.lowerBound])
+    }
+
     private static func closureMessage(_ disconnect: ProtocolReaderDisconnect, otherwise message: String) -> String {
         switch disconnect {
         case .closed:
             return message
         case .unexpectedOutput(let preview):
-            return "The editor core wrote unexpected output instead of a protocol frame, so the connection closed. The output began: \"\(preview)\""
+            return "The editor core wrote unexpected output instead of a protocol frame, so the connection closed.\(previewSeparator)\"\(preview)\""
         }
     }
 

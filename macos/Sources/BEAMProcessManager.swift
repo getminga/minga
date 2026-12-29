@@ -675,6 +675,7 @@ package struct CoreOutputLines {
     // Only a startup line longer than the persistent sink's limit needs
     // extra storage. Never retain the capture through a blocking read.
     private weak var startup: StartupOutput?
+    private var redaction = StartupReport.Redaction()
     private var overflow = Data()
     private var lostPrefix = false
 
@@ -718,10 +719,10 @@ package struct CoreOutputLines {
         if !text.isEmpty, !line.starts(with: StartupCompileRecords.prefix) {
             if let startup {
                 if overflow.isEmpty {
-                    startup.append(text)
+                    startup.append(text, redaction: &redaction)
                 } else {
                     if overflow.last == 13 { overflow.removeLast() }
-                    startup.append(String(decoding: overflow, as: UTF8.self), incomplete: lostPrefix)
+                    startup.append(String(decoding: overflow, as: UTF8.self), redaction: &redaction, incomplete: lostPrefix)
                 }
             }
             deliver(text)
@@ -754,14 +755,10 @@ package enum CoreOutputRelay {
             let log = logURL.flatMap(CoreOutputLog.init(url:))
             var records = StartupCompileRecords()
             var lines = startup.map(CoreOutputLines.init(startup:)) ?? CoreOutputLines()
-            var recordedWrite = false
             let report: (String) -> Void = { [weak startup] line in
                 let message = "Editor core \(stream.rawValue): \(line)"
                 beamLog.info("\(message, privacy: .private)")
-                if let log, log.append(message), !recordedWrite {
-                    startup?.recordWrite(log.destination)
-                    recordedWrite = true
-                }
+                log?.append(message, recordingIn: startup)
             }
             var buffer = Data(count: 4096)
             while true {
@@ -788,7 +785,8 @@ package enum CoreOutputRelay {
 /// The file is opened with `O_APPEND`, and each line is one `write`, so lines from both relays and the BEAM's logger interleave whole instead of overwriting each other.
 package final class CoreOutputLog {
     private let descriptor: Int32
-    let destination: StartupOutput.WrittenLog
+    private let destination: URL
+    private var recordedWrite = false
     private let timestamps: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -827,7 +825,7 @@ package final class CoreOutputLog {
             close(descriptor)
             return nil
         }
-        destination = StartupOutput.WrittenLog(url: url, device: info.st_dev, inode: info.st_ino)
+        destination = url
         self.descriptor = descriptor
     }
 
@@ -836,15 +834,21 @@ package final class CoreOutputLog {
     }
 
     /// Writes one timestamped line in the BEAM logger's format.
-    package func append(_ message: String) -> Bool {
+    func append(_ message: String, recordingIn startup: StartupOutput?) {
         var bytes = Array("\(timestamps.string(from: Date())) info: \(message)\n".utf8)
         var offset = 0
         while offset < bytes.count {
             let written = bytes.withUnsafeMutableBytes { Darwin.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
             if written < 0, errno == EINTR { continue }
-            guard written > 0 else { return false }
+            guard written > 0 else { return }
             offset += written
         }
-        return true
+        // O_APPEND advances this descriptor's own offset, independently of
+        // later appends by the other relay or the BEAM logger.
+        guard !recordedWrite, let startup else { return }
+        let end = lseek(descriptor, 0, SEEK_CUR)
+        guard end >= bytes.count else { return }
+        startup.recordWrite(to: destination, descriptor: descriptor, offset: end - off_t(bytes.count), bytes: bytes)
+        recordedWrite = true
     }
 }

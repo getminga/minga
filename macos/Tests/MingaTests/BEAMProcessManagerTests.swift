@@ -369,7 +369,7 @@ struct BEAMProcessManagerProtocolSocketTests {
         #expect(log.split(separator: "\n").count == 3)
 
         let snapshot = try #require(manager.startupOutput?.snapshot)
-        #expect(snapshot.fullLog == logURL)
+        #expect(await manager.startupOutput?.fullLog == logURL)
         #expect(snapshot.text.contains("Resolving Hex dependencies..."))
         #expect(snapshot.text.contains("could not compile dependency"))
         #expect(snapshot.text.contains("no newline at exit"))

@@ -13,6 +13,8 @@ package struct StartupRecoveryView: View {
     private let quit: () -> Void
     @State private var snapshot: StartupOutput.Snapshot = .empty
     @State private var reviewing = false
+    @State private var logAvailable = false
+    @State private var openingLog = false
 
     package init(reason: String, output: StartupOutput?, editing: StartupEditing, retry: ((Bool) -> Void)?, safeModeAvailable: Bool, quit: @escaping () -> Void) {
         self.editing = editing
@@ -60,6 +62,23 @@ package struct StartupRecoveryView: View {
             snapshot = output.snapshot
             for await _ in output.changes { snapshot = output.snapshot }
         }
+        .task {
+            guard let output else { return }
+            for await _ in output.logChanges {
+                logAvailable = await output.fullLog != nil
+            }
+        }
+        .task(id: openingLog) {
+            guard openingLog, let output else { return }
+            defer { openingLog = false }
+            let url = await output.fullLog
+            guard !Task.isCancelled else { return }
+            if let url {
+                NSWorkspace.shared.open(url)
+            } else {
+                logAvailable = false
+            }
+        }
     }
 
     private var header: some View {
@@ -91,10 +110,9 @@ package struct StartupRecoveryView: View {
     @ViewBuilder private func logControls(stacked: Bool) -> some View {
         Text("Startup log").font(Typography.font(.emphasis, weight: .semibold)).fixedSize()
         if !stacked { Spacer(minLength: Spacing.md) }
-        if snapshot.fullLog != nil {
-            Button("Open Full Log") {
-                if let url = snapshot.fullLog { NSWorkspace.shared.open(url) }
-            }
+        if logAvailable {
+            Button("Open Full Log") { openingLog = true }
+                .disabled(openingLog)
         }
         Button("Report Bug") { reviewing = true }
     }

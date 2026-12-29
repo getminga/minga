@@ -13,7 +13,8 @@ struct StartupReportTests {
 
     private func draft(_ lines: [String], reason: String = "Exit 1") -> String {
         let output = StartupOutput(environment: [:])
-        for line in lines { output.append(line) }
+        var stream = CoreOutputLines(startup: output)
+        for line in lines { stream.consume(Data((line + "\n").utf8)) { _ in } }
         return report.draft(reason: reason, output: output.snapshot, version: "2.3", build: "41", system: "26.2")
     }
 
@@ -34,11 +35,43 @@ struct StartupReportTests {
         guard case .ready = report.review(text) else { Issue.record("Sanitized draft should be usable"); return }
     }
 
-    @Test("a clipped protocol preview cannot disclose the prefix of an unlabelled credential")
-    func clippedPreview() {
-        let text = draft([], reason: "Not a frame. The output began: \"synthetic-environ…\"")
+    @Test("short reads and clipped previews both omit unlabelled credential fragments", arguments: ["synthetic-environ", "synthetic-environ…"])
+    func clippedPreview(_ fragment: String) {
+        let text = draft([], reason: "Not a frame. The output began: \"\(fragment)\"")
         #expect(text.contains("Not a frame."))
         #expect(!text.contains("synthetic-environ"))
+    }
+
+    @Test("saved provider fields are private even when the key has no distinctive prefix",
+          arguments: ["anthropic", "openai", "google", "openrouter", "groq", "mistral", "deepseek"])
+    func provider(_ name: String) {
+        let field = "\"\(name)\": \"synthetic-bare-canary\""
+        let text = draft(["{\(field)}", "trace.ex:123"])
+        #expect(!text.contains("synthetic-bare-canary"))
+        #expect(text.contains("trace.ex:123"))
+        #expect(report.review("reproduce: " + field) == .credential)
+    }
+
+    @Test("a pending value survives the other stream and eviction of its label", arguments: [1, 1024])
+    func interleaved(_ intervening: Int) {
+        let output = StartupOutput(environment: [:])
+        var stderr = CoreOutputLines(startup: output)
+        var stdout = CoreOutputLines(startup: output)
+        stderr.consume(Data("cookie:\n".utf8)) { _ in }
+        stdout.consume(Data(String(repeating: "ordinary line\n", count: intervening).utf8)) { _ in }
+        stderr.consume(Data("  :synthetic_cookie_canary\n".utf8)) { _ in }
+        stdout.consume(Data("\"mistral\":\n".utf8)) { _ in }
+        stderr.consume(Data("trace.ex:42\n".utf8)) { _ in }
+        stdout.consume(Data("  \"synthetic_provider_canary\"".utf8)) { _ in }
+        stdout.finish { _ in }
+        let local = output.snapshot
+        #expect(local.omittedPrefix == (intervening == 1024))
+        #expect(local.text.contains("synthetic_cookie_canary"))
+        #expect(local.text.contains("synthetic_provider_canary"))
+        let text = report.draft(reason: "Exit", output: local, version: "1", build: "2", system: "3")
+        #expect(!text.contains("canary"))
+        #expect(text.contains("trace.ex:42"))
+        #expect(text.contains("ordinary line"))
     }
 
     @Test("the issue form round trips the reviewed UTF-8 body without query injection")
@@ -89,7 +122,7 @@ struct StartupReportTests {
 @Suite("Native startup output")
 struct StartupOutputTests {
     @Test("only readable files written by the current attempt are offered")
-    func logOwnership() throws {
+    func logOwnership() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -97,34 +130,54 @@ struct StartupOutputTests {
         try "older launch".write(to: file, atomically: true, encoding: .utf8)
         let output = StartupOutput(environment: [:])
         #expect(CoreOutputLog(url: file.appendingPathComponent("invalid")) == nil)
-        #expect(output.snapshot.fullLog == nil)
+        #expect(await output.fullLog == nil)
         let log = try #require(CoreOutputLog(url: file))
-        #expect(output.snapshot.fullLog == nil)
-        try #require(log.append("current"))
-        output.append("current")
-        output.recordWrite(log.destination)
-        #expect(output.snapshot.fullLog == file)
+        #expect(await output.fullLog == nil)
+        log.append("current", recordingIn: output)
+        var redaction = StartupReport.Redaction()
+        output.append("current", redaction: &redaction)
+        #expect(await output.fullLog == file)
         #expect(output.snapshot.text == "current")
         try FileManager.default.setAttributes([.posixPermissions: 0o200], ofItemAtPath: file.path)
-        #expect(output.snapshot.fullLog == nil)
+        #expect(await output.fullLog == nil)
         try FileManager.default.removeItem(at: file)
-        #expect(output.snapshot.fullLog == nil)
+        #expect(await output.fullLog == nil)
         try "unrelated replacement".write(to: file, atomically: true, encoding: .utf8)
-        #expect(output.snapshot.fullLog == nil)
+        #expect(await output.fullLog == nil)
+    }
+
+    @Test("append keeps the attempt record valid but an in-place rewrite invalidates it")
+    func sameInodeRewrite() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let output = StartupOutput(environment: [:])
+        let log = try #require(CoreOutputLog(url: file))
+        log.append("current launch", recordingIn: output)
+        let writer = try FileHandle(forWritingTo: file)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data("another writer\n".utf8))
+        #expect(await output.fullLog == file)
+        try writer.truncate(atOffset: 0)
+        try writer.seek(toOffset: 0)
+        try writer.write(contentsOf: Data(String(repeating: "unrelated content\n", count: 32).utf8))
+        #expect(await output.fullLog == nil)
     }
 
     @Test("a busy child retains only a bounded tail, and a retry never sees that tail")
     func boundedTail() {
         let output = StartupOutput(environment: [:])
-        for n in 0..<2500 { output.append("entry \(n)" + String(repeating: "x", count: 100)) }
+        var redaction = StartupReport.Redaction()
+        for n in 0..<2500 { output.append("entry \(n)" + String(repeating: "x", count: 100), redaction: &redaction) }
         let last = output.snapshot
         #expect(last.omittedPrefix)
         #expect(last.text.utf8.count <= StartupOutput.byteLimit)
         #expect(last.text.contains("entry 2499"))
         #expect(!last.text.contains("entry 0"))
         let retry = StartupOutput(environment: [:])
-        retry.append("new")
-        output.append("late")
+        var next = StartupReport.Redaction()
+        retry.append("new", redaction: &next)
+        output.append("late", redaction: &redaction)
         #expect(retry.snapshot.text == "new")
         #expect(output.snapshot.text.hasSuffix("late"))
     }

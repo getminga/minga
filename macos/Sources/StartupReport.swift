@@ -29,39 +29,41 @@ package struct StartupReport: Sendable {
     private static func hasCredential(_ text: String) -> Bool {
         // Search by suffix rather than walking a provider-name wildcard at
         // every boundary of a potentially very long diagnostic.
-        text.contains(#/(?i)(?:(?:cookie|api[_-]?key|[_-]token|authToken|accessToken|minga[_-]launch[_-]nonce|\bauthorization|\btoken)\b[\\"'`]*\s*(?:=>|=|:|,)|-setcookie\s|\bbearer(?:\s|[\\"']*\s*[:,])|\b(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{8,})/#)
+        text.contains(#/(?i)(?:(?:cookie|api[_-]?key|[_-]token|authToken|accessToken|minga[_-]launch[_-]nonce|\bauthorization|\btoken)\b[\\"'`]*\s*(?:=>|=|:|,)|-setcookie(?:\s|$)|\bbearer(?:\s|$|[\\"']*\s*[:,])|\b(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{8,})/#)
+            // Minga.Agent.Credentials stores bare keys under these provider
+            // names. Recognize the format without loading any credentials.
+            || text.contains(#/(?i)["'](?:anthropic|openai|google|openrouter|groq|mistral|deepseek)\\?["']\s*(?::|=>)/#)
     }
 
-    private func redact(_ text: String, omittedPrefix: Bool = false) -> String {
+    /// One per stream, upstream of the merged, evicting transcript. An
+    /// unrelated message on the other pipe cannot consume a pending value.
+    struct Redaction {
+        private var awaitingValue = false
+
+        mutating func hides(_ line: String, incomplete: Bool = false) -> Bool {
+            let credential = StartupReport.hasCredential(line)
+            guard credential || awaitingValue || incomplete else { return false }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            awaitingValue = trimmed.isEmpty || ((credential || incomplete) &&
+                (trimmed.last.map { "=:>,".contains($0) } == true ||
+                    trimmed.lowercased().hasSuffix("bearer") || trimmed.hasSuffix("-setcookie")))
+            return true
+        }
+    }
+
+    private func redact(_ text: String) -> String {
         var result = text
         for value in values where result.contains(value) {
             result = result.replacingOccurrences(of: value, with: "[redacted]", options: .literal)
         }
-        // The first surviving record can be the continuation of a discarded
-        // assignment, or just the end of a line too large for the capture.
-        var awaitingValue = omittedPrefix
-        return result.components(separatedBy: "\n").map { line in
-            let credential = Self.hasCredential(line)
-            guard awaitingValue || credential else { return line }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            awaitingValue = trimmed.isEmpty || (credential && trimmed.last.map { "=:>,".contains($0) } == true)
-            return "[redacted]"
-        }.joined(separator: "\n")
+        return result
     }
 
     package func draft(reason: String, output: StartupOutput.Snapshot, version: String, build: String, system: String) -> String {
-        // A protocol preview is untrusted child output. Keep its diagnosis
-        // even if the preview has to be suppressed in its entirety.
-        let diagnosis = reason.components(separatedBy: " The output began: ")
-        let failure: String
-        if diagnosis.count > 1 {
-            let preview = diagnosis.dropFirst().joined(separator: " The output began: ")
-            // A bounded preview can already have cut an unlabelled value.
-            let clipped = preview.hasSuffix("…\"")
-            failure = redact(diagnosis[0]) + " The output began: " + (clipped ? "[omitted]" : redact(preview))
-        } else {
-            failure = redact(reason)
-        }
+        // Even a short read can end in the middle of an unlabelled secret.
+        // The raw preview belongs only in the local diagnostic.
+        let diagnosis = EditorCoreLifecycle.reportableReason(reason)
+        let failure = Self.hasCredential(diagnosis) ? "[redacted]" : redact(diagnosis)
         let header = """
         Steps to reproduce:
         1.
@@ -73,7 +75,7 @@ package struct StartupReport: Sendable {
 
         """
         let marker = "[Earlier output omitted]\n"
-        let log = redact(output.text, omittedPrefix: output.omittedPrefix)
+        let log = redact(output.shareableText)
         if !output.omittedPrefix, Self.fits(header + log) { return header + log }
 
         // Redact before taking a suffix. Spend only the remaining encoded bytes,
