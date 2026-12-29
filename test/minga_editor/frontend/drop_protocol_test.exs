@@ -214,6 +214,62 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
       assert editor_status.queue == [:redacted, :other]
       assert editor_status.reason == :redacted
 
+      read_msg =
+        {:composer_images_read, %{paths: ["shot.png"]}, [{"shot.png", {:ok, %{bytes: @png}}}]}
+
+      read_status =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: read_msg,
+          queue: [read_msg, :other],
+          reason: :boom
+        })
+
+      assert read_status.state == :redacted
+      assert read_status.message == :attachment_picker
+      assert read_status.queue == [:redacted, :other]
+      assert read_status.reason == :redacted
+
+      secret_bytes = "SUPER-SECRET-IMAGE-PIXELS"
+      held = {%{paths: ["shot.png"]}, [{"shot.png", {:ok, %{bytes: secret_bytes}}}]}
+      panel = %MingaEditor.Agent.UIState.Panel{held_image_attaches: [held]}
+
+      refute inspect(panel) =~ secret_bytes
+      refute inspect(panel) =~ "held_image_attaches"
+
+      editor_with_held = %MingaEditor.State{
+        workspace: %MingaEditor.Session.State{
+          agent_ui: %MingaEditor.Agent.UIState{panel: panel}
+        }
+      }
+
+      held_status =
+        MingaEditor.format_status(%{
+          state: editor_with_held,
+          message: :unrelated,
+          reason: :boom
+        })
+
+      assert held_status.state == :redacted
+      assert held_status.message == :attachment_picker
+      assert held_status.reason == :redacted
+
+      bg_with_held = %MingaEditor.State{
+        workspace: %MingaEditor.Session.State{},
+        conversations: %{"conv-1" => %{ui: %MingaEditor.Agent.UIState{panel: panel}}}
+      }
+
+      bg_held_status =
+        MingaEditor.format_status(%{
+          state: bg_with_held,
+          message: :unrelated,
+          reason: :boom
+        })
+
+      assert bg_held_status.state == :redacted
+      assert bg_held_status.message == :attachment_picker
+      assert bg_held_status.reason == :redacted
+
       ordered = %MingaEditor.Input.Ordered{
         queue: :queue.in({decoded_event, :stream, 0}, :queue.new())
       }

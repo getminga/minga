@@ -75,6 +75,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
           credential_readiness: Credentials.readiness()
         }
 
+  @derive {Inspect, except: [:held_image_attaches]}
   defstruct visible: false,
             scroll: %Scroll{},
             prompt_buffer: nil,

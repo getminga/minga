@@ -13,6 +13,7 @@ defmodule MingaEditor.Commands.Launchpad do
   alias MingaEditor.Commands.AgentSession
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.EffectScheduler
+  alias MingaAgent.ImageInput
   alias MingaEditor.Effects.HomeImageDrop
   alias MingaEditor.Frontend
   alias MingaEditor.Handlers.BufferRegistry
@@ -240,7 +241,8 @@ defmodule MingaEditor.Commands.Launchpad do
       offer,
       drop_id,
       length(paths),
-      HomeImageDrop.request(offer, drop_id, paths)
+      HomeImageDrop.request(offer, drop_id, paths),
+      :files
     )
   end
 
@@ -252,12 +254,22 @@ defmodule MingaEditor.Commands.Launchpad do
           MingaEditor.Frontend.Protocol.GUI.dropped_image_data()
         ) :: state()
   def drop_composer_image_data(state, offer, drop_id, image_data) do
+    display_name =
+      ImageInput.raw_display_name(
+        image_data.suggested_name,
+        image_data.media_type,
+        image_data.data
+      )
+
+    provenance = {:data, display_name, image_data.source_label}
+
     schedule_composer_image_drop(
       state,
       offer,
       drop_id,
       1,
-      HomeImageDrop.request_data(offer, drop_id, image_data)
+      HomeImageDrop.request_data(offer, drop_id, image_data),
+      provenance
     )
   end
 
@@ -266,9 +278,10 @@ defmodule MingaEditor.Commands.Launchpad do
           non_neg_integer(),
           non_neg_integer(),
           pos_integer(),
-          MingaEditor.Effect.Request.t()
+          MingaEditor.Effect.Request.t(),
+          HomeImageDrop.provenance()
         ) :: state()
-  defp schedule_composer_image_drop(state, offer, drop_id, count, request) do
+  defp schedule_composer_image_drop(state, offer, drop_id, count, request, provenance) do
     if EmptyStateBuilder.home_actionable?(state) do
       home = state.workspace.launchpad
 
@@ -279,73 +292,161 @@ defmodule MingaEditor.Commands.Launchpad do
         put_home(state, pending)
       else
         {:error, message} when is_binary(message) ->
+          notice = home_drop_notice(message, provenance)
+          log_home_data_refusal(provenance, notice)
+
           state
           |> cancel_composer_image(offer, drop_id)
-          |> answer_image_drop(drop_id, :refused, message)
+          |> answer_image_drop(drop_id, :refused, notice)
 
         {:error, _reason} ->
+          notice = "The dropped images could not be read."
+          log_home_data_refusal(provenance, notice)
+
           state
           |> cancel_composer_image(offer, drop_id)
-          |> answer_image_drop(drop_id, :refused, "The dropped images could not be read.")
+          |> answer_image_drop(drop_id, :refused, notice)
       end
     else
-      state |> cancel_composer_image(offer, drop_id) |> refuse_stale_drop(drop_id)
+      state |> cancel_composer_image(offer, drop_id) |> refuse_stale_drop(drop_id, provenance)
     end
   end
 
-  @doc "Settles a file read and acknowledges the drop after taking ownership of its bytes."
+  @doc "Settles a file read or raw-data check and acknowledges the drop after taking ownership of its bytes."
   @spec composer_images_read(
           state(),
           non_neg_integer(),
           non_neg_integer(),
-          HomeImageDrop.result()
+          HomeImageDrop.result(),
+          HomeImageDrop.provenance()
         ) ::
           state()
+  def composer_images_read(state, offer, drop_id, result, provenance \\ :files)
+
   def composer_images_read(
         %{workspace: %{launchpad: %Launchpad{} = home}} = state,
         offer,
         drop_id,
-        result
+        result,
+        provenance
       ) do
     images =
       case result do
         {:ok, images} -> images
-        {:error, _message} -> []
+        {:error, _reason} -> []
       end
 
     case Launchpad.finish_composer_image_drop(home, offer, images) do
       {:ok, updated} ->
-        report_image_drop(put_home(state, updated), drop_id, result)
-
-      {:refused, updated} ->
-        answer_image_drop(
+        report_image_drop(
           put_home(state, updated),
           drop_id,
-          :refused,
-          "The Home draft has too many images."
+          result,
+          provenance,
+          length(updated.composer_images)
         )
 
+      {:refused, updated} ->
+        notice = "The Home draft has too many images."
+        log_home_data_refusal(provenance, notice)
+        answer_image_drop(put_home(state, updated), drop_id, :refused, notice)
+
       :stale ->
-        refuse_stale_drop(state, drop_id)
+        refuse_stale_drop(state, drop_id, provenance)
     end
   end
 
-  def composer_images_read(state, _offer, drop_id, _result), do: refuse_stale_drop(state, drop_id)
+  def composer_images_read(state, _offer, drop_id, _result, provenance),
+    do: refuse_stale_drop(state, drop_id, provenance)
 
-  @spec refuse_stale_drop(state(), non_neg_integer()) :: state()
-  defp refuse_stale_drop(state, drop_id),
+  @spec refuse_stale_drop(state(), non_neg_integer(), HomeImageDrop.provenance()) :: state()
+  defp refuse_stale_drop(state, drop_id, {:data, _display_name, _source_label} = provenance) do
+    notice = "The Home draft changed. Drop the image again."
+    log_home_data_refusal(provenance, notice)
+    answer_image_drop(state, drop_id, :refused, notice)
+  end
+
+  defp refuse_stale_drop(state, drop_id, :files),
     do:
       answer_image_drop(state, drop_id, :refused, "The Home draft changed. Drop the files again.")
 
-  @spec report_image_drop(state(), non_neg_integer(), HomeImageDrop.result()) :: state()
-  defp report_image_drop(state, drop_id, {:ok, [image]}),
+  @spec report_image_drop(
+          state(),
+          non_neg_integer(),
+          HomeImageDrop.result(),
+          HomeImageDrop.provenance(),
+          non_neg_integer()
+        ) :: state()
+  defp report_image_drop(
+         state,
+         drop_id,
+         {:ok, [image]},
+         {:data, _display_name, source_label},
+         number
+       ) do
+    provenance_name = ImageInput.raw_provenance_name(image.path, source_label)
+
+    Minga.Log.message(
+      :info,
+      :agent,
+      "Attached #{provenance_name} as Image #{number} · #{ImageInput.format_name(image.media_type)} · #{ImageInput.format_size(image.byte_size)}"
+    )
+
+    answer_image_drop(state, drop_id, :attached, "Attached #{Path.basename(image.path)}")
+  end
+
+  defp report_image_drop(state, drop_id, {:ok, [image]}, :files, _count),
     do: answer_image_drop(state, drop_id, :attached, "Attached #{Path.basename(image.path)}")
 
-  defp report_image_drop(state, drop_id, {:ok, images}),
+  defp report_image_drop(state, drop_id, {:ok, images}, _provenance, _count),
     do: answer_image_drop(state, drop_id, :attached, "Attached #{length(images)} images")
 
-  defp report_image_drop(state, drop_id, {:error, message}),
-    do: answer_image_drop(state, drop_id, :refused, message)
+  defp report_image_drop(
+         state,
+         drop_id,
+         {:error, {:refusal, reason}},
+         {:data, display_name, source_label},
+         _count
+       ) do
+    provenance_name = ImageInput.raw_provenance_name(display_name, source_label)
+    Minga.Log.message(:warning, :agent, ImageInput.refusal_message(provenance_name, reason))
+    answer_image_drop(state, drop_id, :refused, ImageInput.refusal_message(display_name, reason))
+  end
+
+  defp report_image_drop(state, drop_id, {:error, {:refusal, reason}}, :files, _count),
+    do:
+      answer_image_drop(
+        state,
+        drop_id,
+        :refused,
+        ImageInput.refusal_message("the dropped file", reason)
+      )
+
+  defp report_image_drop(state, drop_id, {:error, message}, provenance, _count)
+       when is_binary(message) do
+    log_home_data_refusal(provenance, message)
+    answer_image_drop(state, drop_id, :refused, message)
+  end
+
+  @spec home_drop_notice(String.t(), HomeImageDrop.provenance()) :: String.t()
+  defp home_drop_notice("The Home draft changed. Drop the files again.", {:data, _, _}),
+    do: "The Home draft changed. Drop the image again."
+
+  defp home_drop_notice(message, _provenance), do: message
+
+  @spec log_home_data_refusal(HomeImageDrop.provenance(), String.t()) :: :ok
+  defp log_home_data_refusal({:data, display_name, source_label}, reason) do
+    provenance_name = ImageInput.raw_provenance_name(display_name, source_label)
+    why = format_home_reason(reason)
+    Minga.Log.message(:warning, :agent, "Not attached: #{provenance_name}, because #{why}")
+  end
+
+  defp log_home_data_refusal(:files, _reason), do: :ok
+
+  @spec format_home_reason(String.t()) :: String.t()
+  defp format_home_reason("The " <> rest), do: "the " <> String.trim_trailing(rest, ".")
+  defp format_home_reason("Wait " <> rest), do: "wait " <> String.trim_trailing(rest, ".")
+  defp format_home_reason(reason), do: String.trim_trailing(reason, ".")
 
   @spec answer_image_drop(state(), non_neg_integer(), :attached | :refused, String.t()) :: state()
   defp answer_image_drop(state, drop_id, outcome, message) do

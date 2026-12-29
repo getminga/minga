@@ -8,6 +8,7 @@ defmodule MingaAgent.ImageInput do
   """
 
   @max_bytes 5 * 1024 * 1024
+  @max_label_bytes 255
   # The native reader exits independently after three seconds.
   @read_timeout_ms 3_250
 
@@ -83,23 +84,28 @@ defmodule MingaAgent.ImageInput do
   @spec from_bytes(binary(), keyword()) :: {:ok, image()} | {:error, refusal()}
   def from_bytes(bytes, opts \\ []) when is_binary(bytes) and is_list(opts) do
     suggested_name = Keyword.get(opts, :suggested_name, "")
-    advisory_media_type = Keyword.get(opts, :media_type, "")
 
     if byte_size(bytes) > @max_bytes do
       {:error, {:too_large, byte_size(bytes)}}
     else
       with {:ok, media_type} <- sniffed(bytes) do
-        name = raw_display_name(suggested_name, advisory_media_type, bytes)
-
         {:ok,
          %{
-           path: name,
+           path: resolved_name(suggested_name, media_type),
            bytes: bytes,
            media_type: media_type,
            byte_size: byte_size(bytes),
            sha256: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
          }}
       end
+    end
+  end
+
+  @spec resolved_name(String.t(), String.t()) :: String.t()
+  defp resolved_name(suggested_name, media_type) do
+    case clean_suggested_name(suggested_name) do
+      "" -> default_filename(media_type)
+      cleaned -> cleaned
     end
   end
 
@@ -146,7 +152,10 @@ defmodule MingaAgent.ImageInput do
   @spec raw_provenance_name(String.t(), String.t()) :: String.t()
   def raw_provenance_name(display_name, source_label)
       when is_binary(display_name) and is_binary(source_label) do
-    case strip_control_chars(source_label) do
+    case source_label
+         |> strip_control_chars()
+         |> truncate_utf8_bytes(@max_label_bytes)
+         |> String.trim_trailing() do
       "" -> "#{display_name} (dropped image data)"
       label -> "#{display_name} from #{label}"
     end
@@ -227,11 +236,13 @@ defmodule MingaAgent.ImageInput do
     segment =
       name
       |> strip_control_chars()
-      |> String.split(["/", "\\"])
-      |> List.last("")
+      |> String.replace("\\", "/")
+      |> Path.basename()
       |> String.trim()
+      |> truncate_utf8_bytes(@max_label_bytes)
+      |> String.trim_trailing()
 
-    if segment in ["", ".", ".."], do: "", else: segment
+    if segment in ["", ".", "..", "/"], do: "", else: segment
   end
 
   @spec strip_control_chars(String.t()) :: String.t()
@@ -239,6 +250,24 @@ defmodule MingaAgent.ImageInput do
     text
     |> String.replace(~r/[\x00-\x1F\x7F]/u, "")
     |> String.trim()
+  end
+
+  @spec truncate_utf8_bytes(String.t(), non_neg_integer()) :: String.t()
+  defp truncate_utf8_bytes(text, max_bytes) when byte_size(text) <= max_bytes, do: text
+
+  defp truncate_utf8_bytes(text, max_bytes) do
+    text
+    |> String.graphemes()
+    |> Enum.reduce_while({[], 0}, fn grapheme, {acc, bytes} ->
+      next_bytes = bytes + byte_size(grapheme)
+
+      if next_bytes <= max_bytes,
+        do: {:cont, {[grapheme | acc], next_bytes}},
+        else: {:halt, {acc, bytes}}
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
   end
 
   @spec extension(String.t()) :: String.t()

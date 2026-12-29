@@ -178,6 +178,28 @@ defmodule MingaAgent.ImageInputTest do
       assert ImageInput.raw_provenance_name("image.png", "   \r\n ") ==
                "image.png (dropped image data)"
     end
+
+    test "caps oversized suggested_name and source_label to 255 valid UTF-8 bytes" do
+      long_ascii = String.duplicate("a", 300) <> ".png"
+      capped_ascii = ImageInput.raw_display_name(long_ascii, "image/png", @png)
+      assert byte_size(capped_ascii) == 255
+      assert String.valid?(capped_ascii)
+
+      {:ok, image} = ImageInput.from_bytes(@png, suggested_name: long_ascii)
+      assert image.path == capped_ascii
+
+      long_utf8 = String.duplicate("é", 200)
+      capped_utf8 = ImageInput.raw_display_name(long_utf8, "image/png", @png)
+      assert byte_size(capped_utf8) == 254
+      assert String.valid?(capped_utf8)
+
+      long_source = String.duplicate("🔥", 100)
+      provenance = ImageInput.raw_provenance_name("image.png", long_source)
+      assert String.starts_with?(provenance, "image.png from ")
+      source_part = String.replace_prefix(provenance, "image.png from ", "")
+      assert byte_size(source_part) == 252
+      assert String.valid?(source_part)
+    end
   end
 
   test "words refusals the way the composer shows them" do

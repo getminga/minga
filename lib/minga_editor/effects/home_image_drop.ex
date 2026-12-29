@@ -13,12 +13,15 @@ defmodule MingaEditor.Effects.HomeImageDrop do
   defstruct @enforce_keys
 
   @type source :: {:paths, [String.t(), ...]} | {:data, ProtocolGUI.dropped_image_data()}
+  @type provenance :: :files | {:data, display_name :: String.t(), source_label :: String.t()}
   @type t :: %__MODULE__{
           offer: non_neg_integer(),
           drop_id: non_neg_integer(),
           source: source()
         }
-  @type result :: {:ok, [ImageInput.image(), ...]} | {:error, String.t()}
+  @type result ::
+          {:ok, [ImageInput.image(), ...]}
+          | {:error, String.t() | {:refusal, ImageInput.refusal()}}
 
   @doc "Builds a read request for file paths dropped on the admitted offer."
   @spec request(non_neg_integer(), non_neg_integer(), [String.t(), ...]) :: Request.t()
@@ -46,8 +49,26 @@ defmodule MingaEditor.Effects.HomeImageDrop do
     )
   end
 
+  @doc "Returns provenance metadata for `*Messages*` logging when the drop settles."
+  @spec provenance(t()) :: provenance()
+  def provenance(%__MODULE__{source: {:paths, _paths}}), do: :files
+
+  def provenance(%__MODULE__{
+        source:
+          {:data,
+           %{
+             media_type: media_type,
+             suggested_name: suggested_name,
+             source_label: source_label,
+             data: data
+           }}
+      }) do
+    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+    {:data, display_name, source_label}
+  end
+
   @impl true
-  @spec run(t()) :: result() | {:error, {:refused, String.t(), String.t()}}
+  @spec run(t()) :: result()
   def run(%__MODULE__{source: {:paths, [_ | _] = paths}}) do
     paths
     |> Enum.reduce_while({:ok, []}, fn path, {:ok, images} ->
@@ -71,22 +92,12 @@ defmodule MingaEditor.Effects.HomeImageDrop do
            %{
              media_type: media_type,
              suggested_name: suggested_name,
-             source_label: source_label,
              data: data
            }}
       }) do
-    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
-
     case ImageInput.from_bytes(data, suggested_name: suggested_name, media_type: media_type) do
-      {:ok, image} ->
-        {:ok, [image]}
-
-      {:error, reason} ->
-        provenance = ImageInput.raw_provenance_name(display_name, source_label)
-
-        {:error,
-         {:refused, ImageInput.refusal_message(display_name, reason),
-          ImageInput.refusal_message(provenance, reason)}}
+      {:ok, image} -> {:ok, [image]}
+      {:error, reason} -> {:error, {:refusal, reason}}
     end
   end
 
@@ -96,24 +107,36 @@ defmodule MingaEditor.Effects.HomeImageDrop do
         state,
         %Outcome{request: %Request{effect: %__MODULE__{} = effect}, value: value} = outcome
       ) do
+    prov = provenance(effect)
+
     case value do
       {:completed, images} ->
-        {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, {:ok, images}),
+        {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, {:ok, images}, prov),
          outcome}
 
-      {:failed, {:refused, notice, log_line}} ->
-        Minga.Log.message(:warning, :agent, log_line)
-
-        {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, {:error, notice}),
-         outcome}
+      {:failed, {:refusal, reason}} ->
+        {Launchpad.composer_images_read(
+           state,
+           effect.offer,
+           effect.drop_id,
+           {:error, {:refusal, reason}},
+           prov
+         ), outcome}
 
       {:failed, reason} when is_binary(reason) ->
-        {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, {:error, reason}),
-         outcome}
+        {Launchpad.composer_images_read(
+           state,
+           effect.offer,
+           effect.drop_id,
+           {:error, reason},
+           prov
+         ), outcome}
 
       {status, _} when status in [:failed, :canceled] ->
         result = {:error, "The dropped images could not be read."}
-        {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, result), outcome}
+
+        {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, result, prov),
+         outcome}
 
       _lifecycle ->
         {state, outcome}
