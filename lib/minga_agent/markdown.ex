@@ -76,6 +76,9 @@ defmodule MingaAgent.Markdown do
   @typedoc "Extracted code block with language and content."
   @type code_block :: %{language: String.t(), content: String.t()}
 
+  @typedoc "Column alignment for a GFM pipe table."
+  @type table_alignment :: :none | :left | :center | :right
+
   @typep prose_block ::
            %{
              kind: :paragraph,
@@ -96,6 +99,12 @@ defmodule MingaAgent.Markdown do
            | %{
                kind: :blockquote,
                lines: [String.t()]
+             }
+           | %{
+               kind: :table,
+               alignments: [table_alignment()],
+               header: [String.t()],
+               rows: [[String.t()]]
              }
            | %{kind: :rule}
            | %{kind: :spacer, height: pos_integer()}
@@ -168,8 +177,15 @@ defmodule MingaAgent.Markdown do
         parse_block_lines(rest, blocks, {:prose, [], false}, code_count + 1)
 
       :paragraph ->
-        continuation? = continuation? and indent_width(line) >= 2
-        parse_block_lines(rest, acc, {:prose, [line | paragraph], continuation?}, code_count)
+        case parse_table(line, rest) do
+          {:ok, table_block, remaining} ->
+            blocks = [table_block | finish_paragraph(acc, paragraph)]
+            parse_block_lines(remaining, blocks, {:prose, [], false}, code_count)
+
+          :not_table ->
+            continuation? = continuation? and indent_width(line) >= 2
+            parse_block_lines(rest, acc, {:prose, [line | paragraph], continuation?}, code_count)
+        end
 
       %{kind: kind} = block ->
         blocks = [block | finish_paragraph(acc, paragraph)]
@@ -330,6 +346,199 @@ defmodule MingaAgent.Markdown do
       text: text
     }
   end
+
+  @max_table_columns 64
+
+  @spec parse_table(String.t(), [String.t()]) :: {:ok, prose_block(), [String.t()]} | :not_table
+  defp parse_table(header_line, [delim_line | rest]) do
+    if has_unescaped_pipe?(header_line) and has_unescaped_pipe?(delim_line) do
+      parse_table_with_delimiter(header_line, delim_line, rest)
+    else
+      :not_table
+    end
+  end
+
+  defp parse_table(_header_line, []), do: :not_table
+
+  @spec parse_table_with_delimiter(String.t(), String.t(), [String.t()]) ::
+          {:ok, prose_block(), [String.t()]} | :not_table
+  defp parse_table_with_delimiter(header_line, delim_line, rest) do
+    case parse_table_delimiter(delim_line) do
+      {:ok, alignments} ->
+        header_cells = split_table_row(header_line)
+        col_count = length(alignments)
+
+        if length(header_cells) == col_count do
+          {rows, remaining} = collect_table_rows(rest, col_count, [])
+
+          {:ok, %{kind: :table, alignments: alignments, header: header_cells, rows: rows},
+           remaining}
+        else
+          :not_table
+        end
+
+      :error ->
+        :not_table
+    end
+  end
+
+  @spec collect_table_rows([String.t()], pos_integer(), [[String.t()]]) ::
+          {[[String.t()]], [String.t()]}
+  defp collect_table_rows([], _col_count, acc), do: {Enum.reverse(acc), []}
+
+  defp collect_table_rows([line | rest] = remaining, col_count, acc) do
+    trimmed = String.trim(line)
+
+    if table_body_row?(line, trimmed) do
+      row = line |> split_table_row() |> normalize_table_row(col_count)
+      collect_table_rows(rest, col_count, [row | acc])
+    else
+      {Enum.reverse(acc), remaining}
+    end
+  end
+
+  @spec table_body_row?(String.t(), String.t()) :: boolean()
+  defp table_body_row?(_line, ""), do: false
+
+  defp table_body_row?(line, trimmed) do
+    block_line_kind(line, trimmed, false) == :paragraph and has_unescaped_pipe?(line)
+  end
+
+  @spec parse_table_delimiter(String.t()) :: {:ok, [table_alignment()]} | :error
+  defp parse_table_delimiter(line) do
+    cells = split_table_row(line)
+    col_count = length(cells)
+
+    if col_count >= 1 and col_count <= @max_table_columns do
+      parse_delimiter_cells(cells, [])
+    else
+      :error
+    end
+  end
+
+  @spec parse_delimiter_cells([String.t()], [table_alignment()]) ::
+          {:ok, [table_alignment()]} | :error
+  defp parse_delimiter_cells([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp parse_delimiter_cells([cell | rest], acc) do
+    case parse_delimiter_cell(cell) do
+      {:ok, alignment} -> parse_delimiter_cells(rest, [alignment | acc])
+      :error -> :error
+    end
+  end
+
+  @spec parse_delimiter_cell(String.t()) :: {:ok, table_alignment()} | :error
+  defp parse_delimiter_cell(cell) do
+    if Regex.match?(~r/^:?-{1,}:?$/, cell) do
+      left? = String.starts_with?(cell, ":")
+      right? = String.ends_with?(cell, ":")
+
+      alignment =
+        cond do
+          left? and right? -> :center
+          left? -> :left
+          right? -> :right
+          true -> :none
+        end
+
+      {:ok, alignment}
+    else
+      :error
+    end
+  end
+
+  @spec normalize_table_row([String.t()], pos_integer()) :: [String.t()]
+  defp normalize_table_row(cells, col_count) do
+    len = length(cells)
+
+    cond do
+      len == col_count -> cells
+      len > col_count -> Enum.take(cells, col_count)
+      true -> cells ++ List.duplicate("", col_count - len)
+    end
+  end
+
+  @spec has_unescaped_pipe?(String.t()) :: boolean()
+  defp has_unescaped_pipe?(line), do: scan_unescaped_pipe(line, 0)
+
+  @spec scan_unescaped_pipe(binary(), non_neg_integer()) :: boolean()
+  defp scan_unescaped_pipe(<<>>, _slashes), do: false
+
+  defp scan_unescaped_pipe(<<?\\, rest::binary>>, slashes),
+    do: scan_unescaped_pipe(rest, slashes + 1)
+
+  defp scan_unescaped_pipe(<<?|, rest::binary>>, slashes) do
+    if rem(slashes, 2) == 0, do: true, else: scan_unescaped_pipe(rest, 0)
+  end
+
+  defp scan_unescaped_pipe(<<_, rest::binary>>, _slashes), do: scan_unescaped_pipe(rest, 0)
+
+  # Splits a GFM table row on unescaped `|` characters, drops outer empty boundary cells
+  # created by leading/trailing pipes, trims each cell, and unescapes `\|` to `|`.
+  @spec split_table_row(String.t()) :: [String.t()]
+  defp split_table_row(line) do
+    trimmed = String.trim(line)
+
+    trimmed
+    |> split_row_bytes(0, [], [])
+    |> drop_outer_pipe_cell(ends_with_unescaped_pipe?(trimmed))
+    |> Enum.reverse()
+    |> drop_outer_pipe_cell(starts_with_unescaped_pipe?(trimmed))
+    |> Enum.map(&String.trim/1)
+  end
+
+  @spec split_row_bytes(binary(), non_neg_integer(), iodata(), [String.t()]) :: [String.t()]
+  defp split_row_bytes(<<>>, _slashes, current, acc) do
+    [current |> Enum.reverse() |> IO.iodata_to_binary() | acc]
+  end
+
+  defp split_row_bytes(<<?\\, ?|, rest::binary>>, slashes, current, acc)
+       when rem(slashes, 2) == 0 do
+    # Odd backslash count overall (this backslash escapes the pipe): drop the escaping backslash.
+    split_row_bytes(rest, 0, ["|" | current], acc)
+  end
+
+  defp split_row_bytes(<<?\\, rest::binary>>, slashes, current, acc) do
+    split_row_bytes(rest, slashes + 1, ["\\" | current], acc)
+  end
+
+  defp split_row_bytes(<<?|, rest::binary>>, _slashes, current, acc) do
+    cell = current |> Enum.reverse() |> IO.iodata_to_binary()
+    split_row_bytes(rest, 0, [], [cell | acc])
+  end
+
+  defp split_row_bytes(<<byte, rest::binary>>, _slashes, current, acc) do
+    split_row_bytes(rest, 0, [<<byte>> | current], acc)
+  end
+
+  @spec starts_with_unescaped_pipe?(String.t()) :: boolean()
+  defp starts_with_unescaped_pipe?("|" <> _), do: true
+  defp starts_with_unescaped_pipe?(_), do: false
+
+  @spec ends_with_unescaped_pipe?(String.t()) :: boolean()
+  defp ends_with_unescaped_pipe?(trimmed) do
+    size = byte_size(trimmed)
+    size > 0 and :binary.at(trimmed, size - 1) == ?| and even_trailing_slashes?(trimmed, size - 1)
+  end
+
+  @spec even_trailing_slashes?(binary(), non_neg_integer()) :: boolean()
+  defp even_trailing_slashes?(bin, pos), do: rem(count_preceding_slashes(bin, pos, 0), 2) == 0
+
+  @spec count_preceding_slashes(binary(), non_neg_integer(), non_neg_integer()) ::
+          non_neg_integer()
+  defp count_preceding_slashes(_bin, 0, count), do: count
+
+  defp count_preceding_slashes(bin, pos, count) do
+    if :binary.at(bin, pos - 1) == ?\\ do
+      count_preceding_slashes(bin, pos - 1, count + 1)
+    else
+      count
+    end
+  end
+
+  @spec drop_outer_pipe_cell([String.t()], boolean()) :: [String.t()]
+  defp drop_outer_pipe_cell(["" | rest], true), do: rest
+  defp drop_outer_pipe_cell(cells, _), do: cells
 
   @spec fence_line?(String.t()) :: boolean()
   defp fence_line?(line), do: String.starts_with?(String.trim_leading(line), "```")

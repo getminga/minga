@@ -815,4 +815,126 @@ defmodule MingaAgent.MarkdownTest do
       end
     end
   end
+
+  describe "parse_blocks/1 tables" do
+    test "parses a GFM pipe table from ticket #6513" do
+      text = """
+      | Situation | What to show |
+      | --- | --- |
+      | Local | Show **bold** and `inline code`. |
+      | Remote | Show the host. |
+      """
+
+      blocks = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+
+      assert [
+               %{
+                 kind: :table,
+                 alignments: [:none, :none],
+                 header: ["Situation", "What to show"],
+                 rows: [
+                   ["Local", "Show **bold** and `inline code`."],
+                   ["Remote", "Show the host."]
+                 ]
+               }
+             ] = blocks
+    end
+
+    test "parses column alignments and header-only tables" do
+      text = """
+      | A | B | C | D |
+      | --- | :--- | :---: | ---: |
+      """
+
+      assert [
+               %{
+                 kind: :table,
+                 alignments: [:none, :left, :center, :right],
+                 header: ["A", "B", "C", "D"],
+                 rows: []
+               }
+             ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+    end
+
+    test "unescapes escaped pipes while preserving escaped backslashes" do
+      text = ~S"""
+      | Expr | Result |
+      | --- | --- |
+      | `a \| b` | ok |
+      | path\\ | done |
+      | `x \\\| y` | `\|` |
+      """
+
+      assert [
+               %{
+                 kind: :table,
+                 header: ["Expr", "Result"],
+                 rows: [
+                   ["`a | b`", "ok"],
+                   ["path\\\\", "done"],
+                   ["`x \\\\| y`", "`|`"]
+                 ]
+               }
+             ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+    end
+
+    test "normalizes ragged body rows and handles tables without outer pipes" do
+      text = """
+      Col1 | Col2 | Col3
+      :--- | :---: | ---:
+      | a |
+      b | c | d | extra
+      """
+
+      assert [
+               %{
+                 kind: :table,
+                 alignments: [:left, :center, :right],
+                 header: ["Col1", "Col2", "Col3"],
+                 rows: [
+                   ["a", "", ""],
+                   ["b", "c", "d"]
+                 ]
+               }
+             ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+    end
+
+    test "interrupts a preceding paragraph and stops before plain prose or other blocks" do
+      text = """
+      Intro line
+      | A | B |
+      | --- | --- |
+      | 1 | 2 |
+      Trailing note without pipes
+      """
+
+      blocks = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+
+      assert [
+               %{kind: :paragraph, lines: ["Intro line"]},
+               %{kind: :table, header: ["A", "B"], rows: [["1", "2"]]},
+               %{kind: :paragraph, lines: ["Trailing note without pipes"]}
+             ] = blocks
+    end
+
+    test "keeps invalid pipe lines, mismatched counts, rules, and >64 columns as paragraphs" do
+      assert [%{kind: :paragraph, lines: ["| a | b |", "| c | d |"]}] =
+               Markdown.parse_blocks("| a | b |\n| c | d |")
+
+      assert [%{kind: :paragraph, lines: ["| a | b |", "| --- |"]}] =
+               Markdown.parse_blocks("| a | b |\n| --- |")
+
+      assert [%{kind: :paragraph, lines: ["Title"]}, %{kind: :rule}] =
+               Markdown.parse_blocks("Title\n---")
+
+      assert [%{kind: :paragraph, lines: ["| A |"]}, %{kind: :rule}] =
+               Markdown.parse_blocks("| A |\n---")
+
+      header_65 = "| " <> Enum.map_join(1..65, " | ", &"C#{&1}") <> " |"
+      delim_65 = "| " <> Enum.map_join(1..65, " | ", fn _ -> "---" end) <> " |"
+
+      assert [%{kind: :paragraph, lines: [^header_65, ^delim_65]}] =
+               Markdown.parse_blocks(header_65 <> "\n" <> delim_65)
+    end
+  end
 end

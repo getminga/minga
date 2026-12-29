@@ -1187,3 +1187,107 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
         minga_core_free(session.handle);
     }
 }
+
+#[test]
+fn markdown_table_block_reads_alignments_header_and_body_cells() {
+    let mut body = vec![0x0A, 0, 1];
+    write_u32(&mut body, 42);
+    body.extend_from_slice(&[0x08, 0, 2, 1, 3]); // 2 cols: left, right
+    // Header cells
+    write_u16(&mut body, 1);
+    styled_run(&mut body, b"Situation", 0, 0, 0x01, None);
+    write_u16(&mut body, 1);
+    styled_run(&mut body, b"Action", 0, 0, 0x01, None);
+    // 1 body row
+    write_u16(&mut body, 1);
+    write_u16(&mut body, 1);
+    styled_run(&mut body, b"Local", 0, 0, 0, None);
+    write_u16(&mut body, 2);
+    styled_run(&mut body, b"mix test", 0x98BE65, 0, 0x10, None);
+    styled_run(
+        &mut body,
+        b"docs",
+        0x61AFEF,
+        0,
+        0x0C,
+        Some(b"https://example.com"),
+    );
+
+    let frame = keyframe_with(
+        1,
+        &transcript_cmd(opcodes::GUI_AGENT_TRANSCRIPT, 1, None, &[(5, body)]),
+    );
+
+    unsafe {
+        let session = Session {
+            handle: minga_core_new(),
+        };
+        assert_eq!(session.feed(&frame), (1, 0));
+        let snapshot = session.conversation();
+        let msg = minga_conversation_snapshot_message(snapshot, MAIN, 0);
+        assert!(!msg.is_null());
+
+        let mut block = MingaTranscriptMarkdownBlock::default();
+        assert!(minga_transcript_message_markdown_block(msg, 0, &mut block));
+        assert_eq!(block.block_id, 42);
+        assert_eq!(block.kind, 0x08);
+        assert_eq!(block.table_column_count, 2);
+        assert_eq!(block.table_row_count, 1);
+
+        let mut align = 0u8;
+        assert!(minga_transcript_message_markdown_table_alignment(
+            msg, 0, 0, &mut align
+        ));
+        assert_eq!(align, 1);
+        assert!(minga_transcript_message_markdown_table_alignment(
+            msg, 0, 1, &mut align
+        ));
+        assert_eq!(align, 3);
+        assert!(!minga_transcript_message_markdown_table_alignment(
+            msg, 0, 2, &mut align
+        ));
+
+        let mut count = 0usize;
+        assert!(minga_transcript_message_markdown_table_cell(
+            msg, 0, true, 0, 0, &mut count
+        ));
+        assert_eq!(count, 1);
+        assert!(!minga_transcript_message_markdown_table_cell(
+            msg, 0, true, 1, 0, &mut count
+        ));
+        assert!(minga_transcript_message_markdown_table_cell(
+            msg, 0, false, 0, 1, &mut count
+        ));
+        assert_eq!(count, 2);
+        assert!(!minga_transcript_message_markdown_table_cell(
+            msg, 0, false, 1, 0, &mut count
+        ));
+
+        let mut out_run = MingaTranscriptRun::default();
+        assert!(minga_transcript_message_markdown_table_cell_run(
+            msg,
+            0,
+            true,
+            0,
+            0,
+            0,
+            &mut out_run
+        ));
+        assert_eq!(text(out_run.text), b"Situation".to_vec());
+        assert!(minga_transcript_message_markdown_table_cell_run(
+            msg,
+            0,
+            false,
+            0,
+            1,
+            1,
+            &mut out_run
+        ));
+        assert_eq!(text(out_run.text), b"docs".to_vec());
+        assert!(out_run.has_url);
+        assert_eq!(text(out_run.url), b"https://example.com".to_vec());
+
+        minga_conversation_snapshot_free(snapshot);
+        minga_core_free(session.handle);
+    }
+}

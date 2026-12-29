@@ -4,7 +4,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use gtk4 as gtk;
 use minga_wire::hand::agent_conversation::{
-    MarkdownBlock, MarkdownContent, RUN_FLAG_LINK, StyledLine, StyledRun,
+    MarkdownBlock, MarkdownContent, RUN_FLAG_LINK, StyledLine, StyledRun, TableAlignment,
 };
 
 use crate::editor::columns::checked_text;
@@ -323,7 +323,8 @@ pub fn markdown_block_top_spacing(
             _,
             MarkdownContent::CodeBlock { .. }
             | MarkdownContent::Blockquote { .. }
-            | MarkdownContent::Rule,
+            | MarkdownContent::Rule
+            | MarkdownContent::Table { .. },
         ) => metrics::spacing::MD as i32,
         _ => metrics::conversation::PARAGRAPH_GAP_PX as i32,
     }
@@ -458,6 +459,11 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock], code_bg: Option<Rgb>) ->
                 lines,
             )
             .upcast(),
+            MarkdownContent::Table {
+                alignments,
+                header,
+                rows,
+            } => render_markdown_table(alignments, header, rows, code_bg).upcast(),
         };
         if top_spacing > 0 {
             widget.set_margin_top(top_spacing);
@@ -467,6 +473,160 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock], code_bg: Option<Rgb>) ->
     }
 
     vbox
+}
+
+fn table_alignment_xalign(alignment: TableAlignment) -> f32 {
+    match alignment {
+        TableAlignment::Center => 0.5,
+        TableAlignment::Right => 1.0,
+        TableAlignment::None | TableAlignment::Left => 0.0,
+    }
+}
+
+fn table_alignment_halign(alignment: TableAlignment) -> gtk::Align {
+    match alignment {
+        TableAlignment::Center => gtk::Align::Center,
+        TableAlignment::Right => gtk::Align::End,
+        TableAlignment::None | TableAlignment::Left => gtk::Align::Start,
+    }
+}
+
+fn render_table_cell(
+    cell: &StyledLine,
+    alignment: TableAlignment,
+    is_header: bool,
+    is_last_col: bool,
+    is_last_row: bool,
+    is_alt_row: bool,
+    code_bg: Option<Rgb>,
+) -> gtk::Box {
+    let mut cell_classes = vec!["minga-agent-md-table-cell"];
+    if is_header {
+        cell_classes.push("minga-agent-md-table-header-cell");
+    } else if is_alt_row {
+        cell_classes.push("minga-agent-md-table-cell-alt");
+    }
+    if is_last_col {
+        cell_classes.push("minga-agent-md-table-cell-last");
+    }
+    if is_last_row {
+        cell_classes.push("minga-agent-md-table-row-last");
+    }
+
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .hexpand(true)
+        .css_classes(cell_classes)
+        .build();
+
+    let empty = cell.runs.is_empty() || cell.runs.iter().all(|r| r.text.is_empty());
+    let label = if empty {
+        gtk::Label::builder()
+            .label(" ")
+            .xalign(table_alignment_xalign(alignment))
+            .halign(table_alignment_halign(alignment))
+            .hexpand(true)
+            .css_classes(["minga-text-body"])
+            .build()
+    } else {
+        let (markup, has_links) =
+            styled_line_markup_with_softening(&cell.runs, false, !is_header, code_bg);
+        let lbl = gtk::Label::builder()
+            .xalign(table_alignment_xalign(alignment))
+            .halign(table_alignment_halign(alignment))
+            .hexpand(true)
+            .selectable(true)
+            .wrap(false)
+            .css_classes(["minga-text-body"])
+            .build();
+        lbl.set_markup(&markup);
+        if has_links {
+            lbl.connect_activate_link(|lbl, uri| {
+                if let Some(safe) = safe_link_url(uri) {
+                    let window = lbl.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+                    gtk::UriLauncher::new(safe).launch(
+                        window.as_ref(),
+                        None::<&gio::Cancellable>,
+                        |_| {},
+                    );
+                }
+                glib::Propagation::Stop
+            });
+        }
+        lbl
+    };
+    container.append(&label);
+    container
+}
+
+fn render_markdown_table(
+    alignments: &[TableAlignment],
+    header: &[StyledLine],
+    rows: &[Vec<StyledLine>],
+    code_bg: Option<Rgb>,
+) -> gtk::ScrolledWindow {
+    let col_count = alignments.len();
+    let row_count = rows.len();
+
+    let grid = gtk::Grid::builder()
+        .column_spacing(0)
+        .row_spacing(0)
+        .hexpand(true)
+        .css_classes(["minga-agent-md-table"])
+        .build();
+
+    let header_is_last_row = row_count == 0;
+    for (col_idx, cell) in header.iter().enumerate() {
+        let alignment = alignments
+            .get(col_idx)
+            .copied()
+            .unwrap_or(TableAlignment::None);
+        let widget = render_table_cell(
+            cell,
+            alignment,
+            true,
+            col_idx + 1 == col_count,
+            header_is_last_row,
+            false,
+            code_bg,
+        );
+        grid.attach(&widget, col_idx as i32, 0, 1, 1);
+    }
+
+    for (row_idx, row) in rows.iter().enumerate() {
+        let is_last_row = row_idx + 1 == row_count;
+        let is_alt_row = !row_idx.is_multiple_of(2);
+        for (col_idx, cell) in row.iter().enumerate() {
+            let alignment = alignments
+                .get(col_idx)
+                .copied()
+                .unwrap_or(TableAlignment::None);
+            let widget = render_table_cell(
+                cell,
+                alignment,
+                false,
+                col_idx + 1 == col_count,
+                is_last_row,
+                is_alt_row,
+                code_bg,
+            );
+            grid.attach(&widget, col_idx as i32, (row_idx + 1) as i32, 1, 1);
+        }
+    }
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .hexpand(true)
+        .css_classes(["minga-agent-md-table-scroll"])
+        .child(&grid)
+        .build();
+    let accessible = format!("Table, {col_count} columns, {row_count} rows");
+    scroller.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+    scroller
 }
 
 fn render_code_card(
@@ -798,6 +958,39 @@ mod tests {
         assert_eq!(
             markdown_block_top_spacing(Some(&paragraph), &rule),
             metrics::spacing::MD as i32
+        );
+        let table = MarkdownContent::Table {
+            alignments: vec![TableAlignment::Left],
+            header: Vec::new(),
+            rows: Vec::new(),
+        };
+        assert_eq!(
+            markdown_block_top_spacing(Some(&paragraph), &table),
+            metrics::spacing::MD as i32
+        );
+    }
+
+    #[test]
+    fn table_alignment_maps_to_expected_gtk_alignment() {
+        assert_eq!(table_alignment_xalign(TableAlignment::None), 0.0);
+        assert_eq!(table_alignment_xalign(TableAlignment::Left), 0.0);
+        assert_eq!(table_alignment_xalign(TableAlignment::Center), 0.5);
+        assert_eq!(table_alignment_xalign(TableAlignment::Right), 1.0);
+        assert_eq!(
+            table_alignment_halign(TableAlignment::None),
+            gtk::Align::Start
+        );
+        assert_eq!(
+            table_alignment_halign(TableAlignment::Left),
+            gtk::Align::Start
+        );
+        assert_eq!(
+            table_alignment_halign(TableAlignment::Center),
+            gtk::Align::Center
+        );
+        assert_eq!(
+            table_alignment_halign(TableAlignment::Right),
+            gtk::Align::End
         );
     }
 }

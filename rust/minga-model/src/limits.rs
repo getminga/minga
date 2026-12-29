@@ -215,6 +215,13 @@ fn markdown_content_staged_bytes(content: &MarkdownContent) -> usize {
             target_path.len(),
             styled_lines_staged_bytes(lines),
         ]),
+        MarkdownContent::Table { header, rows, .. } => {
+            let body_bytes = rows
+                .iter()
+                .map(|row| styled_lines_staged_bytes(row))
+                .fold(0usize, usize::saturating_add);
+            styled_lines_staged_bytes(header).saturating_add(body_bytes)
+        }
         MarkdownContent::Rule | MarkdownContent::Spacer { .. } => 0,
     }
 }

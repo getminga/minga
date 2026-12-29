@@ -358,9 +358,172 @@ fn an_unknown_tool_status_preview_kind_or_markdown_kind_is_refused() {
         decode_error(&transcript_command(&[&preview])).0,
         ErrorKind::UnknownEnumValue
     );
-    let markdown = [0x0A, 0, 1, 0, 0, 0, 1, 0x08, 0];
+    let markdown = [0x0A, 0, 1, 0, 0, 0, 1, 0x09, 0];
     assert_eq!(
         decode_error(&transcript_command(&[&markdown])).0,
+        ErrorKind::UnknownEnumValue
+    );
+}
+
+fn push_styled_run(
+    out: &mut Vec<u8>,
+    text: &[u8],
+    fg: u32,
+    bg: u32,
+    flags: u8,
+    url: Option<&[u8]>,
+) {
+    out.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    out.extend_from_slice(text);
+    out.extend_from_slice(&[(fg >> 16) as u8, (fg >> 8) as u8, fg as u8]);
+    out.extend_from_slice(&[(bg >> 16) as u8, (bg >> 8) as u8, bg as u8]);
+    out.push(flags);
+    if let Some(url) = url {
+        out.extend_from_slice(&(url.len() as u16).to_be_bytes());
+        out.extend_from_slice(url);
+    }
+}
+
+type TestRun<'a> = (&'a [u8], u32, u32, u8, Option<&'a [u8]>);
+
+fn push_cell(out: &mut Vec<u8>, runs: &[TestRun<'_>]) {
+    out.extend_from_slice(&(runs.len() as u16).to_be_bytes());
+    for &(text, fg, bg, flags, url) in runs {
+        push_styled_run(out, text, fg, bg, flags, url);
+    }
+}
+
+#[test]
+fn markdown_table_decodes_alignments_inline_runs_and_header_only_tables() {
+    let mut body = vec![0x0A, 0, 1, 0, 0, 0, 42, 0x08, 0];
+    body.push(3); // column_count
+    body.extend_from_slice(&[1, 2, 3]); // left, center, right
+    push_cell(&mut body, &[(b"Col A", 0, 0, 0x01, None)]);
+    push_cell(&mut body, &[(b"Col B", 0, 0, 0x01, None)]);
+    push_cell(&mut body, &[(b"Col C", 0, 0, 0x01, None)]);
+    body.extend_from_slice(&0u16.to_be_bytes()); // header-only
+
+    let (decoded, _) = decode_command(&transcript_command(&[&body]), 0).unwrap();
+    let Command::GuiAgentTranscript(transcript) = decoded else {
+        panic!("{decoded:?}")
+    };
+    let MessageBody::AssistantMarkdown { blocks } = &transcript.messages[0].body else {
+        panic!("{transcript:?}")
+    };
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].block_id, 42);
+    assert_eq!(
+        blocks[0].content,
+        MarkdownContent::Table {
+            alignments: vec![
+                TableAlignment::Left,
+                TableAlignment::Center,
+                TableAlignment::Right
+            ],
+            header: vec![
+                StyledLine {
+                    runs: vec![StyledRun {
+                        text: b"Col A".to_vec(),
+                        fg: 0,
+                        bg: 0,
+                        flags: 0x01,
+                        url: None,
+                    }]
+                },
+                StyledLine {
+                    runs: vec![StyledRun {
+                        text: b"Col B".to_vec(),
+                        fg: 0,
+                        bg: 0,
+                        flags: 0x01,
+                        url: None,
+                    }]
+                },
+                StyledLine {
+                    runs: vec![StyledRun {
+                        text: b"Col C".to_vec(),
+                        fg: 0,
+                        bg: 0,
+                        flags: 0x01,
+                        url: None,
+                    }]
+                },
+            ],
+            rows: Vec::new(),
+        }
+    );
+
+    // Add 1 body row containing bold, italic, code, and link runs.
+    let mut with_rows = body.clone();
+    let row_count_at = with_rows.len() - 2;
+    with_rows[row_count_at..].copy_from_slice(&1u16.to_be_bytes());
+    push_cell(&mut with_rows, &[(b"bold", 0, 0, 0x01, None)]);
+    push_cell(
+        &mut with_rows,
+        &[
+            (b"code", 0x98BE65, 0, 0x10, None),
+            (b" it", 0, 0, 0x02, None),
+        ],
+    );
+    push_cell(
+        &mut with_rows,
+        &[(
+            b"docs",
+            0x61AFEF,
+            0,
+            0x04 | 0x08,
+            Some(b"https://example.com"),
+        )],
+    );
+    let (decoded, _) = decode_command(&transcript_command(&[&with_rows]), 0).unwrap();
+    let Command::GuiAgentTranscript(transcript) = decoded else {
+        panic!("{decoded:?}")
+    };
+    let MessageBody::AssistantMarkdown { blocks } = &transcript.messages[0].body else {
+        panic!("{transcript:?}")
+    };
+    let MarkdownContent::Table { rows, .. } = &blocks[0].content else {
+        panic!("{blocks:?}")
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].len(), 3);
+    assert_eq!(
+        rows[0][2].runs[0].url.as_deref(),
+        Some(b"https://example.com".as_slice())
+    );
+
+    // Every cut of the encoded table fails cleanly.
+    for cut in 0..with_rows.len() {
+        assert!(
+            decode_error(&transcript_command(&[&with_rows[..cut]])).0 != ErrorKind::NotDecodedYet
+        );
+    }
+    // Trailing byte fails.
+    let mut trailing = with_rows.clone();
+    trailing.push(0xFF);
+    assert_eq!(
+        decode_error(&transcript_command(&[&trailing])).0,
+        ErrorKind::TrailingBytes
+    );
+}
+
+#[test]
+fn markdown_table_rejects_invalid_column_counts_and_alignments() {
+    let zero_cols = [0x0A, 0, 1, 0, 0, 0, 1, 0x08, 0, 0];
+    assert_eq!(
+        decode_error(&transcript_command(&[&zero_cols])).0,
+        ErrorKind::UnknownEnumValue
+    );
+
+    let too_many_cols = [0x0A, 0, 1, 0, 0, 0, 1, 0x08, 0, 65];
+    assert_eq!(
+        decode_error(&transcript_command(&[&too_many_cols])).0,
+        ErrorKind::UnknownEnumValue
+    );
+
+    let bad_alignment = [0x0A, 0, 1, 0, 0, 0, 1, 0x08, 0, 1, 4, 0, 0, 0, 0];
+    assert_eq!(
+        decode_error(&transcript_command(&[&bad_alignment])).0,
         ErrorKind::UnknownEnumValue
     );
 }

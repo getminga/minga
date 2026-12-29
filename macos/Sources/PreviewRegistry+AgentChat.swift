@@ -402,6 +402,159 @@ extension PreviewRegistry {
         )
     }
 
+    // MARK: - AgentChatMarkdownTable (AstroDark / Frappe / Latte)
+
+    static func agentChatMarkdownTableAstroDarkPreview() -> some View {
+        agentChatMarkdownTablePreview(
+            themeSlots: astroDarkSlots(),
+            codeFg: 0x98BE65,
+            linkFg: 0x50A4E9
+        )
+    }
+
+    static func agentChatMarkdownTableFrappePreview() -> some View {
+        agentChatMarkdownTablePreview(
+            themeSlots: catppuccinFrappeSlots(),
+            codeFg: 0xA6D189,
+            linkFg: 0x8CAAEE
+        )
+    }
+
+    static func agentChatMarkdownTableLattePreview() -> some View {
+        agentChatMarkdownTablePreview(
+            themeSlots: catppuccinLatteSlots(),
+            codeFg: 0x40A02B,
+            linkFg: 0x1E66F5
+        )
+    }
+
+    private static func agentChatMarkdownTablePreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
+        codeFg: UInt32,
+        linkFg: UInt32
+    ) -> some View {
+        func run(
+            _ text: String,
+            fg: UInt32 = 0,
+            bold: Bool = false,
+            italic: Bool = false,
+            underline: Bool = false,
+            code: Bool = false,
+            linkURL: String? = nil
+        ) -> Wire.StyledTextRun {
+            Wire.StyledTextRun(
+                text: text,
+                fgR: UInt8((fg >> 16) & 0xFF),
+                fgG: UInt8((fg >> 8) & 0xFF),
+                fgB: UInt8(fg & 0xFF),
+                bgR: 0,
+                bgG: 0,
+                bgB: 0,
+                bold: bold,
+                italic: italic,
+                underline: underline,
+                code: code,
+                linkURL: linkURL
+            )
+        }
+
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            promptFocused: true
+        )
+
+        let blocks: [Wire.AgentMarkdownBlock] = [
+            Wire.AgentMarkdownBlock(
+                id: 1, kind: .heading, flags: 0,
+                lines: [[run("Table rendering (#6513)", bold: true)]],
+                level: 2, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 2, kind: .paragraph, flags: 0,
+                lines: [[run("Repro table from ticket #6513 with inline formatting preserved:")]],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 3, kind: .table, flags: 0, lines: [],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0,
+                tableAlignments: [.left, .center, .right],
+                tableHeaderCells: [
+                    [run("Situation", bold: true)],
+                    [run("What to show", bold: true)],
+                    [run("Ref", bold: true)],
+                ],
+                tableRows: [
+                    [
+                        [run("Local")],
+                        [run("Show "), run("bold", bold: true), run(" and "), run("inline code", fg: codeFg, code: true), run(".")],
+                        [run("docs", fg: linkFg, underline: true, linkURL: "https://example.com")],
+                    ],
+                    [
+                        [run("Remote")],
+                        [run("Show the "), run("host", italic: true), run(" with "), run("mix test", fg: codeFg, code: true), run(".")],
+                        [run("42 ms")],
+                    ],
+                ]
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 4, kind: .paragraph, flags: 0,
+                lines: [[run("Wide table scrolling horizontally while keeping cells readable:")]],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 5, kind: .table, flags: 0, lines: [],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0,
+                tableAlignments: [.left, .left, .center, .right, .left],
+                tableHeaderCells: [
+                    [run("Layer", bold: true)],
+                    [run("Module", bold: true)],
+                    [run("Kind", bold: true)],
+                    [run("Version", bold: true)],
+                    [run("Notes", bold: true)],
+                ],
+                tableRows: [
+                    [
+                        [run("Wire")],
+                        [run("agent_conversation.rs", fg: codeFg, code: true)],
+                        [run("0x08", fg: codeFg, code: true)],
+                        [run("v149")],
+                        [run("Validates 1..=64 cols and alignments 0..=3")],
+                    ],
+                    [
+                        [run("Model")],
+                        [run("conversation_text.rs", fg: codeFg, code: true)],
+                        [run("UTF-8")],
+                        [run("v149")],
+                        [run("Header and body cells checked before commit")],
+                    ],
+                ]
+            ),
+        ]
+
+        state.seed(messages: [
+            .user(id: 1, text: "Render the GFM tables from #6513."),
+            .assistantMarkdown(id: 2, blocks: blocks),
+        ])
+
+        return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
+    }
+
     private static func agentChatMarkdownPreview(
         themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
         codeFg: UInt32,

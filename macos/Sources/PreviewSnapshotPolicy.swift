@@ -10,7 +10,8 @@ enum PreviewSnapshotPolicy {
         "AgentChatError", "AgentChatCompletion", "AgentChatSummary",
         "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt",
         "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte",
-        "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte"
+        "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte",
+        "AgentChatMarkdownTableAstroDark", "AgentChatMarkdownTableFrappe", "AgentChatMarkdownTableLatte"
     ])
     private static let eagerLayoutViews: Set<String> = ["FileTreeView", "FileTreeEmpty", "FileTreeError", "FileTreeDeep", "FileTreeRename"]
 
@@ -53,7 +54,7 @@ enum PreviewSnapshotPolicy {
         case "OutputDrawerNarrow": CGSize(width: 180, height: 250)
         case "SettingsView": CGSize(width: 600, height: 480)
         case "ObservatoryView": CGSize(width: 320, height: 640)
-        case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt", "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte", "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte": CGSize(width: 760, height: 600)
+        case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt", "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte", "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte", "AgentChatMarkdownTableAstroDark", "AgentChatMarkdownTableFrappe", "AgentChatMarkdownTableLatte": CGSize(width: 760, height: 600)
         case "PickerOverlay": CGSize(width: 780, height: 400)
         case "PickerCommands", "PickerCommandsAstroDark", "PickerCommandsLatte": CGSize(width: 960, height: 640)
         case "PickerOptions", "PickerOptionsAstroDark", "PickerOptionsLatte": CGSize(width: 960, height: 480)
