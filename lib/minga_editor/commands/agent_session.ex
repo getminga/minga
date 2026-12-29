@@ -987,7 +987,9 @@ defmodule MingaEditor.Commands.AgentSession do
     case Minga.Distribution.Work.start(
            row,
            :editor,
-           fn -> remote_start_session(row.node, opts) end, key: :start_session) do
+           fn -> remote_start_session(row.node, opts) end,
+           key: :start_session
+         ) do
       {:ok, admitted} ->
         state = Operation.watch_manager(state, row.owner)
 
