@@ -67,7 +67,7 @@ defmodule MingaEditor.Commands.Project do
   end
 
   def execute(state, :project_close) do
-    Project.close()
+    Project.close(state.interaction.project_server)
 
     state
     |> MingaEditor.Commands.FileTree.close()

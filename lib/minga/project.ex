@@ -79,8 +79,84 @@ defmodule Minga.Project do
   @command_frecency_file "command-frecency"
   @frecency_events_per_file_limit 10
   @command_frecency_events_limit 20
+  @root_cache_table :minga_project_roots
 
   # ── Client API ──────────────────────────────────────────────────────────────
+
+  @doc "Creates the shared ETS table used by `cached_root/1` for lock-free root reads."
+  @spec init_root_cache() :: :ok
+  def init_root_cache do
+    if :ets.whereis(@root_cache_table) == :undefined do
+      :ets.new(@root_cache_table, [:named_table, :set, :public, read_concurrency: true])
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc "Returns the last published project root without calling the Project process."
+  @spec cached_root(GenServer.server()) :: String.t() | nil
+  def cached_root(server \\ __MODULE__) do
+    case resolve_local_pid(server) do
+      pid when is_pid(pid) -> lookup_cached_root(pid)
+      nil -> nil
+    end
+  end
+
+  @spec resolve_local_pid(GenServer.server()) :: pid() | nil
+  defp resolve_local_pid(pid) when is_pid(pid), do: pid
+
+  defp resolve_local_pid(server) do
+    case GenServer.whereis(server) do
+      pid when is_pid(pid) -> pid
+      _other -> nil
+    end
+  end
+
+  @spec lookup_cached_root(pid()) :: String.t() | nil
+  defp lookup_cached_root(pid) do
+    if (node(pid) != node() or Process.alive?(pid)) and
+         :ets.whereis(@root_cache_table) != :undefined do
+      case :ets.lookup(@root_cache_table, pid) do
+        [{^pid, root, _seq}] -> root
+        [] -> nil
+      end
+    else
+      nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  @spec next_root_seq() :: integer()
+  defp next_root_seq, do: System.unique_integer([:monotonic])
+
+  @spec clear_cached_root(GenServer.server(), integer()) :: :ok
+  defp clear_cached_root(server, seq) do
+    case resolve_local_pid(server) do
+      pid when is_pid(pid) ->
+        init_root_cache()
+        put_cached_root_if_newer(pid, nil, seq)
+
+      nil ->
+        :ok
+    end
+  end
+
+  @spec put_cached_root_if_newer(pid(), String.t() | nil, integer()) :: :ok
+  defp put_cached_root_if_newer(pid, root, seq) do
+    case :ets.lookup(@root_cache_table, pid) do
+      [{^pid, _existing, existing_seq}] when existing_seq > seq ->
+        :ok
+
+      _absent_or_older ->
+        :ets.insert(@root_cache_table, {pid, root, seq})
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
+  end
 
   @doc "Starts the project GenServer, using `:options_server` for project and recent-file history settings when supplied."
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -199,7 +275,7 @@ defmodule Minga.Project do
   @spec activate(GenServer.server(), Root.t()) ::
           {:ok, WorkspaceSnapshot.t()} | {:error, Root.error()}
   def activate(server, %Root{kind: :directory} = root) do
-    GenServer.call(server, {:activate, root})
+    GenServer.call(server, {:activate, root, next_root_seq()})
   end
 
   def activate(_server, %Root{}), do: {:error, :not_a_directory_root}
@@ -217,7 +293,7 @@ defmodule Minga.Project do
 
   @spec switch(GenServer.server(), String.t() | Root.t(), keyword()) :: :ok
   def switch(server, %Root{kind: :directory} = root, _opts) do
-    GenServer.cast(server, {:switch, root})
+    GenServer.cast(server, {:switch, root, next_root_seq()})
   end
 
   def switch(server, %Root{} = root, _opts) do
@@ -226,7 +302,7 @@ defmodule Minga.Project do
 
   def switch(server, root_path, opts) when is_binary(root_path) and is_list(opts) do
     case Root.directory(root_path, opts) do
-      {:ok, root} -> GenServer.cast(server, {:switch, root})
+      {:ok, root} -> GenServer.cast(server, {:switch, root, next_root_seq()})
       {:error, reason} -> GenServer.cast(server, {:switch_rejected, root_path, reason})
     end
   end
@@ -234,7 +310,9 @@ defmodule Minga.Project do
   @doc "Closes the active directory workspace and cancels file discovery."
   @spec close(GenServer.server()) :: :ok
   def close(server \\ __MODULE__) do
-    GenServer.cast(server, :close)
+    seq = next_root_seq()
+    clear_cached_root(server, seq)
+    GenServer.cast(server, {:close, seq})
   end
 
   @doc "Invalidates the file cache and triggers a rebuild."
@@ -389,7 +467,10 @@ defmodule Minga.Project do
       options_server: options
     }
 
-    {:ok, install_startup_workspace(state, Keyword.get(opts, :startup_directory))}
+    {:ok,
+     state
+     |> install_startup_workspace(Keyword.get(opts, :startup_directory))
+     |> publish_root()}
   end
 
   @spec install_startup_workspace(t(), String.t() | nil) :: t()
@@ -408,8 +489,13 @@ defmodule Minga.Project do
 
   @impl true
   @spec handle_call(term(), GenServer.from(), t()) :: {:reply, term(), t()}
+  def handle_call({:activate, %Root{kind: :directory} = root, seq}, _from, state) do
+    {reply, state} = activate_workspace(state, root, seq)
+    {:reply, reply, state}
+  end
+
   def handle_call({:activate, %Root{kind: :directory} = root}, _from, state) do
-    {reply, state} = activate_workspace(state, root)
+    {reply, state} = activate_workspace(state, root, next_root_seq())
     {:reply, reply, state}
   end
 
@@ -531,8 +617,12 @@ defmodule Minga.Project do
 
   @impl true
   @spec handle_cast(term(), t()) :: {:noreply, t()}
+  def handle_cast({:switch, %Root{kind: :directory} = root, seq}, state) do
+    {:noreply, install_workspace(state, root, seq)}
+  end
+
   def handle_cast({:switch, %Root{kind: :directory} = root}, state) do
-    {:noreply, install_workspace(state, root)}
+    {:noreply, install_workspace(state, root, next_root_seq())}
   end
 
   def handle_cast({:switch_rejected, root_path, reason}, state) do
@@ -544,9 +634,14 @@ defmodule Minga.Project do
     {:noreply, state}
   end
 
+  def handle_cast({:close, seq}, state) do
+    state = cancel_rebuild(state)
+    {:noreply, publish_root(%{state | workspace: nil}, seq)}
+  end
+
   def handle_cast(:close, state) do
     state = cancel_rebuild(state)
-    {:noreply, %{state | workspace: nil}}
+    {:noreply, publish_root(%{state | workspace: nil}, next_root_seq())}
   end
 
   def handle_cast(:invalidate, %{workspace: nil} = state), do: {:noreply, state}
@@ -678,7 +773,19 @@ defmodule Minga.Project do
   @spec terminate(term(), t()) :: :ok
   def terminate(_reason, state) do
     if is_pid(state.rebuild_pid), do: cancel_discovery(state, state.rebuild_pid)
+
+    if :ets.whereis(@root_cache_table) != :undefined do
+      :ets.delete(@root_cache_table, self())
+    end
+
     :ok
+  end
+
+  @spec publish_root(t(), integer()) :: t()
+  defp publish_root(%__MODULE__{workspace: workspace} = state, seq \\ next_root_seq()) do
+    init_root_cache()
+    put_cached_root_if_newer(self(), workspace_path(workspace), seq)
+    state
   end
 
   # ── Private ─────────────────────────────────────────────────────────────────
@@ -771,12 +878,12 @@ defmodule Minga.Project do
     state
   end
 
-  @spec activate_workspace(t(), Root.t()) ::
+  @spec activate_workspace(t(), Root.t(), integer()) ::
           {{:ok, WorkspaceSnapshot.t()} | {:error, Root.error()}, t()}
-  defp activate_workspace(state, %Root{kind: :directory} = root) do
+  defp activate_workspace(state, %Root{kind: :directory} = root, seq) do
     case Root.inventory_path(root) do
       {:ok, _path} ->
-        state = install_workspace(state, root)
+        state = install_workspace(state, root, seq)
         {{:ok, state.workspace}, state}
 
       {:error, reason} ->
@@ -784,11 +891,12 @@ defmodule Minga.Project do
     end
   end
 
-  @spec install_workspace(t(), Root.t()) :: t()
-  defp install_workspace(state, %Root{kind: :directory} = root) do
+  @spec install_workspace(t(), Root.t(), integer()) :: t()
+  defp install_workspace(state, %Root{kind: :directory} = root, seq \\ next_root_seq()) do
     state
     |> cancel_rebuild()
     |> then(&%{&1 | workspace: WorkspaceSnapshot.activate(root)})
+    |> publish_root(seq)
     |> add_to_known(root.path)
     |> start_rebuild()
   end

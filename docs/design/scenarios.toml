@@ -100,6 +100,7 @@ exits = [
   { key = "SPC p r", click = "Recent file", to = "start.recent_files" },
   { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
   { key = "SPC '", click = "All sessions", to = "minga.sessions_sidebar" },
+  { key = "SPC a l", click = "mode pill › Agent › Sessions", to = "minga.sessions_sidebar_no_project" },
   { key = "SPC f f (planned)", click = "Switch file (planned)", to = "files.switcher" },
   { key = "SPC ,", click = "Switch file", to = "files.switcher" },
   { key = "SPC h T", click = "Tutorial", to = "settings.tutorial" },
@@ -3228,6 +3229,23 @@ exits = [
   { key = "j k", click = "", to = "minga.session_resume" },
   { key = "F", click = "All projects button", to = "minga.sessions_sidebar_all_projects" },
   { key = "q", click = "header close", to = "edit.working" },
+]
+
+[[scenario]]
+id = "minga.sessions_sidebar_no_project"
+journey = "minga"
+title = "SPC a l outside any project: Sessions sidebar with no active project"
+surfaces = ["sessions_sidebar"]
+states = []
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
+transient = false
+list = true
+empty_state = "minga.sessions_sidebar_no_project"
+exits = [
+  { key = "F", click = "All projects button", to = "minga.sessions_sidebar_all_projects" },
+  { key = "q", click = "header close", to = "start.empty" },
 ]
 
 [[scenario]]

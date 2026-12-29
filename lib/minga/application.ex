@@ -120,6 +120,7 @@ defmodule Minga.Application do
     Minga.LoggerHandler.ensure_buffer_table()
     Minga.Buffer.CancellationGate.init()
     Minga.Config.WriterHistory.init()
+    Minga.Project.init_root_cache()
     Grammar.init_registry()
     DevHandler.attach()
 

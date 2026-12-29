@@ -488,7 +488,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
     if sidebar.visible? do
       tasks = MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
-      project_root = state.workspace.file_tree.project_root || ""
+      project_root = MingaEditor.Agent.WorkspaceStatus.active_project_root(state) || ""
 
       tasks_sig =
         {map_size(tasks.entries), map_size(tasks.starting),

@@ -4,6 +4,7 @@ defmodule MingaEditor.Agent.WorkspaceStatus do
   alias Minga.Design.Tokens
   alias MingaEditor.Agent.{Activity, PendingQuestion, Tasks, UIState}
   alias MingaEditor.Agent.Tasks.{Entry, Starting}
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
@@ -350,6 +351,24 @@ defmodule MingaEditor.Agent.WorkspaceStatus do
   @spec live_agent(term()) :: AgentState.t() | nil
   def live_agent(%TraditionalState{} = shell_state), do: TraditionalState.agent(shell_state)
   def live_agent(_shell_state), do: nil
+
+  @doc "Returns the workspace's active project root, consulting `project_server` when the tab's `file_tree` has none."
+  @spec active_project_root(EditorState.t()) :: String.t() | nil
+  def active_project_root(%EditorState{workspace: %SessionState{} = workspace} = state) do
+    case SessionState.project_root(workspace) do
+      root when is_binary(root) and root != "" -> root
+      _nil_or_empty -> project_server_root(state)
+    end
+  end
+
+  def active_project_root(_state), do: nil
+
+  @spec project_server_root(EditorState.t()) :: String.t() | nil
+  defp project_server_root(%EditorState{interaction: %{project_server: nil}}), do: nil
+
+  defp project_server_root(%EditorState{interaction: %{project_server: server}}) do
+    Minga.Project.cached_root(server)
+  end
 
   @spec live_status(AgentState.t() | nil, UIState.t() | nil) :: t()
   def live_status(_live, %UIState{chat_lifecycle: {:failed, _failure}}), do: :needs_you

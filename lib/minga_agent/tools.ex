@@ -2593,9 +2593,21 @@ defmodule MingaAgent.Tools do
 
     unless String.starts_with?(expanded_path, expanded_root <> "/") or
              expanded_path == expanded_root do
-      raise ArgumentError, "path escapes project root: #{original_path}"
+      raise ArgumentError,
+            "path escapes project root (#{scoped_workspace_label(expanded_root)}): #{original_path}"
     end
 
     :ok
+  end
+
+  @spec scoped_workspace_label(String.t()) :: String.t()
+  defp scoped_workspace_label(expanded_root) do
+    display_root = Minga.UserPaths.collapse_home(expanded_root)
+
+    if MingaAgent.WorkingFolder.scratch_path?(expanded_root) do
+      "scratch workspace #{display_root}"
+    else
+      display_root
+    end
   end
 end

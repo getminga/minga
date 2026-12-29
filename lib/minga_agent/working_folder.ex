@@ -666,6 +666,10 @@ defmodule MingaAgent.WorkingFolder do
       not String.contains?(id, ["/", "\\", <<0>>]) and printable_path?(id)
   end
 
+  @doc "Returns true when `path` is strictly inside `scratch_base_dir/0`."
+  @spec scratch_path?(String.t()) :: boolean()
+  def scratch_path?(path) when is_binary(path), do: inside_scratch_base?(path)
+
   @spec inside_scratch_base?(String.t()) :: boolean()
   defp inside_scratch_base?(dir) do
     with {:ok, canonical_base} <- Root.canonical_path(scratch_base_dir()),

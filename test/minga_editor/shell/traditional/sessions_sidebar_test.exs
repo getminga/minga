@@ -197,7 +197,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert list.placement == :sidebar
     assert list.instance_id == StructuredList.extension_sidebar_instance_id("sessions")
     assert list.offer > 0
-    assert list.subtitle == "· Sessions"
+    assert list.title == "Sessions"
+    assert list.subtitle == ""
 
     # Pressing SPC a l again closes and releases focus.
     _ = StoryboardSession.press(session(ctx), "SPC a l")
@@ -6267,5 +6268,432 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert closed.workspace.windows.map[restored_alpha_win].content == {:agent_chat, "sess-a"}
       assert closed.workspace.windows.active == right_win_id
     end
+  end
+
+  @tag :state_only
+  test "header shows Sessions without a fake minga project name when no project is active" do
+    now = System.os_time(:millisecond)
+
+    no_project =
+      MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], remote_sessions: [])
+
+    list = SessionsSidebarBuilder.build_for_editor(no_project, true, now: now)
+    assert list.title == "Sessions"
+    assert list.subtitle == ""
+
+    browsing_only =
+      no_project
+      |> Map.update!(:workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: "/work/some-dir",
+          browsing_only?: true
+        })
+      end)
+
+    browsing_list = SessionsSidebarBuilder.build_for_editor(browsing_only, true, now: now)
+    assert browsing_list.title == "Sessions"
+    assert browsing_list.subtitle == ""
+
+    with_project =
+      no_project
+      |> Map.update!(:workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: "/work/my-app"
+        })
+      end)
+
+    project_list = SessionsSidebarBuilder.build_for_editor(with_project, true, now: now)
+    assert project_list.title == "my-app"
+    assert project_list.subtitle == "· Sessions"
+  end
+
+  @tag :state_only
+  @tag :tmp_dir
+  test "clicking new_session while peeking a scratch or other-project chat clears peek state and roots in active project",
+       %{tmp_dir: tmp_dir} do
+    now = System.os_time(:millisecond)
+    active_project = Path.join(tmp_dir, "active-project")
+    other_project = Path.join(tmp_dir, "other-project")
+    File.mkdir_p!(Path.join(active_project, ".git"))
+    File.mkdir_p!(Path.join(other_project, ".git"))
+    {:ok, active_canonical} = Minga.Project.Root.canonical_path(active_project)
+    {:ok, other_canonical} = Minga.Project.Root.canonical_path(other_project)
+
+    test_pid = self()
+
+    manager =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", _from, {:start_session, opts}} ->
+            send(test_pid, {:start_requested, opts})
+            receive(do: (:never -> :ok))
+        end
+      end)
+
+    ephemeral_ui = MingaEditor.Agent.UIState.new()
+
+    ephemeral_conv =
+      MingaEditor.State.Conversation.new("peek-other", ephemeral_ui)
+      |> MingaEditor.State.Conversation.pin_launch_folder(
+        MingaAgent.WorkingFolder.pin_launch(MingaAgent.WorkingFolder.at(other_canonical))
+      )
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+    connection = MingaEditor.State.AgentConnection.new(Minga.Test.StubProvider)
+
+    state0 =
+      %{base | agent_connection: %{connection | session_manager: manager}}
+      |> Map.update!(:workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: active_canonical,
+          original_root: active_canonical,
+          browsing_only?: false
+        })
+      end)
+      |> MingaEditor.State.Conversations.open(ephemeral_conv)
+      |> MingaEditor.State.Conversations.remember("peek-other")
+      |> MingaEditor.State.Conversations.open_in_split("peek-other")
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], remote_sessions: [])
+
+    state_peeking =
+      update_in(state0.shell_runtime.state, fn shell ->
+        sidebar =
+          shell
+          |> TraditionalState.sessions_sidebar()
+          |> SessionsSidebar.record_ephemeral_peek("peek-other")
+          |> SessionsSidebar.set_peeking(
+            "session:peek-other",
+            Path.basename(other_canonical),
+            "peek-other"
+          )
+
+        TraditionalState.put_sessions_sidebar(shell, sidebar)
+      end)
+
+    list = SessionsSidebarBuilder.build_for_editor(state_peeking, true, now: now)
+
+    started =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state_peeking,
+        list.offer,
+        "new_session",
+        0,
+        now: now,
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert_receive {:start_requested, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert Keyword.fetch!(provider_opts, :working_folder) == {:project, active_canonical}
+    assert Keyword.fetch!(provider_opts, :project_root) == active_canonical
+
+    assert :error = MingaEditor.State.Conversations.fetch(started, "peek-other")
+    sidebar_after = SessionsSidebarWorkflow.state(started)
+    assert MapSet.size(sidebar_after.ephemeral_peeks) == 0
+    assert sidebar_after.origin == nil
+    assert sidebar_after.peeking_key == nil
+  end
+
+  @tag :state_only
+  @tag :tmp_dir
+  test "two-tab switch keeps Sessions sidebar header, Current scope, and + launch root aligned with project_server",
+       %{tmp_dir: tmp_dir} do
+    now = System.os_time(:millisecond)
+    project = Path.join(tmp_dir, "tab-two-repo")
+    other = Path.join(tmp_dir, "other-repo")
+    File.mkdir_p!(Path.join(project, ".git"))
+    File.mkdir_p!(Path.join(other, ".git"))
+    {:ok, project_canonical} = Minga.Project.Root.canonical_path(project)
+    {:ok, other_canonical} = Minga.Project.Root.canonical_path(other)
+
+    events_name = :"tab_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events_name})
+
+    project_server =
+      start_supervised!(
+        {Minga.Project, name: nil, subscribe: false, events_registry: events_name}
+      )
+
+    test_pid = self()
+
+    manager =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", _from, {:start_session, opts}} ->
+            send(test_pid, {:start_requested, opts})
+            receive(do: (:never -> :ok))
+        end
+      end)
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+    connection = MingaEditor.State.AgentConnection.new(Minga.Test.StubProvider)
+
+    tab1 = MingaEditor.State.Tab.new_file(1, "Tab 1")
+
+    {tab_bar, tab2} =
+      tab1 |> MingaEditor.State.TabBar.new() |> MingaEditor.State.TabBar.add(:file)
+
+    tab1_state =
+      %{
+        base
+        | agent_connection: %{connection | session_manager: manager},
+          interaction: %{base.interaction | project_server: project_server},
+          shell_runtime:
+            MingaEditor.Shell.Runtime.new(
+              base.shell_runtime.entry,
+              TraditionalState.install_tab_bar(base.shell_runtime.state, tab_bar)
+            )
+      }
+
+    # Switch to tab 1 first so its empty file_tree is snapshotted, then activate a Git project in tab 2.
+    tab1_active = MingaEditor.TabWorkflow.switch(tab1_state, tab1.id)
+    tab2_state = MingaEditor.TabWorkflow.switch(tab1_active, tab2.id)
+    {:ok, root} = Minga.Project.Root.directory(project_canonical)
+    {:ok, _snapshot} = Minga.Project.activate(project_server, root)
+
+    tab2_with_project =
+      Map.update!(tab2_state, :workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: project_canonical,
+          original_root: project_canonical,
+          browsing_only?: false
+        })
+      end)
+
+    # Switch back to tab 1 (its saved file_tree has project_root: nil).
+    other_saved = [
+      %{
+        id: "saved-other",
+        title: "Other repo session",
+        working_dir: other_canonical,
+        project_path: other_canonical,
+        updated_at: now
+      },
+      %{
+        id: "saved-current",
+        title: "Active repo session",
+        working_dir: project_canonical,
+        project_path: project_canonical,
+        updated_at: now
+      }
+    ]
+
+    back_on_tab1 =
+      tab2_with_project
+      |> MingaEditor.TabWorkflow.switch(tab1.id)
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: other_saved, remote_sessions: [])
+
+    assert back_on_tab1.workspace.file_tree.project_root == nil
+
+    # Both the direct builder and FrameIntent slice reflect project_server's active project.
+    list =
+      SessionsSidebarBuilder.build_for_editor(back_on_tab1, true,
+        now: now,
+        saved_sessions: other_saved,
+        remote_sessions: []
+      )
+
+    assert list.title == Path.basename(project_canonical)
+    assert list.subtitle == "· Sessions"
+    row_titles = Enum.map(list.rows, & &1.title)
+    assert "Active repo session" in row_titles
+    refute "Other repo session" in row_titles
+
+    slice =
+      MingaEditor.RenderPipeline.FrameIntent.from_editor_state(back_on_tab1).sessions_sidebar_slice
+
+    assert slice.project_root == project_canonical
+
+    slice_list =
+      SessionsSidebarBuilder.build_from_slice(slice,
+        saved_sessions: other_saved,
+        remote_sessions: []
+      )
+
+    assert slice_list.title == Path.basename(project_canonical)
+    assert slice_list.subtitle == "· Sessions"
+
+    # Clicking + roots the new chat in the same project the sidebar shows.
+    _started =
+      SessionsSidebarWorkflow.handle_surface_action(
+        back_on_tab1,
+        list.offer,
+        "new_session",
+        0,
+        now: now,
+        saved_sessions: other_saved,
+        remote_sessions: []
+      )
+
+    assert_receive {:start_requested, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert Keyword.fetch!(provider_opts, :working_folder) == {:project, project_canonical}
+    assert Keyword.fetch!(provider_opts, :project_root) == project_canonical
+
+    # build_from_slice strictly honors an explicit empty project_root instead of consulting global Minga.Project.
+    empty_slice_list =
+      SessionsSidebarBuilder.build_from_slice(%{slice | project_root: ""},
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert empty_slice_list.title == "Sessions"
+    assert empty_slice_list.subtitle == ""
+  end
+
+  @tag :state_only
+  @tag :tmp_dir
+  test "frame capture does not block on a busy project_server when tab has no file_tree project_root",
+       %{tmp_dir: tmp_dir} do
+    now = System.os_time(:millisecond)
+    project = Path.join(tmp_dir, "cached-repo")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, project_canonical} = Minga.Project.Root.canonical_path(project)
+
+    events_name = :"blocked_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events_name})
+
+    project_server =
+      start_supervised!(
+        {Minga.Project, name: nil, subscribe: false, events_registry: events_name}
+      )
+
+    {:ok, root} = Minga.Project.Root.directory(project_canonical)
+    {:ok, _snapshot} = Minga.Project.activate(project_server, root)
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+
+    state =
+      %{base | interaction: %{base.interaction | project_server: project_server}}
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], remote_sessions: [])
+
+    assert state.workspace.file_tree.project_root == nil
+
+    # Suspend project_server so any synchronous GenServer.call would hang or time out.
+    :sys.suspend(project_server)
+    on_exit(fn -> if Process.alive?(project_server), do: :sys.resume(project_server) end)
+
+    slice =
+      MingaEditor.RenderPipeline.FrameIntent.from_editor_state(state).sessions_sidebar_slice
+
+    assert slice.project_root == project_canonical
+
+    list =
+      SessionsSidebarBuilder.build_for_editor(state, true,
+        now: now,
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert list.title == Path.basename(project_canonical)
+    assert list.subtitle == "· Sessions"
+
+    # Closing the project clears the cached root once the server resumes.
+    :sys.resume(project_server)
+    Minga.Project.close(project_server)
+    assert Minga.Project.root(project_server) == nil
+    assert Minga.Project.cached_root(project_server) == nil
+  end
+
+  @tag :state_only
+  @tag :tmp_dir
+  test "closing the project clears the cached root immediately even while project_server is busy",
+       %{tmp_dir: tmp_dir} do
+    now = System.os_time(:millisecond)
+    project = Path.join(tmp_dir, "closing-repo")
+    stale = Path.join(tmp_dir, "stale-switch-repo")
+    File.mkdir_p!(Path.join(project, ".git"))
+    File.mkdir_p!(Path.join(stale, ".git"))
+    {:ok, project_canonical} = Minga.Project.Root.canonical_path(project)
+    {:ok, stale_canonical} = Minga.Project.Root.canonical_path(stale)
+
+    events_name = :"close_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events_name})
+
+    project_server =
+      start_supervised!(
+        {Minga.Project, name: nil, subscribe: false, events_registry: events_name}
+      )
+
+    test_pid = self()
+
+    manager =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", _from, {:start_session, opts}} ->
+            send(test_pid, {:start_requested, opts})
+            receive(do: (:never -> :ok))
+        end
+      end)
+
+    {:ok, root} = Minga.Project.Root.directory(project_canonical)
+    {:ok, _snapshot} = Minga.Project.activate(project_server, root)
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+    connection = MingaEditor.State.AgentConnection.new(Minga.Test.StubProvider)
+
+    state =
+      %{
+        base
+        | agent_connection: %{connection | session_manager: manager},
+          interaction: %{base.interaction | project_server: project_server}
+      }
+      |> Map.update!(:workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: project_canonical,
+          original_root: project_canonical,
+          browsing_only?: false
+        })
+      end)
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], remote_sessions: [])
+
+    # Suspend project_server, queue an earlier switch, and then close the project.
+    :sys.suspend(project_server)
+    on_exit(fn -> if Process.alive?(project_server), do: :sys.resume(project_server) end)
+
+    Minga.Project.switch(project_server, stale_canonical)
+    closed = MingaEditor.Commands.Project.execute(state, :project_close)
+
+    # Immediately ineligible before project_server processes the queued messages.
+    assert Minga.Project.cached_root(project_server) == nil
+
+    slice =
+      MingaEditor.RenderPipeline.FrameIntent.from_editor_state(closed).sessions_sidebar_slice
+
+    assert slice.project_root == ""
+
+    list =
+      SessionsSidebarBuilder.build_for_editor(closed, true,
+        now: now,
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert list.title == "Sessions"
+    assert list.subtitle == ""
+
+    _started =
+      SessionsSidebarWorkflow.handle_surface_action(
+        closed,
+        list.offer,
+        "new_session",
+        0,
+        now: now,
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert_receive {:start_requested, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert {:scratch, scratch_dir} = Keyword.fetch!(provider_opts, :working_folder)
+    assert String.starts_with?(scratch_dir, MingaAgent.WorkingFolder.scratch_base_dir() <> "/")
+    on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+    # Resuming project_server processes the queued earlier switch and then :close; cached_root stays nil.
+    :sys.resume(project_server)
+    assert Minga.Project.root(project_server) == nil
+    assert Minga.Project.cached_root(project_server) == nil
   end
 end

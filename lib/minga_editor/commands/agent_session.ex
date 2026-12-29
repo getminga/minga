@@ -777,13 +777,21 @@ defmodule MingaEditor.Commands.AgentSession do
   @spec launch_working_folder(state(), String.t()) :: WorkingFolder.t()
   defp launch_working_folder(state, session_id) do
     tree = state.workspace.file_tree
+    active_root = MingaEditor.Agent.WorkspaceStatus.active_project_root(state)
+    file_candidate = WorkingFolder.for_file(source_path(state.workspace.windows))
 
-    candidate =
-      WorkingFolder.first_available([
-        WorkingFolder.at(tree.project_root),
-        WorkingFolder.folder(tree.original_root),
-        WorkingFolder.for_file(source_path(state.workspace.windows))
-      ])
+    candidates =
+      if tree.browsing_only? do
+        [WorkingFolder.at(active_root), file_candidate]
+      else
+        [
+          WorkingFolder.at(active_root),
+          WorkingFolder.at(tree.project_root),
+          file_candidate
+        ]
+      end
+
+    candidate = WorkingFolder.first_available(candidates)
 
     if WorkingFolder.available?(candidate),
       do: candidate,

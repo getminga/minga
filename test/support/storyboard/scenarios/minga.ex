@@ -1066,6 +1066,27 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           )
         ]
       ),
+      Entry.built("minga.sessions_sidebar_no_project",
+        start: [place: :outside, restored: true, home_fixture: :outside],
+        reach: "SPC b N SPC a l",
+        click_reach: [
+          {:gui_action, {:execute_command, "which_key_open"}},
+          {:gui_action, {:which_key_press, "SPC", ?b, 0}},
+          {:gui_action, {:which_key_press, "SPC b", ?N, 0}}
+          | @sessions_click
+        ],
+        recognize: &sessions_sidebar_no_project?/1,
+        checks: [
+          Check.new("no active project renders Sessions without a fake project name", fn model ->
+            sidebar = Model.sessions_sidebar(model)
+            assert sidebar != nil
+            assert sidebar.focused?
+            assert sidebar.title == "Sessions"
+            assert sidebar.subtitle == ""
+            model
+          end)
+        ]
+      ),
       Entry.built("minga.sessions_sidebar_all_projects",
         start: [tasks: @settled_tasks],
         reach: "1 SPC a l F",
@@ -1980,10 +2001,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       %{offer: offer, focused?: true} when offer > 0 ->
         not sessions_sidebar_previewing?(model) and
           not sessions_sidebar_needs_you?(model) and
-          not sessions_sidebar_all_projects?(model)
+          not sessions_sidebar_all_projects?(model) and
+          not sessions_sidebar_no_project?(model)
 
       _ ->
         false
+    end
+  end
+
+  defp sessions_sidebar_no_project?(%Model{} = model) do
+    case Model.sessions_sidebar(model) do
+      %{offer: offer, focused?: true, title: "Sessions", subtitle: ""} when offer > 0 -> true
+      _ -> false
     end
   end
 

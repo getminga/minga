@@ -1214,18 +1214,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     |> sync_registry(opts)
   end
 
-  defp dispatch_command(editor, _sidebar, :sessions_new, _opts) do
-    ephemeral = state(editor).ephemeral_peeks
-
-    editor
-    |> close_ephemeral_peeks(ephemeral)
-    |> update(fn sidebar ->
-      sidebar
-      |> SessionsSidebar.clear_ephemeral_peeks()
-      |> SessionsSidebar.clear_origin()
-    end)
-    |> AgentCommands.new_agent_session()
-  end
+  defp dispatch_command(editor, _sidebar, :sessions_new, _opts),
+    do: start_new_session(editor)
 
   defp dispatch_command(editor, sidebar, :sessions_review, opts),
     do: with_selected(editor, sidebar, opts, &review_entry(&1, &2, opts))
@@ -1269,6 +1259,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_command(editor, sidebar, :sessions_act_menu, opts),
     do: open_act_menu(editor, resolved_selected_key(sidebar, current_index(editor, opts)), opts)
 
+  @spec start_new_session(EditorState.t()) :: EditorState.t()
+  defp start_new_session(editor) do
+    ephemeral = state(editor).ephemeral_peeks
+
+    editor
+    |> close_ephemeral_peeks(ephemeral)
+    |> update(fn sidebar ->
+      sidebar
+      |> SessionsSidebar.clear_ephemeral_peeks()
+      |> SessionsSidebar.clear_origin()
+      |> SessionsSidebar.set_peeking(nil)
+    end)
+    |> AgentCommands.new_agent_session()
+  end
+
   @spec run_key_approval(EditorState.t(), SessionsSidebarBuilder.row_entry(), command()) ::
           EditorState.t()
   defp run_key_approval(editor, entry, :sessions_show_diff) do
@@ -1298,7 +1303,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     do: do_close(editor)
 
   defp dispatch_surface_action(editor, _sidebar, "new_session", _entry, _idx, _opts),
-    do: AgentCommands.new_agent_session(editor)
+    do: start_new_session(editor)
 
   defp dispatch_surface_action(editor, sidebar, "toggle_filter", _entry, _idx, opts) do
     editor
