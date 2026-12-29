@@ -1719,23 +1719,31 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
     "review"
   ]
 
-  @onboarding_unit_actions [
-    "next",
-    "back",
-    "finish",
-    "skip",
-    "cancel",
-    "copy_config_preview"
+  @onboarding_finish_actions ["retry_failed", "open_home"]
+  @onboarding_control_actions [
+    "adjust_font_size",
+    "set_apple_intelligence",
+    "set_gateway_expanded"
   ]
 
+  @onboarding_unit_actions [
+                             "next",
+                             "back",
+                             "finish",
+                             "skip",
+                             "cancel",
+                             "copy_config_preview"
+                           ] ++ @onboarding_finish_actions
+
   @onboarding_bool_actions [
-    "set_editing_model",
-    "custom_font_focus",
-    "set_font_ligatures"
-  ]
+                             "set_editing_model",
+                             "custom_font_focus",
+                             "set_font_ligatures"
+                           ] ++ @onboarding_control_actions
 
   @spec valid_singleton_surface_action?(192 | 193 | 194, binary(), non_neg_integer()) :: boolean()
   defp valid_singleton_surface_action?(192, "composer_focus", row_id), do: row_id in 0..1
+  defp valid_singleton_surface_action?(192, "activate_item", _row_id), do: false
 
   defp valid_singleton_surface_action?(192, action_id, row_id)
        when action_id in @home_unit_actions,
@@ -1754,6 +1762,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
        do: row_id in 0..1
 
   defp valid_singleton_surface_action?(194, "set_font_size", row_id), do: row_id in 0..255
+  defp valid_singleton_surface_action?(194, "set_ai_plugin_selected", _row_id), do: false
   defp valid_singleton_surface_action?(_surface_id, _action_id, _row_id), do: true
 
   defp valid_surface_action_payload?(2, "set_query", row_id, aux_id, _payload),
@@ -1777,6 +1786,11 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp valid_surface_action_payload?(192, "act_menu", row_id, aux_id, payload),
     do: row_id == 0 and aux_id == 0 and byte_size(payload) > 0
 
+  defp valid_surface_action_payload?(192, "activate_item", row_id, aux_id, payload),
+    do:
+      row_id == 0 and aux_id == 0 and byte_size(payload) <= 255 and
+        valid_home_activation_id?(payload)
+
   defp valid_surface_action_payload?(193, "change", row_id, aux_id, _payload),
     do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
 
@@ -1785,6 +1799,13 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   defp valid_surface_action_payload?(194, "set_font_family", row_id, aux_id, _payload),
     do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
+
+  defp valid_surface_action_payload?(194, "set_ai_plugin_selected", row_id, aux_id, payload),
+    do: row_id in 0..1 and aux_id == 0 and byte_size(payload) in 1..255 and String.valid?(payload)
+
+  defp valid_surface_action_payload?(194, action_id, _row_id, _aux_id, _payload)
+       when action_id in @onboarding_finish_actions or action_id in @onboarding_control_actions,
+       do: false
 
   defp valid_surface_action_payload?(194, action_id, row_id, aux_id, _payload)
        when action_id in [
@@ -1802,6 +1823,12 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   defp valid_surface_action_payload?(_surface_id, _action_id, _row_id, _aux_id, _payload),
     do: true
+
+  @spec valid_home_activation_id?(binary()) :: boolean()
+  defp valid_home_activation_id?("action-" <> id) when id != "", do: String.valid?(id)
+  defp valid_home_activation_id?("task-" <> id) when id != "", do: String.valid?(id)
+
+  defp valid_home_activation_id?(_item_id), do: false
 
   @spec decode_bool_byte(non_neg_integer()) :: {:ok, boolean()} | :error
   defp decode_bool_byte(0), do: {:ok, false}

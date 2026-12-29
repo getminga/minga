@@ -1569,6 +1569,40 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 
 See [Snapshot drawers](#snapshot-drawers) for surface `8` on both `0x89` and `0x8A`.
 
+<a id="checked-onboarding-clicks"></a>
+
+**Checked onboarding click replacements**
+
+These mappings are checked before the senders change (#6452). Swift and GTK keep sending the dedicated sub-opcodes until #6453 installs the receiving routes. All replacements below use `gui_action` (`0x07`), singleton `surface_id = 194` and `offer = 1`. A dash means the field is absent, not an encoded zero or empty string.
+
+| Current sub-opcode | Replacement | `action_id` | `row_id` | `aux_id` | `payload` | Existing operation (`Commands.Onboarding`) |
+|---|---|---|---|---|---|---|
+| `0x4E` `font_size_adjust` (Swift wizard stepper only) | `0x89` | `adjust_font_size` | `0` decrease, `1` increase | — | — | `set_font_size(state, current_draft_size ± 1)` |
+| `0xA3` `onboarding_toggle_ai_plugin` | `0x8A` | `set_ai_plugin_selected` | `0` deselect, `1` select | `0` | Exact offered catalog plugin ID, 1–255 UTF-8 bytes | `toggle_ai_plugin(state, plugin_id, selected?)` |
+| `0xA4` `onboarding_set_apple_intelligence` | `0x89` | `set_apple_intelligence` | `0` clear, `1` select | — | — | `set_apple_intelligence(state, selected?)` |
+| `0xAA` `onboarding_gateway_toggle` | `0x89` | `set_gateway_expanded` | `0` collapse, `1` expand | — | — | `gateway_toggle(state, expanded?)` |
+| `0xAF` `onboarding_retry_failed` | `0x89` | `retry_failed` | `0` | — | — | `retry_failed(state, async?: true)` |
+| `0xB0` `onboarding_open_home` | `0x89` | `open_home` | `0` | — | — | `open_home(state)` |
+
+- **Malformed bytes:** The decoder rejects a non-`1` onboarding offer, the wrong sub-opcode for a name in the table, out-of-range flags, nonzero reserved fields, and malformed framing (including trailing bytes). For plugin selection it also rejects empty, oversized or non-UTF-8 IDs. The catalog lookup is a separate domain check: a syntactically valid ID does not grant permission to install an unknown extension.
+- **Admission and stale controls:** The new routes belong to `GuiActionHandler` under `Admission`'s onboarding scope, not global or service scope. A different exclusive modal rejects them; with no active onboarding modal there is no wizard to act on. A different `surface_id` cannot dispatch to onboarding. `offer = 1` identifies the singleton, not a frame or a reopened wizard. Senders use the committed control, and the receiver checks current eligibility rather than treating a well-formed packet as evidence that the control is still offered.
+- **Appearance:** Only the Swift wizard's decrement and increment buttons move off `0x4E`. Apply their delta to the current BEAM draft on the Appearance step, keep the save lock and the `6..72` point clamp, and do not accept Reset on this route. A late stepper click must not fall through to the global action. View menu and native zoom gestures keep the globally admitted `0x4E` route. When onboarding is active, that existing route still adjusts the wizard draft; Reset still restores its snapshot font size. GTK's wizard steppers already use `set_font_size`, the absolute setter also used for numeric entry.
+- **Step 3:** The AI plugin setter uses the exact offered ID and requested selection, never a blind invert or a row index. Apple Intelligence remains macOS-only when offered; preserve the visibility, source-override and availability checks, including restoration of the prior default on clear. Gateway expansion is a presentation choice, not a credential action. Collapsing still invalidates an in-flight verification reference so a late result cannot reopen or update the card. The three setters require the current AI step and preserve the onboarding owner's save/edit locks.
+- **Finish:** Retry and Open Home are tied to the current Finish result, not to the final step. Both clients can offer them elsewhere in the wizard when that result permits. Retry is inert when `can_retry` is false or work is already running. It keeps the displaced-Finish guard and the save-versus-retry-apply split and stays asynchronous. Both Open Home and Continue to Home use the same intent; either `can_open_home` or `can_continue_to_home` must still hold. Keep the existing onboarding teardown and transition rather than issuing an unconditional editor command.
+- **Credentials and native entry:** OAuth start/cancel/sign-out, API key save/delete, gateway update (every kind), gateway verify and gateway draft discard stay dedicated. The typed AI text/password focus event also stays separate. Neither generic sub-opcode offers a credential alias; a string payload here is a catalog ID, not a serialization of any typed action. `Frontend.Manager` still redacts the dedicated secret packets and seals API keys and gateway tokens before broadcast.
+
+<a id="checked-home-clicks"></a>
+
+**Checked Home click replacement**
+
+Home's older `empty_state_activate` (`0x5B`) carries both stable item IDs and positional recent file/project IDs in one `string8`. Only the stable IDs move. The Swift and GTK Next/quick-action controls (including Add as project), All sessions footer, and conversation rows will send `gui_action` (`0x07`) sub-opcode `0x8A` with `(surface_id, offer, action_id, row_id, aux_id, payload) = (192, 1, "activate_item", 0, 0, item_id)`. The payload is the exact offered UTF-8 ID, at most 255 bytes: `action-` plus a nonempty command identifier or `task-` plus a nonempty conversation identifier. This is not a command execution endpoint. `0x89`, missing or invalid IDs, nonzero row/aux fields and non-`1` Home offers reject at the wire boundary.
+
+The receiving route belongs to `GuiActionHandler` with ordinary surface admission and the existing `EmptyStateBuilder.home_actionable?/1` guard. Under a covering modal or when Home is no longer the active surface, do nothing. Resolve a command ID against the Home owner's current offered next actions (and the All sessions footer), preserving current project/folder and command availability. Do not fall back to the broader known-command list from `Launchpad.activation/2`. For a conversation, require exact membership in `EmptyStateBuilder.retained_chat_ids/1`; a stale task row cannot open a different session. Call `Commands.Launchpad.activate/2` only after this admission. `offer = 1` is the existing Home singleton marker, not a per-frame token.
+
+Keep `0x5B` for `project-N` and `recent-N`: that index can name a different path after a list changes, and this singleton does not publish an offer identifying the list snapshot. This does not move the Home actions already sent through `0x89` or `0x8A`, and does not change New Project's modal actions.
+
+The `gui_action` sub-opcodes `0x72` (`agent_notification_open`) and `0x7A` (`act_menu_target`) remain live. They are independent of the BEAM-to-frontend `gui_which_key` and `gui_cursorline` commands with the same numeric values.
+
 Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
 
 Git Status Copy Path sends `execute_command("copy_git_path:<panel_id>:<section>:<path>")`. The first two fields are decimal integers and the remainder is the exact offered path, which may contain colons. The editor verifies the row against the installed panel before copying through the same general clipboard owner.
