@@ -1728,6 +1728,9 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
              "The draft position changed. Drop the files again."
 
+    :ok = Events.subscribe(:log_message)
+    on_exit(fn -> Events.unsubscribe(:log_message) end)
+
     refused_data =
       GuiActionHandler.dispatch(
         state,
@@ -1742,6 +1745,10 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused_data) ==
              "The draft position changed. Drop the image again."
+
+    assert_drop_warning(
+      "[agent/warning] Not attached: shot.png from Firefox, because the draft position changed. Drop the image again"
+    )
 
     {fresh_state, _fresh_output, fresh_model, _fresh_lease, _fresh_registry} =
       present(state, 20, 402)

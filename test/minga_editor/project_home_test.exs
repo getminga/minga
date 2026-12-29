@@ -997,11 +997,21 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   test "covered Home and modal panels refuse drop_image_data cleanly" do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
     home = home_state()
     offer = home.workspace.launchpad.composer_image_offer
     png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "covered">>
 
-    image_data = %{
+    home_image_data = %{
+      media_type: "image/png",
+      suggested_name: "shot.png",
+      source_label: "Firefox",
+      data: png
+    }
+
+    transcript_image_data = %{
       media_type: "image/png",
       suggested_name: "shot.png",
       source_label: "",
@@ -1018,20 +1028,30 @@ defmodule MingaEditor.ProjectHomeTest do
     refused_home =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
         covered,
-        {:drop_image_data, 5, {:home, offer}, image_data}
+        {:drop_image_data, 5, {:home, offer}, home_image_data}
       )
 
     assert refused_home.workspace.launchpad.composer_image_promise == nil
     assert refused_home.workspace.launchpad.composer_image_offer != offer
 
+    assert_home_logged(
+      :warning,
+      "Not attached: shot.png from Firefox, because Home is covered by another panel. Drop the image again after closing it"
+    )
+
     refused_transcript =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
         covered,
-        {:drop_image_data, 6, :transcript, image_data}
+        {:drop_image_data, 6, :transcript, transcript_image_data}
       )
 
     assert NoticeWorkflow.message(refused_transcript) ==
              "Close the active panel before dropping an image."
+
+    assert_home_logged(
+      :warning,
+      "Not attached: shot.png (dropped image data), because another panel is open. Close the active panel before dropping an image"
+    )
   end
 
   test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do

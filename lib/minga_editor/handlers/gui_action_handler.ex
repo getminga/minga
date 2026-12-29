@@ -111,20 +111,28 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     Commands.Launchpad.cancel_composer_image(state, offer, drop_id)
   end
 
-  defp refuse_covered_drop(state, {:drop_image_data, drop_id, {:home, offer}, _image_data}) do
-    :ok =
-      MingaEditor.Frontend.send_drop_result(
-        state.frontend,
-        drop_id,
-        :refused,
-        "Home is covered by another panel. Drop the image again after closing it."
+  defp refuse_covered_drop(state, {:drop_image_data, drop_id, {:home, offer}, image_data}) do
+    announcement = "Home is covered by another panel. Drop the image again after closing it."
+
+    _ =
+      log_raw_image_refusal(
+        image_data,
+        "Home is covered by another panel. Drop the image again after closing it"
       )
 
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
     Commands.Launchpad.cancel_composer_image(state, offer, drop_id)
   end
 
-  defp refuse_covered_drop(state, {:drop_image_data, drop_id, _target, _image_data}) do
+  defp refuse_covered_drop(state, {:drop_image_data, drop_id, _target, image_data}) do
     announcement = "Close the active panel before dropping an image."
+
+    _ =
+      log_raw_image_refusal(
+        image_data,
+        "another panel is open. Close the active panel before dropping an image"
+      )
+
     :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
     MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
   end
@@ -1682,6 +1690,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
       :error ->
         announcement = "The draft position changed. Drop the image again."
+        _ = log_raw_image_refusal(image_data, "the draft position changed. Drop the image again")
 
         :ok =
           MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
@@ -1691,6 +1700,15 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp drop_image_data(state, drop_id, {:text, _position}, image_data) do
+    why = "dropped image data can only be attached to an agent conversation"
+    display_name = log_raw_image_refusal(image_data, why)
+    announcement = "Not attached: #{display_name}, because #{why}"
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+  end
+
+  @spec log_raw_image_refusal(ProtocolGUI.dropped_image_data(), String.t()) :: String.t()
+  defp log_raw_image_refusal(image_data, why) do
     display_name =
       MingaAgent.ImageInput.raw_display_name(
         image_data.suggested_name,
@@ -1701,11 +1719,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     provenance =
       MingaAgent.ImageInput.raw_provenance_name(display_name, image_data.source_label)
 
-    why = "dropped image data can only be attached to an agent conversation"
     Minga.Log.message(:warning, :agent, "Not attached: #{provenance}, because #{why}")
-    announcement = "Not attached: #{display_name}, because #{why}"
-    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
-    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+    display_name
   end
 
   @spec open_dropped_path(state(), String.t()) :: {:ok, state()} | :error
