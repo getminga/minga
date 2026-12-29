@@ -308,6 +308,40 @@ struct StartupViewportTests {
         }
     }
 
+    @Test("a temporary full fit preserves the reader's choice until they scroll to the end",
+          arguments: [true, false])
+    func fullFit(reading: Bool) throws {
+        let text = (0..<12).map { "record \($0) long enough to wrap in the narrow log" }.joined(separator: "\n")
+        try withDocument(text) { scroll, view in
+            scroll.setFrameSize(NSSize(width: 344, height: 238))
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.minY > 0)
+            if reading {
+                scroll.contentView.scroll(to: .zero)
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+            scroll.setFrameSize(NSSize(width: 656, height: 251))
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.height == view.bounds.height)
+
+            let late = text + String(repeating: "\nnew output", count: 40)
+            scroll.updateLog(late, start: 0)
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.height < view.bounds.height)
+            if reading {
+                #expect(view.visibleRect.minY == 0)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: view.bounds.height - scroll.contentSize.height))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            } else {
+                #expect(view.visibleRect.maxY == view.bounds.maxY)
+            }
+
+            scroll.updateLog(late + "\nlast line", start: 0)
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.maxY == view.bounds.maxY)
+        }
+    }
+
     @Test("selected log and report text contrast with both active and inactive fills",
           arguments: [false, true], [NSAppearance.Name.aqua, .darkAqua])
     func contrast(editable: Bool, appearance: NSAppearance.Name) throws {

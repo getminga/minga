@@ -174,7 +174,7 @@ struct StartupText: NSViewRepresentable {
             contentView.scroll(to: NSPoint(x: 0, y: y))
             reflectScrolledClipView(contentView)
             if case .reading = position {
-                clampedToEnd = view.selectedRange().length == 0 && y == bottom && bottom > 0
+                clampedToEnd = view.selectedRange().length == 0 && y == bottom
             }
         }
     }
