@@ -511,7 +511,10 @@ defmodule Minga.Keymap.Active do
 
   # ── Private: ETS helpers ────────────────────────────────────────────────────
 
+  @default_table :"#{__MODULE__}_ets"
+
   @spec table_name(GenServer.server()) :: :ets.table()
+  defp table_name(__MODULE__), do: @default_table
   defp table_name(server), do: Minga.EtsTableRegistry.table_name(__MODULE__, server)
 
   @spec ets_get(GenServer.server(), atom() | {atom(), term()}, term()) :: term()
