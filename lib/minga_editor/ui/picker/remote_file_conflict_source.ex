@@ -32,17 +32,20 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{
         picker_ui: %{
-          context: %{
-            buffer: buffer,
-            snapshot: %TextSnapshot{file_path: path, content: local} = snapshot,
-            content: content
-          }
+          context:
+            %{
+              buffer: buffer,
+              snapshot: %TextSnapshot{file_path: path, content: local} = snapshot,
+              content: content
+            } = context
         }
       })
       when is_pid(buffer) and is_binary(path) and is_binary(local) and is_binary(content) do
     [
       %Item{
-        id: {:remote_conflict_reload, buffer, TextSnapshot.identity(snapshot), content},
+        id:
+          {:remote_conflict_reload, buffer, TextSnapshot.identity(snapshot), content,
+           context[:destination]},
         label: "Reload, discard my changes",
         description: "Replace the buffer with the agent's version"
       },
@@ -64,16 +67,18 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
   def on_select(
-        %Item{id: {:remote_conflict_reload, buffer, {path, _, _} = identity, content}},
+        %Item{id: {:remote_conflict_reload, buffer, {path, _, _} = identity, content, target}},
         state
       ) do
     if Buffer.storage(buffer) == :local do
       reload_reply(state, path, Buffer.reload_if_offered(buffer, identity, content))
     else
+      request = {:reload_if_offered, identity, content}
+
       MingaEditor.Commands.BufferManagement.request_remote(
         state,
         buffer,
-        {:reload_if_offered, identity, content},
+        if(is_map(target), do: {:review, target, request}, else: request),
         {:offered, path}
       )
     end

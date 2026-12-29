@@ -3659,6 +3659,10 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:ok, exact} ->
           {:ok, run_save_then(state, then, {:saved, exact})}
 
+        {:error, {:file_changed, row}} ->
+          state = handle_remote_file_changed_on_save(state, buffer, row)
+          {:error, run_save_then(state, then, {:not_saved, :file_changed})}
+
         {:error, :file_changed} ->
           state = handle_file_changed_on_save(state, buffer)
           {:error, run_save_then(state, then, {:not_saved, :file_changed})}
@@ -4101,6 +4105,9 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:error, :stale} ->
         stale_save(state)
 
+      {:error, {:file_changed, row}} ->
+        {:error, handle_remote_file_changed_on_save(state, buf, row)}
+
       {:error, :file_changed} ->
         {:error, handle_file_changed_on_save(state, buf)}
 
@@ -4126,6 +4133,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
       {:error, :stale} ->
         stale_save(state)
+
+      {:error, {:file_changed, row}} ->
+        {:error, handle_remote_file_changed_on_save(state, buf, row)}
 
       {:error, :file_changed} ->
         {:error, handle_file_changed_on_save(state, buf)}
@@ -4653,7 +4663,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:api, _} -> state
       {:prepare, _, _, _} -> NoticeWorkflow.publish(state, "Checking remote destination…")
       {:offered, _} -> NoticeWorkflow.publish(state, "Reloading remote file…")
-      {:conflict, _, _} -> NoticeWorkflow.publish(state, "Reading remote changes…")
+      {:conflict, _, _, _} -> NoticeWorkflow.publish(state, "Reading remote changes…")
       :reload -> NoticeWorkflow.publish(state, "Reloading remote file…")
       :acknowledge_disk_change -> state
       _ -> NoticeWorkflow.publish(state, "Saving remote changes…")
@@ -4666,6 +4676,10 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @impl true
   @spec remote_result(state(), term(), term()) :: state()
+  def remote_result(state, {_, _, action} = context, {:error, {:file_changed, _}})
+      when elem(action, 0) in [:api, :save_all, :quit_save],
+      do: remote_result(state, context, {:error, :file_changed})
+
   def remote_result(state, {_, _, {:api, from}}, reply) do
     GenServer.reply(from, reply)
     state
@@ -4736,11 +4750,11 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp remote_reply(state, _, :acknowledge_disk_change, _),
     do: NoticeWorkflow.publish_failure(state, "Could not check remote changes")
 
-  defp remote_reply(state, buf, {:conflict, snapshot, target}, result) do
+  defp remote_reply(state, buf, {:conflict, snapshot, target, row}, result) do
     if active_quit_target(state) == target and state.session.pending_quit == nil and
          MingaEditor.State.ModalOverlay.tag(state.shell_runtime.state.modal) == :none and
          Buffer.file_sync_revision(buf) == TextSnapshot.identity(snapshot),
-       do: show_remote_conflict(state, buf, snapshot, result),
+       do: show_remote_conflict(state, buf, snapshot, row, result),
        else:
          NoticeWorkflow.publish_failure(
            state,
@@ -4777,14 +4791,18 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp remote_reply(state, buf, {:save_as, intent}, error),
     do: elem(save_as_reply(state, buf, intent, error), 1)
 
-  @spec handle_remote_file_changed_on_save(state(), GenServer.server(), node()) :: state()
-  defp handle_remote_file_changed_on_save(state, buf, _remote_node) do
+  @spec handle_remote_file_changed_on_save(
+          state(),
+          GenServer.server(),
+          Minga.Distribution.Work.target()
+        ) :: state()
+  defp handle_remote_file_changed_on_save(state, buf, target) do
     snapshot = Buffer.text_snapshot(buf)
-
-    request_remote(state, buf, :conflict, {:conflict, snapshot, active_quit_target(state)})
+    request = if is_map(target), do: {:review, target, :conflict}, else: :conflict
+    request_remote(state, buf, request, {:conflict, snapshot, active_quit_target(state), target})
   end
 
-  defp show_remote_conflict(state, buf, snapshot, result) do
+  defp show_remote_conflict(state, buf, snapshot, row, result) do
     case result do
       {:ok, content} ->
         state
@@ -4794,6 +4812,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         |> PickerUI.open(MingaEditor.UI.Picker.RemoteFileConflictSource, %{
           buffer: buf,
           snapshot: snapshot,
+          destination: row,
           content: content
         })
 

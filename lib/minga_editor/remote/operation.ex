@@ -93,12 +93,32 @@ defmodule MingaEditor.Remote.Operation do
   end
 
   defp finish_current(state, outcome, target, install) do
-    if accept_grant?(outcome, target) and authorized_result?(outcome.request.resource, target),
-      do: {install.(state), outcome},
-      else:
-        {retire_effect(state, outcome.request.resource), Outcome.stale(outcome, :disconnected)}
+    if authorized_result?(outcome.request.resource, target) and accept_grant?(outcome, target) do
+      {install.(state), outcome}
+    else
+      if outcome.grant, do: Minga.Distribution.AttachmentGrant.release(outcome.grant)
+
+      {retire_effect(state, outcome.request.resource, target),
+       Outcome.stale(outcome, :disconnected)}
+    end
   end
 
+  @doc "Checks the live driver and consumes the exact registered session result before applying its payload."
+  @spec accept_session?(State.t(), Outcome.t()) :: boolean()
+  def accept_session?(_, %Outcome{request: %{session_origin: nil}}), do: true
+
+  def accept_session?(state, %Outcome{request: request} = outcome) do
+    if Request.current?(request, state) do
+      not Outcome.terminal?(outcome) or accept_grant?(outcome, request.destination)
+    else
+      if outcome.grant, do: Minga.Distribution.AttachmentGrant.release(outcome.grant)
+      false
+    end
+  end
+
+  # This local deadline carries no worker payload. A remote {:error, :timeout}
+  # still requires the same one-shot handoff as any successful result.
+  defp accept_grant?(%Outcome{expired?: true, value: {:failed, :timeout}}, _), do: true
   defp accept_grant?(_, target) when is_atom(target), do: true
   defp accept_grant?(%{grant: nil}, _), do: false
 
@@ -120,7 +140,7 @@ defmodule MingaEditor.Remote.Operation do
         reduce: state do
       current ->
         MingaEditor.EffectScheduler.revoke(current.effect_scheduler, id)
-        retire_effect(%{current | remote: Remote.finish_effect(current.remote, key)}, key)
+        retire_effect(%{current | remote: Remote.finish_effect(current.remote, key)}, key, row)
     end
   end
 
@@ -129,11 +149,14 @@ defmodule MingaEditor.Remote.Operation do
 
   defp authorized_result?(_, target), do: Work.current?(target)
 
-  defp retire_effect(state, {:remote_upgrade, name}) do
+  defp retire_effect(state, {:remote_status_check, _}, row),
+    do: MingaEditor.Shell.Traditional.HostsDrawerWorkflow.probe(state, row, :unavailable)
+
+  defp retire_effect(state, {:remote_upgrade, name}, _) do
     %{state | feedback: MingaEditor.State.Feedback.finish_remote_upgrade(state.feedback, name)}
   end
 
-  defp retire_effect(state, _), do: state
+  defp retire_effect(state, _, _), do: state
 
   @spec complete(State.t(), reference(), term()) :: State.t()
   def complete(state, ref, result) do

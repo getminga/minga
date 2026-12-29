@@ -1152,69 +1152,125 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert Buffer.content(local) == "Edited local"
   end
 
-  @tag :tmp_dir
-  test "automatic redial never replays dirty bytes, but explicit save can use the same consent",
-       %{server: server, tmp_dir: root} do
-    parent = self()
-    # The test peer uses a separate stdio control channel. Yield its setup
-    # connection so the real manager owns every dial in this test.
-    true = Node.disconnect(server)
-    entry = %{name: "redial", node: server, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+  for reload <- [:current, :redial_again] do
+    @tag :tmp_dir
+    @tag conflict_redial: reload
+    test "automatic redial never replays dirty bytes and explicit save reviews the exact attempt: #{reload}",
+         %{server: server, tmp_dir: root, conflict_redial: reload} do
+      parent = self()
+      # The test peer uses a separate stdio control channel. Yield its setup
+      # connection so the real manager owns every dial in this test.
+      true = Node.disconnect(server)
+      entry = %{name: "redial", node: server, cookie: :abcdefghijklmnopqrstuvwxyz123456}
 
-    manager =
-      start_supervised!(
-        {ConnectionManager,
-         name: nil,
-         servers: [entry],
-         set_cookie_fun: fn _, _ -> true end,
-         connect_fun: &Node.connect/1,
-         disconnect_fun: fn peer ->
-           Node.disconnect(peer)
-           send(parent, :closed)
-         end}
+      manager =
+        start_supervised!(
+          {ConnectionManager,
+           name: nil,
+           servers: [entry],
+           set_cookie_fun: fn _, _ -> true end,
+           connect_fun: &Node.connect/1,
+           disconnect_fun: fn peer ->
+             Node.disconnect(peer)
+             send(parent, :closed)
+           end}
+        )
+
+      ConnectionManager.lookup(:redial, manager)
+      assert_receive {:remote_hosts, :redial, {:ok, [offer]}}
+      ConnectionManager.connect(offer, :dial, manager)
+      assert_receive {:remote_hosts, :dial, {:connected, row}}
+      path = Path.join(root, "dirty.txt")
+      File.write!(path, "original")
+
+      buffer =
+        start_supervised!(
+          {Minga.Buffer.Process,
+           content: "original",
+           file_path: path,
+           storage: {:remote, server, path},
+           remote_destination: row}
+        )
+
+      Buffer.replace_content(buffer, "edited")
+      true = Node.disconnect(server)
+      assert_receive :closed
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+      assert {:error, _} = Buffer.save(buffer)
+      send(manager, {:retry, retry.name, retry.attempt})
+
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected} = fresh]}}
+                     when fresh.attempt != row.attempt
+
+      assert Buffer.dirty?(buffer)
+      assert File.read!(path) == "original"
+      assert :ok = Buffer.save(buffer)
+      assert File.read!(path) == "edited"
+      refute Buffer.dirty?(buffer)
+
+      ctx =
+        Minga.Test.EditorCase.start_editor_with_buffer(buffer,
+          rendering: :disabled,
+          connection_manager: manager
+        )
+
+      Buffer.replace_content(buffer, "keep my draft")
+      true = Node.disconnect(server)
+      assert_receive :closed
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+      File.write!(path, "changed on the server")
+      send(manager, {:retry, retry.name, retry.attempt})
+
+      assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected} = resumed]}}
+                     when resumed.attempt != row.attempt and resumed.attempt != fresh.attempt
+
+      send_keys_sync(ctx, ":w<CR>")
+
+      offered =
+        wait_until(ctx, &match?({:picker, _}, &1.shell_runtime.state.modal),
+          message: "the conflict must be reviewed on the new attempt"
+        )
+
+      assert {:picker,
+              %{picker_ui: %{context: %{destination: ^resumed, content: "changed on the server"}}}} =
+               offered.shell_runtime.state.modal
+
+      if reload == :redial_again do
+        true = Node.disconnect(server)
+        assert_receive :closed
+        assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
+        send(manager, {:retry, retry.name, retry.attempt})
+
+        assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected} = next]}}
+                       when next.attempt != resumed.attempt
+      end
+
+      send_keys_sync(ctx, "<CR>")
+
+      wait_until(ctx, &(&1.remote.requests == %{}),
+        message: "expected an offered reload settlement"
       )
 
-    ConnectionManager.lookup(:redial, manager)
-    assert_receive {:remote_hosts, :redial, {:ok, [offer]}}
-    ConnectionManager.connect(offer, :dial, manager)
-    assert_receive {:remote_hosts, :dial, {:connected, row}}
-    path = Path.join(root, "dirty.txt")
-    File.write!(path, "original")
+      if reload == :current do
+        assert Buffer.content(buffer) == "changed on the server"
+        refute Buffer.dirty?(buffer)
+      else
+        assert Buffer.content(buffer) == "keep my draft"
+        assert Buffer.dirty?(buffer)
+      end
 
-    buffer =
-      start_supervised!(
-        {Minga.Buffer.Process,
-         content: "original",
-         file_path: path,
-         storage: {:remote, server, path},
-         remote_destination: row}
-      )
-
-    Buffer.replace_content(buffer, "edited")
-    true = Node.disconnect(server)
-    assert_receive :closed
-    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
-    assert {:error, _} = Buffer.save(buffer)
-    send(manager, {:retry, retry.name, retry.attempt})
-
-    assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected} = fresh]}}
-                   when fresh.attempt != row.attempt
-
-    assert Buffer.dirty?(buffer)
-    assert File.read!(path) == "original"
-    assert :ok = Buffer.save(buffer)
-    assert File.read!(path) == "edited"
-    refute Buffer.dirty?(buffer)
-    ConnectionManager.disconnect(fresh, manager)
-    assert_receive :closed
-    [offer] = ConnectionManager.destinations(manager)
-    ConnectionManager.connect(offer, :redial, manager)
-    assert_receive {:remote_hosts, :redial, {:connected, replacement}}
-    refute ConnectionManager.same_consent?(replacement, row)
-    Buffer.replace_content(buffer, "new edits")
-    assert {:error, _} = Buffer.force_save(buffer)
-    assert Buffer.dirty?(buffer)
-    assert File.read!(path) == "edited"
+      current = ConnectionManager.connected(row.name, manager)
+      ConnectionManager.disconnect(current, manager)
+      assert_receive :closed
+      [offer] = ConnectionManager.destinations(manager)
+      ConnectionManager.connect(offer, :redial, manager)
+      assert_receive {:remote_hosts, :redial, {:connected, replacement}}
+      refute ConnectionManager.same_consent?(replacement, row)
+      Buffer.replace_content(buffer, "new edits")
+      assert {:error, _} = Buffer.force_save(buffer)
+      assert Buffer.dirty?(buffer)
+      assert File.read!(path) == "changed on the server"
+    end
   end
 
   for first <- [:earlier, :latest] do
@@ -1287,6 +1343,123 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       after
         for {_, gate} <- gates, do: RemoteCallBarrier.release(gate)
       end
+    end
+  end
+
+  @tag :tmp_dir
+  @tag :queued_revocation
+  test "a cross-VM credential rotation wins over a queued save success without a driver change",
+       %{server: server, tmp_dir: root} do
+    {row, path, replacement} = registry_endpoint(server, root)
+    ctx = start_editor("source", rendering: :disabled, project_root: root)
+
+    {:ok, %{session_id: id, pid: session, token: token} = record} =
+      SessionClient.start_session(server, provider: Minga.Test.SessionSlowMockProvider)
+
+    :ok = Call.call(ctx.editor, {:terminal_attach, {id, "fixture"}, session, token})
+    driver = SessionClient.driver(Call.state(ctx.editor), session)
+    assert driver.destination == row
+    identity = queue_input(driver, session, id)
+    origin = {id, session, id}
+    Call.replace_state(ctx.editor, &QueuedInputEdit.open(&1, origin, identity, driver))
+
+    opened =
+      wait_until(ctx, &match?({:open, _, _, _, _}, &1.interaction.queued_input_edit),
+        message: "expected remote queue read"
+      )
+
+    buffer = opened.workspace.buffers.active
+    Buffer.replace_content(buffer, "edited text")
+    gate = RemoteCallBarrier.arm(server, :queue_save, record, identity)
+
+    try do
+      Call.replace_state(ctx.editor, fn state ->
+        {:handled, next} = QueuedInputEdit.save_if_active(state)
+        next
+      end)
+
+      {_, {:remote_composer, ^id, _, {:edit_queued_input, ^identity, "edited text"}}} =
+        RemoteCallBarrier.await(gate)
+
+      scheduler = GenServer.whereis(opened.effect_scheduler)
+      %{running: %{id: request}} = Call.state(scheduler).lanes[{:queued_input_edit, origin}]
+      :ok = :sys.suspend(ctx.editor, Call.timeout())
+      RemoteCallBarrier.release(gate)
+
+      ReceiveTrace.await_queued(ctx.editor, fn
+        {:effect_result, ^scheduler,
+         %Outcome{request: %{id: ^request}, value: {:completed, :saved}}} ->
+          true
+
+        _ ->
+          false
+      end)
+
+      assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+      assert ConnectionManager.current?(row)
+    after
+      :sys.resume(ctx.editor, Call.timeout())
+      RemoteCallBarrier.release(gate)
+    end
+
+    settled =
+      wait_until(ctx, &match?({:open, _, _, _, _}, &1.interaction.queued_input_edit),
+        message: "expected queued save settlement"
+      )
+
+    assert SessionClient.driver(settled, session) == driver
+    assert {:open, ^buffer, ^origin, ^identity, ^driver} = settled.interaction.queued_input_edit
+    assert Buffer.dirty?(buffer)
+    assert Buffer.content(buffer) == "edited text"
+    assert settled.shell_runtime.state.notice.message =~ "not confirmed"
+    Attachment.retire(driver)
+  end
+
+  @tag :status_expiry
+  test "the exact scheduler deadline ends Checking while RemoteAPI.status is held", %{
+    server: server
+  } do
+    alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+    # Startup can schedule the first probe; arm before the peer is visible.
+    gate = RemoteCallBarrier.arm(server, :status, nil, nil)
+
+    try do
+      ctx = start_editor("local", rendering: :disabled)
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+
+      opened =
+        Call.replace_state(ctx.editor, fn state ->
+          state
+          |> HostsDrawerWorkflow.open(nodes: [row])
+          |> MingaEditor.Effects.RemoteStatusCheck.schedule_destination(row)
+        end)
+
+      key = {:remote_status_check, row.name}
+      assert {ref, ^row} = opened.remote.effects[key]
+      assert HostsDrawerWorkflow.shown(opened).probes[row] == :pending
+      {caller, :drain_status} = RemoteCallBarrier.await(gate)
+
+      {:current_stacktrace, frames} =
+        :erpc.call(server, Process, :info, [caller, :current_stacktrace])
+
+      assert Enum.any?(frames, &match?({MingaAgent.RemoteAPI, :status, _, _}, &1))
+
+      assert %{running: %{id: ^ref, destination: ^row}} =
+               Call.state(opened.effect_scheduler).lanes[key]
+
+      send(GenServer.whereis(opened.effect_scheduler), {:effect_timeout, ref})
+
+      settled =
+        wait_until(ctx, &(!Map.has_key?(&1.remote.effects, key)),
+          message: "expected deadline to retire the probe"
+        )
+
+      assert HostsDrawerWorkflow.shown(settled).probes[row] == :unavailable
+      assert settled.feedback.remote_versions == opened.feedback.remote_versions
+      RemoteCallBarrier.check(gate, caller)
+    after
+      RemoteCallBarrier.release(gate)
     end
   end
 
@@ -3895,14 +4068,15 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     end
   end
 
-  for phase <- [:download, :drain, :restart] do
+  for phase <- [:download, :drain, :restart, :configured_address] do
     @tag :tmp_dir
     @tag upgrade_phase: phase
-    test "replacement during #{phase} cannot stage, restart or overwrite a retired upgrade", %{
-      server: server,
-      tmp_dir: root,
-      upgrade_phase: phase
-    } do
+    test "GUI bootstrap preserves its configured address and rejects registry replacement: #{phase}",
+         %{
+           server: server,
+           tmp_dir: root,
+           upgrade_phase: phase
+         } do
       {row, path, replacement} = registry_endpoint(server, root)
       test = self()
       archive = "release bytes"
@@ -3940,7 +4114,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
              os=linux
              arch=x86_64
              libc=glibc
-             private_ip=127.0.0.1
+             private_ip=100.64.0.42
              home=/home/alice
              data_dir=/home/alice/.local/share/minga
              config_dir=/home/alice/.config/minga
@@ -3957,6 +4131,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
             {"", Minga.Remote.Script.download_failed_exit_code()}
 
           true ->
+            assert script =~ "private_ip='127.0.0.1'"
+            refute script =~ "100.64.0.42"
             hold.(:stage)
 
             {JSON.encode!(%{
@@ -3989,13 +4165,20 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
           )
         end)
 
-      assert_receive {:upgrade_step, ^phase}
-      assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
-      send(job.pid, :release)
-      assert {:error, :not_authorized} = Task.await(job, Call.timeout())
-      assert Config.load(path) == {:ok, [replacement]}
-      if phase == :download, do: refute_received({:upgrade_step, :stage})
-      refute_received {:upgrade_step, :restart}
+      if phase == :configured_address do
+        assert {:ok, %{node: ^server, drained?: true}} = Task.await(job, Call.timeout())
+        assert_received {:upgrade_step, :restart}
+        assert {:ok, [%{node: ^server}]} = Config.load(path)
+        assert ConnectionManager.revalidate(row)
+      else
+        assert_receive {:upgrade_step, ^phase}
+        assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+        send(job.pid, :release)
+        assert {:error, :not_authorized} = Task.await(job, Call.timeout())
+        assert Config.load(path) == {:ok, [replacement]}
+        if phase == :download, do: refute_received({:upgrade_step, :stage})
+        refute_received {:upgrade_step, :restart}
+      end
     end
   end
 

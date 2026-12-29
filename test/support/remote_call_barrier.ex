@@ -29,7 +29,7 @@ defmodule Minga.Test.RemoteCallBarrier do
         io when io in [:listing, :open, :save, :path] ->
           :erpc.call(peer, Process, :whereis, [:file_server_2])
 
-        broker when broker in [:connected, :sidebar, :start, :stop] ->
+        broker when broker in [:connected, :sidebar, :start, :stop, :status] ->
           :erpc.call(peer, Process, :whereis, [MingaAgent.SessionManager])
 
         _ ->
@@ -73,6 +73,8 @@ defmodule Minga.Test.RemoteCallBarrier do
          _
        ),
        do: true
+
+  defp matches?(:status, _, :drain_status, _), do: true
 
   defp matches?(:start, _, {:start_session, _}, _), do: true
   defp matches?(:stop, id, {:stop_session, id}, _), do: true

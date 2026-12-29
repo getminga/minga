@@ -415,6 +415,92 @@ defmodule Minga.Distribution.WorkTest do
     assert settled.shell_runtime.state.modal == :none
   end
 
+  test "a scheduler timeout settles the exact upgrade and informs its owner", %{
+    state: state,
+    row: row,
+    manager: manager
+  } do
+    test = self()
+
+    Call.replace_state(manager, fn current ->
+      put_in(current.ops.load, fn ->
+        send(test, :checking_upgrade)
+
+        receive do
+          :unexpected -> flunk("timed out verification must stop")
+        end
+      end)
+    end)
+
+    scheduler = own_scheduler()
+
+    pending =
+      RemoteUpgrade.schedule(%{state | effect_scheduler: scheduler}, row.name, destination: row)
+
+    key = {:remote_upgrade, row.name}
+    {ref, ^row} = pending.remote.effects[key]
+    assert_receive :checking_upgrade
+    send(scheduler, {:effect_timeout, ref})
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{id: ^ref}, value: {:failed, :timeout}} = expired}
+
+    assert :ok = MingaEditor.EffectScheduler.claim(scheduler, expired)
+    {settled, ^expired} = RemoteUpgrade.apply(pending, expired)
+    assert settled.shell_runtime.state.notice.message =~ "Upgrade of studio timed out"
+    refute Feedback.remote_upgrade_in_flight?(settled.feedback, row.name)
+    refute Map.has_key?(settled.remote.effects, key)
+    assert settled.feedback.remote_versions == pending.feedback.remote_versions
+  end
+
+  defmodule HeldHost do
+    @moduledoc false
+    @spec prepare(String.t(), String.t(), keyword()) :: no_return()
+    def prepare(_, _, opts), do: wait(opts[:caller])
+
+    defp wait(caller) do
+      send(caller, {:holding_transfer, self()})
+
+      receive do
+        :unexpected -> raise "deadline should terminate worker"
+      end
+    end
+  end
+
+  test "only the scheduler deadline can report an ungranted timeout for an exact credential request",
+       %{state: state, row: row} do
+    scheduler = own_scheduler()
+
+    pending =
+      RemoteCredentialTransfer.prepare(
+        %{state | effect_scheduler: scheduler},
+        :send,
+        row.name,
+        "openai",
+        destination: row,
+        transfer_module: HeldHost,
+        caller: self()
+      )
+
+    {ref, ^row} = pending.remote.effects[:remote_credential_prepare]
+    assert_receive {:holding_transfer, _}
+    send(scheduler, {:effect_timeout, ref})
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{id: ^ref}, value: {:failed, :timeout}} = expired}
+
+    assert :ok = MingaEditor.EffectScheduler.claim(scheduler, expired)
+    {settled, ^expired} = RemoteCredentialTransfer.apply(pending, expired)
+    assert settled.shell_runtime.state.notice.message =~ "Credential operation timed out"
+    assert settled.shell_runtime.state.modal == :none
+    refute Map.has_key?(settled.remote.effects, :remote_credential_prepare)
+
+    {refused, %{value: {:stale, :disconnected}}} =
+      RemoteCredentialTransfer.apply(pending, Outcome.failed(expired.request, :timeout))
+
+    assert refused.shell_runtime.state.notice == pending.shell_runtime.state.notice
+  end
+
   defp own_scheduler do
     tasks = start_supervised!(Task.Supervisor)
     scheduler = start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks})

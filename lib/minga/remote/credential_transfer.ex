@@ -284,6 +284,9 @@ defmodule Minga.Remote.CredentialTransfer do
   def format_error(:ssh_timeout),
     do: "SSH credential operation timed out. Existing credentials were preserved."
 
+  def format_error(:timeout),
+    do: "Credential operation timed out. Check the host before retrying."
+
   def format_error(:transfer_worker_failed),
     do: "Credential transfer worker terminated unexpectedly. Existing credentials were preserved."
 

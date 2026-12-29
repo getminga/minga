@@ -402,7 +402,8 @@ defmodule Minga.Remote.Bootstrap do
           nil
       end
 
-    resolve_private_ip(%{probe | private_ip: probe.private_ip || configured_ip}, opts)
+    # Upgrade replaces the release, not the service's configured bind address.
+    resolve_private_ip(%{probe | private_ip: configured_ip || probe.private_ip}, opts)
   end
 
   @spec run_bootstrap(

@@ -5419,6 +5419,22 @@ defmodule Minga.Buffer.Process do
   defp remote_request(state, from, {:save_if_version, version, opts}),
     do: remote_write(state, from, :save, version == BufState.version(state), opts)
 
+  defp remote_request(state, from, {:review, row, request})
+       when request == :conflict or elem(request, 0) == :reload_if_offered do
+    if Minga.Distribution.ConnectionManager.same_consent?(state.remote_destination, row) do
+      # The original save's attempt, never a later redial. Only this operation
+      # borrows the newer attempt; background I/O retains its original grant.
+      scoped = %{state | remote_destination: row}
+
+      case remote_request(scoped, from, request) do
+        {:noreply, pending} -> {:noreply, %{state | remote_io: pending.remote_io}}
+        {:reply, reply, _} -> {:reply, reply, state}
+      end
+    else
+      {:reply, {:error, :disconnected}, state}
+    end
+  end
+
   defp remote_request(state, from, {:reload_if_offered, identity, bytes}) do
     cond do
       state.read_only -> {:reply, {:error, :read_only}, state}
@@ -5621,6 +5637,15 @@ defmodule Minga.Buffer.Process do
       end
 
     finish_remote_io(state, %{pending | from: from}, reply)
+  end
+
+  defp finish_remote_io(
+         state,
+         %{from: {:editor, _} = from, target: %{} = row},
+         {:error, :file_changed}
+       ) do
+    reply_remote(from, {:error, {:file_changed, row}})
+    {:noreply, state, {:continue, :retry_minga_waits}}
   end
 
   defp finish_remote_io(state, pending, result) do

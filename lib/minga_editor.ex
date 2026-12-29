@@ -2989,7 +2989,7 @@ defmodule MingaEditor do
 
   @spec apply_effect_outcome(state(), Outcome.t()) :: {state(), Outcome.t()}
   defp apply_effect_outcome(state, %Outcome{request: %Request{handler: handler}} = outcome) do
-    if Request.current?(outcome.request, state) do
+    if MingaEditor.Remote.Operation.accept_session?(state, outcome) do
       handler.apply(state, outcome)
     else
       # Let the handler retire any loading state, without publishing a stale value.

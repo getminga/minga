@@ -287,7 +287,7 @@ defmodule MingaEditor.EffectScheduler.Engine do
          end) do
       {resource, %Lane{running: request}} ->
         state = stop_request(state, request)
-        finish_running(state, resource, Outcome.failed(request, :timeout))
+        finish_running(state, resource, %{Outcome.failed(request, :timeout) | expired?: true})
 
       nil ->
         state

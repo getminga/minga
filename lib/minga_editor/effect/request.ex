@@ -128,7 +128,12 @@ defmodule MingaEditor.Effect.Request do
   @doc "Pins session work to the driver endpoint that offered it, not just to the peer node."
   @spec for_session(t(), pid(), MingaEditor.Remote.SessionClient.Attachment.t() | nil) :: t()
   def for_session(request, session, driver) do
-    request = remote(request, MingaEditor.Remote.SessionClient.target(driver, session))
+    request =
+      case MingaEditor.Remote.SessionClient.target(driver, session) do
+        %{} = row -> for_host(request, row, :attempt)
+        peer -> remote(request, peer)
+      end
+
     %{request | session_origin: {session, if(driver, do: driver.pid)}}
   end
 

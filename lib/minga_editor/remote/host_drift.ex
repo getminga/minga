@@ -300,6 +300,13 @@ defmodule MingaEditor.Remote.HostDrift do
     end
   end
 
+  defp handle_upgrade_failure(state, server_name, _auto?, :timeout) do
+    NoticeWorkflow.publish(
+      state,
+      "Upgrade of #{server_name} timed out. Check the host before retrying."
+    )
+  end
+
   defp handle_upgrade_failure(state, server_name, auto?, reason) do
     Minga.Log.warning(
       :distribution,

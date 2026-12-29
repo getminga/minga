@@ -11,7 +11,7 @@ defmodule MingaEditor.Effect.Outcome do
   alias MingaEditor.State.OperationQueue
 
   @enforce_keys [:request, :value]
-  defstruct [:request, :value, :grant]
+  defstruct [:request, :value, :grant, expired?: false]
 
   @type value ::
           {:queued, OperationQueue.t()}
@@ -25,7 +25,8 @@ defmodule MingaEditor.Effect.Outcome do
   @type t :: %__MODULE__{
           request: Request.t(),
           value: value(),
-          grant: Minga.Distribution.AttachmentGrant.t() | nil
+          grant: Minga.Distribution.AttachmentGrant.t() | nil,
+          expired?: boolean()
         }
 
   @doc "Builds a queued lifecycle outcome with scheduler-authored queue metadata."
