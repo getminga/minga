@@ -49,6 +49,7 @@ lib/minga/extension/panel.ex
 lib/minga/frontend/adapter/gui/popover_card_encoder.ex
 lib/minga/render_model/ui/popover_card.ex
 lib/minga_editor/agent/semantic_ui/**
+lib/minga_editor.ex
 lib/minga_editor/effect_scheduler.ex
 lib/minga_editor/frontend/manager.ex
 lib/minga_editor/frontend/manager/output_handler.ex

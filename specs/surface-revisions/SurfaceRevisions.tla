@@ -992,11 +992,13 @@ ExtensionVisibility == ExtensionInit /\ [][ExtensionNext("visibility")]_AllVars 
 ExtensionActivation == ExtensionInit /\ [][ExtensionNext("activation")]_AllVars /\ Publication!RenderFairness
 ExtensionOwner == ExtensionInit /\ [][ExtensionNext("owner")]_AllVars /\ Publication!RenderFairness
 
-ExtensionBatchAtomic == Publication!AtomicSemanticBatch
+ExtensionExactSemanticReplacement == Publication!ExactSemanticReplacement
 ExtensionRejectedBatchPreservesPublication == Publication!RejectedBatchPreservesPublication
 ExtensionNoTornProjection == Publication!NoTornProjection
+ExtensionNativePresentationPreservesCards == Publication!NativePresentationPreservesCards
 ExtensionExactClick == Publication!ExactClick
 ExtensionOfferedClickAdmitted == Publication!OfferedClickAdmitted
+ExtensionCallbackStartsExactTarget == Publication!CallbackStartsExactTarget
 ExtensionLateSourceIsInert == Publication!LateSourceIsInert
 ExtensionLateResultIsInert == Publication!LateResultIsInert
 ExtensionChildRestartKeepsRows == Publication!ChildRestartKeepsRows

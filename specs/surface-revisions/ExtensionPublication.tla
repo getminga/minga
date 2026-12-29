@@ -6,7 +6,7 @@ EXTENDS Naturals, Sequences, FiniteSets
  * Activate, ReplaceChild, BeginWithdrawal, FinishWithdrawal, QueueSource, DeliverSource: Minga.Extension.Instance, Instance.RuntimeTransition, Instance.QuiescenceTransition, Instance.Contributions and ContributionCleanup. The queued envelope stands for work or a monitor signal already dispatched by the outgoing source.
  * Stage, Publish, WakeEditor: the new generation-owned publication owner. SDK Panel.set and SemanticUI.Registry.register_many route here; only the owner stages indexes, replaces the version head, and sends the typed Minga.Events wakeup. BeginWithdrawal uses the same write authority to remove its exact activation and retire admission before lease drain.
  * Capture: MingaEditor.State.ExtensionSurfaces, RenderPipeline.FrameIntent and Layout.FooterOverlays. Editor captures a version and binds the projected card and control identities for its intent.
- * Render, Discard: MingaEditor.Renderer, ExtensionPanelBuilder and PopoverCardBuilder. Look up the pinned rows/placement, or discard and request recapture. Cache identity includes the same publication/offer binding.
+ * Render, Discard: MingaEditor.Renderer, ExtensionPanelBuilder and PopoverCardBuilder. Look up the pinned rows/placement, or discard and request recapture. Cache identity includes the same publication/offer binding. Stable card IDs use the complete contribution identity.
  * Commit: PopoverCardEncoder, rust/minga-frontend-core Chrome's popover card staging, macOS PopoverCardCollectionState and GTK popover_card. Frontend.Manager and Manager.OutputHandler correlate accepted frame_applied and subsequent input in subscriber order. One frontend installs the complete frame; the shared frame protocol separately models ACK/transport/cache recovery.
  * QueueClick: macOS PopoverCardView and GTK popover_card emit surface 131 action intent from the committed card. Click history below represents what the user saw; it is never sent to or consulted by the resolver.
  * AdmitClick: MingaEditor.Handlers.GUIActionHandler resolves the Editor's exact (surface, offer) mapping; the publication owner checks live activation, visibility and target; CallbackInvoker and CodeLease acquire the source lease before invocation.
@@ -20,28 +20,37 @@ VARIABLE publication
 
 P == publication
 No == [present |-> FALSE]
-PanelKinds == {"plain", "panel"}
+PanelKinds == {"plain", "panel", "dashboard_section"}
+InitialOrder == <<"plain", "panel", "dashboard_section">>
 SemanticKinds == {"panel", "dashboard_section", "transcript_enrichment"}
 Kinds == PanelKinds \cup SemanticKinds
+RowSlots == Kinds \cup {"old-entry", "other-source"}
 SourceOps == {"visibility", "publication", "cleanup", "down"}
 Surface == 131
 
 Source(editor, epoch, activation) == [editor |-> editor, epoch |-> epoch, activation |-> activation]
-Key(source, kind) == [source |-> source, kind |-> kind, id |-> "shared-id"]
-Row(source, kind, value, incarnation, visible) ==
-    [key |-> Key(source, kind), value |-> value, incarnation |-> incarnation, visible |-> visible]
-EmptyRows == [k \in Kinds |-> No]
-Rows(source, value) == [k \in Kinds |-> Row(source, k, value, 1, TRUE)]
+SlotKind(slot) == CASE slot = "old-entry" -> "transcript_enrichment"
+                    [] slot = "other-source" -> "dashboard_section"
+                    [] OTHER -> slot
+
+Key(source, slot) == [source |-> source, kind |-> SlotKind(slot),
+                      id |-> IF slot = "old-entry" THEN "old-id" ELSE "shared-id"]
+Row(source, slot, value, incarnation, visible) ==
+    [key |-> Key(source, slot), value |-> value, incarnation |-> incarnation, visible |-> visible]
+EmptyRows == [slot \in RowSlots |-> No]
+Rows(source) == [slot \in RowSlots |-> IF slot = "other-source" THEN No ELSE Row(source, slot, 1, 1, TRUE)]
+OtherSource(epoch) == Source(1, epoch, 3)
+OtherSourceRow(epoch) == Row(OtherSource(epoch), "other-source", 1, 1, TRUE)
 Snapshot(epoch, rev, rows, order) == [epoch |-> epoch, rev |-> rev, rows |-> rows, order |-> order]
 Version(snapshot) == <<snapshot.epoch, snapshot.rev>>
 CurrentSource == Source(1, P.head.epoch, P.activation)
-Sibling == Snapshot(1, 1, Rows(Source(2, 1, 1), 1), <<"plain", "panel">>)
-InitialHead == Snapshot(1, 1, Rows(Source(1, 1, 1), 1), <<"plain", "panel">>)
+Sibling == Snapshot(1, 1, Rows(Source(2, 1, 1)), InitialOrder)
+InitialHead == Snapshot(1, 1, Rows(Source(1, 1, 1)), InitialOrder)
 
 Initial ==
     [ up |-> TRUE, phase |-> "inactive", activation |-> 0, child |-> 0, childSeq |-> 0,
       head |-> Snapshot(1, 0, EmptyRows, InitialHead.order), staged |-> No, wakeup |-> FALSE, due |-> FALSE, dirty |-> TRUE,
-      offerSeq |-> 0, binding |-> No, intent |-> No, frame |-> No, display |-> No,
+      offerSeq |-> Len(InitialOrder), binding |-> No, intent |-> No, frame |-> No, display |-> No,
       click |-> No, attempts |-> 0, job |-> No, result |-> No, effect |-> No,
       sibling |-> Sibling, siblingReceipt |-> No,
       message |-> No, sent |-> FALSE, rejected |-> FALSE,
@@ -51,49 +60,63 @@ PublicationInit == P = Initial
 
 Visible(snapshot, kind) == IF snapshot.rows[kind] = No THEN FALSE ELSE snapshot.rows[kind].visible
 VisibleOrder(snapshot) == SelectSeq(snapshot.order, LAMBDA kind: Visible(snapshot, kind))
-Control(row, name, rowID, aux, payload, enabled) ==
+Control(row, name, form, rowID, aux, payload, enabled) ==
     [key |-> row.key, incarnation |-> row.incarnation, value |-> row.value,
-     name |-> name, rowID |-> rowID, aux |-> aux, payload |-> payload, enabled |-> enabled]
+     name |-> name, form |-> form, rowID |-> rowID, aux |-> aux, payload |-> payload, enabled |-> enabled]
 Controls(row) ==
-    <<Control(row, "apply", 0, 0, "", TRUE),
-      Control(row, "apply", 1, 7, <<"one", "two", "three">>[row.value], TRUE),
-      Control(row, "disabled", 0, 0, "", FALSE)>>
+    <<Control(row, "apply", "simple", 0, 0, "", TRUE),
+      Control(row, "apply", "payload", 1, 7, <<"one", "two", "three">>[row.value], TRUE),
+      Control(row, "disabled", "simple", 0, 0, "", FALSE),
+      Control(row, "apply", "payload", 0, 0, "", TRUE)>>
+
+CardIdentity(key) == IF Defect = "native-card-alias" THEN [key EXCEPT !.kind = "same-kind"] ELSE key
 
 Cards(snapshot, firstOffer) ==
     LET order == VisibleOrder(snapshot) IN
-    [i \in DOMAIN order |-> [kind |-> order[i], offer |-> firstOffer + i - 1,
-                              controls |-> Controls(snapshot.rows[order[i]])]]
+    [i \in DOMAIN order |-> LET row == snapshot.rows[order[i]] IN
+         [cardID |-> CardIdentity(row.key), offer |-> firstOffer + i - 1, controls |-> Controls(row)]]
+
+\* Chrome retains the last card staged for each presentation ID on this surface.
+NativeCards(cards) ==
+    LET survivors == SelectSeq([i \in DOMAIN cards |-> i], LAMBDA i:
+        ~\E j \in DOMAIN cards: j > i /\ cards[j].cardID = cards[i].cardID)
+    IN [i \in DOMAIN survivors |-> cards[survivors[i]]]
+
+ReplacementRow(rows, source, kind, value) ==
+    Row(source, kind, value,
+        IF rows[kind] = No THEN 1 ELSE rows[kind].incarnation,
+        IF rows[kind] = No THEN TRUE ELSE rows[kind].visible)
 
 Batch(rows, source, value) ==
-    [k \in Kinds |-> IF k \in SemanticKinds
-                     THEN Row(source, k, value,
-                             IF rows[k] = No THEN 1 ELSE rows[k].incarnation,
-                             IF rows[k] = No THEN TRUE ELSE rows[k].visible)
-                     ELSE rows[k]]
+    [slot \in RowSlots |-> CASE slot \in SemanticKinds -> ReplacementRow(rows, source, slot, value)
+                             [] slot = "old-entry" /\ Defect # "retain-omitted-entry" -> No
+                             [] slot = "other-source" /\ Defect = "drop-other-source" -> No
+                             [] OTHER -> rows[slot]]
 
 NextSnapshot(rows, order) == Snapshot(P.head.epoch, P.head.rev + 1, rows, order)
+Staged(reason, rows, order) == [reason |-> reason, snapshot |-> NextSnapshot(rows, order)]
 
 Stage(which) ==
     /\ P.up /\ P.phase = "active" /\ P.staged = No
     /\ CASE which = "valid" -> /\ ~P.batch
                                /\ P' = [P EXCEPT !.batch = TRUE,
-                                        !.staged = NextSnapshot(Batch(P.head.rows, CurrentSource, 2), <<"panel", "plain">>),
+                                        !.staged = Staged("valid", Batch(P.head.rows, CurrentSource, 2), <<"panel", "plain", "dashboard_section">>),
                                         !.due = @ \/ Defect = "early-wakeup"]
          [] which = "invalid" -> /\ ~P.rejected
                                  /\ P' = [P EXCEPT !.rejected = TRUE,
                                           !.staged = IF Defect = "partial-rejection"
-                                                     THEN NextSnapshot([P.head.rows EXCEPT !["panel"].value = 3], P.head.order)
+                                                     THEN Staged("invalid", [P.head.rows EXCEPT !["panel"].value = 3], P.head.order)
                                                      ELSE No]
          [] which = "plain" -> /\ ~P.plainWrite
                                /\ P' = [P EXCEPT !.plainWrite = TRUE,
-                                        !.staged = NextSnapshot([P.head.rows EXCEPT !["plain"] = No], P.head.order)]
+                                        !.staged = Staged("plain", [P.head.rows EXCEPT !["plain"] = No], P.head.order)]
          [] OTHER -> /\ P.visibility < 2 /\ P.head.rows["panel"] # No
                       /\ LET rows == [P.head.rows EXCEPT !["panel"].visible = ~@, !["panel"].incarnation = @ + 1]
-                         IN P' = [P EXCEPT !.visibility = @ + 1, !.staged = NextSnapshot(rows, P.head.order)]
+                         IN P' = [P EXCEPT !.visibility = @ + 1, !.staged = Staged("visibility", rows, P.head.order)]
 
 Publish ==
     /\ P.staged # No
-    /\ P' = [P EXCEPT !.head = P.staged, !.staged = No,
+    /\ P' = [P EXCEPT !.head = P.staged.snapshot, !.staged = No,
              !.due = @ \/ Defect \notin {"missing-wakeup", "early-wakeup"}]
 
 WakeEditor ==
@@ -124,10 +147,17 @@ Discard ==
 
 Commit ==
     /\ P.frame # No
-    /\ P' = [P EXCEPT !.display = P.frame, !.binding = P.frame.binding, !.frame = No]
+    /\ P' = [P EXCEPT !.display = [P.frame EXCEPT !.cards = NativeCards(@)],
+             !.binding = IF Defect = "drop-committed-binding" THEN No ELSE P.frame.binding,
+             !.frame = No]
 
-Wire(offer, ctl) == [surface |-> Surface, offer |-> offer, name |-> ctl.name,
-                     rowID |-> ctl.rowID, aux |-> ctl.aux, payload |-> ctl.payload]
+SimpleWire(offer, ctl) == [surface |-> Surface, offer |-> offer, name |-> ctl.name,
+                           rowID |-> ctl.rowID, form |-> "simple"]
+
+Wire(offer, ctl) ==
+    IF ctl.form = "simple" THEN SimpleWire(offer, ctl) ELSE
+    [surface |-> Surface, offer |-> offer, name |-> ctl.name, rowID |-> ctl.rowID,
+     form |-> "payload", aux |-> ctl.aux, payload |-> ctl.payload]
 
 QueueClick(i, slot, variant) ==
     /\ P.display # No /\ P.click = No /\ P.attempts = 0
@@ -139,6 +169,8 @@ QueueClick(i, slot, variant) ==
                       [] variant = "row" -> [wire EXCEPT !.rowID = 2]
                       [] variant = "payload" -> [wire EXCEPT !.payload = "unoffered"]
                       [] variant = "aux" -> [wire EXCEPT !.aux = 8]
+                      [] variant = "empty" -> [wire EXCEPT !.payload = ""]
+                      [] variant = "simple" -> SimpleWire(card.offer, ctl)
                       [] variant = "offer" -> [wire EXCEPT !.offer = 0]
                       [] variant = "surface" -> [wire EXCEPT !.surface = 7]
                       [] OTHER -> wire
@@ -146,25 +178,36 @@ QueueClick(i, slot, variant) ==
                 !.click = [wire |-> input, target |-> ctl, epoch |-> P.display.ver[1],
                            offered |-> variant = "exact" /\ ctl.enabled]]
 
-Resolve(binding, input) ==
+AcceptedWire(offer, ctl, input) ==
+    LET wire == Wire(offer, ctl) IN
+    IF Defect = "ignore-payload" /\ ctl.form = "payload" /\ input.form = "payload"
+    THEN [wire EXCEPT !.payload = input.payload] = input
+    ELSE wire = input
+
+Resolve(binding, wire) ==
     IF binding = No THEN No ELSE
     LET cards == binding.cards
-        matches == UNION {LET controls == {cards[i].controls[j] : j \in 1..3} IN
-            {c \in controls : (c.enabled \/ Defect = "admit-disabled") /\
-                 (Wire(cards[i].offer, c) = input \/
-                    (Defect = "ignore-payload" /\ [Wire(cards[i].offer, c) EXCEPT !.payload = input.payload] = input))}
+        input == IF Defect = "empty-payload-is-simple" /\ wire.form = "payload" /\ wire.payload = ""
+                 THEN SimpleWire(wire.offer, wire) ELSE wire
+        matches == UNION {LET controls == {cards[i].controls[j] : j \in DOMAIN cards[i].controls} IN
+            {c \in controls : (c.enabled \/ Defect = "admit-disabled") /\ AcceptedWire(cards[i].offer, c, input)}
             : i \in DOMAIN cards}
     IN IF Cardinality(matches) # 1 THEN No ELSE
        IF Defect = "first-label-match"
-       THEN CHOOSE c \in {cards[1].controls[j] : j \in 1..3}:
-                            c.enabled /\ c.name = input.name /\ c.rowID = input.rowID
+       THEN CHOOSE c \in {cards[1].controls[j] : j \in DOMAIN cards[1].controls}:
+                            c.enabled /\ c.name = input.name /\ c.rowID = input.rowID /\ c.form = input.form
        ELSE CHOOSE ctl \in matches: TRUE
+
+SameAuthority(offered, current) ==
+    IF Defect = "ignore-activation"
+    THEN [offered EXCEPT !.source.activation = current.source.activation] = current
+    ELSE offered = current
 
 LiveTarget(snapshot, target) ==
     IF target = No THEN FALSE ELSE
     LET row == snapshot.rows[target.key.kind] IN
     IF row = No THEN FALSE ELSE
-    /\ target.key = row.key
+    /\ SameAuthority(target.key, row.key)
     /\ row.visible
     /\ target.value = row.value
     /\ target.incarnation = row.incarnation \/ Defect = "reuse-visibility-incarnation"
@@ -202,6 +245,13 @@ QueueSource(op) ==
     /\ P' = [P EXCEPT !.sent = TRUE,
              !.message = [op |-> op, source |-> CurrentSource, child |-> P.child]]
 
+RemoveSource(snapshot, source) ==
+    [k \in RowSlots |-> IF snapshot.rows[k] = No THEN No ELSE
+        LET owner == snapshot.rows[k].key.source IN
+        IF owner.epoch = source.epoch /\ owner.activation = source.activation /\
+           (owner.editor = source.editor \/ Defect = "wrong-editor")
+        THEN No ELSE snapshot.rows[k]]
+
 DeliverSource ==
     /\ P.message # No /\ P.staged = No
     /\ LET msg == P.message
@@ -214,7 +264,7 @@ DeliverSource ==
                          [] msg.op = "visibility" -> IF P.head.rows["plain"] = No THEN P.head.rows
                                                       ELSE [P.head.rows EXCEPT !["plain"].visible = FALSE,
                                                                                !["plain"].incarnation = @ + 1]
-                         [] OTHER -> EmptyRows
+                         [] OTHER -> RemoveSource(P.head, CurrentSource)
            down == msg.op = "down"
            changed == accepts /\ ~down /\ nextRows # P.head.rows
        IN P' = [P EXCEPT !.message = No,
@@ -222,12 +272,6 @@ DeliverSource ==
                 !.head = IF changed THEN NextSnapshot(nextRows, P.head.order) ELSE @,
                 !.due = @ \/ changed]
 
-RemoveSource(snapshot, source) ==
-    [k \in Kinds |-> IF snapshot.rows[k] = No THEN No ELSE
-        LET owner == snapshot.rows[k].key.source IN
-        IF owner.epoch = source.epoch /\ owner.activation = source.activation /\
-           (owner.editor = source.editor \/ Defect = "wrong-editor")
-        THEN No ELSE snapshot.rows[k]]
 
 BeginWithdrawal ==
     /\ P.up /\ P.phase = "active" /\ P.activation = 1 /\ P.staged = No
@@ -243,7 +287,8 @@ Activate ==
     /\ P.up /\ P.phase = "inactive" /\ P.activation < 2
     /\ LET nextSource == Source(1, P.head.epoch, P.activation + 1)
        IN P' = [P EXCEPT !.phase = "active", !.activation = @ + 1, !.child = 1, !.childSeq = 1,
-                !.head = NextSnapshot(Rows(nextSource, 1), InitialHead.order), !.due = TRUE]
+                !.head = NextSnapshot([Rows(nextSource) EXCEPT !["other-source"] = OtherSourceRow(P.head.epoch)], InitialHead.order),
+                !.due = TRUE]
 
 LoseOwner ==
     /\ P.up /\ P.head.epoch = 1
@@ -256,7 +301,7 @@ StartOwner ==
     /\ ~P.up
     /\ P' = [P EXCEPT !.up = TRUE, !.activation = 0, !.childSeq = 0,
              !.head = Snapshot(P.head.epoch + 1, 0, EmptyRows, InitialHead.order),
-             !.offerSeq = IF Defect = "reuse-owner-offer" THEN 0 ELSE @,
+             !.offerSeq = IF Defect = "reuse-owner-offer" THEN Len(InitialOrder) ELSE @,
              !.dirty = TRUE]
 
 SiblingCard == Cards(Sibling, 1)[1]
@@ -272,11 +317,11 @@ ClickSibling ==
 Pipeline == WakeEditor \/ Capture \/ Render \/ Discard \/ Commit
 
 OfferedClick ==
-    \E i \in 1..2, slot \in 1..2: QueueClick(i, slot, "exact")
+    \E i \in 1..Len(InitialOrder), slot \in {1, 2, 4}: QueueClick(i, slot, "exact")
 
 OtherClick ==
     \/ QueueClick(1, 3, "exact")
-    \/ \E variant \in {"action", "row", "aux", "payload", "offer", "surface"}: QueueClick(1, 2, variant)
+    \/ \E variant \in {"action", "row", "aux", "payload", "offer", "surface", "empty", "simple"}: QueueClick(1, 2, variant)
 
 ProjectionNext(slice) ==
     \/ Pipeline \/ OfferedClick \/ AdmitClick \/ Activate
@@ -294,12 +339,15 @@ LifecycleNext(slice) ==
 RenderFairness ==
     /\ WF_P(WakeEditor) /\ WF_P(Capture) /\ WF_P(Render \/ Discard) /\ WF_P(Commit)
 
-AtomicSemanticBatch ==
-    LET rows == P.head.rows IN
-    \/ \A k \in SemanticKinds: rows[k] = No
-    \/ /\ \A k \in SemanticKinds: rows[k] # No
-       /\ \A k \in SemanticKinds: rows[k].key = Key(CurrentSource, k)
-       /\ \A k \in SemanticKinds: rows[k].value = rows["panel"].value
+PublishedRows(rows) == {row \in {rows[slot] : slot \in RowSlots} : row # No}
+
+ExpectedReplacement(rows, source, value) ==
+    {row \in PublishedRows(rows) : row.key.source # source \/ row.key.kind \notin SemanticKinds}
+    \cup {ReplacementRow(rows, source, kind, value) : kind \in SemanticKinds}
+
+ExactSemanticReplacement ==
+    [][(Publish /\ P.staged.reason = "valid") =>
+         PublishedRows(P'.head.rows) = ExpectedReplacement(P.head.rows, CurrentSource, 2)]_P
 
 RejectedBatchPreservesPublication ==
     [][Stage("invalid") => UNCHANGED <<P.head, P.staged, P.binding, P.due>>]_P
@@ -308,20 +356,41 @@ NoTornProjection ==
     /\ IF P.frame = No THEN TRUE ELSE P.frame.ver = P.frame.actual /\ P.frame.cards = P.frame.binding.cards
     /\ IF P.display = No THEN TRUE ELSE P.display.ver = P.display.actual
 
+NativePresentationPreservesCards ==
+    IF P.display = No THEN TRUE ELSE P.display.cards = P.display.binding.cards
+
+\* Read factual authority directly so admission defects cannot weaken the assertions.
+LivePublishedControl(target) ==
+    /\ P.up /\ P.phase = "active"
+    /\ target.key.source = Source(1, P.head.epoch, P.activation)
+    /\ \E slot \in RowSlots:
+        LET row == P.head.rows[slot] IN
+        IF row = No THEN FALSE ELSE
+        /\ row.visible /\ target.enabled
+        /\ \E i \in DOMAIN Controls(row): target = Controls(row)[i]
+
 ExactClick ==
     [][(AdmitClick /\ P'.job # No) =>
        /\ P.click.offered /\ P.click.target = P'.job.target
        /\ P.click.epoch = P.head.epoch
-       /\ P'.job.target.incarnation = P.head.rows[P'.job.target.key.kind].incarnation]_P
+       /\ LivePublishedControl(P'.job.target)]_P
+
+DisplayedClick(click) ==
+    IF P.display = No THEN FALSE ELSE
+    \E i \in DOMAIN P.display.cards:
+        LET card == P.display.cards[i] IN
+        \E slot \in DOMAIN card.controls:
+           /\ card.controls[slot] = click.target
+           /\ Wire(card.offer, card.controls[slot]) = click.wire
 
 OfferedClickAdmitted ==
-    [][IF AdmitClick /\ P.binding # No THEN
-           LET click == P.click IN
-           (click.offered /\ CurrentTarget(click.target) /\
-            (\E i \in DOMAIN P.binding.cards, slot \in 1..2:
-                LET card == P.binding.cards[i] IN Wire(card.offer, card.controls[slot]) = click.wire))
-           => P'.job.target = click.target
-       ELSE TRUE]_P
+    [][(AdmitClick /\ P.click.offered /\ DisplayedClick(P.click) /\ LivePublishedControl(P.click.target)) =>
+        P'.job # No /\ P'.job.target = P.click.target]_P
+
+CallbackStartsExactTarget ==
+    [][(StartJob /\ P'.job # No) =>
+       /\ LivePublishedControl(P.job.target)
+       /\ P'.job.target = P.job.target]_P
 
 LateSourceIsInert ==
     [][(DeliverSource /\ (P.message.source # CurrentSource \/ ~P.up \/ P.phase # "active" \/
@@ -329,15 +398,21 @@ LateSourceIsInert ==
          UNCHANGED <<P.head, P.child, P.phase>>]_P
 
 LateResultIsInert ==
-    [][(DeliverResult /\ ~CurrentTarget(P.result)) => UNCHANGED P.effect]_P
+    [][(DeliverResult /\ P'.effect # P.effect) =>
+       /\ LivePublishedControl(P.result)
+       /\ P'.effect.target = P.result
+       /\ P'.effect.recipient = P.result.key.source]_P
 
 ChildRestartKeepsRows == [][ReplaceChild => UNCHANGED <<P.head, P.activation>>]_P
 
 EditorIsolation ==
     /\ P.sibling = Sibling
+    /\ IF P.binding = No THEN TRUE ELSE
+            \A i \in DOMAIN P.binding.cards: P.binding.cards[i].offer > Len(InitialOrder)
     /\ IF P.siblingReceipt = No THEN TRUE ELSE
             P.siblingReceipt.applied /\ P.siblingReceipt.target = SiblingCard.controls[1]
-    /\ \A k \in Kinds: IF P.head.rows[k] = No THEN TRUE ELSE P.head.rows[k].key = Key(CurrentSource, k)
+    /\ \A slot \in RowSlots: IF P.head.rows[slot] = No THEN TRUE ELSE
+           P.head.rows[slot].key = Key(IF slot = "other-source" THEN OtherSource(P.head.epoch) ELSE CurrentSource, slot)
 
 OwnerLossIsClean ==
     ~P.up => /\ P.head.rows = EmptyRows /\ P.binding = No /\ P.intent = No /\ P.frame = No /\ P.job = No
