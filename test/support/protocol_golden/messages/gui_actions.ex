@@ -854,7 +854,15 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"onboarding_set_install_cli", 194, 1, "set_install_cli", 1},
           {"onboarding_set_agent_approval", 194, 1, "set_agent_approval", 2},
           {"onboarding_set_sandbox_enabled", 194, 1, "set_sandbox_enabled", 1},
-          {"onboarding_set_extension_source", 194, 1, "set_extension_source", 1}
+          {"onboarding_set_extension_source", 194, 1, "set_extension_source", 1},
+          {"onboarding_font_size_decrease", 194, 1, "adjust_font_size", 0},
+          {"onboarding_font_size_increase", 194, 1, "adjust_font_size", 1},
+          {"onboarding_apple_intelligence_off", 194, 1, "set_apple_intelligence", 0},
+          {"onboarding_apple_intelligence_on", 194, 1, "set_apple_intelligence", 1},
+          {"onboarding_gateway_collapse", 194, 1, "set_gateway_expanded", 0},
+          {"onboarding_gateway_expand", 194, 1, "set_gateway_expanded", 1},
+          {"onboarding_retry_failed", 194, 1, "retry_failed", 0},
+          {"onboarding_open_home", 194, 1, "open_home", 0}
         ] do
       Messages.documented_gui_action(
         "surface_action",
@@ -881,11 +889,21 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"snapshot_drawer_row", 8, 0x1_0000_002A, "copy_field", 4, 1, "version"},
           {"snapshot_drawer_set_query", 8, 0x1_0000_002A, "set_query", 0, 0, "café λ"},
           {"snapshot_drawer_empty_query", 8, 0x1_0000_002A, "set_query", 0, 0, ""},
+          {"home_activate_quick_action", 192, 1, "activate_item", 0, 0,
+           "action-project_find_file"},
+          {"home_activate_add_project", 192, 1, "activate_item", 0, 0, "action-project_add"},
+          {"home_activate_all_sessions", 192, 1, "activate_item", 0, 0,
+           "action-agent_session_history"},
+          {"home_activate_chat", 192, 1, "activate_item", 0, 0, "task-7b0d6c47"},
           {"onboarding_set_font_family_seq", 194, 1, "set_font_family", 0, 7, "JetBrains Mono"},
           {"onboarding_toggle_mcp_harness", 194, 1, "toggle_mcp_harness", 0, 0, "claude_code"},
           {"onboarding_remote_host_change", 194, 1, "remote_host_change", 0, 0, "dev@box:2222"},
           {"onboarding_remote_host_remove", 194, 1, "remote_host_remove", 0, 0, "dev@box:22"},
-          {"onboarding_toggle_extension", 194, 1, "toggle_extension", 0, 0, "git_extended"}
+          {"onboarding_toggle_extension", 194, 1, "toggle_extension", 0, 0, "git_extended"},
+          {"onboarding_ai_plugin_select", 194, 1, "set_ai_plugin_selected", 1, 0,
+           "claude_bridge"},
+          {"onboarding_ai_plugin_deselect", 194, 1, "set_ai_plugin_selected", 0, 0,
+           "claude_bridge"}
         ] do
       Messages.documented_gui_action(
         "surface_action_payload",
