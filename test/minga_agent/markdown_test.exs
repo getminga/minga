@@ -878,10 +878,11 @@ defmodule MingaAgent.MarkdownTest do
              ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
     end
 
-    test "normalizes ragged body rows and handles tables without outer pipes" do
+    test "normalizes ragged body rows, pipe-less rows, and tables without outer pipes" do
       text = """
       Col1 | Col2 | Col3
       :--- | :---: | ---:
+      Waiting
       | a |
       b | c | d | extra
       """
@@ -892,6 +893,7 @@ defmodule MingaAgent.MarkdownTest do
                  alignments: [:left, :center, :right],
                  header: ["Col1", "Col2", "Col3"],
                  rows: [
+                   ["Waiting", "", ""],
                    ["a", "", ""],
                    ["b", "c", "d"]
                  ]
@@ -899,13 +901,14 @@ defmodule MingaAgent.MarkdownTest do
              ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
     end
 
-    test "interrupts a preceding paragraph and stops before plain prose or other blocks" do
+    test "interrupts a preceding paragraph and stops before blank lines or other blocks" do
       text = """
       Intro line
       | A | B |
       | --- | --- |
       | 1 | 2 |
-      Trailing note without pipes
+
+      Trailing note
       """
 
       blocks = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
@@ -913,8 +916,36 @@ defmodule MingaAgent.MarkdownTest do
       assert [
                %{kind: :paragraph, lines: ["Intro line"]},
                %{kind: :table, header: ["A", "B"], rows: [["1", "2"]]},
-               %{kind: :paragraph, lines: ["Trailing note without pipes"]}
+               %{kind: :spacer, height: 1},
+               %{kind: :paragraph, lines: ["Trailing note"]}
              ] = blocks
+
+      assert [
+               %{kind: :table, header: ["A", "B"], rows: [["1", "2"]]},
+               %{kind: :heading, level: 2, text: "Next"}
+             ] = Markdown.parse_blocks("| A | B |\n| --- | --- |\n| 1 | 2 |\n## Next")
+    end
+
+    test "caps total table cells at 1024 and preserves readable text when exceeded" do
+      header = "| C1 | C2 | C3 | C4 |"
+      delim = "| --- | --- | --- | --- |"
+      # 4 * (1 + 255) == 1024 (fits cap)
+      rows_ok = List.duplicate("| 1 | 2 | 3 | 4 |", 255)
+
+      assert [%{kind: :table, rows: parsed_rows}] =
+               Markdown.parse_blocks(Enum.join([header, delim | rows_ok], "\n"))
+
+      assert length(parsed_rows) == 255
+
+      # 4 * (1 + 256) == 1028 (exceeds cap -> stays readable paragraph lines without padding)
+      rows_over = List.duplicate("only-first-cell", 256)
+
+      assert [%{kind: :paragraph, lines: lines}] =
+               Markdown.parse_blocks(Enum.join([header, delim | rows_over], "\n"))
+
+      assert length(lines) == 258
+      assert hd(lines) == header
+      assert List.last(lines) == "only-first-cell"
     end
 
     test "keeps invalid pipe lines, mismatched counts, rules, and >64 columns as paragraphs" do

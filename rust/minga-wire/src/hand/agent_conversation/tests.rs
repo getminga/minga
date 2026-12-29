@@ -526,6 +526,17 @@ fn markdown_table_rejects_invalid_column_counts_and_alignments() {
         decode_error(&transcript_command(&[&bad_alignment])).0,
         ErrorKind::UnknownEnumValue
     );
+
+    // 4 columns * (1 header + 256 body rows) = 1028 cells > MAX_TABLE_CELLS (1024).
+    let mut too_many_cells = vec![0x0A, 0, 1, 0, 0, 0, 1, 0x08, 0, 4, 0, 0, 0, 0];
+    for _ in 0..4 {
+        too_many_cells.extend_from_slice(&0u16.to_be_bytes());
+    }
+    too_many_cells.extend_from_slice(&256u16.to_be_bytes());
+    assert_eq!(
+        decode_error(&transcript_command(&[&too_many_cells])).0,
+        ErrorKind::CountExceedsWindow
+    );
 }
 
 // ── Hand-built chats ────────────────────────────────────────────────────────

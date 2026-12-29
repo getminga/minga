@@ -348,8 +348,10 @@ defmodule MingaAgent.Markdown do
   end
 
   @max_table_columns 64
+  @max_table_cells 1_024
 
-  @spec parse_table(String.t(), [String.t()]) :: {:ok, prose_block(), [String.t()]} | :not_table
+  @spec parse_table(String.t(), [String.t()]) ::
+          {:ok, prose_block(), [String.t()]} | :not_table
   defp parse_table(header_line, [delim_line | rest]) do
     if has_unescaped_pipe?(header_line) and has_unescaped_pipe?(delim_line) do
       parse_table_with_delimiter(header_line, delim_line, rest)
@@ -365,44 +367,99 @@ defmodule MingaAgent.Markdown do
   defp parse_table_with_delimiter(header_line, delim_line, rest) do
     case parse_table_delimiter(delim_line) do
       {:ok, alignments} ->
-        header_cells = split_table_row(header_line)
-        col_count = length(alignments)
-
-        if length(header_cells) == col_count do
-          {rows, remaining} = collect_table_rows(rest, col_count, [])
-
-          {:ok, %{kind: :table, alignments: alignments, header: header_cells, rows: rows},
-           remaining}
-        else
-          :not_table
-        end
+        build_table_block(header_line, delim_line, alignments, rest)
 
       :error ->
         :not_table
     end
   end
 
-  @spec collect_table_rows([String.t()], pos_integer(), [[String.t()]]) ::
-          {[[String.t()]], [String.t()]}
-  defp collect_table_rows([], _col_count, acc), do: {Enum.reverse(acc), []}
+  @spec build_table_block(String.t(), String.t(), [table_alignment()], [String.t()]) ::
+          {:ok, prose_block(), [String.t()]} | :not_table
+  defp build_table_block(header_line, delim_line, alignments, rest) do
+    header_cells = split_table_row(header_line)
+    col_count = length(alignments)
 
-  defp collect_table_rows([line | rest] = remaining, col_count, acc) do
-    trimmed = String.trim(line)
+    if length(header_cells) == col_count do
+      {raw_rows, row_count, remaining} = collect_table_lines(rest, 0, [])
+      max_body_rows = div(@max_table_cells - col_count, col_count)
 
-    if table_body_row?(line, trimmed) do
-      row = line |> split_table_row() |> normalize_table_row(col_count)
-      collect_table_rows(rest, col_count, [row | acc])
+      block =
+        table_or_fallback_block(
+          header_line,
+          delim_line,
+          header_cells,
+          alignments,
+          raw_rows,
+          col_count,
+          row_count <= max_body_rows
+        )
+
+      {:ok, block, remaining}
     else
-      {Enum.reverse(acc), remaining}
+      :not_table
     end
   end
 
+  @spec table_or_fallback_block(
+          String.t(),
+          String.t(),
+          [String.t()],
+          [table_alignment()],
+          [String.t()],
+          pos_integer(),
+          boolean()
+        ) :: prose_block()
+  defp table_or_fallback_block(
+         _header_line,
+         _delim_line,
+         header_cells,
+         alignments,
+         raw_rows,
+         col_count,
+         true
+       ) do
+    rows =
+      Enum.map(raw_rows, fn line ->
+        line |> split_table_row() |> normalize_table_row(col_count)
+      end)
+
+    %{kind: :table, alignments: alignments, header: header_cells, rows: rows}
+  end
+
+  defp table_or_fallback_block(
+         header_line,
+         delim_line,
+         _header_cells,
+         _alignments,
+         raw_rows,
+         _col_count,
+         false
+       ) do
+    # Preserve readable text without eagerly padding or allocating views for oversized tables.
+    %{kind: :paragraph, lines: [header_line, delim_line | raw_rows]}
+  end
+
+  @spec collect_table_lines([String.t()], non_neg_integer(), [String.t()]) ::
+          {[String.t()], non_neg_integer(), [String.t()]}
+  defp collect_table_lines([], count, acc), do: {Enum.reverse(acc), count, []}
+
+  defp collect_table_lines([line | rest] = remaining, count, acc) do
+    trimmed = String.trim(line)
+
+    if table_body_row?(line, trimmed) do
+      collect_table_lines(rest, count + 1, [line | acc])
+    else
+      {Enum.reverse(acc), count, remaining}
+    end
+  end
+
+  # Per GFM Example 202, a table body line does not need a pipe; only a blank line
+  # or a block-level line (fence, indented code, heading, rule, blockquote, list item)
+  # ends the table.
   @spec table_body_row?(String.t(), String.t()) :: boolean()
   defp table_body_row?(_line, ""), do: false
-
-  defp table_body_row?(line, trimmed) do
-    block_line_kind(line, trimmed, false) == :paragraph and has_unescaped_pipe?(line)
-  end
+  defp table_body_row?(line, trimmed), do: block_line_kind(line, trimmed, false) == :paragraph
 
   @spec parse_table_delimiter(String.t()) :: {:ok, [table_alignment()]} | :error
   defp parse_table_delimiter(line) do

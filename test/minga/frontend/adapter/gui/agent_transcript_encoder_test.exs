@@ -841,6 +841,16 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
            ]}
         )
       end
+
+      assert_raise ArgumentError, fn ->
+        header = List.duplicate([{"H", 0, 0, 0}], 4)
+        rows = List.duplicate(List.duplicate([{"x", 0, 0, 0}], 4), 256)
+
+        Codec.encode_message_body(
+          {:assistant_markdown,
+           [MarkdownBlock.table(1, [:none, :none, :none, :none], header, rows)]}
+        )
+      end
     end
   end
 end

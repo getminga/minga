@@ -212,6 +212,9 @@ pub struct MarkdownBlock {
 /// Maximum number of columns a GFM markdown table block may carry on the wire.
 pub const MAX_TABLE_COLUMNS: usize = 64;
 
+/// Maximum total cells (header + body) a GFM markdown table block may carry on the wire.
+pub const MAX_TABLE_CELLS: usize = 1024;
+
 /// Column alignment for a GFM markdown table block (0x08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableAlignment {
@@ -1303,6 +1306,9 @@ fn read_table(cursor: &mut Cursor<'_>) -> Result<MarkdownContent, ErrorKind> {
         Ok(v) => v as usize,
         Err(e) => return Err(e),
     };
+    if row_count >= MAX_TABLE_CELLS || row_count + 1 > MAX_TABLE_CELLS / column_count {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
     match read_table_rows(cursor, row_count, column_count) {
         Ok(rows) => Ok(MarkdownContent::Table {
             alignments,
