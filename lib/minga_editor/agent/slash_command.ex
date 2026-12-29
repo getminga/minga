@@ -1847,6 +1847,8 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec offer_branch_move(state(), Session.branch_target(), String.t() | nil) ::
           {:ok, state()} | {:error, String.t()}
   defp offer_branch_move(state, target, focus) do
+    origin = branch_pane(state)
+
     session_action(state, fn session, destination ->
       # minga:allow-blocking — session_action runs the remote branch offer on its admitted peer worker.
       case Session.branch_leaving(session, target) do
@@ -1854,7 +1856,7 @@ defmodule MingaEditor.Agent.SlashCommand do
           move_after_lookup(destination, session, target, summarize: true, instructions: focus)
 
         {:ok, leaving} when leaving > 0 ->
-          {:branch_offer, target, leaving}
+          {:branch_offer, target, leaving, origin}
 
         {:ok, 0} ->
           move_after_lookup(destination, session, target, [])
@@ -1975,6 +1977,29 @@ defmodule MingaEditor.Agent.SlashCommand do
     end
   end
 
+  defp branch_pane(state) do
+    windows = state.workspace.windows
+
+    case MingaEditor.State.Windows.active_struct(windows) do
+      %{content: {:agent_chat, id}} when id == state.last_conversation ->
+        tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
+        {tab && tab.id, windows.active, id}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp apply_remote_action(state, {:branch_offer, _, _, origin} = offer) do
+    if not is_nil(origin) and branch_pane(state) == origin and
+         MingaEditor.Shell.Traditional.ModalWorkflow.admit_open(state, :picker) == :ok do
+      {:ok, next} = action_reply(state, offer)
+      next
+    else
+      state
+    end
+  end
+
   defp apply_remote_action(state, result) do
     case action_reply(state, result) do
       {:ok, next} -> next
@@ -1986,7 +2011,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp action_reply(state, :ok), do: {:ok, state}
   defp action_reply(state, {:message, message}), do: {:ok, emit_system_message(state, message)}
 
-  defp action_reply(state, {:branch_offer, target, leaving}),
+  defp action_reply(state, {:branch_offer, target, leaving, _origin}),
     do: {:ok, MingaEditor.UI.Picker.BranchSummarySource.open(state, target, leaving)}
 
   defp action_reply(_, {:error, _} = error), do: error

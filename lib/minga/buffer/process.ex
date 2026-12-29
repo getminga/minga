@@ -5566,6 +5566,13 @@ defmodule Minga.Buffer.Process do
           state
       end
 
+    # Only the acknowledged manual transaction can advance the destination
+    # for future autosaves. A failed or pending write never moves the buffer.
+    next =
+      if pending.from != :auto and is_map(pending.target),
+        do: %{next | remote_destination: pending.target},
+        else: next
+
     next = BufState.acknowledge_write(next, version, metadata, pending.content)
 
     broadcast_buffer_saved(

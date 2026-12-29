@@ -1246,6 +1246,50 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   end
 
   @tag :tmp_dir
+  @tag :autosave_redial
+  test "only a confirmed manual save moves subsequent autosaves to the resumed dial", %{
+    server: server,
+    tmp_dir: root
+  } do
+    alias Minga.Buffer.Process, as: BufferProcess
+    {manager, row} = dial_managed_peer(server)
+    path = Path.join(root, "autosave.txt")
+    File.write!(path, "original")
+
+    buffer =
+      start_supervised!(
+        {BufferProcess,
+         content: "original",
+         file_path: path,
+         storage: {:remote, server, path},
+         remote_destination: row}
+      )
+
+    assert {:ok, 60_000} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 60_000)
+    auto_save_on_peer(buffer, path, "before disconnect")
+    Buffer.replace_content(buffer, "manual write")
+    true = Node.disconnect(server)
+    retry_managed_peer(manager, row)
+    token = Call.state(buffer).auto_save_token
+    assert is_reference(token)
+    send(buffer, {:auto_save, token})
+    assert Buffer.dirty?(buffer)
+    assert File.read!(path) == "before disconnect"
+    assert :ok = Buffer.save(buffer)
+    assert File.read!(path) == "manual write"
+    auto_save_on_peer(buffer, path, "after reconnect")
+  end
+
+  defp auto_save_on_peer(buffer, path, content) do
+    Buffer.replace_content(buffer, content)
+    token = Call.state(buffer).auto_save_token
+    assert is_reference(token)
+    send(buffer, {:auto_save, token})
+    Minga.Test.HandledObserver.await(buffer, &(not Minga.Buffer.State.dirty?(&1)))
+    assert File.read!(path) == content
+  end
+
+  @tag :tmp_dir
   @tag :uncertain_redial
   test "a lost acknowledgement permits review after redial, but Reload cannot follow the next dial",
        %{server: server, tmp_dir: root} do
@@ -4052,6 +4096,110 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       Call.replace_state(ConnectionManager, &put_in(&1.ops.load, load))
       :ok = :sys.resume({SessionManager, server}, Call.timeout())
     end
+  end
+
+  @tag :branch_pane
+  test "a delayed remote switch offers a summary only in the pane that requested it", %{
+    server: server
+  } do
+    register_connected_peer("fixture", server)
+    row = ConnectionManager.connected("fixture")
+
+    {:ok, %{pid: session, session_id: id, token: token}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    {:ok, driver, _} = SessionClient.attach_editor(self(), id, session, token, 0, nil, nil, row)
+    :ok = Attachment.commit(driver)
+    assert_receive {:remote_agent_authority_ready, _, ^session}
+    branch_turn(driver, "first")
+    branch_turn(driver, "second")
+    first = Enum.find_index(Session.messages(session), &match?({:user, "first"}, &1))
+    assert {:ok, _} = Session.branch_at(session, first)
+    branch_turn(driver, "another way")
+    assert {:ok, leaving} = Session.branch_leaving(session, {:branch, 1})
+    assert leaving > 0
+
+    state =
+      id
+      |> state_with_remote(session, UIState.new(), driver)
+      |> Conversations.remember(id)
+      |> Conversations.open_in_split(id)
+
+    assert Conversations.focused_id(state) == id
+
+    for focus <- [:source, :quit, :original] do
+      trace = ReceiveTrace.start(session)
+      :ok = :sys.suspend(session, Call.timeout())
+
+      {current, ref} =
+        try do
+          {:ok, pending} = SlashCommand.execute(state, "/switch 1")
+          [ref] = Map.keys(pending.remote.requests)
+
+          ReceiveTrace.await(
+            trace,
+            &match?({:"$gen_call", _, {:branch_leaving, {:branch, 1}}}, &1)
+          )
+
+          current =
+            case focus do
+              :source ->
+                MingaEditor.Agent.ConversationWorkflow.focus_source(pending)
+
+              :quit ->
+                %{
+                  pending
+                  | session:
+                      MingaEditor.State.Session.request_quit(
+                        pending.session,
+                        MingaEditor.State.QuitPrompt.saving(:editor, make_ref())
+                      )
+                }
+
+              :original ->
+                pending
+            end
+
+          assert Conversations.session(current) == session
+          {current, ref}
+        after
+          :ok = :sys.resume(session, Call.timeout())
+          ReceiveTrace.stop(trace)
+        end
+
+      assert_receive {:remote_result, ^ref, :editor, result}
+      resolved = MingaEditor.Remote.Operation.complete(current, ref, result)
+
+      if focus == :original do
+        assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.BranchSummarySource}}} =
+                 resolved.shell_runtime.state.modal
+      else
+        assert resolved.shell_runtime.state.modal == :none
+        assert resolved.workspace.windows.active == current.workspace.windows.active
+        assert resolved.session.pending_quit == current.session.pending_quit
+        if focus == :source, do: refute(Conversations.focused_id(resolved))
+      end
+    end
+  end
+
+  defp branch_turn(driver, prompt) do
+    assert :ok = SessionClient.drive(driver, {:prompt, prompt})
+    session = driver.session
+    request = Call.state(session).continuation.active_request
+    :ok = Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentStart{})
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        request,
+        List.insert_at(request.messages, -1, ReqLLM.Context.assistant("done"))
+      )
+
+    :ok =
+      Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentEnd{
+        outcome: outcome
+      })
+
+    assert Session.status(session) == :idle
   end
 
   for {command, target} <- [
