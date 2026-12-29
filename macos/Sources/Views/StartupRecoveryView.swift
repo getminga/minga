@@ -37,7 +37,7 @@ package struct StartupRecoveryView: View {
                         .anatomyPart("startup.reason", text: reason)
                         .padding(.bottom, Spacing.lg)
                     logHeading
-                    StartupText(text: .constant(snapshot.text), editable: false, active: !reviewing, editing: editing, retry: retry)
+                    StartupText(text: .constant(snapshot.text), editable: false, active: !reviewing, editing: editing, retry: retry, logStart: snapshot.start)
                         .frame(height: min(320, max(110, geometry.size.height * 0.4)))
                         .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
                         .anatomyPart("startup.log")

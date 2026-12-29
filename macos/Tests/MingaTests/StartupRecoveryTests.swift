@@ -1,7 +1,8 @@
-import Foundation
+import AppKit
 @testable import MingaCore
 import MingaProtocol
 import MingaUI
+import SwiftUI
 import Testing
 
 @Suite("Local startup reports")
@@ -205,6 +206,166 @@ struct StartupReportTests {
         guard case .ready(let url) = report.review(text) else { Issue.record("Excerpt should fit"); return }
         #expect((6995...7000).contains(url.absoluteString.utf8.count))
         #expect(draft([]).contains("No startup output."))
+    }
+}
+
+@Suite("Startup text readability")
+@MainActor
+struct StartupViewportTests {
+    private func withDocument(_ text: String, editable: Bool = false, appearance: NSAppearance.Name = .aqua,
+                              check: (StartupText.ScrollView, StartupText.Document) throws -> Void) throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: -20_000, y: -20_000, width: 656, height: 251)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: appearance)
+        let host = NSHostingView(rootView: StartupText(text: .constant(text), editable: editable, active: true, editing: StartupEditing()))
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: frame.size)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let document = try #require(window.firstResponder as? StartupText.Document)
+        let scroll = try #require(document.enclosingScrollView as? StartupText.ScrollView)
+        try check(scroll, document)
+    }
+
+    @Test("the full final line and bottom inset survive initial layout, rewrap and late output")
+    func tail() throws {
+        let text = String(repeating: "a startup line long enough to wrap in the narrow log\n", count: 1000) + "initial"
+        try withDocument(text) { scroll, view in
+            let window = try #require(view.window)
+            @MainActor func checkTail() {
+                scroll.layoutSubtreeIfNeeded()
+                let last = (view.string as NSString).lineRange(for: NSRange(location: view.string.utf16.count - 1, length: 1))
+                let line = view.firstRect(forCharacterRange: last, actualRange: nil)
+                let visible = window.convertToScreen(view.convert(view.visibleRect, to: nil))
+                #expect(!line.isEmpty && visible.contains(line))
+                #expect(line.minY - visible.minY >= Spacing.lg)
+                #expect(scroll.verticalScroller?.doubleValue == 1)
+            }
+            checkTail()
+            scroll.setFrameSize(NSSize(width: 344, height: 238))
+            checkTail()
+            scroll.updateLog(text + "\n" + String(repeating: "more output\n", count: 20) + "late final line", start: 0)
+            checkTail()
+        }
+    }
+
+    @Test("a reader or selection stays anchored across eviction of wrapped Unicode records", arguments: [true, false])
+    func readEarlier(select: Bool) throws {
+        let output = StartupOutput(environment: [:])
+        var stream = CoreOutputLines(startup: output)
+        for index in 0..<1024 {
+            stream.consume(Data("record \(index): 𝄞 wrapped line of ordinary text and context\n".utf8)) { _ in }
+        }
+        try withDocument(output.snapshot.text) { scroll, view in
+            scroll.setFrameSize(NSSize(width: 344, height: 238))
+            scroll.layoutSubtreeIfNeeded()
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: view.bounds.height / 2))
+            let original = (view.string as NSString).substring(with: view.accessibilityVisibleCharacterRange())
+            if select {
+                view.setSelectedRange((view.string as NSString).range(of: "record 514: 𝄞"))
+            }
+            stream.consume(Data(String(repeating: "another line\n", count: 32).utf8)) { _ in }
+            let next = output.snapshot
+            scroll.updateLog(next.text, start: next.start)
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.string.hasSuffix("another line"))
+            #expect((view.string as NSString).substring(with: view.accessibilityVisibleCharacterRange()) == original)
+            #expect((view.string as NSString).substring(with: view.selectedRange()) == (select ? "record 514: 𝄞" : ""))
+        }
+    }
+
+    @Test("widening a wrapped log keeps the top record and does not resume following late output",
+          arguments: [12, 32])
+    func rewrap(lines: Int) throws {
+        let rows = (0..<120).map { "record \($0) long enough to wrap in the narrow log" }
+        let text = rows.joined(separator: "\n")
+        try withDocument(text) { scroll, view in
+            scroll.setFrameSize(NSSize(width: 344, height: 238))
+            scroll.layoutSubtreeIfNeeded()
+            let target = (text as NSString).range(of: rows[rows.count - lines])
+            let layout = try #require(view.layoutManager)
+            let glyph = layout.glyphIndexForCharacter(at: target.location)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: view.textContainerOrigin.y + line.minY))
+            scroll.setFrameSize(NSSize(width: 656, height: 251))
+            scroll.layoutSubtreeIfNeeded()
+            let visible = view.accessibilityVisibleCharacterRange()
+            if lines == 12 {
+                // Widening fits the remainder of the log. It should not
+                // behave like manually scrolling back to the tail.
+                #expect(scroll.verticalScroller?.doubleValue == 1)
+                #expect(NSLocationInRange(target.location, visible))
+            } else {
+                #expect(visible.location == target.location)
+            }
+            scroll.updateLog(text + "\n" + String(repeating: "more output\n", count: 40), start: 0)
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.accessibilityVisibleCharacterRange().location == visible.location)
+            #expect(scroll.verticalScroller?.doubleValue != 1)
+        }
+    }
+
+    @Test("a temporary full fit preserves the reader's choice until they scroll to the end",
+          arguments: [true, false])
+    func fullFit(reading: Bool) throws {
+        let text = (0..<12).map { "record \($0) long enough to wrap in the narrow log" }.joined(separator: "\n")
+        try withDocument(text) { scroll, view in
+            scroll.setFrameSize(NSSize(width: 344, height: 238))
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.minY > 0)
+            if reading {
+                scroll.contentView.scroll(to: .zero)
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+            scroll.setFrameSize(NSSize(width: 656, height: 251))
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.height == view.bounds.height)
+
+            let late = text + String(repeating: "\nnew output", count: 40)
+            scroll.updateLog(late, start: 0)
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.height < view.bounds.height)
+            if reading {
+                #expect(view.visibleRect.minY == 0)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: view.bounds.height - scroll.contentSize.height))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            } else {
+                #expect(view.visibleRect.maxY == view.bounds.maxY)
+            }
+
+            scroll.updateLog(late + "\nlast line", start: 0)
+            scroll.layoutSubtreeIfNeeded()
+            #expect(view.visibleRect.maxY == view.bounds.maxY)
+        }
+    }
+
+    @Test("selected log and report text contrast with both active and inactive fills",
+          arguments: [false, true], [NSAppearance.Name.aqua, .darkAqua])
+    func contrast(editable: Bool, appearance: NSAppearance.Name) throws {
+        try withDocument("selected text", editable: editable, appearance: appearance) { _, view in
+            let attributes = view.selectedTextAttributes
+            let ink = try #require(attributes[.foregroundColor] as? NSColor)
+            let active = try #require(attributes[.backgroundColor] as? NSColor)
+            var inactive: NSColor?
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                inactive = NSColor.unemphasizedSelectedTextBackgroundColor.usingColorSpace(.sRGB)
+            }
+            let linear = try #require(CGColorSpace(name: CGColorSpace.linearSRGB))
+            let space = try #require(NSColorSpace(cgColorSpace: linear))
+            func luminance(_ color: NSColor) throws -> CGFloat {
+                let rgb = try #require(color.usingColorSpace(space))
+                return 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+            }
+            let foreground = try luminance(ink)
+            for color in [active, try #require(inactive)] {
+                let background = try luminance(color)
+                let ratio = (max(background, foreground) + 0.05) / (min(background, foreground) + 0.05)
+                #expect(ratio >= 4.5)
+            }
+        }
     }
 }
 

@@ -9,10 +9,12 @@ package final class StartupOutput: Sendable {
     private static let lineLimit = 1024
 
     package struct Snapshot: Sendable {
-        package static let empty = Snapshot(text: "No startup output.", shareableText: "No startup output.", omittedPrefix: false)
+        package static let empty = Snapshot(text: "No startup output.", shareableText: "No startup output.", omittedPrefix: false, start: 0)
         package let text: String
         let shareableText: String
         package let omittedPrefix: Bool
+        /// UTF-16 position of this tail in the attempt, for native selection and scroll anchoring.
+        let start: Int
     }
 
     private struct Record {
@@ -25,6 +27,7 @@ package final class StartupOutput: Sendable {
         var bytes = 0
         var discardedBytes = 0
         var omitted = false
+        var start = 0
 
         mutating func append(_ line: String, hidden: Bool, incomplete: Bool) {
             // Invalid UTF-8 can expand when decoded. Keep the visible tail,
@@ -32,6 +35,7 @@ package final class StartupOutput: Sendable {
             if incomplete || line.utf8.count >= byteLimit {
                 omitted = true
                 let tail = String(decoding: line.utf8.suffix(byteLimit - 4), as: UTF8.self)
+                for record in lines { start += record.text.utf16.count + 1 }
                 lines = [Record(text: tail, hidden: true)]
                 bytes = tail.utf8.count + 1
                 discardedBytes = 0
@@ -40,7 +44,9 @@ package final class StartupOutput: Sendable {
             bytes += line.utf8.count + 1
             lines.append(Record(text: line, hidden: hidden))
             while bytes > byteLimit || lines.count > lineLimit {
-                let removed = lines.removeFirst().text.utf8.count + 1
+                let line = lines.removeFirst().text
+                start += line.utf16.count + 1
+                let removed = line.utf8.count + 1
                 bytes -= removed
                 discardedBytes += removed
                 omitted = true
@@ -73,7 +79,7 @@ package final class StartupOutput: Sendable {
             let shareable = buffer.lines.contains(where: \.hidden)
                 ? buffer.lines.lazy.map { $0.hidden ? "[redacted]" : $0.text }.joined(separator: "\n")
                 : text
-            return Snapshot(text: text, shareableText: shareable, omittedPrefix: buffer.omitted)
+            return Snapshot(text: text, shareableText: shareable, omittedPrefix: buffer.omitted, start: buffer.start)
         }
     }
 
