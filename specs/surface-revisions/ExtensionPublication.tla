@@ -4,6 +4,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 (* Action to code map (sources.txt tracks the existing paths).
  * A row value stands for the exact published action semantics, including its handler, enablement and payload rules. Changing those semantics changes this value even when the visible text and row ID stay the same. Incarnation changes on hide/reopen, independent of row value.
  * Activate, ReplaceChild, BeginWithdrawal, FinishWithdrawal, QueueSource, DeliverSource: Minga.Extension.Instance, Instance.RuntimeTransition, Instance.QuiescenceTransition, Instance.Contributions and ContributionCleanup. The queued envelope stands for work or a monitor signal already dispatched by the outgoing source.
+ * DeliverSiblingVisibility: Panel.set default SDK/host routing can deliver a queued write to the other editor. The receiving publication owner checks the envelope against its own editor and contribution identity before applying the same visibility update.
  * Stage, Publish, WakeEditor: the new generation-owned publication owner. SDK Panel.set and SemanticUI.Registry.register_many route here; only the owner stages indexes, replaces the version head, and sends the typed Minga.Events wakeup. BeginWithdrawal uses the same write authority to remove its exact activation and retire admission before lease drain.
  * Capture: MingaEditor.State.ExtensionSurfaces, RenderPipeline.FrameIntent and Layout.FooterOverlays. Editor captures a version and binds the projected card and control identities for its intent.
  * Render, Discard: MingaEditor.Renderer, ExtensionPanelBuilder and PopoverCardBuilder. Look up the pinned rows/placement, or discard and request recapture. Cache identity includes the same publication/offer binding. Stable card IDs use the complete contribution identity.
@@ -248,9 +249,11 @@ QueueSource(op) ==
 RemoveSource(snapshot, source) ==
     [k \in RowSlots |-> IF snapshot.rows[k] = No THEN No ELSE
         LET owner == snapshot.rows[k].key.source IN
-        IF owner.epoch = source.epoch /\ owner.activation = source.activation /\
-           (owner.editor = source.editor \/ Defect = "wrong-editor")
-        THEN No ELSE snapshot.rows[k]]
+        IF owner = source THEN No ELSE snapshot.rows[k]]
+
+HidePlain(rows) ==
+    IF rows["plain"] = No THEN rows ELSE
+    [rows EXCEPT !["plain"].visible = FALSE, !["plain"].incarnation = @ + 1]
 
 DeliverSource ==
     /\ P.message # No /\ P.staged = No
@@ -261,9 +264,7 @@ DeliverSource ==
                       THEN Defect = "stale-source" /\ active
                       ELSE active /\ (exact \/ Defect = "stale-source")
            nextRows == CASE msg.op = "publication" -> Batch(P.head.rows, CurrentSource, 3)
-                         [] msg.op = "visibility" -> IF P.head.rows["plain"] = No THEN P.head.rows
-                                                      ELSE [P.head.rows EXCEPT !["plain"].visible = FALSE,
-                                                                               !["plain"].incarnation = @ + 1]
+                         [] msg.op = "visibility" -> HidePlain(P.head.rows)
                          [] OTHER -> RemoveSource(P.head, CurrentSource)
            down == msg.op = "down"
            changed == accepts /\ ~down /\ nextRows # P.head.rows
@@ -272,11 +273,22 @@ DeliverSource ==
                 !.head = IF changed THEN NextSnapshot(nextRows, P.head.order) ELSE @,
                 !.due = @ \/ changed]
 
+DeliverSiblingVisibility ==
+    /\ P.phase \in {"quiescing", "inactive"}
+    /\ P.message # No /\ P.message.op = "visibility"
+    /\ LET offered == Key(P.message.source, "plain")
+           recipient == P.sibling.rows["plain"].key
+           accepts == IF Defect = "wrong-editor"
+                      THEN [offered EXCEPT !.source.editor = recipient.source.editor] = recipient
+                      ELSE offered = recipient
+       IN P' = [P EXCEPT !.message = No,
+                !.sibling = IF accepts
+                            THEN [P.sibling EXCEPT !.rows = HidePlain(@), !.rev = @ + 1]
+                            ELSE @]
 
 BeginWithdrawal ==
     /\ P.up /\ P.phase = "active" /\ P.activation = 1 /\ P.staged = No
     /\ P' = [P EXCEPT !.phase = "quiescing", !.head = NextSnapshot(RemoveSource(P.head, CurrentSource), P.head.order),
-             !.sibling.rows = IF Defect = "wrong-editor" THEN RemoveSource(P.sibling, CurrentSource) ELSE @,
              !.due = TRUE]
 
 FinishWithdrawal ==
@@ -332,7 +344,7 @@ ProjectionNext(slice) ==
 LifecycleNext(slice) ==
     \/ Pipeline \/ OfferedClick \/ AdmitClick \/ StartJob \/ FinishJob \/ DeliverResult
     \/ Activate \/ ClickSibling \/ DeliverSource
-    \/ slice = "activation" /\ (ReplaceChild \/ BeginWithdrawal \/ FinishWithdrawal)
+    \/ slice = "activation" /\ (ReplaceChild \/ BeginWithdrawal \/ FinishWithdrawal \/ DeliverSiblingVisibility)
     \/ slice = "owner" /\ (LoseOwner \/ StartOwner)
     \/ \E op \in SourceOps: QueueSource(op)
 
