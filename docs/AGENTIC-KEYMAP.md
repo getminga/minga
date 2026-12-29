@@ -575,6 +575,8 @@ You are here after `SPC a l`. The left sidebar lists live and saved sessions, Ne
 | `j` / `k` or the arrows | Move between sessions |
 | `o` | Peek the selected session in Chat without leaving the sidebar |
 | `↩` | Open the selected session and focus Chat |
+| `v` | Open the selected session side by side in a vertical split |
+| `s` | Open the selected session below in a horizontal split |
 | `[` / `]` | Cycle scope between All, Active, and Archived |
 | `F` | Toggle between the current project and All projects |
 | `/` | Open the inline session filter |
@@ -593,7 +595,7 @@ You are here after `SPC a l`. The left sidebar lists live and saved sessions, Ne
 | `esc` | Clear the filter, then close the sidebar |
 | `q` | Close the sidebar |
 
-Click a row to preview it (or open its project group chevron to expand or collapse it), or click an offered action button on a selected Needs you row. Cross-project rows show a read-only peek banner with a button to switch to that project and continue the session. An answer in the sidebar and an answer in the session view are the same answer: whichever comes second says "Already answered in Minga".
+Click a row to preview it (or open its project group chevron to expand or collapse it), click **Open in split…** to choose **Open side by side** or **Open below** for the selected session, or click an offered action button on a selected Needs you row. Cross-project rows show a read-only peek banner with a button to switch to that project and continue the session. An answer in the sidebar and an answer in the session view are the same answer: whichever comes second says "Already answered in Minga".
 
 The filter keeps matching subagents beneath their parent agent. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
 

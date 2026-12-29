@@ -2140,9 +2140,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     case existing_chat_window(prepared.workspace.windows, id) do
       {:same, existing_win_id} ->
-        prepared
-        |> apply_split_peek_state(entry, id)
-        |> focus_split_window(existing_win_id, entry, id, opts)
+        handle_existing_chat_split(editor, prepared, existing_win_id, entry, id, direction, opts)
 
       {:other, _other_win_id} ->
         NoticeWorkflow.publish(
@@ -2154,6 +2152,104 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         mount_session_in_split(prepared, origin, entry, id, direction, opts)
     end
   end
+
+  @spec handle_existing_chat_split(
+          EditorState.t(),
+          EditorState.t(),
+          MingaEditor.Window.id(),
+          SessionsSidebarBuilder.row_entry(),
+          String.t(),
+          MingaEditor.WindowTree.direction(),
+          keyword()
+        ) :: EditorState.t()
+  defp handle_existing_chat_split(editor, prepared, existing_win_id, entry, id, direction, opts) do
+    case reorient_split(prepared.workspace.windows.tree, existing_win_id, direction) do
+      :already_oriented ->
+        prepared
+        |> apply_split_peek_state(entry, id)
+        |> focus_split_window(existing_win_id, entry, id, opts)
+
+      {:ok, new_tree} ->
+        reoriented_windows = Windows.set_tree(prepared.workspace.windows, new_tree)
+
+        prepared
+        |> Map.update!(
+          :workspace,
+          &MingaEditor.Session.State.set_windows(&1, reoriented_windows)
+        )
+        |> Layout.fit_windows()
+        |> apply_split_peek_state(entry, id)
+        |> focus_split_window(existing_win_id, entry, id, opts)
+
+      :solo ->
+        NoticeWorkflow.publish(
+          editor,
+          "This session is already the only open pane. Open a file or close it first to open it #{orientation_label(direction)}."
+        )
+
+      :cannot_reorient ->
+        NoticeWorkflow.publish(
+          editor,
+          "This session is already open in another layout. Close it first to open it #{orientation_label(direction)}."
+        )
+    end
+  end
+
+  @spec reorient_split(
+          MingaEditor.WindowTree.t() | nil,
+          MingaEditor.Window.id(),
+          MingaEditor.WindowTree.direction()
+        ) :: :already_oriented | {:ok, MingaEditor.WindowTree.t()} | :solo | :cannot_reorient
+  defp reorient_split({:leaf, target_id}, target_id, _direction), do: :solo
+
+  defp reorient_split({:split, _dir, _left, _right, _size} = tree, target_id, direction),
+    do: do_reorient_split(tree, target_id, direction)
+
+  defp reorient_split(_tree, _target_id, _direction), do: :cannot_reorient
+
+  @spec do_reorient_split(
+          MingaEditor.WindowTree.t(),
+          MingaEditor.Window.id(),
+          MingaEditor.WindowTree.direction()
+        ) :: :already_oriented | {:ok, MingaEditor.WindowTree.t()} | :cannot_reorient
+  defp do_reorient_split({:leaf, _id}, _target_id, _direction), do: :cannot_reorient
+
+  defp do_reorient_split({:split, dir, {:leaf, a}, {:leaf, b}, _size}, target_id, direction)
+       when a == target_id or b == target_id do
+    if dir == direction do
+      :already_oriented
+    else
+      {:ok, {:split, direction, {:leaf, a}, {:leaf, b}, 0}}
+    end
+  end
+
+  defp do_reorient_split({:split, dir, left, right, size}, target_id, direction) do
+    cond do
+      MingaEditor.WindowTree.member?(left, target_id) ->
+        left
+        |> do_reorient_split(target_id, direction)
+        |> wrap_reoriented(&{:split, dir, &1, right, size})
+
+      MingaEditor.WindowTree.member?(right, target_id) ->
+        right
+        |> do_reorient_split(target_id, direction)
+        |> wrap_reoriented(&{:split, dir, left, &1, size})
+
+      true ->
+        :cannot_reorient
+    end
+  end
+
+  @spec wrap_reoriented(
+          :already_oriented | {:ok, MingaEditor.WindowTree.t()} | :cannot_reorient,
+          (MingaEditor.WindowTree.t() -> MingaEditor.WindowTree.t())
+        ) :: :already_oriented | {:ok, MingaEditor.WindowTree.t()} | :cannot_reorient
+  defp wrap_reoriented({:ok, subtree}, wrap), do: {:ok, wrap.(subtree)}
+  defp wrap_reoriented(other, _wrap), do: other
+
+  @spec orientation_label(MingaEditor.WindowTree.direction()) :: String.t()
+  defp orientation_label(:vertical), do: "side by side"
+  defp orientation_label(:horizontal), do: "below"
 
   @spec existing_chat_window(Windows.t(), String.t()) ::
           {:same, MingaEditor.Window.id()} | {:other, MingaEditor.Window.id()} | :none

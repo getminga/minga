@@ -5647,5 +5647,114 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
       assert Conversations.focused_id(split_state) == "sess-1"
     end
+
+    test "reorients an already-open chat split and explains when it cannot reorient", ctx do
+      now = 1_700_000_000_000
+      dir = Minga.Test.TempDir.create!()
+      {:ok, project_root} = Minga.Project.Root.canonical_path(dir)
+      pid = start_sidebar_session()
+
+      base =
+        :sys.get_state(ctx.editor)
+        |> put_in(
+          [Access.key(:workspace), Access.key(:file_tree), Access.key(:project_root)],
+          project_root
+        )
+
+      origin_win_id = base.workspace.windows.active
+      origin_content = base.workspace.windows.map[origin_win_id].content
+
+      conv =
+        MingaEditor.State.Conversation.new("sess-a", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid)
+        |> Map.put(:project_root, project_root)
+
+      base = Conversations.open(base, conv)
+
+      saved = [
+        %{
+          id: "sess-a",
+          title: "Alpha",
+          project_path: project_root,
+          last_message_at: now,
+          archived?: false
+        }
+      ]
+
+      opts = [saved_sessions: saved, remote_sessions: [], now: now, config_dir: dir]
+      unarmed_ms = System.monotonic_time(:millisecond) + 1_000
+
+      vert =
+        base
+        |> SessionsSidebarWorkflow.open(opts)
+        |> SessionsSidebarWorkflow.run(
+          :sessions_open_split_vertical,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical, {:leaf, ^origin_win_id}, {:leaf, chat_win}, _} =
+               vert.workspace.windows.tree
+
+      # Reopen Sessions with the chat already open side by side and ask for Open below.
+      horiz =
+        vert
+        |> SessionsSidebarWorkflow.open(Keyword.put(opts, :selected_key, "session:sess-a"))
+        |> SessionsSidebarWorkflow.run(
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :horizontal, {:leaf, ^origin_win_id}, {:leaf, ^chat_win}, 0} =
+               horiz.workspace.windows.tree
+
+      assert horiz.workspace.windows.map[origin_win_id].content == origin_content
+      assert horiz.workspace.windows.map[chat_win].content == {:agent_chat, "sess-a"}
+      assert horiz.workspace.windows.active == chat_win
+      assert Conversations.focused_id(horiz) == "sess-a"
+      refute SessionsSidebarWorkflow.focused?(horiz)
+
+      # Reverse: Open side by side flips back to vertical without replacing panes.
+      back_vert =
+        horiz
+        |> SessionsSidebarWorkflow.open(Keyword.put(opts, :selected_key, "session:sess-a"))
+        |> SessionsSidebarWorkflow.run(
+          :sessions_open_split_vertical,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical, {:leaf, ^origin_win_id}, {:leaf, ^chat_win}, 0} =
+               back_vert.workspace.windows.tree
+
+      assert back_vert.workspace.windows.map[origin_win_id].content == origin_content
+      assert back_vert.workspace.windows.map[chat_win].content == {:agent_chat, "sess-a"}
+      assert back_vert.workspace.windows.active == chat_win
+
+      # Solo chat pane explains why it cannot be split instead of silently focusing.
+      solo_windows =
+        back_vert.workspace.windows
+        |> MingaEditor.State.Windows.set_tree({:leaf, chat_win})
+        |> Map.put(:map, %{chat_win => back_vert.workspace.windows.map[chat_win]})
+        |> Map.put(:active, chat_win)
+
+      solo_base =
+        Map.update!(
+          back_vert,
+          :workspace,
+          &MingaEditor.Session.State.set_windows(&1, solo_windows)
+        )
+        |> SessionsSidebarWorkflow.open(Keyword.put(opts, :selected_key, "session:sess-a"))
+
+      solo_refused =
+        SessionsSidebarWorkflow.run(
+          solo_base,
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert solo_refused.workspace.windows.tree == {:leaf, chat_win}
+      assert SessionsSidebarWorkflow.focused?(solo_refused)
+      assert Runtime.state(solo_refused.shell_runtime).notice.message =~ "only open pane"
+      assert Runtime.state(solo_refused.shell_runtime).notice.message =~ "below"
+    end
   end
 end
