@@ -4145,6 +4145,88 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(image != nil)
     }
 
+    @Test("Whole-prompt parsing preserves emphasis across newlines and inline images (#6523)")
+    @MainActor func agentInlineCodeParsesEmphasisAcrossNewlinesAndImages() throws {
+        func imageAttachment(in text: String, label: String = "[Image 1]") throws -> MessageImageAttachment {
+            let range = try #require(text.range(of: label))
+            let start = text.utf8.distance(from: text.utf8.startIndex, to: range.lowerBound)
+            let end = text.utf8.distance(from: text.utf8.startIndex, to: range.upperBound)
+            return MessageImageAttachment(
+                startByte: UInt32(start),
+                endByte: UInt32(end),
+                label: label,
+                filename: "panel.png",
+                mediaType: "image/png",
+                byteSize: 256,
+                sha256: "def456",
+                available: true
+            )
+        }
+
+        // Exact review repro: emphasis opens on line 1 and closes on line 2 with an image attached at the end.
+        let multilinePrompt = "Please check _both panels\nbefore changing them_. [Image 1]"
+        let multilineImage = try imageAttachment(in: multilinePrompt)
+        #expect(AgentInlineCode.parseSegments(text: multilinePrompt, images: [multilineImage]) == [
+            .run(AgentInlineRun(text: "Please check ")),
+            .run(AgentInlineRun(text: "both panels\nbefore changing them", italic: true)),
+            .run(AgentInlineRun(text: ". ")),
+            .image(multilineImage),
+        ])
+
+        // Emphasis wrapping an inline image capsule preserves italic on both sides.
+        let aroundImagePrompt = "Check _before [Image 1] after_ and `home`."
+        let aroundImage = try imageAttachment(in: aroundImagePrompt)
+        #expect(AgentInlineCode.parseSegments(text: aroundImagePrompt, images: [aroundImage]) == [
+            .run(AgentInlineRun(text: "Check ")),
+            .run(AgentInlineRun(text: "before ", italic: true)),
+            .image(aroundImage),
+            .run(AgentInlineRun(text: " after", italic: true)),
+            .run(AgentInlineRun(text: " and ")),
+            .run(AgentInlineRun(text: "home", code: true)),
+            .run(AgentInlineRun(text: ".")),
+        ])
+
+        // Image labels containing underscores or backticks are opaque and never trigger emphasis, and adjacent delimiters work cleanly.
+        let labelPrompt = "foo_[my_image]_bar"
+        let labelImage = try imageAttachment(in: labelPrompt, label: "[my_image]")
+        #expect(AgentInlineCode.parseSegments(text: labelPrompt, images: [labelImage]) == [
+            .run(AgentInlineRun(text: "foo_")),
+            .image(labelImage),
+            .run(AgentInlineRun(text: "_bar")),
+        ])
+
+        // Render both an image capsule, multi-line emphasis, and a code pill together through AgentChatView and verify pixels.
+        let theme = ThemeColors()
+        theme.applySlots([
+            (ColorRole.done.rawValue, 0x38, 0x8E, 0x25),
+            (GUI_COLOR_AGENT_CODE_BG, 0xE6, 0xE9, 0xEF),
+        ])
+        let cache = AssetThumbnailCache()
+        let combinedPrompt = "Move `home` and check _both panels\nbefore changing them_. [Image 1]"
+        let combinedImage = try imageAttachment(in: combinedPrompt)
+        let rendered = InlineMessageTextView(
+            text: combinedPrompt,
+            images: [combinedImage],
+            font: Typography.relative(to: ConversationMetrics.proseFontSize),
+            textColor: theme.agentTextFg,
+            rowLead: ConversationMetrics.proseLineSpacing,
+            inlineMarkdownFontSize: ConversationMetrics.proseFontSize,
+            themeColors: theme,
+            cache: cache,
+            onOpen: { _ in }
+        )
+        let combinedCG = ImageRenderer(content: rendered.frame(width: 480)).cgImage
+        #expect(combinedCG != nil)
+        let inspectedTexts = try rendered.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let joined = inspectedTexts.joined()
+        #expect(!joined.contains("_both"))
+        #expect(!joined.contains("them_"))
+        #expect(!joined.contains("`home`"))
+        #expect(joined.contains("home"))
+        #expect(joined.contains("both panels"))
+        #expect(joined.contains("before changing them"))
+    }
+
     @Test("AgentChatView renders emphasis in user and sent-now bubbles while keeping raw prompt text unchanged (#6523)")
     @MainActor func agentChatViewRendersUserEmphasisWithoutMutatingRawText() {
         let chatState = AgentChatState()

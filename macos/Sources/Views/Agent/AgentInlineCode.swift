@@ -1,3 +1,4 @@
+import MingaProtocol
 import SwiftUI
 
 /// Marks an inline code run so `InlineCodePillTextRenderer` draws a rounded, padded pill behind it.
@@ -92,10 +93,26 @@ struct AgentInlineRun: Equatable, Sendable {
     var code: Bool = false
 }
 
+/// A resolved inline segment over a prompt that may carry inline image attachments.
+enum AgentInlineSegment: Equatable, Sendable {
+    case run(AgentInlineRun)
+    case image(MessageImageAttachment)
+}
+
 /// Parses inline `` `code` `` spans and Markdown emphasis (`_italic_`, `*italic*`, `__bold__`, `**bold**`) inside plain user prompts and queue previews.
 enum AgentInlineCode {
     /// Parses single-line backtick code spans, ASCII-punctuation backslash escapes, and CommonMark-style emphasis delimiters.
     static func parse(_ text: String) -> [AgentInlineRun] {
+        parseSegments(text: text, images: []).compactMap { segment in
+            if case .run(let run) = segment { return run }
+            return nil
+        }
+    }
+
+    /// Resolves inline code spans and Markdown emphasis across the entire prompt before line wrapping or image capsule layout,
+    /// preserving image attachment boundaries as opaque inline objects so emphasis can span newlines and images.
+    static func parseSegments(text: String, images: [MessageImageAttachment]) -> [AgentInlineSegment] {
+        let rawSegments = MessageImageSegments.split(text: text, images: images)
         var tokens: [InlineToken] = []
         var delimiters: [Delimiter] = []
         var plainBuffer = ""
@@ -106,68 +123,97 @@ enum AgentInlineCode {
             plainBuffer.removeAll(keepingCapacity: true)
         }
 
-        let chars = Array(text)
-        var i = 0
-        while i < chars.count {
-            let ch = chars[i]
-
-            if ch == "\\" {
-                if i + 1 < chars.count && isASCIIPunctuation(chars[i + 1]) {
-                    plainBuffer.append(chars[i + 1])
-                    i += 2
-                } else {
-                    plainBuffer.append(ch)
-                    i += 1
-                }
-                continue
-            }
-
-            if ch == "`" {
-                if let close = closingBacktickIndex(in: chars, from: i + 1) {
-                    flushPlain()
-                    let codeText = String(chars[(i + 1)..<close])
-                    tokens.append(.text(codeText, bold: false, italic: false, code: true))
-                    i = close + 1
-                } else {
-                    plainBuffer.append(ch)
-                    i += 1
-                }
-                continue
-            }
-
-            if ch == "*" || ch == "_" {
+        for (segIdx, segment) in rawSegments.enumerated() {
+            switch segment {
+            case .image(let attachment):
                 flushPlain()
-                var end = i
-                while end < chars.count && chars[end] == ch {
-                    end += 1
-                }
-                let runLength = end - i
-                let prev = i > 0 ? chars[i - 1] : nil
-                let next = end < chars.count ? chars[end] : nil
-                let (canOpen, canClose) = delimiterFlanking(char: ch, prev: prev, next: next)
-                let tokenIndex = tokens.count
-                tokens.append(.delim(char: ch, count: runLength, bold: false, italic: false))
-                if canOpen || canClose {
-                    delimiters.append(Delimiter(
-                        tokenIndex: tokenIndex,
-                        char: ch,
-                        originalLength: runLength,
-                        remaining: runLength,
-                        canOpen: canOpen,
-                        canClose: canClose
-                    ))
-                }
-                i = end
-                continue
-            }
+                tokens.append(.image(attachment))
 
-            plainBuffer.append(ch)
-            i += 1
+            case .text(let fragment):
+                let chars = Array(fragment)
+                let hasImageBefore = segIdx > 0 && {
+                    if case .image = rawSegments[segIdx - 1] { return true }
+                    return false
+                }()
+                let hasImageAfter = segIdx + 1 < rawSegments.count && {
+                    if case .image = rawSegments[segIdx + 1] { return true }
+                    return false
+                }()
+                var i = 0
+                while i < chars.count {
+                    let ch = chars[i]
+
+                    if ch == "\\" {
+                        if i + 1 < chars.count && isASCIIPunctuation(chars[i + 1]) {
+                            plainBuffer.append(chars[i + 1])
+                            i += 2
+                        } else {
+                            plainBuffer.append(ch)
+                            i += 1
+                        }
+                        continue
+                    }
+
+                    if ch == "`" {
+                        if let close = closingBacktickIndex(in: chars, from: i + 1) {
+                            flushPlain()
+                            let codeText = String(chars[(i + 1)..<close])
+                            tokens.append(.text(codeText, bold: false, italic: false, code: true))
+                            i = close + 1
+                        } else {
+                            plainBuffer.append(ch)
+                            i += 1
+                        }
+                        continue
+                    }
+
+                    if ch == "*" || ch == "_" {
+                        flushPlain()
+                        var end = i
+                        while end < chars.count && chars[end] == ch {
+                            end += 1
+                        }
+                        let runLength = end - i
+                        let prev: DelimiterNeighbor = if i > 0 {
+                            .char(chars[i - 1])
+                        } else if hasImageBefore {
+                            .image
+                        } else {
+                            .boundary
+                        }
+                        let next: DelimiterNeighbor = if end < chars.count {
+                            .char(chars[end])
+                        } else if hasImageAfter {
+                            .image
+                        } else {
+                            .boundary
+                        }
+                        let (canOpen, canClose) = delimiterFlanking(char: ch, prev: prev, next: next)
+                        let tokenIndex = tokens.count
+                        tokens.append(.delim(char: ch, count: runLength, bold: false, italic: false))
+                        if canOpen || canClose {
+                            delimiters.append(Delimiter(
+                                tokenIndex: tokenIndex,
+                                char: ch,
+                                originalLength: runLength,
+                                remaining: runLength,
+                                canOpen: canOpen,
+                                canClose: canClose
+                            ))
+                        }
+                        i = end
+                        continue
+                    }
+
+                    plainBuffer.append(ch)
+                    i += 1
+                }
+                flushPlain()
+            }
         }
-        flushPlain()
 
         resolveEmphasis(tokens: &tokens, delimiters: &delimiters)
-        return coalesce(tokens)
+        return coalesceSegments(tokens)
     }
 
     /// Groups parsed runs into wrap-friendly chunks split after whitespace while keeping code spans and adjacent punctuation together.
@@ -295,6 +341,29 @@ enum AgentInlineCode {
     private enum InlineToken {
         case text(String, bold: Bool, italic: Bool, code: Bool)
         case delim(char: Character, count: Int, bold: Bool, italic: Bool)
+        case image(MessageImageAttachment)
+    }
+
+    private enum DelimiterNeighbor {
+        case boundary
+        case image
+        case char(Character)
+
+        var isWhitespace: Bool {
+            switch self {
+            case .boundary: true
+            case .image: false
+            case .char(let ch): AgentInlineCode.isUnicodeWhitespace(ch)
+            }
+        }
+
+        var isPunctuation: Bool {
+            switch self {
+            case .boundary: false
+            case .image: true
+            case .char(let ch): AgentInlineCode.isUnicodePunctuation(ch)
+            }
+        }
     }
 
     private struct Delimiter {
@@ -379,6 +448,8 @@ enum AgentInlineCode {
                         }
                     case .delim(let ch, let count, let bold, let italic):
                         tokens[idx] = .delim(char: ch, count: count, bold: bold || isStrong, italic: italic || !isStrong)
+                    case .image:
+                        break
                     }
                 }
             }
@@ -410,28 +481,32 @@ enum AgentInlineCode {
         }
     }
 
-    private static func coalesce(_ tokens: [InlineToken]) -> [AgentInlineRun] {
-        var result: [AgentInlineRun] = []
+    private static func coalesceSegments(_ tokens: [InlineToken]) -> [AgentInlineSegment] {
+        var result: [AgentInlineSegment] = []
         for token in tokens {
-            let run: AgentInlineRun
             switch token {
+            case .image(let attachment):
+                result.append(.image(attachment))
             case .text(let value, let bold, let italic, let code):
-                run = AgentInlineRun(text: value, bold: bold, italic: italic, code: code)
+                appendRun(AgentInlineRun(text: value, bold: bold, italic: italic, code: code), to: &result)
             case .delim(let ch, let count, let bold, let italic):
                 guard count > 0 else { continue }
-                run = AgentInlineRun(text: String(repeating: ch, count: count), bold: bold, italic: italic, code: false)
-            }
-            if var last = result.last,
-               !last.code, !run.code,
-               last.bold == run.bold,
-               last.italic == run.italic {
-                last.text += run.text
-                result[result.count - 1] = last
-            } else {
-                result.append(run)
+                appendRun(AgentInlineRun(text: String(repeating: ch, count: count), bold: bold, italic: italic, code: false), to: &result)
             }
         }
         return result
+    }
+
+    private static func appendRun(_ run: AgentInlineRun, to result: inout [AgentInlineSegment]) {
+        if case .run(var last) = result.last,
+           !last.code, !run.code,
+           last.bold == run.bold,
+           last.italic == run.italic {
+            last.text += run.text
+            result[result.count - 1] = .run(last)
+        } else {
+            result.append(.run(run))
+        }
     }
 
     private static func closingBacktickIndex(in chars: [Character], from start: Int) -> Int? {
@@ -449,11 +524,11 @@ enum AgentInlineCode {
         return nil
     }
 
-    private static func delimiterFlanking(char: Character, prev: Character?, next: Character?) -> (canOpen: Bool, canClose: Bool) {
-        let prevIsWhitespace = prev.map(isUnicodeWhitespace) ?? true
-        let nextIsWhitespace = next.map(isUnicodeWhitespace) ?? true
-        let prevIsPunct = prev.map(isUnicodePunctuation) ?? false
-        let nextIsPunct = next.map(isUnicodePunctuation) ?? false
+    private static func delimiterFlanking(char: Character, prev: DelimiterNeighbor, next: DelimiterNeighbor) -> (canOpen: Bool, canClose: Bool) {
+        let prevIsWhitespace = prev.isWhitespace
+        let nextIsWhitespace = next.isWhitespace
+        let prevIsPunct = prev.isPunctuation
+        let nextIsPunct = next.isPunctuation
 
         let leftFlanking = !nextIsWhitespace && (!nextIsPunct || prevIsWhitespace || prevIsPunct)
         let rightFlanking = !prevIsWhitespace && (!prevIsPunct || nextIsWhitespace || nextIsPunct)

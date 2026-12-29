@@ -273,16 +273,15 @@ struct InlineMessageTextView: View {
     }
 
     var body: some View {
-        let segments = MessageImageSegments.split(text: text, images: images)
         if singleLine {
             HStack(alignment: .center, spacing: 0) {
-                ForEach(singleLineItems(from: segments)) { item in
+                ForEach(singleLineItems()) { item in
                     itemView(item, singleLine: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            let paragraphs = paragraphItems(from: segments)
+            let paragraphs = paragraphItems()
             VStack(alignment: .leading, spacing: rowLead) {
                 ForEach(paragraphs.indices, id: \.self) { index in
                     InlineMessageFlowLayout(verticalSpacing: rowLead) {
@@ -300,18 +299,11 @@ struct InlineMessageTextView: View {
     private func itemView(_ item: InlineItem, singleLine: Bool) -> some View {
         switch item {
         case .text(_, let chunk):
-            if let fontSize = inlineMarkdownFontSize {
-                AgentInlineCode.text(chunk, fontSize: fontSize, color: textColor, theme: themeColors)
-                    .textRenderer(InlineCodePillTextRenderer(fillColor: themeColors.agentCodeBg, borderColor: themeColors.agentTextFg.opacity(0.08)))
-                    .lineLimit(singleLine ? 1 : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(chunk)
-                    .font(font)
-                    .foregroundStyle(textColor)
-                    .lineLimit(singleLine ? 1 : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(chunk)
+                .font(font)
+                .foregroundStyle(textColor)
+                .lineLimit(singleLine ? 1 : nil)
+                .fixedSize(horizontal: false, vertical: true)
         case .styledRuns(_, let runs, let leadingCodePad):
             let fontSize = inlineMarkdownFontSize ?? ConversationMetrics.proseFontSize
             let pillPad = leadingCodePad ? InlineCodePillTextRenderer.horizontalPad : 0
@@ -340,10 +332,39 @@ struct InlineMessageTextView: View {
         }
     }
 
-    private func singleLineItems(from segments: [MessageImageSegments.Segment]) -> [InlineItem] {
+    private func singleLineItems() -> [InlineItem] {
         var result: [InlineItem] = []
         var nextID = 0
-        for segment in segments {
+
+        if inlineMarkdownFontSize != nil {
+            var pendingRuns: [AgentInlineRun] = []
+            func flushRuns() {
+                guard !pendingRuns.isEmpty else { return }
+                let needsLeadingPad = pendingRuns.first?.code == true && !result.isEmpty
+                result.append(.styledRuns(id: nextID, pendingRuns, leadingCodePad: needsLeadingPad))
+                nextID += 1
+                pendingRuns.removeAll(keepingCapacity: true)
+            }
+            for segment in AgentInlineCode.parseSegments(text: text, images: images) {
+                switch segment {
+                case .run(let run):
+                    let collapsed = run.text
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .replacingOccurrences(of: "\t", with: " ")
+                    if !collapsed.isEmpty {
+                        pendingRuns.append(AgentInlineRun(text: collapsed, bold: run.bold, italic: run.italic, code: run.code))
+                    }
+                case .image(let image):
+                    flushRuns()
+                    result.append(.image(id: nextID, image))
+                    nextID += 1
+                }
+            }
+            flushRuns()
+            return result
+        }
+
+        for segment in MessageImageSegments.split(text: text, images: images) {
             switch segment {
             case .text(let fragment):
                 let collapsed = fragment
@@ -361,11 +382,45 @@ struct InlineMessageTextView: View {
         return result
     }
 
-    private func paragraphItems(from segments: [MessageImageSegments.Segment]) -> [[InlineItem]] {
+    private func paragraphItems() -> [[InlineItem]] {
         var paragraphs: [[InlineItem]] = [[]]
         var nextID = 0
 
-        for segment in segments {
+        if inlineMarkdownFontSize != nil {
+            var pendingRuns: [AgentInlineRun] = []
+            func flushRuns() {
+                guard !pendingRuns.isEmpty else { return }
+                for group in AgentInlineCode.wordGroups(from: pendingRuns) {
+                    let needsLeadingPad = group.first?.code == true && !paragraphs[paragraphs.count - 1].isEmpty
+                    paragraphs[paragraphs.count - 1].append(.styledRuns(id: nextID, group, leadingCodePad: needsLeadingPad))
+                    nextID += 1
+                }
+                pendingRuns.removeAll(keepingCapacity: true)
+            }
+            for segment in AgentInlineCode.parseSegments(text: text, images: images) {
+                switch segment {
+                case .run(let run):
+                    let lines = run.text.split(separator: "\n", omittingEmptySubsequences: false)
+                    for (lineIdx, rawLine) in lines.enumerated() {
+                        if lineIdx > 0 {
+                            flushRuns()
+                            paragraphs.append([])
+                        }
+                        if !rawLine.isEmpty {
+                            pendingRuns.append(AgentInlineRun(text: String(rawLine), bold: run.bold, italic: run.italic, code: run.code))
+                        }
+                    }
+                case .image(let image):
+                    flushRuns()
+                    paragraphs[paragraphs.count - 1].append(.image(id: nextID, image))
+                    nextID += 1
+                }
+            }
+            flushRuns()
+            return paragraphs
+        }
+
+        for segment in MessageImageSegments.split(text: text, images: images) {
             switch segment {
             case .text(let fragment):
                 let lines = fragment.split(separator: "\n", omittingEmptySubsequences: false)
@@ -373,19 +428,9 @@ struct InlineMessageTextView: View {
                     if lineIdx > 0 {
                         paragraphs.append([])
                     }
-                    let line = String(rawLine)
-                    if inlineMarkdownFontSize != nil {
-                        let groups = AgentInlineCode.wordGroups(from: AgentInlineCode.parse(line))
-                        for group in groups {
-                            let needsLeadingPad = group.first?.code == true && !paragraphs[paragraphs.count - 1].isEmpty
-                            paragraphs[paragraphs.count - 1].append(.styledRuns(id: nextID, group, leadingCodePad: needsLeadingPad))
-                            nextID += 1
-                        }
-                    } else {
-                        for chunk in MessageImageSegments.wrapChunks(line) {
-                            paragraphs[paragraphs.count - 1].append(.text(id: nextID, chunk))
-                            nextID += 1
-                        }
+                    for chunk in MessageImageSegments.wrapChunks(String(rawLine)) {
+                        paragraphs[paragraphs.count - 1].append(.text(id: nextID, chunk))
+                        nextID += 1
                     }
                 }
             case .image(let image):
