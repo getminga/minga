@@ -74,6 +74,42 @@ struct StartupReportTests {
         #expect(text.contains("ordinary line"))
     }
 
+    @Test("a name split from its separator keeps source-stream context across eviction",
+          arguments: ["mistral", "cookie", "MINGA_LAUNCH_NONCE", "api_key"], [false, true])
+    func splitField(_ name: String, _ separateValue: Bool) {
+        let output = StartupOutput(environment: [:])
+        var stderr = CoreOutputLines(startup: output)
+        var stdout = CoreOutputLines(startup: output)
+        let field = "{\"\(name)\"\n"
+        let value = "  \"synthetic-bare-canary\"}"
+        stderr.consume(Data(field.utf8)) { _ in }
+        stdout.consume(Data(String(repeating: "ordinary output\n", count: 1024).utf8)) { _ in }
+        stderr.consume(Data("   \n  :".utf8)) { _ in }
+        if separateValue {
+            stderr.consume(Data("\n".utf8)) { _ in }
+            stdout.consume(Data("interleaved output\n".utf8)) { _ in }
+        }
+        stderr.consume(Data((value + "\ntrace.ex:42\n").utf8)) { _ in }
+        let local = output.snapshot
+        #expect(local.omittedPrefix)
+        #expect(local.text.contains("synthetic-bare-canary"))
+        let text = report.draft(reason: "Exit", output: local, version: "1", build: "2", system: "3")
+        #expect(!text.contains("canary"))
+        #expect(text.contains("ordinary output"))
+        #expect(text.contains("trace.ex:42"))
+        if separateValue { #expect(text.contains("interleaved output")) }
+        #expect(report.review(field + (separateValue ? ":\n" : ":") + value) == .credential)
+    }
+
+    @Test("a standalone provider name does not hide a later diagnostic")
+    func ordinaryName() {
+        let text = draft(["Selected \"mistral\"", "Config.load failed", ":missing_settings",
+                          "A reference to cookie", "trace.ex:42"])
+        #expect(text.contains("Selected \"mistral\"\nConfig.load failed\n:missing_settings"))
+        #expect(text.contains("A reference to cookie\ntrace.ex:42"))
+        guard case .ready = report.review(text) else { Issue.record("Ordinary output must be reviewable"); return }
+    }
+
     @Test("the issue form round trips the reviewed UTF-8 body without query injection")
     func reviewedBody() throws {
         let body = draft(["** (RuntimeError) missing", "    settings.ex:42"]) + "\n?title=#&+%=;/: ü 改行\r\nend"

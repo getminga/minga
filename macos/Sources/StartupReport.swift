@@ -23,31 +23,60 @@ package struct StartupReport: Sendable {
         }
     }
 
-    // Match the start of the credential, not a guessed alphabet for its value.
-    // In particular an Elixir atom, quoted string or tuple can contain spaces and
-    // punctuation. Remove the rest of that record rather than exposing a suffix.
     private static func hasCredential(_ text: String) -> Bool {
-        // Search by suffix rather than walking a provider-name wildcard at
-        // every boundary of a potentially very long diagnostic.
-        text.contains(#/(?i)(?:(?:cookie|api[_-]?key|[_-]token|authToken|accessToken|minga[_-]launch[_-]nonce|\bauthorization|\btoken)\b[\\"'`]*\s*(?:=>|=|:|,)|-setcookie(?:\s|$)|\bbearer(?:\s|$|[\\"']*\s*[:,])|\b(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{8,})/#)
-            // Minga.Agent.Credentials stores bare keys under these provider
-            // names. Recognize the format without loading any credentials.
-            || text.contains(#/(?i)["'](?:anthropic|openai|google|openrouter|groq|mistral|deepseek)\\?["']\s*(?::|=>)/#)
+        var redaction = Redaction()
+        return redaction.hides(text)
     }
 
     /// One per stream, upstream of the merged, evicting transcript. An
     /// unrelated message on the other pipe cannot consume a pending value.
     struct Redaction {
-        private var awaitingValue = false
+        private enum Pending { case delimiter, value }
+        private var pending: Pending?
 
         mutating func hides(_ line: String, incomplete: Bool = false) -> Bool {
-            let credential = StartupReport.hasCredential(line)
-            guard credential || awaitingValue || incomplete else { return false }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            awaitingValue = trimmed.isEmpty || ((credential || incomplete) &&
-                (trimmed.last.map { "=:>,".contains($0) } == true ||
-                    trimmed.lowercased().hasSuffix("bearer") || trimmed.hasSuffix("-setcookie")))
-            return true
+            var rest = line.drop(while: \.isWhitespace)
+            guard !rest.isEmpty else { return incomplete }
+
+            // A name alone is harmless. Only a separator on this stream's
+            // next nonblank line turns it into a credential field.
+            var hidden = incomplete || pending == .value
+            if pending == .delimiter, let separator = rest.first, ":=,".contains(separator) {
+                hidden = true
+                rest = rest.dropFirst(rest.hasPrefix("=>") ? 2 : 1).drop(while: \.isWhitespace)
+                if rest.isEmpty {
+                    pending = .value
+                    return true
+                }
+            }
+            pending = nil
+
+            // Match the label, not a guessed alphabet for the value. Minga
+            // also stores bare keys under quoted provider names. A single
+            // record may close one field and begin another.
+            let field = #/(?i)(?:(?:cookie|api[_-]?key|[_-]token|authToken|accessToken|minga[_-]launch[_-]nonce|\bauthorization|\btoken)\b[\\"'`]*\s*(?:=>|=|:|,|\z)|["'](?:anthropic|openai|google|openrouter|groq|mistral|deepseek)\\?["']\s*(?::|=>|\z))/#
+            while let match = rest.firstMatch(of: field) {
+                guard let last = match.output.last, ":=>,".contains(last) else {
+                    pending = .delimiter
+                    break
+                }
+                hidden = true
+                rest = rest[match.range.upperBound...].drop(while: \.isWhitespace)
+                if rest.isEmpty {
+                    pending = .value
+                    return true
+                }
+            }
+
+            let token = line.contains(#/(?i)(?:-setcookie(?:\s|$)|\bbearer(?:\s|$|[\\"']*\s*[:,])|\b(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{8,})/#)
+            if token || incomplete {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.lowercased().hasSuffix("bearer") || trimmed.hasSuffix("-setcookie") ||
+                    trimmed.last.map({ "=:>,".contains($0) }) == true {
+                    pending = .value
+                }
+            }
+            return hidden || token
         }
     }
 
