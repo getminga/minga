@@ -14,3 +14,13 @@ rust/minga-gtk/src/app.rs
 rust/minga-gtk/src/surface/drawers/*.rs
 macos/Sources/Renderer/CommandDispatcher.swift
 macos/Sources/Views/EditorChrome/StructuredListView.swift
+# The 0xAA focus derivation, native handoff, and local input gates.
+lib/minga_editor/focus_owner.ex
+lib/minga/frontend/adapter/gui/focus_owner_encoder.ex
+lib/minga_editor/input/cua/space_leader.ex
+macos/Sources/Views/Editor/EditorFocusPolicy.swift
+macos/Sources/Views/Editor/EditorNSView+IME.swift
+macos/Sources/Views/Editor/EditorNSView+Keyboard.swift
+macos/Sources/Views/Editor/SpaceLeaderChord.swift
+rust/minga-gtk/src/surface/editor.rs
+rust/minga-gtk/src/surface/task_review.rs
