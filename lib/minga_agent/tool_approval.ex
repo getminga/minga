@@ -467,7 +467,11 @@ defmodule MingaAgent.ToolApproval do
 
   @spec fetch_url_preview(map()) :: preview()
   defp fetch_url_preview(args) do
-    summary = ToolArgSummary.summarize("fetch_url", args)
+    summary =
+      "fetch_url"
+      |> ToolArgSummary.summarize(args)
+      |> Redaction.redact_string()
+
     limit_line = "Output limit: #{FetchUrl.format_bytes(FetchUrl.output_limit_bytes(args))}"
 
     lines =
@@ -478,17 +482,15 @@ defmodule MingaAgent.ToolApproval do
               [limit_line]
 
             trimmed ->
-              [
-                "URL: #{trimmed |> FetchUrl.redacted_url() |> Redaction.redact_string()}",
-                limit_line
-              ]
+              url_lines = prefixed_wire_lines("URL: ", FetchUrl.redacted_url(trimmed))
+              Enum.reverse([limit_line | Enum.reverse(url_lines)])
           end
 
         _other ->
           [limit_line]
       end
 
-    Preview.new(:target, summary, preview_lines(lines))
+    Preview.new(:target, summary, lines)
   end
 
   @spec transcript_safe_preview(preview()) :: preview()
@@ -904,15 +906,18 @@ defmodule MingaAgent.ToolApproval do
   defp stringify_value(value), do: inspect(value, printable_limit: 120)
 
   # A command is the decision itself, so its preview is the whole command, never a sample.
-  # The bound keeps one preview line inside the wire's 16-bit string; a command over it says how much it leaves out.
+  # The bound keeps one preview line inside the wire's 16-bit string; a value over it says how much it leaves out.
   @spec command_preview_lines(String.t()) :: [String.t()]
-  defp command_preview_lines(command) when byte_size(command) <= @command_preview_bytes,
-    do: ["$ " <> command]
+  defp command_preview_lines(command), do: prefixed_wire_lines("$ ", command)
 
-  defp command_preview_lines(command) do
-    shown = command |> binary_part(0, @command_preview_bytes) |> valid_prefix()
-    rest = binary_part(command, byte_size(shown), byte_size(command) - byte_size(shown))
-    ["$ " <> shown, "… #{String.length(rest)} more characters are not shown"]
+  @spec prefixed_wire_lines(String.t(), String.t()) :: [String.t()]
+  defp prefixed_wire_lines(prefix, value) when byte_size(value) <= @command_preview_bytes,
+    do: [prefix <> value]
+
+  defp prefixed_wire_lines(prefix, value) do
+    shown = value |> binary_part(0, @command_preview_bytes) |> valid_prefix()
+    rest = binary_part(value, byte_size(shown), byte_size(value) - byte_size(shown))
+    [prefix <> shown, "… #{String.length(rest)} more characters are not shown"]
   end
 
   # The longest prefix that is whole characters: a cut at a byte count can land inside one.

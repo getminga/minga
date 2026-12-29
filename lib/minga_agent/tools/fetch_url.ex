@@ -7,6 +7,8 @@ defmodule MingaAgent.Tools.FetchUrl do
 
   import Bitwise
 
+  alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
+  alias MingaAgent.Redaction
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Range
@@ -652,13 +654,21 @@ defmodule MingaAgent.Tools.FetchUrl do
   defp error_preview(""), do: "no response body"
   defp error_preview(body), do: body
 
-  @doc "Removes userinfo, query strings, and fragments from a URL before displaying it."
+  @doc "Removes userinfo, query strings, fragments, and secret-shaped tokens from a URL before displaying it."
   @spec redacted_url(String.t()) :: String.t()
   def redacted_url(url) when is_binary(url) do
-    url
-    |> URI.parse()
-    |> redacted_uri()
-    |> URI.to_string()
+    trimmed = String.trim(url)
+
+    redacted =
+      case URI.parse(trimmed) do
+        %URI{host: host} = uri when is_binary(host) and host != "" ->
+          uri |> redacted_uri() |> URI.to_string()
+
+        _other ->
+          ToolArgSummary.strip_url_userinfo(trimmed)
+      end
+
+    Redaction.redact_string(redacted)
   end
 
   @doc "Returns the effective output byte limit from `fetch_url` arguments."

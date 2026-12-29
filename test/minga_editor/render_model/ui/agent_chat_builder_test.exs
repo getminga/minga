@@ -1229,6 +1229,42 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       })
 
     assert activity.active_action == Enum.at(views, 0).step
+
+    # Malformed userinfo, scheme-less userinfo, and secret-shaped path tokens stay redacted everywhere.
+    redaction_cases = [
+      {"f-malformed", "https://user:secret@", ["user:secret"]},
+      {"f-schemeless", "user:secret@example.com/path?token=abc", ["user:secret", "token="]},
+      {"f-token-path", "https://example.com/ghp_1234567890abcdef", ["ghp_1234567890abcdef"]}
+    ]
+
+    redaction_calls =
+      Enum.map(redaction_cases, fn {id, url, _secrets} ->
+        {:tool_call, ToolCall.new(id, "fetch_url", %{"url" => url, "max_bytes" => 1000})}
+      end)
+
+    redaction_model =
+      redaction_calls
+      |> synced_panel(styled_messages: List.duplicate(nil, length(redaction_calls)))
+      |> then(&context(session, &1))
+      |> AgentChatBuilder.build()
+
+    redaction_views = for {_id, {:tool_call, view}} <- redaction_model.resident_messages, do: view
+
+    for {{id, url, secrets}, view} <- Enum.zip(redaction_cases, redaction_views) do
+      active =
+        MingaEditor.Agent.Activity.new()
+        |> MingaEditor.Agent.Activity.start_tool(id, "fetch_url", %{
+          "url" => url,
+          "max_bytes" => 1000
+        })
+
+      for secret <- secrets do
+        refute view.summary =~ secret
+        refute view.step =~ secret
+        refute active.active_action =~ secret
+        assert Enum.all?(view.preview_lines, &(not String.contains?(&1, secret)))
+      end
+    end
   end
 
   test "a run of finished reads and searches shows as one row that counts them and lists each call" do

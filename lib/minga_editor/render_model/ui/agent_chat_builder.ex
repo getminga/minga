@@ -5,7 +5,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec, as: AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.EncodingError
+  alias MingaAgent.Redaction
   alias MingaAgent.Tool.Output
+  alias MingaAgent.Redaction
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
@@ -1226,13 +1228,22 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
          },
          :complete
        ),
-       do: ToolStep.sentence("fetch_url", args, :complete, FetchUrl.truncation_summary(args))
+       do:
+         "fetch_url"
+         |> ToolStep.sentence(args, :complete, FetchUrl.truncation_summary(args))
+         |> Redaction.redact_string()
 
   defp tool_call_step(
          %ToolCall{name: "fetch_url", args: args, failure_summary: nil, result: result},
          :error
        ),
-       do: ToolStep.sentence("fetch_url", args, :error, FetchUrl.failure_summary(result))
+       do:
+         "fetch_url"
+         |> ToolStep.sentence(args, :error, FetchUrl.failure_summary(result))
+         |> Redaction.redact_string()
+
+  defp tool_call_step(%ToolCall{name: "fetch_url", args: args, failure_summary: summary}, status),
+    do: "fetch_url" |> ToolStep.sentence(args, status, summary) |> Redaction.redact_string()
 
   defp tool_call_step(%ToolCall{name: name, args: args, failure_summary: summary}, status),
     do: ToolStep.sentence(name, args, status, summary)
@@ -1298,6 +1309,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp tool_call_summary(%ToolCall{name: "task", args: %{"tasks" => [_, _ | _]}}), do: ""
   defp tool_call_summary(%ToolCall{name: "task"}), do: "Subagent"
+
+  defp tool_call_summary(%ToolCall{name: "fetch_url", args: args}),
+    do: "fetch_url" |> ToolArgSummary.summarize(args) |> Redaction.redact_string()
 
   defp tool_call_summary(%ToolCall{name: name, args: args}),
     do: ToolArgSummary.summarize(name, args)

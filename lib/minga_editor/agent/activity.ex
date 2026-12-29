@@ -8,6 +8,7 @@ defmodule MingaEditor.Agent.Activity do
   """
 
   alias Minga.RenderModel.UI.AgentChat.ToolStep
+  alias MingaAgent.Redaction
   alias MingaAgent.TodoItem
   alias MingaEditor.Agent.TaskFiles
   alias MingaAgent.Session.TurnExecution
@@ -83,7 +84,10 @@ defmodule MingaEditor.Agent.Activity do
         activity = start_turn(activity)
         count = activity.tool_count + 1
 
-        action = ToolStep.sentence(name, args, :running)
+        action =
+          if name == "fetch_url",
+            do: name |> ToolStep.sentence(args, :running) |> Redaction.redact_string(),
+            else: ToolStep.sentence(name, args, :running)
 
         %{
           activity

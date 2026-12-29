@@ -1026,8 +1026,40 @@ defmodule MingaAgent.ToolApprovalTest do
           "url" => "https://example.com/ghp_1234567890abcdef"
         })
 
+      assert default_preview.summary == "example.com/[REDACTED]"
+      refute default_preview.summary =~ "ghp_1234567890abcdef"
+
       assert default_preview.lines == [
                "URL: https://example.com/[REDACTED]",
+               "Output limit: 51,200 bytes"
+             ]
+
+      malformed_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{"url" => "https://user:secret@"})
+
+      refute malformed_preview.summary =~ "user:secret"
+      assert Enum.all?(malformed_preview.lines, &(not String.contains?(&1, "user:secret")))
+
+      schemeless_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{
+          "url" => "user:secret@example.com/path?token=abc"
+        })
+
+      assert schemeless_preview.summary == "example.com/path"
+      refute schemeless_preview.summary =~ "user:secret"
+
+      assert schemeless_preview.lines == [
+               "URL: example.com/path",
+               "Output limit: 51,200 bytes"
+             ]
+
+      long_url = "https://example.com/docs/" <> String.duplicate("a", 340)
+
+      long_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{"url" => long_url})
+
+      assert long_preview.lines == [
+               "URL: #{long_url}",
                "Output limit: 51,200 bytes"
              ]
     end

@@ -152,6 +152,18 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummaryTest do
 
       assert ToolArgSummary.summarize("fetch_url", %{"max_bytes" => 1000}) == ""
       assert ToolArgSummary.summarize("fetch_url", %{"url" => 42, "max_bytes" => 1000}) == ""
+
+      malformed = ToolArgSummary.summarize("fetch_url", %{"url" => "https://user:secret@"})
+      refute malformed =~ "user:secret"
+
+      schemeless =
+        ToolArgSummary.summarize("fetch_url", %{
+          "url" => "user:secret@example.com/path?token=abc"
+        })
+
+      assert schemeless == "example.com/path"
+      refute schemeless =~ "user:secret"
+      refute schemeless =~ "token="
     end
 
     test "any other tool reads as its plain arguments, never as an Elixir map" do

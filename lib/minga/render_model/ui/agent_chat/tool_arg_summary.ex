@@ -161,7 +161,40 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
         format_host_port(host, uri.port, uri.scheme) <> format_url_path(uri.path)
 
       _other ->
-        trimmed |> String.split(["?", "#"], parts: 2) |> hd()
+        strip_url_userinfo(trimmed)
+    end
+  end
+
+  @doc "Strips query, fragment, and any authority userinfo from a URL string that failed host parsing."
+  @spec strip_url_userinfo(String.t()) :: String.t()
+  def strip_url_userinfo(url) when is_binary(url) do
+    url
+    |> String.split(["?", "#"], parts: 2)
+    |> hd()
+    |> strip_userinfo()
+  end
+
+  @spec strip_userinfo(String.t()) :: String.t()
+  defp strip_userinfo(text) do
+    case String.split(text, "://", parts: 2) do
+      [scheme, rest] -> strip_authority_userinfo(rest, scheme <> "://")
+      [rest] -> strip_authority_userinfo(rest, "")
+    end
+  end
+
+  @spec strip_authority_userinfo(String.t(), String.t()) :: String.t()
+  defp strip_authority_userinfo(rest, prefix) do
+    case String.split(rest, "/", parts: 2) do
+      [authority, path] -> prefix <> drop_at_userinfo(authority) <> "/" <> path
+      [authority] -> prefix <> drop_at_userinfo(authority)
+    end
+  end
+
+  @spec drop_at_userinfo(String.t()) :: String.t()
+  defp drop_at_userinfo(authority) do
+    case String.split(authority, "@") do
+      [_only] -> authority
+      parts -> List.last(parts)
     end
   end
 

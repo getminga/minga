@@ -319,6 +319,14 @@ defmodule MingaAgent.Tools.FetchUrlTest do
              fetcher,
              resolver
            ) == {:error, "failed to fetch https://example.test/path: request timed out"}
+
+    refute FetchUrl.redacted_url("https://user:secret@") =~ "user:secret"
+
+    assert FetchUrl.redacted_url("user:secret@example.test/path?token=abc") ==
+             "example.test/path"
+
+    assert FetchUrl.redacted_url("https://example.test/ghp_1234567890abcdef") ==
+             "https://example.test/[REDACTED]"
   end
 
   test "reports HTTP failures clearly" do
