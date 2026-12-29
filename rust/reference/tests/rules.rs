@@ -1133,6 +1133,8 @@ fn a_repeated_gutter_section_takes_its_last_value_and_a_chunk_adds_up() {
     assert_eq!(decoded.cursor_diagnostic, second.cursor_diagnostic);
     assert_eq!(decoded.diagnostic_overview, second.diagnostic_overview);
     assert_eq!(decoded.authorship_labels, second.authorship_labels);
+    assert_ne!(first.blame_column, second.blame_column);
+    assert_eq!(decoded.blame_column, second.blame_column);
     assert_eq!(
         decoded.resident_overrides,
         both(&first.resident_overrides, &second.resident_overrides)
@@ -1155,6 +1157,10 @@ fn a_repeated_gutter_section_takes_its_last_value_and_a_chunk_adds_up() {
     assert_eq!(
         decoded.review_marks,
         both(&first.review_marks, &second.review_marks)
+    );
+    assert_eq!(
+        decoded.blame_chunks,
+        both(&first.blame_chunks, &second.blame_chunks)
     );
 }
 

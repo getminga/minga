@@ -870,8 +870,10 @@ Structured gutter data for line numbers, signs, and authorship. Each editor pane
 | 0x0B | Diagnostic overview marks | mark_count:u16 + marks, each line:u32 + severity:u8, repeated as needed |
 | 0x0C | Selected Review row marks | mark_count:u16 + marks, each visual row_id:u64 + kind:u8 (1 removed, 2 added), repeated as needed |
 | 0x0D | Authorship labels | label_count:u16 + labels, each unit:u64 + label:string16 |
+| 0x0E | Blame column | mode:u8, content_epoch:u32, buffer_sequence:u64, source_line_count:u32, width_cells:u16, base_revision:u64, revision:u64, offer:u64, part_count:u32 |
+| 0x0F | Blame chunks | part_count:u16 + splice parts, repeated as needed |
 
-A section marked "repeated as needed" is a chunk, and each copy adds its entries after the ones before it. Any other section that a command sends more than once takes its last copy, and the frontend checks and commits the command as read that way, so a repeat is never a decode failure (`rust/reference/README.md`, "Repeated gutter sections").
+A section marked "repeated as needed" is a chunk, and each copy adds its entries after the ones before it. Any other section that a command sends more than once takes its last copy, and the frontend checks and commits the command as read that way, so a repeat is not by itself a decode failure (`rust/reference/README.md`, "Repeated gutter sections").
 
 ```
 opcode(1) + window_id(2) + content_row(2) + content_col(2) + content_height(2) + is_active(1) + content_width(2)
@@ -935,6 +937,60 @@ Sign type values:
 Values 4 to 7 and 10 were diagnostic signs; protocol_version 74 retired them, because diagnostics never take the sign column (`docs/design/marks.md`, "Diagnostics"). They are underlines in the text and marks on the native scrollbar (sections `0x0A` and `0x0B`). The GUI frontend renders line numbers natively using its font engine, computing relative/absolute display from `buf_line` and `cursor_line`. Git added, modified, and deleted signs are drawn as colored bars; git removed signs are rendered as `-` text for diff-view removed lines. Fold indicators render in the dedicated fold column: a solid `▸` on every `fold_start` entry, and a solid `▾` on a `fold_open` entry only when its `buf_line` is `cursor_line` (macOS also shows it while the pointer is over the gutter). A `fold_open` entry keeps its click target whether or not its mark shows. Both frontends order the gutter number, sign, fold column. On macOS the fold column is the last of the `sign_col_width` cells, after the line numbers and the sign, and it is the cell the window geometry's `fold_control` hit region names; the TUI spends the gutter's last cell on the padding before the text (where the authorship twist draws), so its fold column is one cell earlier, right after the sign, whose glyph keeps the same cell as on macOS. Blank gutter rows and wrap continuations do not render line numbers.
 
 This opcode carries the authoritative semantic line-number, sign, and fold-entry path. The BEAM builds and encodes that model and retains shared gutter geometry helpers; the macOS GUI and Go TUI render the entries directly, with no gutter cell draws emitted.
+
+#### Blame column
+
+Blame sends the whole source file's ordered run store for one editor pane, not the visible slice and not its authored-region ribbon. The BEAM groups the source and authors each label and its offered actions. The frontend projects the committed groups through that pane's current row-to-source mapping; it does not compute blame or regroup by equal labels. Real blank source lines count like any other source line. A wrapped continuation does not advance the source line and never repeats the label. Hidden lines keep their places in the store but get no hit targets. A fold header can show a hairline and label only if its own source line starts a group. Virtual rows with no source line have no blame group.
+
+**Context and layout.** Section `0x01` supplies `window_id`. The `content_epoch`, `buffer_sequence` and `source_line_count` in `0x0E` must match the final staged window's content epoch, `ScrollPresentation.buffer_sequence` and viewport `total_lines`, respectively. Use the staged viewport's full source extent even when the pane has only windowed rows, including when wrapping and folding are both present. This does not require section `0x04` or change the scroll protocol.
+
+`width_cells` is the positive, additional reservation in editor cells for the column. The BEAM reserves these cells in the pane's gutter geometry to the left of the existing gutter and excludes them from the text/clip rectangles and wrapping width. The existing gutter stays adjacent to the source text, and its line numbers, signs, fold controls and authorship ribbon keep their order and offsets within that gutter.
+
+The BEAM also reserves one fixed editor-grid row from the existing pane allocation for the blame title and Close control. This row precedes the scrolling source rectangle; it never covers source row zero. With the column open, `0x01.content_row` is the first source row on screen and must be positive, and `0x01.content_height` is the remaining source rectangle's height in rows. Both match the staged source geometry. The frontend places the fixed header at `content_row - 1`, within the blame column's horizontal bounds. It uses the committed geometry for rendering and hit testing, does not scroll the header with source rows, and does not subtract the reserved row or cells again. If the pane cannot fit the header, one source row and the requested column width beside the existing gutter with at least one text cell, use the pane-too-small refusal below rather than covering source content or sending unusable geometry.
+
+**Groups and chunks.** The integers here are unsigned and big-endian. Each `0x0F` section starts with a `u16` count of complete parts. A section can carry more than one part, but cannot split a part or group across sections.
+
+```
+part  = start_line:u32 + delete_line_count:u32 + part:u16 + group_count:u16 + groups...
+group = group_id:u64 + line_count:u32 + role:u8 + flags:u8 + label:string16
+```
+
+The header's `part_count` is the sum of the part counts across all chunks. Read the parts in wire order. An empty chunk contributes no parts; a retain or a zero-part update omits `0x0F` entirely. The existing 65,535-byte section limit and the command's `u8` section count still apply; pack parts within these limits without truncating coverage or labels at a chunk boundary.
+
+A group is a nonempty contiguous span of source lines, starting where the preceding group ends. The first group starts at zero. Each `line_count` and `group_id` is positive, and group IDs are unique in the resulting store. All groups together must cover exactly `[0, source_line_count)`, without gaps or overlap. An ID identifies one group, not its current start, ordinal, label or destination. A group that survives an edit keeps its ID even when its start moves. When a run splits, at most one successor keeps the old ID. A removed ID is not reassigned to a different group during the lifetime of that open column.
+
+| Role | Meaning |
+|------|---------|
+| 0 (`unavailable`) | No reliable Git or writing evidence |
+| 1 (`commit`) | Committed Git authorship |
+| 2 (`uncommitted`) | Known uncommitted human authorship, labeled `You · now` |
+| 3 (`minga`) | Exact Minga writing evidence, drawn in the Minga role |
+| 4 (`stale`) | Blame or writing evidence is no longer current |
+| 5 (`mixed`) | Evidence is mixed and has no exact destination |
+
+The label is final display text, for example `Zoë · 2d` or `Minga · 4h`. `string16` is a byte count followed by UTF-8; labels must contain 1 through 1,024 bytes with no Unicode control characters or line/paragraph separators (U+2028 or U+2029). `flags & 0x01` offers `detail` and `flags & 0x02` offers `activate`; all other bits must be zero. Only `commit` and `minga` may offer activation, and only when the BEAM has an exact, current destination. Interpret roles and flags as presented; for example, a display-only explanation is not authority to open anything.
+
+**Modes and revisions.** The blame revision is independent of the text, signs, diagnostic overview and ribbon revisions. `revision` and `offer` are nonzero. An open column's revision increases without wrapping whenever its contents, source sequence, reservation or action authority changes, even if the source bytes did not change. Each new publication has a fresh `offer`, distinct from all other column publications on the connection, including earlier opens of the same pane. A retransmission of the same still-live publication may reuse its revision and offer.
+
+- **Snapshot (`mode = 0`).** `base_revision = 0`. For nonzero source extent, send one logical splice whose parts all have `start_line = 0` and `delete_line_count = 0`, against an empty base. It supplies every group. For zero extent send zero parts. An open column in a full keyframe must use a snapshot, and a keyframe starts with no retained columns. A new pane, content epoch or reopened column also starts with a snapshot. If no accepted base is available, send a snapshot instead of a retain or splice.
+- **Retain (`mode = 1`).** `base_revision = revision`, with zero parts. The previous committed column must match `window_id`, content epoch, buffer sequence, source extent, width, revision and offer. Neither scroll/cursor movement nor an unrelated gutter change needs to resend groups.
+- **Splice (`mode = 2`).** `base_revision` must be the exact nonzero revision of the previously committed column for this window and content epoch. `revision` must be strictly newer and `offer` fresh. All ranges are expressed in the **same immutable base**, not the partially edited result. The final buffer sequence may advance but must not go backward. Zero parts is allowed for an update that changes publication metadata without changing groups; its source extent must equal the base's.
+
+A retain or splice may only be produced against the column in the frame base accepted with `frame_applied`. Another gutter update staged in the same frame is not a base. At most one gutter command addresses a pane in a frame. A snapshot in a delta for a still-open column in the same epoch cannot move its revision backward or use an equal revision for different content or authority.
+
+**Splicing.** For each logical splice, the first part has `part = 0`; further immediately following parts with the same `(start_line, delete_line_count)` have consecutive `part` values. The replacement is their groups concatenated in order. An empty replacement is allowed only as a single part and only when deleting a nonempty range. Each logical splice starts at a strictly greater base `start_line` than the previous one and may not overlap its half-open deletion range. Both ends of `[start_line, start_line + delete_line_count)` must be group boundaries, including the end of the base. If an edit touches a group internally, replace the affected group, not the untouched suffix. For example, base groups `(ID 21, 2 lines), (ID 22, 3 lines)` and a one-line insertion at `start_line = 2` can send one part with `delete_line_count = 0` and `(ID 35, 1 line)`. Group 22 now starts at line 3 and is not on the wire. Producers and consumers must not re-encode or rebuild surviving suffix groups just to shift positions; derive their starts from the preceding lengths.
+
+**Presentation limits.** Before publishing a column, the BEAM must be able to send its complete snapshot, including in a recovery keyframe, within the existing `u16` section sizes, `u8` gutter section count, and applicable packet and frame limits. Pack at least 10,000 groups even when all labels are 1,024 bytes: one group takes 1,040 bytes, so a section carrying one complete part can hold 63 of them (65,534 bytes including both counts and the part fields). A 10,000-group snapshot then needs 159 chunks plus the header, adding 10,402,753 bytes to the gutter command. That does not override the combined limits of the otherwise valid editor frame.
+
+If the complete snapshot cannot fit alongside that editor presentation, return the typed BEAM refusal `presentation_limit` and show the normal editor notice `This file’s blame exceeds presentation limits.` This is not a new opcode, a blame role or a frame rejection. Publish the otherwise valid text, signs, diagnostic and ribbon state with blame inactive, without the extra cells or header row; send an ordinary gutter without `0x0E` or `0x0F` to clear an already visible column and retire its offer. Do not drop groups, clip another section, publish a partial column, increase the generic limits, or send blame over another transport. A pane that is too small similarly refuses blame with the typed BEAM outcome `pane_too_small` and the notice `Make the pane larger to show blame.`
+
+**Clear and rejection.** A complete `gui_gutter` for the pane without `0x0E` clears its column, even when the command retains other gutter sections. A pane that leaves the presentation also loses its column. Closing the column, hiding it or replacing its pane retires the offer and any detail card owned by it. In a delta that omits the gutter command entirely, an unchanged eligible pane keeps its committed column. If the pane remains eligible but its source context or column reservation changes without a replacement, splice or clear, reject the frame rather than keep a misaligned column.
+
+Reject the whole frame for malformed blame data. This includes orphan chunks, a missing required part, a mismatched part count, skipped or repeated parts, empty insertion or continuation parts, inconsistent ranges, wrong base or pane context, unknown role/mode values or flag bits, zero or duplicate identities, invalid labels, and truncated values or extra bytes in a known section. Check counts and bounds before allocating or indexing. Check addition and the final coverage without overflow: neither wrapping a range nor clipping a run is a repair. Reject invalid column state as `invalid_retained_rows`; existing wire decode and missing-window errors keep their established handling. Rejection publishes none of the staged text, geometry, other gutter fields, blame or effects, and does not advance the accepted base. Recovery uses the normal frame transaction rules.
+
+**Actions.** Send `surface_action` (`0x89`) on `surface_id = 197` with the `offer` captured from the pane whose column the user acted on. `detail` and `activate` send that group's positive `group_id` as `row_id`; `close` sends zero. No action uses a source line or ordinal as authority, and this surface has no `surface_action_payload` actions. Keyboard and pointer target the same offered group. The BEAM admits an action only for the actual published pane, current source and evidence, and (for a group action) the exact offered group and action bit. Wrong-pane, stale, closed and superseded offers are inert, including for `close`. A delayed callback never picks up the replacement offer. Exact commit IDs, worktrees and task destinations stay on the BEAM side of this boundary; display text is not an activation key.
+
+Detail uses the existing `gui_popover_card` hover singleton (`surface_id = 128`, `card_id = 0`), positioned at the offered group. It replaces the current hover card, without a parallel blame popup. Card actions use the card's own generic offer, which the BEAM binds to the originating column offer and group. A replaced card, a retired column or invalidated evidence cannot be revived by a late detail result or authorize a card action.
 
 ### 0x7F — gui_minibuffer
 
@@ -1520,6 +1576,8 @@ macOS draws the newest three cards at the bottom right (docs/design/anatomy.md, 
 ## GUI Action Input Opcode (Frontend → BEAM)
 
 The frontend sends user interactions with native chrome back to the BEAM using the `gui_action` opcode (0x07). This opcode lives in the input event range, not the GUI chrome range.
+
+The [blame column](#blame-column) uses `surface_action` (`0x89`) with pane-scoped surface `197`. Unlike a constant singleton offer, its offer names the actual column publication.
 
 ```
 opcode(1) + action_type(1) + payload...

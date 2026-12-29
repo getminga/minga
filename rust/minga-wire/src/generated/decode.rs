@@ -107,6 +107,34 @@ fn read_gui_picker_row_layout(cursor: &mut Cursor<'_>) -> Result<GuiPickerRowLay
     }
 }
 
+fn read_gutter_blame_mode(cursor: &mut Cursor<'_>) -> Result<GutterBlameMode, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match GutterBlameMode::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_gutter_blame_role(cursor: &mut Cursor<'_>) -> Result<GutterBlameRole, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match GutterBlameRole::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_notification_level(cursor: &mut Cursor<'_>) -> Result<NotificationLevel, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -735,6 +763,46 @@ fn read_array_u16_gutter_authored_region(cursor: &mut Cursor<'_>) -> Result<Vec<
     let mut index = 0;
     while index < count {
         match decode_gutter_authored_region(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_gutter_blame_group(cursor: &mut Cursor<'_>) -> Result<Vec<GutterBlameGroup>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 16 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_gutter_blame_group(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_gutter_blame_splice_part(cursor: &mut Cursor<'_>) -> Result<Vec<GutterBlameSplicePart>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 12 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_gutter_blame_splice_part(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -2205,6 +2273,28 @@ fn read_array_u16_gutter_authored_region_into(cursor: &mut Cursor<'_>, items: &m
     Ok(())
 }
 
+fn read_array_u16_gutter_blame_splice_part_into(cursor: &mut Cursor<'_>, items: &mut Vec<GutterBlameSplicePart>) -> Result<(), ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 12 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    if count > usize::MAX - items.len() {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut index = 0;
+    while index < count {
+        match decode_gutter_blame_splice_part(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn read_array_u16_gutter_diagnostic_mark_into(cursor: &mut Cursor<'_>, items: &mut Vec<GutterDiagnosticMark>) -> Result<(), ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
@@ -2896,6 +2986,63 @@ pub fn decode_gutter_authored_label(cursor: &mut Cursor<'_>) -> Result<GutterAut
     Ok(GutterAuthoredLabel {
         unit: f_unit,
         label: f_label,
+    })
+}
+
+/// Decodes one `GutterBlameGroup`.
+pub fn decode_gutter_blame_group(cursor: &mut Cursor<'_>) -> Result<GutterBlameGroup, ErrorKind> {
+    let f_group_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_line_count = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_role = match read_gutter_blame_role(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GutterBlameGroup {
+        group_id: f_group_id,
+        line_count: f_line_count,
+        role: f_role,
+        flags: f_flags,
+        label: f_label,
+    })
+}
+
+/// Decodes one `GutterBlameSplicePart`.
+pub fn decode_gutter_blame_splice_part(cursor: &mut Cursor<'_>) -> Result<GutterBlameSplicePart, ErrorKind> {
+    let f_start_line = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_delete_line_count = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_part = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_groups = match read_array_u16_gutter_blame_group(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GutterBlameSplicePart {
+        start_line: f_start_line,
+        delete_line_count: f_delete_line_count,
+        part: f_part,
+        groups: f_groups,
     })
 }
 
@@ -6360,6 +6507,62 @@ pub fn decode_gui_gutter_authorship_labels(cursor: &mut Cursor<'_>) -> Result<Ve
     read_array_u16_gutter_authored_label(cursor)
 }
 
+/// Decodes one `GuiGutterBlameColumn`.
+pub fn decode_gui_gutter_blame_column(cursor: &mut Cursor<'_>) -> Result<GuiGutterBlameColumn, ErrorKind> {
+    let f_mode = match read_gutter_blame_mode(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_content_epoch = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_buffer_sequence = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_source_line_count = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_width_cells = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_base_revision = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_revision = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_part_count = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiGutterBlameColumn {
+        mode: f_mode,
+        content_epoch: f_content_epoch,
+        buffer_sequence: f_buffer_sequence,
+        source_line_count: f_source_line_count,
+        width_cells: f_width_cells,
+        base_revision: f_base_revision,
+        revision: f_revision,
+        offer: f_offer,
+        part_count: f_part_count,
+    })
+}
+
+/// Section 15 (`blame_chunks`) of `gui_gutter`.
+pub fn decode_gui_gutter_blame_chunks(cursor: &mut Cursor<'_>) -> Result<Vec<GutterBlameSplicePart>, ErrorKind> {
+    read_array_u16_gutter_blame_splice_part(cursor)
+}
+
 /// Decodes one `GuiWindowViewportDeltaHeader`.
 pub fn decode_gui_window_viewport_delta_header(cursor: &mut Cursor<'_>) -> Result<GuiWindowViewportDeltaHeader, ErrorKind> {
     let f_window_id = match cursor.read_u16() {
@@ -8591,6 +8794,29 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 cursor.pos = section.pos;
                 return Err(e);
             }
+        },
+        14 => match decode_gui_gutter_blame_column(&mut section) {
+            Ok(v) => message.blame_column = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        15 => match &mut message.blame_chunks {
+            Some(existing) => match read_array_u16_gutter_blame_splice_part_into(&mut section, existing) {
+                Ok(()) => {}
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
+            None => match decode_gui_gutter_blame_chunks(&mut section) {
+                Ok(v) => message.blame_chunks = Some(v),
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
         },
         _ => section.pos = end,
     }

@@ -195,7 +195,8 @@ version = "2.0.0"
 # surface_action (0x89) for snapshot drawer 8. No wire layout changes; #6446 owns activation.
 # protocol_version 150 (#6513) adds markdown block kind 0x08 (table) on gui_agent_transcript (0x86) and gui_subagent_peek_transcript (0xB0) with column_count(u8, 1..=64), alignments(column_count * u8, 0..=3), header_cells(column_count * table_cell), row_count(u16, 0 allowed for header-only GFM tables), and rectangular rows(row_count * [column_count * table_cell]), capping total cells at 1024 (column_count * (1 + row_count) <= 1024) where table_cell is run_count(u16) + styled_runs.
 # protocol_version 151 (#6524) reserves optional gui_agent_chat (0x78) section 0x1C (working_folder) with enums agent_working_folder_kind and agent_remote_connection_status so chats can display their working folder and remote connection attribution.
-protocol_version = 151
+# protocol_version 152 (GitExtended #4) reserves gui_gutter sections 0x0E and 0x0F for the resident blame column and surface_action surface 197 for its exact intents. Detail reuses the hover PopoverCard.
+protocol_version = 152
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1810,6 +1811,7 @@ value = 0x88
 # For singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding), senders pass offer = 1; Home Hub unit actions ("composer_submit", "composer_insert_newline", "pick_model", "review") require row_id == 0 and "composer_focus" requires row_id in 0..1; New project modal actions ("submit", "cancel") require row_id == 0; onboarding unit actions ("next", "back", "finish", "skip", "cancel", "copy_config_preview", "remote_host_add") require row_id == 0, boolean/model actions ("set_editing_model", "custom_font_focus", "set_font_ligatures", "remote_host_focus", "set_install_cli", "set_sandbox_enabled", "set_extension_source") require row_id in 0..1 (where "set_extension_source" maps to onboarding_extension_source: 0 hex, 1 git), "set_mcp_server" requires row_id in 0..2 (onboarding_mcp_mode: 0 off, 1 read_only, 2 sessions), "set_agent_approval" requires row_id in 0..2 (onboarding_approval_mode: 0 none, 1 destructive, 2 all_preserved), and "set_font_size" requires row_id in 0..255.
 # Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler unless the target surface handles them (such as extension panels).
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions. On snapshot_drawer (8), "finish_filter" and "clear_filter" use row_id 0 and must echo the exact filter_offer metadata value as u64. Drawer controls use row_id 0 and row actions use the offered positive row ID. Install Output (3) alone may honor a stale "close" with row_id 0. Hosts on surface 3 may honor a displayed Cancel or Disconnect receipt only with its original offer and row ID for the same visible grant. Other actions require the current row offer.
+# The blame column uses dedicated surface 197 with its actual published offer, never the constant 1 convention. "detail" and "activate" echo the positive group_id; "close" requires row_id == 0. All three require the exact current offer.
 [[gui_actions]]
 name = "surface_action"
 value = 0x89
@@ -2486,6 +2488,28 @@ fields = [
   { name = "label", type = "string16" },
 ]
 
+# Identity is not an offset, commit ID, or task ID. Source positions are prefix sums of positive line counts.
+# Flags: bit 0 detail, bit 1 activate. The label is authored, single-line UTF-8 (1..1024 bytes).
+[[structures]]
+name = "gutter_blame_group"
+fields = [
+  { name = "group_id", type = "u64" },
+  { name = "line_count", type = "u32" },
+  { name = "role", type = "enum", enum = "gutter_blame_role" },
+  { name = "flags", type = "u8" },
+  { name = "label", type = "string16" },
+]
+
+# Parts of one splice share its immutable-base range and use consecutive part indices from 0.
+[[structures]]
+name = "gutter_blame_splice_part"
+fields = [
+  { name = "start_line", type = "u32" },
+  { name = "delete_line_count", type = "u32" },
+  { name = "part", type = "u16" },
+  { name = "groups", type = "counted_array", count_type = "u16", element = "gutter_blame_group" },
+]
+
 [[structures]]
 name = "act_menu_row"
 fields = [
@@ -2903,6 +2927,29 @@ fields = [
   { name = "meta", type = "string16" },
   { name = "samples", type = "counted_array", count_type = "u8", element = "structured_list_sample" },
   { name = "actions", type = "counted_array", count_type = "u8", element = "structured_list_control" },
+]
+
+[[enums]]
+name = "gutter_blame_mode"
+repr = "u8"
+default = "snapshot"
+values = [
+  { name = "snapshot", value = 0 },
+  { name = "retain", value = 1 },
+  { name = "splice", value = 2 },
+]
+
+[[enums]]
+name = "gutter_blame_role"
+repr = "u8"
+default = "unavailable"
+values = [
+  { name = "unavailable", value = 0 },
+  { name = "commit", value = 1 },
+  { name = "uncommitted", value = 2 },
+  { name = "minga", value = 3 },
+  { name = "stale", value = 4 },
+  { name = "mixed", value = 5 },
 ]
 
 # Identifies which shared popover card surface a gui_popover_card command or surface_action targets. Values occupy 128..191, disjoint from structured_list_surface (0..127) and dedicated singleton surfaces (192..255).
@@ -4255,6 +4302,34 @@ name = "authorship_labels"
 layout = "counted_array"
 count_type = "u16"
 element = "gutter_authored_label"
+
+# Absent header clears the window's blame column. The section 0x01 window and final staged text presentation supply the pane context even for windowed rows.
+# Snapshot has a zero base; retain repeats the exact accepted publication; splice advances the accepted base using immutable source-line coordinates.
+[[sections]]
+opcode = "gui_gutter"
+id = 0x0E
+name = "blame_column"
+fields = [
+  { name = "mode", type = "enum", enum = "gutter_blame_mode" },
+  { name = "content_epoch", type = "u32" },
+  { name = "buffer_sequence", type = "u64" },
+  { name = "source_line_count", type = "u32" },
+  { name = "width_cells", type = "u16" },
+  { name = "base_revision", type = "u64" },
+  { name = "revision", type = "u64" },
+  { name = "offer", type = "u64" },
+  { name = "part_count", type = "u32" },
+]
+
+# Repeat sections within the gutter envelope as needed. Concatenate their parts, and verify their total against 0x0E part_count.
+[[sections]]
+opcode = "gui_gutter"
+id = 0x0F
+name = "blame_chunks"
+layout = "counted_array"
+repeatable = true
+count_type = "u16"
+element = "gutter_blame_splice_part"
 
 # gui_window_viewport_delta (0xA1) sections
 

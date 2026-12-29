@@ -1142,6 +1142,75 @@ impl StructuredListGlyph {
     }
 }
 
+/// The `gutter_blame_mode` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GutterBlameMode {
+    #[default]
+    Snapshot,
+    Retain,
+    Splice,
+}
+
+impl GutterBlameMode {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<GutterBlameMode> {
+        match raw {
+            0 => Some(GutterBlameMode::Snapshot),
+            1 => Some(GutterBlameMode::Retain),
+            2 => Some(GutterBlameMode::Splice),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            GutterBlameMode::Snapshot => 0,
+            GutterBlameMode::Retain => 1,
+            GutterBlameMode::Splice => 2,
+        }
+    }
+}
+
+/// The `gutter_blame_role` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GutterBlameRole {
+    #[default]
+    Unavailable,
+    Commit,
+    Uncommitted,
+    Minga,
+    Stale,
+    Mixed,
+}
+
+impl GutterBlameRole {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<GutterBlameRole> {
+        match raw {
+            0 => Some(GutterBlameRole::Unavailable),
+            1 => Some(GutterBlameRole::Commit),
+            2 => Some(GutterBlameRole::Uncommitted),
+            3 => Some(GutterBlameRole::Minga),
+            4 => Some(GutterBlameRole::Stale),
+            5 => Some(GutterBlameRole::Mixed),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            GutterBlameRole::Unavailable => 0,
+            GutterBlameRole::Commit => 1,
+            GutterBlameRole::Uncommitted => 2,
+            GutterBlameRole::Minga => 3,
+            GutterBlameRole::Stale => 4,
+            GutterBlameRole::Mixed => 5,
+        }
+    }
+}
+
 /// The `popover_card_surface` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PopoverCardSurface {

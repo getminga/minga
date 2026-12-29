@@ -7,6 +7,9 @@ defmodule Minga.Test.ProtocolGolden do
   strips the on-wire framing down to the payload unit a generated decoder
   consumes, and records the field values the decoder must produce.
 
+  A wire contract that lands before its encoder can also supply documented
+  payload units directly from the schema.
+
   The companion Go test `go/internal/protocol/golden_cross_lang_test.go`
   decodes each payload with the schema-generated Go decoder and compares the
   result field-by-field against the expected values here. Because both the
@@ -41,6 +44,7 @@ defmodule Minga.Test.ProtocolGolden do
   alias Minga.RenderModel.UI.Queue
   alias Minga.RenderModel.UI.Picker
   alias Minga.RenderModel.UI.SearchState
+  alias Minga.Test.ProtocolGolden.BlameColumn
   alias Minga.Test.ProtocolGolden.Messages.Surfaces
 
   @picker_opcode Minga.Protocol.Opcodes.gui_picker()
@@ -73,6 +77,7 @@ defmodule Minga.Test.ProtocolGolden do
       search_state_fixtures() ++
       focus_owner_fixtures() ++
       [Surfaces.snapshot_drawer_focus_owner_wire_fixture()] ++
+      BlameColumn.unit_fixtures() ++
       queue_fixtures() ++
       surface_layout_fixtures() ++
       theme_fixtures() ++

@@ -35,7 +35,8 @@ defmodule Minga.Test.ProtocolGolden.Messages do
     Minga.Test.ProtocolGolden.Messages.Agent,
     Minga.Test.ProtocolGolden.Messages.Popups,
     Minga.Test.ProtocolGolden.Messages.Panels,
-    Minga.Test.ProtocolGolden.Messages.Surfaces
+    Minga.Test.ProtocolGolden.Messages.Surfaces,
+    Minga.Test.ProtocolGolden.BlameColumn
   ]
 
   @outbound_modules [

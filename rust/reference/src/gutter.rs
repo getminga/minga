@@ -8,15 +8,18 @@ use minga_wire::codec::TooLarge;
 use minga_wire::generated::encode::{
     encode_gui_gutter_authorship, encode_gui_gutter_authorship_added,
     encode_gui_gutter_authorship_labels, encode_gui_gutter_authorship_removed,
-    encode_gui_gutter_config, encode_gui_gutter_cursor_diagnostic,
-    encode_gui_gutter_diagnostic_overview, encode_gui_gutter_diagnostic_overview_marks,
-    encode_gui_gutter_entries, encode_gui_gutter_resident, encode_gui_gutter_resident_overrides,
+    encode_gui_gutter_blame_chunks, encode_gui_gutter_blame_column, encode_gui_gutter_config,
+    encode_gui_gutter_cursor_diagnostic, encode_gui_gutter_diagnostic_overview,
+    encode_gui_gutter_diagnostic_overview_marks, encode_gui_gutter_entries,
+    encode_gui_gutter_resident, encode_gui_gutter_resident_overrides,
     encode_gui_gutter_review_marks, encode_gui_gutter_window,
 };
+use minga_wire::generated::enums::{GutterBlameMode, GutterBlameRole};
 use minga_wire::generated::messages::{
-    GuiGutter, GuiGutterAuthorship, GuiGutterConfig, GuiGutterCursorDiagnostic,
-    GuiGutterDiagnosticOverview, GuiGutterResident, GuiGutterWindow, GutterAuthoredLabel,
-    GutterAuthoredRegion, GutterDiagnosticMark, GutterEntry, GutterReviewMark,
+    GuiGutter, GuiGutterAuthorship, GuiGutterBlameColumn, GuiGutterConfig,
+    GuiGutterCursorDiagnostic, GuiGutterDiagnosticOverview, GuiGutterResident, GuiGutterWindow,
+    GutterAuthoredLabel, GutterAuthoredRegion, GutterBlameGroup, GutterBlameSplicePart,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark,
 };
 use minga_wire::generated::opcodes::GUI_GUTTER;
 use minga_wire::{Command, decode_command};
@@ -26,11 +29,11 @@ use crate::state::Window;
 /// One section of a `gui_gutter`: its id and its body.
 pub type Section = (u8, Vec<u8>);
 
-/// The sections that are chunks: resident overrides (0x05), authored regions added (0x07) and removed (0x08), diagnostic overview marks (0x0B) and review row marks (0x0C). These are the sections `docs/protocol_schema.toml` marks `repeatable`.
-pub const CHUNKS: [u8; 5] = [0x05, 0x07, 0x08, 0x0B, 0x0C];
+/// The sections that are chunks: resident overrides (0x05), authored regions added (0x07) and removed (0x08), diagnostic overview marks (0x0B), review row marks (0x0C) and blame splice parts (0x0F). These are the sections `docs/protocol_schema.toml` marks `repeatable`.
+pub const CHUNKS: [u8; 6] = [0x05, 0x07, 0x08, 0x0B, 0x0C, 0x0F];
 
-/// The sections that take their last copy: window (0x01), config (0x02), dense entries (0x03), resident header (0x04), authorship revision (0x06), cursor diagnostic (0x09), diagnostic overview header (0x0A) and the authorship label table (0x0D). Dense entries and the label table are lists, but not chunks: a second copy replaces the list.
-pub const SINGLETONS: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x06, 0x09, 0x0A, 0x0D];
+/// The sections that take their last copy: window (0x01), config (0x02), dense entries (0x03), resident header (0x04), authorship revision (0x06), cursor diagnostic (0x09), diagnostic overview header (0x0A), the authorship label table (0x0D) and the blame column header (0x0E). Dense entries and the label table are lists, but not chunks: a second copy replaces the list.
+pub const SINGLETONS: [u8; 9] = [0x01, 0x02, 0x03, 0x04, 0x06, 0x09, 0x0A, 0x0D, 0x0E];
 
 /// The bytes of one `gui_gutter`: the opcode, the section count, then each section as `id(1) + size(2) + body`, in the order given. The wire crate's encoder writes each field of a `GuiGutter` once; this writes whatever it is given, so a test can repeat a section.
 pub fn bytes(sections: &[Section]) -> Vec<u8> {
@@ -88,6 +91,8 @@ pub fn meaning(sections: &[Section]) -> GuiGutter {
         );
         chunk(&mut held.review_marks, alone.review_marks);
         last(&mut held.authorship_labels, alone.authorship_labels);
+        last(&mut held.blame_column, alone.blame_column);
+        chunk(&mut held.blame_chunks, alone.blame_chunks);
     }
     held
 }
@@ -226,6 +231,29 @@ pub fn every_section_twice(window_id: u16) -> Vec<Section> {
     let review = |row_id: u64| GutterReviewMark { row_id, kind: 2 };
     let copy = |n: u32| -> Vec<Section> {
         let wide = u64::from(n);
+        let blame = GuiGutterBlameColumn {
+            mode: GutterBlameMode::Snapshot,
+            content_epoch: 2,
+            buffer_sequence: 7,
+            source_line_count: n,
+            width_cells: 12,
+            base_revision: 0,
+            revision: wide,
+            offer: wide + 10,
+            part_count: n,
+        };
+        let part = GutterBlameSplicePart {
+            start_line: 0,
+            delete_line_count: 0,
+            part: (n - 1) as u16,
+            groups: vec![GutterBlameGroup {
+                group_id: wide + 20,
+                line_count: 1,
+                role: GutterBlameRole::Commit,
+                flags: 3,
+                label: format!("author {n} · 2d").into_bytes(),
+            }],
+        };
         vec![
             window_section(window_id, n as u16),
             config_section(n),
@@ -264,6 +292,8 @@ pub fn every_section_twice(window_id: u16) -> Vec<Section> {
                 encode_gui_gutter_review_marks,
             ),
             labels_section(&[label(wide, &format!("label {n}"))]),
+            section(0x0E, &blame, encode_gui_gutter_blame_column),
+            section(0x0F, &[part][..], encode_gui_gutter_blame_chunks),
         ]
     };
     let mut sections = copy(1);
