@@ -595,13 +595,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.composer.paste.visual",
         start: [conversation: image_conversation(@paste_draft)],
-        reach: "esc v",
+        reach: "esc v k",
         recognize: &paste_composer?(&1, :visual),
         checks: [
-          Check.new("Visual selection sits on the collapsed paste line", fn model ->
-            assert model.ui.agent_chat.prompt_cursor_line == 1
-            assert_mode(model, :visual)
-          end)
+          Check.new(
+            "Visual selection spans from line 0 across both the image marker and collapsed paste",
+            fn model ->
+              assert model.ui.agent_chat.prompt_cursor_line == 0
+              assert_mode(model, :visual)
+            end
+          )
         ]
       )
     ]

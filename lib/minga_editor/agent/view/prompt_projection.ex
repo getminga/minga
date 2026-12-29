@@ -171,16 +171,29 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     {row.logical_line, row.visual_index}
   end
 
+  @doc """
+  Snaps an interior byte offset on a collapsed paste line to `0` (`:start`) or `byte_size(source)` (`:end`).
+
+  Leaves non-paste lines and offsets at or past the end of the placeholder unchanged.
+  """
+  @spec snap_paste_byte(String.t(), non_neg_integer(), :start | :end) :: non_neg_integer()
+  def snap_paste_byte(source, byte, side \\ :start)
+
+  def snap_paste_byte(source, byte, side)
+      when is_binary(source) and is_integer(byte) and byte >= 0 and side in [:start, :end] do
+    if UIState.paste_block_index(source) != nil and byte < byte_size(source) do
+      if side == :start, do: 0, else: byte_size(source)
+    else
+      byte
+    end
+  end
+
   @spec position(t(), position()) :: {non_neg_integer(), non_neg_integer()}
   def position(%__MODULE__{} = projection, {line, byte}) do
-    {[%{offset_map: offset_map} = first_row | _] = line_rows, index} =
+    {[%{offset_map: offset_map} | _] = line_rows, index} =
       rows_from_line(projection.rows, line, 0)
 
-    # A collapsed paste is concealed whole, so any byte inside its placeholder sits at column 0 of the capsule.
-    byte =
-      if first_row.pill? and byte < byte_size(offset_map.source_text),
-        do: 0,
-        else: byte
+    byte = snap_paste_byte(offset_map.source_text, byte)
 
     composed = SourceOffsetMap.source_to_composed_utf16(offset_map, byte, :start)
     {row, index} = row_at_composed_utf16(line_rows, line, composed, index)

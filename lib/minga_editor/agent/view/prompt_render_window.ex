@@ -17,7 +17,6 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   Called from the content stage when the GUI agent chat prompt is visible.
   """
 
-  alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaAgent.FileMention
   alias MingaEditor.Agent.ViewContext
@@ -707,6 +706,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   defp accessibility_cursor(model, projection, entries) do
     entry = elem(entries, model.cursor_row)
     {_line, byte} = projection.cursor
+    byte = PromptProjection.snap_paste_byte(entry.source_offset_map.source_text, byte)
     {entry.display_row, accessibility_offset(entry, byte, :start)}
   end
 
@@ -844,14 +844,15 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     to_source = Enum.at(lines, to_line)
 
     snapped_from =
-      if not linewise? and UIState.paste_block_index(from_source) != nil and
-           from_byte < byte_size(from_source),
-         do: {from_line, 0},
-         else: from
+      if linewise?,
+        do: from,
+        else: {from_line, PromptProjection.snap_paste_byte(from_source, from_byte, :start)}
+
+    snapped_end = PromptProjection.snap_paste_byte(to_source, to_byte, :end)
 
     end_exclusive =
-      if UIState.paste_block_index(to_source) != nil and to_byte < byte_size(to_source),
-        do: byte_size(to_source),
+      if snapped_end > to_byte,
+        do: snapped_end,
         else: Unicode.next_grapheme_byte_offset(to_source, to_byte)
 
     {snapped_from, end_exclusive}

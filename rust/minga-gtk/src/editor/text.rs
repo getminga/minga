@@ -285,13 +285,23 @@ pub fn shape_row(
     for span in &row.spans {
         let (start, end) = (u32::from(span.start_col), u32::from(span.end_col));
         if let Some(bg) = span.bg {
-            for (bg_start, bg_end) in subtract_ranges(start, end, &capsule_ranges) {
-                if bg_end > bg_start {
+            if capsule_ranges.is_empty() {
+                if end > start {
                     shaped.backgrounds.push((
-                        f64::from(bg_start) * cw,
-                        f64::from(bg_end - bg_start) * cw,
+                        f64::from(start) * cw,
+                        f64::from(end - start) * cw,
                         bg,
                     ));
+                }
+            } else {
+                for (bg_start, bg_end) in subtract_ranges(start, end, &capsule_ranges) {
+                    if bg_end > bg_start {
+                        shaped.backgrounds.push((
+                            f64::from(bg_start) * cw,
+                            f64::from(bg_end - bg_start) * cw,
+                            bg,
+                        ));
+                    }
                 }
             }
         }

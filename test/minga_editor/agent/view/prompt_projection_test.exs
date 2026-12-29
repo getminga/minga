@@ -594,7 +594,7 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
 
       Buffer.move_to(ui.panel.prompt_buffer, {0, 6})
       ui = PromptBuffer.insert_paste(ui, paste)
-      panel = ui.panel
+      panel = %{ui.panel | visible: true, input_focused: true}
       placeholder = "\0PASTE:0"
 
       for byte <- 0..(byte_size(placeholder) - 1) do
@@ -624,6 +624,46 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
       assert model.selection.type == :char
       assert {model.selection.start_row, model.selection.start_col} == {1, 0}
       assert {model.selection.end_row, model.selection.end_col} == {1, 18}
+    end
+
+    test "accessibility_cursor snaps interior paste bytes to column 0 and keeps the end UTF-16 offset after the capsule" do
+      paste = Enum.map_join(1..12, "\n", &"line #{&1}")
+
+      ui =
+        %UIState{}
+        |> PromptBuffer.ensure()
+        |> PromptBuffer.set_prompt_text("before")
+
+      Buffer.move_to(ui.panel.prompt_buffer, {0, 6})
+      ui = PromptBuffer.insert_paste(ui, paste)
+      panel = %{ui.panel | visible: true, input_focused: true}
+      placeholder = "\0PASTE:0"
+      normal_ctx = %{context(panel) | editing: VimState.transition(VimState.new(), :normal)}
+
+      for byte <- 0..(byte_size(placeholder) - 1) do
+        Buffer.move_to(panel.prompt_buffer, {1, byte})
+
+        {model, _lease} =
+          PromptRenderWindow.build_presented(normal_ctx, 80, nil,
+            project_files: [],
+            project_root: nil
+          )
+
+        assert {model.cursor_row, model.cursor_col} == {1, 0}
+        assert model.accessibility_cursor == {1, 0}
+      end
+
+      Buffer.move_to(panel.prompt_buffer, {1, byte_size(placeholder)})
+
+      {insert_model, _lease} =
+        PromptRenderWindow.build_presented(context(panel), 80, nil,
+          project_files: [],
+          project_root: nil
+        )
+
+      # "󰆏 [pasted 12 lines]" is 19 display columns and 20 UTF-16 code units (U+F018F is a surrogate pair).
+      assert {insert_model.cursor_row, insert_model.cursor_col} == {1, 19}
+      assert insert_model.accessibility_cursor == {1, 20}
     end
 
     test "Tab expand/collapse and saved-draft restore preserve collapsed paste capsules without migration" do
