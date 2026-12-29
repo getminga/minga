@@ -332,6 +332,9 @@ defmodule Minga.Remote.Bootstrap do
 
       {:custom_service, exec} ->
         {:error, {:custom_service_host, exec}}
+
+      :unknown ->
+        {:error, :unmanaged_remote_host}
     end
   end
 

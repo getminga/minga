@@ -344,6 +344,10 @@ defmodule Minga.Remote.CLI do
     do:
       "refusing tarball upgrade because minga-headless.service executes custom path #{exec}; update that installation directly and restart the service"
 
+  defp format_error(:unmanaged_remote_host),
+    do:
+      "refusing tarball upgrade because no Minga-managed user service was found on this host; run `minga remote setup <host>` or upgrade the manually started daemon directly"
+
   defp format_error({:drain_timeout, node}),
     do: "timed out waiting for #{node} to drain active work"
 

@@ -25,6 +25,7 @@ defmodule Minga.Remote.Script do
           :tarball
           | {:package_manager, package_manager_info()}
           | {:custom_service, String.t()}
+          | :unknown
 
   @type probe_info :: %{
           required(:os) => String.t(),
@@ -268,7 +269,7 @@ defmodule Minga.Remote.Script do
         {:custom_service, service_exec}
 
       true ->
-        :tarball
+        :unknown
     end
   end
 

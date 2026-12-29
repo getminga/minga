@@ -78,6 +78,8 @@ defmodule Minga.Remote.SetupUpgradeTest do
              data_dir=/home/alice/.local/share/minga
              config_dir=/home/alice/.config/minga
              state_dir=/home/alice/.local/state/minga
+             service_exec=/home/alice/.local/share/minga/server/current/launchers/minga
+             service_target=tarball
              """, 0}
 
           stdin_file == nil ->
@@ -179,6 +181,8 @@ defmodule Minga.Remote.SetupUpgradeTest do
              data_dir=/home/alice/.local/share/minga
              config_dir=/home/alice/.config/minga
              state_dir=/home/alice/.local/state/minga
+             service_exec=/home/alice/.local/share/minga/server/current/launchers/minga
+             service_target=tarball
              """, 0}
 
           script =~ "systemctl --user restart minga-headless.service" ->
@@ -460,6 +464,28 @@ defmodule Minga.Remote.SetupUpgradeTest do
 
       assert wrapper_info.package == :desktop
       assert wrapper_info.operation == :setup
+
+      # A manually started host with service_target=none must fail closed before staging or draining.
+      unmanaged_probe = """
+      os=linux
+      arch=x86_64
+      libc=glibc
+      private_ip=100.64.0.12
+      home=/home/alice
+      data_dir=/home/alice/.local/share/minga
+      config_dir=/home/alice/.config/minga
+      state_dir=/home/alice/.local/state/minga
+      service_target=none
+      package_installed=0
+      gtk_installed=0
+      """
+
+      assert {:error, :unmanaged_remote_host} =
+               Bootstrap.upgrade("alice@devbox",
+                 config_path: config_path,
+                 ssh_fun: ssh_for.(unmanaged_probe),
+                 drain_fun: fn _node, _opts -> flunk("must not drain an unmanaged host") end
+               )
     end
   end
 end

@@ -120,6 +120,9 @@ defmodule Minga.Remote.ScriptTest do
 
       coexisting_tarball = %{tarball | package_installed?: true}
       assert :tarball = Script.install_ownership(coexisting_tarball)
+
+      unmanaged = %{tarball | service_exec: nil, service_target: :none}
+      assert :unknown = Script.install_ownership(unmanaged)
     end
 
     @tag :tmp_dir
