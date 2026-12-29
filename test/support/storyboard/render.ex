@@ -546,19 +546,11 @@ defmodule Minga.Test.Storyboard.Render do
 
   defp macos_chrome_key(surface, _model), do: Atom.to_string(surface)
 
-  # Match Go's leftChromeWidth: the file tree includes its border; other sidebars add a separator.
+  # Match Go's leftChromeWidth: the encoded file tree width includes its border.
   @spec tui_left_cols(term(), pos_integer()) :: non_neg_integer()
   defp tui_left_cols(%{file_tree: %{status: status, tree_width: width}}, cols)
        when status != :hidden and width > 0 and cols >= 50,
        do: min(width, cols - 1)
-
-  defp tui_left_cols(%{sidebars: %{sidebars: sidebars}}, cols) when cols >= 60 do
-    # The semantic model and wire encoder both order sidebars by priority.
-    case Enum.find(sidebars, & &1.visible?) do
-      %{preferred_width: width} -> min(max(width, 18), max(div(cols, 4), 18)) + 1
-      nil -> 0
-    end
-  end
 
   defp tui_left_cols(_ui, _cols), do: 0
 

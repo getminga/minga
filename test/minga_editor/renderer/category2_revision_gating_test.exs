@@ -13,6 +13,8 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.{EmptyState, FileTree, Picker, StructuredList, TasksDrawer}
   alias Minga.RenderModel.UI.StructuredList.{Control, Row}
+  alias Minga.Test.Call
+  alias Minga.Test.RecordingFrontend
   alias MingaAgent.SessionCatalog
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.RenderPipeline.{FrameIntent, Input, Intent}
@@ -21,8 +23,10 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
     AckLease,
     FrameAttempt,
     FrameHandler,
+    Server,
     StaleIntentError,
     State,
+    Submission,
     SurfaceCache
   }
 
@@ -33,6 +37,8 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
   alias MingaEditor.State.{BufferLifecycle, SessionsSidebar}
   alias MingaEditor.StatusBar.Data, as: StatusBarData
 
+  @op_begin_frame Opcodes.begin_frame()
+  @op_status Opcodes.gui_status_bar()
   @op_gui_file_tree Opcodes.gui_file_tree()
   @op_gui_structured_list Opcodes.gui_structured_list()
 
@@ -50,6 +56,120 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
            ew::16, _::binary-size(ew), _es::8, _ea::8, replace_rows::8, _::binary>>
        ),
        do: replace_rows
+
+  describe "acknowledged status-bar delivery" do
+    for {fault, retry_base, generation} <- [
+          {:frame_rejected, 0, 2},
+          {:window_ref_miss, 10, 1},
+          {:timeout, 0, 2}
+        ] do
+      test "an unapplied status change is resent after #{fault}" do
+        {renderer, frontend, editor} = status_client(:target)
+        original = status_submission(editor, 1)
+        assert :ok = Server.cast_snapshot(renderer, original, 10)
+        assert {{10, 0, 1}, [initial]} = status_frame(frontend)
+        status_ack(renderer, 1, 10)
+
+        :ok = Minga.Buffer.move_to(editor.workspace.buffers.active, {1, 0})
+        changed = status_submission(editor, 2)
+        assert :ok = Server.cast_snapshot(renderer, changed, 11)
+        assert {{11, 10, 1}, [delta]} = status_frame(frontend)
+        refute delta == initial
+
+        Server.frame_status(renderer, {:frame_applied, 2, 11})
+        Server.frame_status(renderer, {:frame_applied, 1, 10})
+        assert Server.acknowledgement_state(renderer) == {1, 10}
+        refute_received {:render_done, %{frame_seq: 11}}
+
+        case unquote(fault) do
+          :frame_rejected ->
+            Server.frame_status(
+              renderer,
+              {:frame_rejected, 1, 11, 10, :base_sequence_mismatch, :retryable_recovery}
+            )
+
+          :window_ref_miss ->
+            Server.frame_status(renderer, {:window_ref_miss, 1, 11, 10, 1})
+
+          :timeout ->
+            send(renderer, {:frame_ack_timeout, 1, 11})
+        end
+
+        assert {{retry, unquote(retry_base), unquote(generation)}, [^delta]} =
+                 status_frame(frontend)
+
+        refute retry == 11
+        status_ack(renderer, unquote(generation), retry)
+        next = retry + 1
+        assert :ok = Server.cast_snapshot(renderer, changed, next)
+        assert {{^next, ^retry, unquote(generation)}, []} = status_frame(frontend)
+      end
+    end
+
+    test "both ready resets resend the modeline and leave a sibling client on its own delta base" do
+      {renderer, frontend, editor} = status_client(:target)
+      {sibling, sibling_port, sibling_editor} = status_client(:sibling)
+      original = status_submission(editor, 1)
+      sibling_original = status_submission(sibling_editor, 1)
+
+      assert :ok = Server.cast_snapshot(renderer, original, 10)
+      assert {{10, 0, 1}, [status]} = status_frame(frontend)
+      status_ack(renderer, 1, 10)
+
+      assert :ok = Server.cast_snapshot(sibling, sibling_original, 10)
+      assert {{10, 0, 1}, [_]} = status_frame(sibling_port)
+      status_ack(sibling, 1, 10)
+
+      # The validated File Tree projection belongs to the renderer, not to the
+      # connection. Independent ready transitions must preserve that cache.
+      cache_before = Call.state(renderer).surface_cache
+      assert %{file_tree: {_key, %FileTree{}}} = cache_before.entries
+
+      for {origin, seq, generation} <- [{:in_place_reset, 11, 2}, {:new_connection, 12, 3}] do
+        assert :ok = Server.cast_recovery(renderer, origin, original, seq)
+        assert {{^seq, 0, ^generation}, [^status]} = status_frame(frontend)
+        assert Call.state(renderer).surface_cache == cache_before
+        status_ack(renderer, generation, seq)
+
+        assert :ok = Server.cast_snapshot(sibling, sibling_original, seq)
+        assert {{^seq, base, 1}, []} = status_frame(sibling_port)
+        assert base == seq - 1
+        status_ack(sibling, 1, seq)
+      end
+    end
+  end
+
+  defp status_client(id) do
+    frontend = start_supervised!({RecordingFrontend, owner: self()}, id: {:frontend, id})
+    generation = :atomics.new(1, [])
+
+    renderer =
+      start_supervised!(
+        {Server,
+         name: nil,
+         editor_pid: self(),
+         ack_timeout_ms: Application.fetch_env!(:ex_unit, :assert_receive_timeout),
+         recovery_reserver: fn -> {:atomics.add_get(generation, 1, 1), 1} end},
+        id: {:renderer, id}
+      )
+
+    {renderer, frontend, TestHelpers.gui_state(backend: :gui, port_manager: frontend)}
+  end
+
+  defp status_submission(editor, revision),
+    do: editor |> Intent.from_editor_state(revision) |> Submission.full()
+
+  defp status_frame(frontend) do
+    assert_receive {:frontend_commands, ^frontend,
+                    [<<@op_begin_frame, seq::32, base::32, generation::32, _::binary>> | _] = cmds}
+
+    {{seq, base, generation}, Enum.filter(cmds, &match?(<<@op_status, _::binary>>, &1))}
+  end
+
+  defp status_ack(renderer, generation, seq) do
+    Server.frame_status(renderer, {:frame_applied, generation, seq})
+    assert_receive {:render_done, %{frame_seq: ^seq}}
+  end
 
   describe "two-cache separation and SurfaceCache memoization" do
     test "SurfaceCache hits on identical dep_key and evicts closed surfaces" do
@@ -1096,37 +1216,6 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       {cmds2, caches2} = StructuredListEncoder.encode([tools2], caches1)
       assert cmds2 == nil
       assert caches2 == caches1
-
-      # Sidebar.chrome_key/1 excludes row snapshot payloads so chrome_fingerprint never hashes rows.
-      snap_a = %MingaEditor.Extension.Sidebar.Snapshot{
-        rows: [
-          %{id: "1", text: "A", subtitle: "", badge: "", meta: "", actions: []}
-        ],
-        structural_fingerprint: 11,
-        selection_fingerprint: 22
-      }
-
-      snap_b = %MingaEditor.Extension.Sidebar.Snapshot{
-        rows: [
-          %{id: "1", text: "B", subtitle: "", badge: "", meta: "", actions: []}
-        ],
-        structural_fingerprint: 11,
-        selection_fingerprint: 22
-      }
-
-      entry_a = %MingaEditor.Extension.Sidebar.Entry{
-        source: :builtin,
-        id: "ext_demo",
-        display_name: "Demo",
-        semantic_kind: "demo",
-        offer: 3,
-        snapshot: snap_a
-      }
-
-      entry_b = %{entry_a | snapshot: snap_b}
-
-      assert MingaEditor.Extension.Sidebar.chrome_key(entry_a) ==
-               MingaEditor.Extension.Sidebar.chrome_key(entry_b)
     end
 
     @tag :tmp_dir

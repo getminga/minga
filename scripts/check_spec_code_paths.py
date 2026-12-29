@@ -5,7 +5,7 @@ A spec, a proof or a reference model lands before the code checked against it, f
 
 The spec roots are specs/ (TLA+ models), rust/proofs/ (Lean proofs and their assumption lists) and rust/reference/ (reference models for property tests). A spec unit is a directory directly under a root, such as specs/frame-protocol or rust/proofs/wire. A file directly in a root is its own unit.
 
-The code a unit checks is the Elixir and Rust files (.ex, .exs, .rs) that match the globs in the unit's sources.txt, taken from both the base revision and HEAD so a PR cannot shrink the list to free the code it covered, one per line, "#" starts a comment, and "*" also matches "/" (Python fnmatch). A rust/proofs or rust/reference unit with no sources.txt checks every Rust file under rust/ outside the proof and reference roots. A specs/ unit with no sources.txt checks nothing.
+A unit checks Elixir, Rust and Swift files (.ex, .exs, .rs, .swift) that match the globs in its sources.txt at either the base revision or HEAD. Removing a pattern cannot free the code it covered in the same PR. Write one glob per line, start comments with "#" and remember that "*" also matches "/" (Python fnmatch). A rust/proofs or rust/reference unit with no sources.txt checks every Rust file under rust/ outside the proof and reference roots. A specs/ unit with no sources.txt checks nothing.
 
 The cross-language golden fixtures are a spec too (#5429): the BEAM writes them, and the Rust decoders and encoders are checked against them. Their unit is test/fixtures/protocol_golden together with the code that writes them (test/support/protocol_golden.ex, test/support/protocol_golden/ and the protocol.golden Mix task) and the Rust code that reads and compares them (rust/minga-wire/src/golden_tests/spec.rs and the JSON reader rust/minga-wire/src/test_support.rs). It checks every other file under rust/ outside the spec roots, whatever its type apart from Markdown documentation, except two that may change on either side: the generated sources in rust/minga-wire/src/generated/, which `mix protocol.gen` writes from the schema and CI regenerates, and rust/minga-wire/src/golden_tests.rs, which holds only the NOT_DECODED_YET and NOT_ENCODED_YET lists and one dispatch arm per message. A decoder's conversion to golden values lives beside the decoder, so it counts as checked code.
 
@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC_ROOTS = ("specs", "rust/proofs", "rust/reference")
-CODE_SUFFIXES = (".ex", ".exs", ".rs")
+CODE_SUFFIXES = (".ex", ".exs", ".rs", ".swift")
 RUST_FALLBACK = ["rust/*.rs", "rust/**/*.rs"]
 GOLDEN_UNIT = "test/fixtures/protocol_golden"
 GOLDEN_PATHS = (

@@ -208,20 +208,6 @@ defmodule Mix.Tasks.Conformance.FocusScenarios do
         session_id: 1
       },
       file_tree: tree_model(tree?, editing),
-      sidebars: %UI.Sidebars{
-        active_id: if(tree?, do: "file_tree", else: ""),
-        sidebars: [
-          %UI.Sidebars.Sidebar{
-            id: "file_tree",
-            display_name: "File Tree",
-            semantic_kind: "file_tree",
-            order: 0,
-            visible?: tree?,
-            focused?: tree?,
-            preferred_width: 240
-          }
-        ]
-      },
       agent_chat: %UI.AgentChat{
         visible?: state.workspace.keymap_scope == :agent,
         input_focused: state.workspace.keymap_scope == :agent

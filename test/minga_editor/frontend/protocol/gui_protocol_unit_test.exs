@@ -9,7 +9,95 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
   alias Minga.RenderModel.Window
   alias Minga.RenderModel.Window.IndentGuides
   alias Minga.Protocol.Opcodes
+  alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+
+  test "Home activation rejects positional rows, malformed IDs and invented scopes" do
+    action = "activate_item"
+    prefix = <<0x07, 0x8A, 192, 1::64, byte_size(action), action::binary>>
+
+    for {row, aux, payload} <- [
+          {1, 0, "action-project_add"},
+          {0, 1, "task-chat-1"},
+          {0, 0, "recent-1"},
+          {0, 0, "project-1"},
+          {0, 0, "chat-legacy"},
+          {0, 0, "action-"},
+          {0, 0, "task-"},
+          {0, 0, <<"task-", 0xFF>>},
+          {0, 0, "task-" <> :binary.copy("a", 251)}
+        ] do
+      assert Protocol.decode_event(
+               <<prefix::binary, row::64, aux::64, byte_size(payload)::16, payload::binary>>
+             ) == {:error, :malformed}
+    end
+
+    assert Protocol.decode_event(
+             <<0x07, 0x89, 192, 1::64, byte_size(action), action::binary, 0::64>>
+           ) ==
+             {:error, :malformed}
+
+    item = "action-project_add"
+
+    assert Protocol.decode_event(
+             <<0x07, 0x8A, 192, 2::64, byte_size(action), action::binary, 0::64, 0::64,
+               byte_size(item)::16, item::binary>>
+           ) == {:error, :malformed}
+  end
+
+  describe "checked onboarding surface actions" do
+    test "rejects non-singleton offers, noncanonical flags and row-bearing Finish actions" do
+      for {action, invalid_row} <- [
+            {"adjust_font_size", 2},
+            {"set_apple_intelligence", 2},
+            {"set_gateway_expanded", 255},
+            {"retry_failed", 1},
+            {"open_home", 1}
+          ] do
+        action_field = <<byte_size(action), action::binary>>
+        body = <<194, 1::64, action_field::binary, 0::64>>
+
+        assert Protocol.decode_event(<<0x07, 0x89, 194, 2::64, action_field::binary, 0::64>>) ==
+                 {:error, :malformed}
+
+        assert Protocol.decode_event(
+                 <<0x07, 0x89, 194, 1::64, action_field::binary, invalid_row::64>>
+               ) == {:error, :malformed}
+
+        assert Protocol.decode_event(<<0x07, 0x89, body::binary, 0>>) == {:error, :malformed}
+
+        assert Protocol.decode_event(<<0x07, 0x8A, body::binary, 0::64, 0::16>>) ==
+                 {:error, :malformed}
+      end
+    end
+
+    test "plugin selection carries only the explicit flag and a bounded UTF-8 catalog ID" do
+      id = "set_ai_plugin_selected"
+      prefix = <<0x07, 0x8A, 194, 1::64, byte_size(id), id::binary>>
+      longest = :binary.copy("a", 255)
+
+      assert Protocol.decode_event(<<prefix::binary, 1::64, 0::64, 255::16, longest::binary>>) ==
+               {:ok, {:gui_action, {:surface_action_payload, 194, 1, id, 1, 0, longest}}}
+
+      for {row, aux, payload} <- [
+            {2, 0, "claude_bridge"},
+            {1, 1, "claude_bridge"},
+            {1, 0, ""},
+            {1, 0, <<0xFF>>},
+            {1, 0, longest <> "a"}
+          ] do
+        assert Protocol.decode_event(
+                 <<prefix::binary, row::64, aux::64, byte_size(payload)::16, payload::binary>>
+               ) == {:error, :malformed}
+      end
+
+      assert Protocol.decode_event(<<prefix::binary, 1::64, 0::64, 2::16, "a">>) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(<<0x07, 0x89, 194, 1::64, byte_size(id), id::binary, 1::64>>) ==
+               {:error, :malformed}
+    end
+  end
 
   describe "decode_gui_action for gutter fold actions" do
     test "decodes fold toggle at line" do

@@ -206,7 +206,6 @@ defmodule MingaEditor.RenderPipeline.InputTest do
 
       {_renderer, input} = BufferChanges.prepare(RendererState.new([]), intent)
       ui = input |> Context.from_input() |> UIBuilder.build_ui()
-      assert ui.output_drawer == nil
       assert Enum.find(ui.structured_lists, &(&1.surface_id == :output)) == output_list
     end
 
