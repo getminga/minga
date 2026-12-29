@@ -4078,7 +4078,7 @@ defmodule Minga.Buffer.Process do
       end
 
     cond do
-      (state.remote_destination || peer) != target -> {:reply, :stale, state}
+      not current_post_image?(state.remote_destination || peer, target) -> {:reply, :stale, state}
       file_snapshot_identity(state) != snapshot -> {:reply, :stale, state}
       BufState.dirty?(state) -> {:reply, :dirty, state}
       true -> handle_call({:accept_saved_content, bytes}, from, state)
@@ -5377,6 +5377,13 @@ defmodule Minga.Buffer.Process do
     {:reply, state.decorations.version, state}
   end
 
+  defp current_post_image?(origin, %{} = row),
+    do:
+      Minga.Distribution.ConnectionManager.same_consent?(origin, row) and
+        Minga.Distribution.Work.current?(row)
+
+  defp current_post_image?(peer, target), do: peer == target
+
   defp remote_request(%{remote_io: %{}} = state, _, _),
     do: {:reply, {:error, :busy}, state}
 
@@ -5526,6 +5533,11 @@ defmodule Minga.Buffer.Process do
           install_remote_result(state, pending, result)
       end
 
+    next =
+      if pending.resume_auto_save? and is_nil(next.auto_save_timer),
+        do: rearm_auto_save_if_dirty(next),
+        else: next
+
     finish_remote_io(next, pending, reply)
   end
 
@@ -5567,6 +5579,8 @@ defmodule Minga.Buffer.Process do
       do: rearm_auto_save_if_dirty(next),
       else: finish_saved(next, pending.content)
   end
+
+  defp install_remote_result(state, _, {:not_written, reason}), do: {{:error, reason}, state}
 
   defp install_remote_result(state, pending, {:error, reason}),
     do: remote_error(state, pending, reason)
@@ -11663,6 +11677,10 @@ defmodule Minga.Buffer.Process do
            {:noreply, state()} | {:noreply, state(), {:continue, :retry_minga_waits}}
 
   @spec auto_save_file(state(), String.t()) :: auto_save_reply()
+  defp auto_save_file(%{remote_io: %{write?: false} = read} = state, _) do
+    {:noreply, %{clear_auto_save_timer(state) | remote_io: %{read | resume_auto_save?: true}}}
+  end
+
   defp auto_save_file(%{storage: {:remote, _, _}} = state, path) do
     case remote_request(clear_auto_save_timer(state), :auto, :auto) do
       {:reply, {:error, reason}, state} -> skip_auto_save(state, path, inspect(reason))

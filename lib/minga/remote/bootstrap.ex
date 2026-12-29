@@ -186,7 +186,8 @@ defmodule Minga.Remote.Bootstrap do
          :ok <- check_entry(target, opts),
          :ok <- upgrade_consent(grant),
          :ok <- start_upgrade(target, probe.os, grant, opts),
-         server_name = target.server_name,
+         server_name =
+           if(target.server_entry, do: target.server_entry.name, else: target.server_name),
          entry = %{name: server_name, node: handshake.node, cookie: handshake.cookie},
          :ok <-
            Config.replace(config_path, target.server_entry, entry, fn ->

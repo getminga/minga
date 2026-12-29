@@ -1153,6 +1153,59 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   end
 
   @tag :tmp_dir
+  @tag :post_image_redial
+  test "agent edits reach an open buffer after automatic retry, never from an old attempt or new consent",
+       %{server: server, tmp_dir: root} do
+    {manager, row} = dial_managed_peer(server)
+    ctx = start_editor("", rendering: :disabled, project_root: root, connection_manager: manager)
+    path = Path.join(root, "agent.txt")
+    File.write!(path, "original")
+    Call.replace_state(ctx.editor, &RemoteFiles.open_remote_file(&1, row.name, path))
+
+    opened =
+      wait_until(ctx, &(Remote.buffer(&1.remote, row.name, path) != nil),
+        message: "expected the managed file"
+      )
+
+    buffer = Remote.buffer(opened.remote, row.name, path)
+    true = Node.disconnect(server)
+    fresh = retry_managed_peer(manager, row)
+    snapshot = Buffer.file_sync_revision(buffer)
+    assert :stale = Minga.Buffer.Process.accept_remote_content(buffer, snapshot, row, "retired")
+    assert Buffer.content(buffer) == "original"
+
+    change = %MingaEditor.Agent.FileChange{
+      path: path,
+      before_content: "original",
+      after_content: "agent edit",
+      tool_call_id: "edit-1",
+      tool_name: "edit_file"
+    }
+
+    File.write!(path, change.after_content)
+    Call.replace_state(ctx.editor, &MingaEditor.Agent.FileEventWorkflow.changed(&1, change))
+    assert Buffer.content(buffer) == "agent edit"
+    refute Buffer.dirty?(buffer)
+    ConnectionManager.disconnect(fresh, manager)
+    assert_receive :closed
+    [offer] = ConnectionManager.destinations(manager)
+    ConnectionManager.connect(offer, :replacement, manager)
+    assert_receive {:remote_hosts, :replacement, {:connected, replacement}}
+    refute ConnectionManager.same_consent?(replacement, fresh)
+    snapshot = Buffer.file_sync_revision(buffer)
+
+    assert :stale =
+             Minga.Buffer.Process.accept_remote_content(
+               buffer,
+               snapshot,
+               replacement,
+               "unrelated"
+             )
+
+    assert Buffer.content(buffer) == "agent edit"
+  end
+
+  @tag :tmp_dir
   @tag :uncertain_redial
   test "a lost acknowledgement permits review after redial, but Reload cannot follow the next dial",
        %{server: server, tmp_dir: root} do

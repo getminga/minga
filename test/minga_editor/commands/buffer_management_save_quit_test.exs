@@ -271,6 +271,67 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     Process.exit(worker, :kill)
   end
 
+  test "a late remote save conflict cannot open over the local file I switched to", %{
+    tmp_dir: root
+  } do
+    {ctx, buffer, path} = held_remote_buffer(root, :start)
+    send_keys_sync(ctx, "iDraft <Esc>:w<CR>")
+    assert_receive {:held_file, worker, ^buffer}
+    File.write!(path, "new remote bytes")
+    local_disk_save(ctx, root)
+    local = active_buffer(ctx)
+    release_file(worker)
+    settled = await_settled(ctx, buffer)
+    assert settled.workspace.buffers.active == local
+    assert settled.shell_runtime.state.modal == :none
+
+    assert %{title: "File changed on server." <> _} =
+             MingaEditor.UI.NotificationCenter.newest_error(settled.feedback.notifications)
+
+    assert Buffer.content(buffer) == "Draft before\n"
+    assert Buffer.dirty?(buffer)
+    assert File.read!(path) == "new remote bytes"
+  end
+
+  test "a failed remote Save As open leaves the clean original writable", %{tmp_dir: root} do
+    path = Path.join(root, "original.txt")
+    File.write!(path, "original")
+    buffer = start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}})
+    assert {:error, :enoent} = BufferProcess.save_as(buffer, Path.join(root, "missing/copy.txt"))
+    assert Buffer.file_path(buffer) == path
+    refute Buffer.dirty?(buffer)
+    refute BufferProcess.save_conflict_blocked?(buffer)
+    :ok = Buffer.insert_text(buffer, "still ")
+    assert :ok = Buffer.save(buffer)
+    assert File.read!(path) == "still original"
+  end
+
+  test "a debounce expiring behind a remote reload still saves the newer edit", %{tmp_dir: root} do
+    {ctx, buffer, path} = held_remote_buffer(root, :stop)
+    assert {:ok, 60_000} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 60_000)
+    reader = Task.async(fn -> Buffer.reload(buffer) end)
+    assert_receive {:held_file, worker, ^buffer}
+    :ok = Buffer.insert_text(buffer, "new ")
+    expired = Call.state(buffer).auto_save_token
+    assert is_reference(expired)
+    send(buffer, {:auto_save, expired})
+    assert Buffer.dirty?(buffer)
+    assert File.read!(path) == "before\n"
+    release_file(worker)
+    assert {:error, :stale} = Task.await(reader, wait_timeout())
+    resumed = Call.state(buffer).auto_save_token
+    assert is_reference(resumed) and resumed != expired
+    send(buffer, {:auto_save, resumed})
+
+    wait_until(ctx, fn _ -> not Buffer.dirty?(buffer) end,
+      observe: [buffer],
+      message: "expected deferred autosave"
+    )
+
+    assert File.read!(path) == "new before\n"
+    assert Buffer.content(buffer) == "new before\n"
+  end
+
   test "a remote reload waiting for metadata neither blocks local save and clean quit nor applies over an edit",
        %{tmp_dir: root} do
     {ctx, buffer, path} = held_remote_buffer(root, :stop)

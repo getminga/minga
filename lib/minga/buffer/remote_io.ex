@@ -32,6 +32,7 @@ defmodule Minga.Buffer.RemoteIO do
           path: String.t(),
           action: action(),
           write?: boolean(),
+          resume_auto_save?: boolean(),
           content: binary() | nil
         }
 
@@ -64,6 +65,7 @@ defmodule Minga.Buffer.RemoteIO do
          snapshot: snapshot,
          path: path,
          write?: write?,
+         resume_auto_save?: false,
          action: action,
          content: content
        }}
@@ -132,13 +134,28 @@ defmodule Minga.Buffer.RemoteIO do
          content
        ) do
     with {:ok, policy} <- policy(action, storage, origin, path, baseline),
-         :ok <- authorize(target),
-         :ok <- Persistence.write_remote(peer, path, content, policy),
-         {:ok, metadata} <- metadata(storage, path) do
-      {:written, metadata}
+         :ok <- authorize(target) do
+      write(peer, storage, path, content, policy)
     else
-      {:error, :eexist} -> {:error, :file_exists}
-      error -> error
+      {:error, reason} -> {:not_written, reason}
+    end
+  end
+
+  defp write(peer, storage, path, content, policy) do
+    case Persistence.write_remote(peer, path, content, policy) do
+      :ok ->
+        with {:ok, metadata} <- metadata(storage, path), do: {:written, metadata}
+
+      # Only errors proving that the target could not be opened are safe.
+      # The same error from the post-write stat is an uncertain write.
+      {:error, :eexist} ->
+        {:not_written, :file_exists}
+
+      {:error, reason} when reason in [:enoent, :enotdir, :eisdir] ->
+        {:not_written, reason}
+
+      error ->
+        error
     end
   end
 
