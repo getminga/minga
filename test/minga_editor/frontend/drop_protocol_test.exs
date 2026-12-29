@@ -77,6 +77,207 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
     end
   end
 
+  describe "drop_image_data" do
+    @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13>>
+
+    test "decodes a composer text-position drop with metadata and raw bytes" do
+      payload =
+        <<12::32, 0, @position::binary, 9::16, "image/png", 11::16, "diagram.png", 7::16,
+          "Firefox", byte_size(@png)::32, @png::binary>>
+
+      assert {:ok,
+              {:drop_image_data, 12, {:text, @decoded_position},
+               %{
+                 media_type: "image/png",
+                 suggested_name: "diagram.png",
+                 source_label: "Firefox",
+                 data: @png
+               }}} = GUI.decode_gui_action(Opcodes.gui_action_drop_image_data(), payload)
+    end
+
+    test "decodes a transcript drop with empty optional strings" do
+      payload = <<3::32, 1, 0::16, 0::16, 0::16, byte_size(@png)::32, @png::binary>>
+
+      assert {:ok,
+              {:drop_image_data, 3, :transcript,
+               %{media_type: "", suggested_name: "", source_label: "", data: @png}}} =
+               GUI.decode_gui_action(Opcodes.gui_action_drop_image_data(), payload)
+    end
+
+    test "decodes a Home drop with the displayed draft's offer" do
+      payload =
+        <<4::32, 2, 91::64, 10::16, "image/webp", 9::16, "clip.webp", 6::16, "Safari",
+          byte_size(@png)::32, @png::binary>>
+
+      assert {:ok,
+              {:drop_image_data, 4, {:home, 91},
+               %{
+                 media_type: "image/webp",
+                 suggested_name: "clip.webp",
+                 source_label: "Safari",
+                 data: @png
+               }}} = GUI.decode_gui_action(Opcodes.gui_action_drop_image_data(), payload)
+    end
+
+    test "decodes through the gui_action envelope" do
+      action = Opcodes.gui_action_drop_image_data()
+      payload = <<3::32, 1, 0::16, 0::16, 0::16, byte_size(@png)::32, @png::binary>>
+
+      assert {:ok,
+              {:gui_action,
+               {:drop_image_data, 3, :transcript,
+                %{media_type: "", suggested_name: "", source_label: "", data: @png}}}} =
+               Protocol.decode_event(<<Opcodes.gui_action(), action, payload::binary>>)
+    end
+
+    test "decodes payloads between 5 MB and 16 MB so the BEAM attach workflow emits the size refusal" do
+      over_limit = @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes())
+      size = byte_size(over_limit)
+
+      payload =
+        <<9::32, 1, 0::16, 7::16, "big.png", 7::16, "Firefox", size::32, over_limit::binary>>
+
+      assert {:ok,
+              {:drop_image_data, 9, :transcript, %{suggested_name: "big.png", data: ^over_limit}}} =
+               GUI.decode_gui_action(Opcodes.gui_action_drop_image_data(), payload)
+    end
+
+    test "rejects malformed raw image data drops" do
+      action = Opcodes.gui_action_drop_image_data()
+      too_huge = :binary.copy(<<0>>, 16 * 1024 * 1024 + 1)
+
+      for payload <- [
+            # empty data (0 bytes)
+            <<1::32, 1, 0::16, 0::16, 0::16, 0::32>>,
+            # exceeds wire abuse bound (> 16 MiB)
+            <<1::32, 1, 0::16, 0::16, 0::16, byte_size(too_huge)::32, too_huge::binary>>,
+            # declared data length larger than remaining payload
+            <<1::32, 1, 0::16, 0::16, 0::16, 99::32, @png::binary>>,
+            # trailing byte after data
+            <<1::32, 1, 0::16, 0::16, 0::16, byte_size(@png)::32, @png::binary, 0>>,
+            # invalid UTF-8 in media_type
+            <<1::32, 1, 2::16, "a", 0xFF, 0::16, 0::16, 1::32, 0>>,
+            # invalid UTF-8 in suggested_name
+            <<1::32, 1, 0::16, 2::16, "a", 0xFF, 0::16, 1::32, 0>>,
+            # invalid UTF-8 in source_label
+            <<1::32, 1, 0::16, 0::16, 2::16, "a", 0xFF, 1::32, 0>>,
+            # unknown target
+            <<1::32, 3, 0::16, 0::16, 0::16, 1::32, 0>>,
+            # Home drop with zero offer
+            <<1::32, 2, 0::64, 0::16, 0::16, 0::16, 1::32, 0>>,
+            # truncated text position
+            <<1::32, 0, 65_534::16, 41::64>>
+          ] do
+        assert :error = GUI.decode_gui_action(action, payload), inspect(payload)
+      end
+    end
+
+    test "redacts raw image data frames in Manager, Editor, and Ordered input status" do
+      action = Opcodes.gui_action_drop_image_data()
+      raw_frame = <<Opcodes.gui_action(), action, 1::32, 1, 0::16, 0::16, 0::16, 1::32, 0>>
+      port_msg = {:fake_port, {:data, raw_frame}}
+
+      decoded_event =
+        {:gui_action,
+         {:drop_image_data, 1, :transcript,
+          %{media_type: "image/png", suggested_name: "shot.png", source_label: "", data: @png}}}
+
+      minga_msg = {:minga_input, decoded_event}
+
+      raw_status =
+        MingaEditor.Frontend.Manager.format_status(%{
+          message: port_msg,
+          queue: [port_msg, minga_msg, :other],
+          reason: :boom,
+          log: [:secret]
+        })
+
+      assert raw_status.message == :redacted_image_data_drop_frame
+      assert raw_status.reason == :redacted
+
+      assert raw_status.queue == [
+               :redacted_image_data_drop_frame,
+               :redacted_image_data_drop_frame,
+               :other
+             ]
+
+      editor_status =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: minga_msg,
+          queue: [minga_msg, :other],
+          reason: :boom
+        })
+
+      assert editor_status.state == :redacted
+      assert editor_status.message == :attachment_picker
+      assert editor_status.queue == [:redacted, :other]
+      assert editor_status.reason == :redacted
+
+      read_msg =
+        {:composer_images_read, %{paths: ["shot.png"]}, [{"shot.png", {:ok, %{bytes: @png}}}]}
+
+      read_status =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: read_msg,
+          queue: [read_msg, :other],
+          reason: :boom
+        })
+
+      assert read_status.state == :redacted
+      assert read_status.message == :attachment_picker
+      assert read_status.queue == [:redacted, :other]
+      assert read_status.reason == :redacted
+
+      secret_bytes = "SUPER-SECRET-IMAGE-PIXELS"
+      held = {%{paths: ["shot.png"]}, [{"shot.png", {:ok, %{bytes: secret_bytes}}}]}
+      panel = %MingaEditor.Agent.UIState.Panel{held_image_attaches: [held]}
+
+      refute inspect(panel) =~ secret_bytes
+      refute inspect(panel) =~ "held_image_attaches"
+
+      editor_with_held = %MingaEditor.State{
+        workspace: %MingaEditor.Session.State{
+          agent_ui: %MingaEditor.Agent.UIState{panel: panel}
+        }
+      }
+
+      held_status =
+        MingaEditor.format_status(%{
+          state: editor_with_held,
+          message: :unrelated,
+          reason: :boom
+        })
+
+      assert held_status.state == :redacted
+      assert held_status.message == :attachment_picker
+      assert held_status.reason == :redacted
+
+      bg_with_held = %MingaEditor.State{
+        workspace: %MingaEditor.Session.State{},
+        conversations: %{"conv-1" => %{ui: %MingaEditor.Agent.UIState{panel: panel}}}
+      }
+
+      bg_held_status =
+        MingaEditor.format_status(%{
+          state: bg_with_held,
+          message: :unrelated,
+          reason: :boom
+        })
+
+      assert bg_held_status.state == :redacted
+      assert bg_held_status.message == :attachment_picker
+      assert bg_held_status.reason == :redacted
+
+      ordered = %MingaEditor.Input.Ordered{
+        queue: :queue.in({decoded_event, :stream, 0}, :queue.new())
+      }
+
+      assert MingaEditor.Input.Ordered.contains_sensitive?(ordered)
+    end
+  end
+
   describe "inline_object_action" do
     test "decodes open, remove, menu and a move with its landing position" do
       action = Opcodes.gui_action_inline_object_action()

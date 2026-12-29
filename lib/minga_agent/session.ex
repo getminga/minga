@@ -20278,6 +20278,10 @@ defmodule MingaAgent.Session do
     status |> Map.replace(:message, inner) |> format_status()
   end
 
+  def format_status(%{message: {:"$gen_cast", inner}} = status) do
+    status |> Map.replace(:message, inner) |> format_status()
+  end
+
   def format_status(%{message: {operation, _, _, _}} = status)
       when operation in [:start_attached_task, :admit_attached_task] do
     status
@@ -20312,6 +20316,9 @@ defmodule MingaAgent.Session do
 
       %{message: {:composer_draft, _, _, _, {:queue, _, _, _, _}}} ->
         status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
+
+      %{message: {:composer_draft, _, _, _, {:attach_images, _, _, _}}} ->
+        status |> Map.replace(:message, :attach_images) |> Map.replace(:reason, :redacted)
 
       %{message: {:confirm_queue_receipt, _, _, _}} ->
         status |> Map.replace(:message, :confirm_queue_receipt) |> Map.replace(:reason, :redacted)

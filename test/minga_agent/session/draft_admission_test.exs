@@ -727,6 +727,45 @@ defmodule MingaAgent.Session.DraftAdmissionTest do
     end
   end
 
+  test "attach_images composer draft crash status redacts raw image bytes", _context do
+    marker = "harmless-image-bytes-marker-9911"
+
+    capture = %{
+      object_id: 1,
+      number: 1,
+      name: "image.png",
+      media_type: "image/png",
+      bytes: marker
+    }
+
+    draft = %MingaAgent.DraftSnapshot{text: "", cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+    cast_msg =
+      {:composer_draft, self(), "record", {"conv", make_ref()},
+       {:attach_images, 1, draft, [capture]}}
+
+    for raw <- [cast_msg, {:"$gen_cast", cast_msg}] do
+      status =
+        Session.format_status(%{
+          state: raw,
+          log: [raw],
+          queue: [raw],
+          message: raw,
+          reason: {:failed, marker}
+        })
+
+      assert status == %{
+               state: :redacted,
+               log: :redacted,
+               queue: :redacted,
+               message: :attach_images,
+               reason: :redacted
+             }
+
+      refute inspect(status) =~ marker
+    end
+  end
+
   defp first_task_reply(state) do
     receive do
       {[:alias | _], _} = reply ->

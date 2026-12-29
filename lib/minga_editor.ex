@@ -504,6 +504,7 @@ defmodule MingaEditor do
     cond do
       private_attachment_modal?(Map.get(status, :state)) or
         private_home_images?(Map.get(status, :state)) or
+        private_held_image_attaches?(Map.get(status, :state)) or
           private_attachment_message?(Map.get(status, :message)) ->
         status
         |> Map.replace(:state, :redacted)
@@ -618,6 +619,21 @@ defmodule MingaEditor do
 
   defp private_home_images?(_state), do: false
 
+  @spec private_held_image_attaches?(term()) :: boolean()
+  defp private_held_image_attaches?(%EditorState{
+         workspace: %{agent_ui: %{panel: %{held_image_attaches: [_ | _]}}}
+       }),
+       do: true
+
+  defp private_held_image_attaches?(%EditorState{conversations: conversations}) do
+    Enum.any?(
+      conversations,
+      &match?({_, %{ui: %{panel: %{held_image_attaches: [_ | _]}}}}, &1)
+    )
+  end
+
+  defp private_held_image_attaches?(_state), do: false
+
   @spec private_attachment_message?(term()) :: boolean()
   defp private_attachment_message?({:effect_result, _, %Outcome{} = outcome}),
     do: private_attachment_outcome?(outcome)
@@ -629,6 +645,11 @@ defmodule MingaEditor do
          {:minga_input, {:gui_action, {:drop_files, _, {:home, _}, _}}}
        ),
        do: true
+
+  defp private_attachment_message?({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
+    do: true
+
+  defp private_attachment_message?({:composer_images_read, _, _}), do: true
 
   defp private_attachment_message?(_message), do: false
 
