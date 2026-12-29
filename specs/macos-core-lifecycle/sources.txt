@@ -1,0 +1,8 @@
+macos/Sources/ApplicationQuitCoordinator.swift
+macos/Sources/BEAMProcessManager.swift
+macos/Sources/EditorCoreLifecycle.swift
+macos/Sources/MingaApp.swift
+macos/Sources/Protocol/ProtocolConnection.swift
+macos/Sources/Recovery/RecoveryManager.swift
+rust/minga-frontend-core/src/quit.rs
+rust/minga-macos-core/src/quit.rs
