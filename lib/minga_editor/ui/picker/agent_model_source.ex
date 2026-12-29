@@ -1257,7 +1257,13 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
           do: {id, {id, display_name, display_name, reason, remedy, ""}}
 
     from_registry
-    |> Map.merge(from_candidates)
+    |> Map.merge(from_candidates, fn _id,
+                                     {id, reg_display, short_name, _reg_reason, _reg_remedy,
+                                      action_label},
+                                     {_cid, cand_display, _cand_short, reason, remedy,
+                                      _cand_action} ->
+      {id, reg_display || cand_display, short_name, reason, remedy, action_label}
+    end)
     |> Map.values()
     |> Enum.sort_by(&elem(&1, 0))
   end

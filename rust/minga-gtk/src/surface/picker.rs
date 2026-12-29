@@ -951,6 +951,7 @@ struct PickerInner {
     selected_item_id: Cell<u32>,
     is_open: Cell<bool>,
     is_switcher: Cell<bool>,
+    last_is_narrow: Cell<bool>,
     reconciler: RefCell<PickerQueryReconciler>,
     applying_authoritative_text: Cell<bool>,
     composing: Cell<bool>,
@@ -1259,6 +1260,7 @@ impl Picker {
             selected_item_id: Cell::new(0),
             is_open: Cell::new(false),
             is_switcher: Cell::new(false),
+            last_is_narrow: Cell::new(false),
             reconciler: RefCell::new(PickerQueryReconciler::new()),
             applying_authoritative_text: Cell::new(false),
             composing: Cell::new(false),
@@ -1367,11 +1369,20 @@ impl Picker {
             });
         }
 
-        // Host resize -> update scroll heights & fit
+        // Host resize -> update scroll heights, column layout, & fit
         {
             let weak: Weak<PickerInner> = Rc::downgrade(&self.inner);
             self.inner.host.set_on_bounds(move |_w, h| {
                 if let Some(inner) = weak.upgrade() {
+                    let is_narrow = inner.current_is_narrow();
+                    if inner.is_open.get() && is_narrow != inner.last_is_narrow.get() {
+                        inner.last_is_narrow.set(is_narrow);
+                        let snapshot = inner.current_picker.borrow().clone();
+                        if let Some(picker) = snapshot {
+                            let title = checked_text(&picker.header.title);
+                            inner.rebuild_body(&picker, title.as_ref(), inner.is_switcher.get());
+                        }
+                    }
                     inner.update_scroll_budgets(h);
                     inner.maybe_report_fit();
                 }
@@ -1902,7 +1913,13 @@ impl PickerInner {
         self.switcher_hints_box.set_visible(!hints.is_empty());
     }
 
+    fn current_is_narrow(&self) -> bool {
+        let width = self.host.last_size().0;
+        width > 0 && width < 760
+    }
+
     fn rebuild_body(&self, picker: &PickerChrome, title: &str, is_switcher: bool) {
+        self.last_is_narrow.set(self.current_is_narrow());
         // Load status banner (loading / error)
         self.update_load_status(&picker.load_status, title);
 
@@ -2383,7 +2400,7 @@ impl PickerInner {
             None
         };
 
-        let is_narrow = self.host.last_size().0 > 0 && self.host.last_size().0 < 760;
+        let is_narrow = self.current_is_narrow();
         if let Some(cols) = item_columns {
             let has_second = !desc.is_empty() || !ann.is_empty() || has_status;
             let vbox = gtk::Box::builder()

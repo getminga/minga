@@ -560,7 +560,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           inference_routes: registry
         )
 
-      session = start_supervised!({ModelPickerSession, candidates})
+      session = start_supervised!({ModelPickerSession, {candidates, registry}})
       all_items = AgentModelSource.candidates(context(connection(session), 1))
       items = Enum.filter(all_items, &model_choice?/1)
       ready = Enum.find(items, &(&1.group == "Fixture Route"))
@@ -594,7 +594,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           inference_routes: registry
         )
 
-      session = start_supervised!({ModelPickerSession, candidates})
+      session = start_supervised!({ModelPickerSession, {candidates, registry}})
       items = AgentModelSource.candidates(context(connection(session), 1))
 
       # Neither route was checked, so no listed model can be used yet.
@@ -614,7 +614,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           inference_routes: registry
         )
 
-      session = start_supervised!({ModelPickerSession, candidates})
+      session = start_supervised!({ModelPickerSession, {candidates, registry}})
       items = model_items(context(connection(session), 1))
       assert items != []
       validity = :atomics.new(1, [])
@@ -748,7 +748,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           inference_routes: registry
         )
 
-      session = start_supervised!({ModelPickerSession, candidates})
+      session = start_supervised!({ModelPickerSession, {candidates, registry}})
 
       assert {:ok, items, _meta} = AgentModelSource.async_fetch(context(connection(session), 1))
       refute Enum.any?(items, &(&1.group == "Claude (subscription)" and model_choice?(&1)))
@@ -806,7 +806,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           inference_routes: registry
         )
 
-      session = start_supervised!({ModelPickerSession, candidates})
+      session = start_supervised!({ModelPickerSession, {candidates, registry}})
       conn = %{connection(session) | model_selection: selection}
 
       assert {:ok, items, meta} = AgentModelSource.async_fetch(context(conn, 1))
@@ -857,7 +857,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           inference_routes: registry
         )
 
-      session = start_supervised!({ModelPickerSession, candidates})
+      session = start_supervised!({ModelPickerSession, {candidates, registry}})
       assert {:ok, items, meta} = AgentModelSource.async_fetch(context(connection(session), 1))
 
       inc_row = Enum.find(items, &(&1.group == "Claude (subscription)" and model_choice?(&1)))
@@ -887,7 +887,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           id: "recheck_route",
           module: FixtureInferenceRoute,
           display_name: "Claude (subscription)",
-          short_name: "Claude"
+          short_name: "Claude",
+          setup_action: %{
+            label: "Use Claude subscription",
+            description: "Sign in with Claude Code."
+          }
         )
 
       :ok =
@@ -905,14 +909,15 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           inference_routes: registry
         )
 
-      session = start_supervised!({ModelPickerSession, candidates})
+      session = start_supervised!({ModelPickerSession, {candidates, registry}})
       conn = connection(session)
 
       assert {:ok, items, _meta} = AgentModelSource.async_fetch(context(conn, 1))
       row = Enum.find(items, &(&1.id == {:route_setup, "recheck_route"}))
       assert row != nil
+      assert row.search_text =~ "Use Claude subscription"
 
-      assert {:stay_open, {:check_route, target, "recheck_route", "Claude (subscription)"}} =
+      assert {:stay_open, {:check_route, target, "recheck_route", "Claude"}} =
                AgentModelSource.selection_disposition(row, %{target: conn.target})
 
       assert target == conn.target

@@ -1496,4 +1496,66 @@ defmodule MingaEditor.PickerUITest do
       ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
     end
   end
+
+  defmodule RejectOnSelectSource do
+    @behaviour MingaEditor.UI.Picker.Source
+
+    @impl true
+    def title, do: "Models"
+
+    @impl true
+    def candidates(_ctx), do: []
+
+    @impl true
+    def on_select(_item, _state), do: flunk("disabled item must not call on_select/2")
+
+    @impl true
+    def on_cancel(state), do: state
+  end
+
+  describe "disabled items" do
+    test "Enter via PickerUI and left-click via Input.Picker reject disabled items without closing or calling on_select" do
+      state = TestHelpers.base_state(content: "initial")
+
+      disabled = %Item{
+        id: :offline_model,
+        label: "Offline Model",
+        disabled: true
+      }
+
+      picker = Picker.new([disabled], title: "Models", max_visible: 10)
+
+      picker_state = %PickerState{
+        picker: picker,
+        source: RejectOnSelectSource,
+        layout: :bottom,
+        restore: Source.capture_origin(state)
+      }
+
+      opened = ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
+
+      after_enter = PickerUI.handle_key(opened, ?\r, 0)
+
+      assert {:picker, %{picker_ui: %{picker: %{selected: 0}}}} =
+               after_enter.shell_runtime.state.modal
+
+      node = MingaEditor.FocusTree.Node.new(:picker, {0, 0, 80, 24})
+      row = opened.frontend.terminal_viewport.rows - 2
+
+      assert {:handled, after_click} =
+               MingaEditor.Input.Picker.handle_mouse_at_node(
+                 opened,
+                 node,
+                 row,
+                 1,
+                 :left,
+                 0,
+                 :press,
+                 1
+               )
+
+      assert {:picker, %{picker_ui: %{picker: %{selected: 0}}}} =
+               after_click.shell_runtime.state.modal
+    end
+  end
 end
