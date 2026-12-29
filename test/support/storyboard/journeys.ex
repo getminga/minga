@@ -26,7 +26,12 @@ defmodule Minga.Test.Storyboard.Journeys do
         }
 
   @typedoc "One frame of a journey run: where the step landed and the semantic model."
-  @type frame :: %{scenario: String.t(), keys: String.t(), model: Model.t()}
+  @type frame :: %{
+          scenario: String.t(),
+          keys: String.t(),
+          model: Model.t(),
+          home_window: MingaEditor.Window.id()
+        }
 
   @typedoc "The outcome of a run."
   @type outcome ::
@@ -172,7 +177,12 @@ defmodule Minga.Test.Storyboard.Journeys do
 
   @spec frame(String.t(), String.t(), Session.t()) :: frame()
   defp frame(scenario, keys, session),
-    do: %{scenario: scenario, keys: keys, model: Session.model(session)}
+    do: %{
+      scenario: scenario,
+      keys: keys,
+      model: Session.model(session),
+      home_window: session.home_window
+    }
 
   @spec pending_issue(String.t()) :: pos_integer() | nil
   defp pending_issue(id) do

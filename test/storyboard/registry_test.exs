@@ -298,20 +298,71 @@ defmodule Minga.Storyboard.RegistryTest do
     end
   end
 
+  @tag scenario: "minga.sessions_sidebar"
+  test "clicking a local session previews it, but Open session moves focus to the conversation" do
+    Explorer.with_session(fn -> Registry.drive("minga.sessions_sidebar") end, fn session ->
+      title = "Run the session test suite"
+      preview = Session.click(session, {:sessions_row, title})
+      model = Session.model(preview)
+      assert Registry.classify(model) == "minga.session_resume"
+
+      sidebar = Model.sessions_sidebar(model)
+      row = Enum.find(sidebar.rows, &(&1.title == title))
+      assert row.id == sidebar.selected_id
+
+      opened =
+        preview
+        |> Session.click({:gui_action, {:surface_action, 7, sidebar.offer, "act_menu", row.id}})
+        |> click_action("Open session")
+        |> Session.model()
+
+      assert opened.focus.surface == :agent
+      assert Registry.classify(opened) == "minga.conversation"
+    end)
+  end
+
   @tag scenario: "files.switcher"
   test "opening the same file in a split and closing it restores the original window" do
-    Explorer.with_session(fn -> Registry.drive("files.switcher") end, fn session ->
-      original = Minga.Test.EditorCase.active_window_buffer(session.ctx)
-      split = session |> Session.press("⌃V") |> Session.model()
-      assert [_] = split.ui.split_separators.verticals
-      assert split.focus.surface == :editor
-      refute split.focus.window_id == session.home_window
-      assert Minga.Test.EditorCase.active_window_buffer(session.ctx) == original
+    for action <- [:keyboard, :pointer] do
+      Explorer.with_session(fn -> Registry.drive("files.switcher") end, fn session ->
+        original = Minga.Test.EditorCase.active_window_buffer(session.ctx)
+        split = session |> open_file_split(action) |> Session.model()
+        assert [_] = split.ui.split_separators.verticals
+        assert split.focus.surface == :editor
+        refute split.focus.window_id == session.home_window
+        assert Minga.Test.EditorCase.active_window_buffer(session.ctx) == original
 
-      returned = session |> Session.press("SPC w d") |> Session.model()
-      assert returned.ui.split_separators.verticals == []
-      assert Explorer.resting_in_home_window?(session, returned)
-    end)
+        returned = session |> Session.press("SPC w d") |> Session.model()
+        assert returned.ui.split_separators.verticals == []
+        assert Explorer.resting_in_home_window?(session, returned)
+      end)
+    end
+  end
+
+  defp open_file_split(session, :keyboard), do: Session.press(session, "⌃V")
+
+  defp open_file_split(session, :pointer) do
+    picker = Session.model(session).ui.picker
+
+    row =
+      Enum.find(
+        picker.items,
+        &(&1.group == "Pinned" and String.ends_with?(&1.label, " retry_two.ex"))
+      )
+
+    target = {:picker, picker.activation_generation, row.activation_id}
+
+    session
+    |> Session.click({:gui_action, {:act_menu_target, target}})
+    |> click_action("Open in a split")
+  end
+
+  defp click_action(session, label) do
+    menu = Session.model(session).ui.act_menu
+    matches? = &(&1.label == label)
+    choice = Enum.find(menu.lead, matches?) || Enum.find(menu.rows, matches?)
+    assert choice, "expected #{label} in the row's context menu"
+    Session.click(session, {:gui_action, {:act_menu_action, menu.id, choice.id}})
   end
 
   @tag scenario: "start.onboarding.extras.failed"

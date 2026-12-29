@@ -507,6 +507,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     {"Rename the queue buffer", :stopped}
   ]
 
+  @sessions_click [
+    {:gui_action, {:execute_command, "which_key_open"}},
+    {:gui_action, {:which_key_press, "SPC", ?a, 0}},
+    {:gui_action, {:which_key_press, "SPC a", ?a, 0}}
+  ]
+
   # Preview and Open need a conversation attached to the selected failed task.
   @sidebar_tasks Enum.map(@settled_tasks, fn
                    {title, :failed} -> {title, :failed_output}
@@ -785,6 +791,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           ]
         ],
         reach: "SPC a a o",
+        click_reach:
+          @sessions_click ++ [{:sessions_row, "Audit Storyboard spacing on narrow splits"}],
         recognize: &sessions_sidebar_previewing?/1,
         checks: [
           Check.new(
@@ -807,6 +815,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.sessions_sidebar",
         start: [tasks: @sidebar_tasks],
         reach: "1 SPC a l",
+        click_reach: [{:gui_action, {:empty_state_activate, "recent-1"}} | @sessions_click],
         recognize: &sessions_sidebar_list?/1,
         checks: [
           Check.new("the Sessions sidebar is open, focused, and uses StructuredList", fn model ->

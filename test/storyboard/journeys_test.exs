@@ -104,6 +104,9 @@ defmodule Minga.Storyboard.JourneysTest do
             assert stopped.model.conversation.status == :stopped
             assert resumed.model.conversation.status == :thinking
             assert resumed.model.focus.window_id == waiting.model.focus.window_id
+            refute waiting.model.focus.window_id == waiting.home_window
+            assert editing.model.focus.surface == :editor
+            assert editing.model.focus.window_id == waiting.home_window
 
             for {frame, expected} <- [
                   {waiting, "1 waiting"},

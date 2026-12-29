@@ -970,7 +970,7 @@ exits = [
   { key = "SPC a ?", click = "mode pill › Agent › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
   { key = "SPC a e", click = "mode pill › Agent › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
   { key = "SPC '", click = "mode pill › Agent › Sessions (macOS: also the menu bar)", to = "minga.sessions_sidebar" },
-  { key = "SPC a a", click = "All sessions", to = "minga.sessions_sidebar" },
+  { key = "SPC a a", click = "mode pill › Agent › Sessions", to = "minga.sessions_sidebar" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
   { key = "SPC o T", click = "mode pill › Open › A terminal in the current window (macOS: also the menu bar)", to = "terminal.window" },
   { key = "SPC w v", click = "mode pill › Windows › Two splits side by side (macOS: also the menu bar)", to = "windows.split" },
@@ -2886,9 +2886,9 @@ transient = true
 list = true
 empty_state = "minga.sessions_sidebar"
 exits = [
-  { key = "j", click = "", to = "minga.session_resume", keyboard_only = "clicking a row opens that session" },
-  { key = "k", click = "", to = "minga.session_resume", keyboard_only = "clicking a row opens that session" },
-  { key = "↩", click = "row", to = "minga.conversation" },
+  { key = "j", click = "next row", to = "minga.session_resume" },
+  { key = "k", click = "previous row", to = "minga.session_resume" },
+  { key = "↩", click = "right-click the row › Open session", to = "minga.conversation" },
   { key = "esc", click = "header close", to = "edit.plain" },
 ]
 
@@ -2907,8 +2907,8 @@ empty_state = "minga.sessions_sidebar"
 exits = [
   { key = "j", click = "", to = "minga.sessions_sidebar" },
   { key = "j k", click = "", to = "minga.session_resume" },
-  { key = "o", click = "row actions › Peek", to = "minga.session_resume" },
-  { key = "↩", click = "row", to = "minga.conversation" },
+  { key = "o", click = "session row", to = "minga.session_resume", note = "A single click shows the transcript and keeps focus in Sessions." },
+  { key = "↩", click = "right-click the row › Open session", to = "minga.conversation" },
   { key = "F", click = "All projects button", to = "minga.sessions_sidebar_all_projects" },
   { key = "⌃. / g.", click = "row actions / right-click", to = "minga.act_menu" },
   { key = "q", click = "header close", to = "edit.plain" },
@@ -3262,7 +3262,7 @@ list = true
 empty_state = "files.switcher.no_match"
 exits = [
   { key = "↩", click = "row", to = "edit.working" },
-  { key = "⌃V", click = "Open in split button", to = "windows.split" },
+  { key = "⌃V", click = "right-click the file row › Open in a split", to = "windows.split" },
   { key = "⌃T", click = "pin", to = "files.switcher" },
   { key = "⌃.", click = "right-click a row", to = "minga.act_menu", note = "open all matches (A) or export to *file-list* (E) live here" },
   { key = "esc", click = "click outside", to = "edit.working" },

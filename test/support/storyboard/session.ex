@@ -323,7 +323,7 @@ defmodule Minga.Test.Storyboard.Session do
     seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
     install_git_status(ctx, root, Keyword.get(opts, :git_status))
 
-    peek_parent =
+    {launcher, peek_parent} =
       start_conversation(
         ctx,
         parser,
@@ -356,7 +356,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_review_neighbor(session, Keyword.get(opts, :review_neighbor))
     session = seed_review_created(session, Keyword.get(opts, :review_created))
     session = seed_review_keep(session, Keyword.get(opts, :review_keep, []))
-    session = %{session | home_window: home_window(ctx)}
+    session = %{session | home_window: launcher || EditorCase.active_window_id(ctx)}
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     session = seed_home_fixture(session, opts[:home_fixture])
     session = seed_home_composer_image(session, opts[:home_composer_image])
@@ -386,19 +386,6 @@ defmodule Minga.Test.Storyboard.Session do
     |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
     |> open_start_file(Keyword.get(opts, :open, false))
-  end
-
-  @spec home_window(EditorCase.editor_ctx()) :: MingaEditor.Window.id()
-  defp home_window(ctx) do
-    state = EditorCase.editor_state(ctx)
-
-    case Windows.active_struct(state.workspace.windows) do
-      %{content: {:agent_chat, _id}, launched_from: launcher} when is_integer(launcher) ->
-        launcher
-
-      %{id: window} ->
-        window
-    end
   end
 
   @spec seed_log_messages(t(), [LogMessageEvent.t()]) :: t()
@@ -1102,8 +1089,10 @@ defmodule Minga.Test.Storyboard.Session do
           Path.t(),
           conversation() | nil,
           boolean()
-        ) :: {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil
-  defp start_conversation(_ctx, _parser, _file, nil, _paste_draft?), do: nil
+        ) ::
+          {MingaEditor.Window.id() | nil,
+           {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil}
+  defp start_conversation(_ctx, _parser, _file, nil, _paste_draft?), do: {nil, nil}
 
   defp start_conversation(ctx, parser, file, conversation, paste_draft?) do
     conversation =
@@ -1129,7 +1118,7 @@ defmodule Minga.Test.Storyboard.Session do
         save_review_edits?: false
       )
 
-    open_conversation_fixture(ctx, parser, file, conversation[:whole_window?])
+    launcher = open_conversation_fixture(ctx, parser, file, conversation[:whole_window?])
     session = await_conversation_session!(ctx)
 
     if conversation[:native_models?] do
@@ -1200,7 +1189,7 @@ defmodule Minga.Test.Storyboard.Session do
 
     if conversation[:tasks_approval?], do: run_tasks_approval_turn(ctx, session, conversation)
 
-    peek_parent
+    {launcher, peek_parent}
   end
 
   @spec open_conversation_fixture(
@@ -1208,10 +1197,11 @@ defmodule Minga.Test.Storyboard.Session do
           GenServer.server() | nil,
           Path.t(),
           boolean()
-        ) :: :ok
+        ) :: MingaEditor.Window.id()
   defp open_conversation_fixture(ctx, _parser, _file, true) do
+    launcher = EditorCase.active_window_id(ctx)
     EditorCase.send_keys_sync(ctx, "<SPC>an")
-    :ok
+    launcher
   end
 
   defp open_conversation_fixture(ctx, parser, file, false) do
@@ -1229,8 +1219,9 @@ defmodule Minga.Test.Storyboard.Session do
     )
 
     await_highlights!(ctx, parser)
+    launcher = EditorCase.active_window_id(ctx)
     EditorCase.send_keys_sync(ctx, "<SPC>av")
-    :ok
+    launcher
   end
 
   @spec seed_conversation_draft(EditorCase.editor_ctx(), String.t() | [draft_piece()], boolean()) ::
