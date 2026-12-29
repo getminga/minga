@@ -1934,6 +1934,98 @@ fn child() {
                 && pos.row_id == 1_152_921_504_606_846_980
                 && pos.utf16_offset == 1
         ));
+
+        // Wide characters (CJK) snap pointer preview and release to the same grapheme boundary and never split mid-glyph.
+        stage_split_frame_with_epoch(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe,
+            "界x",
+            Vec::new(),
+            0,
+            1,
+            vec![TranscriptMessage {
+                id: 10,
+                body: MessageBody::User {
+                    text: transcript_msg.as_bytes().to_vec(),
+                },
+            }],
+            None,
+            1,
+        );
+        seq += 1;
+        let p_cjk = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        editor_surface.present(p_cjk);
+        agent_surface.present(p_cjk);
+        settle(&window);
+
+        let composer_view = chat.composer().editor_view();
+        let cell_w = composer_view
+            .cell_metrics()
+            .expect("composer cell metrics")
+            .cell_w;
+        let left_x = composer_view
+            .snapped_cell_at(0.0, 8.0)
+            .1
+            .expect("column 0 caret")
+            .0;
+
+        // Left half of 2-column '界' (x = left_x + 0.6 * cell_w): preview paints at column 0 and release attaches at UTF-16 offset 0.
+        let left_half_x = left_x + 0.6 * cell_w;
+        outbound.borrow_mut().clear();
+        let left_preview =
+            chat.preview_drop_paths(&[Path::new("/home/user/cjk.png")], Some((left_half_x, 8.0)));
+        assert!(left_preview.attaches_anything());
+        let (left_caret_x, _, _) = composer_view
+            .drop_caret_rect()
+            .expect("left-half wide char preview draws caret");
+        assert!(
+            (left_caret_x - left_x).abs() < 0.01,
+            "left half of wide char must snap caret to col 0 ({left_x}), got {left_caret_x}"
+        );
+        assert!(
+            chat.commit_drop_paths(&[Path::new("/home/user/cjk.png")], Some((left_half_x, 8.0)),)
+        );
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropFiles {
+                target: DropTarget::Text(pos),
+                ..
+            })) if pos.window_id == PROMPT_WINDOW_ID && pos.utf16_offset == 0
+        ));
+
+        // Right half of 2-column '界' (x = left_x + 1.4 * cell_w): preview paints at column 2 and release attaches at UTF-16 offset 1 (after '界').
+        let right_half_x = left_x + 1.4 * cell_w;
+        outbound.borrow_mut().clear();
+        let right_preview = chat.preview_drop_paths(
+            &[Path::new("/home/user/cjk.png")],
+            Some((right_half_x, 8.0)),
+        );
+        assert!(right_preview.attaches_anything());
+        let (right_caret_x, _, _) = composer_view
+            .drop_caret_rect()
+            .expect("right-half wide char preview draws caret");
+        assert!(
+            (right_caret_x - (left_x + 2.0 * cell_w)).abs() < 0.01,
+            "right half of wide char must snap caret to col 2 ({}), got {right_caret_x}",
+            left_x + 2.0 * cell_w
+        );
+        assert!(chat.commit_drop_paths(
+            &[Path::new("/home/user/cjk.png")],
+            Some((right_half_x, 8.0)),
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropFiles {
+                target: DropTarget::Text(pos),
+                ..
+            })) if pos.window_id == PROMPT_WINDOW_ID && pos.utf16_offset == 1
+        ));
+        chat.clear_drop_feedback();
     }
 
     // ── Visual PNG captures across ALL THREE bundled themes (AstroDark, Catppuccin Frappé, Catppuccin Latte) ──

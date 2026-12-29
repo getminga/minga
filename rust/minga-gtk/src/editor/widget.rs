@@ -14,6 +14,7 @@ use super::accessible::{
 };
 use super::authorship::{AuthorMark, AuthorRole};
 use super::cache::{RowCache, RowKey};
+use super::columns::RowColumns;
 use super::motion::{Blink, CaretMotion, CaretPoint, InlineObjectFade};
 use super::paint::{self, CapsuleIcon, CapsuleState, Twist, TwistInk, rect, rgba, rgba_alpha};
 use super::source::{
@@ -766,18 +767,22 @@ impl EditorView {
             );
         }
 
-        let row_width = state
-            .source
-            .row_identity(row)
-            .and_then(|id| {
-                state
-                    .shaped
-                    .peek(&row_key(state.source.content_epoch(), id))
-                    .map(|s| s.width_cols)
-            })
-            .unwrap_or(u32::MAX);
-        let raw_col = ((x - origin_x) / metrics.cell_w).round().max(0.0) as u32;
-        let col = raw_col.min(row_width);
+        let col_f = (x - origin_x) / metrics.cell_w;
+        let col = if let Some(row_data) = state.source.row(row) {
+            snap_col_to_grapheme_boundary(&RowColumns::new(row_data.text.as_ref()), col_f)
+        } else {
+            let row_width = state
+                .source
+                .row_identity(row)
+                .and_then(|id| {
+                    state
+                        .shaped
+                        .peek(&row_key(state.source.content_epoch(), id))
+                        .map(|s| s.width_cols)
+                })
+                .unwrap_or(u32::MAX);
+            (col_f.round().max(0.0) as u32).min(row_width)
+        };
         let caret_x = origin_x + f64::from(col) * metrics.cell_w;
         (
             PointerCell {
@@ -2515,9 +2520,55 @@ fn draw_preedit(
     );
 }
 
+/// Snaps a continuous display-column coordinate to the nearest grapheme boundary in `columns` so wide characters (CJK, emoji) never split mid-glyph and pointer preview always matches release.
+fn snap_col_to_grapheme_boundary(columns: &RowColumns, col_f: f64) -> u32 {
+    let col_f = col_f.max(0.0);
+    let width = columns.width();
+    if col_f >= f64::from(width) {
+        return width;
+    }
+    for cluster in columns.clusters() {
+        if cluster.width == 0 {
+            continue;
+        }
+        let end = cluster.col.saturating_add(u32::from(cluster.width));
+        if col_f < f64::from(end) {
+            let mid = f64::from(cluster.col) + f64::from(cluster.width) * 0.5;
+            return if col_f < mid { cluster.col } else { end };
+        }
+    }
+    width
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snap_col_to_grapheme_boundary_never_splits_wide_characters() {
+        // "界x": 界 occupies columns 0..2, x occupies columns 2..3.
+        let cjk = RowColumns::new("界x");
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, -1.0), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 0.0), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 0.6), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 0.99), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 1.0), 2);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 1.4), 2);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 2.3), 2);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 2.6), 3);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 9.0), 3);
+
+        // Emoji and combining mark clusters snap to their exact boundaries.
+        let mixed = RowColumns::new("e\u{0301}👩‍💻a");
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 0.4), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 0.6), 1);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 1.6), 1);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 2.1), 3);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 3.6), 4);
+
+        let empty = RowColumns::new("");
+        assert_eq!(snap_col_to_grapheme_boundary(&empty, 0.5), 0);
+    }
 
     #[test]
     fn selection_covers_capsule_matches_char_line_and_block_modes() {
