@@ -1467,18 +1467,19 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_export(state, format) do
     root = detect_project_root()
 
-    session_action(state, fn session ->
+    session_action(state, fn session, destination ->
       # minga:allow-blocking — session_action isolates the remote transcript read from the Editor.
       messages = Session.messages(session)
       model = export_model_identity(session)
 
-      case SessionExport.export_to_file(messages,
-             project_root: root,
-             model: model,
-             format: format
-           ) do
-        {:ok, path} -> {:message, "Session exported to ./#{Path.relative_to(path, root)}"}
-        {:error, _} = error -> error
+      with :ok <- Minga.Distribution.Work.authorize(destination),
+           {:ok, path} <-
+             SessionExport.export_to_file(messages,
+               project_root: root,
+               model: model,
+               format: format
+             ) do
+        {:message, "Session exported to ./#{Path.relative_to(path, root)}"}
       end
     end)
   end
@@ -1846,22 +1847,27 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec offer_branch_move(state(), Session.branch_target(), String.t() | nil) ::
           {:ok, state()} | {:error, String.t()}
   defp offer_branch_move(state, target, focus) do
-    session_action(state, fn session ->
+    session_action(state, fn session, destination ->
       # minga:allow-blocking — session_action runs the remote branch offer on its admitted peer worker.
       case Session.branch_leaving(session, target) do
         _ when is_binary(focus) ->
-          branch_result(session, target, summarize: true, instructions: focus)
+          move_after_lookup(destination, session, target, summarize: true, instructions: focus)
 
         {:ok, leaving} when leaving > 0 ->
           {:branch_offer, target, leaving}
 
         {:ok, 0} ->
-          branch_result(session, target, [])
+          move_after_lookup(destination, session, target, [])
 
         {:error, reason} ->
           {:error, branch_error(target, reason)}
       end
     end)
+  end
+
+  defp move_after_lookup(destination, session, target, opts) do
+    with :ok <- Minga.Distribution.Work.authorize(destination),
+         do: branch_result(session, target, opts)
   end
 
   @doc """

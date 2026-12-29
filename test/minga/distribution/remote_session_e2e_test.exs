@@ -1253,7 +1253,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
          {MingaEditor.Agent.FileEventWorkflow, {{_, "remote.txt"}, _, _}},
          _,
          _
-       ), do: true
+       ),
+       do: true
 
   defp matches_operation?(:start, _, {AgentSession, {:start, _, _}}, _, _), do: true
 
@@ -1263,7 +1264,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
          {MingaEditor.Remote.Operation, {session, _, AgentSession, {:stop, session}}},
          session,
          _
-       ), do: true
+       ),
+       do: true
 
   defp matches_operation?(
          :detach,
@@ -3263,6 +3265,69 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     after
       Call.replace_state(ConnectionManager, &put_in(&1.ops.load, load))
       :ok = :sys.resume({SessionManager, server}, Call.timeout())
+    end
+  end
+
+  for {command, target} <- [
+        {"/branch 3 the parser work", {:turn, 3}},
+        {"/switch 2 the parser work", {:branch, 2}}
+      ] do
+    @tag :tmp_dir
+    test "#{command} cannot dispatch a branch mutation after a delayed lookup loses its endpoint",
+         %{
+           server: server,
+           tmp_dir: root
+         } do
+      {row, path, replacement} = registry_endpoint(server, root)
+
+      {:ok, %{pid: session, session_id: id, token: token}} =
+        SessionClient.start_session(server, provider: @stub)
+
+      {:ok, driver, _} = SessionClient.attach_editor(self(), id, session, token, 0, nil, nil, row)
+      :ok = Attachment.commit(driver)
+      assert_receive {:remote_agent_authority_ready, _, ^session}
+
+      state =
+        id
+        |> state_with_remote(session, UIState.new(), driver)
+        |> Conversations.remember(id)
+        |> Conversations.open_in_split(id)
+
+      trace = ReceiveTrace.start(session)
+      :ok = :sys.suspend(session, Call.timeout())
+
+      try do
+        {:ok, next} = SlashCommand.execute(state, unquote(command))
+        [ref] = Map.keys(next.remote.requests)
+
+        ReceiveTrace.await(
+          trace,
+          &match?({:"$gen_call", _, {:branch_leaving, unquote(Macro.escape(target))}}, &1)
+        )
+
+        assert :ok = :erpc.call(server, Config, :upsert, [path, replacement])
+        assert ConnectionManager.current?(row)
+        :ok = :sys.resume(session, Call.timeout())
+        assert_receive {{:remote_failed, :editor}, ^ref, :process, _, :disconnected}
+
+        # Read through an ordered marker after the worker is gone. Rejecting
+        # its final reply alone would still leave a mutation in this trace.
+        assert is_pid(Session.get_provider(session))
+
+        ReceiveTrace.await(trace, fn
+          {:"$gen_call", _, {move, _, _}} when move in [:branch_at, :switch_branch] ->
+            flunk("dispatched #{move} to the retired session")
+
+          {:"$gen_call", _, :get_provider} ->
+            true
+
+          _ ->
+            false
+        end)
+      after
+        :sys.resume(session, Call.timeout())
+        ReceiveTrace.stop(trace)
+      end
     end
   end
 
