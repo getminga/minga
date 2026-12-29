@@ -2319,26 +2319,69 @@ fn child() {
         );
         sent.borrow_mut().clear();
         btn.emit_clicked();
+        settle(&window);
         assert_eq!(
             sent.borrow().as_slice(),
             &[Outbound::GuiAction(GuiAction::ExecuteCommand {
                 name: b"agent_move_to_project".to_vec(),
             })]
         );
+        assert!(
+            !btn.has_focus(),
+            "activating Move to Project from keyboard must release focus off the button"
+        );
+        assert!(
+            chat_impl.composer().editor_view().has_focus(),
+            "activating Move to Project in a whole-window chat must return focus to the composer"
+        );
+        let composer_restored = std::cell::Cell::new(false);
         assert_eq!(
             minga_gtk::surface::panels::route_panel_key_press_with_extra(
                 None,
                 None,
                 Some(&btn),
-                || restored.set(true),
+                || {
+                    composer_restored.set(true);
+                    chat_impl.composer().editor_view().grab_focus();
+                },
+                gdk::Key::F6,
+                gdk::ModifierType::empty(),
+                true,
+            ),
+            Some(glib::Propagation::Stop),
+            "F6 must re-focus the scratch Move to Project button"
+        );
+        settle(&window);
+        assert!(btn.has_focus());
+        assert_eq!(
+            minga_gtk::surface::panels::route_panel_key_press_with_extra(
+                None,
+                None,
+                Some(&btn),
+                || {
+                    composer_restored.set(true);
+                    chat_impl.composer().editor_view().grab_focus();
+                },
                 gdk::Key::Escape,
                 gdk::ModifierType::empty(),
                 true,
             ),
             Some(glib::Propagation::Stop),
-            "Escape from focused scratch button must restore editor focus"
+            "Escape from focused scratch button must restore chat composer focus"
         );
-        assert!(restored.get(), "Escape must call restore_editor_focus");
+        settle(&window);
+        assert!(
+            composer_restored.get(),
+            "Escape must call restore focus callback"
+        );
+        assert!(
+            !btn.has_focus(),
+            "Escape in a whole-window chat must move focus off the scratch button"
+        );
+        assert!(
+            chat_impl.composer().editor_view().has_focus(),
+            "Escape in a whole-window chat must focus the chat composer"
+        );
     }
 
     // ── 8. Hide surface cleanly ───────────────────────────────────────────────────────────

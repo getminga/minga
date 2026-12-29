@@ -920,9 +920,7 @@ impl Shell {
                 }
             },
             || {
-                if let Some(view) = self.editor.active_view() {
-                    view.grab_focus();
-                }
+                self.restore_editor_or_chat_focus();
             },
         );
         if panel_had_focus
@@ -1023,6 +1021,19 @@ impl Shell {
         )
     }
 
+    fn restore_editor_or_chat_focus(&self) {
+        if let Some(view) = self.editor.active_view() {
+            view.grab_focus();
+        } else if let Some(chat) = self
+            .agent_chat
+            .as_ref()
+            .and_then(|s| s.as_chat())
+            .filter(|c| c.widget().is_visible())
+        {
+            chat.composer().editor_view().grab_focus();
+        }
+    }
+
     /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
     fn restore_primary_focus(&self) {
         if let Some(sidebar) = self.sidebar_panel.as_deref() {
@@ -1040,9 +1051,7 @@ impl Shell {
                 }
             },
             || {
-                if let Some(view) = self.editor.active_view() {
-                    view.grab_focus();
-                }
+                self.restore_editor_or_chat_focus();
             },
         );
     }
@@ -1299,11 +1308,7 @@ impl Shell {
                 shell.sidebar_panel.as_deref(),
                 shell.edit_timeline_panel.as_deref(),
                 extra_chat_control.as_ref(),
-                || {
-                    if let Some(view) = shell.editor.active_view() {
-                        view.grab_focus();
-                    }
-                },
+                || shell.restore_primary_focus(),
                 keyval,
                 state,
                 !shell.committed_owner_blocks_panel_focus(),

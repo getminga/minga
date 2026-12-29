@@ -1307,6 +1307,7 @@ pub struct TranscriptView {
     rail_scroll_states: Rc<RefCell<HashMap<u32, RailScrollState>>>,
     active_user: RefCell<Option<(u32, String)>>,
     approval_hook: RefCell<Option<ApprovalCardHook>>,
+    scratch_move_focus_return: RefCell<Option<Rc<dyn Fn()>>>,
     peek_steps: RefCell<Option<PeekStepsState>>,
     peek_steps_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
@@ -1480,6 +1481,7 @@ impl TranscriptView {
             rail_scroll_states: Rc::new(RefCell::new(HashMap::new())),
             active_user: RefCell::new(None),
             approval_hook: RefCell::new(None),
+            scratch_move_focus_return: RefCell::new(None),
             peek_steps: RefCell::new(None),
             peek_steps_dirty: Cell::new(false),
             follow: Rc::new(RefCell::new(FollowState {
@@ -1520,6 +1522,11 @@ impl TranscriptView {
 
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         *self.approval_hook.borrow_mut() = Some(hook);
+    }
+
+    /// Installs a callback that returns keyboard focus to the chat composer when the scratch notice button activates from the keyboard.
+    pub fn set_scratch_move_focus_return(&self, callback: Rc<dyn Fn()>) {
+        *self.scratch_move_focus_return.borrow_mut() = Some(callback);
     }
 
     /// Connects the shared asset cache so sent user messages render inline image capsules and refresh when thumbnails finish decoding.
@@ -3183,10 +3190,14 @@ impl TranscriptView {
                     render_approval_fallback(msg.id, card, actions_enabled, &self.sink).upcast()
                 }
             }
-            MessageBody::System { level, text } => {
-                build_system_message(*level, &checked_text(text), actions_enabled, &self.sink)
-                    .upcast()
-            }
+            MessageBody::System { level, text } => build_system_message(
+                *level,
+                &checked_text(text),
+                actions_enabled,
+                &self.sink,
+                self.scratch_move_focus_return.borrow().clone(),
+            )
+            .upcast(),
             MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
                 if let Some(parts) = extract_tool_parts(other) {
@@ -3583,6 +3594,7 @@ fn build_system_message(
     text: &str,
     actions_enabled: bool,
     sink: &IntentSink,
+    on_scratch_activate_focus_return: Option<Rc<dyn Fn()>>,
 ) -> gtk::Box {
     let is_error = level == SystemLevel::Error;
     let info_row = gtk::Box::builder()
@@ -3627,10 +3639,15 @@ fn build_system_message(
         btn.set_cursor_from_name(Some("pointer"));
         btn.update_property(&[gtk::accessible::Property::Label("Move to Project")]);
         let sink = sink.clone();
-        btn.connect_clicked(move |_| {
+        btn.connect_clicked(move |button| {
             sink.action(GuiAction::ExecuteCommand {
                 name: b"agent_move_to_project".to_vec(),
             });
+            if button.has_focus()
+                && let Some(restore) = &on_scratch_activate_focus_return
+            {
+                restore();
+            }
         });
         wrap.append(&btn);
         wrap

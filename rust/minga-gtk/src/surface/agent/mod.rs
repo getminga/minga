@@ -529,6 +529,12 @@ impl AgentChatSurface {
             .build();
 
         let composer = Rc::new(AgentComposer::new(sink.clone()));
+        let composer_weak = Rc::downgrade(&composer);
+        transcript.set_scratch_move_focus_return(Rc::new(move || {
+            if let Some(composer) = composer_weak.upgrade() {
+                composer.editor_view().grab_focus();
+            }
+        }));
         let completion = CompletionPopup::new(sink.clone());
         composer_slot.append(&composer.widget());
 
