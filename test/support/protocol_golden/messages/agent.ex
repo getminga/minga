@@ -488,7 +488,75 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
         )
       end
 
-    full ++ deltas
+    full ++ deltas ++ markdown_table_fixtures()
+  end
+
+  defp markdown_table_fixtures do
+    # Raw protocol_docs fixture for protocol v150 markdown block kind 0x08 (table) before the BEAM encoder lands (#6513).
+    table_6513 =
+      table_block_node(
+        1,
+        0,
+        [0, 0],
+        [
+          [{"Situation", 0, 0, 0x01}],
+          [{"What to show", 0, 0, 0x01}]
+        ],
+        [
+          [
+            [{"Local", 0, 0, 0}],
+            [
+              {"Show ", 0, 0, 0},
+              {"bold", 0, 0, 0x01},
+              {" and ", 0, 0, 0},
+              {"inline code", 0, 0, 0x10},
+              {".", 0, 0, 0}
+            ]
+          ],
+          [
+            [{"Remote", 0, 0, 0}],
+            [{"Show the host.", 0, 0, 0}]
+          ]
+        ]
+      )
+
+    header_only_aligned =
+      table_block_node(
+        2,
+        0,
+        [0, 1, 2, 3],
+        [
+          [{"Default", 0, 0, 0x01}],
+          [{"Left", 0, 0, 0x01}],
+          [{"Center", 0, 0, 0x01}],
+          [{"Docs", 0x61AFEF, 0, 0x01 ||| 0x04, "https://example.com/λ"}]
+        ],
+        []
+      )
+
+    body =
+      record(
+        version: u8(1),
+        mode: u8(0),
+        epoch: u32(10),
+        truncated: u8(0),
+        messages:
+          list(32, [
+            record(
+              id: u32(1),
+              body:
+                sized(
+                  32,
+                  record(
+                    type: u8(0x0A),
+                    blocks: list(16, [table_6513, header_only_aligned])
+                  )
+                )
+            )
+          ])
+      )
+
+    [Messages.documented_inbound("gui_agent_transcript", "full_replace_markdown_table", body)]
   end
 
   defp transcript_detail_fixtures do
@@ -1007,6 +1075,26 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       end
 
     record(head ++ rest)
+  end
+
+  defp table_block_node(id, flags, alignments, header_cells, rows) do
+    column_count = length(alignments)
+
+    if length(header_cells) != column_count or
+         Enum.any?(rows, fn row -> length(row) != column_count end) do
+      raise ArgumentError, "table block rows and header_cells must match column_count"
+    end
+
+    record(
+      block_id: u32(id),
+      kind: u8(8),
+      flags: u8(flags),
+      column_count: u8(column_count),
+      alignments: list(nil, Enum.map(alignments, &u8/1)),
+      header_cells: list(nil, Enum.map(header_cells, &styled_line/1)),
+      row_count: u16(length(rows)),
+      rows: list(nil, Enum.map(rows, fn row -> list(nil, Enum.map(row, &styled_line/1)) end))
+    )
   end
 
   # ── gui_subagent_peek_transcript ──────────────────────────────────────────

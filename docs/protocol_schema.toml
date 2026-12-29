@@ -193,7 +193,8 @@ version = "2.0.0"
 # protocol_version 148 (#6474, #6526) adds optional gui_picker (0x77) sections 0x0C (item_columns) for per-row comparable detail slots indexed by item_index and 0x0D (group_notices) for semantic group-level status chips and instructions.
 # protocol_version 149 (#6507) reserves exact Remote Hosts withdrawal receipts on plain
 # surface_action (0x89) for snapshot drawer 8. No wire layout changes; #6446 owns activation.
-protocol_version = 149
+# protocol_version 150 (#6513) adds markdown block kind 0x08 (table) on gui_agent_transcript (0x86) and gui_subagent_peek_transcript (0xB0) with column_count(u8, 1..=64), alignments(column_count * u8, 0..=3), header_cells(column_count * table_cell), row_count(u16, 0 allowed for header-only GFM tables), and rectangular rows(row_count * [column_count * table_cell]), capping total cells at 1024 (column_count * (1 + row_count) <= 1024) where table_cell is run_count(u16) + styled_runs.
+protocol_version = 150
 description = "Minga port protocol opcode registry"
 
 # Directions:
