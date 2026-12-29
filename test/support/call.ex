@@ -20,6 +20,11 @@ defmodule Minga.Test.Call do
   def replace_state(server, fun) when is_function(fun, 1),
     do: :sys.replace_state(server, fun, timeout())
 
+  @doc "Updates one key in `server`'s map/struct state; safe to invoke over `:erpc` from test modules not loaded on a peer."
+  @spec put_state(:sys.name(), atom(), term()) :: term()
+  def put_state(server, key, value) when is_atom(key),
+    do: replace_state(server, &Map.put(&1, key, value))
+
   @doc "Makes a synchronous call to `server`, as `GenServer.call/3` does."
   @spec call(GenServer.server(), term()) :: term()
   def call(server, request), do: GenServer.call(server, request, timeout())

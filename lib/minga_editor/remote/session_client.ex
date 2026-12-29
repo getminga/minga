@@ -466,7 +466,12 @@ defmodule MingaEditor.Remote.SessionClient do
     remote_node = node(session)
 
     with {:ok, token} <- driver_token(remote_node, id, dispatch) do
-      erpc(remote_node, :composer, [id, token, session, authority, operation], 10_000)
+      erpc(
+        remote_node,
+        :composer,
+        [id, token, session, authority, operation],
+        composer_timeout(operation)
+      )
     end
   catch
     :error, {:exception, _reason, _stack} ->
@@ -475,6 +480,12 @@ defmodule MingaEditor.Remote.SessionClient do
     :throw, _reason ->
       {:error, {:remote_unavailable, :composer_exception}}
   end
+
+  @spec composer_timeout(Session.remote_composer_operation()) :: pos_integer()
+  defp composer_timeout({:attach_images, _, _, _}), do: 35_000
+  defp composer_timeout({:submit, _, _, _, _}), do: 20_000
+  defp composer_timeout({:queue, _, _, _, _}), do: 20_000
+  defp composer_timeout(_operation), do: 10_000
 
   @doc "Responds to a remote tool approval as the attached driver."
   @spec approve(pid(), Session.approval_target(), Session.approval_decision(), pid(), dispatch()) ::
@@ -662,6 +673,58 @@ defmodule MingaEditor.Remote.SessionClient do
       5_000
     )
   end
+
+  @image_read_timeout_ms 30_000
+
+  @doc "Reads stored image bytes for a remote session through the broker without dialing disconnected hosts."
+  @spec read_image_bytes(pid(), Reference.t(), Attachment.t() | nil) ::
+          {:ok, binary()} | {:error, term()}
+  def read_image_bytes(remote_pid, reference, driver \\ nil)
+
+  def read_image_bytes(remote_pid, %Reference{} = reference, driver) when is_pid(remote_pid) do
+    with :ok <- verify_driver_session(driver, remote_pid),
+         :ok <- verify_node_connected(node(remote_pid)),
+         target = target(driver, remote_pid),
+         :ok <- Minga.Distribution.Work.authorize(target),
+         {:ok, session_id, token} <- image_read_credentials(remote_pid, driver),
+         :ok <- Minga.Distribution.Work.authorize(target),
+         :ok <- verify_node_connected(node(remote_pid)) do
+      erpc(
+        node(remote_pid),
+        :read_image_bytes,
+        [session_id, token, remote_pid, reference],
+        @image_read_timeout_ms
+      )
+    end
+  end
+
+  def read_image_bytes(_remote_pid, _reference, _driver), do: {:error, :invalid_image_reference}
+
+  @spec verify_node_connected(node()) :: :ok | {:error, :destination_changed}
+  defp verify_node_connected(remote_node) do
+    if remote_node == node() or remote_node in Node.list(:connected),
+      do: :ok,
+      else: {:error, :destination_changed}
+  end
+
+  @spec verify_driver_session(Attachment.t() | nil, pid()) ::
+          :ok | {:error, :stale_target | :destination_changed}
+  defp verify_driver_session(nil, _remote_pid), do: :ok
+
+  defp verify_driver_session(%Attachment{session: session, destination: %{node: peer}}, session)
+       when peer != node(session),
+       do: {:error, :destination_changed}
+
+  defp verify_driver_session(%Attachment{session: session}, session), do: :ok
+  defp verify_driver_session(%Attachment{}, _remote_pid), do: {:error, :stale_target}
+
+  @spec image_read_credentials(pid(), Attachment.t() | nil) ::
+          {:ok, session_id(), token()} | {:error, term()}
+  defp image_read_credentials(remote_pid, %Attachment{id: id, session: remote_pid}) do
+    with {:ok, token} <- session_token(node(remote_pid), id), do: {:ok, id, token}
+  end
+
+  defp image_read_credentials(remote_pid, nil), do: credentials_for_pid(remote_pid)
 
   @doc "Returns the session id for a remote session pid."
   @spec session_id_for_pid(remote_node(), pid()) :: {:ok, session_id()} | {:error, term()}

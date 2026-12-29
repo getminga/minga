@@ -87,7 +87,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   def driver_reattached(%State{} = state, session) when node(session) != node() do
     case Conversations.id_for_session(state, session) do
       id when is_binary(id) ->
-        update_origin(state, id, &resume_remote_draft(&1, state, id, session))
+        state
+        |> update_origin(id, &resume_remote_draft(&1, state, id, session))
+        |> maybe_flush_unloaded_image_attaches(id)
 
       nil ->
         state
@@ -95,6 +97,32 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   def driver_reattached(%State{} = state, _session), do: bind(state)
+
+  @spec maybe_flush_unloaded_image_attaches(State.t(), Conversation.id()) :: State.t()
+  defp maybe_flush_unloaded_image_attaches(state, id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{ui: %UIState{draft_save: save}}} ->
+        flush_if_unloaded(state, id, save)
+
+      :error ->
+        state
+    end
+  end
+
+  @spec flush_if_unloaded(State.t(), Conversation.id(), DraftSave.t() | nil) :: State.t()
+  defp flush_if_unloaded(state, id, nil), do: flush_unloaded_remote(state, id)
+
+  defp flush_if_unloaded(state, id, %DraftSave{request: {phase, _}})
+       when phase in [:awaiting_authority, :load_failed],
+       do: flush_unloaded_remote(state, id)
+
+  defp flush_if_unloaded(state, _id, _save), do: state
+
+  @spec flush_unloaded_remote(State.t(), Conversation.id()) :: State.t()
+  defp flush_unloaded_remote(state, id) do
+    reason = if disconnected_remote?(state, id), do: :disconnected, else: :not_ready
+    flush_held_image_attaches(state, id, reason)
+  end
 
   @spec resume_remote_draft(UIState.t(), State.t(), Conversation.id(), pid()) ::
           {term(), UIState.t()}
@@ -121,6 +149,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
       {:ready, _, _} ->
         {:unchanged, arm_remote_writer(ui, owner, session)}
+        |> release_held_images()
 
       {:saving, _, _, _, _} when previous == session ->
         {:unchanged, UIState.project_draft_save(ui, DraftSave.renew_saving_driver(ui.draft_save))}
@@ -131,6 +160,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         {:unchanged, arm_remote_writer(ui, owner, session)}
         |> release_held_press(state, owner, {session, record})
         |> release_held_recall(owner)
+        |> release_held_images()
 
       _other ->
         case initial_read_marker(pending) do
@@ -238,6 +268,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @spec initial_read_marker(DraftSave.request()) :: {:ok, DraftSave.marker()} | :not_initial
   defp initial_read_marker({:loading, _ref, marker}), do: {:ok, marker}
+  defp initial_read_marker({:awaiting_authority, marker}), do: {:ok, marker}
   defp initial_read_marker({:load_failed, marker}), do: {:ok, marker}
   defp initial_read_marker(_other), do: :not_initial
 
@@ -268,7 +299,8 @@ defmodule MingaEditor.Agent.DraftWorkflow do
              {:draft, session, id, correlation, failure},
              fn ->
                remote_result(operation, SessionClient.drive(driver, {:composer, operation}))
-             end
+             end,
+             timeout: remote_request_timeout(operation)
            ) do
       :ok
     else
@@ -278,6 +310,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   catch
     :exit, _reason -> {:error, :scheduler_unavailable}
   end
+
+  @spec remote_request_timeout(Session.remote_composer_operation()) :: pos_integer()
+  defp remote_request_timeout({:attach_images, _, _, _}), do: 45_000
+  defp remote_request_timeout({:submit, _, _, _, _}), do: 30_000
+  defp remote_request_timeout({:queue, _, _, _, _}), do: 30_000
+  defp remote_request_timeout(_operation), do: 17_000
 
   @spec remote_result(Session.remote_composer_operation(), Session.composer_result()) :: result()
   defp remote_result({:reconcile_queue, _, _, _}, {:error, reason})
@@ -466,6 +504,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @spec stuck_draft_failure_detail(DraftSave.request()) :: String.t()
   defp stuck_draft_failure_detail(:blocked), do: "draft conflicts with a newer saved revision"
+
+  defp stuck_draft_failure_detail({:awaiting_authority, _}),
+    do: "saved draft is waiting for remote authority"
+
   defp stuck_draft_failure_detail({:load_failed, _}), do: "saved draft could not be loaded"
 
   defp stuck_draft_failure_detail(:recall_conflicted),
@@ -743,6 +785,96 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
   end
 
+  @doc "Refuses any composer image attaches held while waiting for a conversation to bind or save."
+  @spec flush_held_image_attaches(
+          State.t(),
+          Conversation.id(),
+          ImageAttach.not_attached_reason()
+        ) :: State.t()
+  def flush_held_image_attaches(%State{} = state, owner, reason \\ :disconnected)
+      when is_binary(owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{ui: conv_ui}} ->
+        {held, cleared_ui} = take_held_image_attaches_for(state, owner, conv_ui)
+
+        if held == [] do
+          state
+        else
+          next_state = clear_held_image_attaches_ui(state, owner, cleared_ui)
+          Enum.reduce(held, next_state, &refuse_held_image_attach(&2, &1, reason))
+        end
+
+      :error ->
+        state
+    end
+  end
+
+  @spec clear_held_image_attaches_ui(State.t(), Conversation.id(), UIState.t()) :: State.t()
+  defp clear_held_image_attaches_ui(state, owner, cleared_ui) do
+    if state.last_conversation == owner do
+      Workflow.project_agent_ui(state, cleared_ui)
+    else
+      Conversations.put_ui(state, owner, cleared_ui)
+    end
+  end
+
+  @spec take_held_image_attaches_for(State.t(), Conversation.id(), UIState.t()) ::
+          {[ImageAttach.held()], UIState.t()}
+  defp take_held_image_attaches_for(state, owner, conv_ui) do
+    case UIState.take_held_image_attaches(conv_ui) do
+      {[_ | _] = held, cleared} ->
+        {held, cleared}
+
+      {[], cleared} when state.last_conversation == owner ->
+        case UIState.take_held_image_attaches(state.workspace.agent_ui) do
+          {[_ | _] = active_held, cleared_active} -> {active_held, cleared_active}
+          {[], _cleared_active} -> {[], cleared}
+        end
+
+      {[], cleared} ->
+        {[], cleared}
+    end
+  end
+
+  @spec refuse_held_image_attach(
+          State.t(),
+          ImageAttach.held(),
+          ImageAttach.not_attached_reason()
+        ) :: State.t()
+  defp refuse_held_image_attach(state, {attempt, results}, reason) do
+    delete_attach_mark(attempt)
+    images = for {_path, {:ok, image}} <- results, do: image
+    report(state, {:images_not_attached, files(images), reason, attempt.drop})
+  end
+
+  @spec delete_attach_mark(ImageAttach.attempt()) :: :ok
+  defp delete_attach_mark(%{buffer: buffer, mark: mark})
+       when is_pid(buffer) and is_binary(mark) do
+    :ok = Buffer.delete_local_mark(buffer, mark)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp delete_attach_mark(_attempt), do: :ok
+
+  @spec disconnected_remote?(State.t(), Conversation.id()) :: boolean()
+  defp disconnected_remote?(state, owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{remote_session: %{connection_status: :disconnected}}} ->
+        true
+
+      {:ok,
+       %Conversation{
+         remote_session: %MingaEditor.State.Conversation.RemoteSession{},
+         remote_driver: nil
+       }} ->
+        true
+
+      _other ->
+        false
+    end
+  end
+
   @spec files([MingaAgent.ImageInput.image()]) :: [%{path: String.t()}]
   defp files(images), do: Enum.map(images, &%{path: &1.path})
 
@@ -753,7 +885,62 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           [MingaAgent.ImageInput.image(), ...],
           ImageAttach.attempt()
         ) :: {term(), UIState.t()}
-  defp capture_images(
+  defp capture_images(state, ui, owner, images, attempt) do
+    if disconnected_remote?(state, owner) do
+      delete_attach_mark(attempt)
+      {{:images_not_attached, files(images), :disconnected, attempt.drop}, ui}
+    else
+      capture_connected_images(state, ui, owner, images, attempt)
+    end
+  end
+
+  @spec capture_connected_images(
+          State.t(),
+          UIState.t(),
+          Conversation.id(),
+          [MingaAgent.ImageInput.image(), ...],
+          ImageAttach.attempt()
+        ) :: {term(), UIState.t()}
+  defp capture_connected_images(
+         state,
+         %UIState{
+           draft_save: %DraftSave{buffer: buffer, replaced_buffer: old_buffer},
+           panel: %{prompt_buffer: buffer}
+         } = ui,
+         owner,
+         images,
+         %{buffer: old_buffer} = attempt
+       )
+       when is_pid(old_buffer) and old_buffer != buffer do
+    rebound = rebind_attempt_to_buffer(attempt, buffer)
+    capture_connected_images(state, ui, owner, images, rebound)
+  catch
+    :exit, _reason ->
+      {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
+  end
+
+  defp capture_connected_images(
+         state,
+         %UIState{
+           draft_save:
+             %DraftSave{buffer: buffer, request: {:awaiting_authority, _}, target: {session, _}} =
+               _save,
+           panel: %{prompt_buffer: buffer}
+         } = ui,
+         _owner,
+         images,
+         %{buffer: buffer} = attempt
+       )
+       when is_pid(session) and node(session) != node() do
+    if SessionClient.driver(state, session) != nil do
+      {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))}
+    else
+      delete_attach_mark(attempt)
+      {{:images_not_attached, files(images), :disconnected, attempt.drop}, ui}
+    end
+  end
+
+  defp capture_connected_images(
          state,
          %UIState{
            draft_save: %DraftSave{buffer: buffer},
@@ -768,12 +955,42 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         request_images(state, reserved, owner, images, attempt, object_ids)
 
       :exhausted ->
+        delete_attach_mark(attempt)
         {{:images_not_attached, files(images), :exhausted, attempt.drop}, ui}
     end
   end
 
-  defp capture_images(_state, ui, _owner, images, attempt),
-    do: {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
+  # A newly opened connected remote conversation waits for its driver authority
+  # receipt before `driver_reattached/2` binds `draft_save`. Hold the drop here
+  # and drain it once ready, or flush it cleanly if the remote host disconnects.
+  defp capture_connected_images(
+         state,
+         %UIState{
+           draft_save: nil,
+           connection: %{
+             persistent_drafts?: true,
+             remote_composer_drafts?: true,
+             target: %{session: session}
+           },
+           panel: %{prompt_buffer: buffer}
+         } = ui,
+         _owner,
+         images,
+         %{buffer: buffer} = attempt
+       )
+       when is_pid(session) and node(session) != node() do
+    if SessionClient.driver(state, session) != nil do
+      {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))}
+    else
+      delete_attach_mark(attempt)
+      {{:images_not_attached, files(images), :disconnected, attempt.drop}, ui}
+    end
+  end
+
+  defp capture_connected_images(_state, ui, _owner, images, attempt) do
+    delete_attach_mark(attempt)
+    {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
+  end
 
   @spec request_images(
           State.t(),
@@ -830,18 +1047,30 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       # Another write of this draft is in flight, such as the save after typing: the
       # images wait for it rather than being refused, since a drop often follows typing.
       :pending ->
-        if DraftSave.busy?(save),
-          do: {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))},
-          else: {{:images_not_attached, files, :not_ready, attempt.drop}, ui}
+        if DraftSave.busy?(save) do
+          {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))}
+        else
+          delete_attach_mark(attempt)
+          {{:images_not_attached, files, :not_ready, attempt.drop}, ui}
+        end
 
       {:error, :private_input} ->
+        delete_attach_mark(attempt)
         {{:images_not_attached, files, :private, attempt.drop}, ui}
 
+      {:error, reason} when reason in [:not_driver, :disconnected] ->
+        delete_attach_mark(attempt)
+        failure_reason = if node(elem(target, 0)) != node(), do: :disconnected, else: :not_ready
+        {{:images_not_attached, files, failure_reason, attempt.drop}, ui}
+
       _not_ready ->
+        delete_attach_mark(attempt)
         {{:images_not_attached, files, :not_ready, attempt.drop}, ui}
     end
   catch
-    :exit, _reason -> {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
+    :exit, _reason ->
+      delete_attach_mark(attempt)
+      {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
   end
 
   @doc "Removes only the identified captured revision from the still-bound composer."
@@ -2749,7 +2978,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           panel: %{prompt_buffer: buffer}
         } = ui ->
           status = if request_ref_matches?(save, ref), do: :applied, else: :ignored
-          {outcome, updated} = apply_result(ui, save, owner, ref, result)
+          {outcome, updated} = apply_draft_result(state, ui, save, owner, ref, result)
           {outcome, updated} = ImageAttach.settle(updated, ref, outcome, result)
           {outcome, updated} = finish_queue_recall(updated, ref, outcome, result)
 
@@ -2789,7 +3018,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   # attachments (blocked, say) is refused and recorded like any other refusal.
   @spec release_held_images({term(), UIState.t()}) :: {term(), UIState.t()}
   defp release_held_images({outcome, %UIState{draft_save: %DraftSave{} = save} = ui} = result) do
-    if DraftSave.busy?(save) do
+    if DraftSave.busy?(save) or match?({:awaiting_authority, _}, save.request) do
       result
     else
       {held, ui} = UIState.take_held_image_attaches(ui)
@@ -2799,6 +3028,36 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   defp release_held_images(result), do: result
+
+  @spec apply_draft_result(
+          State.t(),
+          UIState.t(),
+          DraftSave.t(),
+          Conversation.id(),
+          reference(),
+          result()
+        ) :: {term(), UIState.t()}
+  defp apply_draft_result(
+         state,
+         ui,
+         %DraftSave{request: {:loading, ref, _marker}, target: {session, _}} = save,
+         owner,
+         ref,
+         {:error, :not_driver}
+       )
+       when node(session) != node() do
+    if SessionClient.driver(state, session) != nil do
+      case DraftSave.failed(save, ref, :awaiting_authority) do
+        {:ok, waiting} -> {:unchanged, UIState.project_draft_save(ui, waiting)}
+        :stale -> {:unchanged, ui}
+      end
+    else
+      apply_result(ui, save, owner, ref, {:error, :not_driver})
+    end
+  end
+
+  defp apply_draft_result(_state, ui, save, owner, ref, result),
+    do: apply_result(ui, save, owner, ref, result)
 
   @spec finish_queue_recall(UIState.t(), reference(), term(), result()) :: {term(), UIState.t()}
   defp finish_queue_recall(ui, ref, outcome, result) do
@@ -3176,9 +3435,17 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
     notice =
       case result do
-        {:error, :queue_receipts_full} -> :queue_receipts_full
-        {:error, :queue_receipt_unconfirmed} -> :queue_receipt_unconfirmed
-        _other -> :queue_refused
+        {:error, :queue_receipts_full} ->
+          :queue_receipts_full
+
+        {:error, :queue_receipt_unconfirmed} ->
+          :queue_receipt_unconfirmed
+
+        {:error, {:images_unsupported, count}} when is_integer(count) and count > 0 ->
+          {:images_unsupported, count}
+
+        _other ->
+          :queue_refused
       end
 
     {notice, arm(UIState.project_draft_save(ui, updated), owner)}
@@ -3471,6 +3738,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   @spec submission_failure(term()) :: {term(), :retryable | :blocked | :unconfirmed}
+  defp submission_failure({:images_unsupported, count}) when is_integer(count) and count > 0,
+    do: {{:images_unsupported, count}, :retryable}
+
   defp submission_failure({:remote_unavailable, _}), do: {:submission_uncertain, :unconfirmed}
 
   defp submission_failure({:conversation_persistence_failed, {:draft_commit_uncertain, _, _, _}}),
@@ -3543,6 +3813,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     with ^initial <- Buffer.inspection_marker(buffer),
          {:ok, restored} <- PromptBuffer.restore_draft(UIState.detach_prompt_buffer(ui), draft) do
       restored_buffer = restored.panel.prompt_buffer
+      restored = rebind_held_image_attaches(restored, buffer, restored_buffer)
       GenServer.stop(buffer, :normal)
 
       {:ok, restored, DraftSave.restore_buffer(save, restored_buffer),
@@ -3552,6 +3823,26 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     end
   catch
     :exit, _reason -> :edited
+  end
+
+  @spec rebind_held_image_attaches(UIState.t(), pid(), pid()) :: UIState.t()
+  defp rebind_held_image_attaches(ui, old_buffer, new_buffer) do
+    {rebound_attempts, updated_ui} =
+      UIState.rebind_held_image_attaches(ui, old_buffer, new_buffer)
+
+    cursor = Buffer.cursor(new_buffer)
+
+    Enum.each(rebound_attempts, fn %{mark: mark} ->
+      :ok = Buffer.set_local_mark_at(new_buffer, mark, cursor)
+    end)
+
+    updated_ui
+  end
+
+  @spec rebind_attempt_to_buffer(ImageAttach.attempt(), pid()) :: ImageAttach.attempt()
+  defp rebind_attempt_to_buffer(%{mark: mark} = attempt, new_buffer) do
+    :ok = Buffer.set_local_mark_at(new_buffer, mark, Buffer.cursor(new_buffer))
+    %{attempt | buffer: new_buffer}
   end
 
   # The composer changed after the press. The text the press took leaves it and
@@ -3637,6 +3928,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     do: report(state, outcome)
 
   defp report_inactive(state, {:images_not_attached, _files, _reason, _drop} = outcome, _label),
+    do: report(state, outcome)
+
+  defp report_inactive(state, {:images_unsupported, _count} = outcome, _label),
     do: report(state, outcome)
 
   defp report_inactive(state, :attached, label) do
@@ -3757,6 +4051,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp report(state, {:images_not_attached, _files, _reason, _drop} = outcome),
     do: ImageAttach.report(state, outcome)
+
+  defp report(state, {:images_unsupported, count}) when is_integer(count) and count > 0 do
+    message =
+      "Not sent: this model doesn't accept images (#{count} attached) · SPC a m to change model"
+
+    Minga.Log.message(:warning, :agent, message)
+    state |> NoticeWorkflow.publish(message) |> MingaEditor.schedule_render(16)
+  end
 
   defp report(state, :attached),
     do:

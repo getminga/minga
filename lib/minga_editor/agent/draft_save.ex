@@ -48,6 +48,7 @@ defmodule MingaEditor.Agent.DraftSave do
           | {:submitting, reference(), revision(), marker() | nil, marker(), String.t()}
           | {:submission_unconfirmed, revision(), String.t(), marker()}
           | {:checking_submission, reference(), revision(), String.t(), marker()}
+          | {:awaiting_authority, marker()}
           | {:load_failed, marker()}
           | :blocked
           | :attachment_review_required
@@ -55,6 +56,7 @@ defmodule MingaEditor.Agent.DraftSave do
   @type t :: %__MODULE__{
           target: target(),
           buffer: pid(),
+          replaced_buffer: pid() | nil,
           request: request(),
           timer: reference() | nil,
           offer: pos_integer() | nil,
@@ -73,6 +75,7 @@ defmodule MingaEditor.Agent.DraftSave do
   defstruct [
     :target,
     :buffer,
+    :replaced_buffer,
     :request,
     :timer,
     :offer,
@@ -268,7 +271,8 @@ defmodule MingaEditor.Agent.DraftSave do
 
   @doc "Associates a restored prompt process with the same saved record."
   @spec restore_buffer(t(), pid()) :: t()
-  def restore_buffer(%__MODULE__{} = save, buffer), do: %{save | buffer: buffer}
+  def restore_buffer(%__MODULE__{buffer: previous} = save, buffer),
+    do: %{save | buffer: buffer, replaced_buffer: previous}
 
   @doc "Admits a save only when the composer is newer than its last durable marker."
   @spec begin_save(t(), reference(), marker()) :: {:ok, revision(), t()} | :unchanged | :pending
@@ -409,6 +413,7 @@ defmodule MingaEditor.Agent.DraftSave do
   defp holds?(%__MODULE__{held_presses: [_ | _]}, _tag), do: true
   defp holds?(%__MODULE__{sending: {_ref, _raw}}, _tag), do: true
   defp holds?(%__MODULE__{request: {:loading, _, _}}, _tag), do: true
+  defp holds?(%__MODULE__{request: {:awaiting_authority, _}}, _tag), do: true
   defp holds?(%__MODULE__{request: {:saving, _, _, _, _}}, :queue), do: true
   defp holds?(%__MODULE__{request: {:reconciling_save, _, _, _, _}}, :queue), do: true
   defp holds?(%__MODULE__{request: {:queueing, _, _, _, _, _}}, :queue), do: true
@@ -492,7 +497,7 @@ defmodule MingaEditor.Agent.DraftSave do
 
   def release_held_recall(%__MODULE__{} = save) do
     cond do
-      busy?(save) ->
+      busy?(save) or match?({:awaiting_authority, _}, save.request) ->
         :none
 
       match?({:ready, _, _}, save.request) ->
@@ -521,6 +526,7 @@ defmodule MingaEditor.Agent.DraftSave do
   def release_held_press(%__MODULE__{request: {:saving, _, _, _, _}}), do: :none
   def release_held_press(%__MODULE__{request: {:reconciling_save, _, _, _, _}}), do: :none
   def release_held_press(%__MODULE__{request: {:loading, _, _}}), do: :none
+  def release_held_press(%__MODULE__{request: {:awaiting_authority, _}}), do: :none
   def release_held_press(%__MODULE__{request: {:queueing, _, _, _, _, _}}), do: :none
   def release_held_press(%__MODULE__{request: {:ready, _, _}, retirement: {_, _}}), do: :none
 
@@ -858,6 +864,9 @@ defmodule MingaEditor.Agent.DraftSave do
   def submission(%__MODULE__{request: {:reloading_recall, _, _}}),
     do: {:error, "Wait for the recalled draft to reload."}
 
+  def submission(%__MODULE__{request: {:awaiting_authority, _}}),
+    do: {:error, "Wait for the saved composer draft to load."}
+
   def submission(%__MODULE__{request: {:load_failed, _}}),
     do: {:error, "Reconnect to the original Agent conversation to reload its saved draft."}
 
@@ -902,7 +911,8 @@ defmodule MingaEditor.Agent.DraftSave do
   def submission(_save), do: :ordinary
 
   @doc "Blocks a stale target or makes a refused write retryable on a later edit."
-  @spec failed(t(), reference(), :retryable | :blocked | :unconfirmed) :: {:ok, t()} | :stale
+  @spec failed(t(), reference(), :retryable | :blocked | :unconfirmed | :awaiting_authority) ::
+          {:ok, t()} | :stale
   def failed(%__MODULE__{request: {phase, ref, revision, previous, _}} = save, ref, :retryable)
       when phase in [:saving, :attaching, :recalling],
       do:
@@ -956,6 +966,14 @@ defmodule MingaEditor.Agent.DraftSave do
 
   def failed(%__MODULE__{request: {:removing, ref, _, _, _, _}} = save, ref, :blocked),
     do: {:ok, %{save | request: :attachment_review_required, timer: nil}}
+
+  def failed(
+        %__MODULE__{request: {:loading, ref, marker}, target: {session, _}} = save,
+        ref,
+        :awaiting_authority
+      )
+      when node(session) != node(),
+      do: {:ok, %{save | request: {:awaiting_authority, marker}, timer: nil}}
 
   def failed(
         %__MODULE__{request: {:loading, ref, marker}, target: {session, _}} = save,

@@ -1284,6 +1284,7 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp detached(state, id, session, remote) do
     state
+    |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(id, :disconnected)
     |> MingaEditor.Agent.ConversationRestore.cancel_remote({id, remote.server_name})
     |> MingaEditor.Agent.TaskWorkflow.stopped(session)
     |> MingaEditor.Agent.SessionEventWorkflow.session_unreachable(session, :unavailable)

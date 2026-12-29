@@ -102,7 +102,7 @@ defmodule MingaEditor.Frontend.Emit.InlineObjectAssetsTest do
     assert_receive {:port_written, <<@op_asset_put, _::binary>> = put_cmd}
     assert put_cmd =~ reference.sha256
     assert put_cmd =~ @png
-    assert caches1.last_synced_assets == {[reference.sha256], session}
+    assert caches1.last_synced_assets == {[reference.sha256], session, nil}
 
     # Removing the composer window triggers windows_removed?/2, forcing a keyframe automatically.
     frame_without_composer = build_frame(manager, [buffer_window(1)])
@@ -112,7 +112,7 @@ defmodule MingaEditor.Frontend.Emit.InlineObjectAssetsTest do
       Emit.emit(frame_without_composer, ctx_without_composer, nil, caches1)
 
     assert caches2.last_frame_keyframe?
-    assert caches2.last_synced_assets == {[], nil}
+    assert caches2.last_synced_assets == {[], nil, nil}
 
     assert_receive {:port_written, <<@op_inline_object_assets, _::binary>> = clear_cmd}
     assert <<@op_inline_object_assets, _len::16, ^composer_win_id::16, 0::16>> = clear_cmd
@@ -164,7 +164,7 @@ defmodule MingaEditor.Frontend.Emit.InlineObjectAssetsTest do
       })
 
     {caches, _font, _admission} = Emit.emit(frame, ctx, nil, %Caches{})
-    assert caches.last_synced_assets == {[reference.sha256], session}
+    assert caches.last_synced_assets == {[reference.sha256], session, nil}
     refute_receive {:port_written, <<@op_inline_object_assets, _::binary>>}, 50
     refute_receive {:port_written, <<@op_asset_put, _::binary>>}, 50
 
@@ -318,7 +318,7 @@ defmodule MingaEditor.Frontend.Emit.InlineObjectAssetsTest do
 
     assert_receive {:port_written, <<@op_asset_put, _::binary>> = put_cmd}
     assert put_cmd =~ reference.sha256
-    assert caches1.last_synced_assets == {[reference.sha256], session}
+    assert caches1.last_synced_assets == {[reference.sha256], session, nil}
 
     # Moving the reference from transcript to queue keeps the asset alive with no release.
     queue_summary = %MingaAgent.Session.QueuedInputSummary{
@@ -363,15 +363,40 @@ defmodule MingaEditor.Frontend.Emit.InlineObjectAssetsTest do
     }
 
     {caches2, _font, _admission} = Emit.emit(frame, ctx_queue, nil, caches1)
-    assert caches2.last_synced_assets == {[reference.sha256], session}
+    assert caches2.last_synced_assets == {[reference.sha256], session, nil}
     refute_receive {:port_written, <<@op_asset_release, _::binary>>}, 50
 
     # Once neither transcript nor queue references it, Emit releases the asset.
     ctx_empty = emit_context(manager, %{prompt: nil, agent_ui: nil, frame_seq: 3})
     {caches3, _font, _admission} = Emit.emit(frame, ctx_empty, nil, caches2)
-    assert caches3.last_synced_assets == {[], nil}
+    assert caches3.last_synced_assets == {[], nil, nil}
     assert_receive {:port_written, <<@op_asset_release, _::binary>> = release_cmd}
     assert release_cmd =~ reference.sha256
+  end
+
+  test "FrameIntent projects active_remote_driver as nil when local or disconnected and treats driver changes as material" do
+    alias MingaEditor.Remote.SessionClient.Attachment
+    alias MingaEditor.RenderPipeline.FrameIntent
+
+    state = base_state(port_manager: nil)
+    frame_local = FrameIntent.from_editor_state(state)
+    assert frame_local.active_remote_driver == nil
+
+    driver1 = %Attachment{pid: self(), id: "remote-1", session: self(), capability: make_ref()}
+
+    driver2 = %Attachment{
+      pid: spawn(fn -> :ok end),
+      id: "remote-1",
+      session: self(),
+      capability: make_ref()
+    }
+
+    with_driver1 = %{frame_local | active_remote_driver: driver1}
+    with_driver2 = %{frame_local | active_remote_driver: driver2}
+
+    refute FrameIntent.same_material?(frame_local, with_driver1)
+    refute FrameIntent.same_material?(with_driver1, with_driver2)
+    assert FrameIntent.same_material?(with_driver1, with_driver1)
   end
 
   defp start_ready_manager do

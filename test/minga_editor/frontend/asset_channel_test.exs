@@ -102,6 +102,49 @@ defmodule MingaEditor.Frontend.AssetChannelTest do
     assert missing == [sha]
   end
 
+  test "plan_async_with_source supersedes a stalled read on a new source and ignores stale failures" do
+    sha = String.duplicate("f", 64)
+    refs = MapSet.new([sha])
+
+    {channel, [{^sha, ref1}], []} =
+      AssetChannel.plan_async_with_source(AssetChannel.new(), refs, {:session, :driver1})
+
+    # Same source deduplicates while in flight.
+    {channel, [], []} = AssetChannel.plan_async_with_source(channel, refs, {:session, :driver1})
+
+    # New source (for example after reattach) starts a fresh load immediately without waiting for ref1.
+    {channel, [{^sha, ref2}], []} =
+      AssetChannel.plan_async_with_source(channel, refs, {:session, :driver2})
+
+    assert ref2 != ref1
+
+    # A late failure from the superseded read does not clear ref2's in-flight marker.
+    channel = AssetChannel.mark_load_failed(channel, sha, ref1)
+    {channel, [], []} = AssetChannel.plan_async_with_source(channel, refs, {:session, :driver2})
+
+    # When ref2 succeeds, the asset is enqueued and marked known.
+    {channel, true} = AssetChannel.enqueue_loaded(channel, sha, "image/png", "pixels")
+    assert AssetChannel.known?(channel, sha)
+    assert AssetChannel.pending_count(channel) == 1
+
+    # A matching failure clears in-flight so the same source can retry on the next sync.
+    sha2 = String.duplicate("9", 64)
+
+    {channel2, [{^sha2, ref3}], []} =
+      AssetChannel.plan_async_with_source(
+        AssetChannel.new(),
+        MapSet.new([sha2]),
+        {:session, :driver2}
+      )
+
+    channel2 = AssetChannel.mark_load_failed(channel2, sha2, ref3)
+
+    {_channel2, [{^sha2, ref4}], []} =
+      AssetChannel.plan_async_with_source(channel2, MapSet.new([sha2]), {:session, :driver2})
+
+    assert ref4 != ref3
+  end
+
   test "peek_chunk keeps the head chunk until drop_chunk is called" do
     sha = String.duplicate("e", 64)
     bytes = :binary.copy(<<0x11>>, AssetChannel.chunk_bytes() + 5)

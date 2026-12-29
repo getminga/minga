@@ -356,45 +356,82 @@ defmodule MingaEditor.Frontend.Emit do
         ) :: Caches.t()
   defp send_inline_object_assets(%{gui?: true} = ctx, render_model, port_manager, caches)
        when port_manager != nil do
-    {entries, composer_images, draft_session} = composer_inline_object_assets(ctx)
-    transcript_images = transcript_asset_descriptors(render_model)
-    queue_images = queue_asset_descriptors(render_model, ctx)
+    {entries, live_images, session} = collect_inline_object_assets(ctx, render_model)
 
-    live_images =
-      (composer_images ++ transcript_images ++ queue_images)
-      |> Enum.uniq_by(& &1.sha256)
+    {sync_session, remote_driver, asset_sync_key} =
+      inline_asset_sync_target(ctx, live_images, session)
 
-    session = draft_session || active_agent_session(ctx)
-    asset_sync_key = {Enum.map(live_images, & &1.sha256), session}
-    had_assets? = match?({[_ | _], _}, caches.last_synced_assets)
+    if skip_inline_object_asset_sync?(entries, live_images, asset_sync_key, caches) do
+      caches
+    else
+      cmd = inline_object_binding_cmd(entries, caches.last_inline_object_assets)
 
-    cond do
-      entries == [] and live_images == [] and not had_assets? and
-          caches.last_inline_object_assets in [nil, []] ->
-        caches
+      case MingaEditor.Frontend.sync_inline_object_assets(
+             port_manager,
+             cmd,
+             live_images,
+             sync_session,
+             remote_driver
+           ) do
+        result when result in [:accepted, :retained] ->
+          %{caches | last_inline_object_assets: entries, last_synced_assets: asset_sync_key}
 
-      entries == caches.last_inline_object_assets and asset_sync_key == caches.last_synced_assets ->
-        caches
-
-      true ->
-        cmd = inline_object_binding_cmd(entries, caches.last_inline_object_assets)
-
-        case MingaEditor.Frontend.sync_inline_object_assets(
-               port_manager,
-               cmd,
-               live_images,
-               session
-             ) do
-          result when result in [:accepted, :retained] ->
-            %{caches | last_inline_object_assets: entries, last_synced_assets: asset_sync_key}
-
-          :unwritable ->
-            caches
-        end
+        :unwritable ->
+          caches
+      end
     end
   end
 
   defp send_inline_object_assets(_ctx, _render_model, _port_manager, caches), do: caches
+
+  @spec collect_inline_object_assets(ctx(), Minga.RenderModel.t()) ::
+          {[Minga.Frontend.Adapter.GUI.AssetEncoder.object_asset()], [map()], pid() | nil}
+  defp collect_inline_object_assets(ctx, render_model) do
+    {entries, composer_images, draft_session} = composer_inline_object_assets(ctx)
+    transcript_images = transcript_asset_descriptors(render_model)
+    queue_images = queue_asset_descriptors(render_model, ctx)
+    live_images = Enum.uniq_by(composer_images ++ transcript_images ++ queue_images, & &1.sha256)
+    {entries, live_images, draft_session || active_agent_session(ctx)}
+  end
+
+  @spec inline_asset_sync_target(ctx(), [map()], pid() | nil) ::
+          {pid() | nil, MingaEditor.Remote.SessionClient.Attachment.t() | nil,
+           {[String.t()], pid() | nil, pid() | nil}}
+  defp inline_asset_sync_target(ctx, live_images, session) do
+    remote_driver = matching_remote_driver(ctx.intent.frame.active_remote_driver, session)
+    driver_pid = if remote_driver, do: remote_driver.pid, else: nil
+    remote_disconnected? = is_pid(session) and node(session) != node() and is_nil(remote_driver)
+    sync_session = if remote_disconnected?, do: nil, else: session
+    asset_sync_key = {Enum.map(live_images, & &1.sha256), session, driver_pid}
+    {sync_session, remote_driver, asset_sync_key}
+  end
+
+  @spec skip_inline_object_asset_sync?(
+          [Minga.Frontend.Adapter.GUI.AssetEncoder.object_asset()],
+          [map()],
+          {[String.t()], pid() | nil, pid() | nil},
+          Caches.t()
+        ) :: boolean()
+  defp skip_inline_object_asset_sync?(entries, live_images, asset_sync_key, caches) do
+    had_assets? = match?({[_ | _], _, _}, caches.last_synced_assets)
+
+    (entries == [] and live_images == [] and not had_assets? and
+       caches.last_inline_object_assets in [nil, []]) or
+      (entries == caches.last_inline_object_assets and asset_sync_key == caches.last_synced_assets)
+  end
+
+  @spec matching_remote_driver(
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil,
+          pid() | nil
+        ) :: MingaEditor.Remote.SessionClient.Attachment.t() | nil
+  defp matching_remote_driver(
+         %MingaEditor.Remote.SessionClient.Attachment{session: session} = driver,
+         session
+       )
+       when is_pid(session) and node(session) != node(),
+       do: driver
+
+  defp matching_remote_driver(_driver, _session), do: nil
 
   @spec inline_object_binding_cmd(
           [Minga.Frontend.Adapter.GUI.AssetEncoder.object_asset()],

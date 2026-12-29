@@ -794,6 +794,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
           |> Conversation.set_remote_driver(nil)
           |> Conversation.set_remote_session(disconnected)
         end)
+        |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(id, :disconnected)
         |> SessionEventWorkflow.session_unreachable(pid, :unavailable)
 
       {:ok, %Conversation{session: ^pid, ui: _ui, remote_driver: driver}} ->
@@ -840,6 +841,8 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   @spec finish_conversation(EditorState.t(), String.t(), pid(), term()) ::
           EditorState.t()
   defp finish_conversation(state, id, pid, reason) do
+    state = MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(state, id, :not_ready)
+
     {status, lifecycle} =
       case reason do
         reason when reason in [:normal, :shutdown] -> {:idle, :unavailable}
@@ -1273,7 +1276,8 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         disconnected = RemoteSession.set_connection_status(remote, :disconnected)
         disconnected = %{disconnected | retry_revision: event.retry_revision}
 
-        Conversations.update(acc, id, fn entry ->
+        acc
+        |> Conversations.update(id, fn entry ->
           ui = entry.ui |> UIState.restore_chat(:unavailable) |> UIState.set_input_focused(false)
 
           entry
@@ -1281,6 +1285,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
           |> Conversation.set_remote_session(disconnected)
           |> Conversation.set_ui(ui)
         end)
+        |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(id, :disconnected)
 
       _other, acc ->
         acc

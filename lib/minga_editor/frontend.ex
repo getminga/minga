@@ -42,13 +42,41 @@ defmodule MingaEditor.Frontend do
 
   @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically."
   @spec sync_inline_object_assets(
+          binary() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil
+        ) :: :accepted | :retained | :unwritable
+  def sync_inline_object_assets(cmd, images, session),
+    do:
+      MingaEditor.Frontend.Manager.sync_inline_object_assets(
+        MingaEditor.Frontend.Manager,
+        cmd,
+        images,
+        session,
+        nil
+      )
+
+  @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically."
+  @spec sync_inline_object_assets(
           GenServer.server() | nil,
           binary() | nil,
           [%{sha256: String.t(), media_type: String.t(), reference: term()}],
           pid() | nil
         ) :: :accepted | :retained | :unwritable
-  def sync_inline_object_assets(server \\ MingaEditor.Frontend.Manager, cmd, images, session),
-    do: MingaEditor.Frontend.Manager.sync_inline_object_assets(server, cmd, images, session)
+  def sync_inline_object_assets(server, cmd, images, session),
+    do: MingaEditor.Frontend.Manager.sync_inline_object_assets(server, cmd, images, session, nil)
+
+  @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically with an optional remote driver."
+  @spec sync_inline_object_assets(
+          GenServer.server() | nil,
+          binary() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil,
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: :accepted | :retained | :unwritable
+  def sync_inline_object_assets(server, cmd, images, session, driver),
+    do:
+      MingaEditor.Frontend.Manager.sync_inline_object_assets(server, cmd, images, session, driver)
 
   @doc """
   Sends the per-frame render batch and stamps a monotonic send time so the

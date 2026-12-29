@@ -44,17 +44,60 @@ defmodule MingaEditor.Agent.ImageOpen do
 
   Answers why when it cannot, in words that finish the sentence "Can't open Image 2: …".
   """
-  @spec open(GenServer.server(), openable()) :: :ok | {:error, String.t()}
-  def open(session, %{sha256: _, media_type: _, reference: _} = image) do
-    with {:ok, bytes} <- stored_bytes(session, image),
+  @spec open(
+          GenServer.server(),
+          openable(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: :ok | {:error, String.t()}
+  def open(session, %{sha256: _, media_type: _, reference: _} = image, driver \\ nil) do
+    with {:ok, bytes} <- stored_bytes(session, image, driver),
          {:ok, path} <- write(image, bytes) do
       Minga.Platform.open_file(path)
     end
   end
 
-  @spec stored_bytes(GenServer.server(), openable()) :: {:ok, binary()} | {:error, String.t()}
-  defp stored_bytes(session, image) do
-    # minga:allow-blocking — `open/2` runs in a worker the Editor starts, never on the Editor itself.
+  @doc "Formats a brokered remote image read failure to finish \"Can't open Image N: ...\"."
+  @spec remote_read_error(term()) :: String.t()
+  def remote_read_error(:unsupported),
+    do: "the remote server needs an upgrade to open images"
+
+  def remote_read_error(reason) when reason in [:timeout, {:remote_unavailable, :timeout}],
+    do: "reading the image from the remote server timed out"
+
+  def remote_read_error({:session_unavailable, {:timeout, _call}}),
+    do: "reading the image from the remote server timed out"
+
+  def remote_read_error({:remote_unavailable, _reason}),
+    do: "the remote server is unreachable"
+
+  def remote_read_error(reason) when reason in [:destination_changed, :not_driver],
+    do: "the remote conversation is disconnected"
+
+  def remote_read_error(reason) when reason in [:not_found, :stale_target],
+    do: "its conversation is not running"
+
+  def remote_read_error(:unauthorized),
+    do: "access to the remote conversation was denied"
+
+  def remote_read_error(_reason),
+    do: "its stored copy could not be read"
+
+  @spec stored_bytes(
+          GenServer.server(),
+          openable(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: {:ok, binary()} | {:error, String.t()}
+  defp stored_bytes(session, image, driver) when is_pid(session) and node(session) != node() do
+    case MingaEditor.Remote.SessionClient.read_image_bytes(session, image.reference, driver) do
+      {:ok, bytes} -> {:ok, bytes}
+      {:error, reason} -> {:error, remote_read_error(reason)}
+    end
+  catch
+    :exit, _reason -> {:error, remote_read_error({:remote_unavailable, :noconnection})}
+  end
+
+  defp stored_bytes(session, image, _driver) do
+    # minga:allow-blocking — `open/3` runs in a worker the Editor starts, never on the Editor itself.
     with {:ok, store} <- MingaAgent.Session.artifact_store(session),
          {:ok, bytes} <- DraftAttachment.read_bytes(store, image.reference) do
       {:ok, bytes}
