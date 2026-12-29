@@ -116,6 +116,11 @@ defmodule MingaEditor.Commands.RemoteMessages do
             buffer: buffer_pid,
             server_name: server_name,
             remote_node: remote_node,
+            manager: state.remote.manager,
+            destination:
+              Keyword.get_lazy(opts, :destination, fn ->
+                Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager)
+              end),
             events_registry: events_registry
           ] ++ Keyword.take(opts, [:snapshot_fun, :subscribe_fun, :unsubscribe_fun])
 

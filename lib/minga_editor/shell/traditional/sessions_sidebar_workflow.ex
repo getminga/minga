@@ -35,7 +35,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Layout
   alias MingaEditor.PromptUI
-  alias MingaEditor.Remote.SessionClient
+  alias MingaEditor.Remote.Discovery
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.Shell.Runtime
 
@@ -430,10 +430,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         end
       end
 
-    remote_sessions =
-      Keyword.get_lazy(idx_opts, :remote_sessions, fn ->
-        load_remote_sessions(idx_opts)
-      end)
+    {editor, remote_sessions} = refresh_remote(editor, idx_opts)
 
     idx = SessionsSidebarBuilder.index(editor, current, now, saved, remote_sessions)
 
@@ -1702,18 +1699,25 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           session_id: id,
           pid: remote_pid,
           remote_token: token
-        },
+        } = entry,
         opts
       )
       when is_binary(server) and is_binary(id) and is_pid(remote_pid) and is_binary(token) do
-    ephemeral = state(editor).ephemeral_peeks
+    if is_nil(Map.get(entry, :destination)) or ConnectionManager.offered?(entry.destination) do
+      ephemeral = state(editor).ephemeral_peeks
 
-    editor
-    |> close_ephemeral_peeks(ephemeral)
-    |> update(&SessionsSidebar.clear_ephemeral_peeks/1)
-    |> AgentCommands.connect_remote_session(server, id, remote_pid, token)
-    |> finish_after_commit(opts)
+      editor
+      |> close_ephemeral_peeks(ephemeral)
+      |> update(&SessionsSidebar.clear_ephemeral_peeks/1)
+      |> AgentCommands.connect_remote_session(server, id, remote_pid, token)
+      |> finish_after_commit(opts)
+    else
+      NoticeWorkflow.publish(editor, "Refresh Sessions before connecting")
+    end
   end
+
+  def commit_entry(editor, %{remote_unattached?: true}, _),
+    do: NoticeWorkflow.publish(editor, "Refresh Sessions before connecting")
 
   def commit_entry(editor, %{session_id: nil}, _opts), do: editor
 
@@ -2424,10 +2428,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       idx_opts =
         maybe_put(opts, :config_dir, Keyword.get(opts, :config_dir) || sidebar.config_dir)
 
-      remote_sessions =
-        Keyword.get_lazy(idx_opts, :remote_sessions, fn ->
-          load_remote_sessions(idx_opts)
-        end)
+      {editor, remote_sessions} = refresh_remote(editor, idx_opts)
 
       refresh_opts = Keyword.put(idx_opts, :remote_sessions, remote_sessions)
       {ver, bucket, idx} = current_snapshot_index(editor, refresh_opts)
@@ -2457,45 +2458,38 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     _ -> []
   end
 
-  @doc "Lists unattached live agent sessions reported by currently connected remote nodes."
-  @spec load_remote_sessions(keyword()) :: [map()]
-  def load_remote_sessions(opts \\ []) do
-    if Keyword.has_key?(opts, :remote_sessions) do
-      Keyword.get(opts, :remote_sessions)
-    else
-      ConnectionManager.connected_nodes()
-      |> Enum.filter(fn {_server_name, _node, status} -> status == :connected end)
-      |> Enum.flat_map(&remote_sessions_for_node/1)
+  defp refresh_remote(editor, opts) do
+    case Keyword.fetch(opts, :remote_sessions) do
+      {:ok, rows} ->
+        {editor, rows}
+
+      :error ->
+        next = Discovery.refresh(editor)
+        {next, Discovery.entries(next.remote)}
     end
   end
 
-  @spec remote_sessions_for_node({String.t(), node(), atom()}) :: [map()]
-  defp remote_sessions_for_node({server_name, remote_node, _status}) do
-    case SessionClient.list_sessions(remote_node) do
-      {:ok, sessions} ->
-        Enum.map(sessions, fn %{
-                                session_id: session_id,
-                                pid: remote_pid,
-                                token: token,
-                                details: details
-                              } ->
-          %{
-            server_name: server_name,
-            session_id: session_id,
-            pid: remote_pid,
-            token: token,
-            details: details
-          }
-        end)
-
-      {:error, reason} ->
-        Minga.Log.warning(
-          :distribution,
-          "Failed to list sessions on #{server_name}: #{inspect(reason)}"
-        )
-
-        []
-    end
+  @doc "Lists live sessions for standalone callers. Editor surfaces use the asynchronous Discovery projection."
+  @spec load_remote_sessions(keyword()) :: [map()]
+  def load_remote_sessions(opts \\ []) do
+    Keyword.get_lazy(opts, :remote_sessions, fn ->
+      for %{status: :connected} = row <- ConnectionManager.destinations(),
+          {:ok, entries} <- [
+            Minga.Distribution.Work.run(row, fn ->
+              MingaEditor.Remote.SessionClient.list_sessions(row.node)
+            end)
+          ],
+          ConnectionManager.offered?(row),
+          entry <- entries do
+        %{
+          server_name: row.name,
+          session_id: entry.session_id,
+          pid: entry.pid,
+          token: entry.token,
+          details: entry.details
+        }
+      end
+    end)
   end
 
   @spec archive_saved_session(EditorState.t(), String.t(), boolean(), keyword()) ::

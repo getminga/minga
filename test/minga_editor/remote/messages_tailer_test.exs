@@ -158,7 +158,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
     )
 
     assert_receive {:subscribed, :dev2@lan, ^tailer}
-    assert_receive {:handled, ^tailer, {:resubscribe_result, :dev2@lan, {:ok, _sub}}, _state}
+    HandledObserver.await(tailer, fn state -> not is_nil(state.subscription) end)
     assert Buffer.content(buf_pid) =~ "[dev-gpu] Reconnected; resuming live tail."
   end
 

@@ -313,7 +313,11 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
           send(caller, {:remote_peek_transcript, ref, result})
         end
 
-        case start_remote_read_task(fun) do
+        target =
+          Minga.Distribution.ConnectionManager.connected(remote_node, state.remote.manager) ||
+            remote_node
+
+        case Minga.Distribution.Work.child(target, fun) do
           {:ok, task_pid} ->
             mon = Process.monitor(task_pid)
             {:ok, {ref, mon}}
@@ -324,15 +328,6 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
 
       _missing ->
         {:error, :missing_remote_credentials}
-    end
-  end
-
-  @spec start_remote_read_task((-> term())) :: {:ok, pid()} | {:error, term()}
-  defp start_remote_read_task(fun) do
-    if Process.whereis(Minga.Eval.TaskSupervisor) do
-      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fun)
-    else
-      Task.start(fun)
     end
   end
 

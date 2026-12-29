@@ -164,6 +164,12 @@ defmodule MingaEditor.Agent.ConnectionAction do
 
     effect = %__MODULE__{target: target, intent: intent}
     request = Request.new(effect, resource(effect), Policy.fifo(0))
+
+    request =
+      if node(target.session) == node(),
+        do: request,
+        else: Request.remote(request, node(target.session))
+
     admit(state, request, state.effect_scheduler)
   end
 

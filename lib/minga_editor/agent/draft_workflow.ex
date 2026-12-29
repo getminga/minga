@@ -255,7 +255,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     do: {:error, :scheduler_unavailable}
 
   defp request(
-         %State{effect_scheduler: scheduler} = state,
+         %State{} = state,
          {session, id},
          correlation,
          operation
@@ -263,17 +263,21 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     editor = self()
 
     with %SessionClient.Attachment{} = driver <- SessionClient.driver(state, session),
-         supervisor = EffectScheduler.task_supervisor(scheduler),
+         failure =
+           {:composer_draft_result, session, id, correlation,
+            remote_result(operation, {:error, :unavailable})},
          {:ok, _worker} <-
-           Task.Supervisor.start_child(supervisor, fn ->
-             result = SessionClient.drive(driver, {:composer, operation})
+           Minga.Distribution.Work.child(
+             SessionClient.target(driver, session),
+             fn ->
+               result = SessionClient.drive(driver, {:composer, operation})
 
-             send(
-               editor,
-               {:composer_draft_result, session, id, correlation,
-                remote_result(operation, result)}
-             )
-           end) do
+               send(
+                 editor,
+                 {:composer_draft_result, session, id, correlation,
+                  remote_result(operation, result)}
+               )
+             end, failure: failure) do
       :ok
     else
       nil -> {:error, :not_driver}
@@ -2169,7 +2173,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        do: report_volatile_recall_unavailable(state, :not_driver, opts)
 
   defp dispatch_remote_volatile_recall(
-         %State{effect_scheduler: scheduler} = state,
+         %State{} = state,
          session,
          conversation,
          owner,
@@ -2180,23 +2184,27 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     editor = self()
 
     with %SessionClient.Attachment{} = driver <- SessionClient.driver(state, session),
-         supervisor = EffectScheduler.task_supervisor(scheduler),
+         failure =
+           {:volatile_queue_recall_failed, session, conversation, owner,
+            Keyword.merge(opts, reason: :unavailable, recall_ref: recall_ref)},
          {:ok, _worker} <-
-           Task.Supervisor.start_child(supervisor, fn ->
-             message =
-               run_remote_volatile_recall(
-                 driver,
-                 editor,
-                 session,
-                 conversation,
-                 owner,
-                 recall_ref,
-                 unacked,
-                 opts
-               )
+           Minga.Distribution.Work.child(
+             SessionClient.target(driver, session),
+             fn ->
+               message =
+                 run_remote_volatile_recall(
+                   driver,
+                   editor,
+                   session,
+                   conversation,
+                   owner,
+                   recall_ref,
+                   unacked,
+                   opts
+                 )
 
-             send(editor, message)
-           end) do
+               send(editor, message)
+             end, failure: failure) do
       state
     else
       _unavailable ->
@@ -2523,7 +2531,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        do: state
 
   defp ack_remote_volatile_recalls(
-         %State{effect_scheduler: scheduler} = state,
+         %State{} = state,
          session,
          conversation,
          owner,
@@ -2533,10 +2541,8 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
     case SessionClient.driver(state, session) do
       %SessionClient.Attachment{} = driver ->
-        supervisor = EffectScheduler.task_supervisor(scheduler)
-
         _ =
-          Task.Supervisor.start_child(supervisor, fn ->
+          Minga.Distribution.Work.child(SessionClient.target(driver, session), fn ->
             settle_unacked_volatile_recalls(
               driver,
               editor,

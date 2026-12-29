@@ -118,6 +118,46 @@ defmodule Minga.Distribution.ConnectionManager do
     :exit, _ -> false
   end
 
+  @doc "Current non-secret endpoint offers. A provisional lease belongs only to its pending attachment."
+  @spec destinations(GenServer.server()) :: [destination()]
+  def destinations(manager \\ __MODULE__) do
+    if Minga.SafeMode.active?(), do: [], else: GenServer.call(manager, :destinations)
+  catch
+    :exit, _ -> []
+  end
+
+  @spec connected(String.t() | node(), GenServer.server()) :: destination() | nil
+  def connected(target, manager \\ __MODULE__) do
+    Enum.find(destinations(manager), fn row ->
+      row.status == :connected and target in [row.name, row.node]
+    end)
+  end
+
+  @spec resolve(String.t(), GenServer.server()) ::
+          {:ok, destination()} | {:error, :not_found | :upgrade_required | :disconnected}
+  def resolve(name, manager) do
+    case Enum.find(destinations(manager), &(&1.name == name)) do
+      %{status: :connected} = row -> {:ok, row}
+      %{status: :upgrade_required} -> {:error, :upgrade_required}
+      nil -> {:error, :not_found}
+      _ -> {:error, :disconnected}
+    end
+  end
+
+  @doc "Validates an inventory offer, including a disconnected SSH destination, without resolving its alias again."
+  @spec offered?(destination()) :: boolean()
+  def offered?(row), do: row in destinations(row.owner)
+
+  @doc "Rechecks the exact private registry entry on a worker before an endpoint-sensitive operation."
+  @spec verify(destination(), Config.server_entry()) :: :ok | {:error, :destination_changed}
+  def verify(row, entry) do
+    if not Minga.SafeMode.active?() and GenServer.call(row.owner, {:verify, row, entry}),
+      do: :ok,
+      else: {:error, :destination_changed}
+  catch
+    :exit, _ -> {:error, :destination_changed}
+  end
+
   @spec cancel(term(), GenServer.server()) :: :ok
   def cancel(tag, manager), do: GenServer.cast(manager, {:cancel, {self(), tag}})
 
@@ -434,10 +474,45 @@ defmodule Minga.Distribution.ConnectionManager do
     if live?(host, row) and MapSet.member?(host.pending, client) and
          AttachmentGrant.consume(grant, {row, client}) do
       accepted = %{host | confirmed?: true, pending: MapSet.delete(host.pending, client)}
+
+      unless host.confirmed? do
+        Minga.Events.broadcast(
+          :node_connected,
+          %NodeConnectedEvent{
+            server_name: row.name,
+            node: row.node,
+            destination: row,
+            connected_at: DateTime.utc_now(),
+            capabilities: host.capabilities
+          },
+          state.events_registry
+        )
+      end
+
       {:reply, true, put_server(state, row.name, accepted)}
     else
       {:reply, false, state}
     end
+  end
+
+  def handle_call(:destinations, _from, state) do
+    rows =
+      Enum.filter(inventory(state), fn row ->
+        host = state.servers[row.name]
+        host.status != :connected or (host.confirmed? and live?(host, row))
+      end)
+
+    {:reply, rows, state}
+  end
+
+  def handle_call({:verify, row, entry}, _from, state) do
+    host = state.servers[row.name]
+
+    valid =
+      row.name == entry.name and same?(host, entry) and destination(row.name, host) == row and
+        (host.status != :connected or (host.confirmed? and live?(host, row)))
+
+    {:reply, valid, state}
   end
 
   def handle_call(:connected_nodes, _from, state) do
@@ -839,6 +914,7 @@ defmodule Minga.Distribution.ConnectionManager do
         server_name: name,
         node: host.node,
         connected_at: DateTime.utc_now(),
+        destination: destination(name, online),
         resumed: if(host.confirmed?, do: destination(name, online)),
         capabilities: caps
       },
@@ -914,6 +990,8 @@ defmodule Minga.Distribution.ConnectionManager do
     Enum.each(host.waiting, &reply(&1, {:error, reason}))
 
     if host.status == :connected do
+      Minga.Distribution.Work.retire(destination(name, host))
+
       Minga.Events.broadcast(
         :node_disconnected,
         %NodeDisconnectedEvent{
@@ -921,6 +999,7 @@ defmodule Minga.Distribution.ConnectionManager do
           node: host.node,
           reason: reason,
           retry_revision: retry_revision,
+          destination: destination(name, host),
           disconnected_at: DateTime.utc_now()
         },
         state.events_registry

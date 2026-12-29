@@ -164,9 +164,11 @@ defmodule Minga.Remote.Bootstrap do
     config_path = Keyword.get(opts, :config_path)
 
     with {:ok, target} <- Target.resolve(target_input, config_path),
+         :ok <- check_destination(target, opts),
          {:ok, probe} <- probe_host(target, opts),
          :ok <- validate_upgrade_ownership(probe, target.server_entry),
          {:ok, grant} <- upgrade_grant(target, opts),
+         :ok <- check_destination(target, opts),
          {:ok, private_ip} <- resolve_upgrade_ip(target, probe, opts),
          {:ok, release} <- ReleaseResolver.resolve(probe, opts),
          :ok <- validate_grant(grant, target, opts),
@@ -644,6 +646,19 @@ defmodule Minga.Remote.Bootstrap do
   end
 
   defp terminal?(opts), do: opts[:terminal] == true or Keyword.has_key?(opts, :connect_fun)
+
+  defp check_destination(target, opts) do
+    case Keyword.fetch(opts, :destination) do
+      :error ->
+        :ok
+
+      {:ok, row} when is_map(row) and is_map(target.server_entry) ->
+        ConnectionManager.verify(row, target.server_entry)
+
+      _ ->
+        {:error, :not_authorized}
+    end
+  end
 
   defp upgrade_grant(target, opts) do
     cond do

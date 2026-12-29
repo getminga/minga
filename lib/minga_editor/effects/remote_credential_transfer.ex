@@ -3,6 +3,8 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
 
   @behaviour MingaEditor.Effect
 
+  alias Minga.Distribution.ConnectionManager
+  alias MingaEditor.Remote.Operation
   alias Minga.Remote.CredentialTransfer
   alias Minga.Remote.CredentialTransfer.Plan
   alias MingaEditor.Effect.{Outcome, Policy, Request}
@@ -63,22 +65,32 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
 
   @impl true
   @spec run(t()) :: {:ok, term()} | {:error, term()}
-  def run(%__MODULE__{
-        operation: {:prepare, :send, server, provider},
-        opts: opts,
-        transfer_module: mod
-      }),
-      do: mod.prepare(server, provider, opts)
+  def run(%__MODULE__{opts: opts} = effect) do
+    if opts[:destination] && ConnectionManager.offered?(opts[:destination]),
+      do: transfer(effect),
+      else: {:error, :destination_changed}
+  end
 
-  def run(%__MODULE__{
-        operation: {:prepare, :remove, server, provider},
-        opts: opts,
-        transfer_module: mod
-      }),
-      do: mod.prepare_removal(server, provider, opts)
+  defp transfer(%__MODULE__{
+         operation: {:prepare, :send, server, provider},
+         opts: opts,
+         transfer_module: mod
+       }),
+       do: mod.prepare(server, provider, opts)
 
-  def run(%__MODULE__{operation: {:execute, %Plan{} = plan}, opts: opts, transfer_module: mod}),
-    do: mod.execute(plan, opts)
+  defp transfer(%__MODULE__{
+         operation: {:prepare, :remove, server, provider},
+         opts: opts,
+         transfer_module: mod
+       }),
+       do: mod.prepare_removal(server, provider, opts)
+
+  defp transfer(%__MODULE__{
+         operation: {:execute, %Plan{} = plan},
+         opts: opts,
+         transfer_module: mod
+       }),
+       do: mod.execute(plan, opts)
 
   @impl true
   @spec apply(EditorState.t(), Outcome.t()) :: {EditorState.t(), Outcome.t()}
@@ -86,7 +98,12 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
         state,
         %Outcome{request: %Request{effect: %__MODULE__{} = effect}, value: value} = outcome
       ) do
-    {apply_outcome(state, effect, value), outcome}
+    Operation.finish_effect(state, outcome, fn current ->
+      if match?({:prepare, _, _, _}, effect.operation) and
+           (current.session.pending_quit != nil or current.shell_runtime.state.modal != :none),
+         do: current,
+         else: apply_outcome(current, effect, value)
+    end)
   end
 
   @impl true
@@ -102,14 +119,49 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
 
   defp dispatch(%EditorState{} = state, operation, resource, notice, opts) do
     {mod, transfer_opts} = Keyword.pop(opts, :transfer_module, CredentialTransfer)
-    effect = %__MODULE__{operation: operation, opts: transfer_opts, transfer_module: mod}
-    req = Request.new(effect, resource, Policy.latest_wins(), timeout_ms: @request_timeout_ms)
-    _admitted = EffectScheduler.schedule(state.effect_scheduler, req)
-    NoticeWorkflow.publish(state, notice)
+    server = elem(resource, 2)
+
+    row =
+      Keyword.get_lazy(transfer_opts, :destination, fn ->
+        Enum.find(ConnectionManager.destinations(state.remote.manager), &(&1.name == server))
+      end)
+
+    effect = %__MODULE__{
+      operation: operation,
+      opts: Keyword.put(transfer_opts, :destination, row),
+      transfer_module: mod
+    }
+
+    with %{name: ^server} <- row,
+         true <- ConnectionManager.offered?(row),
+         req = transfer_request(effect, resource, row),
+         {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, req) do
+      state |> Operation.track_effect(req, row) |> NoticeWorkflow.publish(notice)
+    else
+      _ ->
+        NoticeWorkflow.publish_failure(
+          state,
+          "Check the destination in Remote Hosts before trying again."
+        )
+    end
   catch
     :exit, _reason ->
       NoticeWorkflow.publish(state, "Remote credential transfer scheduler is unavailable.")
   end
+
+  defp transfer_request(%{operation: {:prepare, _, _, _}} = effect, _, row),
+    do:
+      Request.new(effect, :remote_credential_prepare, Policy.latest_wins(),
+        timeout_ms: @request_timeout_ms
+      )
+      |> Request.remote(row.node)
+
+  defp transfer_request(effect, {:remote_credential_execute, _, name, provider}, row),
+    do:
+      Request.new(effect, {:remote_credential_execute, name, provider}, Policy.fifo(0),
+        timeout_ms: @request_timeout_ms
+      )
+      |> Request.remote(row.node)
 
   @spec apply_outcome(EditorState.t(), t(), Outcome.value()) :: EditorState.t()
   defp apply_outcome(

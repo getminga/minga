@@ -63,6 +63,7 @@ defmodule MingaEditor.Remote.HostDrift do
 
     status_opts = [
       remote_node: Keyword.get(opts, :remote_node),
+      destination: opts[:destination],
       install_kind: Map.get(status_info, :install_kind),
       package_kind: Map.get(status_info, :package_kind),
       package_manager: Map.get(status_info, :package_manager)
@@ -107,14 +108,19 @@ defmodule MingaEditor.Remote.HostDrift do
   def recheck_auto_upgrade(%EditorState{} = state, opts \\ []) do
     if auto_upgrade_mode(state) == :when_idle do
       Enum.reduce(state.feedback.remote_versions, state, fn {server_name, info}, acc ->
-        enforce_drift_policy(
-          acc,
-          server_name,
-          info.version,
-          info.local_version,
-          info.active_tasks,
-          opts
-        )
+        with %{destination: row} when is_map(row) <- info,
+             true <- ConnectionManager.offered?(row) do
+          enforce_drift_policy(
+            acc,
+            server_name,
+            info.version,
+            info.local_version,
+            info.active_tasks,
+            Keyword.put(opts, :destination, row)
+          )
+        else
+          _ -> acc
+        end
       end)
     else
       state

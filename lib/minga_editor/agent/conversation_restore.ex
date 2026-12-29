@@ -20,6 +20,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
   @type reference_key :: {String.t(), String.t() | nil}
   @type context :: %{
           manager: GenServer.server(),
+          remote_manager: GenServer.server(),
           editor: pid(),
           subscriber: pid(),
           drivers: %{String.t() => Attachment.t() | nil},
@@ -38,6 +39,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
           {Conversation.t(), local_attachment() | replay()}
   @type t :: %__MODULE__{
           context: context(),
+          destination: Minga.Distribution.Work.target() | nil,
           key: reference_key(),
           origin: {Window.id(), Window.Content.t()} | nil,
           last_seen: non_neg_integer(),
@@ -57,6 +59,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     :tool_call,
     :source,
     :remote_offer,
+    :destination,
     :activation,
     :command_help_origin,
     last_seen: 0,
@@ -88,6 +91,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
     %{
       manager: connection.session_manager,
+      remote_manager: state.remote.manager,
       editor: self(),
       subscriber: connection.agent_ingest || self(),
       drivers: Map.new(state.conversations, fn {id, entry} -> {id, entry.remote_driver} end),
@@ -276,7 +280,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
   @spec schedule_request(State.t(), t(), Request.resource(), Remote.open_intent() | nil) ::
           State.t()
   defp schedule_request(state, effect, resource, intent) do
-    request = Request.new(effect, resource, Policy.latest_wins())
+    request = attachment_request(effect, resource)
 
     case SessionClient.schedule_attachment(state, request, :context) do
       {:ok, state} when is_nil(intent) ->
@@ -342,7 +346,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
       last_seen: remote.last_seen_event_id
     }
 
-    request = Request.new(effect, {:refresh_conversation, key}, Policy.latest_wins())
+    request = attachment_request(effect, {:refresh_conversation, key})
 
     case SessionClient.schedule_attachment(state, request, :context) do
       {:ok, scheduled} -> scheduled
@@ -350,20 +354,72 @@ defmodule MingaEditor.Agent.ConversationRestore do
     end
   end
 
+  defp attachment_request(%{key: {_, nil}} = effect, resource),
+    do: Request.new(effect, resource, Policy.latest_wins())
+
+  defp attachment_request(%{key: {id, server}} = effect, resource) do
+    row =
+      case effect do
+        %{activation: %{activation: {:attaching, row}}} ->
+          row
+
+        _ ->
+          ConnectionManager.connected(
+            server,
+            Map.get(effect.context, :remote_manager, ConnectionManager)
+          )
+      end
+
+    target =
+      case {row, effect.remote_offer, Map.get(effect.context.drivers, id)} do
+        {nil, {pid, _}, _} -> node(pid)
+        {nil, _, %Attachment{destination: nil, session: session}} -> node(session)
+        _ -> row
+      end
+
+    peer = if is_map(target), do: target.node, else: target || :disconnected
+
+    %{effect | destination: target}
+    |> Request.new(resource, Policy.latest_wins())
+    |> Request.remote(peer)
+  end
+
   @impl true
   @spec run(t()) :: {:ok, attachment()} | {:error, term()}
-  def run(%__MODULE__{
-        context: context,
-        key: {id, server},
-        last_seen: cursor,
-        remote_offer: {session, token}
-      }),
-      do: acquire_remote(context, id, server, session, token, cursor)
+  def run(%__MODULE__{key: {_, nil}} = effect), do: run_current(effect)
 
-  def run(%__MODULE__{
-        activation: %RemoteSession{activation: {:attaching, row}} = remote,
-        context: context
-      }) do
+  def run(%__MODULE__{destination: destination} = effect) do
+    if authorized?(effect) do
+      run_current(%{effect | context: Map.put(effect.context, :destination, destination)})
+    else
+      {:error, :disconnected}
+    end
+  end
+
+  defp authorized?(%{key: {_, nil}}), do: true
+
+  defp authorized?(%{activation: %{activation: {:attaching, row}}}),
+    do: ConnectionManager.current?(row)
+
+  defp authorized?(%{destination: nil}), do: false
+
+  defp authorized?(%{destination: target, remote_offer: offer}) do
+    peer = if is_map(target), do: target.node, else: target
+    (is_nil(offer) or node(elem(offer, 0)) == peer) and Minga.Distribution.Work.current?(target)
+  end
+
+  defp run_current(%__MODULE__{
+         context: context,
+         key: {id, server},
+         last_seen: cursor,
+         remote_offer: {session, token}
+       }),
+       do: acquire_remote(context, id, server, session, token, cursor)
+
+  defp run_current(%__MODULE__{
+         activation: %RemoteSession{activation: {:attaching, row}} = remote,
+         context: context
+       }) do
     with :ok <- verify_connection(row),
          {:ok, session} <- SessionClient.session_pid(row.node, remote.session_id),
          :ok <- verify_peer(row, session) do
@@ -378,8 +434,13 @@ defmodule MingaEditor.Agent.ConversationRestore do
     end
   end
 
-  def run(%__MODULE__{context: context, key: key, last_seen: cursor, reload_local?: reload?}),
-    do: acquire(context, key, cursor, reload?)
+  defp run_current(%__MODULE__{
+         context: context,
+         key: key,
+         last_seen: cursor,
+         reload_local?: reload?
+       }),
+       do: acquire(context, key, cursor, reload?)
 
   defp verify_connection(row),
     do: if(ConnectionManager.current?(row), do: :ok, else: {:error, :disconnected})
@@ -415,9 +476,20 @@ defmodule MingaEditor.Agent.ConversationRestore do
   end
 
   def acquire(context, {id, server}, last_seen, _reload_local?) do
-    with {:ok, remote_node} <- ConnectionManager.node_for_server(server),
-         {:ok, session} <- SessionClient.session_pid(remote_node, id) do
-      acquire_remote(context, id, server, session, nil, last_seen)
+    target =
+      Map.get_lazy(context, :destination, fn ->
+        ConnectionManager.connected(server, Map.get(context, :remote_manager, ConnectionManager))
+      end)
+
+    peer = if is_map(target), do: target.node, else: target
+
+    with true <- not is_nil(peer) and Minga.Distribution.Work.current?(target),
+         {:ok, session} <- SessionClient.session_pid(peer, id),
+         true <- node(session) == peer and Minga.Distribution.Work.current?(target) do
+      acquire_remote(Map.put(context, :destination, target), id, server, session, nil, last_seen)
+    else
+      false -> {:error, :disconnected}
+      error -> error
     end
   end
 
@@ -455,7 +527,8 @@ defmodule MingaEditor.Agent.ConversationRestore do
              token,
              cursor,
              get_in(context, [:drivers, id]),
-             request
+             request,
+             context[:destination]
            ) do
       {entry, result} = remote_attachment(id, server, session, cursor, result)
       {:ok, {Conversation.set_remote_driver(entry, driver), result}}
@@ -610,6 +683,13 @@ defmodule MingaEditor.Agent.ConversationRestore do
   end
 
   def apply(state, %Outcome{} = outcome) do
+    {state, outcome} =
+      if match?({:completed, _}, outcome.value) and not authorized?(outcome.request.effect) do
+        {retire_unused(state, outcome.value), Outcome.stale(outcome, :disconnected)}
+      else
+        {state, outcome}
+      end
+
     {updated, result} = apply_result(state, outcome)
     next = SessionClient.finish_attachment(updated, result)
     {finish_terminal(next, result), result}

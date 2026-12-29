@@ -1748,7 +1748,7 @@ defmodule MingaAgent.Session do
   @spec remote_cached_available_models(pid()) ::
           {:ok, [ModelCandidate.t()], String.t() | nil, pos_integer()} | :unavailable
   def remote_cached_available_models(session) when is_pid(session) do
-    :erpc.call(node(session), ModelDiscovery, :remote_cached, [session])
+    :erpc.call(node(session), ModelDiscovery, :remote_cached, [session], 5_000)
   catch
     :error, {:erpc, _reason} -> :unavailable
   end
@@ -1759,7 +1759,7 @@ defmodule MingaAgent.Session do
   def discover_available_models(session) do
     case GenServer.call(session, :model_discovery_context) do
       {:native, pid, selection, opts} ->
-        case :erpc.call(node(pid), ModelDiscovery, :await, [pid, selection, opts]) do
+        case :erpc.call(node(pid), ModelDiscovery, :await, [pid, selection, opts], 15_000) do
           :unavailable ->
             {:error, :discovery_unavailable}
 
@@ -1803,7 +1803,13 @@ defmodule MingaAgent.Session do
   def check_inference_route(session, route_id) when is_binary(route_id) do
     case GenServer.call(session, :model_discovery_context) do
       {:native, pid, selection, opts} ->
-        :erpc.call(node(pid), ModelDiscovery, :check_route, [pid, selection, opts, route_id])
+        :erpc.call(
+          node(pid),
+          ModelDiscovery,
+          :check_route,
+          [pid, selection, opts, route_id],
+          15_000
+        )
 
       :local ->
         {:error, :unsupported}

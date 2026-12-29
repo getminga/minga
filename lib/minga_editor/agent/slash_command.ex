@@ -844,11 +844,22 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_mcp(state()) :: state()
   defp do_mcp(state) do
-    emit_system_message(state, mcp_status_message(state))
+    case require_unmoving_session(state) do
+      {:ok, session} when node(session) != node() ->
+        MingaEditor.Remote.Operation.session(state, session, __MODULE__, {:mcp, session}, fn ->
+          active_provider_mcp_status(session)
+        end)
+
+      {:ok, session} ->
+        emit_system_message(state, mcp_status_message(active_provider_mcp_status(session)))
+
+      _ ->
+        emit_system_message(state, mcp_status_message(:error))
+    end
   end
 
-  @spec mcp_status_message(state()) :: String.t()
-  defp mcp_status_message(state) do
+  @spec mcp_status_message({:ok, [map()]} | :error) :: String.t()
+  defp mcp_status_message(status) do
     enabled = Minga.Extensions.MCP.enabled?()
 
     case MingaAgent.MCP.ServerConfig.normalize_list(Config.get(:agent_mcp_servers)) do
@@ -861,7 +872,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
           _servers ->
             lines =
-              Enum.map(mcp_live_or_configured_status(state, servers), &mcp_server_status_line/1)
+              Enum.map(mcp_live_or_configured_status(status, servers), &mcp_server_status_line/1)
 
             "MCP extension: #{mcp_enabled_label(enabled)}\n" <> Enum.join(lines, "\n")
         end
@@ -885,9 +896,10 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp mcp_enabled_label(true), do: "enabled"
   defp mcp_enabled_label(false), do: "disabled"
 
-  @spec mcp_live_or_configured_status(state(), [MingaAgent.MCP.ServerConfig.t()]) :: [map()]
-  defp mcp_live_or_configured_status(state, servers) do
-    case active_provider_mcp_status(state) do
+  @spec mcp_live_or_configured_status({:ok, [map()]} | :error, [MingaAgent.MCP.ServerConfig.t()]) ::
+          [map()]
+  defp mcp_live_or_configured_status(status, servers) do
+    case status do
       {:ok, statuses} ->
         statuses
 
@@ -904,11 +916,9 @@ defmodule MingaEditor.Agent.SlashCommand do
     end
   end
 
-  @spec active_provider_mcp_status(state()) :: {:ok, [map()]} | :error
-  defp active_provider_mcp_status(state) do
-    with {:ok, session} <- require_unmoving_session(state),
-         # minga:allow-blocking — Editor, user-run /mcp status; one-shot provider pid read
-         provider when is_pid(provider) <- Session.get_provider(session),
+  @spec active_provider_mcp_status(pid()) :: {:ok, [map()]} | :error
+  defp active_provider_mcp_status(session) do
+    with provider when is_pid(provider) <- Session.get_provider(session),
          {:ok, %{mcp_status: status}} <- MingaAgent.Providers.Native.get_state(provider) do
       {:ok, status}
     else
@@ -962,34 +972,34 @@ defmodule MingaEditor.Agent.SlashCommand do
     |> do_trust_parts(state)
   end
 
-  @spec do_trust_parts([String.t()], state()) :: {:ok, state()} | {:error, String.t()}
-  defp do_trust_parts(["list"], state) do
-    with {:ok, session} <- require_unmoving_session(state) do
-      {:ok, emit_system_message(state, trust_list_message(trust_entries(session)))}
-    end
-  end
+  defp do_trust_parts(["list"], state),
+    do:
+      session_action(state, fn session ->
+        {:message, trust_list_message(trust_entries(session))}
+      end)
 
-  defp do_trust_parts(["revoke", name], state) do
-    with {:ok, session} <- require_unmoving_session(state) do
-      name = String.trim(name)
+  defp do_trust_parts(["revoke", raw], state) do
+    name = String.trim(raw)
 
+    session_action(state, fn session ->
       case Integer.parse(name) do
-        {number, ""} -> revoke_numbered(state, session, number)
-        _tool_name -> revoke_tool(state, session, name)
+        {number, ""} ->
+          revoke_numbered(session, number)
+
+        _ ->
+          :ok = Session.revoke_tool_trust(session, name)
+          {:message, "Trust cleared for #{name}"}
       end
-    end
+    end)
   end
 
   defp do_trust_parts(["clear"], state) do
-    with {:ok, session} <- require_unmoving_session(state) do
+    session_action(state, fn session ->
       :ok = Session.revoke_tool_trust(session, :all)
 
-      {:ok,
-       emit_system_message(
-         state,
-         "All session trust cleared. Rules saved for this project stay; remove them with /trust revoke <number>."
-       )}
-    end
+      {:message,
+       "All session trust cleared. Rules saved for this project stay; remove them with /trust revoke <number>."}
+    end)
   end
 
   defp do_trust_parts(_parts, _state),
@@ -1021,41 +1031,42 @@ defmodule MingaEditor.Agent.SlashCommand do
     folder = Session.working_folder(session)
 
     if MingaAgent.WorkingFolder.project_config_allowed?(folder) do
-      load_project_trust_entries(MingaAgent.WorkingFolder.root(folder))
+      load_project_trust_entries(session, MingaAgent.WorkingFolder.root(folder))
     else
       []
     end
   end
 
-  @spec load_project_trust_entries(String.t() | nil) :: [trust_entry()]
-  defp load_project_trust_entries(nil), do: []
+  @spec load_project_trust_entries(pid(), String.t() | nil) :: [trust_entry()]
+  defp load_project_trust_entries(_, nil), do: []
 
-  defp load_project_trust_entries(root) do
-    case MingaAgent.ProjectRules.load(root) do
+  defp load_project_trust_entries(session, root) do
+    case project_rules(session, :load, [root]) do
       {:ok, rules} -> Enum.map(rules, &{:project, root, &1})
       {:error, _reason} -> []
     end
   end
 
-  @spec revoke_numbered(state(), pid(), integer()) :: {:ok, state()} | {:error, String.t()}
-  defp revoke_numbered(state, session, number) do
+  defp project_rules(session, action, args) when node(session) == node(),
+    do: apply(MingaAgent.ProjectRules, action, args)
+
+  defp project_rules(session, action, args),
+    do: :erpc.call(node(session), MingaAgent.ProjectRules, action, args, 5_000)
+
+  defp revoke_numbered(session, number) do
     case Enum.at(trust_entries(session), number - 1) do
       _missing when number < 1 ->
         {:error, "No trust entry #{number}. /trust list shows the numbers."}
 
       {:session, key, _scope} ->
         :ok = Session.revoke_tool_trust(session, key)
-        {:ok, emit_system_message(state, "Trust cleared for #{trust_name(key)}")}
+        {:message, "Trust cleared for #{trust_name(key)}"}
 
       {:project, root, rule} ->
         # minga:allow-blocking — Editor, user-run /trust revoke; one-shot write through the rules file's owner
-        case MingaAgent.ProjectRules.remove(root, rule) do
+        case project_rules(session, :remove, [root, rule]) do
           {:ok, _left} ->
-            {:ok,
-             emit_system_message(
-               state,
-               "Removed from this project: #{MingaAgent.ShellRules.Rule.describe(rule)}"
-             )}
+            {:message, "Removed from this project: #{MingaAgent.ShellRules.Rule.describe(rule)}"}
 
           {:error, reason} ->
             {:error, "Could not remove the rule: #{inspect(reason)}"}
@@ -1064,12 +1075,6 @@ defmodule MingaEditor.Agent.SlashCommand do
       nil ->
         {:error, "No trust entry #{number}. /trust list shows the numbers."}
     end
-  end
-
-  @spec revoke_tool(state(), pid(), String.t()) :: {:ok, state()}
-  defp revoke_tool(state, session, tool_name) do
-    :ok = Session.revoke_tool_trust(session, tool_name)
-    {:ok, emit_system_message(state, "Trust cleared for #{tool_name}")}
   end
 
   @spec trust_list_message([trust_entry()]) :: String.t()
@@ -1322,7 +1327,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
     driver = SessionClient.driver(state, session)
 
-    Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+    Minga.Distribution.Work.child(SessionClient.target(driver, session), fn ->
       case SessionClient.drive(driver, :begin_oauth) do
         {:ok, url, ref} ->
           deliver_oauth_system_message(driver, manual_login_message(url, ref), :info)
@@ -1359,7 +1364,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
     driver = SessionClient.driver(state, session)
 
-    Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+    Minga.Distribution.Work.child(SessionClient.target(driver, session), fn ->
       case SessionClient.drive(driver, {:complete_oauth, ref, pasted}) do
         {:ok, :openai} ->
           deliver_oauth_system_message(
@@ -1441,27 +1446,21 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_continue(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_continue(state) do
-    with {:ok, session} <- require_unmoving_session(state) do
+    session_action(state, fn session ->
       case Session.continue(session) do
-        :ok ->
-          {:ok, emit_system_message(state, "Continuing from interrupted response...")}
-
-        # The conversation can only be read here. It has said so in its transcript and on its card.
-        {:error, {:conversation_read_only, _line}} ->
-          {:ok, state}
-
-        {:error, reason} ->
-          {:error, "Could not continue: #{ErrorWords.describe(reason)}"}
+        :ok -> {:message, "Continuing from interrupted response..."}
+        {:error, {:conversation_read_only, _line}} -> :ok
+        {:error, reason} -> {:error, "Could not continue: #{ErrorWords.describe(reason)}"}
       end
-    end
+    end)
   end
 
   @spec do_export(state(), :markdown | :html) :: {:ok, state()} | {:error, String.t()}
   defp do_export(state, format) do
-    with {:ok, session} <- require_unmoving_session(state) do
-      # minga:allow-blocking — Editor, user-run /export; one-shot transcript read
+    root = detect_project_root()
+
+    session_action(state, fn session ->
       messages = Session.messages(session)
-      root = detect_project_root()
       model = export_model_identity(session)
 
       case SessionExport.export_to_file(messages,
@@ -1469,14 +1468,10 @@ defmodule MingaEditor.Agent.SlashCommand do
              model: model,
              format: format
            ) do
-        {:ok, path} ->
-          relative = Path.relative_to(path, root)
-          {:ok, emit_system_message(state, "Session exported to ./#{relative}")}
-
-        {:error, reason} ->
-          {:error, reason}
+        {:ok, path} -> {:message, "Session exported to ./#{Path.relative_to(path, root)}"}
+        {:error, _} = error -> error
       end
-    end
+    end)
   end
 
   @spec export_model_identity(pid()) :: String.t()
@@ -1515,6 +1510,11 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec do_skills(state()) :: state()
   defp do_skills(state) do
     case remote_skills_target(state) do
+      {_, session} when node(session) != node() ->
+        MingaEditor.Remote.Operation.session(state, session, __MODULE__, {:skills, session}, fn ->
+          Session.list_skills(session)
+        end)
+
       {conversation_id, session} ->
         request_remote_skills(conversation_id, session)
         state
@@ -1591,62 +1591,48 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_activate_skill(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_activate_skill(state, name) do
-    with {:ok, session} <- require_unmoving_session(state) do
+    session_action(state, fn session ->
       case Session.activate_skill(session, name) do
-        {:ok, skill} ->
-          {:ok, emit_system_message(state, "Loaded skill: #{skill.name} — #{skill.description}")}
-
-        {:error, reason} ->
-          {:error, ErrorWords.describe(reason)}
+        {:ok, skill} -> {:message, "Loaded skill: #{skill.name} — #{skill.description}"}
+        {:error, reason} -> {:error, ErrorWords.describe(reason)}
       end
-    end
+    end)
   end
 
   @spec do_deactivate_skill(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_deactivate_skill(state, name) do
-    with {:ok, session} <- require_unmoving_session(state) do
+    session_action(state, fn session ->
       case Session.deactivate_skill(session, name) do
-        :ok ->
-          {:ok, emit_system_message(state, "Deactivated skill: #{name}")}
-
-        {:error, reason} ->
-          {:error, ErrorWords.describe(reason)}
+        :ok -> {:message, "Deactivated skill: #{name}"}
+        {:error, reason} -> {:error, ErrorWords.describe(reason)}
       end
-    end
+    end)
   end
 
   @spec do_budget(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
-  defp do_budget(state, "") do
-    with {:ok, provider} <- require_provider(state),
-         {:ok, budget} <- GenServer.call(provider, :get_budget) do
-      {:ok, emit_system_message(state, format_budget_status(budget))}
-    end
+  defp do_budget(state, value) do
+    session_action(state, fn session -> budget(get_provider(session), value) end)
   end
 
-  defp do_budget(state, "off") do
-    with {:ok, provider} <- require_provider(state) do
-      :ok = GenServer.call(provider, {:set_max_cost, nil})
-      {:ok, emit_system_message(state, "Cost budget disabled.")}
-    end
+  defp budget(provider, "") do
+    with {:ok, budget} <- GenServer.call(provider, :get_budget),
+         do: {:message, format_budget_status(budget)}
   end
 
-  defp do_budget(state, amount_str) do
-    with {:ok, provider} <- require_provider(state),
-         {amount, _} when amount > 0 <-
-           Float.parse(String.trim(amount_str) |> String.trim_leading("$")) do
-      :ok = GenServer.call(provider, {:set_max_cost, amount})
-      formatted = :erlang.float_to_binary(amount, decimals: 2)
-      {:ok, emit_system_message(state, "Cost budget set to $#{formatted} for this session.")}
-    else
-      {:error, _} = err -> err
-      _ -> {:error, "Invalid amount. Use /budget <number> (e.g., /budget 5.00)"}
-    end
+  defp budget(provider, "off") do
+    :ok = GenServer.call(provider, {:set_max_cost, nil})
+    {:message, "Cost budget disabled."}
   end
 
-  @spec require_provider(state()) :: {:ok, pid()} | {:error, String.t()}
-  defp require_provider(state) do
-    with {:ok, session} <- require_unmoving_session(state) do
-      {:ok, get_provider(session)}
+  defp budget(provider, amount_str) do
+    case Float.parse(String.trim(amount_str) |> String.trim_leading("$")) do
+      {amount, _} when amount > 0 ->
+        :ok = GenServer.call(provider, {:set_max_cost, amount})
+        formatted = :erlang.float_to_binary(amount, decimals: 2)
+        {:message, "Cost budget set to $#{formatted} for this session."}
+
+      _ ->
+        {:error, "Invalid amount. Use /budget <number> (e.g., /budget 5.00)"}
     end
   end
 
@@ -1715,7 +1701,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     case SessionClient.driver(state, session) do
       %SessionClient.Attachment{} = driver ->
         _ =
-          Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+          Minga.Distribution.Work.child(SessionClient.target(driver, session), fn ->
             _ = SessionClient.drive(driver, {:system_message, message, level})
           end)
 
@@ -1817,9 +1803,10 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_branches(state) do
     case require_unmoving_session(state) do
       {:ok, session} ->
-        # minga:allow-blocking — Editor, user-run /branches; one-shot read
-        {:ok, listing} = Session.list_branches(session)
-        {:ok, emit_system_message(state, "Branches:\n#{listing}")}
+        session_action(state, session, fn current ->
+          with {:ok, listing} <- Session.list_branches(current),
+               do: {:message, "Branches:\n#{listing}"}
+        end)
 
       {:error, "No active agent session"} ->
         {:ok, emit_system_message(state, "No active agent session")}
@@ -1844,22 +1831,21 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec offer_branch_move(state(), Session.branch_target(), String.t() | nil) ::
           {:ok, state()} | {:error, String.t()}
   defp offer_branch_move(state, target, focus) do
-    with {:ok, session} <- require_unmoving_session(state) do
-      # minga:allow-blocking — Editor, user-run /branch or /switch; one-shot read
-      case {focus, Session.branch_leaving(session, target)} do
-        {focus, _leaving} when is_binary(focus) ->
-          move_branch(state, target, summarize: true, instructions: focus)
+    session_action(state, fn session ->
+      case Session.branch_leaving(session, target) do
+        _ when is_binary(focus) ->
+          branch_result(session, target, summarize: true, instructions: focus)
 
-        {nil, {:ok, leaving}} when leaving > 0 ->
-          {:ok, MingaEditor.UI.Picker.BranchSummarySource.open(state, target, leaving)}
+        {:ok, leaving} when leaving > 0 ->
+          {:branch_offer, target, leaving}
 
-        {nil, {:ok, 0}} ->
-          move_branch(state, target, [])
+        {:ok, 0} ->
+          branch_result(session, target, [])
 
-        {nil, {:error, reason}} ->
+        {:error, reason} ->
           {:error, branch_error(target, reason)}
       end
-    end
+    end)
   end
 
   @doc """
@@ -1869,14 +1855,15 @@ defmodule MingaEditor.Agent.SlashCommand do
   """
   @spec move_branch(state(), Session.branch_target(), [Session.branch_option()]) ::
           {:ok, state()} | {:error, String.t()}
-  def move_branch(state, target, opts) do
-    with {:ok, session} <- require_unmoving_session(state) do
-      case {target, branch_move(session, target, opts)} do
-        {_target, {:ok, :started}} -> {:ok, state}
-        {{:turn, _turn}, {:ok, message}} -> {:ok, emit_system_message(state, message)}
-        {{:branch, idx}, :ok} -> {:ok, emit_system_message(state, "Switched to branch #{idx}.")}
-        {target, {:error, reason}} -> {:error, branch_error(target, reason)}
-      end
+  def move_branch(state, target, opts),
+    do: session_action(state, &branch_result(&1, target, opts))
+
+  defp branch_result(session, target, opts) do
+    case {target, branch_move(session, target, opts)} do
+      {_target, {:ok, :started}} -> :ok
+      {{:turn, _turn}, {:ok, message}} -> {:message, message}
+      {{:branch, idx}, :ok} -> {:message, "Switched to branch #{idx}."}
+      {target, {:error, reason}} -> {:error, branch_error(target, reason)}
     end
   end
 
@@ -1916,6 +1903,62 @@ defmodule MingaEditor.Agent.SlashCommand do
       {:error, "No active agent session"}
     end
   end
+
+  defp session_action(state, work) do
+    with {:ok, session} <- require_unmoving_session(state),
+         do: session_action(state, session, work)
+  end
+
+  defp session_action(state, session, work) when node(session) == node(),
+    do: action_reply(state, work.(session))
+
+  defp session_action(state, session, work) do
+    {:ok,
+     MingaEditor.Remote.Operation.session(
+       state,
+       session,
+       __MODULE__,
+       {:action, session},
+       fn -> work.(session) end, key: {:command, session})}
+  end
+
+  @spec remote_result(state(), term(), term()) :: state()
+  def remote_result(state, {kind, session}, reply) do
+    if require_unmoving_session(state) == {:ok, session} do
+      case {kind, reply} do
+        {:mcp, {:ok, _}} ->
+          emit_system_message(state, mcp_status_message(reply))
+
+        {:mcp, _} ->
+          NoticeWorkflow.publish_failure(state, "Remote MCP status unavailable")
+
+        {:skills, result} ->
+          apply_skills_report(state, session, result)
+
+        {:action, result} ->
+          case action_reply(state, result) do
+            {:ok, next} ->
+              next
+
+            {:error, reason} when is_binary(reason) ->
+              NoticeWorkflow.publish_failure(state, reason)
+
+            {:error, _} ->
+              NoticeWorkflow.publish_failure(state, "Remote command unavailable")
+          end
+      end
+    else
+      state
+    end
+  end
+
+  defp action_reply(state, :ok), do: {:ok, state}
+  defp action_reply(state, {:message, message}), do: {:ok, emit_system_message(state, message)}
+
+  defp action_reply(state, {:branch_offer, target, leaving}),
+    do: {:ok, MingaEditor.UI.Picker.BranchSummarySource.open(state, target, leaving)}
+
+  defp action_reply(_, {:error, _} = error), do: error
 
   @spec require_unmoving_session(state()) :: {:ok, pid()} | {:error, String.t()}
   defp require_unmoving_session(state) do

@@ -31,7 +31,8 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaEditor.Handlers.ToolHandler
   alias MingaEditor.MessageLog
   alias MingaEditor.Remote.HostDrift
-  alias MingaEditor.Remote.SessionClient
+  alias MingaEditor.Remote.{Discovery, Operation}
+  @behaviour Operation
   alias MingaEditor.Renderer
   alias MingaEditor.SemanticTokenSync
   alias MingaEditor.Shell.Traditional.Workflow
@@ -368,32 +369,25 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         %Subagent.Handle{} = handle,
         _msg
       ) do
-    subscribe_opts =
-      if node(handle.pid) != node() do
-        [session_id: handle.session_id, token: handle.token, questions?: true]
-      else
-        [questions?: true]
-      end
+    if node(handle.pid) == node() do
+      install_subagent(state, handle, subscribe_to_session(state, handle.pid))
+    else
+      subscriber = state.agent_connection.agent_ingest || self()
+      peer = node(handle.pid)
+      target = Minga.Distribution.ConnectionManager.connected(peer, state.remote.manager) || peer
 
-    case subscribe_to_session(state, handle.pid, subscribe_opts) do
-      :ok ->
-        conversation =
-          handle.session_id
-          |> Conversation.new(UIState.new())
-          |> Conversation.attach(handle.pid)
-
-        state
-        |> Conversations.open(conversation)
-        |> MingaEditor.Agent.TaskWorkflow.follow_subagent(handle)
-        |> MingaEditor.schedule_render(16)
-
-      {:error, reason} ->
-        Minga.Log.warning(
-          :agent,
-          "[Agent] Ignored background sub-agent #{handle.session_id} (#{inspect(handle.pid)}): #{inspect(reason)}"
-        )
-
-        state
+      Operation.start(
+        state,
+        target,
+        __MODULE__,
+        {handle, subscriber},
+        fn ->
+          MingaEditor.Agent.Ingest.subscribe_remote(subscriber, handle.pid,
+            session_id: handle.session_id,
+            token: handle.token,
+            questions?: true
+          )
+        end, key: {:viewer, handle.pid})
     end
   end
 
@@ -1027,6 +1021,34 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     :exit, reason -> {:error, {:exit, reason}}
   end
 
+  @impl true
+  @spec remote_result(EditorState.t(), term(), term()) :: EditorState.t()
+  def remote_result(state, {handle, subscriber}, result) do
+    if subscriber == (state.agent_connection.agent_ingest || self()) and
+         not match?({:ok, _}, Conversations.fetch(state, handle.session_id)),
+       do: install_subagent(state, handle, result),
+       else: state
+  end
+
+  defp install_subagent(state, handle, :ok) do
+    conversation =
+      handle.session_id |> Conversation.new(UIState.new()) |> Conversation.attach(handle.pid)
+
+    state
+    |> Conversations.open(conversation)
+    |> MingaEditor.Agent.TaskWorkflow.follow_subagent(handle)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp install_subagent(state, handle, {:error, reason}) do
+    Minga.Log.warning(
+      :agent,
+      "[Agent] Ignored background sub-agent #{handle.session_id} (#{inspect(handle.pid)}): #{inspect(reason)}"
+    )
+
+    state
+  end
+
   @spec subscribe_to_restarted_session(
           EditorState.t(),
           pid(),
@@ -1059,33 +1081,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   @spec subscribe_through_ingest(pid() | nil, pid(), keyword()) :: :ok | {:error, term()}
-  defp subscribe_through_ingest(ingest, pid, opts) when is_pid(ingest) do
-    MingaEditor.Agent.Ingest.subscribe_session(ingest, pid, opts)
-  end
+  defp subscribe_through_ingest(_, pid, _) when node(pid) != node(),
+    do: {:error, :missing_remote_credentials}
 
-  defp subscribe_through_ingest(_ingest, pid, opts) when node(pid) != node() do
-    session_id = Keyword.get(opts, :session_id)
-    token = Keyword.get(opts, :token)
-
-    if is_binary(session_id) and is_binary(token) do
-      case :erpc.call(
-             node(pid),
-             MingaAgent.RemoteAPI,
-             :attach,
-             [session_id, token, self(), [role: :viewer]],
-             5_000
-           ) do
-        {:ok, _attach_result} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
-    else
-      {:error, :missing_remote_credentials}
-    end
-  rescue
-    error in ErlangError -> {:error, error.original}
-  catch
-    :exit, reason -> {:error, {:exit, reason}}
-  end
+  defp subscribe_through_ingest(ingest, pid, opts) when is_pid(ingest),
+    do: MingaEditor.Agent.Ingest.subscribe_session(ingest, pid, opts)
 
   defp subscribe_through_ingest(_ingest, pid, _opts) do
     # minga:allow-blocking — Editor, only when Ingest is down during a session restart
@@ -1151,32 +1151,36 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   @spec handle_node_connected(EditorState.t(), NodeConnectedEvent.t()) :: EditorState.t()
   defp handle_node_connected(state, %{server_name: server_name, node: remote_node} = event) do
-    sessions = discover_remote_sessions(remote_node, server_name)
+    case Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager) do
+      %{node: ^remote_node} = row when row == event.destination or row == event.resumed ->
+        %{
+          state
+          | feedback: Feedback.clear_remote_upgrade_required(state.feedback, server_name),
+            remote: Remote.put_server_status(state.remote, server_name, :connected)
+        }
+        |> MingaEditor.Commands.RemoteHosts.resume(event.resumed)
+        |> RemoteStatusCheck.schedule(server_name, remote_node)
+        |> Discovery.start(row)
+        |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
-    state = %{
-      state
-      | feedback: Feedback.clear_remote_upgrade_required(state.feedback, server_name),
-        remote:
-          (fn remote ->
-             remote
-             |> Remote.put_sessions(server_name, sessions)
-             |> Remote.put_server_status(server_name, :connected)
-           end).(state.remote)
-    }
-
-    state =
-      state
-      |> MingaEditor.Commands.RemoteHosts.resume(event.resumed)
-      |> RemoteStatusCheck.schedule(server_name, remote_node)
-      |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
-
-    count = Enum.count(sessions)
-    status = remote_connected_status(server_name, count)
-    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, status)
+      _ ->
+        state
+    end
   end
 
   @spec handle_node_disconnected(EditorState.t(), NodeDisconnectedEvent.t()) :: EditorState.t()
-  defp handle_node_disconnected(state, %{server_name: server_name, node: node} = event) do
+  defp handle_node_disconnected(state, %{server_name: server_name} = event) do
+    case Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager) do
+      %{node: peer} = row
+      when peer != event.node or (event.destination != nil and row != event.destination) ->
+        state
+
+      _ ->
+        retire_node(state, event)
+    end
+  end
+
+  defp retire_node(state, %{server_name: server_name, node: node} = event) do
     state =
       state
       |> MingaEditor.Shell.Workflow.ensure_available()
@@ -1197,6 +1201,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     state =
       state
       |> disconnect_remote_conversations(event)
+      |> Discovery.disconnect(server_name)
       |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
     if active_remote_server?(state, server_name) and is_pid(Conversations.session(state)) do
@@ -1259,31 +1264,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     session = MingaEditor.State.Conversations.session(state)
     SessionEventWorkflow.session_unreachable(state, session, :unavailable)
   end
-
-  @spec discover_remote_sessions(node(), String.t()) :: [Remote.remote_session_entry()]
-  defp discover_remote_sessions(remote_node, server_name) do
-    case SessionClient.list_sessions(remote_node) do
-      {:ok, sessions} ->
-        Enum.map(sessions, fn %{session_id: session_id, pid: pid, details: details} ->
-          {session_id, pid, details}
-        end)
-
-      {:error, reason} ->
-        Minga.Log.warning(
-          :distribution,
-          "Failed to discover sessions on #{server_name}: #{inspect(reason)}"
-        )
-
-        []
-    end
-  end
-
-  @spec remote_connected_status(String.t(), non_neg_integer()) :: String.t()
-  defp remote_connected_status(server_name, 0),
-    do: "Connected to #{server_name} (no active sessions)"
-
-  defp remote_connected_status(server_name, count),
-    do: "Connected to #{server_name} (#{count} active sessions)"
 
   @spec active_remote_server?(EditorState.t(), String.t()) :: boolean()
   defp active_remote_server?(%EditorState{last_conversation: id} = state, server)

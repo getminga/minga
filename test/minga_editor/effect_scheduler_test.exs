@@ -800,6 +800,47 @@ defmodule MingaEditor.EffectSchedulerTest do
     finalize_once(scheduler, receive_candidate(scheduler, right.id, :completed))
   end
 
+  test "a full remote host cannot consume another host's allowance or local capacity" do
+    scheduler = start_scheduler(max_admitted: 1)
+    policy = Policy.latest_wins()
+
+    held =
+      for id <- 1..Minga.Distribution.Work.capacity() do
+        request =
+          EffectProbe.request(self(), id, {:remote, id}, policy) |> Request.remote(:held@remote)
+
+        assert {:ok, _, :running} = EffectScheduler.schedule(scheduler, request)
+        assert_receive {:effect_started, ^id, worker, _}
+        {request, worker}
+      end
+
+    denied =
+      EffectProbe.request(self(), :overflow, :overflow, policy) |> Request.remote(:held@remote)
+
+    assert {:error, :scheduler_full} = EffectScheduler.schedule(scheduler, denied)
+
+    healthy =
+      EffectProbe.request(self(), :healthy, :healthy, policy, {:return, :ok})
+      |> Request.remote(:healthy@remote)
+
+    local = EffectProbe.request(self(), :local, :local, policy, {:return, :ok})
+
+    for request <- [local, healthy] do
+      assert {:ok, _, :running} = EffectScheduler.schedule(scheduler, request)
+
+      assert {:error, :scheduler_full} =
+               EffectScheduler.schedule(scheduler, %{denied | resource: request.resource})
+
+      finalize_once(scheduler, receive_candidate(scheduler, request.id, :completed))
+    end
+
+    for {request, worker} <- held do
+      assert Process.alive?(worker)
+      send(worker, {:release_effect, request.effect.label})
+      finalize_once(scheduler, receive_candidate(scheduler, request.id, :completed))
+    end
+  end
+
   test "scheduler-wide capacity bounds concurrent resources" do
     scheduler = start_scheduler(max_admitted: 2)
     policy = Policy.fifo(0)

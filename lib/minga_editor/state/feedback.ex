@@ -33,6 +33,7 @@ defmodule MingaEditor.State.Feedback do
           required(:local_version) => String.t(),
           required(:active_tasks) => non_neg_integer(),
           required(:lagging?) => boolean(),
+          optional(:destination) => Minga.Distribution.ConnectionManager.destination(),
           optional(:install_kind) => :tarball | :package_manager,
           optional(:package_kind) => :desktop | :headless | nil,
           optional(:package_manager) => UpdateCheck.package_manager() | nil
@@ -307,6 +308,7 @@ defmodule MingaEditor.State.Feedback do
           active_tasks: active_tasks,
           lagging?: lagging_version?(remote_version, local_version)
         }
+        |> maybe_put(:destination, opts[:destination])
         |> maybe_put(:install_kind, install_kind)
         |> maybe_put(:package_kind, package_kind)
         |> maybe_put(:package_manager, package_manager)
@@ -366,6 +368,8 @@ defmodule MingaEditor.State.Feedback do
   def clear_remote_host_connection(%__MODULE__{} = feedback, server_name)
       when is_binary(server_name) do
     %{feedback | remote_versions: Map.delete(feedback.remote_versions, server_name)}
+    |> finish_remote_upgrade(server_name)
+    |> dismiss_notification(remote_version_drift_notification_id(server_name))
   end
 
   @doc "Upserts a version-drift notification at most once per `{host, remote_version, local_version}` pair."

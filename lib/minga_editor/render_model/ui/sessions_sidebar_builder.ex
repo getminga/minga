@@ -47,6 +47,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           optional(:remote_unattached?) => boolean(),
           optional(:remote_server) => String.t() | nil,
           optional(:remote_token) => String.t() | nil,
+          optional(:destination) => Minga.Distribution.ConnectionManager.destination() | nil,
           optional(:search_text) => String.t(),
           required(:state) => state_kind(),
           required(:session_id) => String.t() | nil,
@@ -253,6 +254,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     remote_entries =
       remote_sessions
+      |> Enum.reject(&Map.has_key?(&1, :status))
       |> Enum.reject(&MapSet.member?(live_session_ids, Map.get(&1, :session_id)))
       |> Enum.map(&remote_to_entry(&1, now))
 
@@ -334,7 +336,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     title = if sidebar.project_scope == :all, do: "All projects", else: project_name
     rows = Enum.map(idx.entries, &to_wire_row(&1, idx, selected_id, focused?))
     empty = build_empty(idx, sidebar)
-    banner = peek_banner(state, sidebar, idx)
+    banner = peek_banner(state, sidebar, idx) || remote_banner(remote_sessions)
 
     %StructuredList{
       surface_id: :extension_sidebar,
@@ -594,6 +596,25 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       %Control{kind: :toolbar, key: "A", label: archive_label, action_id: archive_action},
       %Control{kind: :toolbar, key: "⌃.", label: "Actions", action_id: "act_menu"}
     ]
+  end
+
+  defp remote_banner(entries) do
+    states = for %{status: phase, host: name} <- entries, do: {name, phase}
+
+    if states != [] do
+      text =
+        Enum.map_join(states, " · ", fn {name, phase} ->
+          case phase do
+            :pending -> "#{name}: checking…"
+            :empty -> "#{name}: no active sessions"
+            :unavailable -> "#{name}: unavailable"
+            :stale -> "#{name}: last known sessions"
+          end
+        end)
+
+      caution = Enum.any?(states, fn {_, phase} -> phase in [:stale, :unavailable] end)
+      %Banner{id: 1, tone: if(caution, do: :warning, else: :info), message: text}
+    end
   end
 
   @spec peek_banner(EditorState.t(), SessionsSidebar.t(), index()) :: Banner.t() | nil
@@ -1636,7 +1657,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
            pid: remote_pid,
            token: token,
            details: details
-         },
+         } = remote,
          now
        ) do
     {title, subtitle, state_kind, sort_at} =
@@ -1655,6 +1676,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       remote_unattached?: true,
       remote_server: server_name,
       remote_token: token,
+      destination: Map.get(remote, :destination),
       search_text: "#{server_name} #{session_id}",
       state: state_kind,
       session_id: session_id,

@@ -5,13 +5,14 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
 
   @derive {Inspect, except: [:capability, :reservation]}
   @enforce_keys [:pid, :id, :session, :capability]
-  defstruct [:reservation | @enforce_keys]
+  defstruct [:reservation, :destination | @enforce_keys]
 
   @type t :: %__MODULE__{
           pid: pid(),
           id: String.t(),
           session: pid(),
           capability: reference(),
+          destination: Minga.Distribution.Work.target() | nil,
           reservation: reference() | nil
         }
   @type operation ::

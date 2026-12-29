@@ -28,6 +28,11 @@ defmodule MingaEditor.State.Remote do
   @type t :: %__MODULE__{
           manager: GenServer.server(),
           manager_monitor: {pid(), reference()} | nil,
+          requests: %{reference() => {module(), term(), Minga.Distribution.Work.target() | nil}},
+          file_listing: map() | nil,
+          file_open: reference() | nil,
+          session_lists: map(),
+          effects: %{term() => {reference(), Minga.Distribution.Work.target()}},
           sessions: %{String.t() => [remote_session_entry()]},
           server_status: %{String.t() => remote_connection_status()},
           buffers: %{remote_file_key() => pid()},
@@ -41,6 +46,11 @@ defmodule MingaEditor.State.Remote do
 
   defstruct manager: Minga.Distribution.ConnectionManager,
             manager_monitor: nil,
+            requests: %{},
+            file_listing: nil,
+            file_open: nil,
+            session_lists: %{},
+            effects: %{},
             sessions: %{},
             server_status: %{},
             buffers: %{},
@@ -50,6 +60,18 @@ defmodule MingaEditor.State.Remote do
             pending_open: nil,
             terminal_wait: nil,
             withdrawing: %{}
+
+  @doc "Keeps continuations local to this Editor generation, never in the worker."
+  @spec track(t(), reference(), module(), term(), Minga.Distribution.Work.target() | nil) :: t()
+  def track(remote, ref, handler, context, target),
+    do: %{remote | requests: Map.put(remote.requests, ref, {handler, context, target})}
+
+  @spec take(t(), reference()) ::
+          {{module(), term(), Minga.Distribution.Work.target() | nil} | nil, t()}
+  def take(remote, ref) do
+    {request, requests} = Map.pop(remote.requests, ref)
+    {request, %{remote | requests: requests}}
+  end
 
   @doc "Keeps a broker candidate private until the destination check completes."
   @spec await_confirmation(t(), reference(), MingaEditor.Effect.Outcome.t()) :: t()

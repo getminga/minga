@@ -51,6 +51,13 @@ defmodule MingaEditor.EffectScheduler.Lane do
   def admit(%__MODULE__{policy: %Policy{mode: :fifo}} = lane, request, capacity?),
     do: admit_fifo(lane, request, capacity?)
 
+  def admit(
+        %__MODULE__{policy: %Policy{mode: :latest_wins}, running: running} = lane,
+        request,
+        false
+      )
+      when running.peer != request.peer, do: {{:error, :scheduler_full}, lane, []}
+
   def admit(%__MODULE__{policy: %Policy{mode: :latest_wins}} = lane, request, _capacity?) do
     old_requests = requests(lane)
 
@@ -160,7 +167,7 @@ defmodule MingaEditor.EffectScheduler.Lane do
       {true, _capacity?} ->
         older = :queue.get_r(lane.queue)
 
-        if older.handler == request.handler do
+        if older.handler == request.handler and older.peer == request.peer do
           request = Request.coalesce(older, request)
 
           queue = :queue.in(request, :queue.drop_r(lane.queue))

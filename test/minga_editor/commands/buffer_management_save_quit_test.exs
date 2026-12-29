@@ -201,6 +201,152 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     end
   end
 
+  for command <- ["wq", "wqa"] do
+    test "#{command}: a cancelled quit ignores a late remote acknowledgement and preserves newer edits",
+         %{tmp_dir: root} do
+      {ctx, buffer, path} = held_remote_buffer(root, :stop)
+      send_keys_sync(ctx, "iSent <Esc>")
+      send_ex_sync(ctx, unquote(command))
+      assert_receive {:held_file, worker, ^buffer}
+      assert File.read!(path) == "Sent before\n"
+      assert %QuitPrompt{saving: ref} = pending_quit(ctx)
+      assert is_reference(ref)
+      assert Buffer.dirty?(buffer)
+      send_keys_sync(ctx, "<Esc>0iNew <Esc>")
+      assert pending_quit(ctx) == nil
+      expected = Buffer.content(buffer)
+      assert expected == "New Sent before\n"
+      local_disk_save(ctx, root)
+      release_file(worker)
+      await_settled(ctx, buffer)
+      assert Buffer.content(buffer) == expected
+      assert Buffer.dirty?(buffer)
+      assert File.read!(path) == "Sent before\n"
+      refute_received {:shutdown, _}
+      assert Buffer.save(buffer) == :ok
+      assert File.read!(path) == expected
+      refute Buffer.dirty?(buffer)
+    end
+  end
+
+  for command <- ["wa", "wqa"] do
+    test "#{command}: local bytes reach disk first, and a lost remote acknowledgement never cleans or retries",
+         %{tmp_dir: root} do
+      {ctx, buffer, path} = held_remote_buffer(root, :stop)
+      :ok = Buffer.insert_text(buffer, "Sent ")
+      local = Path.join(root, "here.txt")
+      File.write!(local, "here")
+      :ok = MingaEditor.open_file(ctx.editor, local)
+      send_keys_sync(ctx, "iLocal <Esc>")
+      send_ex_sync(ctx, unquote(command))
+      assert_receive {:held_file, worker, ^buffer}
+      assert File.read!(local) == "Local here"
+      assert File.read!(path) == "Sent before\n"
+      assert Buffer.dirty?(buffer)
+      assert :ok = Buffer.insert_text(buffer, "new")
+      Process.exit(worker, :kill)
+      await_settled(ctx, buffer)
+      assert Buffer.dirty?(buffer)
+      assert BufferProcess.save_conflict_blocked?(buffer)
+      assert {:error, :file_changed} = Buffer.save(buffer)
+      assert File.read!(path) == "Sent before\n"
+      refute_received {:shutdown, _}
+    end
+  end
+
+  test "discard completes while the remote write waits, cancel leaves both buffers editable", %{
+    tmp_dir: root
+  } do
+    {ctx, buffer, path} = held_remote_buffer(root, :start)
+    send_keys_sync(ctx, "iRemote <Esc>:w<CR>")
+    assert_receive {:held_file, worker, ^buffer}
+    assert File.read!(path) == "before\n"
+    assert Buffer.content(buffer) == "Remote before\n"
+    send_keys_sync(ctx, "<Space>qq")
+    assert %QuitPrompt{unsaved: 1} = pending_quit(ctx)
+    send_keys_sync(ctx, "<Esc>")
+    local_disk_save(ctx, root)
+    send_keys_sync(ctx, "<Space>qqd")
+    assert_receive {:shutdown, 0}
+    assert Process.alive?(worker)
+    assert File.read!(path) == "before\n"
+    Process.exit(worker, :kill)
+  end
+
+  test "a remote reload waiting for metadata neither blocks local save and clean quit nor applies over an edit",
+       %{tmp_dir: root} do
+    {ctx, buffer, path} = held_remote_buffer(root, :stop)
+    File.write!(path, "outside")
+    reader = Task.async(fn -> Buffer.reload(buffer) end)
+    assert_receive {:held_file, worker, ^buffer}
+    assert Buffer.file_path(buffer) == path
+    assert Buffer.content(buffer) == "before\n"
+    local_disk_save(ctx, root)
+    send_keys_sync(ctx, "<Space>qq")
+    assert_receive {:shutdown, 0}
+    # The test shutdown callback leaves the editor alive. An edit before the reply must still win.
+    assert :ok = Buffer.insert_text(buffer, "new ")
+    release_file(worker)
+    assert {:error, :stale} = Task.await(reader, wait_timeout())
+    assert Buffer.content(buffer) == "new before\n"
+    assert Buffer.dirty?(buffer)
+  end
+
+  defp held_remote_buffer(root, stage) do
+    path = Path.join(root, "there.txt")
+    File.write!(path, "before\n")
+    buffer = start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}})
+    ctx = start_editor_with_buffer(buffer, project_root: root)
+    ref = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:minga, :remote, :file, stage],
+        &__MODULE__.hold_file/4,
+        {self(), buffer, ref}
+      )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+    {ctx, buffer, path}
+  end
+
+  @spec hold_file([atom()], map(), map(), {pid(), pid(), reference()}) :: :ok
+  def hold_file(_, _, %{buffer: buffer}, {test, buffer, id}) do
+    :ok = :telemetry.detach(id)
+    send(test, {:held_file, self(), buffer})
+
+    receive do
+      :release_file -> :ok
+    end
+  end
+
+  def hold_file(_, _, _, _), do: :ok
+
+  defp release_file(worker) do
+    assert Process.alive?(worker)
+    send(worker, :release_file)
+  end
+
+  defp await_settled(ctx, buffer) do
+    wait_until(
+      ctx,
+      fn state ->
+        Call.state(buffer).remote_io == nil and state.remote.requests == %{} and
+          state.session.pending_quit == nil
+      end, observe: [buffer], message: "expected the file result in both owners")
+  end
+
+  defp local_disk_save(ctx, root) do
+    path = Path.join(root, "local.txt")
+    File.write!(path, "local\n")
+    send_ex_sync(ctx, "e #{path}")
+    assert Buffer.file_path(active_buffer(ctx)) == path
+    send_keys_sync(ctx, "iSaved <Esc>:w<CR>")
+    assert File.read!(path) == "Saved local\n"
+    refute Buffer.dirty?(active_buffer(ctx))
+  end
+
   test "resolved :wqa waits for the held Reject then saves every dirty file before quitting",
        %{tmp_dir: root} do
     {ctx, buffer, path, other, other_path} = review_quit_buffers(root, :single)

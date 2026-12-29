@@ -22,11 +22,12 @@ defmodule MingaEditor.State.QuitPrompt do
           unsaved: non_neg_integer(),
           working: [String.t()],
           generation: pos_integer(),
+          saving: reference() | nil,
           unsaved_drafts: non_neg_integer()
         }
 
   @enforce_keys [:origin, :unsaved, :working, :generation]
-  defstruct [:origin, :unsaved, :working, :generation, unsaved_drafts: 0]
+  defstruct [:origin, :unsaved, :working, :generation, :saving, unsaved_drafts: 0]
 
   @choices [
     {:save, "Save all and quit", "s"},
@@ -66,6 +67,8 @@ defmodule MingaEditor.State.QuitPrompt do
   The question with what is at stake, for example "Quit Minga? 2 unsaved files · Minga is working on Fix the parser."
   """
   @spec question(t()) :: String.t()
+  def question(%__MODULE__{saving: ref}) when is_reference(ref), do: "Saving remote changes…"
+
   def question(%__MODULE__{
         origin: origin,
         unsaved: unsaved,
@@ -93,6 +96,9 @@ defmodule MingaEditor.State.QuitPrompt do
 
   @doc "The answers for the given prompt in the order they are offered: `{choice, label, key}`."
   @spec choices(t()) :: [{choice(), String.t(), String.t()}]
+  def choices(%__MODULE__{saving: ref}) when is_reference(ref),
+    do: [{:cancel, "Cancel quit", "esc"}]
+
   def choices(%__MODULE__{origin: :restart}), do: @restart_choices
   def choices(%__MODULE__{}), do: @choices
 
@@ -109,6 +115,9 @@ defmodule MingaEditor.State.QuitPrompt do
       nil -> {:error, :not_found}
     end
   end
+
+  @spec saving(origin(), reference()) :: t()
+  def saving(origin, ref), do: %{at_stake(origin, 1, []) | saving: ref}
 
   @doc "Maps a key pressed while the prompt shows to its answer."
   @spec key_choice(non_neg_integer()) :: {:ok, choice()} | :ignore

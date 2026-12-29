@@ -73,7 +73,16 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
       fetch_identity: fetch_identity(source, context)
     }
 
-    build_request(effect, source, callback_source)
+    request = build_request(effect, source, callback_source)
+
+    case context.picker_ui.context do
+      %{target: %{session: pid}} = origin
+      when is_pid(pid) and (node(pid) != node() or is_map_key(origin, :remote_revision)) ->
+        Request.remote(request, node(pid))
+
+      _ ->
+        request
+    end
   end
 
   def request(source, callback_source, {:page, _args, page} = input, revision) do

@@ -30,6 +30,10 @@ defmodule MingaEditor.Commands.RemoteCredentials do
         PickerUI.open(state, RemoteServerSource, %{
           intent: :send_credentials,
           nodes: Keyword.get_lazy(opts, :nodes, &ConnectionManager.connected_nodes/0),
+          destinations:
+            Keyword.get_lazy(opts, :destinations, fn ->
+              ConnectionManager.destinations(state.remote.manager)
+            end),
           transfer_opts: Keyword.get(opts, :transfer_opts, [])
         })
 
@@ -46,7 +50,7 @@ defmodule MingaEditor.Commands.RemoteCredentials do
       %{
         mode: :send,
         server_name: server_name,
-        transfer_opts: Keyword.get(opts, :transfer_opts, [])
+        transfer_opts: transfer_options(state, server_name, opts)
       }
       |> maybe_put(:candidates, Keyword.get(opts, :candidates))
 
@@ -68,6 +72,10 @@ defmodule MingaEditor.Commands.RemoteCredentials do
         PickerUI.open(state, RemoteServerSource, %{
           intent: :remove_credentials,
           nodes: Keyword.get_lazy(opts, :nodes, &ConnectionManager.connected_nodes/0),
+          destinations:
+            Keyword.get_lazy(opts, :destinations, fn ->
+              ConnectionManager.destinations(state.remote.manager)
+            end),
           transfer_opts: Keyword.get(opts, :transfer_opts, [])
         })
 
@@ -83,7 +91,7 @@ defmodule MingaEditor.Commands.RemoteCredentials do
     PickerUI.open(state, RemoteCredentialSource, %{
       mode: :remove,
       server_name: server_name,
-      transfer_opts: Keyword.get(opts, :transfer_opts, [])
+      transfer_opts: transfer_options(state, server_name, opts)
     })
   end
 
@@ -96,6 +104,19 @@ defmodule MingaEditor.Commands.RemoteCredentials do
     requires_buffer: false,
     execute: &open_remove/1
   )
+
+  defp transfer_options(state, name, opts) do
+    rows =
+      Keyword.get_lazy(opts, :destinations, fn ->
+        ConnectionManager.destinations(state.remote.manager)
+      end)
+
+    Keyword.put_new(
+      Keyword.get(opts, :transfer_opts, []),
+      :destination,
+      Enum.find(rows, &(&1.name == name))
+    )
+  end
 
   @spec resolve_target_server(state(), keyword()) ::
           {:ok, String.t()} | :lookup | :pick | {:error, String.t()}
@@ -167,7 +188,9 @@ defmodule MingaEditor.Commands.RemoteCredentials do
   @spec loaded(state(), :send | :remove, keyword(), term()) :: state()
   def loaded(state, mode, opts, {:ok, rows}) do
     nodes = Enum.map(rows, &{&1.name, &1.node, &1.status})
-    opts = Keyword.merge(opts, servers: Enum.map(rows, & &1.name), nodes: nodes)
+
+    opts =
+      Keyword.merge(opts, servers: Enum.map(rows, & &1.name), nodes: nodes, destinations: rows)
 
     case mode do
       :send -> open_send(state, opts)

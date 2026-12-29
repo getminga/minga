@@ -484,7 +484,11 @@ defmodule MingaEditor.Handlers.Notifications do
              %{
                id: "upgrade_remote",
                label: "Upgrade #{server_name}",
-               dispatch: {:command, {:remote_upgrade, server_name}}
+               dispatch:
+                 {:command,
+                  {:remote_upgrade,
+                   {server_name,
+                    get_in(state.feedback.remote_versions, [server_name, :destination])}}}
              }
            ]}
       end

@@ -701,6 +701,22 @@ exits = [
 ]
 
 [[scenario]]
+id = "start.quit.remote_save"
+journey = "start"
+title = "Saving remote changes before quitting"
+surfaces = ["minibuffer"]
+states = ["pending"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+reached_by = "Save all and quit with an unsaved remote file."
+exits = [
+  { key = "esc", click = "Cancel quit", to = "edit.plain" },
+]
+notes = "Cancel stops the quit, not a write that the server may already have received."
+
+[[scenario]]
 id = "start.quit.confirm"
 journey = "start"
 title = "Quit with unsaved files or Minga working: confirm"
@@ -2956,6 +2972,142 @@ exits = [
   { key = "k", click = "previous row", to = "minga.session_resume" },
   { key = "↩", click = "right-click the row › Open session", to = "minga.conversation" },
   { key = "esc", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.pending"
+journey = "minga"
+title = "Remote sessions: checking"
+surfaces = ["sessions_sidebar"]
+states = ["pending"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is checking."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.ready"
+journey = "minga"
+title = "Remote sessions: empty result"
+surfaces = ["sessions_sidebar"]
+states = ["ready"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is reporting no matches."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.unavailable"
+journey = "minga"
+title = "Remote sessions: unavailable"
+surfaces = ["sessions_sidebar"]
+states = ["unavailable"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is unavailable."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_sessions.stale"
+journey = "minga"
+title = "Remote sessions: last known"
+surfaces = ["sessions_sidebar"]
+states = ["stale"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = false
+list = true
+empty_state = "minga.remote_sessions.ready"
+reached_by = "SPC a l shows remote sessions beside local work while the host is showing its previous results."
+exits = [
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.pending"
+journey = "minga"
+title = "Remote files: checking"
+surfaces = ["picker"]
+states = ["pending"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is checking."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.ready"
+journey = "minga"
+title = "Remote files: empty result"
+surfaces = ["picker"]
+states = ["ready"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is reporting no matches."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.unavailable"
+journey = "minga"
+title = "Remote files: unavailable"
+surfaces = ["picker"]
+states = ["unavailable"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is unavailable."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.remote_files.stale"
+journey = "minga"
+title = "Remote files: last known"
+surfaces = ["picker"]
+states = ["stale"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Remote_Operation_States.dc.html" }
+transient = true
+list = true
+empty_state = "minga.remote_files.ready"
+reached_by = "SPC f o opens a remote file search while the host is showing its previous results."
+exits = [
+  { key = "esc", click = "click outside", to = "edit.plain" },
 ]
 
 [[scenario]]

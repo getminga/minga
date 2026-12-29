@@ -1,0 +1,174 @@
+defmodule Minga.Distribution.Work do
+  @moduledoc """
+  No-queue execution budget for remote I/O outside the Editor effect scheduler.
+
+  Only admission and retirement run here. The owner sends its payload directly to
+  the admitted worker. Its reply alias is also the owner's worker monitor: exactly
+  one reply or failure wins, even on timeout, cancellation or supervisor restart.
+  """
+  use GenServer
+
+  alias Minga.Distribution.ConnectionManager
+
+  @type target :: ConnectionManager.destination() | node()
+  @type job :: %{
+          peer: node(),
+          target: target(),
+          key: term(),
+          owner: reference(),
+          manager: reference() | nil,
+          timer: reference(),
+          failure: {pid(), term()} | nil
+        }
+  @type state :: %{pid() => job()}
+
+  @spec capacity() :: pos_integer()
+  def capacity, do: Application.get_env(:minga, :remote_work_per_host, 8)
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  @spec start(target(), term(), (-> term()), keyword()) :: {:ok, reference()} | {:error, atom()}
+  def start(target, tag, work, opts \\ []) do
+    with {:ok, pid} <- admit(target, opts) do
+      ref =
+        :erlang.monitor(:process, pid, [{:alias, :reply_demonitor}, {:tag, {:remote_failed, tag}}])
+
+      send(pid, {:run, ref, tag, work})
+      {:ok, ref}
+    end
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  @doc "For callers with their own monitor or an existing correlated failure message."
+  @spec child(target(), (-> term()), keyword()) :: {:ok, pid()} | {:error, atom()}
+  def child(target, work, opts \\ []) do
+    with {:ok, pid} <- admit(target, opts) do
+      send(pid, {:run, nil, nil, work})
+      {:ok, pid}
+    end
+  end
+
+  defp admit(target, opts) do
+    key = Keyword.get_lazy(opts, :key, &make_ref/0)
+    timeout = Keyword.get(opts, :timeout, 17_000)
+    failure = if opts[:failure], do: {self(), opts[:failure]}
+    GenServer.call(__MODULE__, {:admit, target, key, timeout, failure, opts[:cleanup] == true})
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  @doc "Waits on a bounded operation from an isolated caller, never an input or metadata owner."
+  @spec run(target(), (-> term()), keyword()) :: term()
+  def run(target, work, opts \\ []) do
+    with {:ok, ref} <- start(target, :call, work, opts) do
+      receive do
+        {:remote_result, ^ref, :call, result} -> result
+        {{:remote_failed, :call}, ^ref, :process, _, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @spec retire(ConnectionManager.destination()) :: :ok
+  def retire(row), do: GenServer.cast(__MODULE__, {:retire, row})
+
+  @spec current?(target()) :: boolean()
+  def current?(%{} = row), do: ConnectionManager.offered?(row)
+  def current?(peer), do: peer == node() or peer in Node.list(:connected)
+
+  @impl true
+  def init(nil) do
+    Process.flag(:trap_exit, true)
+    {:ok, %{}}
+  end
+
+  @impl true
+  def handle_call({:admit, target, key, timeout, failure, cleanup}, {caller, _}, jobs) do
+    owner = if cleanup, do: self(), else: caller
+    peer = if is_map(target), do: target.node, else: target
+
+    cond do
+      Enum.any?(jobs, fn {_, job} -> job.peer == peer and job.key == key end) ->
+        {:reply, {:error, :busy}, jobs}
+
+      Enum.count(jobs, fn {_, job} -> job.peer == peer end) >= capacity() ->
+        {:reply, {:error, :remote_busy}, jobs}
+
+      true ->
+        coordinator = self()
+        pid = spawn_link(fn -> execute(target, coordinator) end)
+        timer = Process.send_after(self(), {:timeout, pid}, timeout)
+        manager = if is_map(target), do: Process.monitor(target.owner)
+
+        job = %{
+          peer: peer,
+          key: key,
+          target: target,
+          timer: timer,
+          owner: Process.monitor(owner),
+          manager: manager,
+          failure: failure
+        }
+
+        {:reply, {:ok, pid}, Map.put(jobs, pid, job)}
+    end
+  end
+
+  def handle_call(:completed, {pid, _}, jobs) do
+    Process.unlink(pid)
+    {:reply, :ok, release(jobs, pid)}
+  end
+
+  @impl true
+  def handle_cast({:retire, row}, jobs) do
+    for {pid, %{target: ^row}} <- jobs, do: Process.exit(pid, :disconnected)
+    {:noreply, jobs}
+  end
+
+  @impl true
+  def handle_info({:timeout, pid}, jobs) do
+    if Map.has_key?(jobs, pid), do: Process.exit(pid, :kill)
+    {:noreply, jobs}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, jobs) do
+    for {pid, job} <- jobs, ref in [job.manager, job.owner], do: Process.exit(pid, :kill)
+    {:noreply, jobs}
+  end
+
+  def handle_info({:EXIT, pid, _}, jobs) do
+    case jobs do
+      %{^pid => %{failure: failure}} ->
+        if failure do
+          {owner, message} = failure
+          send(owner, message)
+        end
+
+        {:noreply, release(jobs, pid)}
+
+      _ ->
+        {:noreply, jobs}
+    end
+  end
+
+  defp release(jobs, pid) do
+    {job, jobs} = Map.pop!(jobs, pid)
+    Process.cancel_timer(job.timer)
+    Process.demonitor(job.owner, [:flush])
+    if job.manager, do: Process.demonitor(job.manager, [:flush])
+    jobs
+  end
+
+  defp execute(target, coordinator) do
+    Process.flag(:sensitive, true)
+
+    receive do
+      {:run, ref, tag, work} ->
+        unless current?(target), do: exit(:disconnected)
+        result = work.()
+        :ok = GenServer.call(coordinator, :completed)
+        if ref, do: send(ref, {:remote_result, ref, tag, result})
+    end
+  end
+end

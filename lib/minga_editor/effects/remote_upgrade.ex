@@ -17,11 +17,12 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
   alias MingaEditor.State.Feedback
 
   @enforce_keys [:server_name]
-  defstruct [:server_name, auto?: false, bootstrap: Bootstrap]
+  defstruct [:server_name, :destination, auto?: false, bootstrap: Bootstrap]
 
   @type t :: %__MODULE__{
           server_name: String.t(),
           auto?: boolean(),
+          destination: Minga.Distribution.ConnectionManager.destination() | nil,
           bootstrap: module()
         }
 
@@ -33,13 +34,18 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
     auto? = Keyword.get(opts, :auto?, false)
     bootstrap = Keyword.get(opts, :bootstrap, Bootstrap)
 
+    row =
+      Keyword.get_lazy(opts, :destination, fn ->
+        Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager)
+      end)
+
     if Feedback.remote_upgrade_in_flight?(state.feedback, server_name) do
       if auto?,
         do: state,
         else: NoticeWorkflow.publish(state, "Upgrade already in progress for #{server_name}")
     else
       %{state | feedback: Feedback.mark_remote_upgrade_in_flight(state.feedback, server_name)}
-      |> dispatch_request(server_name, auto?, bootstrap)
+      |> dispatch_request(server_name, auto?, bootstrap, row)
       |> HostsDrawerWorkflow.refresh_if_shown()
     end
   end
@@ -50,41 +56,54 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
     auto? = Keyword.get(opts, :auto?, false)
     bootstrap = Keyword.get(opts, :bootstrap, Bootstrap)
 
+    row =
+      Keyword.get_lazy(opts, :destination, fn ->
+        Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager)
+      end)
+
     state
-    |> dispatch_request(server_name, auto?, bootstrap)
+    |> dispatch_request(server_name, auto?, bootstrap, row)
     |> HostsDrawerWorkflow.refresh_if_shown()
   end
 
-  @spec dispatch_request(EditorState.t(), String.t(), boolean(), module()) :: EditorState.t()
-  defp dispatch_request(%EditorState{effect_scheduler: nil} = state, server_name, _auto?, _mod) do
-    %{state | feedback: Feedback.finish_remote_upgrade(state.feedback, server_name)}
-  end
+  defp dispatch_request(state, server_name, auto?, bootstrap, row) do
+    with %{name: ^server_name, status: :connected} <- row,
+         true <- Minga.Distribution.ConnectionManager.offered?(row),
+         request =
+           Request.new(
+             %__MODULE__{
+               server_name: server_name,
+               auto?: auto?,
+               bootstrap: bootstrap,
+               destination: row
+             },
+             {:remote_upgrade, server_name},
+             Policy.fifo(0), timeout_ms: @request_timeout_ms)
+           |> Request.remote(row.node),
+         {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
+      state = MingaEditor.Remote.Operation.track_effect(state, request, row)
 
-  defp dispatch_request(%EditorState{} = state, server_name, auto?, bootstrap) do
-    request =
-      Request.new(
-        %__MODULE__{server_name: server_name, auto?: auto?, bootstrap: bootstrap},
-        {:remote_upgrade, server_name},
-        Policy.latest_wins(),
-        timeout_ms: @request_timeout_ms
-      )
-
-    _admitted = EffectScheduler.schedule(state.effect_scheduler, request)
-
-    if auto? do
-      state
+      if auto?,
+        do: state,
+        else: NoticeWorkflow.publish(state, "Upgrading remote host #{server_name}...")
     else
-      NoticeWorkflow.publish(state, "Upgrading remote host #{server_name}...")
+      _ -> unavailable(state, server_name)
     end
   catch
-    :exit, _reason ->
-      %{state | feedback: Feedback.finish_remote_upgrade(state.feedback, server_name)}
+    :exit, _ -> unavailable(state, server_name)
+  end
+
+  defp unavailable(state, name) do
+    %{state | feedback: Feedback.finish_remote_upgrade(state.feedback, name)}
+    |> NoticeWorkflow.publish_failure("Upgrade unavailable. Check the connection to #{name}.")
   end
 
   @impl true
   @spec run(t()) :: {:ok, map()} | {:error, term()}
-  def run(%__MODULE__{server_name: server_name, bootstrap: bootstrap}) do
-    bootstrap.upgrade(server_name, [])
+  def run(%__MODULE__{server_name: server_name, bootstrap: bootstrap, destination: row}) do
+    if row && Minga.Distribution.ConnectionManager.offered?(row),
+      do: bootstrap.upgrade(server_name, destination: row),
+      else: {:error, :disconnected}
   end
 
   @impl true
@@ -96,7 +115,11 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
           value: value
         } = outcome
       ) do
-    {HostDrift.apply_upgrade_result(state, server_name, auto?, value), outcome}
+    MingaEditor.Remote.Operation.finish_effect(
+      state,
+      outcome,
+      &HostDrift.apply_upgrade_result(&1, server_name, auto?, value)
+    )
   end
 
   @impl true

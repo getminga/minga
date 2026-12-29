@@ -307,7 +307,32 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
   end
 
   test "upgrade_host marks a connected tarball host as upgrading and refreshes the drawer in place" do
-    ctx = start_editor("hello")
+    alias Minga.Distribution.ConnectionManager
+
+    entry = %{
+      name: "basement",
+      node: :"minga_server@100.64.0.12",
+      cookie: :abcdefghijklmnopqrstuvwxyz123456
+    }
+
+    registry = :"upgrade_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [entry],
+         events_registry: registry,
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end}
+      )
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [offer]}}
+    ConnectionManager.connect(offer, :dial, manager)
+    assert_receive {:remote_hosts, :dial, {:connected, _}}
+    ctx = start_editor("hello", connection_manager: manager)
 
     connected =
       List.keyreplace(

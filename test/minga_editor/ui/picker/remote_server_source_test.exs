@@ -130,6 +130,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
     effect = %RemoteStatusCheck{server_name: "studio", remote_node: :old@lan}
     request = Request.new(effect, {:remote_status_check, "studio"}, Policy.latest_wins())
     initial = Call.state(start_editor("hello").editor)
+    initial = MingaEditor.Remote.Operation.track_effect(initial, request, node())
     {probed, _} = RemoteStatusCheck.apply(initial, Outcome.completed(request, status))
 
     state =
@@ -177,7 +178,30 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
     ctx = start_editor("hello")
     state = Call.state(ctx.editor)
 
-    item = %Item{id: {:remote, "dev-gpu"}, label: "dev-gpu", meta: %{status: :connected}}
+    alias Minga.Distribution.ConnectionManager
+    entry = %{name: "dev-gpu", node: :gpu@remote, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [entry],
+         events_registry: ctx.events_registry,
+         connect_fun: fn _ -> true end,
+         set_cookie_fun: fn _, _ -> true end}
+      )
+
+    ConnectionManager.lookup(:list, manager)
+    assert_receive {:remote_hosts, :list, {:ok, [offer]}}
+    ConnectionManager.connect(offer, :dial, manager)
+    assert_receive {:remote_hosts, :dial, {:connected, destination}}
+
+    item = %Item{
+      id: {:remote, "dev-gpu"},
+      label: "dev-gpu",
+      meta: %{status: :connected, destination: destination}
+    }
+
     # Disable scheduler so schedule marks in-flight or degrades cleanly without network.
     no_sched = %{state | effect_scheduler: nil}
     after_no_sched = RemoteServerSource.on_action(:upgrade, item, no_sched)

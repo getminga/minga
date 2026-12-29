@@ -901,17 +901,22 @@ defmodule MingaEditor do
     {:reply, {:error, :no_buffer}, state}
   end
 
-  def handle_call(:api_save, _from, %{workspace: %{buffers: %{active: buf}}} = state) do
-    if InFileReview.rejecting_buffer?(state, buf) do
-      {:reply, {:error, :review_in_progress}, state}
-    else
-      result = Buffer.save(buf)
+  def handle_call(:api_save, from, %{workspace: %{buffers: %{active: buf}}} = state) do
+    cond do
+      InFileReview.rejecting_buffer?(state, buf) ->
+        {:reply, {:error, :review_in_progress}, state}
 
-      if result == :ok do
-        Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
-      end
+      Buffer.storage(buf) != :local ->
+        {:noreply, Commands.BufferManagement.request_remote(state, buf, :save, {:api, from})}
 
-      {:reply, result, Renderer.render_or_async(state)}
+      true ->
+        result = Buffer.save(buf)
+
+        if result == :ok do
+          Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
+        end
+
+        {:reply, result, Renderer.render_or_async(state)}
     end
   end
 
@@ -920,9 +925,11 @@ defmodule MingaEditor do
     {:noreply, next}
   end
 
-  def handle_call(:terminal_detach, _from, state) do
-    {reply, next} = MingaEditor.Commands.AgentSession.detach_terminal(state)
-    {:reply, reply, Renderer.render_or_async(next)}
+  def handle_call(:terminal_detach, from, state) do
+    case MingaEditor.Commands.AgentSession.detach_terminal(state, from) do
+      {:pending, next} -> {:noreply, next}
+      {reply, next} -> {:reply, reply, Renderer.render_or_async(next)}
+    end
   end
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
@@ -1913,6 +1920,17 @@ defmodule MingaEditor do
 
   def handle_info({:remote_manager_down, ref, :process, pid, _reason}, state) do
     {:noreply, state |> Commands.RemoteHosts.owner_down(pid, ref) |> Renderer.render_or_async()}
+  end
+
+  def handle_info({:remote_result, ref, tag, result}, state) when tag in [:editor, :buffer] do
+    next = MingaEditor.Remote.Operation.complete(state, ref, result)
+    {:noreply, Renderer.render_or_async(next)}
+  end
+
+  def handle_info({{:remote_failed, tag}, ref, :process, _, _}, state)
+      when tag in [:editor, :buffer] do
+    reason = if tag == :buffer, do: :buffer_closed, else: :remote_unavailable
+    handle_info({:remote_result, ref, tag, {:error, reason}}, state)
   end
 
   def handle_info({:remote_hosts, tag, result}, state) do

@@ -461,6 +461,16 @@ defmodule MingaEditor.Agent.TaskWorkflow do
           EditorState.t()
   def answer_presented(%EditorState{} = state, session, target, decision) do
     case Tasks.approval(state.agent_connection.tasks, session) do
+      %PendingApproval{approval: %PublicApproval{target: ^target}} when node(session) != node() ->
+        AgentSession.answer_remote(
+          state,
+          session,
+          target,
+          decision,
+          __MODULE__,
+          {session, target}
+        )
+
       %PendingApproval{approval: %PublicApproval{target: ^target}} ->
         state
         |> AgentSession.respond_to_approval_pid(session, target, decision)
@@ -468,6 +478,17 @@ defmodule MingaEditor.Agent.TaskWorkflow do
 
       _changed ->
         NoticeWorkflow.publish(state, @already_answered)
+    end
+  end
+
+  @spec remote_result(EditorState.t(), term(), term()) :: EditorState.t()
+  def remote_result(state, {session, target}, result) do
+    case Tasks.approval(state.agent_connection.tasks, session) do
+      %PendingApproval{approval: %PublicApproval{target: ^target}} ->
+        answered(result, state, session, target)
+
+      _ ->
+        state
     end
   end
 

@@ -21,6 +21,8 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
   alias MingaEditor.Shell.Workflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Remote
+  alias MingaEditor.Remote.Operation
+  @behaviour Operation
 
   @typep reload_notice ::
            {:info, String.t()} | {:warning, String.t()} | {:error, String.t()}
@@ -50,151 +52,85 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
           {EditorState.t(), [reload_notice()]}
   defp reload_remote_buffer_if_open(state, %FileChange{after_content: :absent}), do: {state, []}
 
-  defp reload_remote_buffer_if_open(state, %FileChange{path: path, after_content: after_content}) do
-    case current_remote_target(state) do
-      {:ok, server_name, remote_node} ->
-        reload_remote_buffer(
-          state,
-          server_name,
-          normalize_remote_path(remote_node, path),
-          after_content
-        )
+  defp reload_remote_buffer_if_open(state, %FileChange{path: path, after_content: bytes}) do
+    session = MingaEditor.State.Conversations.session(state)
+    source = if is_pid(session) and node(session) != node(), do: node(session)
 
-      :error ->
-        reload_tracked_remote_buffers(state, path, after_content)
-    end
-  end
-
-  @spec current_remote_target(EditorState.t()) :: {:ok, String.t(), node()} | :error
-  defp current_remote_target(state) do
-    case MingaEditor.State.Conversations.session(state) do
-      pid when is_pid(pid) and node(pid) != node() -> remote_target(node(pid))
-      _session -> :error
-    end
-  end
-
-  @spec remote_target(node()) :: {:ok, String.t(), node()} | :error
-  defp remote_target(remote_node) do
-    case ConnectionManager.server_name_for_node(remote_node) do
-      {:ok, server_name} -> {:ok, server_name, remote_node}
-      {:error, :not_found} -> :error
-    end
-  end
-
-  @spec normalize_remote_path(node(), String.t()) :: String.t()
-  defp normalize_remote_path(remote_node, path) do
-    :erpc.call(remote_node, Path, :expand, [path], 5_000)
-  catch
-    :exit, _reason -> path
-    :error, {:erpc, _reason} -> path
-  end
-
-  @spec reload_tracked_remote_buffers(EditorState.t(), String.t(), String.t()) ::
-          {EditorState.t(), [reload_notice()]}
-  defp reload_tracked_remote_buffers(state, path, after_content) do
     state.remote
-    |> matching_remote_buffers(path)
-    |> Enum.reduce({state, []}, fn {_server_name, remote_path, pid}, {current_state, notices} ->
-      {current_state, new_notices} =
-        reload_remote_buffer_content(current_state, pid, remote_path, after_content)
+    |> Remote.all_buffers()
+    |> Enum.group_by(&elem(&1, 0))
+    |> Enum.reduce({state, []}, fn {server, files}, {current, notices} ->
+      case ConnectionManager.connected(server, state.remote.manager) do
+        %{node: peer} = row when is_nil(source) or peer == source ->
+          apply_change(current, row, files, path, bytes, notices)
 
-      {current_state, new_notices ++ notices}
+        nil when is_nil(source) ->
+          apply_change(current, node(), files, path, bytes, notices)
+
+        _ ->
+          {current, notices}
+      end
     end)
   end
 
-  @spec matching_remote_buffers(Remote.t(), String.t()) :: [{String.t(), String.t(), pid()}]
-  defp matching_remote_buffers(remote, path) do
-    {direct_matches, fallback_candidates} =
-      remote
-      |> Remote.all_buffers()
-      |> Enum.split_with(fn {_server_name, remote_path, _pid} -> remote_path == path end)
+  defp apply_change(state, target, files, path, bytes, notices) do
+    if Path.type(path) == :absolute or is_atom(target) do
+      normalized = Path.expand(path)
 
-    fallback_matches =
-      fallback_candidates
-      |> Enum.group_by(fn {server_name, _remote_path, _pid} -> server_name end)
-      |> Enum.flat_map(fn {server_name, buffers} ->
-        normalized_path = normalize_remote_path_for_server(server_name, path, buffers)
+      candidates =
+        for {server, ^normalized, buf} <- files, do: {server, buf, Buffer.file_sync_revision(buf)}
 
-        Enum.filter(buffers, fn {_server_name, remote_path, _pid} ->
-          remote_path == normalized_path
+      apply_post_image(state, target, candidates, normalized, bytes, notices)
+    else
+      candidates =
+        for {server, _, buf} <- files, do: {server, buf, Buffer.file_sync_revision(buf)}
+
+      next =
+        Operation.start(state, target, __MODULE__, {target, candidates, bytes}, fn ->
+          :erpc.call(target.node, Path, :expand, [path], 5_000)
         end)
-      end)
 
-    direct_matches ++ fallback_matches
-  end
-
-  @spec normalize_remote_path_for_server(String.t(), String.t(), [{String.t(), String.t(), pid()}]) ::
-          String.t()
-  defp normalize_remote_path_for_server(server_name, path, buffers) do
-    case remote_node_for_server(server_name, buffers) do
-      {:ok, remote_node} -> normalize_remote_path(remote_node, path)
-      :error -> path
-    end
-  end
-
-  @spec remote_node_for_server(String.t(), [{String.t(), String.t(), pid()}]) ::
-          {:ok, node()} | :error
-  defp remote_node_for_server(server_name, buffers) do
-    case ConnectionManager.node_for_server(server_name) do
-      {:ok, remote_node} -> {:ok, remote_node}
-      {:error, _reason} -> remote_node_from_buffers(buffers)
+      {next, notices}
     end
   catch
-    :exit, _reason -> remote_node_from_buffers(buffers)
+    :exit, _ -> {state, [{:error, "Failed to reload remote file #{path}"} | notices]}
   end
 
-  @spec remote_node_from_buffers([{String.t(), String.t(), pid()}]) :: {:ok, node()} | :error
-  defp remote_node_from_buffers([{_server_name, _remote_path, pid} | _rest]) do
-    case Buffer.storage(pid) do
-      {:remote, remote_node, _base_path} -> {:ok, remote_node}
-      _storage -> :error
-    end
+  @impl true
+  @spec remote_result(EditorState.t(), term(), term()) :: EditorState.t()
+  def remote_result(state, {target, candidates, bytes}, path) when is_binary(path) do
+    {next, notices} = apply_post_image(state, target, candidates, path, bytes, [])
+    log_reload_notices(next, notices)
+  end
+
+  def remote_result(state, _, _), do: state
+
+  defp apply_post_image(state, target, candidates, path, bytes, notices) do
+    Enum.reduce(candidates, {state, notices}, fn {server, buf, snapshot}, {current, notices} ->
+      if Remote.buffer(current.remote, server, path) == buf do
+        case Minga.Buffer.Process.accept_remote_content(buf, snapshot, target, bytes) do
+          :ok ->
+            {current, [{:info, "Agent updated #{Path.basename(path)}"} | notices]}
+
+          :stale ->
+            {current, notices}
+
+          :dirty ->
+            next =
+              MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+                current,
+                "Agent modified this file. Review agent changes or keep editing. Save will check for conflicts."
+              )
+
+            {next,
+             [{:warning, "Agent modified dirty remote file #{Path.basename(path)}"} | notices]}
+        end
+      else
+        {current, notices}
+      end
+    end)
   catch
-    :exit, _reason -> :error
-  end
-
-  defp remote_node_from_buffers([]), do: :error
-
-  @spec reload_remote_buffer(EditorState.t(), String.t(), String.t(), String.t()) ::
-          {EditorState.t(), [reload_notice()]}
-  defp reload_remote_buffer(state, server_name, path, after_content) do
-    case Remote.buffer(state.remote, server_name, path) do
-      pid when is_pid(pid) -> reload_remote_buffer_content(state, pid, path, after_content)
-      _missing -> {state, []}
-    end
-  end
-
-  @spec reload_remote_buffer_content(EditorState.t(), pid(), String.t(), String.t()) ::
-          {EditorState.t(), [reload_notice()]}
-  defp reload_remote_buffer_content(state, pid, path, after_content) do
-    reload_remote_buffer_content(Buffer.dirty?(pid), state, pid, path, after_content)
-  catch
-    :exit, reason ->
-      {state, [{:error, "Failed to reload remote file #{path}: #{inspect(reason)}"}]}
-  end
-
-  @spec reload_remote_buffer_content(
-          boolean(),
-          EditorState.t(),
-          pid(),
-          String.t(),
-          String.t()
-        ) :: {EditorState.t(), [reload_notice()]}
-  defp reload_remote_buffer_content(true, state, _pid, path, _after_content) do
-    # Remote retains the buffer identity and the timeline records the post-image below.
-    # Leave the dirty human buffer intact until an explicit review or save.
-    state =
-      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-        state,
-        "Agent modified this file. Review agent changes or keep editing. Save will check for conflicts."
-      )
-
-    {state, [{:warning, "Agent modified dirty remote file #{Path.basename(path)}"}]}
-  end
-
-  defp reload_remote_buffer_content(false, state, pid, path, after_content) do
-    Buffer.accept_saved_content(pid, after_content)
-    {state, [{:info, "Agent updated #{Path.basename(path)}"}]}
+    :exit, _ -> {state, [{:error, "Failed to reload remote file #{path}"} | notices]}
   end
 
   @spec log_reload_notices(EditorState.t(), [reload_notice()]) :: EditorState.t()

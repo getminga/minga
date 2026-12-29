@@ -13,7 +13,6 @@ defmodule MingaEditor.Agent.TurnRequest do
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.Commands.Agent, as: AgentCommands
-  alias MingaEditor.EffectScheduler
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -229,12 +228,12 @@ defmodule MingaEditor.Agent.TurnRequest do
 
   defp start(%EditorState{effect_scheduler: nil}, _token, _session, _work), do: :error
 
-  defp start(%EditorState{effect_scheduler: scheduler} = state, token, session, work) do
+  defp start(%EditorState{} = state, token, session, work) do
     editor = self()
 
     driver = SessionClient.driver(state, session)
 
-    case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), fn ->
+    case Minga.Distribution.Work.child(SessionClient.target(driver, session), fn ->
            send(editor, {:turn_request_result, token, ask_remote(session, work, driver)})
          end) do
       {:ok, worker} -> {:ok, {:worker, worker, Process.monitor(worker)}}

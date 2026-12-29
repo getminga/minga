@@ -59,6 +59,7 @@ defmodule Minga.Buffer.Process do
   alias Minga.Buffer.Persistence.Backing
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Buffer.Provenance
+  alias Minga.Buffer.RemoteIO
   alias Minga.Buffer.State.LocalPersistence
   alias Minga.Buffer.State.Leases
   alias Minga.Buffer.State.MingaWaits
@@ -1012,6 +1013,31 @@ defmodule Minga.Buffer.Process do
   end
 
   @file_io_call_timeout 30_000
+
+  @spec accept_remote_content(
+          pid(),
+          TextSnapshot.identity(),
+          Minga.Distribution.Work.target(),
+          binary()
+        ) :: :ok | :stale | :dirty
+  def accept_remote_content(buffer, snapshot, target, bytes),
+    do: GenServer.call(buffer, {:accept_remote_content, snapshot, target, bytes})
+
+  @spec remote_destination(pid()) :: Minga.Distribution.ConnectionManager.destination() | nil
+  def remote_destination(buffer), do: GenServer.call(buffer, :remote_destination)
+
+  @doc "Requests remote I/O without waiting for it. A reply or a buffer DOWN consumes the alias."
+  @spec request_remote(pid(), term()) :: reference()
+  def request_remote(buffer, request) do
+    ref =
+      :erlang.monitor(:process, buffer, [
+        {:alias, :reply_demonitor},
+        {:tag, {:remote_failed, :buffer}}
+      ])
+
+    GenServer.cast(buffer, {:request_remote, ref, request})
+    ref
+  end
 
   # The change log and its consumers keep a described edit's inserted text. Past this size a change resets them:
   # a full resync then costs less than following an edit that replaces most of a large file.
@@ -2854,7 +2880,12 @@ defmodule Minga.Buffer.Process do
     initial_content = Keyword.get(opts, :content, "")
     allow_missing? = Keyword.get(opts, :allow_missing, true)
 
-    case Persistence.load_content(storage, path, initial_content, allow_missing?) do
+    load =
+      Keyword.get_lazy(opts, :remote_load, fn ->
+        Persistence.load_content(storage, path, initial_content, allow_missing?)
+      end)
+
+    case load do
       {:ok, text, {mtime, size}, backing} ->
         filetype =
           case Keyword.get(opts, :filetype) do
@@ -2890,6 +2921,7 @@ defmodule Minga.Buffer.Process do
           filetype: filetype,
           options_server: options_server,
           storage: storage,
+          remote_destination: opts[:remote_destination],
           local_persistence: LocalPersistence.new(opts, SystemFileSystem),
           buffer_type: buffer_type,
           keep_observer: Keyword.get(opts, :keep_observer, &GitEvidence.capture/2),
@@ -2938,6 +2970,9 @@ defmodule Minga.Buffer.Process do
           | {:reply, term(), state(),
              {:continue, :retry_minga_waits | :close_unheld_minga_buffer}}
           | {:noreply, state()}
+  def handle_call({:open, _} = request, from, %{storage: {:remote, _, _}} = state),
+    do: remote_request(state, from, request)
+
   def handle_call({:open, file_path}, _from, state) do
     admitted_reply(state, file_path, fn ->
       with :ok <- open_destination_available(state, file_path) do
@@ -3725,6 +3760,21 @@ defmodule Minga.Buffer.Process do
     end
   end
 
+  def handle_call(request, from, %{storage: {:remote, _, _}} = state)
+      when request in [:save, :force_save, :reload, :acknowledge_disk_change] or
+             elem(request, 0) in [
+               :save_if_version,
+               :save_if_snapshot,
+               :save_as,
+               :save_as_if_version,
+               :save_as_if_snapshot,
+               :prepare_save_as,
+               :reload_if_offered,
+               :external_change
+             ] do
+    remote_request(state, from, request)
+  end
+
   def handle_call(:save, _from, state), do: save_current_reply(state)
 
   def handle_call({:save_if_version, expected_version, opts}, _from, state) do
@@ -3734,6 +3784,13 @@ defmodule Minga.Buffer.Process do
   def handle_call({:save_if_snapshot, identity, opts}, _from, state) do
     run_checked_save(state, file_snapshot_identity(state) == identity, opts)
   end
+
+  def handle_call(
+        {:save_task_reject, _, _, _} = request,
+        from,
+        %{storage: {:remote, _, _}} = state
+      ),
+      do: remote_request(state, from, request)
 
   def handle_call({:save_task_reject, version, offer, opts}, _from, state) do
     with_reject_write(state, Keyword.get(opts, :reject_step), fn persistence ->
@@ -3977,12 +4034,34 @@ defmodule Minga.Buffer.Process do
     {:reply, :ok, new_state}
   end
 
+  def handle_call({:accept_remote_content, snapshot, target, bytes}, from, state) do
+    peer =
+      case state.storage do
+        :local -> node()
+        {:remote, peer, _} -> peer
+      end
+
+    cond do
+      (state.remote_destination || peer) != target -> {:reply, :stale, state}
+      file_snapshot_identity(state) != snapshot -> {:reply, :stale, state}
+      BufState.dirty?(state) -> {:reply, :dirty, state}
+      true -> handle_call({:accept_saved_content, bytes}, from, state)
+    end
+  end
+
+  def handle_call({:accept_saved_content, _}, _from, %{remote_io: %{write?: true}} = state),
+    do: {:reply, {:error, :busy}, state}
+
   def handle_call({:accept_saved_content, new_content}, _from, state) do
     new_buf = Document.new(new_content)
-    {mtime, size} = Persistence.file_metadata(state, state.file_path)
+
+    {mtime, size} =
+      if state.storage == :local,
+        do: Persistence.file_metadata(state, state.file_path),
+        else: {BufState.mtime(state), byte_size(new_content)}
 
     backing =
-      if is_binary(state.file_path) do
+      if state.storage == :local and is_binary(state.file_path) do
         case Persistence.read_backed(state, state.file_path) do
           {{:ok, ^new_content}, snapshot} -> Backing.loaded(snapshot)
           _unproven -> nil
@@ -4521,6 +4600,9 @@ defmodule Minga.Buffer.Process do
   def handle_call({:set_read_only, read_only?}, _from, state) do
     {:reply, :ok, %{state | read_only: read_only?}}
   end
+
+  def handle_call(:remote_destination, _from, state),
+    do: {:reply, state.remote_destination, state}
 
   def handle_call(:storage, _from, state) do
     {:reply, state.storage, state}
@@ -5259,6 +5341,259 @@ defmodule Minga.Buffer.Process do
     {:reply, state.decorations.version, state}
   end
 
+  defp remote_request(%{remote_io: pending} = state, _, _) when not is_nil(pending),
+    do: {:reply, {:error, :busy}, state}
+
+  defp remote_request(state, from, {:prepare_save_as, path, overwrite}),
+    do: start_remote_io(state, from, {:prepare, path, overwrite})
+
+  defp remote_request(state, from, {:open, path}), do: start_remote_io(state, from, {:open, path})
+
+  defp remote_request(state, from, {:save_as, path}),
+    do: remote_write(state, from, SaveIntent.overwrite(path, self(), state.file_path), true, [])
+
+  defp remote_request(state, from, {:save_as_if_version, version, intent, opts}),
+    do: remote_write(state, from, intent, version == BufState.version(state), opts)
+
+  defp remote_request(state, from, {:save_as_if_snapshot, snapshot, intent, opts}),
+    do: remote_write(state, from, intent, snapshot == file_snapshot_identity(state), opts)
+
+  defp remote_request(%{file_path: nil} = state, _, _),
+    do: {:reply, {:error, :no_file_path}, state}
+
+  defp remote_request(state, from, {:save_task_reject, version, offer, opts}) do
+    with_reject_write(state, Keyword.get(opts, :reject_step), fn _ ->
+      with :ok <- check_expected_save_identity(state, opts),
+           :ok <- check_reject_save_version(state, version, offer),
+           {:ok, _} <- reissue_task_reject(state, offer),
+           :ok <- remote_writable(state, :save, true),
+           {:ok, next} <- apply_save_transforms(state, opts),
+           {:ok, _} <- reissue_task_reject(next, offer) do
+        next = Enum.reduce(Keyword.get(opts, :drop_minga_waits, []), next, &drop_task_waits/2)
+        start_remote_io(next, {:reject, from, offer}, :save)
+      else
+        {:error, _} = error -> {:reply, error, state}
+      end
+    end)
+  end
+
+  defp remote_request(state, from, {:save_if_snapshot, snapshot, opts}),
+    do: remote_write(state, from, :save, snapshot == file_snapshot_identity(state), opts)
+
+  defp remote_request(state, from, {:save_if_version, version, opts}),
+    do: remote_write(state, from, :save, version == BufState.version(state), opts)
+
+  defp remote_request(state, from, {:reload_if_offered, identity, bytes}) do
+    cond do
+      state.read_only -> {:reply, {:error, :read_only}, state}
+      file_snapshot_identity(state) != identity -> {:reply, {:error, :stale}, state}
+      true -> start_remote_io(state, from, {:reload, bytes})
+    end
+  end
+
+  defp remote_request(state, from, {:external_change, path, _source}) do
+    if Path.expand(state.file_path) == Path.expand(path),
+      do: start_remote_io(state, from, :external),
+      else: {:reply, :ignored, state}
+  end
+
+  defp remote_request(state, from, :acknowledge_disk_change),
+    do: start_remote_io(state, from, :acknowledge)
+
+  defp remote_request(state, from, action) when action in [:reload, :conflict],
+    do: start_remote_io(state, from, action)
+
+  defp remote_request(state, from, action), do: remote_write(state, from, action, true, [])
+
+  defp remote_write(state, from, action, matches?, opts) do
+    with :ok <- remote_writable(state, action, matches?),
+         :ok <- check_expected_save_identity(state, opts),
+         {:ok, next} <- apply_save_transforms(state, opts) do
+      next = Enum.reduce(Keyword.get(opts, :drop_minga_waits, []), next, &drop_task_waits/2)
+      start_remote_io(next, from, action)
+    else
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  defp remote_writable(_, _, false), do: {:error, :stale}
+
+  defp remote_writable(%{buffer_type: type}, _, _) when type in [:nofile, :nowrite],
+    do: {:error, :buffer_not_saveable}
+
+  defp remote_writable(state, %SaveIntent{} = intent, _) do
+    with :ok <- SaveIntent.validate(intent, self()) do
+      cond do
+        intent.origin_path != state.file_path ->
+          {:error, :stale}
+
+        intent.expectation == :current_file and not intent.overwrite ->
+          remote_writable(state, :save, true)
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  defp remote_writable(%{save_conflict_blocked?: true}, action, _) when action in [:save, :auto],
+    do: {:error, :file_changed}
+
+  defp remote_writable(_, _, _), do: :ok
+
+  defp start_remote_io(state, from, action) do
+    case RemoteIO.start(state, file_snapshot_identity(state), from, action) do
+      {:ok, pending} -> {:noreply, %{state | remote_io: pending}}
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  defp remote_result(%{remote_io: %{ref: ref} = pending} = state, ref, result) do
+    state = %{state | remote_io: nil}
+    {origin, version, _} = pending.snapshot
+
+    {reply, next} =
+      cond do
+        origin != state.file_path ->
+          {{:error, :stale}, state}
+
+        not Minga.Distribution.Work.current?(pending.target) ->
+          remote_error(state, pending, :disconnected)
+
+        match?({:written, _}, result) ->
+          {:written, metadata} = result
+          {:ok, acknowledge_remote_write(state, pending, version, metadata)}
+
+        pending.write? ->
+          install_remote_result(state, pending, result)
+
+        pending.snapshot != file_snapshot_identity(state) ->
+          {{:error, :stale}, state}
+
+        true ->
+          install_remote_result(state, pending, result)
+      end
+
+    finish_remote_io(next, pending, reply)
+  end
+
+  defp remote_result(state, _, _), do: {:noreply, state}
+
+  defp acknowledge_remote_write(state, pending, version, metadata) do
+    next =
+      case pending.action do
+        %SaveIntent{expectation: expectation} when expectation != :current_file ->
+          first = pending.content |> String.split("\n", parts: 2) |> hd()
+          type = Language.detect_filetype_from_content(pending.path, first)
+          {:remote, peer, _} = state.storage
+          adopted = BufState.adopt_saved_path(state, pending.path, type)
+
+          adopted = %{
+            adopted
+            | storage: {:remote, peer, pending.path},
+              options: reseed_options(adopted, type)
+          }
+
+          broadcast_buffer_path_changed(state.file_path, adopted)
+          defer_filetype_changed(state, adopted)
+          adopted
+
+        _ ->
+          state
+      end
+
+    next = BufState.acknowledge_write(next, version, metadata, pending.content)
+
+    broadcast_buffer_saved(
+      next,
+      next.file_path,
+      :you,
+      if(pending.from == :auto, do: :auto, else: :manual)
+    )
+
+    if BufState.dirty?(next),
+      do: rearm_auto_save_if_dirty(next),
+      else: finish_saved(next, pending.content)
+  end
+
+  defp install_remote_result(state, pending, {:error, reason}),
+    do: remote_error(state, pending, reason)
+
+  defp install_remote_result(state, _, {:ok, _} = response), do: {response, state}
+
+  defp install_remote_result(state, %{action: {:open, path}}, {:read, bytes, metadata}) do
+    {:reply, response, next} = install_open_file(state, path, {{:ok, bytes}, nil}, metadata)
+    {response, next}
+  end
+
+  defp install_remote_result(state, %{action: action}, {:read, bytes, metadata})
+       when action in [:external, :acknowledge] do
+    cond do
+      Persistence.content_fingerprint(bytes) == BufState.file_hash(state) ->
+        {if(action == :external, do: :unchanged, else: :ok),
+         BufState.acknowledge_disk_metadata(state, metadata)}
+
+      action == :acknowledge ->
+        {:ok, BufState.block_save_conflict(state)}
+
+      BufState.dirty?(state) ->
+        {:conflict, state}
+
+      true ->
+        install_remote_reload(state, bytes, metadata, :reloaded)
+    end
+  end
+
+  defp install_remote_result(%{read_only: true} = state, %{action: {:reload, _}}, _),
+    do: {{:error, :read_only}, state}
+
+  defp install_remote_result(state, _, {:read, bytes, metadata}),
+    do: install_remote_reload(state, bytes, metadata, :ok)
+
+  defp install_remote_reload(state, bytes, metadata, success) do
+    case reloadable({:ok, bytes}) do
+      {:ok, text} -> {success, reload_text(state, text, nil, metadata)}
+      error -> {error, state}
+    end
+  end
+
+  defp remote_error(state, %{write?: true}, reason)
+       when reason not in [:file_changed, :deleted, :file_exists, :stale] do
+    {{:error, reason}, state |> cancel_auto_save_timer() |> BufState.uncertain_write()}
+  end
+
+  defp remote_error(state, _, reason), do: {{:error, reason}, state}
+
+  defp finish_remote_io(state, %{from: :auto, path: path}, {:error, reason})
+       when reason in [:deleted, :file_changed],
+       do: raise_auto_save_conflict(state, path, reason)
+
+  defp finish_remote_io(state, %{from: :auto, path: path}, {:error, reason}),
+    do: skip_auto_save(state, path, inspect(reason))
+
+  defp finish_remote_io(state, %{from: {:reject, from, offer}} = pending, result) do
+    reply =
+      with :ok <- result,
+           true <- pending.snapshot == file_snapshot_identity(state),
+           {:ok, target} <- reissue_task_reject(state, offer) do
+        {:ok, task_reject_offer(state, target, false)}
+      else
+        false -> {:error, :stale_review}
+        error -> error
+      end
+
+    finish_remote_io(state, %{pending | from: from}, reply)
+  end
+
+  defp finish_remote_io(state, pending, result) do
+    reply_remote(pending.from, result)
+    {:noreply, state, {:continue, :retry_minga_waits}}
+  end
+
+  defp reply_remote(:auto, _result), do: :ok
+  defp reply_remote({:editor, ref}, result), do: send(ref, {:remote_result, ref, :buffer, result})
+  defp reply_remote(from, result), do: GenServer.reply(from, result)
+
   @spec acknowledge_disk_change_state(state()) :: state()
   defp acknowledge_disk_change_state(state) do
     case Persistence.file_info(state, state.file_path) do
@@ -5446,15 +5781,18 @@ defmodule Minga.Buffer.Process do
   end
 
   @spec open_file_reply(state(), String.t()) :: {:reply, term(), state()}
-  defp open_file_reply(state, file_path) do
-    case Persistence.read_backed(state, file_path) do
+  defp open_file_reply(state, file_path),
+    do: install_open_file(state, file_path, Persistence.read_backed(state, file_path), nil)
+
+  defp install_open_file(state, file_path, read, metadata) do
+    case read do
       {{:ok, text}, backing} when is_binary(text) ->
         if Unicode.valid_utf8?(text) do
           state = leave_file_swap(state)
           first_line = text |> String.split("\n", parts: 2) |> List.first("")
           filetype = Language.detect_filetype_from_content(file_path, first_line)
 
-          {mtime, size} = Persistence.file_metadata(state, file_path)
+          {mtime, size} = metadata || Persistence.file_metadata(state, file_path)
 
           document = Document.new(text)
 
@@ -7263,12 +7601,29 @@ defmodule Minga.Buffer.Process do
   # ── Deferred broadcasts (avoid deadlock in handle_call) ──
 
   @impl true
+  def handle_cast({:request_remote, ref, request}, %{storage: {:remote, _, _}} = state) do
+    case remote_request(state, {:editor, ref}, request) do
+      {:reply, result, state} ->
+        reply_remote({:editor, ref}, result)
+        {:noreply, state}
+
+      pending ->
+        pending
+    end
+  end
+
   def handle_cast({:end_line_traversal, traversal}, state) do
     Process.demonitor(traversal, [:flush])
     {:noreply, %{state | line_traversals: Map.delete(state.line_traversals, traversal)}}
   end
 
   @impl true
+  def handle_info({:remote_result, ref, :buffer_io, result}, state),
+    do: remote_result(state, ref, result)
+
+  def handle_info({{:remote_failed, :buffer_io}, ref, :process, _, _}, state),
+    do: remote_result(state, ref, {:error, :write_outcome_unconfirmed})
+
   def handle_info(
         {:restore_local_file_navigation_cursor, path, cursor},
         %BufState{storage: :local, buffer_type: :file, file_path: path} = state
@@ -11235,6 +11590,13 @@ defmodule Minga.Buffer.Process do
            {:noreply, state()} | {:noreply, state(), {:continue, :retry_minga_waits}}
 
   @spec auto_save_file(state(), String.t()) :: auto_save_reply()
+  defp auto_save_file(%{storage: {:remote, _, _}} = state, path) do
+    case remote_request(clear_auto_save_timer(state), :auto, :auto) do
+      {:reply, {:error, reason}, state} -> skip_auto_save(state, path, inspect(reason))
+      pending -> pending
+    end
+  end
+
   defp auto_save_file(state, path) do
     case Persistence.file_info(state, path) do
       {:ok, %{mtime: disk_mtime, size: disk_size}} ->

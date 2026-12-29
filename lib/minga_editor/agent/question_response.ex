@@ -136,6 +136,19 @@ defmodule MingaEditor.Agent.QuestionResponse do
   def submit(%State{effect_scheduler: nil} = state, pending, _response),
     do: failed(state, pending.offer, :scheduler_unavailable)
 
+  def submit(state, %{session: session} = pending, response) when node(session) != node() do
+    driver = SessionClient.driver(state, session)
+
+    MingaEditor.Remote.Operation.session(
+      state,
+      session,
+      __MODULE__,
+      pending.offer,
+      fn ->
+        respond(pending, response, driver)
+      end, key: {:question, session, pending.offer})
+  end
+
   def submit(%State{effect_scheduler: scheduler} = state, pending, response) do
     editor = self()
     driver = driver(state, pending.session, editor)
@@ -150,6 +163,10 @@ defmodule MingaEditor.Agent.QuestionResponse do
   catch
     :exit, _reason -> failed(state, pending.offer, :scheduler_unavailable)
   end
+
+  @spec remote_result(State.t(), pos_integer(), term()) :: State.t()
+  def remote_result(state, _, :ok), do: state
+  def remote_result(state, offer, {:error, reason}), do: failed(state, offer, reason)
 
   @doc "Reports submission failure only in the workspace that still shows the question."
   @spec failed(State.t(), pos_integer(), term()) :: State.t()

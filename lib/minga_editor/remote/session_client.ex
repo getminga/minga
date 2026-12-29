@@ -31,9 +31,18 @@ defmodule MingaEditor.Remote.SessionClient do
     end
   end
 
+  @spec target(Attachment.t() | nil, pid()) :: Minga.Distribution.Work.target()
+  def target(%Attachment{destination: row}, _) when is_map(row), do: row
+  def target(_, session), do: node(session)
+
   @doc "Runs a driver operation through the attachment held by the conversation."
   @spec drive(Attachment.t() | nil, Attachment.operation()) :: term()
-  def drive(%Attachment{} = attachment, operation), do: Attachment.run(attachment, operation)
+  def drive(%Attachment{} = attachment, operation) do
+    if Minga.Distribution.Work.current?(target(attachment, attachment.session)),
+      do: Attachment.run(attachment, operation),
+      else: {:error, :not_driver}
+  end
+
   def drive(nil, _operation), do: {:error, :not_driver}
 
   @doc "Starts a private attachment to the exact broker record, or reuses its attached driver for catch-up."
@@ -44,10 +53,20 @@ defmodule MingaEditor.Remote.SessionClient do
           token() | nil,
           non_neg_integer(),
           Attachment.t() | nil,
-          {String.t(), Remote.attach_request(), Attachment.t() | nil} | nil
+          {String.t(), Remote.attach_request(), Attachment.t() | nil} | nil,
+          Minga.Distribution.Work.target() | nil
         ) ::
           {:ok, Attachment.t(), RemoteAPI.attach_result()} | {:error, term()}
-  def attach_editor(editor, id, session, token, cursor, existing \\ nil, request \\ nil)
+  def attach_editor(
+        editor,
+        id,
+        session,
+        token,
+        cursor,
+        existing \\ nil,
+        request \\ nil,
+        destination \\ nil
+      )
 
   def attach_editor(
         _editor,
@@ -55,20 +74,23 @@ defmodule MingaEditor.Remote.SessionClient do
         session,
         token,
         cursor,
-        %Attachment{id: id, session: session} = driver,
-        _request
-      ) do
+        %Attachment{id: id, session: session, destination: granted} = driver,
+        _request,
+        destination
+      )
+      when is_nil(destination) or granted == destination or
+             (is_nil(granted) and destination == node(session)) do
     case Attachment.catch_up(driver, token, cursor) do
       {:ok, result} -> {:ok, driver, result}
       {:error, _reason} = error -> error
     end
   end
 
-  def attach_editor(editor, id, session, token, cursor, _replaced, request) do
+  def attach_editor(editor, id, session, token, cursor, _replaced, request, destination) do
     with {:ok, token} <- attachment_token(token, id, session, request),
          :ok <- fence(request, token),
          {:ok, driver} <- Attachment.start(editor, id, session) do
-      attach_new_driver(editor, driver, token, cursor, request)
+      attach_new_driver(editor, %{driver | destination: destination}, token, cursor, request)
     end
   end
 
@@ -442,8 +464,14 @@ defmodule MingaEditor.Remote.SessionClient do
   @doc "Stops a remote session by pid."
   @spec stop_session_pid(pid()) :: :ok | {:error, term()}
   def stop_session_pid(remote_pid) when is_pid(remote_pid) do
-    with {:ok, session_id} <- session_id_for_pid(node(remote_pid), remote_pid) do
-      stop_session(node(remote_pid), session_id)
+    peer = node(remote_pid)
+
+    with {:ok, entries} <- list_sessions(peer),
+         %{session_id: id, token: token} <- Enum.find(entries, &(&1.pid == remote_pid)) do
+      erpc(peer, :stop_session, [id, token], 5_000)
+    else
+      nil -> {:error, :not_found}
+      error -> error
     end
   end
 

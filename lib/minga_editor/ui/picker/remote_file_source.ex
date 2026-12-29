@@ -3,7 +3,8 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
-  alias Minga.Distribution.File, as: RemoteFile
+  alias MingaEditor.UI.Picker.Empty
+  alias MingaEditor.UI.Picker.Item.Status
   alias Minga.Language
   alias MingaEditor.Commands.RemoteFiles
   alias Minga.Language.Devicon
@@ -20,41 +21,64 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(%Context{
-        picker_ui: %{context: %{server_name: server_name, node: remote_node, root: root}}
-      }) do
-    case RemoteFile.list_files(remote_node, root) do
-      {:ok, paths} -> Enum.map(paths, &format_candidate(server_name, root, &1))
-      {:error, reason} -> log_error(server_name, reason)
-    end
+  def candidates(%Context{picker_ui: %{context: %{phase: :ready, items: items}}}), do: items
+
+  def candidates(%Context{picker_ui: %{context: %{phase: phase, items: items}}}) do
+    status =
+      if phase == :pending,
+        do: Status.new(:checking, "Refreshing"),
+        else: Status.new(:error, "Last known")
+
+    Enum.map(items, &%{&1 | status: status})
   end
 
-  def candidates(_ctx), do: []
+  def candidates(_), do: []
+
+  @impl true
+  @spec empty(Empty.request()) :: Empty.t()
+  def empty(%{context: %{row: row, phase: phase}, total: total}) do
+    message =
+      case {phase, total} do
+        {:pending, _} -> "Checking #{row.name}…"
+        {:ready, 0} -> "No files on #{row.name}"
+        {:unavailable, _} -> "#{row.name} is unavailable"
+        _ -> "No matching files"
+      end
+
+    %Empty{title: message, rows: [], typing?: true}
+  end
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()
-  def on_select(%Item{id: {:remote_file, server_name, path}}, state) do
-    RemoteFiles.open_remote_file(state, server_name, path)
-  end
+  def on_select(
+        %Item{id: {:remote_file, row, path}, status: nil},
+        %{remote: %{file_listing: %{row: row, phase: :ready}}} = state
+      ),
+      do: RemoteFiles.open_offered_file(state, row, path)
 
-  @spec format_candidate(String.t(), String.t(), String.t()) :: Item.t()
-  defp format_candidate(server_name, root, path) do
+  def on_select(_, state),
+    do:
+      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        state,
+        "Refresh remote files before opening"
+      )
+
+  @spec items(Minga.Distribution.ConnectionManager.destination(), String.t(), [String.t()]) :: [
+          Item.t()
+        ]
+  def items(row, root, paths), do: Enum.map(paths, &format_candidate(row, root, &1))
+
+  defp format_candidate(%{name: server_name} = row, root, path) do
     filename = Path.basename(path)
     rel_dir = path |> Path.relative_to(root) |> Path.dirname()
     ft = Language.detect_filetype(filename)
     {icon, color} = Devicon.icon_and_color(ft)
 
     %Item{
-      id: {:remote_file, server_name, path},
+      id: {:remote_file, row, path},
       label: "#{icon} #{filename}",
       description: "[#{server_name}] #{rel_dir}",
       icon_color: color
     }
-  end
-
-  @spec log_error(String.t(), term()) :: []
-  defp log_error(server_name, reason) do
-    Minga.Log.warning(:distribution, "Failed to list files on #{server_name}: #{inspect(reason)}")
-    []
   end
 end

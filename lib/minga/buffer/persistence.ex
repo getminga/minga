@@ -158,9 +158,14 @@ defmodule Minga.Buffer.Persistence do
         opts
       ) do
     with :ok <- LocalWriter.check_commit(file_path, opts),
-         :ok <- :erpc.call(node, File, :write, [file_path, content, write_modes(policy)], 10_000) do
+         :ok <- write_remote(node, file_path, content, policy) do
       {:ok, nil}
     end
+  end
+
+  @spec write_remote(node(), String.t(), binary(), write_policy()) :: :ok | {:error, term()}
+  def write_remote(node, file_path, content, policy) do
+    :erpc.call(node, File, :write, [file_path, content, write_modes(policy)], 10_000)
   catch
     :exit, reason -> remote_unavailable(reason)
     :error, {:erpc, _reason} = reason -> remote_unavailable(reason)
@@ -260,7 +265,7 @@ defmodule Minga.Buffer.Persistence do
   end
 
   @doc "Returns true when two path spellings identify the same file in the buffer's storage."
-  @spec same_file?(BufState.t(), String.t() | nil, String.t()) :: boolean()
+  @spec same_file?(state_or_storage(), String.t() | nil, String.t()) :: boolean()
   def same_file?(_state, nil, _right), do: false
 
   def same_file?(state, left, right) do

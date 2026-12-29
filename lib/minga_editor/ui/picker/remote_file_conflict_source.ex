@@ -10,6 +10,20 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
 
+  @spec reload_reply(EditorState.t(), String.t(), :ok | {:error, term()}) :: EditorState.t()
+  def reload_reply(state, path, :ok),
+    do: NoticeWorkflow.publish(state, "Reloaded #{Path.basename(path)} from remote")
+
+  def reload_reply(state, _, {:error, :stale}),
+    do:
+      NoticeWorkflow.publish(
+        state,
+        "The file changed again. Save again to review the current conflict."
+      )
+
+  def reload_reply(state, _, {:error, reason}),
+    do: NoticeWorkflow.publish_failure(state, "Remote reload failed: #{inspect(reason)}")
+
   @impl true
   @spec title() :: String.t()
   def title, do: "Remote file changed"
@@ -53,18 +67,15 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
         %Item{id: {:remote_conflict_reload, buffer, {path, _, _} = identity, content}},
         state
       ) do
-    case Buffer.reload_if_offered(buffer, identity, content) do
-      :ok ->
-        NoticeWorkflow.publish(state, "Reloaded #{Path.basename(path)} from remote")
-
-      {:error, :stale} ->
-        NoticeWorkflow.publish(
-          state,
-          "The file changed again. Save again to review the current conflict."
-        )
-
-      {:error, reason} ->
-        NoticeWorkflow.publish_failure(state, "Remote reload failed: #{inspect(reason)}")
+    if Buffer.storage(buffer) == :local do
+      reload_reply(state, path, Buffer.reload_if_offered(buffer, identity, content))
+    else
+      MingaEditor.Commands.BufferManagement.request_remote(
+        state,
+        buffer,
+        {:reload_if_offered, identity, content},
+        {:offered, path}
+      )
     end
   catch
     :exit, reason ->

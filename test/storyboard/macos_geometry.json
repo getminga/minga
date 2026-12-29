@@ -61,6 +61,9 @@
         "result_list": {
           "rows": 45
         },
+        "minibuffer:1": {
+          "rows": 41
+        },
         "minibuffer:2": {
           "rows": 41
         },

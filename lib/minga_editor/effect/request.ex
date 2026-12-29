@@ -20,6 +20,7 @@ defmodule MingaEditor.Effect.Request do
     :effect,
     :source,
     :timeout_ms,
+    :peer,
     :activity
   ]
 
@@ -38,6 +39,7 @@ defmodule MingaEditor.Effect.Request do
           effect: struct(),
           source: ContributionCleanup.contribution_source() | nil,
           timeout_ms: pos_integer() | nil,
+          peer: node() | nil,
           activity: atom() | nil
         }
 
@@ -104,6 +106,11 @@ defmodule MingaEditor.Effect.Request do
   @spec validate_activity(atom() | nil) :: atom() | nil
   defp validate_activity(nil), do: nil
   defp validate_activity(activity) when is_atom(activity), do: activity
+
+  @doc "Charges this request, including queued and unclaimed results, to the peer instead of local capacity."
+  @spec remote(t(), node()) :: t()
+  def remote(%__MODULE__{} = request, peer) when is_atom(peer) and not is_nil(peer),
+    do: %{request | peer: peer, timeout_ms: request.timeout_ms || 20_000}
 
   @doc "Runs the request through its domain handler."
   @spec run(t()) :: {:ok, term()} | {:error, term()}

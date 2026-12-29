@@ -8,6 +8,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
   use GenServer
 
   alias Minga.Buffer
+  alias Minga.Distribution.{ConnectionManager, Work}
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
@@ -33,7 +34,10 @@ defmodule MingaEditor.Remote.MessagesTailer do
            subscription: LogSubscriber.subscription() | nil,
            sub_monitor: reference() | nil,
            loaded?: boolean(),
-           pending_events: [LogMessageEvent.t()]
+           manager: GenServer.server(),
+           destination: Work.target() | nil,
+           request: reference() | nil,
+           pending_events: [{reference(), LogMessageEvent.t()}]
          }
 
   @doc "Starts an unlinked tailer bound to the lifetime of `:buffer`."
@@ -59,6 +63,10 @@ defmodule MingaEditor.Remote.MessagesTailer do
       buffer_monitor: buffer_monitor,
       server_name: server_name,
       remote_node: remote_node,
+      manager: Keyword.get(opts, :manager, ConnectionManager),
+      destination:
+        Keyword.get(opts, :destination) || if(Keyword.has_key?(opts, :subscribe_fun), do: node()),
+      request: nil,
       events_registry: events_registry,
       snapshot_fun: Keyword.get(opts, :snapshot_fun, &default_snapshot/1),
       subscribe_fun: Keyword.get(opts, :subscribe_fun, &default_subscribe/3),
@@ -74,31 +82,39 @@ defmodule MingaEditor.Remote.MessagesTailer do
 
   @impl GenServer
   def handle_continue(:load, state) do
-    start_initial_load(state)
-    {:noreply, state}
+    {:noreply, start_load(state, :initial)}
   end
 
   @impl GenServer
-  def handle_info({:initial_load, sub_result, snapshot_result}, state) do
-    {:noreply, apply_initial_load(state, sub_result, snapshot_result)}
+  def handle_info({:remote_result, ref, {:messages, kind, peer, target}, {sub, snapshot}}, state) do
+    if ref == state.request and target == state.destination and Work.current?(target) do
+      state = %{state | request: nil}
+
+      next =
+        case kind do
+          :initial -> apply_initial_load(state, sub, snapshot)
+          :resume -> apply_resubscribe(state, peer, sub)
+        end
+
+      {:noreply, next}
+    else
+      if match?({:ok, _}, sub), do: unsubscribe(target, peer, elem(sub, 1), state.unsubscribe_fun)
+      {:noreply, if(ref == state.request, do: unavailable(state), else: state)}
+    end
   end
 
-  def handle_info({:resubscribe_result, new_node, sub_result}, state) do
-    {:noreply, apply_resubscribe(state, new_node, sub_result)}
-  end
+  def handle_info(
+        {{:remote_failed, {:messages, _, _, _}}, ref, :process, _, _},
+        %{request: ref} = state
+      ),
+      do: {:noreply, unavailable(state)}
 
   def handle_info(
         {:remote_log_message, ref, %LogMessageEvent{} = event},
-        %{loaded?: false, subscription: %{ref: ref}} = state
-      ) do
-    {:noreply, %{state | pending_events: [event | state.pending_events]}}
-  end
-
-  def handle_info(
-        {:remote_log_message, _ref, %LogMessageEvent{} = event},
-        %{loaded?: false} = state
-      ) do
-    {:noreply, %{state | pending_events: [event | state.pending_events]}}
+        %{request: request} = state
+      )
+      when is_reference(request) do
+    {:noreply, %{state | pending_events: [{ref, event} | state.pending_events]}}
   end
 
   def handle_info(
@@ -112,29 +128,34 @@ defmodule MingaEditor.Remote.MessagesTailer do
   def handle_info({:remote_log_message, _ref, _event}, state), do: {:noreply, state}
 
   def handle_info(
-        {:minga_event, :node_disconnected, %NodeDisconnectedEvent{server_name: server_name}},
-        %{server_name: server_name} = state
+        {:minga_event, :node_disconnected,
+         %NodeDisconnectedEvent{server_name: server_name, node: peer} = event},
+        %{server_name: server_name, remote_node: peer} = state
       ) do
-    state = clear_subscription(state, notify_remote?: false)
-    append_notice(state.buffer, "[#{server_name}] Disconnected; live tail paused.")
-    {:noreply, state}
+    if event.destination == state.destination or
+         (event.destination == nil and state.destination == node()) do
+      state = clear_subscription(state, notify_remote?: false)
+      append_notice(state.buffer, "[#{server_name}] Disconnected; live tail paused.")
+      {:noreply, %{state | request: nil, pending_events: []}}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info(
         {:minga_event, :node_connected,
-         %NodeConnectedEvent{server_name: server_name, node: new_node}},
-        %{server_name: server_name} = state
+         %NodeConnectedEvent{server_name: name, node: peer} = event},
+        %{server_name: name} = state
       ) do
-    state = clear_subscription(state, notify_remote?: true)
-    tailer = self()
-    subscribe_fun = state.subscribe_fun
+    target = event.destination || if(state.destination == node(), do: node())
 
-    Task.start(fn ->
-      result = subscribe_fun.(new_node, tailer, filter: :all)
-      send(tailer, {:resubscribe_result, new_node, result})
-    end)
-
-    {:noreply, %{state | remote_node: new_node}}
+    if same_destination?(state.destination, target, peer) and Work.current?(target) do
+      next = clear_subscription(state, notify_remote?: true)
+      next = %{next | remote_node: peer, destination: target, request: nil, pending_events: []}
+      {:noreply, start_load(next, if(state.loaded?, do: :resume, else: :initial))}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info(
@@ -158,21 +179,52 @@ defmodule MingaEditor.Remote.MessagesTailer do
     :ok
   end
 
-  @spec start_initial_load(state()) :: :ok
-  defp start_initial_load(state) do
+  defp same_destination?(
+         %{owner: owner, revision: version, node: peer, name: name},
+         %{owner: owner, revision: version, node: peer, name: name, status: :connected},
+         peer
+       ),
+       do: true
+
+  defp same_destination?(origin, target, _) when origin == node() and target == node(), do: true
+  defp same_destination?(_, _, _), do: false
+
+  defp start_load(%{destination: nil} = state, _), do: unavailable(state)
+
+  defp start_load(
+         %{
+           destination: target,
+           remote_node: peer,
+           subscribe_fun: subscribe,
+           snapshot_fun: snapshot
+         } = state,
+         kind
+       ) do
     tailer = self()
-    remote_node = state.remote_node
-    subscribe_fun = state.subscribe_fun
-    snapshot_fun = state.snapshot_fun
 
-    Task.start(fn ->
-      sub_result = subscribe_fun.(remote_node, tailer, filter: :all)
-      snapshot_result = snapshot_fun.(remote_node)
-      send(tailer, {:initial_load, sub_result, snapshot_result})
-    end)
+    case Work.start(target, {:messages, kind, peer, target}, fn ->
+           sub = subscribe.(peer, tailer, filter: :all)
 
-    :ok
+           {sub,
+            if(kind == :initial and Work.current?(target),
+              do: snapshot.(peer),
+              else: {:error, :disconnected}
+            )}
+         end) do
+      {:ok, ref} -> %{state | request: ref}
+      {:error, _} -> unavailable(state)
+    end
   end
+
+  defp unavailable(state) do
+    append_notice(state.buffer, "[#{state.server_name}] Remote messages unavailable.")
+    %{state | request: nil, pending_events: []}
+  end
+
+  defp pending(%{subscription: %{ref: ref}} = state),
+    do: for({^ref, event} <- Enum.reverse(state.pending_events), do: event)
+
+  defp pending(_), do: []
 
   @spec apply_initial_load(
           state(),
@@ -185,7 +237,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
     case snapshot_result do
       {:ok, %{content: content}} when is_binary(content) ->
         replace_buffer_content(state.buffer, content)
-        flush_pending_events(state.buffer, content, Enum.reverse(state.pending_events))
+        flush_pending_events(state.buffer, content, pending(state))
 
       {:error, reason} ->
         replace_buffer_content(
@@ -207,9 +259,12 @@ defmodule MingaEditor.Remote.MessagesTailer do
 
     if state.subscription != nil do
       append_notice(state.buffer, "[#{state.server_name}] Reconnected; resuming live tail.")
+      flush_pending_events(state.buffer, "", pending(state))
+    else
+      append_notice(state.buffer, "[#{state.server_name}] Live messages unavailable.")
     end
 
-    state
+    %{state | pending_events: []}
   end
 
   @spec install_subscription(state(), {:ok, LogSubscriber.subscription()} | {:error, term()}) ::
@@ -229,12 +284,14 @@ defmodule MingaEditor.Remote.MessagesTailer do
     if mon, do: Process.demonitor(mon, [:flush])
 
     if Keyword.get(opts, :notify_remote?, false) do
-      remote_node = state.remote_node
-      unsubscribe_fun = state.unsubscribe_fun
-      Task.start(fn -> unsubscribe_fun.(remote_node, sub) end)
+      unsubscribe(state.destination, state.remote_node, sub, state.unsubscribe_fun)
     end
 
     %{state | subscription: nil, sub_monitor: nil}
+  end
+
+  defp unsubscribe(target, peer, sub, fun) do
+    Work.child(target, fn -> fun.(peer, sub) end, cleanup: true)
   end
 
   @spec flush_pending_events(pid(), String.t(), [LogMessageEvent.t()]) :: :ok

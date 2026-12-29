@@ -21,7 +21,11 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   # Boots real peer nodes and uses epmd, both global OS/distribution resources.
   use Minga.Test.DistributedCase, async: false
 
-  import Minga.Test.EditorCase, only: [start_editor: 2, wait_until: 3, send_keys_sync: 2]
+  import Minga.Test.EditorCase,
+    only: [start_editor: 2, wait_until: 3, send_keys_sync: 2, active_buffer: 1, screen_text: 1]
+
+  alias MingaEditor.Commands.{AgentSession, RemoteFiles}
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
 
   alias Exqlite.Sqlite3
   alias Minga.Buffer
@@ -345,6 +349,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       restart_session: restart?,
       reconnect_delivery: delivery
     } do
+      register_connected_peer("fixture", server)
+
       assert {:ok, %{session_id: record, pid: session, token: token}} =
                SessionClient.start_session(server, provider: Minga.Test.SessionSlowMockProvider)
 
@@ -506,6 +512,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     connected = %NodeConnectedEvent{
       server_name: "fixture",
       node: server,
+      destination: ConnectionManager.connected("fixture"),
       connected_at: DateTime.utc_now()
     }
 
@@ -548,7 +555,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       ConversationRestore.remote_attachment(record, "fixture", session, cursor, attached)
 
     attachment = {Conversation.set_remote_driver(entry, driver), result}
-    effect = %ConversationRestore{context: %{}, key: {record, "fixture"}, origin: nil}
+
+    effect = %ConversationRestore{
+      context: %{},
+      key: {record, "fixture"},
+      origin: nil,
+      destination: server
+    }
+
     request = Request.new(effect, :reconnect_fixture, Policy.latest_wins())
     state = stage_attachment(state, request, driver)
     {state, _outcome} = ConversationRestore.apply(state, Outcome.completed(request, attachment))
@@ -762,6 +776,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     event = %NodeConnectedEvent{
       server_name: "fixture",
       node: server,
+      destination: ConnectionManager.connected("fixture"),
       connected_at: DateTime.utc_now()
     }
 
@@ -844,6 +859,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     connect = %NodeConnectedEvent{
       server_name: "fixture",
       node: server,
+      destination: ConnectionManager.connected("fixture"),
       connected_at: DateTime.utc_now()
     }
 
@@ -912,7 +928,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:ok, %Attachment{pid: endpoint} = staged} = Attachment.start(self(), id, session)
     monitor = Process.monitor(endpoint)
     state = state_with_remote(id, session, UIState.new(), nil)
-    effect = %ConversationRestore{context: %{}, key: {id, "fixture"}, origin: nil}
+
+    effect = %ConversationRestore{
+      context: %{},
+      key: {id, "fixture"},
+      origin: nil,
+      destination: server
+    }
+
     request = Request.new(effect, :failed_reconnect, Policy.latest_wins())
     state = stage_attachment(state, request, staged)
 
@@ -936,6 +959,202 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     refute fresh.pid == endpoint
     assert {:error, :not_driver} = SessionClient.drive(staged, {:composer, :read})
     assert {:ok, _revision, _draft} = SessionClient.drive(fresh, {:composer, :read})
+  end
+
+  for operation <- [
+        :connected,
+        :sidebar,
+        :start,
+        :attach,
+        :stop,
+        :detach,
+        :listing,
+        :open,
+        :viewer,
+        :ingest
+      ] do
+    @tag :tmp_dir
+    @tag held_peer: operation
+    test "local render, edit, save and quit before #{operation} gets a peer response", %{
+      server: server,
+      tmp_dir: root,
+      held_peer: action
+    } do
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+      assert %{node: ^server} = row
+      test = self()
+      original = Application.fetch_env(:minga, :shutdown_fn)
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      Application.put_env(:minga, :shutdown_fn, fn status -> send(test, {:shutdown, status}) end)
+
+      on_exit(fn ->
+        case original do
+          # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+          {:ok, fun} -> Application.put_env(:minga, :shutdown_fn, fun)
+          # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+          :error -> Application.delete_env(:minga, :shutdown_fn)
+        end
+      end)
+
+      ctx = start_editor("source", rendering: :enabled, project_root: root)
+      path = Path.join(root, "local.txt")
+      File.write!(path, "local\n")
+      remote = Path.join(root, "remote.txt")
+      File.write!(remote, "remote\n")
+
+      session =
+        if action in [:attach, :stop, :detach, :viewer, :ingest] do
+          {:ok, record} = SessionClient.start_session(server, provider: @stub)
+
+          if action in [:stop, :detach] do
+            assert :ok =
+                     Call.call(
+                       ctx.editor,
+                       {:terminal_attach, {record.session_id, "fixture"}, record.pid,
+                        record.token}
+                     )
+          end
+
+          record
+        end
+
+      if action in [:viewer, :ingest] do
+        ingest =
+          if action == :ingest, do: start_supervised!({MingaEditor.Agent.Ingest, editor: self()})
+
+        Call.replace_state(ctx.editor, fn state ->
+          %{state | agent_connection: %{state.agent_connection | agent_ingest: ingest}}
+        end)
+      end
+
+      name = if action in [:listing, :open], do: :file_server_2, else: SessionManager
+      owner = :erpc.call(server, Process, :whereis, [name])
+      trace = ReceiveTrace.start(owner)
+      :ok = :sys.suspend(owner, Call.timeout())
+
+      try do
+        launch_held(action, ctx, row, session, remote)
+        ReceiveTrace.await(trace, &held_call?(action, &1))
+        ReceiveTrace.stop(trace)
+
+        if action == :ingest do
+          ingest = Call.state(ctx.editor).agent_connection.agent_ingest
+          send(ingest, {:agent_event, test, {:text_delta, "local token"}})
+          assert_receive {:agent_stream_batch, ^test, [{:text_delta, "local token"}]}
+        end
+
+        if action in [:sidebar, :listing], do: send_keys_sync(ctx, "<Esc>")
+
+        if action == :connected do
+          pending = Call.state(ctx.editor).remote.session_lists["fixture"]
+          assert pending.phase == :pending
+          Call.replace_state(ctx.editor, &MingaEditor.Remote.Discovery.refresh/1)
+          assert Call.state(ctx.editor).remote.session_lists["fixture"].id == pending.id
+        end
+
+        assert :ok = MingaEditor.open_file(ctx.editor, path)
+        assert Buffer.file_path(active_buffer(ctx)) == path
+        still_held!(ctx, action, owner)
+        send_keys_sync(ctx, "iSaved <Esc>")
+        assert Enum.any?(screen_text(ctx), &String.contains?(&1, "Saved local"))
+        still_held!(ctx, action, owner)
+        send_keys_sync(ctx, ":w<CR>")
+        assert File.read!(path) == "Saved local\n"
+        still_held!(ctx, action, owner)
+        send_keys_sync(ctx, "<Space>qq")
+        assert_receive {:shutdown, 0}
+        still_held!(ctx, action, owner)
+      after
+        :ok = :sys.resume(owner, Call.timeout())
+      end
+    end
+  end
+
+  defp launch_held(:connected, ctx, row, _, _) do
+    event = %NodeConnectedEvent{
+      server_name: row.name,
+      node: row.node,
+      connected_at: DateTime.utc_now(),
+      destination: row
+    }
+
+    send(ctx.editor, {:minga_event, :node_connected, event})
+  end
+
+  defp launch_held(:sidebar, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &SessionsSidebarWorkflow.open/1)
+
+  defp launch_held(:start, ctx, row, _, _),
+    do: Call.replace_state(ctx.editor, &AgentSession.start_remote_session(&1, row.name))
+
+  defp launch_held(:attach, ctx, row, record, _) do
+    Call.replace_state(
+      ctx.editor,
+      &AgentSession.connect_remote_session(
+        &1,
+        row.name,
+        record.session_id,
+        record.pid,
+        record.token
+      )
+    )
+  end
+
+  defp launch_held(:stop, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &AgentSession.stop_current_session/1)
+
+  defp launch_held(:detach, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &AgentSession.detach_current_remote_session/1)
+
+  defp launch_held(:listing, ctx, _, _, _),
+    do: Call.replace_state(ctx.editor, &RemoteFiles.find_remote_file/1)
+
+  defp launch_held(:open, ctx, row, _, path),
+    do: Call.replace_state(ctx.editor, &RemoteFiles.open_remote_file(&1, row.name, path))
+
+  defp launch_held(action, ctx, row, record, _) when action in [:viewer, :ingest] do
+    handle =
+      MingaAgent.Subagent.Handle.new(
+        session_id: record.session_id,
+        pid: record.pid,
+        task: "Review",
+        token: record.token,
+        host: row.name,
+        node: row.node
+      )
+
+    send(ctx.editor, {:minga_event, :background_subagent_started, handle})
+  end
+
+  defp held_call?(action, {:"$gen_call", _, request}) do
+    case action do
+      :start ->
+        match?({:start_session, _}, request)
+
+      kind when kind in [:attach, :detach, :ingest, :viewer] ->
+        match?({:session_token, _}, request) or match?({:get_session, _}, request)
+
+      kind when kind in [:listing, :open] ->
+        true
+
+      _ ->
+        request == :list_session_registrations
+    end
+  end
+
+  defp held_call?(_, _), do: false
+
+  defp still_held!(ctx, action, owner) do
+    state = Call.state(ctx.editor)
+
+    case action do
+      :attach -> assert state.remote.pending_attachments != %{}
+      _ -> assert state.remote.requests != %{}
+    end
+
+    {:messages, queued} = :erpc.call(node(owner), Process, :info, [owner, :messages])
+    assert Enum.any?(queued, &held_call?(action, &1))
   end
 
   test "terminal readiness requires an installed driver and detach releases it exactly once", %{
@@ -1154,7 +1373,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert :ok = Attachment.bind(driver, session, token)
     monitor = Process.monitor(endpoint)
     key = {id, "fixture"}
-    effect = %ConversationRestore{context: %{}, key: key, origin: {1, {:empty, :semantic}}}
+
+    effect = %ConversationRestore{
+      context: %{},
+      key: key,
+      origin: {1, {:empty, :semantic}},
+      destination: server
+    }
+
     request = Request.new(effect, {:open_remote_conversation, key}, Policy.latest_wins())
     {entry, replay} = ConversationRestore.remote_attachment(id, "fixture", session, 0, attached)
     result = Outcome.completed(request, {Conversation.set_remote_driver(entry, driver), replay})

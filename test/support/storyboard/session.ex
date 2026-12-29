@@ -69,6 +69,7 @@ defmodule Minga.Test.Storyboard.Session do
           home_window: pos_integer(),
           parser: GenServer.server() | nil,
           staged: pid() | nil,
+          remote_scene: Minga.Test.Storyboard.RemoteScene.t(),
           path: [String.t()]
         }
 
@@ -82,6 +83,7 @@ defmodule Minga.Test.Storyboard.Session do
     :parser,
     :peek_parent,
     :staged,
+    :remote_scene,
     children: [],
     path: []
   ]
@@ -322,6 +324,10 @@ defmodule Minga.Test.Storyboard.Session do
     end
 
     seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
+
+    {scene, scene_children} =
+      Minga.Test.Storyboard.RemoteScene.seed(ctx, root, opts[:remote_scene])
+
     install_git_status(ctx, root, Keyword.get(opts, :git_status))
 
     {launcher, peek_parent} =
@@ -342,8 +348,10 @@ defmodule Minga.Test.Storyboard.Session do
       parser: parser,
       peek_parent: peek_parent,
       staged: staged,
+      remote_scene: scene,
       children:
         relay ++
+          scene_children ++
           host_children ++
           option_children ++
           project_children ++
@@ -3128,6 +3136,7 @@ defmodule Minga.Test.Storyboard.Session do
       )
     end
 
+    Minga.Test.Storyboard.RemoteScene.deliver(ctx, session.remote_scene)
     await_picker_fetch!(ctx)
     await_queue_edit!(ctx)
     await_peek_reader!(ctx)
@@ -3892,6 +3901,7 @@ defmodule Minga.Test.Storyboard.Session do
         %__MODULE__{ctx: ctx, child_id: child_id, children: children, peek_parent: peek} = session
       ) do
     stop_peek_fixture(peek)
+    Minga.Test.Storyboard.RemoteScene.stop(session.remote_scene)
 
     # The editor opened its files itself, under the global buffer supervisor; they go with the session, so the next
     # session on the same project directory opens fresh buffers. So does the start file's staged buffer.

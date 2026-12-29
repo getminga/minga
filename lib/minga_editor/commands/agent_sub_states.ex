@@ -557,6 +557,17 @@ defmodule MingaEditor.Commands.AgentSubStates do
     agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
     case AgentState.approval_for(agent, target) do
+      {:ok, %PendingApproval{session_pid: session_pid} = binding}
+      when node(session_pid) != node() ->
+        AgentSession.answer_remote(
+          state,
+          session_pid,
+          target,
+          decision,
+          __MODULE__,
+          {binding, target}
+        )
+
       {:ok, %PendingApproval{session_pid: session_pid} = binding} ->
         result = AgentSession.respond_to_approval_pid(state, session_pid, target, decision)
         apply_approval_response(state, binding, result)
@@ -577,6 +588,15 @@ defmodule MingaEditor.Commands.AgentSubStates do
       nil ->
         publish_approval_failure(state, :approval_not_presented)
     end
+  end
+
+  @spec remote_result(state(), term(), term()) :: state()
+  def remote_result(state, {binding, target}, result) do
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+    if AgentState.approval_for(agent, target) == {:ok, binding},
+      do: apply_approval_response(state, binding, result),
+      else: state
   end
 
   @spec apply_approval_response(state(), PendingApproval.t(), :ok | {:error, term()}) :: state()

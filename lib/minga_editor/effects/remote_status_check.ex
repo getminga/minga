@@ -13,11 +13,12 @@ defmodule MingaEditor.Effects.RemoteStatusCheck do
   alias MingaEditor.State, as: EditorState
 
   @enforce_keys [:server_name, :remote_node]
-  defstruct [:server_name, :remote_node]
+  defstruct [:server_name, :remote_node, :destination]
 
   @type t :: %__MODULE__{
           server_name: String.t(),
-          remote_node: node()
+          remote_node: node(),
+          destination: Minga.Distribution.ConnectionManager.destination() | nil
         }
 
   @request_timeout_ms 5_000
@@ -29,19 +30,18 @@ defmodule MingaEditor.Effects.RemoteStatusCheck do
 
   def schedule(%EditorState{} = state, server_name, remote_node)
       when is_binary(server_name) and is_atom(remote_node) do
-    if remote_node == node() do
-      state
+    with %{node: ^remote_node} = row <-
+           Minga.Distribution.ConnectionManager.connected(server_name, state.remote.manager),
+         request =
+           Request.new(
+             %__MODULE__{server_name: server_name, remote_node: remote_node, destination: row},
+             {:remote_status_check, server_name},
+             Policy.latest_wins(), timeout_ms: @request_timeout_ms)
+           |> Request.remote(remote_node),
+         {:ok, _, _} <- EffectScheduler.schedule(state.effect_scheduler, request) do
+      MingaEditor.Remote.Operation.track_effect(state, request, row)
     else
-      request =
-        Request.new(
-          %__MODULE__{server_name: server_name, remote_node: remote_node},
-          {:remote_status_check, server_name},
-          Policy.latest_wins(),
-          timeout_ms: @request_timeout_ms
-        )
-
-      _admitted = EffectScheduler.schedule(state.effect_scheduler, request)
-      state
+      _ -> state
     end
   catch
     :exit, _reason -> state
@@ -49,8 +49,10 @@ defmodule MingaEditor.Effects.RemoteStatusCheck do
 
   @impl true
   @spec run(t()) :: {:ok, MingaAgent.RemoteAPI.status_info()} | {:error, term()}
-  def run(%__MODULE__{remote_node: remote_node}) do
-    {:ok, :erpc.call(remote_node, MingaAgent.RemoteAPI, :status, [], @request_timeout_ms)}
+  def run(%__MODULE__{remote_node: remote_node, destination: row}) do
+    if row && Minga.Distribution.ConnectionManager.offered?(row),
+      do: {:ok, :erpc.call(remote_node, MingaAgent.RemoteAPI, :status, [], @request_timeout_ms)},
+      else: {:error, :disconnected}
   rescue
     error -> {:error, error}
   catch
@@ -69,11 +71,16 @@ defmodule MingaEditor.Effects.RemoteStatusCheck do
         } = outcome
       )
       when is_map(status_info) do
-    {HostDrift.apply_remote_status(state, server_name, status_info, remote_node: remote_node),
-     outcome}
+    MingaEditor.Remote.Operation.finish_effect(state, outcome, fn current ->
+      HostDrift.apply_remote_status(current, server_name, status_info,
+        remote_node: remote_node,
+        destination: outcome.request.effect.destination
+      )
+    end)
   end
 
-  def apply(state, %Outcome{} = outcome), do: {state, outcome}
+  def apply(state, %Outcome{} = outcome),
+    do: MingaEditor.Remote.Operation.finish_effect(state, outcome, & &1)
 
   @impl true
   @spec render?(Outcome.t()) :: boolean()

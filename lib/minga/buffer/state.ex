@@ -51,6 +51,8 @@ defmodule Minga.Buffer.State do
             filetype: :text,
             options_server: Minga.Config.Options.default_server(),
             storage: :local,
+            remote_destination: nil,
+            remote_io: nil,
             local_persistence: %LocalPersistence{},
             minga_cursors: [],
             buffer_type: :file,
@@ -111,6 +113,8 @@ defmodule Minga.Buffer.State do
           filetype: atom(),
           options_server: options_server(),
           storage: storage(),
+          remote_destination: Minga.Distribution.ConnectionManager.destination() | nil,
+          remote_io: Minga.Buffer.RemoteIO.pending() | nil,
           local_persistence: LocalPersistence.t(),
           minga_cursors: [{Author.id(), Document.position(), pos_integer()}],
           buffer_type: buffer_type(),
@@ -240,6 +244,19 @@ defmodule Minga.Buffer.State do
     SaveState.changed_since_saved?(state.save_state, disk_mtime, disk_size, status)
   end
 
+  @spec acknowledge_write(t(), non_neg_integer(), SaveState.metadata(), binary()) :: t()
+  def acknowledge_write(state, revision, metadata, content) do
+    %{
+      state
+      | save_conflict_blocked?: false,
+        save_state: SaveState.acknowledge(state.save_state, revision, metadata, content)
+    }
+  end
+
+  @spec uncertain_write(t()) :: t()
+  def uncertain_write(state),
+    do: %{state | save_conflict_blocked?: true, save_state: SaveState.uncertain(state.save_state)}
+
   @doc "Records the current version as the save point for dirty tracking."
   @spec mark_saved(t(), SaveState.metadata(), String.t()) :: t()
   def mark_saved(%__MODULE__{} = state, metadata, content) do
@@ -280,6 +297,7 @@ defmodule Minga.Buffer.State do
 
   @doc "Returns whether the buffer differs from its saved version."
   @spec dirty?(t()) :: boolean()
+  def dirty?(%__MODULE__{remote_io: %{write?: true}}), do: true
   def dirty?(%__MODULE__{} = state), do: SaveState.dirty?(state.save_state)
 
   @doc "Returns the current mutation version."
