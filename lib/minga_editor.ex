@@ -3100,6 +3100,7 @@ defmodule MingaEditor do
       buffer = state.workspace.buffers.active
       scope = state.workspace.keymap_scope
       filetype = gui_menu_filetype(buffer)
+      revision = Minga.Keymap.Active.routing_revision(state.interaction.keymap_server)
 
       snapshot =
         MingaEditor.Frontend.Protocol.GUI.config_state(
@@ -3109,7 +3110,7 @@ defmodule MingaEditor do
         |> MingaEditor.RenderModel.UI.ConfigStateBuilder.from_wire()
         |> put_gui_leader_menu(state)
 
-      cache_gui_config(state, snapshot, {buffer, scope, filetype})
+      cache_gui_config(state, snapshot, {buffer, scope, filetype, revision})
     else
       state
     end
@@ -3117,52 +3118,61 @@ defmodule MingaEditor do
     :exit, _ -> state
   end
 
-  @doc "Refreshes the native menu when the active buffer, scope, or filetype changes."
+  @doc "Refreshes native shortcut and menu state when the keymap or context changes."
   @spec refresh_gui_leader_menu(EditorState.t(), :active_buffer | pid() | nil) :: EditorState.t()
   def refresh_gui_leader_menu(state, source \\ :active_buffer)
 
-  def refresh_gui_leader_menu(%{appearance: %{gui_menu_source: nil}} = state, _source),
-    do: state
-
   def refresh_gui_leader_menu(
         %{
           workspace: %{buffers: %{active: buffer}, keymap_scope: scope},
-          appearance: %{gui_menu_source: {buffer, scope, _}}
-        } =
-          state,
-        :active_buffer
-      ),
-      do: state
-
-  def refresh_gui_leader_menu(state, :active_buffer),
-    do: refresh_gui_leader_menu(state, state.workspace.buffers.active)
-
-  def refresh_gui_leader_menu(
-        %{
-          workspace: %{buffers: %{active: buffer}, keymap_scope: scope},
-          appearance: appearance
+          appearance: %{gui_menu_source: {cached_buffer, cached_scope, _, revision}}
         } = state,
-        buffer
-      ) do
+        source
+      )
+      when source == :active_buffer or source == buffer do
+    case Minga.Keymap.Active.routing_revision(state.interaction.keymap_server) do
+      :unavailable ->
+        state
+
+      ^revision
+      when source == :active_buffer and buffer == cached_buffer and scope == cached_scope ->
+        state
+
+      ^revision ->
+        refresh_gui_menu_context(state, buffer, scope, revision)
+
+      {:ok, _new_revision} ->
+        refresh_gui_config_state(state)
+    end
+  end
+
+  def refresh_gui_leader_menu(state, _inactive_buffer), do: state
+
+  @spec refresh_gui_menu_context(
+          EditorState.t(),
+          pid() | nil,
+          Minga.Keymap.Scope.scope_name(),
+          {:ok, Minga.Keymap.Active.routing_revision()}
+        ) :: EditorState.t()
+  defp refresh_gui_menu_context(state, buffer, scope, revision) do
+    appearance = state.appearance
     filetype = gui_menu_filetype(buffer)
-    source = {buffer, scope, filetype}
+    source = {buffer, scope, filetype, revision}
 
     case appearance.gui_menu_source do
       ^source ->
         state
 
-      {_old_buffer, ^scope, ^filetype} ->
+      {_old_buffer, ^scope, ^filetype, ^revision} ->
         cache_gui_config(state, appearance.gui_config_state, source)
 
-      {_old_buffer, _old_scope, _old_filetype} ->
+      {_old_buffer, _old_scope, _old_filetype, ^revision} ->
         snapshot = put_gui_leader_menu(appearance.gui_config_state, state)
         cache_gui_config(state, snapshot, source)
     end
   catch
     :exit, _ -> state
   end
-
-  def refresh_gui_leader_menu(state, _inactive_buffer), do: state
 
   @spec gui_menu_filetype(pid() | nil) :: atom()
   defp gui_menu_filetype(nil), do: :text

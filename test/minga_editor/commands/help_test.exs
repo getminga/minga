@@ -80,6 +80,24 @@ defmodule MingaEditor.Commands.HelpTest do
   end
 
   describe "bindings help" do
+    test "lists scoped Normal prefixes next to the built-in bindings" do
+      state = build_state()
+
+      assert :ok =
+               ActiveKeymap.bind(
+                 state.interaction.keymap_server,
+                 {:editor, :normal},
+                 "] d",
+                 :move_down,
+                 "Down"
+               )
+
+      sections = state |> Help.bindings_content() |> binding_sections()
+      rows = sections |> binding_rows("Normal prefixes") |> Enum.map(&binding_columns/1)
+      assert ["] d", "move_down", "Down *user*"] in rows
+      assert ["] e", "next_diagnostic", "Next diagnostic"] in rows
+    end
+
     test "the longest leader prefix groups both the exact binding and its descendants" do
       state = build_state()
       keymap = state.interaction.keymap_server

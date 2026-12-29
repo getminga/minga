@@ -71,6 +71,25 @@ defmodule MingaEditor.Commands.DescribeKeyGuiTest do
              describe_keys(state, [{?\s, 0}, {?V, 0}, {?f, 0}])
   end
 
+  test "SPC h k uses the same bracket bindings as Normal mode" do
+    state = build_gui_state(:editor, :elixir)
+
+    assert :ok =
+             ActiveKeymap.bind(
+               state.interaction.keymap_server,
+               {:editor, :normal},
+               "] d",
+               :move_down,
+               "Down"
+             )
+
+    assert {:describe_key_result, "] d", :move_down, "Down"} =
+             describe_keys(state, [{?], 0}, {?d, 0}])
+
+    assert {:describe_key_result, "] e", :next_diagnostic, "Next diagnostic"} =
+             describe_keys(state, [{?], 0}, {?e, 0}])
+  end
+
   test "SPC h k still resolves :agent and :editor SPC m bindings with GUI leader trie" do
     agent_state = build_gui_state(:agent, :elixir)
 

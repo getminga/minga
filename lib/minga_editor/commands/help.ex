@@ -263,7 +263,24 @@ defmodule MingaEditor.Commands.Help do
       |> ordered_normal_sections()
 
     text_objects = format_section("Text objects", text_object_rows())
-    Enum.concat(sections, [text_objects])
+    Enum.concat(sections, [normal_prefix_section(state), text_objects])
+  end
+
+  @spec normal_prefix_section(state()) :: String.t()
+  defp normal_prefix_section(state) do
+    defaults = Mode.Normal.effective_prefix_trie(nil) |> trie_map()
+
+    rows =
+      state
+      |> MingaEditor.KeyDispatch.normal_prefix_overrides()
+      |> Mode.Normal.effective_prefix_trie()
+      |> trie_rows(fn keys, command, description ->
+        source = entry_source(Map.get(defaults, keys), command, description)
+        binding_row(Bindings.format_sequence(keys), command, description, source)
+      end)
+      |> Enum.sort_by(& &1.key)
+
+    format_section("Normal prefixes", rows)
   end
 
   @spec leader_rows(state(), [group_prefix()]) :: [{String.t(), binding_row()}]

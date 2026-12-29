@@ -1346,6 +1346,8 @@ Minga now shows its own live edit cursor. Remove the `:minga_ghost_cursors` exte
 
 GitExtended adds the Git status panel, staging, commits, branch commands, and [keys for jumping between Git hunks](AGENTIC-KEYMAP.md#jumps-folds-and-code-navigation). The branch in the modeline and the changed-line signs in the gutter work without it.
 
+Minga no longer supplies GitExtended's navigation keys. Use GitExtended 0.1.2 or later to keep them after upgrading. If you installed from Git, update GitExtended with `SPC h e U` and restart, or replace the Git declaration with the Hex declaration above. Don't keep both declarations.
+
 If your config has `extension :git_porcelain`, replace it with the `:minga_git_extended` line above and restart Minga.
 
 To disable an extension, remove its install line and restart Minga.
