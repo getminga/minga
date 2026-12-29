@@ -1337,14 +1337,14 @@ These are documented examples of optional extensions, not a list of your install
 ```elixir
 extension :minga_adversarial, git: "https://github.com/getminga/minga-adversarial"
 extension :minga_knowledge_graph, git: "https://github.com/getminga/minga-knowledge-graph"
-extension :minga_git_extended, git: "https://github.com/getminga/minga-git-extended"
+extension :minga_git_extended, hex: "minga_git_extended", version: "~> 0.1.2"
 ```
 
 If you used Knowledge Graph before this change, keep the name `:minga_knowledge_graph` to continue using your saved graph. The Git checkout is separate from its data.
 
 Minga now shows its own live edit cursor. Remove the `:minga_ghost_cursors` extension declaration and any `:ghost_cursor_follow` binding from your config if you used the optional ghost-cursors extension.
 
-GitExtended adds the Git status panel, staging, commits, and branch commands. The branch in the modeline and the changed-line signs in the gutter work without it.
+GitExtended adds the Git status panel, staging, commits, branch commands, and [keys for jumping between Git hunks](AGENTIC-KEYMAP.md#jumps-folds-and-code-navigation). The branch in the modeline and the changed-line signs in the gutter work without it.
 
 If your config has `extension :git_porcelain`, replace it with the `:minga_git_extended` line above and restart Minga.
 

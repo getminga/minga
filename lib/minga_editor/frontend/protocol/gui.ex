@@ -618,7 +618,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   @spec safe_leader_trie(Minga.Keymap.server()) :: Bindings.node_t()
   defp safe_leader_trie(keymap_server) do
-    KeymapActive.leader_trie(keymap_server)
+    KeymapActive.leader_trie(keymap_server, :native_gui)
   rescue
     ArgumentError -> Minga.Keymap.Defaults.leader_trie()
   catch

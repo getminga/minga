@@ -3181,7 +3181,7 @@ defmodule MingaEditor do
 
     items =
       MingaEditor.RenderModel.UI.LeaderMenuBuilder.build(
-        Minga.Keymap.leader_trie(state.interaction.keymap_server),
+        KeyDispatch.leader_trie(state),
         mode_leader_trie,
         label,
         platform_keys?: platform_keys?

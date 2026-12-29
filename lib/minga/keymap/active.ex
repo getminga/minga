@@ -40,6 +40,7 @@ defmodule Minga.Keymap.Active do
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
   alias Minga.Keymap.KeyParser
+  alias Minga.Keymap.NativeLeaderGroup
   alias Minga.Keymap.Scope
 
   @typedoc """
@@ -60,6 +61,8 @@ defmodule Minga.Keymap.Active do
 
   # ETS keys
   @leader_trie_key :leader_trie
+  @native_gui_leader_trie_key :native_gui_leader_trie
+  @native_gui_leader_groups_key :native_gui_leader_groups
   @normal_overrides_key :normal_overrides
   @routing_revision_key :routing_revision
   @scope_overrides_key :scope_overrides
@@ -142,6 +145,17 @@ defmodule Minga.Keymap.Active do
   def leader_trie, do: leader_trie(__MODULE__)
 
   def leader_trie(server), do: stored_leader_trie(server)
+
+  @doc "Returns the leader trie for a native GUI or the default frontend."
+  @spec leader_trie(GenServer.server(), atom()) :: Bindings.node_t()
+  def leader_trie(server, :native_gui) do
+    case :ets.lookup(table_name(server), @native_gui_leader_trie_key) do
+      [{@native_gui_leader_trie_key, trie}] -> trie
+      [] -> leader_trie(server)
+    end
+  end
+
+  def leader_trie(server, _frontend), do: leader_trie(server)
 
   @doc """
   Returns the command the leader sequence `keys` (without the leader key) runs, or nil.
@@ -387,7 +401,7 @@ defmodule Minga.Keymap.Active do
   @doc """
   Binds a key sequence to a command with options.
 
-  Supports the `filetype:` option for filetype-scoped bindings under SPC m.
+  Supports `filetype:` for bindings under SPC m and `native_gui_group:` to replace a global leader binding with a group on native GUIs.
 
   ## Examples
 
@@ -540,7 +554,17 @@ defmodule Minga.Keymap.Active do
   @spec update_leader_trie(GenServer.server(), (Bindings.node_t() -> Bindings.node_t())) :: :ok
   defp update_leader_trie(server, fun) do
     table = table_name(server)
-    put_leader_trie(table, fun.(stored_leader_trie(server)))
+    trie = fun.(stored_leader_trie(server))
+    put_leader_trie(table, trie)
+
+    case ets_get(server, @native_gui_leader_groups_key, %{}) do
+      groups when map_size(groups) == 0 ->
+        :ets.delete(table, @native_gui_leader_trie_key)
+
+      groups ->
+        :ets.insert(table, {@native_gui_leader_trie_key, NativeLeaderGroup.project(trie, groups)})
+    end
+
     :ok
   end
 
@@ -593,8 +617,10 @@ defmodule Minga.Keymap.Active do
   @spec seed_defaults(:ets.table()) :: true
   defp seed_defaults(table) do
     put_leader_trie(table, Defaults.leader_trie())
+    :ets.delete(table, @native_gui_leader_trie_key)
 
     :ets.insert(table, [
+      {@native_gui_leader_groups_key, %{}},
       {@normal_overrides_key, %{}},
       {@scope_overrides_key, %{}},
       {@filetype_tries_key, build_default_filetype_tries()},
@@ -638,13 +664,65 @@ defmodule Minga.Keymap.Active do
   defp bind_and_track(server, mode, key_str, command, description, opts, source) do
     with {:ok, keys} <- KeyParser.parse(key_str),
          {:ok, identity} <- binding_identity_from_keys(mode, keys, opts),
+         {:ok, gui_group} <- parse_native_leader_group(identity, opts),
          :ok <- validate_binding_source(server, source, identity, mode, key_str, keys, opts) do
       routing_mutation(server, fn ->
+        put_native_leader_group(server, identity, gui_group)
+
         do_bind_with_opts(server, mode, keys, command, description, opts)
         |> track_mutation(server, {:bind, source, identity})
       end)
+    else
+      :keep_config -> :ok
+      {:error, _reason} = error -> error
     end
   end
+
+  @spec parse_native_leader_group(binding_identity(), keyword()) ::
+          {:ok, NativeLeaderGroup.t() | nil} | {:error, String.t()}
+  defp parse_native_leader_group(identity, opts) do
+    case Keyword.fetch(opts, :native_gui_group) do
+      :error ->
+        {:ok, nil}
+
+      {:ok, group} when elem(identity, 0) == :normal_leader ->
+        NativeLeaderGroup.parse(group)
+
+      {:ok, _group} ->
+        {:error, "native_gui_group requires a global Normal-mode leader key"}
+    end
+  end
+
+  @spec put_native_leader_group(
+          GenServer.server(),
+          binding_identity(),
+          NativeLeaderGroup.t() | nil
+        ) ::
+          :ok
+  defp put_native_leader_group(server, {:normal_leader, keys}, nil),
+    do: ets_update(server, @native_gui_leader_groups_key, %{}, &Map.delete(&1, keys))
+
+  defp put_native_leader_group(server, {:normal_leader, keys}, group),
+    do: ets_update(server, @native_gui_leader_groups_key, %{}, &Map.put(&1, keys, group))
+
+  defp put_native_leader_group(_server, _identity, nil), do: :ok
+
+  @spec unbind_native_leader_child(GenServer.server(), binding_identity()) :: :ok
+  defp unbind_native_leader_child(server, {:normal_leader, keys}) do
+    {parent, [child]} = Enum.split(keys, -1)
+    groups = ets_get(server, @native_gui_leader_groups_key, %{})
+
+    case Map.fetch(groups, parent) do
+      {:ok, {label, children}} ->
+        group = {label, Map.delete(children, child)}
+        put_native_leader_group(server, {:normal_leader, parent}, group)
+
+      :error ->
+        :ok
+    end
+  end
+
+  defp unbind_native_leader_child(_server, _identity), do: :ok
 
   @spec validate_binding_source(
           GenServer.server(),
@@ -654,11 +732,16 @@ defmodule Minga.Keymap.Active do
           String.t(),
           [Bindings.key()],
           keyword()
-        ) :: :ok | {:error, String.t()}
+        ) :: :ok | :keep_config | {:error, String.t()}
   defp validate_binding_source(server, source, identity, mode, key_str, keys, opts) do
+    default? = Keyword.get(opts, :default, false) == true
+
     case source_binding_source(server, identity) do
       ^source ->
         :ok
+
+      :config when default? and is_tuple(source) ->
+        :keep_config
 
       nil ->
         validate_untracked_binding_source(server, source, mode, key_str, keys, opts)
@@ -788,6 +871,7 @@ defmodule Minga.Keymap.Active do
     with {:ok, keys} <- KeyParser.parse(key_str),
          {:ok, identity} <- binding_identity_from_keys(mode, keys, opts) do
       routing_mutation(server, fn ->
+        unbind_native_leader_child(server, identity)
         do_unbind_identity(server, identity) |> track_mutation(server, {:unbind, identity})
       end)
     end
@@ -807,7 +891,8 @@ defmodule Minga.Keymap.Active do
   defp track_mutation({:error, _} = error, _server, _mutation), do: error
 
   @spec do_unbind_identity(GenServer.server(), binding_identity()) :: :ok | {:error, String.t()}
-  defp do_unbind_identity(server, {:normal_leader, keys}) do
+  defp do_unbind_identity(server, {:normal_leader, keys} = identity) do
+    put_native_leader_group(server, identity, nil)
     do_unbind(server, :normal, [{32, 0} | keys])
   end
 
@@ -854,7 +939,16 @@ defmodule Minga.Keymap.Active do
   defp binding_resolves_keys?(server, :normal, [{32, 0} | rest] = keys, opts) when rest != [] do
     case Keyword.get(opts, :filetype) do
       nil ->
-        sequence_bound?(leader_trie(server), rest)
+        case Bindings.lookup_sequence(leader_trie(server), rest) do
+          {:prefix, %Bindings.Node{description: nil}} ->
+            not Keyword.has_key?(opts, :native_gui_group)
+
+          :not_found ->
+            false
+
+          _ ->
+            true
+        end
 
       filetype ->
         sequence_bound?(filetype_trie(server, filetype), strip_spc_m_prefix(keys))

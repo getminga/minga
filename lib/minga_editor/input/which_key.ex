@@ -208,7 +208,7 @@ defmodule MingaEditor.Input.WhichKey do
   # is not read as its motion.
   @spec open_leader(state()) :: state()
   defp open_leader(state) do
-    root = Minga.Keymap.leader_trie(state.interaction.keymap_server)
+    root = MingaEditor.KeyDispatch.leader_trie(state)
 
     state
     |> WhichKeyWorkflow.dismiss()

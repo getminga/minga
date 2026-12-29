@@ -2,8 +2,6 @@ defmodule MingaEditor.Commands.DescribeKeyGuiTest do
   use ExUnit.Case, async: false
 
   alias Minga.Buffer.Process, as: BufferProcess
-  alias Minga.Command
-  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Options
   alias Minga.Keymap.Active, as: ActiveKeymap
   alias MingaEditor.Commands
@@ -11,25 +9,6 @@ defmodule MingaEditor.Commands.DescribeKeyGuiTest do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Frontend
-
-  setup do
-    source = {:extension, :describe_key_gui_test}
-
-    :ok =
-      CommandRegistry.register_command(
-        CommandRegistry,
-        source,
-        %Command{
-          name: :git_diff_toggle_layout,
-          description: "Toggle side-by-side diff",
-          requires_buffer: false,
-          execute: & &1
-        }
-      )
-
-    on_exit(fn -> CommandRegistry.unregister_source(source) end)
-    :ok
-  end
 
   defp build_gui_state(scope, filetype) do
     {:ok, buf} =
@@ -46,10 +25,11 @@ defmodule MingaEditor.Commands.DescribeKeyGuiTest do
       ActiveKeymap.bind(
         keymap,
         :normal,
-        "SPC g d",
-        :git_diff_file,
-        "View diff",
-        []
+        "SPC V",
+        :open_view,
+        "Open view",
+        native_gui_group:
+          {"View", [{"f", :open_view, "Open view"}, {"s", :switch_layout, "Switch layout"}]}
       )
 
     %EditorState{
@@ -81,15 +61,14 @@ defmodule MingaEditor.Commands.DescribeKeyGuiTest do
     end)
   end
 
-  test "SPC h k resolves GUI-only SPC g d s and promoted SPC g d f bindings" do
+  test "SPC h k describes the commands inside a native GUI leader group" do
     state = build_gui_state(:editor, :elixir)
 
-    assert {:describe_key_result, "SPC g d s", :git_diff_toggle_layout,
-            "Toggle side-by-side diff"} =
-             describe_keys(state, [{?\s, 0}, {?g, 0}, {?d, 0}, {?s, 0}])
+    assert {:describe_key_result, "SPC V s", :switch_layout, "Switch layout"} =
+             describe_keys(state, [{?\s, 0}, {?V, 0}, {?s, 0}])
 
-    assert {:describe_key_result, "SPC g d f", :git_diff_file, "View diff"} =
-             describe_keys(state, [{?\s, 0}, {?g, 0}, {?d, 0}, {?f, 0}])
+    assert {:describe_key_result, "SPC V f", :open_view, "Open view"} =
+             describe_keys(state, [{?\s, 0}, {?V, 0}, {?f, 0}])
   end
 
   test "SPC h k still resolves :agent and :editor SPC m bindings with GUI leader trie" do

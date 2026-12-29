@@ -12,8 +12,6 @@ defmodule MingaEditor.Commands.Movement do
   alias Minga.Buffer.RenderSnapshot
   alias Minga.Core.WrapMap
   alias Minga.Editing.Motion.VisualLine
-  alias Minga.Git
-  alias Minga.Git.TrackedFile
   alias MingaEditor.Input.ParserQuery
   alias Minga.Parser.StructuralNavResult
 
@@ -127,28 +125,6 @@ defmodule MingaEditor.Commands.Movement do
     case Buffer.move_to_review_change(buffer, direction, count) do
       {:ok, _position} -> reset_desired_col(state)
       :at_boundary -> state
-    end
-  end
-
-  # GitExtended owns these commands when installed so it can also navigate its
-  # diff views. Without it, Commands dispatches the default keymap bindings here
-  # as a core source-buffer fallback.
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, command)
-      when is_pid(buf) and command in [:next_git_hunk, :prev_git_hunk] do
-    direction = if command == :next_git_hunk, do: :next, else: :previous
-
-    with {:ok, %TrackedFile{version: version, cursor: {line, _}, hunks: hunks}} <-
-           Git.tracked_file(buf),
-         target when is_integer(target) <- Git.neighbor_change_line(hunks, line, direction),
-         {:ok, _position} <- Buffer.move_to_if_version(buf, version, {target, 0}) do
-      state = reset_desired_col(state)
-
-      %{
-        state
-        | workspace: MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
-      }
-    else
-      _no_move -> state
     end
   end
 

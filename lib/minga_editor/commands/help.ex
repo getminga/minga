@@ -268,7 +268,12 @@ defmodule MingaEditor.Commands.Help do
 
   @spec leader_rows(state(), [group_prefix()]) :: [{String.t(), binding_row()}]
   defp leader_rows(state, match_prefixes) do
-    trie = Keymap.leader_trie(state.interaction.keymap_server)
+    trie =
+      Keymap.leader_trie(
+        state.interaction.keymap_server,
+        state.frontend.capabilities.frontend_type
+      )
+
     default_map = default_leader_map()
     leader = Defaults.leader_key()
 

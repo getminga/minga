@@ -46,24 +46,18 @@ defmodule Minga.Keymap.NormalPrefixes do
 
     # ] prefix (next). docs/design/keys.md "In a file" is the authority.
     {~k(] e), :next_diagnostic, "Next diagnostic"},
-    {~k(] d), :next_git_hunk, "Next git hunk"},
-    {~k(] c), :next_git_hunk, "Next change"},
     {~k(] h), :next_minga_change, "Next Minga change"},
     {~k(] q), :quickfix_next, "Next quickfix location"},
     {~k(] n), :nav_next_sibling, "Next syntax node"},
-    {~k(] x), :next_merge_conflict, "Next merge conflict"},
     {~k(] f), {:goto_next_textobject, :function}, "Next function"},
     {~k(] t), {:goto_next_textobject, :class}, "Next class/module"},
     {~k(] a), {:goto_next_textobject, :parameter}, "Next parameter"},
 
     # [ prefix (previous)
     {~k([ e), :prev_diagnostic, "Previous diagnostic"},
-    {~k([ d), :prev_git_hunk, "Previous git hunk"},
-    {~k([ c), :prev_git_hunk, "Previous change"},
     {~k([ h), :prev_minga_change, "Previous Minga change"},
     {~k([ q), :quickfix_previous, "Previous quickfix location"},
     {~k([ n), :nav_prev_sibling, "Previous syntax node"},
-    {~k([ x), :prev_merge_conflict, "Previous merge conflict"},
     {~k([ f), {:goto_prev_textobject, :function}, "Previous function"},
     {~k([ t), {:goto_prev_textobject, :class}, "Previous class/module"},
     {~k([ a), {:goto_prev_textobject, :parameter}, "Previous parameter"}

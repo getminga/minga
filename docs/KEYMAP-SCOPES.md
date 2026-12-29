@@ -143,6 +143,8 @@ bind {:agent, :normal}, "~", :toggle_debug, "Toggle debug"
 bind {:file_tree, :normal}, "d", :tree_delete, "Delete file"
 ```
 
+Use `{:editor, :normal}` for sequences under the `g`, `z`, `[` and `]` prefixes in a file. A scoped sequence overrides the matching built-in sequence, but leaves the other keys under that prefix available. Extensions can use the same scope with `keybind`.
+
 ### Resolution order
 
 When resolving a key, Minga checks these sources in order:

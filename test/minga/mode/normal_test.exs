@@ -1,6 +1,7 @@
 defmodule Minga.Mode.NormalTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
   alias Minga.Mode
   alias Minga.Mode.Normal
@@ -54,6 +55,15 @@ defmodule Minga.Mode.NormalTest do
   end
 
   describe "normal commands" do
+    test "a scoped bracket binding leaves the built-in keys under that prefix available" do
+      trie = Bindings.bind(Bindings.new(), [{?], 0}, {?d, 0}], :move_down, "Move down")
+      state = %{fresh_state() | mode_trie: trie}
+
+      assert {:continue, pending} = handle({?], 0}, state)
+      assert {:execute, :move_down, _, :discard_count} = handle({?d, 0}, pending)
+      assert {:execute, :next_diagnostic, _, :discard_count} = handle({?e, 0}, pending)
+    end
+
     test "movement, paste, scrolling, undo, redo, and dot-repeat keys execute commands" do
       cases = [
         {{?h, 0}, :move_left},

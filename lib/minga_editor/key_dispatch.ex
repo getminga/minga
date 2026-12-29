@@ -12,7 +12,6 @@ defmodule MingaEditor.KeyDispatch do
   import Bitwise, only: [band: 2]
 
   alias Minga.Buffer
-  alias Minga.Command
   alias Minga.Config.Advice
   alias Minga.Editing, as: CoreEditing
 
@@ -1061,61 +1060,17 @@ defmodule MingaEditor.KeyDispatch do
     end)
   end
 
-  @doc "Returns the dispatch leader trie, including GUI-only extension leader bindings."
+  @doc "Returns the effective leader trie for the editor's frontend."
   @spec leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
   def leader_trie(state) do
-    state.interaction.keymap_server
-    |> Keymap.leader_trie()
-    |> add_gui_only_leader_bindings(state)
+    Keymap.leader_trie(
+      state.interaction.keymap_server,
+      state.frontend.capabilities.frontend_type
+    )
   catch
     :exit, _ ->
       Minga.Log.warning(:config, "leader_trie unavailable; falling back to defaults")
-      Keymap.default_leader_trie() |> add_gui_only_leader_bindings(state)
-  end
-
-  @spec add_gui_only_leader_bindings(Bindings.node_t(), EditorState.t()) :: Bindings.node_t()
-  defp add_gui_only_leader_bindings(trie, state) do
-    if MingaEditor.Frontend.gui?(state.frontend.capabilities) and
-         match?(
-           {:ok, _},
-           Command.Registry.lookup(state.interaction.command_registry, :git_diff_toggle_layout)
-         ) do
-      trie
-      |> promote_default_diff_binding_for_gui()
-      |> bind_gui_side_by_side_if_missing()
-    else
-      trie
-    end
-  end
-
-  @spec promote_default_diff_binding_for_gui(Bindings.node_t()) :: Bindings.node_t()
-  defp promote_default_diff_binding_for_gui(%Bindings.Node{} = trie) do
-    case Bindings.lookup_sequence(trie, [{?g, 0}, {?d, 0}]) do
-      {:command, :git_diff_file, _description} ->
-        trie
-        |> Bindings.unbind([{?g, 0}, {?d, 0}])
-        |> Bindings.bind_prefix([{?g, 0}, {?d, 0}], "Diff")
-        |> Bindings.bind([{?g, 0}, {?d, 0}, {?f, 0}], :git_diff_file, "View diff")
-
-      _ ->
-        trie
-    end
-  end
-
-  @spec bind_gui_side_by_side_if_missing(Bindings.node_t()) :: Bindings.node_t()
-  defp bind_gui_side_by_side_if_missing(%Bindings.Node{} = trie) do
-    case Bindings.lookup_sequence(trie, [{?g, 0}, {?d, 0}, {?s, 0}]) do
-      :not_found ->
-        Bindings.bind(
-          trie,
-          [{?g, 0}, {?d, 0}, {?s, 0}],
-          :git_diff_toggle_layout,
-          "Toggle side-by-side diff"
-        )
-
-      _ ->
-        trie
-    end
+      Keymap.default_leader_trie()
   end
 
   @doc "Resolves registered-command chords using the current mode and scope without running input handlers."
@@ -1202,8 +1157,13 @@ defmodule MingaEditor.KeyDispatch do
           leader = Commands.leader_with_mode_leader(state, root, filetype)
           bindings = Keymap.normal_bindings(server)
 
-          {%{normal | leader_trie: leader, normal_bindings: bindings, filetype: filetype}, leader,
-           Map.keys(bindings)}
+          {%{
+             normal
+             | leader_trie: leader,
+               normal_bindings: bindings,
+               mode_trie: trie,
+               filetype: filetype
+           }, leader, Map.keys(bindings)}
 
         {:visual, %Mode.VisualState{} = visual} ->
           leader =
@@ -1229,8 +1189,7 @@ defmodule MingaEditor.KeyDispatch do
     leader =
       if (native? and MingaEditor.Input.CUA.SpaceLeader.active?(state)) or
            MingaEditor.Input.CUA.TUISpaceLeader.active?(state) do
-        root = Keymap.leader_trie(state.interaction.keymap_server)
-        Commands.leader_with_mode_leader(state, root, filetype)
+        Commands.leader_with_mode_leader(state, leader_trie(state), filetype)
       else
         Bindings.new()
       end
@@ -1337,6 +1296,10 @@ defmodule MingaEditor.KeyDispatch do
 
   @spec fetch_mode_trie(EditorState.t(), Mode.mode(), atom()) ::
           Minga.Keymap.Bindings.node_t() | nil
+  defp fetch_mode_trie(%{workspace: %{keymap_scope: :editor}} = state, :normal, _filetype) do
+    Keymap.scope_trie(state.interaction.keymap_server, :editor, :normal)
+  end
+
   defp fetch_mode_trie(state, mode, filetype) when mode in [:insert, :visual] do
     keymap_server = state.interaction.keymap_server
     global = Keymap.mode_trie(keymap_server, mode)

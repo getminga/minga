@@ -252,7 +252,9 @@ In code buffers, `SPC m` holds keys for the language of the current file. Elixir
 | `SPC m t r` | Rerun the last test |
 | `SPC m t o` | Show the test output |
 
-**Git (`SPC g`)** is empty until you install the optional GitExtended extension, which fills it with the status list, staging, commits and branches. See [Optional extensions](CONFIGURATION.md#optional-extensions).
+**Git (`SPC g`)** is empty until you install [GitExtended](CONFIGURATION.md#optional-extensions), which adds the status list, staging, commits and branches. In Normal mode, use `]d` / `[d` to jump between Git hunks in files and GitExtended diffs, or `]c` / `[c` for the same jumps. Use `]x` / `[x` to jump between merge conflicts.
+
+Open a Git diff with `SPC g d` in the terminal or `SPC g d f` in a native GUI. In a native GUI diff, `SPC g d s` switches between unified and side-by-side layouts.
 
 ### Jumps, folds and code navigation
 
@@ -261,10 +263,7 @@ These work in Normal mode without the leader.
 | Keys | Action |
 |------|--------|
 | `]e` / `[e` | Next / previous diagnostic |
-| `]d` / `[d` | Next / previous Git change |
-| `]c` / `[c` | Next / previous Git change (same as `]d` / `[d`) |
 | `]h` / `[h` | Next / previous pending change Minga made |
-| `]x` / `[x` | Next / previous merge conflict |
 | `]f` / `[f` | Next / previous function |
 | `]t` / `[t` | Next / previous class or module |
 | `]a` / `[a` | Next / previous parameter |

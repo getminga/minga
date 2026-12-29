@@ -405,17 +405,15 @@ defmodule Minga.Mode.Normal do
   # Trigger keys: start walking the prefix trie.
   def handle_key({key, 0}, %ModeState{prefix_node: nil} = state)
       when key in [?g, ?z, ?], ?[] do
-    case Bindings.lookup(@prefix_trie, {key, 0}) do
-      {:prefix, sub_node} ->
-        formatted = Bindings.format_key({key, 0})
-        {:continue, %{state | prefix_node: sub_node, prefix_keys: [formatted]}}
+    {:prefix, builtin} = Bindings.lookup(@prefix_trie, {key, 0})
 
-      {:command, command} ->
-        dispatch_prefix_command(command, state)
+    node =
+      case state.mode_trie && Bindings.lookup(state.mode_trie, {key, 0}) do
+        {:prefix, configured} -> Bindings.merge(builtin, configured)
+        _ -> builtin
+      end
 
-      :not_found ->
-        {:continue, state}
-    end
+    {:continue, %{state | prefix_node: node, prefix_keys: [Bindings.format_key({key, 0})]}}
   end
 
   # Walking the prefix trie: resolve the next key.
