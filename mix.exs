@@ -394,7 +394,7 @@ defmodule Minga.MixProject do
       {:ex_doc, "~> 0.35", only: :dev, runtime: false},
       {:req_llm, "~> 1.33"},
       {:llm_db, "~> 2026.12.3"},
-      {:jsv, "~> 0.28.0"},
+      {:jsv, "~> 0.29.0"},
       {:req, "~> 0.7.5"},
       {:vibe_kit, "~> 0.1.1", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
