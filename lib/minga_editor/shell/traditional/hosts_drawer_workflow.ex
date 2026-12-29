@@ -72,7 +72,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
       nil ->
         state
 
-      %HostsDrawer{lookup: request} when not is_nil(request) ->
+      %HostsDrawer{lookup: request} when is_integer(request) ->
         state
 
       drawer ->
@@ -123,9 +123,11 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     end
   end
 
+  @inventory_failure "remote-hosts:inventory"
+
   defp apply_inventory(state, drawer, tag, {:ok, rows}) do
     updated = HostsDrawer.refresh(drawer, GroupedDrawer.next_offer(), rows, state.feedback)
-    state = replace(state, updated)
+    state = state |> NoticeWorkflow.retire_failure(@inventory_failure) |> replace(updated)
 
     if tag == :changed or drawer.conversation != nil do
       state
@@ -144,15 +146,28 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
         state
 
       drawer ->
-        replace(state, HostsDrawer.retain(drawer, GroupedDrawer.next_offer(), message))
+        retained = HostsDrawer.retain(drawer, GroupedDrawer.next_offer(), message)
+        state = replace(state, %{retained | probes: %{}})
+        report_inventory_failure(state, retained)
     end
   end
+
+  # Empty drawers already show the recovery instructions in the empty-state body.
+  defp report_inventory_failure(state, %{all_rows: []}), do: state
+
+  defp report_inventory_failure(state, drawer),
+    do:
+      NoticeWorkflow.publish_failure(state, "Cannot refresh remote hosts: " <> drawer.error, [],
+        id: @inventory_failure
+      )
 
   @doc "Projects a health check only into a drawer still showing its exact endpoint."
   @spec probe(EditorState.t(), ConnectionManager.destination(), :pending | :ready | :unavailable) ::
           EditorState.t()
   def probe(state, destination, phase) do
-    with %HostsDrawer{} = drawer <- kept(state), true <- destination in drawer.sources do
+    drawer = kept(state)
+
+    if drawer && is_nil(drawer.error) && destination in drawer.sources do
       probes =
         if phase == :ready,
           do: Map.delete(drawer.probes, destination),
@@ -160,7 +175,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
       replace(state, %{drawer | probes: probes, offer: GroupedDrawer.next_offer()})
     else
-      _ -> state
+      state
     end
   end
 

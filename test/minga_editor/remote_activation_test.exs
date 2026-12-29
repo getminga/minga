@@ -27,6 +27,39 @@ defmodule MingaEditor.RemoteActivationTest do
              wait_for_drawer(editor).rows
   end
 
+  @tag :tmp_dir
+  test "a malformed refresh keeps the last row and shows safe repair instructions until recovery",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "servers.exs")
+    :ok = Minga.Distribution.Config.upsert(path, @host)
+    manager = start_supervised!({ConnectionManager, name: nil, config_path: path})
+    editor = start_editor("", connection_manager: manager, rendering: :disabled)
+    send_keys_sync(editor, "<Space>ah")
+    assert [%{name: "build"}] = wait_for_drawer(editor).rows
+
+    File.write!(path, "[untrusted_registry_value()]")
+    send_keys_sync(editor, "R")
+    assert [%{name: "build", actions: []}] = wait_for_drawer(editor).rows
+    assert %{body: message} = registry_error(editor)
+    assert message =~ "Invalid servers.exs"
+    assert message =~ "minga remote setup"
+    refute message =~ "untrusted_registry_value"
+    refute message =~ Atom.to_string(@host.cookie)
+
+    File.write!(path, "[]")
+    send_keys_sync(editor, "R")
+    assert %{rows: [], error: nil} = wait_for_drawer(editor)
+    refute registry_error(editor)
+  end
+
+  defp registry_error(ctx) do
+    state = Minga.Test.Call.state(ctx.editor)
+
+    state.feedback.notifications
+    |> MingaEditor.UI.NotificationCenter.list()
+    |> Enum.find(&(&1.title == "Cannot refresh remote hosts"))
+  end
+
   for endpoint <- [nil, "previous@remote.example"] do
     @tag :tmp_dir
     test "#{inspect(endpoint)} is not consent to dial a reused alias", %{tmp_dir: dir} do
