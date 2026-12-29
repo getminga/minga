@@ -300,6 +300,7 @@ extension EditorNSView {
 
     /// Deferred spaces and text composition from the prior surface must not filter a newly opened offer.
     package func keyboardOwnerDidChange() {
+        inlineObjectState.pendingVimDropFocus = false
         applySpaceLeader(spaceLeader.cancel())
         cancelIMECompositionIfTargetChanged()
     }
@@ -511,6 +512,7 @@ extension EditorNSView {
         if !Self.statusModeUsesLiteralSpace(statusMode: statusBarState?.mode) {
             clearOptimisticTextInputMode()
         }
+        consumePendingVimDropFocusIfReady()
     }
 
     /// Returns whether frontend space-leader interception should stand down.

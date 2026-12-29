@@ -450,6 +450,9 @@ public final class AgentChatState {
     public private(set) var lifecycle: AgentChatLifecycle = .conversation
     /// The focused composer's key hints, as the BEAM authors them; empty while the composer does not have focus.
     public private(set) var composerHints: [AgentComposerHint] = []
+    /// Last editing model observed from non-completion focused composer hints (`true` for Vim, `false` for CUA).
+    /// Retained while a completion popup replaces composer hints with `esc` -> `close`.
+    public private(set) var lastFocusedComposerIsVim: Bool?
     /// Native placement metrics, derived only from accepted editor snapshots.
     public private(set) var conversationPaneGeometry: ConversationPaneGeometry?
 
@@ -511,6 +514,11 @@ public final class AgentChatState {
     public func update(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false) {
         if self.visible != visible { self.visible = visible }
         if self.composerHints != composerHints { self.composerHints = composerHints }
+        if promptCompletion == nil && !composerHints.isEmpty {
+            lastFocusedComposerIsVim = composerHints.contains {
+                ($0.keys == "esc" && $0.action == "normal") || ($0.keys == "i" && $0.action == "insert")
+            }
+        }
         if self.lifecycle != lifecycle { self.lifecycle = lifecycle }
         if self.status != status { self.status = status }
         if self.model != model { self.model = model }
@@ -573,6 +581,7 @@ public final class AgentChatState {
         promptPresentation = 0
         queueTarget = nil
         composerHints = []
+        lastFocusedComposerIsVim = nil
         // The core empties the main transcript with a hidden chat and the frame publishes that too; a preview has only this.
         publishTranscript(.empty, epoch: 0, truncated: false)
     }

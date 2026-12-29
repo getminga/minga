@@ -1624,7 +1624,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
 
   defp drop_files(state, drop_id, {:text, %{window_id: 65_534} = position}, paths) do
-    case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+    case MingaEditor.Agent.PromptInput.composer_drop_position(state, position) do
       {:ok, _buffer, at} ->
         MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
 
@@ -1672,7 +1672,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, :cursor)
 
   defp drop_image_data(state, drop_id, {:text, %{window_id: 65_534} = position}, image_data) do
-    case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+    case MingaEditor.Agent.PromptInput.composer_drop_position(state, position) do
       {:ok, _buffer, at} ->
         MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, at)
 

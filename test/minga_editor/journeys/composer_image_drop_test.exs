@@ -110,10 +110,11 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert_logged(:info, "Attached #{shot} as Image 1 · PNG · 146 KB")
     end
 
-    test "on the transcript, the images go at the composer's cursor and Normal mode stays", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
+    test "on the transcript, the images go at the composer's cursor, focus the composer, and enter Insert mode from Vim Normal mode",
+         %{
+           editor_ctx: ctx,
+           dir: dir
+         } do
       send_keys_sync(ctx, "ab<Esc>")
       before = focus(ctx)
       assert before.mode == :normal
@@ -124,9 +125,335 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
       assert prompt(ctx) == "a" <> DraftImages.marker(id) <> " b"
-      assert focus(ctx) == before
+      assert focus(ctx) == %{before | mode: :insert, input_focused: true, scope: :agent}
       assert drop_results(ctx) == [{2, :attached, "Attached shot.png as Image 1"}]
       assert minibuffer(ctx) =~ "Attached shot.png as Image 1"
+    end
+
+    test "on an empty draft with an unfocused composer in Vim Normal mode, focuses, enters Insert mode, adds one space, and lets typing continue",
+         %{editor_ctx: ctx, dir: dir} do
+      send_keys_sync(ctx, "<Esc>")
+      unfocus_composer(ctx)
+      assert focus(ctx).mode == :normal
+      refute focus(ctx).input_focused
+      shot = write_png(dir, "empty.png")
+
+      drop(ctx, 12, :transcript, [shot])
+      await_markers(ctx, 1)
+
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == DraftImages.marker(id) <> " "
+      assert prompt_cursor(ctx) == {0, byte_size(DraftImages.marker(id)) + 1}
+      assert focus(ctx).mode == :insert
+      assert focus(ctx).input_focused
+      assert focus(ctx).scope == :agent
+
+      send_keys_sync(ctx, "caption")
+      assert prompt(ctx) == DraftImages.marker(id) <> " caption"
+    end
+
+    test "multi-image drop at the end of a draft adds one space after the last capsule, puts the caret after it, and enters Insert mode",
+         %{editor_ctx: ctx, dir: dir} do
+      send_keys_sync(ctx, "see<Esc>")
+      model = install_composer_reader(ctx, 51)
+      first = write_png(dir, "one.png")
+      second = write_png(dir, "two.png")
+
+      drop(ctx, 13, composer_position(model, "see", 3), [first, second])
+      await_markers(ctx, 2)
+
+      [one, two] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      expected = "see" <> DraftImages.marker(one) <> DraftImages.marker(two) <> " "
+      assert prompt(ctx) == expected
+      assert prompt_cursor(ctx) == {0, byte_size(expected)}
+      assert focus(ctx).mode == :insert
+      assert focus(ctx).input_focused
+
+      send_keys_sync(ctx, "these")
+      assert prompt(ctx) == expected <> "these"
+    end
+
+    test "inline spacing reuses spaces, separates word text, and omits spaces before punctuation or line breaks",
+         %{editor_ctx: ctx, dir: dir} do
+      shot = write_png(dir, "inline.png")
+
+      # Before adjacent word text: adds a separator space and places caret after it.
+      send_keys_sync(ctx, "hello world<Esc>")
+      model = install_composer_reader(ctx, 52)
+      drop(ctx, 14, composer_position(model, "hello world", 2), [shot])
+      await_markers(ctx, 1)
+      [m1] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "he" <> DraftImages.marker(m1) <> " llo world"
+      assert prompt_cursor(ctx) == {0, 2 + byte_size(DraftImages.marker(m1)) + 1}
+
+      # Before existing punctuation: inserts no space.
+      set_prompt_content(ctx, "hello, world")
+      model = install_composer_reader(ctx, 53)
+      drop(ctx, 15, composer_position(model, "hello, world", 5), [shot])
+      await_markers(ctx, 1)
+      [m2] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(m2) <> ", world"
+      assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m2))}
+
+      # Before a line break: inserts no trailing space.
+      set_prompt_content(ctx, "first\nsecond")
+      model = install_composer_reader(ctx, 54)
+      drop(ctx, 16, composer_position(model, "first", 5), [shot])
+      await_markers(ctx, 1)
+      [m3] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "first" <> DraftImages.marker(m3) <> "\nsecond"
+      assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m3))}
+
+      # Before an existing space: reuses it instead of duplicating.
+      set_prompt_content(ctx, "hello world")
+      model = install_composer_reader(ctx, 55)
+      drop(ctx, 17, composer_position(model, "hello world", 5), [shot])
+      await_markers(ctx, 1)
+      [m4] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(m4) <> " world"
+      assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m4))}
+
+      # Before dashes (em dash, en dash, hyphen): inserts no space.
+      for {text, id, pres_id} <- [
+            {"hello—world", 101, 56},
+            {"hello–world", 102, 57},
+            {"hello-world", 103, 58}
+          ] do
+        set_prompt_content(ctx, text)
+        model = install_composer_reader(ctx, pres_id)
+        drop(ctx, id, composer_position(model, text, 5), [shot])
+        await_markers(ctx, 1)
+        [marker_id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+        suffix = binary_part(text, 5, byte_size(text) - 5)
+        assert prompt(ctx) == "hello" <> DraftImages.marker(marker_id) <> suffix
+        assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(marker_id))}
+      end
+
+      # Before closing bracket punctuation: inserts no space.
+      set_prompt_content(ctx, "hello) world")
+      model = install_composer_reader(ctx, 59)
+      drop(ctx, 104, composer_position(model, "hello) world", 5), [shot])
+      await_markers(ctx, 1)
+      [m_paren] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(m_paren) <> ") world"
+      assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m_paren))}
+
+      # Before an @mention: keeps a separator space.
+      set_prompt_content(ctx, "hello@file.ex")
+      model = install_composer_reader(ctx, 60)
+      drop(ctx, 105, composer_position(model, "hello@file.ex", 5), [shot])
+      await_markers(ctx, 1)
+      [m_mention] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(m_mention) <> " @file.ex"
+      assert prompt_cursor(ctx) == {0, 5 + byte_size(DraftImages.marker(m_mention)) + 1}
+    end
+
+    test "rejected drop leaves Vim mode and focus unchanged", %{editor_ctx: ctx, dir: dir} do
+      send_keys_sync(ctx, "<Esc>")
+      unfocus_composer(ctx)
+      before = focus(ctx)
+      assert before.mode == :normal
+      refute before.input_focused
+      notes = Path.join(dir, "notes.txt")
+      File.write!(notes, "plain text")
+
+      drop(ctx, 18, :transcript, [notes])
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({18, :refused, _}, &1))
+      end)
+
+      assert focus(ctx) == before
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "read-only peek conversation refuses drop and leaves mode and focus unchanged", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      send_keys_sync(ctx, "<Esc>")
+      unfocus_composer(ctx)
+
+      Call.replace_state(ctx.editor, fn state ->
+        id = MingaEditor.State.Conversations.focused_id(state)
+        other_root = Path.join(dir, "other-project")
+
+        MingaEditor.State.Conversations.update(state, id, fn conv ->
+          conv
+          |> MingaEditor.State.Conversation.in_project(other_root)
+          |> MingaEditor.State.Conversation.set_read_only_peek("other-project")
+        end)
+      end)
+
+      before = focus(ctx)
+      assert before.mode == :normal
+      refute before.input_focused
+      shot = write_png(dir, "peek.png")
+
+      drop(ctx, 19, :transcript, [shot])
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({19, :refused, _}, &1))
+      end)
+
+      assert focus(ctx) == before
+      assert prompt(ctx) == ""
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "read-only prompt buffer refuses drop and leaves mode and focus unchanged", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      send_keys_sync(ctx, "<Esc>")
+      unfocus_composer(ctx)
+      buf = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
+      :ok = Minga.Buffer.set_read_only(buf, true)
+      before = focus(ctx)
+      shot = write_png(dir, "readonly.png")
+
+      drop(ctx, 20, :transcript, [shot])
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({20, :refused, _}, &1))
+      end)
+
+      assert focus(ctx) == before
+      assert prompt(ctx) == ""
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "in CUA mode, a successful drop leaves focus and editing mode unchanged", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      Call.replace_state(ctx.editor, fn state ->
+        state
+        |> MingaEditor.State.set_editing_model(:cua)
+        |> then(
+          &%{&1 | workspace: MingaEditor.Session.State.transition_mode(&1.workspace, :normal)}
+        )
+      end)
+
+      unfocus_composer(ctx)
+      before = focus(ctx)
+      assert editor_state(ctx).interaction.editing_model == :cua
+      assert before.mode == :normal
+      refute before.input_focused
+      shot = write_png(dir, "cua.png")
+
+      drop(ctx, 28, :transcript, [shot])
+      await_markers(ctx, 1)
+
+      assert focus(ctx) == before
+    end
+
+    test "when a sibling editor split is active in Vim Normal mode, a successful drop focuses the chat composer and enters Insert mode",
+         %{editor_ctx: ctx, dir: dir} do
+      send_keys_sync(ctx, "<Esc>")
+      unfocus_composer(ctx)
+      agent_window = editor_state(ctx).workspace.windows.active
+      send_keys_sync(ctx, "<SPC>wv<SPC>bn")
+      sibling_window = editor_state(ctx).workspace.windows.active
+      assert sibling_window != agent_window
+      assert focus(ctx).mode == :normal
+      shot = write_png(dir, "split.png")
+
+      drop(ctx, 29, :transcript, [shot])
+      await_markers(ctx, 1)
+
+      after_drop = focus(ctx)
+      assert after_drop.window == agent_window
+      assert after_drop.scope == :agent
+      assert after_drop.input_focused
+      assert after_drop.mode == :insert
+    end
+
+    test "an inactive conversation finishing an attach leaves the active conversation's focus and mode unchanged",
+         %{editor_ctx: ctx, dir: dir} do
+      origin_id = MingaEditor.State.Conversations.focused_id(editor_state(ctx))
+      shot = write_png(dir, "inactive.png")
+      {:ok, image} = MingaAgent.ImageInput.read(shot)
+
+      origin_buf = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
+      :ok = Minga.Buffer.set_local_mark_at(origin_buf, "image-attach:inactive", {0, 0})
+
+      # Switch to a new conversation in Normal mode with an unfocused composer.
+      send_keys_sync(ctx, "<Esc>")
+      send_keys_async(ctx, "<SPC>an")
+
+      wait_until(
+        ctx,
+        fn state ->
+          MingaEditor.State.Conversations.focused_id(state) not in [nil, origin_id]
+        end,
+        message: "expected SPC a n to switch to a new conversation"
+      )
+
+      await_session(ctx)
+      send_keys_sync(ctx, "<Esc>")
+      unfocus_composer(ctx)
+      before = focus(ctx)
+      assert before.mode == :normal
+      refute before.input_focused
+
+      attempt = %{
+        owner: origin_id,
+        buffer: origin_buf,
+        mark: "image-attach:inactive",
+        text: "",
+        paths: [shot],
+        mode: :normal,
+        drop: %{id: 30, skipped: [], source: :files}
+      }
+
+      send(ctx.editor, {:composer_images_read, attempt, [{shot, {:ok, image}}]})
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({30, :attached, _}, &1))
+      end)
+
+      assert focus(ctx) == before
+    end
+
+    test "when an exclusive modal is open as an attach settles, focus and mode stay untouched", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      send_keys_sync(ctx, "<Esc>")
+      unfocus_composer(ctx)
+
+      Call.replace_state(ctx.editor, fn state ->
+        MingaEditor.Shell.Traditional.ActMenuWorkflow.open_target(
+          state,
+          {:inline_object, 1, "Image 1"}
+        )
+      end)
+
+      assert MingaEditor.FocusOwner.exclusive_modal(editor_state(ctx)) == :act_menu
+      before = focus(ctx)
+      assert before.mode == :normal
+      refute before.input_focused
+
+      shot = write_png(dir, "modal.png")
+
+      Call.replace_state(ctx.editor, fn state ->
+        outcome =
+          {:images_attached,
+           [
+             %{
+               object_id: 1,
+               number: 1,
+               path: shot,
+               media_type: "image/png",
+               byte_size: byte_size(@png)
+             }
+           ], %{id: 31, skipped: [], source: :files}}
+
+        MingaEditor.Agent.ImageAttach.focus_after_drop(state, outcome)
+      end)
+
+      assert focus(ctx) == before
     end
 
     test "removing the only attached image from an empty composer autosaves without crashing", %{
@@ -229,9 +556,10 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "hello world"
     end
 
-    test "on the transcript without a source app, names dropped image data in Messages", %{
-      editor_ctx: ctx
-    } do
+    test "on the transcript without a source app, names dropped image data in Messages, focuses the composer, and enters Insert mode",
+         %{
+           editor_ctx: ctx
+         } do
       send_keys_sync(ctx, "ab<Esc>")
       before = focus(ctx)
       assert before.mode == :normal
@@ -248,7 +576,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
       assert prompt(ctx) == "a" <> DraftImages.marker(id) <> " b"
       assert {:ok, %{number: 1, name: "diagram.png"}} = DraftImages.fetch(draft_images(ctx), id)
-      assert focus(ctx) == before
+      assert focus(ctx) == %{before | mode: :insert, input_focused: true, scope: :agent}
       assert drop_results(ctx) == [{22, :attached, "Attached diagram.png as Image 1"}]
 
       assert_logged(
@@ -689,6 +1017,30 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
   defp draft_images(ctx), do: editor_state(ctx).workspace.agent_ui.panel.draft_images
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)
+
+  defp prompt_cursor(ctx),
+    do: Minga.Buffer.cursor(editor_state(ctx).workspace.agent_ui.panel.prompt_buffer)
+
+  defp unfocus_composer(ctx) do
+    Call.replace_state(ctx.editor, fn state ->
+      Workflow.install_agent_ui(
+        state,
+        PromptBuffer.set_input_focused(state.workspace.agent_ui, false)
+      )
+    end)
+  end
+
+  defp set_prompt_content(ctx, text) do
+    Call.replace_state(ctx.editor, fn state ->
+      buf = state.workspace.agent_ui.panel.prompt_buffer
+      :ok = Minga.Buffer.replace_content(buf, text)
+
+      Workflow.install_agent_ui(
+        state,
+        MingaEditor.Agent.UIState.record_prompt_edit(state.workspace.agent_ui)
+      )
+    end)
+  end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

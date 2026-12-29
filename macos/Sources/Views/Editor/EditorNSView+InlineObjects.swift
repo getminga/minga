@@ -78,6 +78,7 @@ struct EditorInlineObjectState {
     var pendingPromises: [UInt32: PendingPromises] = [:]
     var homePromiseDeadlines: [UInt32: Task<Void, Never>] = [:]
     var paneHighlight: CAShapeLayer?
+    var pendingVimDropFocus = false
     var accessibilityElements: [UInt32: EditorInlineObjectAccessibilityElement] = [:]
     var accessibilityObjectIDs: [UInt32] = []
     var previewPopover: NSPopover?
@@ -178,7 +179,7 @@ extension EditorNSView {
                 // Nothing in it attaches, so releasing does nothing (the preview said why).
                 guard ConversationDropPreview(files: candidates, caret: nil).attachesAnything else { return false }
                 let target: DropFilesTarget = if case .composer(let position, _) = zone { .text(position) } else { .agentTranscript }
-                // Focus and the composer's mode stay as they are: the BEAM attaches without moving either.
+                // The BEAM focuses the composer and enters Insert mode for Vim on a successful drop; rejected/read-only drops leave both unchanged.
                 sendDrop(files, target: target, acceptable: true)
                 return true
             }
@@ -623,11 +624,79 @@ extension EditorNSView {
         )
     }
 
+    /// Whether a successful conversation drop should release a native panel's keyboard focus
+    /// and reclaim the editor responder for immediate Vim typing.
+    /// Handles Vim Insert directly, Vim Insert with a completion popup open (using the last
+    /// non-completion focused composer editing model), and Normal-to-Insert frame transitions.
+    /// CUA drops and unfocused/non-agent states return false.
+    package static func shouldReleaseNativePanelAfterDrop(
+        chatVisible: Bool,
+        promptFocused: Bool,
+        statusMode: EditorMode?,
+        ownsAgentConversation: Bool,
+        composerHints: [AgentComposerHint],
+        completionOpen: Bool,
+        lastFocusedComposerIsVim: Bool?,
+        transitionedToInsert: Bool
+    ) -> Bool {
+        guard chatVisible, promptFocused, statusMode == .insert, ownsAgentConversation else {
+            return false
+        }
+        let hasVimInsertHint = composerHints.contains { $0.keys == "esc" && $0.action == "normal" }
+        return hasVimInsertHint
+            || transitionedToInsert
+            || (completionOpen && lastFocusedComposerIsVim == true)
+    }
+
+    /// Marks `dropID` as an acceptable conversation drop (used by the send paths and unit tests).
+    package func recordAcceptableConversationDrop(_ dropID: UInt32) {
+        inlineObjectState.acceptableDrops.insert(dropID)
+    }
+
+    /// Releases native panel focus once the BEAM's frame transitions a pending Vim drop into Insert mode.
+    func consumePendingVimDropFocusIfReady() {
+        guard inlineObjectState.pendingVimDropFocus else { return }
+        inlineObjectState.pendingVimDropFocus = false
+        let chat = dispatcher.guiState.agentChatState
+        guard Self.shouldReleaseNativePanelAfterDrop(
+            chatVisible: chat.visible,
+            promptFocused: chat.promptFocused,
+            statusMode: statusBarState?.mode,
+            ownsAgentConversation: focusPolicy.decodedOwner?.ownsAgentConversation == true,
+            composerHints: chat.composerHints,
+            completionOpen: chat.promptCompletion != nil,
+            lastFocusedComposerIsVim: chat.lastFocusedComposerIsVim,
+            transitionedToInsert: true
+        ) else { return }
+        focusPolicy.returnFocusFromNativePanel()
+        focusPolicy.fileDropDidComplete()
+    }
+
     /// The BEAM answered a drop: VoiceOver speaks the result, and a refusal the preview did not foresee flashes the outline once.
     package func dropDidFinish(_ result: DropResult) {
         let acceptable = inlineObjectState.acceptableDrops.remove(result.dropID) != nil
         if acceptable, result.outcome == .refused {
+            inlineObjectState.pendingVimDropFocus = false
             dispatcher.guiState.conversationDropState.flashRefusal()
+        } else if acceptable, result.outcome == .attached {
+            let chat = dispatcher.guiState.agentChatState
+            let ready = Self.shouldReleaseNativePanelAfterDrop(
+                chatVisible: chat.visible,
+                promptFocused: chat.promptFocused,
+                statusMode: statusBarState?.mode,
+                ownsAgentConversation: focusPolicy.decodedOwner?.ownsAgentConversation == true,
+                composerHints: chat.composerHints,
+                completionOpen: chat.promptCompletion != nil,
+                lastFocusedComposerIsVim: chat.lastFocusedComposerIsVim,
+                transitionedToInsert: false
+            )
+            if ready {
+                inlineObjectState.pendingVimDropFocus = false
+                focusPolicy.returnFocusFromNativePanel()
+                focusPolicy.fileDropDidComplete()
+            } else {
+                inlineObjectState.pendingVimDropFocus = statusBarState?.mode == .normal
+            }
         }
         // A promised file the BEAM opened in an editor pane is that buffer's file now, so its folder stays.
         if !retireHomePromise(dropID: result.dropID),
@@ -929,6 +998,7 @@ extension EditorNSView {
         dismissInlineObjectPreview()
         setInlineObjectHover(nil)
         inlineObjectState.press = nil
+        inlineObjectState.pendingVimDropFocus = false
         inlineObjectState.acceptableDrops.removeAll()
         for dropID in Array(inlineObjectState.homePromiseDeadlines.keys) {
             retireHomePromise(dropID: dropID)

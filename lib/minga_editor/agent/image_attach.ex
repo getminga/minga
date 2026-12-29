@@ -18,10 +18,16 @@ defmodule MingaEditor.Agent.ImageAttach do
   alias MingaAgent.ImageInput
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
+  alias MingaEditor.Agent.PromptInput
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Commands.RemoteHosts
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias MingaEditor.Handlers.Notifications
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State
 
@@ -61,7 +67,8 @@ defmodule MingaEditor.Agent.ImageAttach do
         }
 
   @typedoc "Why the session did not store images."
-  @type not_attached_reason :: :not_saved | :private | :not_ready | :exhausted | :disconnected
+  @type not_attached_reason ::
+          :not_saved | :private | :not_ready | :exhausted | :disconnected | :read_only
 
   @typedoc "How an attach the session answered ended, with the drop it answers, if any."
   @type outcome ::
@@ -109,7 +116,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   @doc """
   Starts attaching the images among dropped files at a composer position, or at the composer's cursor.
 
-  PNG, JPEG, GIF and WebP files (by their names) are read and attached in drop order; every other file is skipped. When no file can be attached, or there is no composer to attach to, the drop is answered as refused straight away. Focus and the composer's mode are left as they are.
+  PNG, JPEG, GIF and WebP files (by their names) are read and attached in drop order; every other file is skipped. When no file can be attached, the view is read-only, or there is no composer to attach to, the drop is answered as refused straight away without changing focus or mode.
   """
   @spec drop(State.t(), non_neg_integer(), [String.t(), ...], Buffer.position() | :cursor) ::
           State.t()
@@ -117,6 +124,17 @@ defmodule MingaEditor.Agent.ImageAttach do
     {images, skipped} = Enum.split_with(paths, &ImageInput.image_path?/1)
     drop = %{id: drop_id, skipped: skipped, source: :files}
 
+    case SessionsSidebarWorkflow.read_only_peek_notice(state) do
+      {:read_only, message} ->
+        refuse_read_only_peek(state, paths, drop, message)
+
+      :writable ->
+        start_file_drop(state, images, drop, at)
+    end
+  end
+
+  @spec start_file_drop(State.t(), [String.t()], drop(), Buffer.position() | :cursor) :: State.t()
+  defp start_file_drop(state, images, drop, at) do
     with [_ | _] <- images,
          %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
@@ -135,6 +153,7 @@ defmodule MingaEditor.Agent.ImageAttach do
       state
     else
       [] -> skip_all(state, drop)
+      :read_only -> report(state, {:images_not_attached, files(images), :read_only, drop})
       _no_composer -> report(state, {:images_not_attached, files(images), :not_ready, drop})
     end
   end
@@ -142,7 +161,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   @doc """
   Starts attaching raw image bytes dropped from another application at a composer position, or at the composer's cursor.
 
-  The bytes are checked off the Editor process against the 5 MB limit and PNG, JPEG, GIF, or WebP magic bytes. Focus and the composer's mode stay as they are.
+  The bytes are checked off the Editor process against the 5 MB limit and PNG, JPEG, GIF, or WebP magic bytes. Read-only views and rejected drops leave focus and mode as they are.
   """
   @spec drop_data(
           State.t(),
@@ -166,6 +185,23 @@ defmodule MingaEditor.Agent.ImageAttach do
     display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
     drop = %{id: drop_id, skipped: [], source: {:data, source_label}}
 
+    case SessionsSidebarWorkflow.read_only_peek_notice(state) do
+      {:read_only, message} ->
+        refuse_read_only_peek(state, [display_name], drop, message)
+
+      :writable ->
+        start_data_drop(state, display_name, image_data, drop, at)
+    end
+  end
+
+  @spec start_data_drop(
+          State.t(),
+          String.t(),
+          ProtocolGUI.dropped_image_data(),
+          drop(),
+          Buffer.position() | :cursor
+        ) :: State.t()
+  defp start_data_drop(state, display_name, image_data, drop, at) do
     with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
@@ -187,17 +223,41 @@ defmodule MingaEditor.Agent.ImageAttach do
 
       state
     else
+      :read_only ->
+        report(state, {:images_not_attached, [%{path: display_name}], :read_only, drop})
+
       _no_composer ->
         report(state, {:images_not_attached, [%{path: display_name}], :not_ready, drop})
     end
   end
 
-  @spec mark_drop_point(pid(), Buffer.position() | :cursor) :: {:ok, String.t()} | :gone
+  @spec refuse_read_only_peek(State.t(), [String.t()], drop(), String.t()) :: State.t()
+  defp refuse_read_only_peek(state, paths, drop, message) do
+    Enum.each(paths, fn path ->
+      Minga.Log.message(
+        :warning,
+        :agent,
+        "Not attached: #{log_name(path, drop)}, because #{message}"
+      )
+    end)
+
+    state
+    |> answer(drop, :refused, message)
+    |> Notifications.conversation_read_only(message)
+    |> NoticeWorkflow.publish(message)
+  end
+
+  @spec mark_drop_point(pid(), Buffer.position() | :cursor) ::
+          {:ok, String.t()} | :read_only | :gone
   defp mark_drop_point(buffer, at) do
-    mark = new_mark()
-    position = if at == :cursor, do: Buffer.cursor(buffer), else: at
-    :ok = Buffer.set_local_mark_at(buffer, mark, position)
-    {:ok, mark}
+    if Buffer.read_only?(buffer) do
+      :read_only
+    else
+      mark = new_mark()
+      position = if at == :cursor, do: Buffer.cursor(buffer), else: at
+      :ok = Buffer.set_local_mark_at(buffer, mark, position)
+      {:ok, mark}
+    end
   catch
     :exit, _reason -> :gone
   end
@@ -437,14 +497,16 @@ defmodule MingaEditor.Agent.ImageAttach do
     {{:images_not_attached, pending.files, :not_saved, pending.drop}, ui}
   end
 
-  # The markers go in as one edit, so one undo takes them all out. A space follows
-  # them when the next character is not whitespace, so typing can go on.
+  # The markers go in as one edit, so one undo takes them all out. Drops use the
+  # full drop spacing rules (end of draft gets a space; whitespace is reused; line
+  # breaks and punctuation get no space; adjacent word text gets a separator).
+  # Pastes keep their original whitespace-only rule.
   @spec place_markers(pending(), [DraftImages.object_id()]) :: :ok
-  defp place_markers(%{buffer: buffer, mark: mark, mode: mode}, object_ids) do
+  defp place_markers(%{buffer: buffer, mark: mark, mode: mode, drop: drop}, object_ids) do
     with {:ok, {line, col} = position} <- take_mark(buffer, mark) do
       [line_text] = Buffer.lines(buffer, line, 1)
       after_mark = binary_part(line_text, col, byte_size(line_text) - col)
-      space = if String.match?(after_mark, ~r/\A\s/u), do: "", else: " "
+      space = trailing_space(buffer, line, after_mark, drop)
       text = Enum.map_join(object_ids, &DraftImages.marker/1) <> space
 
       if mode == :insert and Buffer.cursor(buffer) == position,
@@ -455,6 +517,21 @@ defmodule MingaEditor.Agent.ImageAttach do
     :ok
   catch
     :exit, _reason -> :ok
+  end
+
+  @spec trailing_space(pid(), non_neg_integer(), String.t(), drop() | nil) :: String.t()
+  defp trailing_space(_buffer, _line, after_mark, nil) do
+    if String.match?(after_mark, ~r/\A\s/u), do: "", else: " "
+  end
+
+  defp trailing_space(buffer, line, "", _drop) do
+    if line + 1 < Buffer.line_count(buffer), do: "", else: " "
+  end
+
+  defp trailing_space(_buffer, _line, after_mark, _drop) do
+    if String.match?(after_mark, ~r/\A(?:\s|(?![@#])[\p{Po}\p{Pe}\p{Pf}\p{Pd}])/u),
+      do: "",
+      else: " "
   end
 
   # Inserts text at a position as one undo step of its own, leaving the cursor after it.
@@ -574,6 +651,52 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @doc """
+  Focuses the composer and enters Insert mode after a successful image drop in a writable Vim chat.
+
+  Leaves CUA mode, pastes, refused drops, disconnected hosts, read-only views, and open exclusive modals untouched.
+  """
+  @spec focus_after_drop(State.t(), outcome()) :: State.t()
+  def focus_after_drop(%State{} = state, {:images_attached, _files, %{} = _drop}) do
+    if focus_after_drop?(state) do
+      case PromptInput.focus_composer(state) do
+        {:ok, focused} -> enter_insert_if_normal(focused)
+        {:error, _reason} -> state
+      end
+    else
+      state
+    end
+  end
+
+  def focus_after_drop(%State{} = state, _outcome), do: state
+
+  @spec focus_after_drop?(State.t()) :: boolean()
+  defp focus_after_drop?(%State{} = state) do
+    state.interaction.editing_model != :cua and
+      FocusOwner.exclusive_modal(state) == :none and
+      is_nil(RemoteHosts.disconnected(state)) and
+      SessionsSidebarWorkflow.read_only_peek_notice(state) == :writable and
+      writable_prompt_buffer?(state.workspace.agent_ui)
+  end
+
+  @spec writable_prompt_buffer?(UIState.t() | term()) :: boolean()
+  defp writable_prompt_buffer?(%UIState{panel: %{prompt_buffer: buffer}}) when is_pid(buffer) do
+    not Buffer.read_only?(buffer)
+  catch
+    :exit, _reason -> false
+  end
+
+  defp writable_prompt_buffer?(_ui), do: false
+
+  @spec enter_insert_if_normal(State.t()) :: State.t()
+  defp enter_insert_if_normal(%State{} = state) do
+    if Minga.Editing.mode(state) == :normal do
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+    else
+      state
+    end
+  end
+
+  @doc """
   Reports how an attach the session answered ended: one `*Messages*` line per file, the modeline notice, and, for a drop, its answer to the frontend.
   """
   @spec report(State.t(), outcome()) :: State.t()
@@ -690,4 +813,7 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   defp not_attached_reason(:disconnected),
     do: "the remote conversation is disconnected. Reconnect and try again"
+
+  defp not_attached_reason(:read_only),
+    do: "the composer is read-only"
 end

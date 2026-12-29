@@ -3925,7 +3925,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   defp report_inactive(state, {:images_attached, _files, _drop} = outcome, _label),
-    do: report(state, outcome)
+    do: state |> ImageAttach.report(outcome) |> MingaEditor.schedule_render(16)
 
   defp report_inactive(state, {:images_not_attached, _files, _reason, _drop} = outcome, _label),
     do: report(state, outcome)
@@ -4047,7 +4047,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> MingaEditor.schedule_render(16)
 
   defp report(state, {:images_attached, _files, _drop} = outcome),
-    do: state |> ImageAttach.report(outcome) |> MingaEditor.schedule_render(16)
+    do:
+      state
+      |> ImageAttach.focus_after_drop(outcome)
+      |> ImageAttach.report(outcome)
+      |> MingaEditor.schedule_render(16)
 
   defp report(state, {:images_not_attached, _files, _reason, _drop} = outcome),
     do: ImageAttach.report(state, outcome)

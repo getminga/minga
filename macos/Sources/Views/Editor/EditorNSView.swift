@@ -2039,6 +2039,7 @@ package final class EditorNSView: MTKView {
         focusPolicy.agentOverlayVisibilityDidChange(visible)
         layer?.isOpaque = !visible
         if !visible {
+            inlineObjectState.pendingVimDropFocus = false
             agentPromptPlacement = nil
             agentPromptPlacementOwner = nil
             lastPromptFit = nil

@@ -222,6 +222,14 @@ defmodule MingaEditor.Agent.PromptInput do
   def settle_mode_after_click(%State{} = state),
     do: %{state | workspace: SessionState.transition_mode(state.workspace, :normal)}
 
+  @doc "Focuses the active conversation's composer window and input field, or returns `:error` when no live conversation window is available."
+  @spec focus_composer(state()) :: {:ok, state()} | {:error, atom()}
+  def focus_composer(state) do
+    with {:ok, id} <- agent_window(state) do
+      focus_window(state, id)
+    end
+  end
+
   @doc "Focuses the actual agent pane while retaining the exact prompt-buffer owner."
   @spec focus(state(), Text.t()) :: {:ok, state()} | {:error, atom()}
   def focus(
@@ -267,11 +275,30 @@ defmodule MingaEditor.Agent.PromptInput do
   """
   @spec composer_position(state(), MingaEditor.Frontend.Protocol.GUI.text_position()) ::
           {:ok, pid(), Buffer.position()} | :error
-  def composer_position(
-        %State{render: %{text_interaction_reader: reader}} = state,
-        %{window_id: 65_534} = position
-      )
-      when reader != nil do
+  def composer_position(state, position),
+    do: resolve_composer_position(state, position, &Reader.resolve/2)
+
+  @doc """
+  Resolves a frontend drop position in the composer (window 65534) to a source insertion boundary.
+
+  Unlike `composer_position/2` for modal clicks, an offset at or past the end of a displayed row stays at the end of that row instead of clamping onto its final character.
+  """
+  @spec composer_drop_position(state(), MingaEditor.Frontend.Protocol.GUI.text_position()) ::
+          {:ok, pid(), Buffer.position()} | :error
+  def composer_drop_position(state, position),
+    do: resolve_composer_position(state, position, &Reader.resolve_boundary/2)
+
+  @spec resolve_composer_position(
+          state(),
+          MingaEditor.Frontend.Protocol.GUI.text_position(),
+          (Reader.t(), MingaEditor.Mouse.TextEvent.t() -> {:ok, term()} | {:error, atom()})
+        ) :: {:ok, pid(), Buffer.position()} | :error
+  defp resolve_composer_position(
+         %State{render: %{text_interaction_reader: reader}} = state,
+         %{window_id: 65_534} = position,
+         resolve
+       )
+       when reader != nil do
     event =
       position
       |> Map.merge(%{
@@ -284,7 +311,7 @@ defmodule MingaEditor.Agent.PromptInput do
       })
       |> MingaEditor.Mouse.TextEvent.new()
 
-    with {:ok, %Text{} = target} <- Reader.resolve(reader, event),
+    with {:ok, %Text{} = target} <- resolve.(reader, event),
          {:ok, target} <- current_target(state, target),
          {:ok, resolved, _snapshot} <-
            Buffer.resolve_position_if_sync_revision(
@@ -300,7 +327,7 @@ defmodule MingaEditor.Agent.PromptInput do
     :exit, _reason -> :error
   end
 
-  def composer_position(_state, _position), do: :error
+  defp resolve_composer_position(_state, _position, _resolve), do: :error
 
   @spec current_target(state(), Text.t()) :: {:ok, Text.t()} | :error
   defp current_target(state, target),

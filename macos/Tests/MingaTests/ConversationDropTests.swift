@@ -344,3 +344,265 @@ struct RawImageDropTests {
         ))
     }
 }
+
+@Suite("Drop native panel focus release")
+@MainActor
+struct DropNativePanelFocusTests {
+    private let vimInsertHints = [
+        AgentComposerHint(keys: "↩", action: "send"),
+        AgentComposerHint(keys: "esc", action: "normal"),
+    ]
+    private let completionHints = [
+        AgentComposerHint(keys: "↑↓", action: "move"),
+        AgentComposerHint(keys: "esc", action: "close"),
+    ]
+    private let cuaHints = [
+        AgentComposerHint(keys: "↩", action: "send"),
+        AgentComposerHint(keys: "⌥↩", action: "new line"),
+    ]
+
+    private final class FakeSidebarPanel: NSView, NativePanelFocusResponder {
+        var hasFocusableControls: Bool { true }
+        var exitCount = 0
+        override var acceptsFirstResponder: Bool { true }
+        func enterPanelFocus(fromEnd: Bool) {
+            window?.makeFirstResponder(self)
+        }
+        func exitPanelFocus() {
+            exitCount += 1
+        }
+    }
+
+    private func makeDropTestRig() throws -> (NSWindow, EditorNSView, FakeSidebarPanel, GUIState) {
+        _ = NSApplication.shared
+        let guiState = GUIState()
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let ctRenderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(
+            encoder: SpyEncoder(),
+            dispatcher: disp,
+            coreTextRenderer: ctRenderer,
+            fontManager: fm
+        )
+        editor.statusBarState = guiState.statusBarState
+        editor.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 400, height: 300),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let sidebar = FakeSidebarPanel(frame: NSRect(x: 300, y: 0, width: 100, height: 300))
+        container.addSubview(editor)
+        container.addSubview(sidebar)
+        window.contentView = container
+        editor.focusPolicy.attach(to: window)
+        editor.focusPolicy.registerNativePanel(sidebar, kind: .sidebar)
+        return (window, editor, sidebar, guiState)
+    }
+
+    private func tearDown(_ window: NSWindow, _ editor: EditorNSView, _ sidebar: FakeSidebarPanel) {
+        editor.focusPolicy.unregisterNativePanel(sidebar, kind: .sidebar)
+        editor.focusPolicy.detach()
+        window.orderOut(nil)
+        window.contentView = nil
+        window.close()
+    }
+
+    private func agentOwner() -> Wire.FocusOwner {
+        Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: 2,
+            windowID: 0,
+            generation: 1
+        )
+    }
+
+    private func updateChat(
+        _ state: AgentChatState,
+        hints: [AgentComposerHint],
+        completion: Wire.PromptCompletion? = nil,
+        focused: Bool = true
+    ) {
+        state.update(
+            visible: true, status: .idle, model: "test", thinkingLevel: "",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .insert, promptVisibleRows: 1, promptCompletion: completion,
+            composerHints: hints, promptFocused: focused
+        )
+    }
+
+    @Test("releases native panel focus for Vim Insert, completion in Vim Insert, and Normal-to-Insert drops only")
+    func releasePredicate() {
+        #expect(EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true,
+            promptFocused: true,
+            statusMode: .insert,
+            ownsAgentConversation: true,
+            composerHints: vimInsertHints,
+            completionOpen: false,
+            lastFocusedComposerIsVim: true,
+            transitionedToInsert: false
+        ))
+
+        // Vim Insert with completion popup open replaces esc/normal with esc/close.
+        #expect(EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true,
+            promptFocused: true,
+            statusMode: .insert,
+            ownsAgentConversation: true,
+            composerHints: completionHints,
+            completionOpen: true,
+            lastFocusedComposerIsVim: true,
+            transitionedToInsert: false
+        ))
+
+        // Transitioned from Normal to Insert on the frame following the drop.
+        #expect(EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true,
+            promptFocused: true,
+            statusMode: .insert,
+            ownsAgentConversation: true,
+            composerHints: [],
+            completionOpen: false,
+            lastFocusedComposerIsVim: true,
+            transitionedToInsert: true
+        ))
+
+        // CUA mode does not release native panel focus, even with statusMode == .insert or completion open.
+        #expect(!EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true,
+            promptFocused: true,
+            statusMode: .insert,
+            ownsAgentConversation: true,
+            composerHints: cuaHints,
+            completionOpen: false,
+            lastFocusedComposerIsVim: false,
+            transitionedToInsert: false
+        ))
+        #expect(!EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true,
+            promptFocused: true,
+            statusMode: .insert,
+            ownsAgentConversation: true,
+            composerHints: completionHints,
+            completionOpen: true,
+            lastFocusedComposerIsVim: false,
+            transitionedToInsert: false
+        ))
+
+        // Unfocused composer, non-agent surface, hidden chat, or non-insert mode stay untouched.
+        #expect(!EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true, promptFocused: false, statusMode: .insert,
+            ownsAgentConversation: true, composerHints: vimInsertHints,
+            completionOpen: false, lastFocusedComposerIsVim: true, transitionedToInsert: true
+        ))
+        #expect(!EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true, promptFocused: true, statusMode: .insert,
+            ownsAgentConversation: false, composerHints: vimInsertHints,
+            completionOpen: false, lastFocusedComposerIsVim: true, transitionedToInsert: true
+        ))
+        #expect(!EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: false, promptFocused: true, statusMode: .insert,
+            ownsAgentConversation: true, composerHints: vimInsertHints,
+            completionOpen: false, lastFocusedComposerIsVim: true, transitionedToInsert: true
+        ))
+        #expect(!EditorNSView.shouldReleaseNativePanelAfterDrop(
+            chatVisible: true, promptFocused: true, statusMode: .normal,
+            ownsAgentConversation: true, composerHints: vimInsertHints,
+            completionOpen: false, lastFocusedComposerIsVim: true, transitionedToInsert: false
+        ))
+    }
+
+    @Test("Vim Insert drop with completion popup open releases sidebar focus through dropDidFinish")
+    func dropDidFinishWithCompletionOpenInVimInsert() async throws {
+        let (window, editor, sidebar, guiState) = try makeDropTestRig()
+        defer { tearDown(window, editor, sidebar) }
+
+        let owner = agentOwner()
+        guiState.statusBarState.mode = .insert
+        // First observe Vim Insert hints so lastFocusedComposerIsVim records Vim.
+        updateChat(guiState.agentChatState, hints: vimInsertHints)
+        #expect(guiState.agentChatState.lastFocusedComposerIsVim == true)
+
+        // Open completion popup (replaces esc/normal with esc/close while staying in Insert).
+        let completion = Wire.PromptCompletion(type: 0, selected: 0, anchorLine: 0, anchorCol: 0, candidates: [], note: "")
+        updateChat(guiState.agentChatState, hints: completionHints, completion: completion)
+
+        editor.focusPolicy.focusOwnerDidChange(owner)
+        editor.focusPolicy.cycleNativePanelFocus(reverse: false)
+        try await FocusWait.settle(editor.focusPolicy)
+        #expect(window.firstResponder === sidebar)
+
+        editor.recordAcceptableConversationDrop(7)
+        editor.dropDidFinish(DropResult(dropID: 7, outcome: .attached, announcement: "Attached shot.png as Image 1"))
+        try await FocusWait.settle(editor.focusPolicy)
+
+        #expect(sidebar.exitCount == 1)
+        #expect(window.firstResponder === editor)
+        #expect(editor.focusPolicy.decodedOwner == owner)
+    }
+
+    @Test("Vim Normal drop releases sidebar focus when status bar transitions to Insert")
+    func dropDidFinishNormalTransitionsToInsert() async throws {
+        let (window, editor, sidebar, guiState) = try makeDropTestRig()
+        defer { tearDown(window, editor, sidebar) }
+
+        let owner = agentOwner()
+        guiState.statusBarState.mode = .normal
+        updateChat(guiState.agentChatState, hints: [], focused: false)
+
+        editor.focusPolicy.focusOwnerDidChange(owner)
+        editor.focusPolicy.cycleNativePanelFocus(reverse: false)
+        try await FocusWait.settle(editor.focusPolicy)
+        #expect(window.firstResponder === sidebar)
+
+        editor.recordAcceptableConversationDrop(8)
+        editor.dropDidFinish(DropResult(dropID: 8, outcome: .attached, announcement: "Attached shot.png as Image 1"))
+        try await FocusWait.settle(editor.focusPolicy)
+        #expect(window.firstResponder === sidebar)
+
+        guiState.statusBarState.mode = .insert
+        updateChat(guiState.agentChatState, hints: vimInsertHints, focused: true)
+        editor.statusBarModeDidChange()
+        try await FocusWait.settle(editor.focusPolicy)
+
+        #expect(sidebar.exitCount == 1)
+        #expect(window.firstResponder === editor)
+    }
+
+    @Test("CUA drop and refused Vim drop keep sidebar focused")
+    func cuaAndRefusedDropsKeepSidebarFocus() async throws {
+        let (window, editor, sidebar, guiState) = try makeDropTestRig()
+        defer { tearDown(window, editor, sidebar) }
+
+        let owner = agentOwner()
+        guiState.statusBarState.mode = .insert
+        updateChat(guiState.agentChatState, hints: cuaHints)
+        #expect(guiState.agentChatState.lastFocusedComposerIsVim == false)
+        let completion = Wire.PromptCompletion(type: 0, selected: 0, anchorLine: 0, anchorCol: 0, candidates: [], note: "")
+        updateChat(guiState.agentChatState, hints: completionHints, completion: completion)
+
+        editor.focusPolicy.focusOwnerDidChange(owner)
+        editor.focusPolicy.cycleNativePanelFocus(reverse: false)
+        try await FocusWait.settle(editor.focusPolicy)
+        #expect(window.firstResponder === sidebar)
+
+        editor.recordAcceptableConversationDrop(9)
+        editor.dropDidFinish(DropResult(dropID: 9, outcome: .attached, announcement: "Attached shot.png as Image 1"))
+        try await FocusWait.settle(editor.focusPolicy)
+        #expect(sidebar.exitCount == 0)
+        #expect(window.firstResponder === sidebar)
+
+        // Switch to Vim Insert with completion open, then verify a refused drop still leaves sidebar focused.
+        updateChat(guiState.agentChatState, hints: vimInsertHints)
+        updateChat(guiState.agentChatState, hints: completionHints, completion: completion)
+        editor.recordAcceptableConversationDrop(10)
+        editor.dropDidFinish(DropResult(dropID: 10, outcome: .refused, announcement: "Not attached"))
+        try await FocusWait.settle(editor.focusPolicy)
+        #expect(sidebar.exitCount == 0)
+        #expect(window.firstResponder === sidebar)
+    }
+}
