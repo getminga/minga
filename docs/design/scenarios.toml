@@ -601,8 +601,8 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 reached_by = "a non-save task failing during Finish on Step 5"
 transient = true
 exits = [
-  { key = "↩", click = "Retry failed", to = "start.onboarding.extras.failed", note = "Retry checks the saved setup first. If the file disappeared, setup stays open and explains why it cannot retry." },
-  { key = "esc", click = "Continue to Home", to = "start.empty", back = true },
+  { key = "↩", click = "Continue to Home", to = "start.empty", back = true },
+  { key = "↩ on Retry failed", click = "Retry failed", to = "start.onboarding.extras.failed", note = "If the saved file disappeared, retry leaves setup open and explains why it cannot continue." },
 ]
 notes = "Deterministic desktop-only capture of Step 5 after a partial failure: shows inline task failure text, 1 step failed, Retry failed, and Continue to Home (#6179, #6180)."
 
@@ -2674,7 +2674,7 @@ notes = "The goal becomes the agent's title. The current selection is captured a
 id = "minga.task.new.empty"
 journey = "minga"
 title = "New background agent › with nothing attached (SPC a t from a file)"
-surfaces = ["editor", "minibuffer"]
+surfaces = ["drawer:tasks", "minibuffer"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"

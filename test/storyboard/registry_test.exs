@@ -302,8 +302,16 @@ defmodule Minga.Storyboard.RegistryTest do
     Explorer.with_session(
       fn -> Registry.drive("start.onboarding.extras.failed") end,
       fn session ->
-        model = session |> Session.press("↩") |> Session.model()
-        finish = model.ui.onboarding.finish
+        Session.click(session, {:gui_action, :onboarding_retry_failed})
+
+        Minga.Test.EditorCase.wait_until(session.ctx, fn state ->
+          not match?(
+            {:onboarding, %{finish: %{phase: :running}}},
+            state.shell_runtime.state.modal
+          )
+        end)
+
+        finish = Session.model(session).ui.onboarding.finish
         assert finish.status_text == "Saved file changed before retry"
         assert finish.recovery_text =~ "Could not read saved"
         refute finish.can_retry?

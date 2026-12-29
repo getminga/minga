@@ -3890,6 +3890,18 @@ defmodule Minga.Test.Storyboard.Session do
             _ordinary -> nil
           end
 
+        :prompt when codepoint == 13 and mods == 0 ->
+          # Desktop frontends consume unfocused Return on a partial Extras failure.
+          # Activating the separate Retry button sends :onboarding_retry_failed.
+          case state.shell_runtime.state.modal do
+            {:onboarding, %{active_step: :extras, finish: %{phase: :failed} = finish}}
+            when finish.can_continue_to_home? or finish.can_open_home? ->
+              :onboarding_open_home
+
+            _other ->
+              nil
+          end
+
         :prompt when codepoint in [?y, ?Y, ?n, ?N] and mods in [0, 1] ->
           case model(session).ui.minibuffer do
             %{mode: :review_confirm, generation: generation} ->
@@ -3945,20 +3957,6 @@ defmodule Minga.Test.Storyboard.Session do
   @spec step(EditorCase.editor_ctx(), Keys.step()) :: map()
   defp step(ctx, {:key, 13, 0}) do
     case EditorCase.editor_state(ctx) do
-      %{shell_runtime: %{state: %{modal: {:onboarding, %{finish: %{can_retry?: true}}}}}} ->
-        EditorCase.send_key_sync(ctx, 13, 0)
-
-        EditorCase.wait_until(
-          ctx,
-          fn state ->
-            not match?(
-              {:onboarding, %{finish: %{phase: :running}}},
-              state.shell_runtime.state.modal
-            )
-          end,
-          message: "expected Retry failed to finish checking the saved setup"
-        )
-
       %{
         shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{kind: :new_task, text: text}}}}}
       } = state ->
@@ -4221,7 +4219,6 @@ defmodule Minga.Test.Storyboard.Session do
     values =
       values
       |> Keyword.put_new(:auto_save_delay_ms, 0)
-      |> Keyword.put_new(:clipboard, :none)
       |> Keyword.put_new(:persist_known_projects, false)
       |> Keyword.put_new(:persist_recent_files, false)
 
