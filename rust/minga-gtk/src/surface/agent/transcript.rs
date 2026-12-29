@@ -3235,6 +3235,16 @@ impl TranscriptView {
     pub fn list_box(&self) -> &gtk::Box {
         &self.list_box
     }
+
+    /// Returns the live, visible, sensitive scratch-folder `Move to Project…` button when present.
+    pub fn scratch_move_button(&self) -> Option<gtk::Button> {
+        if !self.root.is_visible() {
+            return None;
+        }
+        find_descendant_with_class(self.list_box.upcast_ref(), "minga-agent-scratch-move-btn")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .filter(|b| b.is_visible() && b.is_sensitive())
+    }
 }
 
 impl Drop for TranscriptView {
@@ -3612,7 +3622,7 @@ fn build_system_message(
             .focus_on_click(false)
             .sensitive(actions_enabled)
             .tooltip_text("Move chat to project (SPC m p)")
-            .css_classes(["minga-agent-earlier-btn"])
+            .css_classes(["minga-agent-earlier-btn", "minga-agent-scratch-move-btn"])
             .build();
         btn.set_cursor_from_name(Some("pointer"));
         btn.update_property(&[gtk::accessible::Property::Label("Move to Project")]);

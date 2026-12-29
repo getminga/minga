@@ -518,6 +518,7 @@ struct AgentConversationList: View {
     }
 
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var editorFocusPolicy
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionPaused) private var motionPaused
     @Environment(\.agentConversationListEvaluationProbe) private var evaluationProbe
@@ -528,6 +529,7 @@ struct AgentConversationList: View {
     @State private var hasMeasuredActivePrompt: Bool = false
     @State private var isTranscriptOverflowing: Bool = false
     @State private var hasScrolledPastStickyThreshold: Bool = false
+    @State private var isScratchMoveFocused: Bool = false
     @State private var scrollBookkeeping = ScrollBookkeeping()
     @State private var hoveredUserID: AgentTranscriptSegment.ID?
     @State private var hoveredReplySegments: [AgentTranscriptSegment.ID: AgentTranscriptSegment.ID] = [:]
@@ -1789,11 +1791,16 @@ struct AgentConversationList: View {
                 Text("Move to Project…")
                     .font(Typography.font(.small, weight: .medium))
             }
-            .foregroundStyle(theme.agentSecondaryFg)
+            .foregroundStyle(isScratchMoveFocused ? theme.agentTextFg : theme.agentSecondaryFg)
             .padding(.horizontal, Spacing.md)
             .padding(.vertical, Spacing.xs)
             .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(0.75)))
-            .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.agentCodeBorder.opacity(0.25), lineWidth: Spacing.pixel))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md).strokeBorder(
+                    isScratchMoveFocused ? theme.roleColor(.focus) : theme.agentCodeBorder.opacity(0.25),
+                    lineWidth: Spacing.pixel
+                )
+            )
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
@@ -1801,6 +1808,22 @@ struct AgentConversationList: View {
         .help("Move chat to project (SPC m p)")
         .accessibilityLabel("Move to Project")
         .accessibilityHint("Moves this chat into a new or existing project (SPC m p)")
+        .background {
+            AgentScratchNoticeKeyboardHost(
+                enabled: sendAction != nil,
+                focusPolicy: editorFocusPolicy,
+                onActivate: {
+                    sendAction?(.executeCommand(name: "agent_move_to_project"))
+                },
+                onFocusChange: { focused in
+                    if isScratchMoveFocused != focused {
+                        isScratchMoveFocused = focused
+                    }
+                }
+            )
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
     }
 
     // MARK: - Follow output pill
@@ -2800,5 +2823,117 @@ enum AgentTranscriptSegmentation {
         case .user, .sentNow, .system, .usage:
             return true
         }
+    }
+}
+
+private struct AgentScratchNoticeKeyboardHost: NSViewRepresentable {
+    let enabled: Bool
+    let focusPolicy: (any EditorFocusControlling)?
+    let onActivate: @MainActor () -> Void
+    let onFocusChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> AgentScratchNoticeKeyboardResponder {
+        let view = AgentScratchNoticeKeyboardResponder()
+        view.configure(
+            enabled: enabled,
+            focusPolicy: focusPolicy,
+            onActivate: onActivate,
+            onFocusChange: onFocusChange
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: AgentScratchNoticeKeyboardResponder, context: Context) {
+        nsView.configure(
+            enabled: enabled,
+            focusPolicy: focusPolicy,
+            onActivate: onActivate,
+            onFocusChange: onFocusChange
+        )
+    }
+
+    static func dismantleNSView(_ nsView: AgentScratchNoticeKeyboardResponder, coordinator: ()) {
+        nsView.unregisterFromPolicy()
+    }
+}
+
+@MainActor
+package final class AgentScratchNoticeKeyboardResponder: NSView, NativePanelFocusResponder {
+    private var enabled = false
+    private weak var focusPolicy: (any EditorFocusControlling)?
+    private var onActivate: (@MainActor () -> Void)?
+    private var onFocusChange: (@MainActor (Bool) -> Void)?
+
+    override package var acceptsFirstResponder: Bool { enabled }
+
+    package var hasFocusableControls: Bool { enabled }
+
+    func configure(
+        enabled: Bool,
+        focusPolicy: (any EditorFocusControlling)?,
+        onActivate: @escaping @MainActor () -> Void,
+        onFocusChange: @escaping @MainActor (Bool) -> Void
+    ) {
+        if self.focusPolicy !== focusPolicy {
+            self.focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+        }
+        self.enabled = enabled
+        self.focusPolicy = focusPolicy
+        self.onActivate = onActivate
+        self.onFocusChange = onFocusChange
+        if enabled {
+            focusPolicy?.registerNativePanel(self, kind: .agentChat)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+            onFocusChange(false)
+        }
+    }
+
+    func unregisterFromPolicy() {
+        focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+        onFocusChange?(false)
+    }
+
+    package func enterPanelFocus(fromEnd: Bool) {
+        onFocusChange?(true)
+    }
+
+    package func exitPanelFocus() {
+        onFocusChange?(false)
+    }
+
+    override package func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, enabled {
+            focusPolicy?.registerNativePanel(self, kind: .agentChat)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+            onFocusChange?(false)
+        }
+    }
+
+    override package func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if event.keyCode == 97, mods.intersection([.command, .control, .option]).isEmpty {
+            _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
+            return
+        }
+        if event.keyCode == 53, mods.isEmpty {
+            focusPolicy?.returnFocusFromNativePanel()
+            return
+        }
+        if event.keyCode == 48, mods.intersection([.command, .control, .option]).isEmpty {
+            return
+        }
+        if enabled,
+           [36, 76, 49].contains(event.keyCode),
+           mods.intersection([.shift, .command, .control, .option]).isEmpty {
+            let activate = onActivate
+            focusPolicy?.returnFocusFromNativePanel()
+            activate?()
+            return
+        }
+        super.keyDown(with: event)
     }
 }

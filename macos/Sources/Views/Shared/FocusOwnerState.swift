@@ -28,6 +28,7 @@ public final class FocusOwnerState {
 public enum NativePanelFocusKind: Equatable, Sendable {
     case sidebar
     case editTimeline
+    case agentChat
 }
 
 /// AppKit responder representing a mounted native sidebar or strip panel that handles its own keyboard traversal and activation.

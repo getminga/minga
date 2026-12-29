@@ -1290,9 +1290,15 @@ impl Shell {
             {
                 return propagation;
             }
-            if let Some(propagation) = panels::route_panel_key_press(
+            let extra_chat_control = shell
+                .agent_chat
+                .as_ref()
+                .and_then(|s| s.as_chat())
+                .and_then(|c| c.scratch_move_button());
+            if let Some(propagation) = panels::route_panel_key_press_with_extra(
                 shell.sidebar_panel.as_deref(),
                 shell.edit_timeline_panel.as_deref(),
+                extra_chat_control.as_ref(),
                 || {
                     if let Some(view) = shell.editor.active_view() {
                         view.grab_focus();

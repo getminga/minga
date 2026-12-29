@@ -38,6 +38,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var modalKeyHandler: (@MainActor (NSEvent) -> Bool)?
     private weak var sidebarPanel: (any NativePanelFocusResponder)?
     private weak var editTimelinePanel: (any NativePanelFocusResponder)?
+    private weak var agentChatPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
     private var applyingOwner = false
 
@@ -152,6 +153,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         switch kind {
         case .sidebar: sidebarPanel = responder
         case .editTimeline: editTimelinePanel = responder
+        case .agentChat: agentChatPanel = responder
         }
     }
 
@@ -163,6 +165,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .editTimeline:
             guard editTimelinePanel === responder else { return }
             editTimelinePanel = nil
+        case .agentChat:
+            guard agentChatPanel === responder else { return }
+            agentChatPanel = nil
         }
         if activeNativePanel == kind {
             activeNativePanel = nil
@@ -190,6 +195,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         if let timeline = editTimelinePanel, (timeline as? NSView)?.window === window, timeline.hasFocusableControls {
             stops.append(.editTimeline)
+        }
+        if let agentChat = agentChatPanel, (agentChat as? NSView)?.window === window, agentChat.hasFocusableControls {
+            stops.append(.agentChat)
         }
         guard stops.count > 1 else { return false }
 
@@ -234,6 +242,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         switch kind {
         case .sidebar: return sidebarPanel
         case .editTimeline: return editTimelinePanel
+        case .agentChat: return agentChatPanel
         }
     }
 

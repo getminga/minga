@@ -1000,6 +1000,14 @@ impl AgentChatSurface {
         })
     }
 
+    /// Returns the live, visible, sensitive scratch-folder `Move to Project…` button when present.
+    pub fn scratch_move_button(&self) -> Option<gtk::Button> {
+        if !self.body_box.is_visible() {
+            return None;
+        }
+        self.transcript.scratch_move_button()
+    }
+
     /// Emits `GuiAction::ExecuteCommand` with `name`.
     pub fn execute_command(&self, name: &str) -> bool {
         self.sink.action(GuiAction::ExecuteCommand {

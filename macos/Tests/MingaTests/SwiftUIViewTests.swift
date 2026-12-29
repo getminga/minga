@@ -2487,6 +2487,87 @@ struct AgentChatViewTests {
         #expect(buttons.isEmpty)
     }
 
+    @Test("F6 focuses scratch Move to Project responder and Return activates it without routing to editor")
+    @MainActor func scratchNoticeKeyboardNavigationActivatesMoveToProject() throws {
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(encoder: spy, dispatcher: disp, coreTextRenderer: renderer, fontManager: fm)
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let policy = editor.focusPolicy
+        policy.agentOverlayVisibilityDidChange(true)
+
+        let responder = AgentScratchNoticeKeyboardResponder()
+        var activations = 0
+        var focusStates: [Bool] = []
+        responder.configure(
+            enabled: true,
+            focusPolicy: policy,
+            onActivate: { activations += 1 },
+            onFocusChange: { focusStates.append($0) }
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        container.addSubview(editor)
+        container.addSubview(responder)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        #expect(window.firstResponder === responder)
+        #expect(focusStates.last == true)
+
+        let returnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        let spaceEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+        ))
+        let escapeEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        ))
+        let tabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+
+        #expect(policy.routeAgentOverlayEvent(tabEvent) === tabEvent)
+        responder.keyDown(with: tabEvent)
+        #expect(activations == 0)
+
+        #expect(policy.routeAgentOverlayEvent(returnEvent) === returnEvent)
+        responder.keyDown(with: returnEvent)
+        #expect(activations == 1)
+        #expect(focusStates.last == false)
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        #expect(policy.routeAgentOverlayEvent(spaceEvent) === spaceEvent)
+        responder.keyDown(with: spaceEvent)
+        #expect(activations == 2)
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        #expect(policy.routeAgentOverlayEvent(escapeEvent) === escapeEvent)
+        responder.keyDown(with: escapeEvent)
+        #expect(activations == 2)
+        #expect(focusStates.last == false)
+
+        #expect(spy.actions.filter {
+            if case .keyPress = $0 { return true }
+            return false
+        }.isEmpty)
+    }
+
     @Test("Insert mode shows typing placeholder")
     @MainActor func insertMode() throws {
         let state = AgentChatState()

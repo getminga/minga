@@ -630,4 +630,30 @@ extension PreviewRegistry {
             GUI_COLOR_AGENT_CODE_BORDER: 0xACB0BE,
         ])
     }
+
+    static func agentChatScratchPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)]
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "claude-sonnet-5",
+            thinkingLevel: "low",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        state.setModelPill("Sonnet 5 · Low")
+        state.seed(messages: [
+            .system(id: 1, text: "Minga is working in a scratch folder. Move it to a project anytime with SPC m p.", isError: false),
+            .user(id: 2, text: "Draft a tiny script to check CSV column counts."),
+            .assistant(id: 3, text: "I can draft that here in the scratch folder, or you can move this chat into a project anytime."),
+        ])
+        return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
+    }
 }

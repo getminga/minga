@@ -2233,11 +2233,119 @@ fn child() {
         );
     }
 
+    // ── 7b. Scratch folder notice Move to Project button is F6-focusable and activatable ──
+    {
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            19,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 6,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![TranscriptMessage {
+                        id: 900,
+                        body: MessageBody::System {
+                            level: minga_wire::hand::agent_conversation::SystemLevel::Info,
+                            text: minga_gtk::surface::agent::transcript::SCRATCH_FOLDER_NOTICE
+                                .as_bytes()
+                                .to_vec(),
+                        },
+                    }],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let btn = chat_impl
+            .scratch_move_button()
+            .expect("scratch notice exposes a live, visible, sensitive Move to Project button");
+        let restored = std::cell::Cell::new(false);
+        assert_eq!(
+            minga_gtk::surface::panels::route_panel_key_press_with_extra(
+                None,
+                None,
+                Some(&btn),
+                || restored.set(true),
+                gdk::Key::F6,
+                gdk::ModifierType::empty(),
+                true,
+            ),
+            Some(glib::Propagation::Stop),
+            "F6 must cycle focus to the scratch Move to Project button"
+        );
+        settle(&window);
+        assert!(
+            btn.has_focus(),
+            "scratch Move to Project button must hold GTK focus after F6"
+        );
+        assert_eq!(
+            minga_gtk::surface::panels::route_panel_key_press_with_extra(
+                None,
+                None,
+                Some(&btn),
+                || restored.set(true),
+                gdk::Key::Return,
+                gdk::ModifierType::empty(),
+                true,
+            ),
+            Some(glib::Propagation::Proceed),
+            "Return must reach the focused scratch Move to Project button instead of the editor"
+        );
+        assert_eq!(
+            minga_gtk::surface::panels::route_panel_key_press_with_extra(
+                None,
+                None,
+                Some(&btn),
+                || restored.set(true),
+                gdk::Key::space,
+                gdk::ModifierType::empty(),
+                true,
+            ),
+            Some(glib::Propagation::Proceed),
+            "Space must reach the focused scratch Move to Project button instead of the editor"
+        );
+        sent.borrow_mut().clear();
+        btn.emit_clicked();
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_move_to_project".to_vec(),
+            })]
+        );
+        assert_eq!(
+            minga_gtk::surface::panels::route_panel_key_press_with_extra(
+                None,
+                None,
+                Some(&btn),
+                || restored.set(true),
+                gdk::Key::Escape,
+                gdk::ModifierType::empty(),
+                true,
+            ),
+            Some(glib::Propagation::Stop),
+            "Escape from focused scratch button must restore editor focus"
+        );
+        assert!(restored.get(), "Escape must call restore_editor_focus");
+    }
+
     // ── 8. Hide surface cleanly ───────────────────────────────────────────────────────────
     publish_frame(
         &mut model,
         &mut chrome,
-        19,
+        20,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {

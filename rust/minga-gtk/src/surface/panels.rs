@@ -91,6 +91,27 @@ pub fn route_panel_key_press(
     state: gdk::ModifierType,
     panel_focus_allowed: bool,
 ) -> Option<glib::Propagation> {
+    route_panel_key_press_with_extra(
+        sidebar,
+        edit_timeline,
+        None,
+        restore_editor_focus,
+        keyval,
+        state,
+        panel_focus_allowed,
+    )
+}
+
+/// Same as [`route_panel_key_press`], with an optional extra focusable button stop (such as the scratch chat's `Move to Project…` button).
+pub fn route_panel_key_press_with_extra(
+    sidebar: Option<&Panel>,
+    edit_timeline: Option<&Panel>,
+    extra_control: Option<&gtk::Button>,
+    restore_editor_focus: impl FnOnce(),
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+    panel_focus_allowed: bool,
+) -> Option<glib::Propagation> {
     if !panel_focus_allowed {
         if let Some(p) = sidebar {
             p.clear_pending_focus();
@@ -112,12 +133,14 @@ pub fn route_panel_key_press(
     }
     let sidebar_focused = sidebar.is_some_and(Panel::focus_inside);
     let timeline_focused = edit_timeline.is_some_and(Panel::focus_inside);
-    let any_panel_focused = sidebar_focused || timeline_focused;
+    let extra_ready = extra_control.filter(|b| b.is_visible() && b.is_sensitive());
+    let extra_focused = extra_control.is_some_and(|b| b.has_focus());
+    let any_panel_focused = sidebar_focused || timeline_focused || extra_focused;
 
     if keyval == gdk::Key::F6 {
         let sidebar_ready = sidebar.filter(|p| p.has_focusable_control());
         let timeline_ready = edit_timeline.filter(|p| p.has_focusable_control());
-        if sidebar_ready.is_none() && timeline_ready.is_none() {
+        if sidebar_ready.is_none() && timeline_ready.is_none() && extra_ready.is_none() {
             return None;
         }
         let mut stops: Vec<u8> = vec![0];
@@ -127,10 +150,15 @@ pub fn route_panel_key_press(
         if timeline_ready.is_some() {
             stops.push(2);
         }
+        if extra_ready.is_some() {
+            stops.push(3);
+        }
         let current = if sidebar_focused {
             1
         } else if timeline_focused {
             2
+        } else if extra_focused {
+            3
         } else {
             0
         };
@@ -152,6 +180,14 @@ pub fn route_panel_key_press(
                 }
                 if let Some(p) = timeline_ready {
                     let _ = p.focus_first_control();
+                }
+            }
+            3 => {
+                if let Some(p) = sidebar {
+                    p.clear_pending_focus();
+                }
+                if let Some(b) = extra_ready {
+                    let _ = b.grab_focus();
                 }
             }
             _ => {
