@@ -1152,34 +1152,178 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert Buffer.content(local) == "Edited local"
   end
 
+  @tag :tmp_dir
+  @tag :uncertain_redial
+  test "a lost acknowledgement permits review after redial, but Reload cannot follow the next dial",
+       %{server: server, tmp_dir: root} do
+    {manager, row} = dial_managed_peer(server)
+    ctx = start_editor("", rendering: :disabled, project_root: root, connection_manager: manager)
+    path = Path.join(root, "review.txt")
+    File.write!(path, "original\n")
+    Call.replace_state(ctx.editor, &RemoteFiles.open_remote_file(&1, row.name, path))
+
+    opened =
+      wait_until(
+        ctx,
+        fn state ->
+          Remote.buffer(state.remote, row.name, path) == state.workspace.buffers.active
+        end,
+        message: "expected the managed remote file"
+      )
+
+    buffer = opened.workspace.buffers.active
+    assert Buffer.content(buffer) == "original\n"
+    Buffer.replace_content(buffer, "sent\n")
+
+    ref = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:minga, :remote, :file, :stop],
+        &__MODULE__.hold_ack/4,
+        {self(), buffer, ref}
+      )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+    send_keys_sync(ctx, ":w<CR>")
+    assert_receive {^ref, worker}
+    monitor = Process.monitor(worker)
+    assert File.read!(path) == "sent\n"
+    File.touch!(path, 946_684_800)
+    assert_not_replayed(path)
+    Buffer.replace_content(buffer, "keep my draft\n")
+    true = Node.disconnect(server)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+
+    wait_until(
+      ctx,
+      &(&1.remote.requests == %{} and Minga.Buffer.Process.save_conflict_blocked?(buffer)),
+      message: "the uncertain write must settle blocked"
+    )
+
+    fresh = retry_managed_peer(manager, row)
+    assert {:error, :file_changed} = Buffer.save(buffer)
+    review_uncertain_save(ctx, buffer, fresh, path)
+
+    true = Node.disconnect(server)
+    current = retry_managed_peer(manager, fresh)
+    send_keys_sync(ctx, "<CR>")
+
+    wait_until(
+      ctx,
+      fn state ->
+        state.remote.requests == %{} and
+          match?(
+            %{title: "Remote reload failed", body: ":disconnected"},
+            MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
+          )
+      end,
+      message: "the retired review must fail even with identical bytes"
+    )
+
+    review_uncertain_save(ctx, buffer, current, path)
+    send_keys_sync(ctx, "<CR>")
+
+    wait_until(ctx, &(&1.remote.requests == %{} and Buffer.content(buffer) == "sent\n"),
+      message: "the new review must permit reload"
+    )
+
+    refute Buffer.dirty?(buffer)
+    refute Minga.Buffer.Process.save_conflict_blocked?(buffer)
+    assert_not_replayed(path)
+  end
+
+  @spec hold_ack([atom()], map(), map(), {pid(), pid(), reference()}) :: :ok
+  def hold_ack(_, _, %{buffer: buffer, write?: true}, {test, buffer, ref}) do
+    :ok = :telemetry.detach(ref)
+    owner = Process.monitor(test)
+    send(test, {ref, self()})
+
+    receive do
+      {:DOWN, ^owner, :process, ^test, _} -> :ok
+    end
+  end
+
+  def hold_ack(_, _, _, _), do: :ok
+
+  defp review_uncertain_save(ctx, buffer, row, path) do
+    assert_not_replayed(path)
+    assert Buffer.dirty?(buffer)
+    assert Minga.Buffer.Process.save_conflict_blocked?(buffer)
+    assert Buffer.content(buffer) == "keep my draft\n"
+    send_keys_sync(ctx, ":w<CR>")
+
+    offered =
+      wait_until(ctx, &match?({:picker, _}, &1.shell_runtime.state.modal),
+        message: "expected the current same-consent review"
+      )
+
+    assert {:picker, %{picker_ui: %{context: %{destination: ^row, content: "sent\n"}}}} =
+             offered.shell_runtime.state.modal
+
+    assert Buffer.content(buffer) == "keep my draft\n"
+    assert Buffer.dirty?(buffer)
+    assert Minga.Buffer.Process.save_conflict_blocked?(buffer)
+    assert_not_replayed(path)
+  end
+
+  defp assert_not_replayed(path) do
+    assert File.read!(path) == "sent\n"
+    assert File.stat!(path, time: :posix).mtime == 946_684_800
+  end
+
+  # Consume the manager's changes in order. A status refresh may publish
+  # the previous connected row again before the reconnecting notification.
+  defp await_managed_status(manager, status) do
+    assert_receive {:remote_hosts, :changed, {:ok, [%{owner: ^manager} = row]}}
+    if row.status == status, do: row, else: await_managed_status(manager, status)
+  end
+
+  defp retry_managed_peer(manager, row) do
+    assert_receive :closed
+    retry = await_managed_status(manager, :reconnecting)
+    send(manager, {:retry, retry.name, retry.attempt})
+    fresh = await_managed_status(manager, :connected)
+    assert fresh.attempt != row.attempt
+    assert ConnectionManager.same_consent?(row, fresh)
+    refute ConnectionManager.offered?(row)
+    fresh
+  end
+
+  defp dial_managed_peer(server) do
+    parent = self()
+    # The test peer uses a separate stdio control channel. Yield its setup
+    # connection so the real manager owns every dial in this test.
+    true = Node.disconnect(server)
+    entry = %{name: "redial", node: server, cookie: :abcdefghijklmnopqrstuvwxyz123456}
+
+    manager =
+      start_supervised!(
+        {ConnectionManager,
+         name: nil,
+         servers: [entry],
+         set_cookie_fun: fn _, _ -> true end,
+         connect_fun: &Node.connect/1,
+         disconnect_fun: fn peer ->
+           Node.disconnect(peer)
+           send(parent, :closed)
+         end}
+      )
+
+    ConnectionManager.lookup(:redial, manager)
+    assert_receive {:remote_hosts, :redial, {:ok, [offer]}}
+    ConnectionManager.connect(offer, :dial, manager)
+    assert_receive {:remote_hosts, :dial, {:connected, row}}
+    {manager, row}
+  end
+
   for reload <- [:current, :redial_again] do
     @tag :tmp_dir
     @tag conflict_redial: reload
     test "automatic redial never replays dirty bytes and explicit save reviews the exact attempt: #{reload}",
          %{server: server, tmp_dir: root, conflict_redial: reload} do
-      parent = self()
-      # The test peer uses a separate stdio control channel. Yield its setup
-      # connection so the real manager owns every dial in this test.
-      true = Node.disconnect(server)
-      entry = %{name: "redial", node: server, cookie: :abcdefghijklmnopqrstuvwxyz123456}
-
-      manager =
-        start_supervised!(
-          {ConnectionManager,
-           name: nil,
-           servers: [entry],
-           set_cookie_fun: fn _, _ -> true end,
-           connect_fun: &Node.connect/1,
-           disconnect_fun: fn peer ->
-             Node.disconnect(peer)
-             send(parent, :closed)
-           end}
-        )
-
-      ConnectionManager.lookup(:redial, manager)
-      assert_receive {:remote_hosts, :redial, {:ok, [offer]}}
-      ConnectionManager.connect(offer, :dial, manager)
-      assert_receive {:remote_hosts, :dial, {:connected, row}}
+      {manager, row} = dial_managed_peer(server)
       path = Path.join(root, "dirty.txt")
       File.write!(path, "original")
 
@@ -1235,15 +1379,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
               %{picker_ui: %{context: %{destination: ^resumed, content: "changed on the server"}}}} =
                offered.shell_runtime.state.modal
 
-      if reload == :redial_again do
-        true = Node.disconnect(server)
-        assert_receive :closed
-        assert_receive {:remote_hosts, :changed, {:ok, [%{status: :reconnecting} = retry]}}
-        send(manager, {:retry, retry.name, retry.attempt})
-
-        assert_receive {:remote_hosts, :changed, {:ok, [%{status: :connected} = next]}}
-                       when next.attempt != resumed.attempt
-      end
+      current =
+        if reload == :redial_again do
+          true = Node.disconnect(server)
+          retry_managed_peer(manager, resumed)
+        else
+          resumed
+        end
 
       send_keys_sync(ctx, "<CR>")
 
@@ -1259,7 +1401,6 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         assert Buffer.dirty?(buffer)
       end
 
-      current = ConnectionManager.connected(row.name, manager)
       ConnectionManager.disconnect(current, manager)
       assert_receive :closed
       [offer] = ConnectionManager.destinations(manager)

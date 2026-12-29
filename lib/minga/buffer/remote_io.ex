@@ -70,13 +70,18 @@ defmodule Minga.Buffer.RemoteIO do
     end
   end
 
-  # Only a newly requested transaction may follow an automatic redial. A
-  # pending write or acknowledgement always keeps its original attempt.
+  @doc "Returns the live dial for fresh manual work, never a replacement consent."
+  @spec manual_attempt(ConnectionManager.destination()) :: ConnectionManager.destination() | nil
+  def manual_attempt(row) do
+    current = ConnectionManager.connected(row.name, row.owner)
+    if current && ConnectionManager.same_consent?(row, current), do: current
+  end
+
+  # Pending writes and offered reviews always keep their original attempt.
   defp target(%{} = row, action)
        when action in [:save, :force_save, :reload] or is_struct(action, SaveIntent) or
               (is_tuple(action) and elem(action, 0) == :prepare) do
-    current = ConnectionManager.connected(row.name, row.owner)
-    if current && ConnectionManager.same_consent?(row, current), do: current, else: row
+    manual_attempt(row) || row
   end
 
   defp target(row, _action), do: row

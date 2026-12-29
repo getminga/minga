@@ -7666,6 +7666,16 @@ defmodule Minga.Buffer.Process do
   @impl true
   def handle_cast({:request_remote, ref, request}, %{storage: {:remote, _, _}} = state) do
     case remote_request(state, {:editor, ref}, request) do
+      {:reply, {:error, :file_changed}, %{remote_destination: %{} = row} = state} ->
+        # An uncertain write rejects :w before a worker exists. Only the new
+        # review may use a fresh attempt; the blocked write stays blocked.
+        case RemoteIO.manual_attempt(row) do
+          nil -> reply_remote({:editor, ref}, {:error, :disconnected})
+          attempt -> reply_remote({:editor, ref}, {:error, {:file_changed, attempt}})
+        end
+
+        {:noreply, state}
+
       {:reply, result, state} ->
         reply_remote({:editor, ref}, result)
         {:noreply, state}
