@@ -1176,7 +1176,9 @@ Version 132 (#6131, #6132) appends `generation(u32)` and `acknowledged_edit_seq(
 
 Version 131 (#6139) appends `font_selection_seq` (`u32`) to `gui_onboarding` (`0xBE`) and lets `surface_action_payload` (`0x8A`) on singleton surface `194` (`"set_font_family"`) carry the correlation sequence in `aux_id` (`0..0xFFFF_FFFF`, echoed back in `gui_onboarding.font_selection_seq`).
 
-Version 142 (#6326) adds the Home composer image offer and attachment list to the end of `gui_empty_state` (`0xA5` v3). It adds Home as a `drop_files` target and uses `surface_action` to remove a Home image by ID.
+Version 143 (#6326) adds the Home composer image offer and attachment list to the end of `gui_empty_state` (`0xA5` v3). It adds Home as a `drop_files` target and uses `surface_action` to remove a Home image by ID.
+
+Version 142 (#6451) reserves `structured_list_surface = 8` (`snapshot_drawer`) on `gui_structured_list` (`0xBB`), `surface_action` (`0x89`), and `surface_action_payload` (`0x8A`). No field or opcode changes, and production keeps sending the existing surfaces until #6446. The `ready` handshake requires the exact version: a v141 frontend cannot attach to a v142 BEAM, and a v142 frontend cannot attach to a v141 BEAM. On a connected reset the frontend must also echo the `reset_probe` connection epoch. See [Snapshot drawers](GUI_PROTOCOL.md#snapshot-drawers) for the row and action rules.
 
 Version 141 (#6348) updates the subagent activity contract on `gui_subagent_peek` (`0xAF`): the report leads with the delegated request's state, an empty token marks a row with no attachable child, and a single `task` transcript tool summary names the role rather than setup text. The wire fields and action opcodes are unchanged.
 

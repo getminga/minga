@@ -184,6 +184,26 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert Protocol.decode_event(encode_payload.(6, 9, "commit", 0, 0, "x")) ==
              {:error, :malformed}
 
+    for action <- ["close", "finish_filter", "clear_filter"] do
+      assert Protocol.decode_event(encode.(8, 9, action, 2)) == {:error, :malformed}
+    end
+
+    for {surface, offer, action} <- [{8, 0, "close"}, {8, 9, ""}, {9, 9, "close"}] do
+      assert Protocol.decode_event(encode.(surface, offer, action, 0)) == {:error, :malformed}
+    end
+
+    for {surface, offer, action, row, aux, query} <- [
+          {8, 0, "set_query", 0, 0, ""},
+          {8, 9, "", 0, 0, ""},
+          {8, 9, "set_query", 2, 0, "x"},
+          {8, 9, "set_query", 0, 1, "x"},
+          {8, 9, "set_query", 0, 0, <<0xFF>>},
+          {9, 9, "set_query", 0, 0, ""}
+        ] do
+      assert Protocol.decode_event(encode_payload.(surface, offer, action, row, aux, query)) ==
+               {:error, :malformed}
+    end
+
     # Singleton surfaces: Home Hub (192), New Project Modal (193), and Servus. Onboarding (194).
     assert Protocol.decode_event(encode.(192, 1, "composer_focus", 0)) ==
              {:ok, {:gui_action, {:surface_action, 192, 1, "composer_focus", 0}}}

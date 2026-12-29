@@ -20,16 +20,23 @@ defmodule Minga.Buffer.RejectWriteTest do
   @moduletag capture_log: true
   @task {:minga, "task"}
   @source EditSource.minga("task", "step")
+  @events __MODULE__.Events
 
-  setup do
-    # ExUnit repeats in one VM; a new path keeps surviving task/file fences private to this case.
-    dir = Minga.Test.TempDir.create!()
-    run = System.unique_integer([:positive])
-    registry = Module.concat(__MODULE__, "Events#{run}")
-    start_supervised!({Registry, keys: :duplicate, name: registry})
-    path = Path.join(dir, "file.txt")
-    File.write!(path, "one\ntwo\nthree\n")
-    %{dir: dir, path: path, swap_dir: Path.join(dir, "swap"), events: registry}
+  setup_all do
+    start_supervised!({Registry, keys: :duplicate, name: @events})
+    %{events: @events}
+  end
+
+  setup context do
+    if context[:no_fixture_file] do
+      :ok
+    else
+      # ExUnit repeats in one VM; a new path keeps surviving task/file fences private to this case.
+      dir = Minga.Test.TempDir.create!()
+      path = Path.join(dir, "file.txt")
+      File.write!(path, "one\ntwo\nthree\n")
+      %{dir: dir, path: path, swap_dir: Path.join(dir, "swap")}
+    end
   end
 
   describe "exact review-buffer Reject" do
@@ -192,17 +199,20 @@ defmodule Minga.Buffer.RejectWriteTest do
       assert :ok = CancellationGate.check_review_write(other, EditSource.minga(task_id, "late"))
     end
 
+    @tag :no_fixture_file
     test "fenced descendants stay protected between directory visibility and move settlement",
-         ctx do
-      source = Path.join(ctx.dir, "old")
-      destination = Path.join(ctx.dir, "new")
+         %{events: events} do
+      dir = Minga.Test.TempDir.create!()
+      source = Path.join(dir, "old")
+      destination = Path.join(dir, "new")
       File.mkdir!(source)
       path = Path.join(source, "reviewed.txt")
+      ctx = %{dir: dir, path: path, events: events, swap_dir: nil}
       absent = Path.join(source, "rejected-creation.txt")
       sibling = Path.join(source, "sibling.txt")
       File.write!(path, "before")
       File.write!(sibling, "unfenced")
-      buffer = start_buffer(%{ctx | path: path})
+      buffer = start_buffer(ctx)
       assert {:ok, _} = mutate(buffer, path, {:replace, "after"})
       reject_latest(buffer)
       created = start_buffer(%{ctx | path: absent}, allow_missing: true)
@@ -556,26 +566,31 @@ defmodule Minga.Buffer.RejectWriteTest do
                  "Reject Minga task later first."
     end
 
+    @tag :no_fixture_file
     test "a multi-agent overlap names the selected Minga agents in *Messages*", ctx do
       :ok = Events.subscribe(:log_message, ctx.events)
-      buffer = start_buffer(ctx)
-      assert {:ok, _receipt} = mutate(buffer, ctx.path, {:edit, [{"one", "ONE"}]})
 
-      assert {:ok, _receipt} =
-               mutate(
+      buffer =
+        start_supervised!(
+          {BufferProcess,
+           content: "one\ntwo\nthree\n", buffer_name: "file.txt", events_registry: ctx.events}
+        )
+
+      assert :ok = BufferProcess.apply_edit(buffer, 0, 0, 0, 2, "ONE", @source)
+
+      assert :ok =
+               BufferProcess.apply_edit(
                  buffer,
-                 ctx.path,
-                 {:edit, [{"two\nthree", "TWO\nTHREE"}]},
+                 1,
+                 0,
+                 2,
+                 4,
+                 "TWO\nTHREE",
                  EditSource.minga("second", "s2")
                )
 
-      assert {:ok, _receipt} =
-               mutate(
-                 buffer,
-                 ctx.path,
-                 {:edit, [{"THREE", "3"}]},
-                 EditSource.minga("later", "s3")
-               )
+      assert :ok =
+               BufferProcess.apply_edit(buffer, 2, 0, 2, 4, "3", EditSource.minga("later", "s3"))
 
       {:ok, target, :multiple_tasks, 2} =
         Buffer.prepare_review(buffer, {:lines, {0, 1}, :current})

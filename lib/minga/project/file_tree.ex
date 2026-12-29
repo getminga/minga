@@ -266,6 +266,15 @@ defmodule Minga.Project.FileTree do
   end
 
   @doc """
+  Returns the already-populated list of visible entries without touching the filesystem.
+
+  Returns `[]` when entries have not been loaded yet.
+  """
+  @spec cached_entries(t()) :: [entry()]
+  def cached_entries(%__MODULE__{entries: entries}) when is_list(entries), do: entries
+  def cached_entries(%__MODULE__{}), do: []
+
+  @doc """
   Returns the flat list of currently visible entries.
 
   Returns cached entries if available. Otherwise walks the directory tree
@@ -748,7 +757,7 @@ defmodule Minga.Project.FileTree do
 
     entries =
       if descend?(child, tree),
-        do: layout_dir(full, depth + 1, guides ++ [not last?], tree, context, entries),
+        do: layout_dir(full, depth + 1, Enum.concat(guides, [not last?]), tree, context, entries),
         else: entries
 
     layout_siblings(rest, depth, guides, tree, context, entries)

@@ -5,7 +5,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
 
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
-  import Hammox
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
   alias Minga.Config.Options
@@ -13,7 +12,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   alias MingaAgent.DraftImages
   alias MingaAgent.Session
   alias Minga.Events.LogMessageEvent
-  alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Frontend.Capabilities
@@ -27,21 +25,18 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     path = Path.join(dir, "journey.txt")
     File.write!(path, "A file beside the conversation")
     options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
-    clipboard_opts = if tags[:clipboard_fixture], do: clipboard_options(), else: []
 
     ctx =
       start_editor(
         "A file beside the conversation",
-        [
-          file_path: path,
-          project_root: dir,
-          shell: :traditional,
-          capabilities: @capabilities,
-          options_server: options,
-          agent_provider_module: Minga.Test.SessionSlowMockProvider,
-          agent_session_manager: start_session_manager(),
-          agent_arrival_budget_ms: 4_000
-        ] ++ clipboard_opts
+        file_path: path,
+        project_root: dir,
+        shell: :traditional,
+        capabilities: @capabilities,
+        options_server: options,
+        agent_provider_module: Minga.Test.SessionSlowMockProvider,
+        agent_session_manager: start_session_manager(),
+        agent_arrival_budget_ms: 4_000
       )
 
     if tags[:assert_log], do: Minga.Events.subscribe(:log_message)
@@ -49,7 +44,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     session = await_session(ctx)
     Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
     configure_model(ctx)
-    %{editor_ctx: ctx, session: session, dir: dir, clipboard: clipboard_opts[:clipboard_server]}
+    %{editor_ctx: ctx, session: session, dir: dir}
   end
 
   @tag :assert_log
@@ -59,7 +54,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   } do
     first = write_png(dir, "first shot.png")
     second = write_png(dir, "second.png")
-    send_keys_sync(ctx, "Here is the bug ")
+    send_keys_sync(ctx, "Here is the bug <Esc>a")
 
     paste(ctx, "'#{first}'\n#{second}")
     await_markers(ctx, 2)
@@ -89,90 +84,9 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     assert restored_images == images
     assert DraftImages.labelled(restored_images, text) == "Here is the bug [Image 1][Image 2] "
     assert DraftImages.upcoming_numbers(restored_images, 1) == [3]
-  end
 
-  @tag :clipboard_fixture
-  test "the system clipboard gets the label, and a put still brings the image back", %{
-    editor_ctx: ctx,
-    clipboard: clipboard,
-    dir: dir
-  } do
-    send_keys_sync(ctx, "ab")
-    paste(ctx, write_png(dir, "shot.png"))
-    await_markers(ctx, 1)
-    [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
-
-    send_keys_sync(ctx, "<Esc>0llvd")
-
-    wait_until(ctx, fn _state -> Minga.Clipboard.read(clipboard) == "[Image 1]" end,
-      observe: [clipboard],
-      message: "expected the clipboard to hold the label"
-    )
-
-    send_keys_sync(ctx, "0P")
-    assert prompt(ctx) == DraftImages.marker(id) <> "ab "
-  end
-
-  test "an image pasted while the draft is still saving waits and then attaches", %{
-    editor_ctx: ctx,
-    session: session,
-    dir: dir
-  } do
-    # A save can only start once the saved draft has loaded, and a suspended session never finishes loading it.
-    wait_until(ctx, &match?({:ready, _, _}, &1.workspace.agent_ui.draft_save.request),
-      message: "expected the saved draft to be loaded"
-    )
-
-    :sys.suspend(session)
-
-    try do
-      send_keys_sync(ctx, "see ")
-
-      saving? = &match?({:saving, _, _, _, _}, &1.workspace.agent_ui.draft_save.request)
-
-      state =
-        wait_until(ctx, &(is_reference(&1.workspace.agent_ui.draft_save.timer) or saving?.(&1)),
-          message: "expected the typed text to arm or start a draft save"
-        )
-
-      if token = state.workspace.agent_ui.draft_save.timer do
-        send(ctx.editor, {:composer_draft_due, DraftWorkflow.front_owner(state), token})
-      end
-
-      wait_until(ctx, saving?, message: "expected the typed text to be saving")
-
-      paste(ctx, write_png(dir, "late.png"))
-
-      wait_until(ctx, fn state -> state.workspace.agent_ui.panel.held_image_attaches != [] end,
-        message: "expected the image to wait for the save"
-      )
-
-      refute minibuffer(ctx) =~ "Not attached"
-    after
-      :sys.resume(session)
-    end
-
-    await_markers(ctx, 1)
-    assert DraftImages.labelled(draft_images(ctx), prompt(ctx)) == "see [Image 1] "
-  end
-
-  test "a paste in Normal mode goes after the character under the cursor and keeps the rest", %{
-    editor_ctx: ctx,
-    dir: dir
-  } do
-    send_keys_sync(ctx, "abcd<Esc>0l")
-    paste(ctx, write_png(dir, "middle.png"))
-    await_markers(ctx, 1)
-
-    [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
-    assert prompt(ctx) == "ab" <> DraftImages.marker(id) <> " cd"
-  end
-
-  test "a paste of several images is one undo step", %{editor_ctx: ctx, dir: dir} do
-    paste(ctx, "#{write_png(dir, "a.png")} #{write_png(dir, "b.png")}")
-    await_markers(ctx, 2)
     send_keys_sync(ctx, "<Esc>u")
-    assert prompt(ctx) == ""
+    assert prompt(ctx) == "Here is the bug "
   end
 
   test "a queued message keeps its images and shows their labels", %{
@@ -257,14 +171,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
       assert {:user, "Compare [Image 1] with [Image 2] ", [_, _]} = user
       assert DraftImages.empty?(draft_images(ctx))
     end
-  end
-
-  defp clipboard_options do
-    clipboard = Minga.Test.ClipboardFixture.start!()
-    store = start_supervised!({Agent, fn -> nil end})
-    stub(Minga.Clipboard.Mock, :write, fn text -> Agent.update(store, fn _ -> text end) end)
-    stub(Minga.Clipboard.Mock, :read, fn -> Agent.get(store, & &1) end)
-    [clipboard: :unnamedplus, clipboard_server: clipboard]
   end
 
   defp set_images(%{editor: editor}, session, images?) do

@@ -529,6 +529,8 @@ defmodule Minga.Config do
     end
   end
   ```
+
+  A command can also return locations in that captured text. See `Minga.API.findings/3` for a complete Quickfix example.
   """
   @doc minga_help: :config,
        minga_examples: [count_nonblank: "Count nonblank lines"],
@@ -545,6 +547,58 @@ defmodule Minga.Config do
   defmacro command(name, description, callback) do
     quote do
       Minga.Config.register_command(unquote(name), unquote(description), unquote(callback))
+    end
+  end
+
+  @doc """
+  Defines a command with explicit dispatch requirements and optional agent Help visibility.
+
+  Set `requires_buffer: true` to require an active buffer. Set `scope` to a registered keymap scope to restrict dispatch to that scope. The defaults allow any scope and do not require a buffer.
+
+  By default the command's labels are local to the editor. With literal `agent_help: true`, the literal command name and short, public description may be sent to the model provider when an admitted agent asks Help about its attached editor. Help may also report the kind of origin, effective keys and dispatch eligibility. It does not send the callback, paths, config values or buffer text. Write the description as one line of plain text (up to 160 bytes) and use lowercase letters, digits and underscores in the name. Use these fields only for information you want to share with the provider.
+
+  ## Opt in to agent Help
+
+  ```elixir
+  command :review_line_count, "Count lines for review", [agent_help: true, requires_buffer: true], fn input ->
+    with {:ok, text} <- Minga.API.content(input) do
+      Minga.API.message("Lines: \#{length(String.split(text, "\\n"))}")
+    end
+  end
+  ```
+
+  The block form also accepts these options.
+  """
+  @doc minga_help: :config,
+       minga_examples: [agent_visible_command: "Opt in to agent Help"],
+       minga_search: [
+         "declare a command with agent help",
+         "require a buffer for a config command"
+       ]
+  @spec command(Macro.t(), Macro.t(), Macro.t(), Macro.t()) :: Macro.t()
+  defmacro command(name, description, opts, do: block) do
+    configured_command(name, description, opts, quote(do: fn -> unquote(block) end))
+  end
+
+  defmacro command(name, description, opts, callback) do
+    configured_command(name, description, opts, callback)
+  end
+
+  @spec configured_command(Macro.t(), Macro.t(), Macro.t(), Macro.t()) :: Macro.t()
+  defp configured_command(name, description, opts, callback) do
+    approved? = Minga.CommandHelpMetadata.declaration!(name, description, opts)
+    labels = if approved?, do: {name, description}
+
+    quote do
+      options = Minga.CommandHelpMetadata.check_options!(unquote(opts), unquote(approved?))
+
+      Minga.Config.register_declared_command(
+        unquote(name),
+        unquote(description),
+        options,
+        unquote(callback),
+        unquote(Macro.escape(labels))
+      )
     end
   end
 
@@ -590,9 +644,39 @@ defmodule Minga.Config do
   def register_command(name, description, fun)
       when is_atom(name) and is_binary(description) and
              (is_function(fun, 0) or is_function(fun, 1)) do
-    execute_fn = command_executor(name, fun)
+    register_declared_command(name, description, [], fun, nil)
+  end
 
-    case Command.register(name, description, execute_fn) do
+  @doc false
+  @spec register_declared_command(
+          atom(),
+          String.t(),
+          keyword(),
+          (-> term()) | (Minga.Config.CommandInput.t() -> term()),
+          {atom(), String.t()} | nil
+        ) :: :ok
+  def register_declared_command(name, description, opts, fun, labels)
+      when is_atom(name) and is_binary(description) and is_list(opts) and
+             (is_function(fun, 0) or is_function(fun, 1)) do
+    opts = Keyword.validate!(opts, agent_help: false, requires_buffer: false, scope: nil)
+    scope = opts[:scope]
+
+    unless is_boolean(opts[:requires_buffer]) and
+             (is_nil(scope) or (is_atom(scope) and scope in Minga.Keymap.Scope.all_scopes())) do
+      raise ArgumentError,
+            "command requires_buffer must be a boolean and scope must be a registered keymap scope or nil"
+    end
+
+    command = %Command{
+      name: name,
+      description: description,
+      execute: command_executor(name, fun),
+      scope: scope,
+      requires_buffer: opts[:requires_buffer],
+      agent_help: opts[:agent_help] and labels == {name, description}
+    }
+
+    case Command.register(command, Loader.command_visibility()) do
       :ok ->
         :ok
 
@@ -611,9 +695,8 @@ defmodule Minga.Config do
     end
   end
 
-  defp command_executor(name, fun) when is_function(fun, 1) do
-    callback = fn input -> run_command(name, fun, [input]) end
-    fn state -> {:config_input_command, state, callback} end
+  defp command_executor(_name, fun) when is_function(fun, 1) do
+    fn state -> {:config_input_command, state, fun} end
   end
 
   @spec run_command(atom(), function(), [term()]) :: term()

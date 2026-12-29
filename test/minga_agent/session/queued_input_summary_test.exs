@@ -122,4 +122,133 @@ defmodule MingaAgent.Session.QueuedInputSummaryTest do
     assert binary_part(summary.preview, second.start_byte, second.end_byte - second.start_byte) ==
              "[Image 2]"
   end
+
+  test "literal typed [Image 1] before the real attachment does not steal the image span" do
+    sha = String.duplicate("e", 64)
+
+    content = [
+      ContentPart.text("Please compare [Image 1] with this: [Image 1]"),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "real.png",
+        media_type: "image/png",
+        byte_size: 300,
+        sha256: sha
+      })
+    ]
+
+    authored = "Please compare [Image 1] with this: [Image 1]"
+    summary = QueuedInputSummary.new({9, 1, content, [], authored}, :follow_up)
+
+    assert [image] = summary.images
+    assert image.start_byte == byte_size("Please compare [Image 1] with this: ")
+    assert image.end_byte == byte_size(authored)
+
+    assert binary_part(summary.preview, image.start_byte, image.end_byte - image.start_byte) ==
+             "[Image 1]"
+  end
+
+  test "real attachment clipped below the 4-line cutoff stays {0, 0} even when literal label appears in preview" do
+    sha = String.duplicate("f", 64)
+    full = "Literal [Image 1] on line 1\nline 2\nline 3\nline 4\nreal [Image 1]"
+
+    content = [
+      ContentPart.text(full),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "below_fold.png",
+        media_type: "image/png",
+        byte_size: 400,
+        sha256: sha
+      })
+    ]
+
+    summary = QueuedInputSummary.new({10, 1, content, [], full}, :follow_up)
+    assert [image] = summary.images
+    assert {image.start_byte, image.end_byte} == {0, 0}
+  end
+
+  test "image plus appended text snapshot preserves exact marker position after literal [Image 1] and keeps 5th-line image clipped" do
+    sha1 = String.duplicate("a", 64)
+    sha2 = String.duplicate("b", 64)
+    snapshot = {:selection, "lib/retry.ex:1-4", "lib/retry.ex:1-4", 1, "def retry, do: :ok"}
+
+    authored_inline = "Please compare [Image 1] with this: [Image 1]"
+
+    parts_inline = [
+      ContentPart.text(authored_inline),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "real.png",
+        media_type: "image/png",
+        byte_size: 300,
+        sha256: sha1,
+        start_byte: byte_size("Please compare [Image 1] with this: "),
+        end_byte: byte_size(authored_inline)
+      }),
+      ContentPart.text("\n\nAttached selection: lib/retry.ex:1-4\ndef retry, do: :ok")
+    ]
+
+    summary_inline =
+      QueuedInputSummary.new({11, 1, parts_inline, [snapshot], authored_inline}, :follow_up)
+
+    assert [inline_img] = summary_inline.images
+    assert inline_img.start_byte == byte_size("Please compare [Image 1] with this: ")
+    assert inline_img.end_byte == byte_size(authored_inline)
+    assert summary_inline.attachments == ["lib/retry.ex:1-4", "Image"]
+
+    authored_clipped = "Literal [Image 1] on line 1\nline 2\nline 3\nline 4\nreal [Image 1]"
+
+    parts_clipped = [
+      ContentPart.text(authored_clipped),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "line5.png",
+        media_type: "image/png",
+        byte_size: 400,
+        sha256: sha2
+      }),
+      ContentPart.text("\n\nAttached selection: lib/retry.ex:1-4\ndef retry, do: :ok")
+    ]
+
+    summary_clipped =
+      QueuedInputSummary.new({12, 1, parts_clipped, [snapshot], authored_clipped}, :follow_up)
+
+    assert [clipped_img] = summary_clipped.images
+    assert {clipped_img.start_byte, clipped_img.end_byte} == {0, 0}
+  end
+
+  test "expanded @file mention before a pasted image preserves authored marker offset after literal [Image 1]" do
+    alias MingaAgent.DraftImages
+    alias MingaAgent.DraftImages.Image
+
+    ref = %MingaAgent.Tool.Output.Reference{
+      token: "artifact:1:#{String.duplicate("1", 64)}:#{String.duplicate("2", 32)}",
+      media_type: "image/png",
+      bytes: 256,
+      sha256: String.duplicate("9", 64)
+    }
+
+    {[object_id], images} = DraftImages.reserve(DraftImages.new(), 1)
+    images = DraftImages.put(images, object_id, Image.new(1, ref, "/Users/me/shot.png"))
+
+    marker = DraftImages.marker(object_id)
+    authored_raw = "Literal [Image 1], compare @notes.txt to this: #{marker}"
+
+    expanded_provider_text =
+      "Literal [Image 1], compare Paragraph one of notes.txt.\n\nParagraph two of notes.txt. to this: #{marker}"
+
+    {authored_labelled, authored_spans} = DraftImages.labelled_with_spans(images, authored_raw)
+
+    provider_parts =
+      DraftImages.parts(images, expanded_provider_text, %{object_id => <<0, 1>>}, authored_spans)
+
+    summary = QueuedInputSummary.new({13, 1, provider_parts, [], authored_labelled}, :follow_up)
+    assert [image] = summary.images
+    assert image.start_byte == byte_size("Literal [Image 1], compare @notes.txt to this: ")
+    assert image.end_byte == byte_size(authored_labelled)
+
+    assert binary_part(summary.preview, image.start_byte, image.end_byte - image.start_byte) ==
+             "[Image 1]"
+  end
 end

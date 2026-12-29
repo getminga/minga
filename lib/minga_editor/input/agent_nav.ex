@@ -22,6 +22,8 @@ defmodule MingaEditor.Input.AgentNav do
   @behaviour MingaEditor.Input.Handler
 
   @type state :: MingaEditor.Input.Handler.handler_state()
+  @typep navigation :: {:step, :next | :prev} | :bottom | {:page, :page_down | :page_up}
+  @typep route :: navigation() | :consume | :passthrough
 
   import Bitwise
 
@@ -39,56 +41,53 @@ defmodule MingaEditor.Input.AgentNav do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  def handle_key(%{workspace: %{keymap_scope: :agent}} = state, cp, mods) do
-    panel = state.workspace.agent_ui.panel
+  def handle_key(state, cp, mods), do: apply_route(state, route_key(state, {cp, mods}))
 
-    # A focused draft, a pending sequence (leader, describe-key), and an open
-    # command line, search, or eval prompt all own the key before navigation.
-    if panel.input_focused or Minga.Editing.owns_next_key?(state) do
-      {:passthrough, state}
-    else
-      handle_transcript_key(state, cp, mods)
-    end
-  end
-
-  def handle_key(state, _cp, _mods), do: {:passthrough, state}
+  @doc "Checks whether transcript navigation prevents a key from reaching the mode FSM."
+  @spec consumes_key?(EditorState.t(), Minga.Keymap.Bindings.key()) :: boolean()
+  def consumes_key?(state, key), do: route_key(state, key) != :passthrough
 
   # ── Chat navigation ─────────────────────────────────────────────────────
 
   @spec handle_chat_nav(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  def handle_chat_nav(state, cp, mods) do
-    case chat_nav_command(cp, mods) do
-      {:step, direction} -> {:handled, step_transcript_item(state, direction)}
-      :bottom -> {:handled, jump_to_bottom(state)}
-      {:page, fun} -> {:handled, page_chat(state, fun)}
-      :passthrough -> {:passthrough, state}
-    end
-  end
+  def handle_chat_nav(state, cp, mods), do: apply_route(state, chat_nav_command(cp, mods))
 
-  @spec handle_transcript_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
-          MingaEditor.Input.Handler.result()
-  defp handle_transcript_key(state, cp, mods) do
+  @spec route_key(EditorState.t(), Minga.Keymap.Bindings.key()) :: route()
+  defp route_key(%{workspace: %{keymap_scope: :agent}} = state, key) do
     binding_state = Minga.Editing.binding_state(state)
 
-    case chat_nav_command(cp, mods) do
-      # Visual and insert input belong to the mode FSM.
-      _command when binding_state not in [:normal, :cua] -> {:passthrough, state}
-      {:step, direction} -> {:handled, step_transcript_item(state, direction)}
-      :bottom -> {:handled, jump_to_bottom(state)}
-      {:page, fun} -> {:handled, page_chat(state, fun)}
-      :passthrough -> unclaimed_key(state, binding_state, {cp, mods})
+    # A focused draft, pending sequence, or mode prompt owns input before navigation.
+    if state.workspace.agent_ui.panel.input_focused or Minga.Editing.owns_next_key?(state) or
+         binding_state not in [:normal, :cua] do
+      :passthrough
+    else
+      transcript_route(binding_state, key)
     end
   end
 
-  @spec unclaimed_key(EditorState.t(), :normal | :cua, {non_neg_integer(), non_neg_integer()}) ::
-          MingaEditor.Input.Handler.result()
-  defp unclaimed_key(state, :normal, key) when key in @mode_fsm_entry_keys,
-    do: {:passthrough, state}
+  defp route_key(_state, _key), do: :passthrough
 
-  # CUA editing shortcuts (Cmd+Z and friends) stop here too: the surface does
-  # not edit the file behind it. Cmd+S still saves through the macOS menu.
-  defp unclaimed_key(state, _binding_state, _key), do: {:handled, state}
+  @spec transcript_route(:normal | :cua, Minga.Keymap.Bindings.key()) :: route()
+  defp transcript_route(:normal, key) when key in @mode_fsm_entry_keys, do: :passthrough
+
+  # CUA editing shortcuts (Cmd+Z and friends) stop here too. Cmd+S still saves through the macOS menu.
+  defp transcript_route(_binding_state, {cp, mods}) do
+    case chat_nav_command(cp, mods) do
+      :passthrough -> :consume
+      command -> command
+    end
+  end
+
+  @spec apply_route(EditorState.t(), route()) ::
+          MingaEditor.Input.Handler.result()
+  defp apply_route(state, {:step, direction}),
+    do: {:handled, step_transcript_item(state, direction)}
+
+  defp apply_route(state, :bottom), do: {:handled, jump_to_bottom(state)}
+  defp apply_route(state, {:page, fun}), do: {:handled, page_chat(state, fun)}
+  defp apply_route(state, :consume), do: {:handled, state}
+  defp apply_route(state, :passthrough), do: {:passthrough, state}
 
   @spec step_transcript_item(EditorState.t(), :next | :prev) :: EditorState.t()
   defp step_transcript_item(state, direction) do
@@ -185,7 +184,7 @@ defmodule MingaEditor.Input.AgentNav do
   defp sync_scroll_to_item(ui, nil), do: ui
 
   @spec chat_nav_command(non_neg_integer(), non_neg_integer()) ::
-          {:step, :next | :prev} | :bottom | {:page, :page_down | :page_up} | :passthrough
+          navigation() | :passthrough
   defp chat_nav_command(?j, 0), do: {:step, :next}
   defp chat_nav_command(?k, 0), do: {:step, :prev}
 

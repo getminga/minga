@@ -48,8 +48,8 @@ defmodule Minga.Extension.ContributionCleanupTest do
                callbacks: callbacks
              )
 
-    refute_receive {:editor_effects_finalized, ^source}
-    assert_receive {:later_family_cleaned, ^source}
+    refute_received {:editor_effects_finalized, ^source}
+    assert_received {:later_family_cleaned, ^source}
   end
 
   test "config full cleanup includes Editor effects and presentation families", %{keymap: keymap} do
@@ -107,7 +107,7 @@ defmodule Minga.Extension.ContributionCleanupTest do
                callbacks: callbacks
              )
 
-    refute_receive {:extension_unload, ^source, _context}
+    refute_received {:extension_unload, ^source, _context}
   end
 
   test "continues cleanup after one family fails and reports the failure", %{keymap: keymap} do

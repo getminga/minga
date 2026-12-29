@@ -127,7 +127,7 @@ defmodule MingaEditor.Session.Capture do
           non_neg_integer() | nil
         ) :: Pane.t() | nil
   defp pane(
-         %Window{content: {:agent_chat, id}, fills_editor: fills_editor},
+         %Window{content: {:agent_chat, id}, fills_editor: fills_editor, launched_from: source},
          _paths,
          active?,
          state,
@@ -146,8 +146,17 @@ defmodule MingaEditor.Session.Capture do
           fills_editor: fills?
         }
 
-      {:ok, %Conversation{}} ->
-        %Pane{session_id: id, launcher_pane: launcher, fills_editor: fills?}
+      {:ok, %Conversation{} = conversation} ->
+        help_launcher? =
+          is_integer(launcher) and
+            MingaEditor.Agent.CommandHelp.persisted_launcher?(state, conversation, source)
+
+        %Pane{
+          session_id: id,
+          launcher_pane: launcher,
+          fills_editor: fills?,
+          help_launcher: help_launcher?
+        }
 
       :error ->
         nil

@@ -10,6 +10,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   alias Minga.Test.Storyboard.Model
 
   @command_id "Minga.Config.command/3"
+  @command_options_id "Minga.Config.command/4"
   @extension_command_id "Minga.Extension.Editor.command/3"
   @restart_prerequisite "Restart Minga to install or change extension code"
 
@@ -81,7 +82,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           Check.new(
             "operation rows identify the different authoring contexts and restart prerequisite",
             fn model ->
-              assert %{items: [config, extension | _], row_layout: :inline} = model.ui.picker
+              assert %{items: [config, config_options, extension | _], row_layout: :inline} =
+                       model.ui.picker
+
+              assert %{label: @command_options_id, status: "Config"} = config_options
 
               assert %{
                        label: @command_id,
@@ -98,6 +102,32 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
                      } = extension
 
               assert extension.description =~ @restart_prerequisite
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("settings.live_command_help",
+        reach: "1 SPC h c describe_bindings ↩",
+        click_reach:
+          List.replace_at(apropos_clicks, -1, {:gui_action, {:which_key_press, "SPC h", ?c, 0}}) ++
+            [{:picker_item, "Describe bindings"}],
+        recognize: fn
+          %Model{help_text: "# Command: describe_bindings\n" <> _rest} -> true
+          _ -> false
+        end,
+        checks: [
+          Check.new(
+            "a registered command describes the effective shortcut and dispatch eligibility",
+            fn model ->
+              assert Enum.any?(
+                       Model.modeline_segments(model),
+                       &(&1.id == :filename and &1.text == "*Help* [RO]")
+                     )
+
+              assert model.help_text =~ "Origin:      Built-in"
+              assert model.help_text =~ "Keybinding:  SPC h b"
+              assert model.help_text =~ "Dispatch:    Eligible in this context"
               model
             end
           )

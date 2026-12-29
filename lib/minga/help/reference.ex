@@ -25,6 +25,7 @@ defmodule Minga.Help.Reference do
     {"Minga.Config.bind/5", "Minga.Config.bind/5", "function"},
     {"Minga.API.content/0", "Minga.API.content/1", "function"},
     {"Minga.API.content/1", "Minga.API.content/1", "function"},
+    {"Minga.API.findings/3", "Minga.API.findings/3", "function"},
     {"Minga.API.message/1", "Minga.API.message/2", "function"},
     {"Minga.API.message/2", "Minga.API.message/2", "function"},
     {"Minga.API.cursor/0", "Minga.API.cursor/1", "function"},
@@ -39,6 +40,7 @@ defmodule Minga.Help.Reference do
 
   @required_examples [
     {"Minga.Config.command/3", "count_nonblank"},
+    {"Minga.API.findings/3", "unfinished_comments"},
     {"Minga.Extension.Editor.command/3", "declare_command"},
     {"MingaEditor.Extension.Picker.open/3", "pick_note_file"}
   ]

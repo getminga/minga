@@ -211,6 +211,18 @@ defmodule MingaEditor.Agent.Tasks do
   def resolve_approval(%__MODULE__{} = tasks, pid, target),
     do: update_entry(tasks, pid, &Entry.resolve_approval(&1, target))
 
+  @doc "Stores validated local `file:line` references on a task still bound to `pid` and `task_id`."
+  @spec put_output_refs(t(), pid(), String.t() | nil, Entry.output_refs()) :: t()
+  def put_output_refs(%__MODULE__{} = tasks, pid, task_id, refs) when is_pid(pid) do
+    case fetch(tasks, pid) do
+      {:ok, %Entry{task_id: ^task_id} = entry} ->
+        put(tasks, Entry.put_output_refs(entry, refs))
+
+      _stale_or_missing ->
+        tasks
+    end
+  end
+
   @doc "The task a session belongs to."
   @spec fetch(t(), pid()) :: {:ok, Entry.t()} | :error
   def fetch(%__MODULE__{entries: entries}, pid), do: Map.fetch(entries, pid)

@@ -15,11 +15,32 @@ defmodule Minga.Command.Registry do
 
   alias Minga.Command
 
+  @ready_key {:command_registry, :ready}
+
   @typedoc "Registry server name or pid. Used as the ETS table name."
   @type server :: GenServer.server()
 
   @typedoc "Source that contributed registry entries."
   @type contribution_source :: :builtin | :config | {:extension, atom()}
+
+  @typedoc "The editor workspace a registration may be described in. This is independent of cleanup ownership."
+  @type visibility :: :builtin | :user | {:project, String.t()} | :unknown
+
+  @typedoc "The reader and its authorized workspace."
+  @type subject :: {:native | :agent, project_root :: String.t() | nil}
+
+  @type detail :: %{
+          id: String.t(),
+          name: atom(),
+          description: String.t(),
+          origin: String.t(),
+          registration: registration_id(),
+          scope: atom() | nil,
+          requires_buffer: boolean()
+        }
+
+  @typedoc "Identifies one insertion, even when the same command is registered again."
+  @type registration_id :: reference()
 
   @typedoc "Command registration failure reason."
   @type register_error ::
@@ -98,6 +119,13 @@ defmodule Minga.Command.Registry do
     register_commands(server, source, [cmd])
   end
 
+  @doc "Registers a pre-built command with independent Help attribution."
+  @spec register_command(server(), contribution_source(), Command.t(), visibility()) ::
+          :ok | {:error, register_error()}
+  def register_command(server, source, %Command{} = cmd, visibility) do
+    GenServer.call(server, {:register_commands, source, [cmd], visibility})
+  end
+
   @doc "Registers every command returned by a provider module for one source."
   @spec register_provider(server(), contribution_source(), module()) ::
           :ok | {:error, register_error()}
@@ -109,7 +137,7 @@ defmodule Minga.Command.Registry do
   @spec register_commands(server(), contribution_source(), [Command.t()]) ::
           :ok | {:error, register_error()}
   def register_commands(server, source, commands) when is_list(commands) do
-    GenServer.call(server, {:register_commands, source, commands})
+    GenServer.call(server, {:register_commands, source, commands, :unknown})
   end
 
   @doc "Removes a command by name regardless of source."
@@ -140,15 +168,121 @@ defmodule Minga.Command.Registry do
     ArgumentError -> :error
   end
 
+  @doc "Looks up the command and the identity of that exact registration in one read."
+  @spec lookup_registered(server(), atom()) :: {:ok, Command.t(), registration_id()} | :error
+  def lookup_registered(server, name) when is_atom(name) do
+    case :ets.lookup(ets_table_name(server), name) do
+      [{^name, _source, command, id, _visibility, _approved}] -> {:ok, command, id}
+      [] -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  @doc "Checks whether the earlier registration for this name is still current."
+  @spec current_registration?(server(), atom(), registration_id()) :: boolean()
+  def current_registration?(server, name, id),
+    do: match?({:ok, _command, ^id}, lookup_registered(server, name))
+
   @doc "Returns all registered commands as a list."
   @spec all(server()) :: [Command.t()]
   def all(server) do
     server
     |> ets_table_name()
-    |> :ets.select([{{:_, :_, :"$1"}, [], [:"$1"]}])
+    |> :ets.select([{{:_, :_, :"$1", :_, :_, :_}, [], [:"$1"]}])
   rescue
     ArgumentError -> []
   end
+
+  @doc "Reads the inert Help fields for one command when visible to the subject."
+  @spec detail(server(), subject(), String.t()) :: {:ok, detail()} | :error
+  def detail(server, subject, name) when is_binary(name) do
+    command = String.to_existing_atom(name)
+
+    case :ets.lookup(ets_table_name(server), command) do
+      [{^command, source, cmd, registration, visibility, approved}] ->
+        if visible?(subject, visibility, approved),
+          do: {:ok, project_detail(source, cmd, registration, visibility)},
+          else: :error
+
+      [] ->
+        :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  @doc "Reads inert Help fields for the subject's visible commands."
+  @spec details(server(), subject()) :: [detail()]
+  def details(server, subject) do
+    table = ets_table_name(server)
+
+    :ets.foldl(
+      fn
+        {@ready_key, true}, acc ->
+          acc
+
+        {_, source, cmd, registration, visibility, approved}, acc ->
+          if visible?(subject, visibility, approved) do
+            [project_detail(source, cmd, registration, visibility) | acc]
+          else
+            acc
+          end
+      end,
+      [],
+      table
+    )
+  end
+
+  @doc "Reads the insertion identities of only the selected, visible rows."
+  @spec visible_registrations(server(), subject(), :all | {:name, String.t()}) ::
+          [{String.t(), registration_id()}]
+  def visible_registrations(server, subject, :all) do
+    server |> details(subject) |> Enum.map(&{&1.id, &1.registration}) |> Enum.sort()
+  end
+
+  def visible_registrations(server, subject, {:name, name}) do
+    case detail(server, subject, name) do
+      {:ok, row} -> [{row.id, row.registration}]
+      :error -> []
+    end
+  end
+
+  @doc "Checks that the registry is available for direct Help reads."
+  @spec available?(server()) :: boolean()
+  def available?(server) do
+    :ets.member(ets_table_name(server), @ready_key)
+  rescue
+    ArgumentError -> false
+  end
+
+  @spec visible?(subject(), visibility(), boolean()) :: boolean()
+  defp visible?({:agent, _root}, :unknown, _approved), do: false
+  defp visible?({:agent, _root}, _visibility, false), do: false
+  defp visible?({_reader, root}, {:project, project}, _approved), do: root == project
+  defp visible?({_reader, _root}, _visibility, _approved), do: true
+
+  @spec project_detail(contribution_source(), Command.t(), registration_id(), visibility()) ::
+          detail()
+  defp project_detail(source, command, registration, visibility) do
+    %{
+      id: "command:" <> Atom.to_string(command.name),
+      name: command.name,
+      description: command.description,
+      origin: origin(source, visibility),
+      registration: registration,
+      scope: command.scope,
+      requires_buffer: command.requires_buffer
+    }
+  end
+
+  @spec origin(contribution_source(), visibility()) :: String.t()
+  defp origin(:builtin, _visibility), do: "Built-in"
+  defp origin({:extension, _name}, :unknown), do: "Extension"
+  defp origin({:extension, _name}, _visibility), do: "Admitted extension"
+  defp origin(:config, :user), do: "User config"
+  defp origin(:config, {:project, _root}), do: "Project config"
+  defp origin(:config, _visibility), do: "Local registration"
 
   @doc "Resets the registry to built-in commands only without interrupting built-in lookups."
   @spec reset() :: :ok
@@ -171,13 +305,13 @@ defmodule Minga.Command.Registry do
 
   @impl true
   def handle_continue(:populate, table) do
-    :ets.insert(table, builtin_rows())
+    :ets.insert(table, [{@ready_key, true} | builtin_rows()])
     {:noreply, table}
   end
 
   @impl true
-  def handle_call({:register_commands, source, commands}, _from, table) do
-    reply = insert_commands(table, source, commands)
+  def handle_call({:register_commands, source, commands, visibility}, _from, table) do
+    reply = insert_commands(table, source, commands, visibility)
     {:reply, reply, table}
   end
 
@@ -188,19 +322,25 @@ defmodule Minga.Command.Registry do
   end
 
   def handle_call({:unregister_source, source}, _from, table) do
-    :ets.select_delete(table, [{{:_, :"$1", :_}, [{:"=:=", :"$1", {:const, source}}], [true]}])
+    :ets.select_delete(table, [
+      {{:_, :"$1", :_, :_, :_, :_}, [{:"=:=", :"$1", {:const, source}}], [true]}
+    ])
+
     {:reply, :ok, table}
   end
 
   def handle_call(:reset, _from, table) do
     rows = builtin_rows()
-    builtin_names = Map.new(rows, fn {name, :builtin, _command} -> {name, true} end)
+
+    builtin_names =
+      Map.new(rows, fn {name, :builtin, _command, _id, :builtin, true} -> {name, true} end)
 
     # Lookups read ETS directly, so install the defaults before removing other commands.
     :ets.insert(table, rows)
 
     :ets.select_delete(table, [
-      {{:"$1", :_, :_}, [{:not, {:is_map_key, :"$1", {:const, builtin_names}}}], [true]}
+      {{:"$1", :_, :_, :_, :_, :_}, [{:not, {:is_map_key, :"$1", {:const, builtin_names}}}],
+       [true]}
     ])
 
     {:reply, :ok, table}
@@ -218,30 +358,46 @@ defmodule Minga.Command.Registry do
     end
   end
 
-  @spec builtin_rows() :: [{atom(), :builtin, Command.t()}]
+  @spec builtin_rows() :: [{atom(), :builtin, Command.t(), registration_id(), :builtin, true}]
   defp builtin_rows do
     commands = Enum.flat_map(@command_modules, & &1.__commands__())
 
     case validate_command_names(commands) do
       :ok ->
-        Enum.map(commands, fn %Command{name: name} = cmd -> {name, :builtin, cmd} end)
+        Enum.map(commands, fn %Command{name: name} = cmd ->
+          {name, :builtin, cmd, make_ref(), :builtin, true}
+        end)
 
       {:error, reason} ->
         raise CompileError, description: "Invalid built-in commands: #{inspect(reason)}"
     end
   end
 
-  @spec insert_commands(atom(), contribution_source(), [Command.t()]) ::
+  @spec insert_commands(atom(), contribution_source(), [Command.t()], visibility()) ::
           :ok | {:error, register_error()}
-  defp insert_commands(table, source, commands) do
+  defp insert_commands(table, source, commands, visibility) do
     with :ok <- validate_command_names(commands),
          :ok <- validate_no_foreign_duplicates(table, source, commands) do
-      Enum.each(commands, fn %Command{name: name} = cmd ->
-        :ets.insert(table, {name, source, cmd})
-      end)
+      rows =
+        Enum.map(commands, &registration_row(source, &1, visibility))
+
+      :ets.insert(table, rows)
 
       :ok
     end
+  end
+
+  @spec registration_row(contribution_source(), Command.t(), visibility()) ::
+          {atom(), contribution_source(), Command.t(), registration_id(), visibility(), boolean()}
+  defp registration_row(:builtin, command, _visibility),
+    do: {command.name, :builtin, command, make_ref(), :builtin, true}
+
+  defp registration_row(source, command, visibility) do
+    approved =
+      command.agent_help and
+        Minga.CommandHelpMetadata.public_labels?(command.name, command.description)
+
+    {command.name, source, command, make_ref(), visibility, approved}
   end
 
   @spec validate_command_names([Command.t()]) :: :ok | {:error, register_error()}

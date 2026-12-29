@@ -171,6 +171,11 @@ defmodule MingaEditor.State do
   def put_quickfix(%__MODULE__{} = state, list),
     do: %{state | interaction: Interaction.put_quickfix(state.interaction, list)}
 
+  @doc "Records or clears the input command that can publish to Quickfix."
+  @spec put_command_findings(t(), Interaction.command_findings_request() | nil) :: t()
+  def put_command_findings(%__MODULE__{} = state, request),
+    do: %{state | interaction: Interaction.put_command_findings(state.interaction, request)}
+
   @doc "Records an in-flight onboarding save request and the wizard snapshot it owns."
   @spec start_onboarding_save(t(), reference(), MingaEditor.State.Onboarding.t()) :: t()
   def start_onboarding_save(%__MODULE__{} = state, request_id, snapshot)
@@ -1302,6 +1307,20 @@ defmodule MingaEditor.State do
   @spec observe_agent_task_event(t(), pid(), term(), integer()) :: t()
   def observe_agent_task_event(%__MODULE__{} = state, session, event, now) do
     connection = AgentConnection.observe_task_event(state.agent_connection, session, event, now)
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Stores pre-validated `file:line` output references on a task still bound to `session` and `task_id`."
+  @spec put_task_output_refs(
+          t(),
+          pid(),
+          String.t() | nil,
+          MingaEditor.Agent.Tasks.Entry.output_refs()
+        ) :: t()
+  def put_task_output_refs(%__MODULE__{} = state, session, task_id, refs) do
+    connection =
+      AgentConnection.put_task_output_refs(state.agent_connection, session, task_id, refs)
+
     %{state | agent_connection: connection}
   end
 

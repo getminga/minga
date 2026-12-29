@@ -26,6 +26,8 @@ defmodule Minga.Help.Reference.Builder do
     {:function, :project_config_message, 0} => "Formats loader state for the editor",
     {:function, :read_config_named_file, 1} => "Reads source for the extension loader",
     {:function, :register_command, 3} => "Implements command/3 registration and dispatch",
+    {:function, :register_declared_command, 5} =>
+      "Implements command/4 registration and dispatch",
     {:function, :register_extension_schema, 3} => "Registers schemas during extension startup",
     {:function, :register_modeline_segment, 3} => "Implements modeline_segment/2 and /3",
     {:function, :reload, 0} => "Re-evaluates config through the editor's loader",

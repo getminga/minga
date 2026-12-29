@@ -227,6 +227,7 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_surface(:observatory), do: 4
   def encode_structured_list_surface(:edit_timeline), do: 5
   def encode_structured_list_surface(:extension_sidebar), do: 7
+  def encode_structured_list_surface(:snapshot_drawer), do: 8
   def encode_structured_list_surface(_), do: 0
 
   @spec encode_structured_list_placement(atom()) :: non_neg_integer()

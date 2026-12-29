@@ -972,6 +972,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
           |> EditorState.clear_unattached_restart_pids(id)
           |> restore_restarted_home_draft(old, event.old_pid)
           |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, live_pid))
+          |> MingaEditor.Agent.CommandHelp.rebind(id)
           |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, live_pid)
           |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
           |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, live_pid)

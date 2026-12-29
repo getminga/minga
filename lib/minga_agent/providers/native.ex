@@ -3018,6 +3018,16 @@ defmodule MingaAgent.Providers.Native do
        message, change, counts}
 
     case persist_tool_execution_result(lctx, completion, 3) do
+      {:ok, retained_help} ->
+        retained = %{
+          result
+          | result_text: retained_help,
+            output: deterministic_output(retained_help)
+        }
+
+        emit_tool_end(lctx, tool_call, retained)
+        retained
+
       :ok ->
         emit_file_changed(lctx, tool_call, mutation)
         emit_tool_end(lctx, tool_call, result)
@@ -3074,13 +3084,16 @@ defmodule MingaAgent.Providers.Native do
   end
 
   @spec persist_tool_execution_result(loop_ctx(), tuple(), pos_integer()) ::
-          :ok | {:error, term()}
+          :ok | {:ok, String.t()} | {:error, term()}
   defp persist_tool_execution_result(lctx, completion, attempts_left) do
     response = GenServer.call(lctx.session_pid, completion, 30_000)
 
     case response do
       :ok ->
         :ok
+
+      {:ok, text} when is_binary(text) ->
+        {:ok, text}
 
       {:error, {:tool_outcome_persistence_failed, reason}} = error
       when reason in [:effect_reconciliation_required, :stale_outcome, :stale_request] ->

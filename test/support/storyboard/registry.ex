@@ -40,7 +40,10 @@ defmodule Minga.Test.Storyboard.Registry do
 
   @doc "Every registry entry, journey by journey."
   @spec entries() :: [Entry.t()]
-  def entries, do: Scenarios.Edit.modeline_entries() ++ Enum.flat_map(@journeys, & &1.entries())
+  def entries do
+    Scenarios.Edit.modeline_entries() ++
+      Scenarios.Search.findings_entries() ++ Enum.flat_map(@journeys, & &1.entries())
+  end
 
   @doc "Looks up one entry by scenario id."
   @spec fetch(String.t()) :: {:ok, Entry.t()} | :error

@@ -14,6 +14,7 @@ defmodule MingaEditor.ResultListWorkflow do
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.HugeFile
   alias MingaEditor.Quickfix
+  alias MingaEditor.QuickfixWorkflow
   alias MingaEditor.ResultList
   alias MingaEditor.UI.Picker.{FilesystemCandidate, ProjectFileCandidate}
   alias MingaEditor.Session.State, as: SessionState
@@ -394,27 +395,24 @@ defmodule MingaEditor.ResultListWorkflow do
   @doc "Replaces the shared quickfix list with the captured rows and shows them in the quickfix drawer."
   @spec send_to_quickfix(State.t(), ResultList.t()) :: State.t()
   def send_to_quickfix(state, list) do
-    root = SessionState.project_root(state.workspace)
-    rows = ResultList.quickfix_rows(list)
-
-    QuickfixDrawerWorkflow.show(
-      state,
-      Quickfix.replace(:captured, ResultList.origin(list), rows, root)
+    state
+    |> QuickfixWorkflow.install(
+      :captured,
+      ResultList.origin(list),
+      ResultList.quickfix_rows(list)
     )
+    |> QuickfixDrawerWorkflow.reveal()
   end
 
   @spec publish_locations(State.t(), ResultList.t(), pid()) :: State.t()
   defp publish_locations(state, list, buffer) do
     case ResultList.kind(list) do
       :locations ->
-        State.put_quickfix(
+        QuickfixWorkflow.install(
           state,
-          Quickfix.replace(
-            {:result_list, buffer},
-            ResultList.origin(list),
-            ResultList.quickfix_rows(list),
-            SessionState.project_root(state.workspace)
-          )
+          {:result_list, buffer},
+          ResultList.origin(list),
+          ResultList.quickfix_rows(list)
         )
 
       :files ->

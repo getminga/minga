@@ -913,6 +913,8 @@ exits = [
   { key = "0 V j j $", click = "triple-click and drag down three source lines", to = "edit.visual.line" },
   { key = "/", click = "mode pill › Search › Search in buffer", to = "search.buffer" },
   { key = "SPC s p", click = "mode pill › Search › Search project (macOS: also the menu bar)", to = "search.project" },
+  { key = ":unfinished_comments", click = "command palette › Find unfinished comments", to = "search.command_findings", note = "with the config command from Help" },
+  { key = ":unfinished_comments (when the check fails)", click = "command palette › Find unfinished comments (when the check fails)", to = "search.command_findings.failed" },
   { key = "SPC s r", click = "mode pill › Search › Search and replace (macOS: also the menu bar)", to = "search.replace" },
   { key = "SPC s t", click = "mode pill › Search › TODOs (macOS: also the menu bar)", to = "search.todos" },
   { key = "SPC s i", click = "mode pill › Search › Document symbols (macOS: also the menu bar)", to = "search.symbols.document" },
@@ -1338,7 +1340,68 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Filled by :Minga review or project search. Items from :Minga review carry the twist mark. Enter or row click already visits the typed local target inside Minga and keeps the drawer open, independent of OSC 8."
+notes = "Filled by :Minga review or a picker. Items from :Minga review carry the twist mark. Enter or row click visits the typed local target inside Minga and keeps the drawer open."
+
+[[scenario]]
+id = "search.command_findings"
+journey = "search"
+title = "Findings in an unsaved buffer"
+surfaces = ["drawer:quickfix"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+transient = true
+list = true
+empty_state = "search.command_findings.empty"
+exits = [
+  { key = "↩", click = "row", to = "edit.plain", note = "visit the checked revision; keep the drawer open" },
+  { key = "↩ after editing the checked buffer", click = "obsolete row", to = "search.command_findings.obsolete" },
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "The header names the check, buffer and revision. The two matches were on lines 3 and 6 on disk. One unsaved line shifts them to 4 and 7. Each row shows the location and the author’s message."
+
+[[scenario]]
+id = "search.command_findings.obsolete"
+journey = "search"
+title = "A finding belongs to an obsolete revision"
+surfaces = ["drawer:quickfix", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "Trying to visit a previous revision leaves the caret in place. The notice says the finding is obsolete, and the drawer still names the revision that produced it."
+
+[[scenario]]
+id = "search.command_findings.empty"
+journey = "search"
+title = "The check found zero results"
+surfaces = ["modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+exits = [
+  { key = "esc", click = "editor", to = "edit.plain" },
+]
+notes = "A successful empty check clears the previous list. The notice names the check, its zero count, and the buffer revision."
+
+[[scenario]]
+id = "search.command_findings.failed"
+journey = "search"
+title = "A check failed and earlier findings remain"
+surfaces = ["drawer:quickfix", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+exits = [
+  { key = "esc", click = "editor", to = "edit.plain" },
+]
+notes = "The notice shows the failure reason. Earlier rows keep their original title and revision in Quickfix."
 
 [[scenario]]
 id = "search.replace"
@@ -2233,6 +2296,7 @@ platform_only_reason = "Inline image thumbnails are decoded natively with ImageI
 status = "designed"
 boards = { macos = "Composer_Image_Preview.dc.html" }
 exits = [
+  { key = "↩", click = "Send", to = "minga.conversation.image.sent" },
   { key = "K", click = "rest pointer 400 ms on marker", to = "minga.composer.image.preview.hover" },
   { key = "K", click = "marker, then K", to = "minga.composer.image.preview.keyboard", note = "Pressing K in Normal mode opens the focused preview popover." },
   { key = "esc SPC a x l", click = "Draft attachments", to = "minga.composer.image.attachments_list", note = "Opens the draft attachments picker." },
@@ -2288,6 +2352,38 @@ exits = [
   { key = "esc", click = "click outside picker", to = "minga.composer.image.thumbnail" },
 ]
 notes = "SPC a x l lists live composer images sorted by number (Image N · filename, format · size) alongside saved text snapshots, with Open image and Remove image actions."
+
+[[scenario]]
+id = "minga.conversation.image.sent"
+journey = "minga"
+title = "Sent agent message shows inline image capsules in the macOS transcript"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "Inline image capsules in the SwiftUI transcript are macOS native chrome (#5299); GTK parity is #5300."
+status = "designed"
+boards = { macos = "Composer_Image_Sent.dc.html" }
+exits = [
+  { key = "esc esc SPC m q", click = "queue strip", to = "minga.queue.image", note = "Opens *minga-queue* when a follow-up message carrying images is queued during a turn." },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.working" },
+]
+notes = "Sent messages carry their image spans over gui_message_images (0xC3, surface = 0) and thumbnails over asset_put. Each image renders as the same capsule as the composer at its position in the text, with hover/click preview popover and Open image via surface_action_payload (surface_id = 195)."
+
+[[scenario]]
+id = "minga.queue.image"
+journey = "minga"
+title = "Queued agent message shows inline image capsules in *minga-queue*"
+surfaces = ["split:conversation", "buffer:queue", "composer"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "Inline image capsules in the SwiftUI queue view are macOS native chrome (#5299); GTK parity is #5300."
+status = "designed"
+boards = { macos = "Composer_Image_Sent.dc.html" }
+exits = [
+  { key = "q", click = "close", to = "minga.conversation" },
+]
+notes = "Queued messages carry their image spans over gui_message_images (0xC3, surface = 1) and render inline image capsules at their positions in the preview text while keeping the queue row number and removal note unchanged."
 
 [[scenario]]
 id = "minga.conversation.mention"
@@ -3495,9 +3591,24 @@ empty_state = "files.switcher.no_match"
 exits = [
   { key = "↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
   { key = "⌃j ↩", click = "Minga.Extension.Editor.command/3 row", to = "settings.extension_command_reference" },
+  { key = "describe_bindings ↩", click = "Describe bindings row", to = "settings.live_command_help" },
   { key = "esc", click = "click outside", to = "edit.plain", back = true },
 ]
-notes = "The blank query lists commands, options, then supported operations. Once you type, supported operations come first. Config, Custom command, and Extension identify the authoring contexts, and the first extension hit shows the shared restart prerequisite. Command rows show their action and shortcut. Option rows show the option name and value. An exact callable name or alias selects its canonical Help entry."
+notes = "The blank query lists commands, options, then supported operations. Once you type, supported operations come first. Config, Custom command, and Extension identify the authoring contexts, and the first extension hit shows the shared restart prerequisite. Command rows show their action and effective shortcut in the pane that opened Help. Option rows show the option name and value. An exact callable name or alias selects its canonical Help entry."
+
+[[scenario]]
+id = "settings.live_command_help"
+journey = "settings"
+title = "Inspect a registered command's current keys and dispatch checks"
+surfaces = ["buffer:help"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Apropos.dc.html", tui = "Apropos.dc.html" }
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "The read-only command page identifies the registration's origin, shows the effective shortcut for the pane that opened Help and states whether the current scope and buffer pass dispatch checks. Both keyboard and mouse selection open the page without executing the described command."
 
 [[scenario]]
 id = "settings.extension_command_reference"

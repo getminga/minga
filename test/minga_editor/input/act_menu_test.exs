@@ -1,5 +1,5 @@
 defmodule MingaEditor.Input.ActMenuTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
@@ -401,7 +401,7 @@ defmodule MingaEditor.Input.ActMenuTest do
 
       case route do
         :key -> send_keys_sync(ctx, key)
-        :pointer -> send_gui_action(ctx, {:act_menu_action, model.id, row.id})
+        :pointer -> send_gui_action_sync(ctx, {:act_menu_action, model.id, row.id})
       end
 
       assert buffer_content(ctx) == expected
@@ -425,7 +425,7 @@ defmodule MingaEditor.Input.ActMenuTest do
 
       case route do
         :key -> send_keys_sync(ctx, "C")
-        :pointer -> send_gui_action(ctx, {:act_menu_action, model.id, id})
+        :pointer -> send_gui_action_sync(ctx, {:act_menu_action, model.id, id})
       end
 
       assert buffer_content(ctx) == "ONE\nmy gap\nTWO\n"

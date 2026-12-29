@@ -159,7 +159,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     assert model.flags == 0x06
     assert model.selected_id == 2
     assert model.current_id == 1
-    assert model.title == "Quickfix 2 · from grep"
+    assert model.title == "Quickfix"
+    assert model.subtitle == "2 · from grep"
     assert model.empty == nil
 
     assert {:quickfix, qf_tuple} = model.rows

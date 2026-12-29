@@ -225,17 +225,21 @@ public struct AgentChatView: View {
         case chatVisibleAnchor(epoch: UInt32, entryID: UInt32, blockIndex: Int32)
         /// Accepts the composer completion row the BEAM named with this id, as Enter does.
         case acceptPromptCompletion(id: String)
+        /// Opens a stored image copy from a sent transcript message (`surface = 0`) or queued row (`surface = 1`) (#5299).
+        case openMessageImage(surface: UInt8, messageID: UInt64, sha256: String)
     }
 
     public init(
         state: AgentChatState, queueState: AgentQueueState? = nil, peekState: SubagentPeekState? = nil,
         dropState: ConversationDropState? = nil,
+        assetThumbnailCache: AssetThumbnailCache? = nil,
         isInsertMode: Bool, sendAction: ViewActionHandler<Action>?
     ) {
         self.state = state
         self.queueState = queueState
         self.peekState = peekState
         self.dropState = dropState
+        self.assetThumbnailCache = assetThumbnailCache
         self.isInsertMode = isInsertMode
         self.sendAction = sendAction
     }
@@ -256,6 +260,8 @@ public struct AgentChatView: View {
     private let peekState: SubagentPeekState?
     /// Drag feedback over the conversation, drawn on top of it.
     private let dropState: ConversationDropState?
+    /// Shared in-memory thumbnail cache and per-message image spans (#5298, #5299).
+    private let assetThumbnailCache: AssetThumbnailCache?
     @Environment(\.themeColors) private var theme
 
     public let isInsertMode: Bool
@@ -273,7 +279,12 @@ public struct AgentChatView: View {
             if state.lifecycle != .conversation {
                 lifecycleNoticeView
             }
-            AgentConversationList(state: state, sendAction: state.lifecycle == .conversation ? sendAction : nil, peekState: peekState)
+            AgentConversationList(
+                state: state,
+                sendAction: state.lifecycle == .conversation ? sendAction : nil,
+                peekState: peekState,
+                assetThumbnailCache: assetThumbnailCache
+            )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { Color.clear.anatomyPart("conversation.transcript").accessibilityHidden(true).allowsHitTesting(false) }
 
@@ -282,6 +293,10 @@ public struct AgentChatView: View {
                 let spareHeight = max(0, availableHeight - questionHeight - composerHeight)
                 AgentQueueView(
                     queue: queue, maximumHeight: min(260, spareHeight * 0.55),
+                    assetThumbnailCache: assetThumbnailCache,
+                    onOpenImage: { messageID, sha256 in
+                        _ = sendAction?(.openMessageImage(surface: MessageImageSurface.queue.rawValue, messageID: messageID, sha256: sha256))
+                    },
                     sendAction: childAction { .queue($0) }
                 )
                 .id(queue.origin)
@@ -425,6 +440,7 @@ struct AgentConversationList: View {
     let state: AgentChatState
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     var peekState: SubagentPeekState? = nil
+    var assetThumbnailCache: AssetThumbnailCache? = nil
     var followStreamingRevisions = false
     var kickoffPrompt: String? = nil
 
@@ -1135,10 +1151,10 @@ struct AgentConversationList: View {
         segment: AgentTranscriptSegment
     ) -> some View {
         switch msg {
-        case .user(_, let text):
-            userMessage(text)
-        case .sentNow(_, let text):
-            sentNowMessage(text)
+        case .user(let id, let text):
+            userMessage(id: id, text: text)
+        case .sentNow(let id, let text):
+            sentNowMessage(id: id, text: text)
         case .assistant(_, let text):
             assistantMessage { assistantBlock(text) }
         case .styledAssistant(_, let lines):
@@ -1186,19 +1202,45 @@ struct AgentConversationList: View {
             .accessibilityLabel("Minga")
     }
 
-    private func userMessage(_ text: String) -> some View {
-        // The enclosing card provides the VoiceOver "You" label. Overriding the label on
-        // selectable Text can recurse through its AppKit view when a row is recreated.
-        AgentInlineCode.text(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme)
-            .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
-            .textSelection(.enabled)
-            .lineSpacing(ConversationMetrics.proseLineSpacing)
+    @ViewBuilder
+    private func userMessage(id: Int, text: String) -> some View {
+        let images = (assetThumbnailCache?.messageImages(surface: .transcript, messageID: UInt64(max(0, id))) ?? [])
+            .filter { $0.endByte > $0.startByte }
+        if !images.isEmpty, let cache = assetThumbnailCache {
+            InlineMessageTextView(
+                text: text,
+                images: images,
+                font: Typography.relative(to: ConversationMetrics.proseFontSize),
+                textColor: theme.agentTextFg,
+                rowLead: ConversationMetrics.proseLineSpacing,
+                themeColors: theme,
+                cache: cache,
+                anatomyPartName: "conversation.imageCapsule",
+                onOpen: { image in
+                    _ = sendAction?(.openMessageImage(
+                        surface: MessageImageSurface.transcript.rawValue,
+                        messageID: UInt64(max(0, id)),
+                        sha256: image.sha256
+                    ))
+                }
+            )
             .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            // The enclosing card provides the VoiceOver "You" label. Overriding the label on
+            // selectable Text can recurse through its AppKit view when a row is recreated.
+            AgentInlineCode.text(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme)
+                .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
+                .textSelection(.enabled)
+                .lineSpacing(ConversationMetrics.proseLineSpacing)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     // A message sent into a working turn stays inside Minga's reply, where Minga read it, under a quiet "You ↑ sent now" state label.
-    private func sentNowMessage(_ text: String) -> some View {
+    private func sentNowMessage(id: Int, text: String) -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md)
+        let images = (assetThumbnailCache?.messageImages(surface: .transcript, messageID: UInt64(max(0, id))) ?? [])
+            .filter { $0.endByte > $0.startByte }
         return VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(spacing: Spacing.sm) {
                 Text("You")
@@ -1214,10 +1256,30 @@ struct AgentConversationList: View {
                 .foregroundStyle(theme.roleColor(.warning))
             }
             .accessibilityHidden(true)
-            AgentInlineCode.text(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme)
-                .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
-                .textSelection(.enabled)
-                .lineSpacing(ConversationMetrics.proseLineSpacing)
+            if !images.isEmpty, let cache = assetThumbnailCache {
+                InlineMessageTextView(
+                    text: text,
+                    images: images,
+                    font: Typography.relative(to: ConversationMetrics.proseFontSize),
+                    textColor: theme.agentTextFg,
+                    rowLead: ConversationMetrics.proseLineSpacing,
+                    themeColors: theme,
+                    cache: cache,
+                    anatomyPartName: "conversation.imageCapsule",
+                    onOpen: { image in
+                        _ = sendAction?(.openMessageImage(
+                            surface: MessageImageSurface.transcript.rawValue,
+                            messageID: UInt64(max(0, id)),
+                            sha256: image.sha256
+                        ))
+                    }
+                )
+            } else {
+                AgentInlineCode.text(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme)
+                    .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
+                    .textSelection(.enabled)
+                    .lineSpacing(ConversationMetrics.proseLineSpacing)
+            }
         }
         .padding(.vertical, Spacing.sm)
         .padding(.horizontal, Spacing.md)

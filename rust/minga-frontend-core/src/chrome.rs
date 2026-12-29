@@ -23,12 +23,12 @@ use minga_wire::generated::enums::{
 use minga_wire::generated::messages::{
     AssetPut, AssetRelease, GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion,
     GuiExtensionOverlay, GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow,
-    GuiInlineObjectAssets, GuiInlineObjectPreview, GuiNewProjectModal, GuiOnboarding,
-    GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState,
-    GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
-    GuiWindowContentAccessibility, GutterDiagnosticMark, GutterEntry, GutterReviewMark, KeyHint,
-    NotificationCard, PaneFileIcon, PaneFileIdentity, PaneMingaCursor, PaneReviewSource,
-    PickerItem, PickerKey, Rect,
+    GuiInlineObjectAssets, GuiInlineObjectPreview, GuiMessageImages, GuiNewProjectModal,
+    GuiOnboarding, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
+    GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
+    GuiWhichKeyPanel, GuiWindowContentAccessibility, GutterDiagnosticMark, GutterEntry,
+    GutterReviewMark, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity, PaneMingaCursor,
+    PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -292,6 +292,8 @@ pub enum Effect {
     InlineObjectAssets(GuiInlineObjectAssets),
     /// `gui_inline_object_preview`: opens (object_id > 0, with focus) or dismisses (object_id == 0) an inline object preview popover (#5298).
     InlineObjectPreview(GuiInlineObjectPreview),
+    /// `gui_message_images`: replaces inline image attachment spans and availability for sent transcript (0) or queued (1) messages (#5299).
+    MessageImages(GuiMessageImages),
 }
 
 /// What a frame leaves: its chrome, and the effects to run once it is published.
@@ -689,6 +691,10 @@ impl Chrome {
 
     pub fn task_review(&self) -> Option<&GuiTaskReview> {
         self.task_review.as_deref()
+    }
+
+    pub fn task_review_arc(&self) -> Option<&Arc<GuiTaskReview>> {
+        self.task_review.as_ref()
     }
 
     pub fn agent_queue(&self) -> Option<&GuiAgentQueue> {
@@ -1588,6 +1594,7 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
         Command::AssetRelease(release) => Effect::AssetRelease(release.clone()),
         Command::GuiInlineObjectAssets(assets) => Effect::InlineObjectAssets(assets.clone()),
         Command::GuiInlineObjectPreview(preview) => Effect::InlineObjectPreview(preview.clone()),
+        Command::GuiMessageImages(images) => Effect::MessageImages(images.clone()),
         _ => return None,
     };
     Some(effect)

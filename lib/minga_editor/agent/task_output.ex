@@ -37,33 +37,110 @@ defmodule MingaEditor.Agent.TaskOutput do
 
   def width(_frontend), do: nil
 
-  @doc "Reading rows and their validated references, shared by the frame and key dispatch."
+  @doc "The evidence identity binding pre-validated `file:line` references to the exact captured output and local scope."
+  @spec evidence_key(Entry.t(), Conversation.t() | nil) :: term()
+  def evidence_key(%Entry{} = entry, conversation) do
+    do_evidence_key(entry, local_scope(entry, conversation))
+  end
+
+  @spec do_evidence_key(Entry.t(), scope()) :: term()
+  defp do_evidence_key(entry, scope) do
+    {entry.pid, entry.seq, entry.task_id, entry.outputs, entry.failure, entry.output_omitted?,
+     scope}
+  end
+
+  @doc "Resolves local `file:line` references in the task output outside the render path."
+  @spec resolve_refs(Entry.t(), Conversation.t() | nil) :: Entry.output_refs()
+  def resolve_refs(%Entry{} = entry, conversation) do
+    scope = local_scope(entry, conversation)
+    key = do_evidence_key(entry, scope)
+    refs_by_line = resolve_refs_by_line(entry, source_root(scope))
+    {key, refs_by_line}
+  end
+
+  @spec resolve_refs_by_line(Entry.t(), Root.t() | nil) :: %{non_neg_integer() => [location()]}
+  defp resolve_refs_by_line(_entry, nil), do: %{}
+
+  defp resolve_refs_by_line(entry, %Root{} = source) do
+    entry
+    |> sections()
+    |> Enum.flat_map(fn {text, references?} ->
+      Enum.map(String.split(text, "\n"), &{&1, references?})
+    end)
+    |> Enum.with_index()
+    |> Enum.reduce(%{}, &put_resolved_line_refs(&1, &2, source))
+  end
+
+  @spec put_resolved_line_refs(
+          {{String.t(), boolean()}, non_neg_integer()},
+          %{non_neg_integer() => [location()]},
+          Root.t()
+        ) :: %{non_neg_integer() => [location()]}
+  defp put_resolved_line_refs({{_line, false}, _idx}, acc, _source), do: acc
+
+  defp put_resolved_line_refs({{line, true}, idx}, acc, source) do
+    case resolve_references(line, source) do
+      [] -> acc
+      refs -> Map.put(acc, idx, refs)
+    end
+  end
+
+  @doc "Resolves local `file:line` references only when the entry does not already carry matching evidence."
+  @spec resolve_refs_if_needed(Entry.t(), Conversation.t() | nil) ::
+          {:ok, Entry.output_refs()} | :unchanged
+  def resolve_refs_if_needed(%Entry{} = entry, conversation) do
+    scope = local_scope(entry, conversation)
+
+    if is_nil(scope) do
+      :unchanged
+    else
+      key = do_evidence_key(entry, scope)
+
+      case entry.output_refs do
+        {^key, refs} when is_map(refs) -> :unchanged
+        _missing_or_stale -> {:ok, resolve_refs(entry, conversation)}
+      end
+    end
+  end
+
+  @doc "Returns `entry` with validated local `file:line` references attached for its current output."
+  @spec resolve_entry(Entry.t(), Conversation.t() | nil) :: Entry.t()
+  def resolve_entry(%Entry{} = entry, conversation) do
+    case resolve_refs_if_needed(entry, conversation) do
+      {:ok, resolved} -> Entry.put_output_refs(entry, resolved)
+      :unchanged -> entry
+    end
+  end
+
+  @doc "Reading rows and their pre-validated references, shared by the frame and key dispatch without disk I/O."
   @spec rows(Entry.t(), Conversation.t() | nil, width()) :: [row()]
   def rows(entry, conversation \\ nil, width \\ nil) do
     scope = local_scope(entry, conversation)
+    key = do_evidence_key(entry, scope)
 
-    key =
-      {entry.pid, entry.seq, entry.task_id, entry.outputs, entry.failure, entry.output_omitted?,
-       scope}
+    {refs_tag, refs_by_line} =
+      case entry.output_refs do
+        {^key, map} = tag when is_map(map) -> {tag, map}
+        _missing_or_stale -> {nil, %{}}
+      end
 
     # One cached record per editor process, bounded by the active drawer. Width changes
     # reflow the captured lines without touching disk or changing the source evidence.
     case Process.get(__MODULE__) do
-      {^key, _raw, ^width, rows} ->
+      {^key, ^refs_tag, _raw, ^width, rows} ->
         rows
 
-      {^key, raw, _old_width, _rows} ->
-        cache_rows(key, raw, width)
+      {^key, ^refs_tag, raw, _old_width, _rows} ->
+        cache_rows(key, refs_tag, raw, width)
 
       _ ->
-        source = source_root(scope)
-        raw = Enum.flat_map(sections(entry), &section_rows(&1, source))
-        cache_rows(key, raw, width)
+        raw = raw_rows(entry, refs_by_line)
+        cache_rows(key, refs_tag, raw, width)
     end
   end
 
-  @spec cache_rows(term(), [row()], width()) :: [row()]
-  defp cache_rows(key, raw, width) do
+  @spec cache_rows(term(), Entry.output_refs() | nil, [row()], width()) :: [row()]
+  defp cache_rows(key, refs_tag, raw, width) do
     rows =
       Enum.flat_map(raw, fn {line, refs} ->
         [first | rest] = wrap(line, width)
@@ -71,25 +148,25 @@ defmodule MingaEditor.Agent.TaskOutput do
       end)
 
     rows = if length(rows) <= @max_rows, do: rows, else: fit_wire_rows(rows)
-    Process.put(__MODULE__, {key, raw, width, rows})
+    Process.put(__MODULE__, {key, refs_tag, raw, width, rows})
     rows
   end
 
-  @spec section_rows({String.t(), boolean()}, Root.t() | nil) :: [row()]
-  defp section_rows({text, references?}, source) do
-    source = if references?, do: source
-    Enum.map(String.split(text, "\n"), &{&1, resolve_references(&1, source)})
+  @spec raw_rows(Entry.t(), %{non_neg_integer() => [location()]}) :: [row()]
+  defp raw_rows(entry, refs_by_line) do
+    entry
+    |> sections()
+    |> Enum.flat_map(fn {text, _references?} -> String.split(text, "\n") end)
+    |> Enum.with_index(fn line, idx -> {line, Map.get(refs_by_line, idx, [])} end)
   end
 
-  @spec resolve_references(String.t(), Root.t() | nil) :: [location()]
+  @spec resolve_references(String.t(), Root.t()) :: [location()]
   defp resolve_references(line, %Root{} = source) do
     for candidate <- Regex.scan(@file_line, line, capture: :all_but_first),
         location = resolve(source, candidate),
         not is_nil(location),
         do: location
   end
-
-  defp resolve_references(_line, nil), do: []
 
   # The wire uses a u16 row count. A result made almost entirely of blank
   # lines can exceed that count even within the byte retention limit. Keep

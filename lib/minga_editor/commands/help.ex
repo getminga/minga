@@ -8,13 +8,13 @@ defmodule MingaEditor.Commands.Help do
   use MingaEditor.Commands.Provider
 
   alias Minga.Buffer
-  alias Minga.Command
   alias Minga.Config.Options
   alias Minga.Core.Plural
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
   alias MingaEditor.Commands
+  alias MingaEditor.Help.CommandFacts
   alias MingaEditor.HighlightSync
   alias MingaEditor.KeystrokeHistory
   alias MingaEditor.PickerUI
@@ -64,7 +64,7 @@ defmodule MingaEditor.Commands.Help do
   end
 
   def execute(state, :describe_command) do
-    PickerUI.open(state, MingaEditor.UI.Picker.CommandHelpSource)
+    open_command_help(state, MingaEditor.UI.Picker.CommandHelpSource)
   end
 
   def execute(state, {:describe_command_named, name}) when is_atom(name) do
@@ -88,7 +88,7 @@ defmodule MingaEditor.Commands.Help do
   end
 
   def execute(state, :apropos) do
-    PickerUI.open(state, MingaEditor.UI.Picker.AproposSource)
+    open_command_help(state, MingaEditor.UI.Picker.AproposSource)
   end
 
   def execute(state, :describe_function) do
@@ -227,7 +227,7 @@ defmodule MingaEditor.Commands.Help do
   defp leader_sections(state) do
     group_prefixes = Defaults.group_prefixes()
     match_prefixes = Enum.sort_by(group_prefixes, fn {keys, _label} -> -length(keys) end)
-    labels = Enum.map(group_prefixes, fn {_keys, label} -> label end) ++ ["Ungrouped"]
+    labels = Enum.concat(Enum.map(group_prefixes, fn {_keys, label} -> label end), ["Ungrouped"])
 
     state
     |> leader_rows(match_prefixes)
@@ -263,7 +263,7 @@ defmodule MingaEditor.Commands.Help do
       |> ordered_normal_sections()
 
     text_objects = format_section("Text objects", text_object_rows())
-    sections ++ [text_objects]
+    Enum.concat(sections, [text_objects])
   end
 
   @spec leader_rows(state(), [group_prefix()]) :: [{String.t(), binding_row()}]
@@ -1038,99 +1038,82 @@ defmodule MingaEditor.Commands.Help do
 
   # ── Command description ─────────────────────────────────────────────────────
 
-  @spec describe_command_by_atom(state(), atom()) :: state()
-  defp describe_command_by_atom(state, name) when is_atom(name) do
-    case Command.lookup(name) do
-      {:ok, cmd} ->
-        keybind_map = build_reverse_keybind_map()
-        content = format_describe_command(cmd, keybind_map)
-        show_in_help_buffer(state, content)
-
-      :error ->
-        show_in_help_buffer(state, "Unknown command: #{name}\n")
-    end
+  @spec open_command_help(state(), module()) :: state()
+  defp open_command_help(state, source) do
+    PickerUI.open(state, source, %{command_help: command_candidates(state)})
   end
+
+  @doc "Loads candidates in the originating editor pane and project."
+  @spec command_candidates(state()) ::
+          {CommandFacts.origin() | nil,
+           {:ok, CommandFacts.snapshot()} | {:error, CommandFacts.reason()}}
+  def command_candidates(state) do
+    origin = CommandFacts.capture(state)
+    {origin, CommandFacts.read(state, origin, :native)}
+  end
+
+  @spec describe_command_by_atom(state(), atom()) :: state()
+  defp describe_command_by_atom(state, name),
+    do: describe_command_named(state, Atom.to_string(name))
 
   @spec describe_command_named(state(), String.t()) :: state()
   defp describe_command_named(state, raw_name) do
-    normalized = raw_name |> String.trim() |> String.trim_leading(":")
+    name = raw_name |> String.trim() |> String.trim_leading(":")
+    describe_command_at(state, CommandFacts.capture(state), "command:" <> name, nil)
+  end
 
-    name =
-      try do
-        String.to_existing_atom(normalized)
-      rescue
-        ArgumentError -> nil
-      end
+  @doc "Re-reads the command for the pane that opened the picker."
+  @spec describe_command_at(
+          state(),
+          CommandFacts.origin() | nil,
+          String.t(),
+          Minga.Command.Registry.registration_id() | nil
+        ) :: state()
+  def describe_command_at(state, origin, "command:" <> name, registration) do
+    case CommandFacts.read(state, origin, :native, {:name, name}) do
+      {:ok, %{commands: [detail]}} ->
+        content = format_describe_command(detail)
+        changed? = not is_nil(registration) and registration != detail.registration
+        notice = if changed?, do: "\nThis command changed since Help opened.\n", else: ""
+        show_in_help_buffer(state, content <> notice)
 
-    case name && Command.lookup(name) do
-      {:ok, cmd} ->
-        keybind_map = build_reverse_keybind_map()
-        content = format_describe_command(cmd, keybind_map)
-        show_in_help_buffer(state, content)
+      {:ok, %{commands: []}} when is_reference(registration) ->
+        show_in_help_buffer(
+          state,
+          "This command is no longer registered for the inspected context.\n"
+        )
 
-      _ ->
-        show_in_help_buffer(state, "Unknown command: #{normalized}\n")
+      {:ok, %{commands: []}} ->
+        show_in_help_buffer(state, "Unknown command: #{name}\n")
+
+      {:error, reason} ->
+        show_in_help_buffer(state, CommandFacts.explain(reason) <> "\n")
     end
   end
 
-  @spec format_describe_command(Command.t(), %{atom() => [String.t()]}) :: String.t()
-  def format_describe_command(%Command{} = cmd, keybind_map) do
-    bindings = Map.get(keybind_map, cmd.name, [])
-
-    keybinding_lines =
-      case bindings do
-        [] -> "none"
-        multiple -> Enum.join(multiple, "\n             ")
+  @doc "Formats a read-only command detail page."
+  @spec format_describe_command(CommandFacts.detail()) :: String.t()
+  def format_describe_command(detail) do
+    bindings =
+      case detail.keys do
+        :unknown -> "could not be verified in this context"
+        [] -> "unbound"
+        keys -> Enum.join(keys, ", ")
       end
 
-    scope_str = if cmd.scope, do: inspect(cmd.scope), else: "any"
+    scope = if detail.scope, do: Atom.to_string(detail.scope), else: "any"
 
     [
-      "# Command: #{cmd.name}",
+      "# Command: #{detail.name}",
       "",
-      "Command:     #{cmd.name}",
-      "Description: #{cmd.description}",
-      "Keybinding:  #{keybinding_lines}",
-      "Scope:       #{scope_str}",
+      "Description: #{detail.description}",
+      "Origin:      #{detail.origin}",
+      "Keybinding:  #{bindings}",
+      "Scope:       #{scope}",
+      "Dispatch:    #{CommandFacts.explain_eligibility(detail.eligibility)}",
       ""
     ]
     |> Enum.join("\n")
-  end
-
-  @doc """
-  Builds a reverse lookup map from command atoms to their key sequence strings.
-
-  Merges leader bindings (prefixed with "SPC "), normal mode bindings,
-  and filetype bindings (prefixed with "SPC m ") into a single map where
-  each command maps to a list of all its bound key sequences.
-
-  Reads from `Defaults` only; user overrides from `Keymap.Active` are not included.
-  """
-  @spec build_reverse_keybind_map() :: %{atom() => [String.t()]}
-  def build_reverse_keybind_map do
-    leader =
-      Defaults.all_bindings()
-      |> Enum.map(fn {keys, command, _desc} ->
-        key_str = "SPC " <> Enum.map_join(keys, " ", &Bindings.format_key/1)
-        {command, key_str}
-      end)
-
-    normal =
-      Defaults.normal_bindings()
-      |> Enum.map(fn {key, {command, _desc}} ->
-        {command, Bindings.format_key(key)}
-      end)
-
-    filetype =
-      Defaults.filetype_bindings()
-      |> Enum.map(fn {_ft, keys, command, _desc} ->
-        key_str = "SPC m " <> Enum.map_join(keys, " ", &Bindings.format_key/1)
-        {command, key_str}
-      end)
-
-    (leader ++ normal ++ filetype)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Map.new(fn {cmd, key_strs} -> {cmd, Enum.uniq(key_strs)} end)
   end
 
   # ── Shared helpers ─────────────────────────────────────────────────────────

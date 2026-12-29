@@ -24,10 +24,13 @@ defmodule MingaEditor.State.Conversation do
           project_root: String.t() | nil,
           read_only_peek: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
-          pending_catchup_events: [EventRecord.t()]
+          pending_catchup_events: [EventRecord.t()],
+          command_help_origin: MingaEditor.Agent.CommandHelp.origin() | nil,
+          command_help_grant: MingaAgent.CommandHelp.t() | nil
         }
 
   @enforce_keys [:id, :ui]
+  @derive {Inspect, except: [:command_help_origin, :command_help_grant]}
   defstruct [
     :id,
     :ui,
@@ -41,6 +44,8 @@ defmodule MingaEditor.State.Conversation do
     :restored_home_draft_error,
     :project_root,
     :read_only_peek,
+    :command_help_origin,
+    :command_help_grant,
     opened_order: 0,
     status: :idle,
     launch_folder: {{:unavailable, :not_recorded}, nil},
@@ -50,6 +55,15 @@ defmodule MingaEditor.State.Conversation do
   @spec new(id(), UIState.t(), String.t() | nil) :: t()
   def new(id, %UIState{} = ui, project_root \\ nil) when is_binary(id),
     do: %__MODULE__{id: id, ui: ui, project_root: project_root}
+
+  @doc false
+  @spec attach_command_help(
+          t(),
+          MingaEditor.Agent.CommandHelp.origin() | nil,
+          MingaAgent.CommandHelp.t() | nil
+        ) :: t()
+  def attach_command_help(%__MODULE__{} = conversation, origin, grant),
+    do: %{conversation | command_help_origin: origin, command_help_grant: grant}
 
   @doc "Records where this conversation falls in the order the editor opened them."
   @spec set_opened_order(t(), non_neg_integer()) :: t()

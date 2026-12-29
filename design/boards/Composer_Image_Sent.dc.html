@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sent and queued agent messages with inline images (#5299)</title>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+/* Catppuccin Frappé roles, matching Composer_Image_Preview.dc.html. */
+.board{
+  --crust:#232634; --mantle:#292C3C; --base:#303446; --surface0:#414559; --surface1:#51576D; --surface2:#626880;
+  --text:#C6D0F5; --subtext0:#A5ADCE; --overlay2:#949CBB; --overlay1:#838BA7; --overlay0:#737994;
+  --mauve:#CA9EE6; --blue:#8CAAEE; --yellow:#E5C890; --green:#A6D189; --red:#E78284; --rosewater:#F2D5CF;
+  --capsule:#4E5369; --capsule-hover:#60667E; --capsule-fg:#C6D0F5; --icon:#949CBB;
+  width:1440px; box-sizing:border-box; padding:28px 36px 36px; background:var(--crust); color:var(--text);
+  font-family:-apple-system,'SF Pro Text',system-ui,sans-serif; font-size:13px; line-height:19px; border-radius:12px; overflow:hidden;
+}
+.board h1{margin:0;font-size:15px;font-weight:600}
+.board h2{margin:20px 0 4px;font-size:13px;font-weight:600;color:var(--text)}
+.board .lede{color:var(--subtext0);max-width:1180px;margin:6px 0 0}
+.board .note{color:var(--overlay1);font-size:12px;margin:2px 0 12px;max-width:1180px}
+.board code{font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:12px;color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(2,671px);gap:22px 18px;align-items:start}
+.cell .cap-line{color:var(--overlay1);font-size:12px;line-height:17px;margin-top:7px}
+.cell .cap-line b{color:var(--text);font-weight:600}
+.panel{background:var(--base);border:1px solid var(--surface0);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.card{background:rgba(41,44,60,0.9);border:1px solid var(--surface0);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:6px}
+.speaker{font-size:11px;font-weight:600;color:var(--subtext0)}
+.prose{font-size:13px;line-height:22px;color:var(--text)}
+.reply{font-size:13px;line-height:20px;color:var(--text);padding:0 2px}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:999px;background:var(--capsule);color:var(--capsule-fg);font-size:11px;font-weight:500;line-height:16px;vertical-align:middle;margin:0 2px}
+.pill.hover{background:var(--capsule-hover)}
+.pill.missing{color:var(--overlay1);background:rgba(65,69,89,0.55)}
+.th{width:12px;height:12px;border-radius:4px;display:inline-block;flex:none}
+.img1{background:linear-gradient(135deg,#8CAAEE 0%,#414559 55%,#E5C890 100%)}
+.img2{background:linear-gradient(135deg,#A6D189 0%,#303446 60%,#CA9EE6 100%)}
+.warn{width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;color:var(--overlay1);font-size:10px;font-weight:700}
+.pop{width:320px;box-sizing:border-box;background:var(--mantle);border:1px solid var(--surface0);border-radius:8px;padding:8px 12px}
+.pop .pv{width:296px;height:124px;border-radius:4px;margin-bottom:6px}
+.pop .nm{font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pop .mt{font-size:10px;color:var(--overlay1);margin-top:2px}
+.pop .ac{display:flex;gap:8px;margin-top:6px;font-size:11px;font-weight:500;color:var(--text)}
+.pop .ac kbd{font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:10px;color:var(--overlay1)}
+.qhd{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--overlay1);padding:0 2px}
+.qhd .title{font-weight:600;color:var(--overlay1)}
+.qhd .hints{display:flex;gap:10px}
+.qhd kbd{font-family:Menlo,'SF Mono',ui-monospace,monospace;color:var(--blue);font-size:11px;margin-right:3px}
+.qrow{display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:12px;border:1px solid var(--blue);background:rgba(140,170,238,0.10)}
+.qrow .num{font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:11px;color:var(--overlay1)}
+.qrow .txt{flex:1;font-size:13px;line-height:20px;color:var(--text)}
+.qrow .btn{font-size:11px;font-weight:600;color:var(--blue);background:rgba(140,170,238,0.16);padding:3px 8px;border-radius:6px}
+.qnote{font-size:11px;color:var(--subtext0);padding:2px 2px 0}
+.qrem{display:flex;align-items:center;gap:8px;padding:6px 14px;border-radius:12px;border:1px solid rgba(65,69,89,0.55);background:rgba(198,208,245,0.03);font-size:12px;color:var(--overlay1)}
+.qrem .strike{text-decoration:line-through}
+.tune{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}
+.tune th,.tune td{border-bottom:1px solid var(--surface0);padding:6px 8px;text-align:left;vertical-align:top}
+.tune th{color:var(--overlay1);font-weight:500}
+</style>
+</helmet>
+<div class="board">
+  <h1>Sent and queued agent messages with inline images <span style="color:var(--overlay1);font-weight:400">· #5299 · macOS</span></h1>
+  <p class="lede">Sent messages in the transcript and pending messages in the queue draw each attached image as the same capsule as the composer, at the point where it was placed, using the shared thumbnail cache and preview popover.</p>
+
+  <h2>1. Sent message in the transcript and queued message in <code>*minga-queue*</code></h2>
+  <p class="note">Hovering or clicking an available capsule opens the preview popover with Open (launching Preview through the BEAM's stored copy via <code>surface_action_payload</code> on <code>surface_id = 195</code>). Queue row numbers and removal notes stay unchanged.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="panel">
+        <div class="card">
+          <div class="speaker">You</div>
+          <div class="prose">Compare <span class="pill hover"><span class="th img1"></span>Image 1</span> with <span class="pill"><span class="th img2"></span>Image 2</span></div>
+        </div>
+        <div class="pop" style="margin-left:56px">
+          <div class="pv img1"></div>
+          <div class="nm">before.png</div>
+          <div class="mt">1280 × 720 · PNG · 412 KB</div>
+          <div class="ac"><span>Open <kbd>↩</kbd></span></div>
+        </div>
+        <div class="reply">In Image 1 the status bar overlaps the bottom border; Image 2 fixes the alignment.</div>
+      </div>
+      <div class="cap-line"><b>minga.conversation.image.sent.</b> Each image part in a sent message renders as an inline capsule at its UTF-8 byte span, sharing the composer's tint, 12 px thumbnail, and preview popover.</div>
+    </div>
+
+    <div class="cell">
+      <div class="panel">
+        <div class="qhd">
+          <div><span class="title">Queued</span> · 1 waiting</div>
+          <div class="hints"><span><kbd>↩</kbd>send now</span><span><kbd>e</kbd>edit</span><span><kbd>dd</kbd>remove</span><span><kbd>q</kbd>close</span></div>
+        </div>
+        <div class="qrow">
+          <span class="num">1</span>
+          <span class="txt">Compare <span class="pill"><span class="th img1"></span>Image 1</span> with <span class="pill"><span class="th img2"></span>Image 2</span></span>
+          <span class="btn">↑ Send now</span>
+        </div>
+        <div class="qnote">Removed · p after, P before</div>
+        <div class="qrem">
+          <span class="num">–</span>
+          <span class="strike">Check the tab bar padding too.</span>
+        </div>
+      </div>
+      <div class="cap-line"><b>minga.queue.image.</b> A queued message renders its inline image capsules at their positions in the preview text, while keeping the queue row's number and removal note unchanged.</div>
+    </div>
+  </div>
+
+  <h2>2. Restored session with a missing stored copy</h2>
+  <p class="note">When a saved session is restored and a stored image copy is gone from the artifact store, session load succeeds and marks the image unavailable. The capsule shows its label with a muted "(no longer available)" note instead of failing.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="panel">
+        <div class="card">
+          <div class="speaker">You</div>
+          <div class="prose">Compare <span class="pill"><span class="th img1"></span>Image 1</span> with <span class="pill missing"><span class="warn">⚠</span>Image 2 (no longer available)</span></div>
+        </div>
+      </div>
+      <div class="cap-line"><b>Restored missing copy.</b> Available images still render their thumbnails and open; missing copies display a warning icon and muted label with no hover popover or open action.</div>
+    </div>
+
+    <div class="cell">
+      <table class="tune">
+        <tr><th>Layer</th><th>Owner</th></tr>
+        <tr><td>Wire protocol</td><td><code>gui_message_images</code> (<code>0xC3</code>, surface <code>0</code> transcript / <code>1</code> queue); outbound <code>open_image</code> via <code>surface_action_payload</code> (<code>0x8A</code>, <code>surface_id = 195</code>, <code>offer = 1</code>)</td></tr>
+        <tr><td>Core &amp; persistence</td><td><code>MingaAgent.Session</code>, <code>QueuedInputSummary</code>, <code>SessionStore</code>, <code>AgentTranscriptImagesEncoder</code>, <code>AgentQueueImagesEncoder</code>, <code>InlineObjects.open_message_image/4</code></td></tr>
+        <tr><td>macOS SwiftUI</td><td><code>AssetThumbnailCache</code>, <code>ImageAttachmentCapsule</code>, <code>InlineMessageTextView</code>, <code>AgentChatView</code>, <code>AgentQueueView</code></td></tr>
+      </table>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

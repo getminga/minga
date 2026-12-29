@@ -46,6 +46,15 @@ nonisolated public enum FrontendActionComposition {
             .chatVisibleAnchor(epoch: epoch, entryID: entryID, blockIndex: blockIndex)
         case .acceptPromptCompletion(let id):
             .semanticItemActivate(surface: .agentPromptCompletion, intent: 1, generation: 0, itemID: Data(id.utf8))
+        case .openMessageImage(let surface, let messageID, let sha256):
+            .surfaceActionPayload(
+                surface: .singleton(.messageImages),
+                offer: Wire.SurfaceID.singletonOffer,
+                actionID: "open_image",
+                rowID: messageID,
+                auxID: UInt64(surface),
+                payload: sha256
+            )
         }
     }
     public static func outbound(_ action: AgentApprovalCard.Action) -> OutboundAction {

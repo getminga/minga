@@ -10,6 +10,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Command.Registry
   alias Minga.Events
   alias Minga.LSP.Client
   alias Minga.LSP.Client.Metadata
@@ -27,6 +28,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Windows
@@ -142,6 +144,66 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     send(ctx.editor, {:lsp_response, ref2, {:ok, nil}})
     GenServer.call(ctx.editor, :api_mode)
     refute Ordered.waiting?(editor_state(ctx))
+  end
+
+  test "a held scan publishes without interrupting a newer LSP jump or its queued key", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "findings_during_navigation.ex")
+    text = "alpha\nbeta\ngamma\n"
+    File.write!(path, text)
+    parent = self()
+    registry = Module.concat(__MODULE__, "FindingsCommands#{System.unique_integer([:positive])}")
+    start_supervised!({Registry, name: registry})
+
+    scanner = fn input ->
+      send(parent, {:scan_started, self()})
+
+      receive do
+        :finish_scan ->
+          Minga.API.findings(input, "Held scan", [%{line: 0, column: 0, message: "Alpha"}])
+      after
+        30_000 -> {:error, :fixture_timeout}
+      end
+    end
+
+    :ok =
+      Registry.register(registry, :test_scan, "Test scan", fn state ->
+        {:config_input_command, state, scanner}
+      end)
+
+    ctx = start_lsp_editor(text, file_path: path, project_root: dir, command_registry: registry)
+    client = start_test_client(parent)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
+
+    assert :ok = Minga.API.execute(:test_scan, ctx.editor)
+    assert_receive {:scan_started, scan}
+
+    Enum.each([?g, ?d, ?j], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
+    assert_receive {:lsp_event, {:request_document, "textDocument/definition", _, _snapshot, ref}}
+    queued = editor_state(ctx)
+    assert Ordered.waiting_for(queued) == {:navigation, ref}
+    assert :queue.len(queued.interaction.ordered_input.queue) == 1
+    assert buffer_cursor(ctx) == {0, 0}
+
+    send(scan, :finish_scan)
+    published = wait_until(ctx, &(&1.interaction.command_findings == nil))
+    assert published.interaction.quickfix.origin =~ "Held scan"
+    refute QuickfixDrawerWorkflow.focused?(published)
+    assert published.interaction.ordered_input == queued.interaction.ordered_input
+
+    location = %{
+      "uri" => SyncServer.path_to_uri(path),
+      "range" => %{
+        "start" => %{"line" => 1, "character" => 0},
+        "end" => %{"line" => 1, "character" => 1}
+      }
+    }
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, location}})
+    assert Ordered.idle?(editor_state(ctx))
+    assert buffer_cursor(ctx) == {2, 0}
   end
 
   test "LSP smart selection (SPC c v) holds dependent keys, cancels cleanly, and aborts macro tail on error",

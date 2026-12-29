@@ -21,6 +21,44 @@ public struct InlineObjectAssetMetadata: Equatable, Sendable {
     }
 }
 
+/// Which message surface a `gui_message_images` (`0xC3`) snapshot belongs to (#5299).
+nonisolated public enum MessageImageSurface: UInt8, Hashable, Sendable {
+    case transcript = 0
+    case queue = 1
+}
+
+/// One inline image span inside a sent transcript message or queued message (#5299).
+nonisolated public struct MessageImageAttachment: Equatable, Sendable {
+    public let startByte: UInt32
+    public let endByte: UInt32
+    public let label: String
+    public let filename: String
+    public let mediaType: String
+    public let byteSize: UInt32
+    public let sha256: String
+    public let available: Bool
+
+    public init(
+        startByte: UInt32,
+        endByte: UInt32,
+        label: String,
+        filename: String,
+        mediaType: String,
+        byteSize: UInt32,
+        sha256: String,
+        available: Bool
+    ) {
+        self.startByte = startByte
+        self.endByte = endByte
+        self.label = label
+        self.filename = filename
+        self.mediaType = mediaType
+        self.byteSize = byteSize
+        self.sha256 = sha256
+        self.available = available
+    }
+}
+
 /// Decoded image thumbnails and natural dimensions kept strictly in memory (#5298, #5299).
 nonisolated public struct DecodedAssetImage: @unchecked Sendable {
     public let thumbnail: CGImage
@@ -204,6 +242,7 @@ public final class AssetThumbnailCache {
     private var pending: [String: PendingAssembly] = [:]
     private var decoded: [String: DecodedAssetImage] = [:]
     private var bindings: [ObjectKey: InlineObjectAssetMetadata] = [:]
+    private var messageImagesBySurface: [MessageImageSurface: [UInt64: [MessageImageAttachment]]] = [:]
     private var activeGenerations: [String: UInt64] = [:]
     private var nextGeneration: UInt64 = 1
     /// True while any asset still has chunks awaiting completion or an active background decode.
@@ -282,6 +321,25 @@ public final class AssetThumbnailCache {
         activeGenerations.removeAll()
         decoded.removeAll()
         bindings.removeAll()
+        messageImagesBySurface.removeAll()
+    }
+
+    /// Replaces the inline image metadata for every message on `surface` (`0` transcript, `1` queue).
+    public func setMessageImages(
+        surface: MessageImageSurface,
+        entries: [(messageID: UInt64, images: [MessageImageAttachment])]
+    ) {
+        var table: [UInt64: [MessageImageAttachment]] = [:]
+        table.reserveCapacity(entries.count)
+        for entry in entries where !entry.images.isEmpty {
+            table[entry.messageID] = entry.images
+        }
+        messageImagesBySurface[surface] = table
+    }
+
+    /// Returns the ordered inline image spans for one message on `surface`, or empty if none.
+    public func messageImages(surface: MessageImageSurface, messageID: UInt64) -> [MessageImageAttachment] {
+        messageImagesBySurface[surface]?[messageID] ?? []
     }
 
     /// Replaces the inline-object asset bindings for one window.

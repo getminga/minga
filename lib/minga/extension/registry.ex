@@ -40,7 +40,7 @@ defmodule Minga.Extension.Registry do
 
   def register(server, name, path, config)
       when is_atom(name) and is_binary(path) and is_list(config) do
-    Agent.update(server, &declare(&1, name, Entry.from_path(path, config)))
+    declare_from_config(server, name, Entry.from_path(path, config))
   end
 
   @doc """
@@ -56,7 +56,7 @@ defmodule Minga.Extension.Registry do
 
   def register_module(server, name, module, config)
       when is_atom(name) and is_atom(module) and is_list(config) do
-    Agent.update(server, &declare(&1, name, Entry.from_module(module, config)))
+    declare_from_config(server, name, Entry.from_module(module, config))
   end
 
   @doc """
@@ -71,7 +71,7 @@ defmodule Minga.Extension.Registry do
 
   def register_git(server, name, url, opts)
       when is_atom(name) and is_binary(url) and is_list(opts) do
-    Agent.update(server, &declare(&1, name, Entry.from_git(url, opts)))
+    declare_from_config(server, name, Entry.from_git(url, opts))
   end
 
   @doc """
@@ -87,9 +87,15 @@ defmodule Minga.Extension.Registry do
   def register_hex(server, name, package, opts)
       when is_atom(name) and is_binary(package) and is_list(opts) do
     case resolve_hex_app(name, package, opts) do
-      {:ok, app} -> Agent.update(server, &declare(&1, name, Entry.from_hex(package, app, opts)))
+      {:ok, app} -> declare_from_config(server, name, Entry.from_hex(package, app, opts))
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  @spec declare_from_config(GenServer.server(), atom(), entry()) :: :ok
+  defp declare_from_config(server, name, entry) do
+    entry = Entry.with_command_visibility(entry, Minga.Config.Loader.command_visibility())
+    Agent.update(server, &declare(&1, name, entry))
   end
 
   @spec resolve_hex_app(atom(), String.t(), keyword()) :: {:ok, atom()} | {:error, term()}

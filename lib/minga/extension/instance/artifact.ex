@@ -6,7 +6,15 @@ defmodule Minga.Extension.Instance.Artifact do
   @type restart :: :permanent | :transient | :temporary
 
   @enforce_keys [:module, :manifest, :source, :owned_modules, :child_spec, :restart]
-  defstruct [:module, :manifest, :source, :owned_modules, :child_spec, :restart]
+  defstruct [
+    :module,
+    :manifest,
+    :source,
+    :owned_modules,
+    :child_spec,
+    :restart,
+    command_visibility: :unknown
+  ]
 
   @type t :: %__MODULE__{
           module: module(),
@@ -14,13 +22,21 @@ defmodule Minga.Extension.Instance.Artifact do
           source: {:extension, atom()},
           owned_modules: [module()],
           child_spec: Supervisor.child_spec(),
-          restart: restart()
+          restart: restart(),
+          command_visibility: Minga.Command.Registry.visibility()
         }
 
   @doc "Builds an artifact while preserving the declaration's original restart policy."
-  @spec build(atom(), module(), Manifest.t(), [module()], keyword()) ::
+  @spec build(
+          atom(),
+          module(),
+          Manifest.t(),
+          [module()],
+          keyword(),
+          Minga.Command.Registry.visibility()
+        ) ::
           {:ok, t()} | {:error, term()}
-  def build(name, module, manifest, owned_modules, config) do
+  def build(name, module, manifest, owned_modules, config, visibility \\ :unknown) do
     original =
       module.child_spec(config) |> Supervisor.child_spec([]) |> Map.put(:modules, [module])
 
@@ -34,7 +50,8 @@ defmodule Minga.Extension.Instance.Artifact do
          source: {:extension, name},
          owned_modules: Enum.sort(Enum.uniq(owned_modules)),
          child_spec: Map.put(original, :restart, :temporary),
-         restart: restart
+         restart: restart,
+         command_visibility: visibility
        }}
     else
       {:error, {:invalid_restart_policy, restart}}

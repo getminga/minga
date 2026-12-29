@@ -1581,6 +1581,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              first_retained_id: 40,
              rows: output_append_rows
            }}
+          | snapshot_drawer_cases(default_list, default_row)
         ] do
       Messages.documented_inbound(
         "gui_structured_list",
@@ -1588,6 +1589,80 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         Schema.command_fields("gui_structured_list", value)
       )
     end
+  end
+
+  defp snapshot_drawer_cases(default_list, default_row) do
+    control = %{
+      kind: 0,
+      key: "",
+      label: "Group",
+      value: "All",
+      action_id: "set_group",
+      accessibility_label: "",
+      tone: 0,
+      flags: 0
+    }
+
+    inspect = %{control | kind: 3, label: "Inspect", value: "", action_id: "inspect"}
+    copy = %{inspect | label: "Copy version", action_id: "copy_field"}
+
+    row = Map.merge(default_row, %{glyph: 0, tone: 0, subtitle: "", badge: "", meta: ""})
+    header = Map.merge(row, %{id: 1, flags: 0x80, title: "Available"})
+    first = Map.merge(row, %{id: 2, flags: 0x10, title: "Elixir", actions: [inspect]})
+    second = %{first | id: 4, title: "Erlang", actions: [inspect, copy]}
+
+    hidden =
+      Map.merge(default_list, %{
+        surface_id: 8,
+        placement: 0,
+        offer: 0,
+        focused: 0,
+        flags: 0,
+        selected_id: 0,
+        current_id: 0,
+        title: "",
+        hints: [],
+        empty: blank_empty(),
+        replace_rows: 1,
+        rows: []
+      })
+
+    open = %{
+      hidden
+      | offer: 0x1_0000_002A,
+        focused: 1,
+        selected_id: 2,
+        title: "Packages",
+        hints: [%{key: "q", label: "close", action_id: "close", accessibility_label: ""}],
+        controls: [
+          control,
+          %{control | kind: 1, label: "Filter", value: "", action_id: "set_query"}
+        ],
+        rows: [header, first, second]
+    }
+
+    [
+      {"snapshot_drawer_grouped", open},
+      {"snapshot_drawer_open_empty",
+       %{
+         open
+         | offer: 0x1_0000_0029,
+           selected_id: 0,
+           status: 2,
+           empty: %{blank_empty() | title: "No matching packages."},
+           rows: []
+       }},
+      {"snapshot_drawer_metadata",
+       %{open | focused: 0, selected_id: 4, replace_rows: 0, rows: []}},
+      {"snapshot_drawer_changed_rows", %{open | rows: [header, first, %{second | meta: "28.1"}]}},
+      {"snapshot_drawer_hidden", hidden},
+      {"snapshot_drawer_fresh_offer",
+       %{
+         open
+         | offer: 0x1_0000_002B,
+           rows: [header, %{first | title: "Gleam"}]
+       }}
+    ]
   end
 
   # ── gui_popover_card ──────────────────────────────────────────────────────

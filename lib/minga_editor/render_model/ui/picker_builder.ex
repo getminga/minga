@@ -208,6 +208,9 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   end
 
   @spec list_heading(module() | nil, Picker.t()) :: {String.t(), non_neg_integer()}
+  defp list_heading(_source, %Picker{source_notice: notice, items: items}) when is_binary(notice),
+    do: {notice, length(items)}
+
   defp list_heading(_source, %Picker{query_notice: notice, empty: nil, items: items})
        when is_binary(notice),
        do: {notice, length(items)}

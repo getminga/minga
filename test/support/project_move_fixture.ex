@@ -61,12 +61,11 @@ defmodule Minga.Test.ProjectMoveFixture do
   # Native scratch-transfer tests cover flush failures. Routing tests verify the staged bytes and paths.
   defp portable_directory_sync(_path), do: :ok
 
-  @spec portable_state(Path.t(), GenServer.server(), pid() | nil) :: State.t()
-  def portable_state(tmp_dir, coordinator, buffer \\ nil) do
+  @spec portable_state(Path.t(), GenServer.server(), atom(), pid() | nil) :: State.t()
+  def portable_state(tmp_dir, coordinator, live_buffer_registry, buffer \\ nil) do
     state = make_state(tmp_dir, buffer)
-
-    connection =
-      AgentConnection.with_project_move_io(state.agent_connection, portable_io(coordinator))
+    io = [{:live_buffer_registry, live_buffer_registry} | portable_io(coordinator)]
+    connection = AgentConnection.with_project_move_io(state.agent_connection, io)
 
     %{state | agent_connection: connection}
   end

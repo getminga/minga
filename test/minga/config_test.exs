@@ -206,6 +206,54 @@ defmodule Minga.ConfigTest do
     end
   end
 
+  describe "command/4 macro" do
+    test "carries explicit scope and buffer requirements for both declaration forms" do
+      Code.eval_string("""
+      use Minga.Config
+
+      command :help_config_callback, "Review the selected buffer", [agent_help: true, requires_buffer: true, scope: :agent], fn _input -> :ok end
+      command :help_config_block, "Refresh review metadata", [agent_help: true] do
+        :ok
+      end
+      command :help_config_legacy, "Local command", fn -> :ok end
+      """)
+
+      assert {:ok, %{agent_help: true, requires_buffer: true, scope: :agent}} =
+               CommandRegistry.lookup(CommandRegistry, :help_config_callback)
+
+      assert {:ok, %{agent_help: true, requires_buffer: false, scope: nil}} =
+               CommandRegistry.lookup(CommandRegistry, :help_config_block)
+
+      assert {:ok, %{agent_help: false, requires_buffer: false, scope: nil}} =
+               CommandRegistry.lookup(CommandRegistry, :help_config_legacy)
+    end
+
+    test "rejects computed or unsafe public labels and invalid dispatch options" do
+      for {declaration, reason} <- [
+            {~s|command :unsafe_help_label, "/private/path", [agent_help: true], fn -> :ok end|,
+             ~r/literal public description/},
+            {~s|command :unsafe_help_label, label, [agent_help: true], fn -> :ok end|,
+             ~r/literal public description/},
+            {~s|command name, "Public words", [agent_help: true], fn -> :ok end|,
+             ~r/literal command name/},
+            {~s|command :unsafe_help_label, "Public words", opts, fn -> :ok end|,
+             ~r/must appear in the declaration/},
+            {~s|command :unsafe_help_label, "Public words", [scope: :unknown_scope], fn -> :ok end|,
+             ~r/scope must be a registered keymap scope/}
+          ] do
+        assert_raise ArgumentError, reason, fn ->
+          Code.eval_string("use Minga.Config\n" <> declaration,
+            label: "Computed public text",
+            name: :unsafe_help_label,
+            opts: [agent_help: true]
+          )
+        end
+      end
+
+      assert :error = CommandRegistry.lookup(CommandRegistry, :unsafe_help_label)
+    end
+  end
+
   describe "command/3 macro" do
     test "registers command in the registry" do
       Code.eval_string("""
@@ -250,6 +298,22 @@ defmodule Minga.ConfigTest do
     {output, status} = run_isolated_elixir([fixture], dir)
     assert status == 0, output
     assert output =~ "2 and 3 nonblank lines, captured text and unchanged disk bytes"
+  end
+
+  @tag :tmp_dir
+  test "runs findings from the exact Help example without saving the source file", %{tmp_dir: dir} do
+    alias Minga.Help.Reference
+
+    assert {:ok, reference} = Reference.load()
+    assert {:ok, findings} = Reference.lookup(reference, "Minga.API.findings/3")
+    config_dir = Path.join(dir, "config/minga")
+    File.mkdir_p!(config_dir)
+    File.write!(Path.join(config_dir, "config.exs"), findings["examples"]["unfinished_comments"])
+
+    fixture = Path.expand("../fixtures/help/unfinished_comments_check.exs", __DIR__)
+    {output, status} = run_isolated_elixir([fixture], dir)
+    assert status == 0, output
+    assert output =~ "Quickfix lines 4 and 7, exact multibyte column, unchanged disk bytes"
   end
 
   @tag :tmp_dir

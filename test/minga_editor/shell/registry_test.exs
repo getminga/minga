@@ -501,14 +501,14 @@ defmodule MingaEditor.Shell.RegistryTest do
              )
 
     state = TestHelpers.base_state() |> Workflow.switch(:fake_alt)
-    assert_receive {:fake_shell_alt_initialized, _pid}
+    assert_received {:fake_shell_alt_initialized, _pid}
 
     state = Workflow.ensure_available(state)
-    refute_receive {:fake_shell_alt_initialized, _pid}
+    refute_received {:fake_shell_alt_initialized, _pid}
 
     state = Workflow.switch(state, :traditional)
     _state = Workflow.switch(state, :fake_alt)
-    refute_receive {:fake_shell_alt_initialized, _pid}
+    refute_received {:fake_shell_alt_initialized, _pid}
   end
 
   test "switching away cancels Traditional transients and stale timer delivery is harmless" do

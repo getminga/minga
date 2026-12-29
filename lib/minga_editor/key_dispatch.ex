@@ -9,11 +9,14 @@ defmodule MingaEditor.KeyDispatch do
   Extracted from `MingaEditor` to reduce GenServer module size.
   """
 
+  import Bitwise, only: [band: 2]
+
   alias Minga.Buffer
   alias Minga.Command
   alias Minga.Config.Advice
   alias Minga.Editing, as: CoreEditing
 
+  alias Minga.Editing.Model.CUA, as: CUAModel
   alias Minga.Editing.Model.Vim, as: VimModel
   alias MingaEditor.ChangeRecorder
   alias MingaEditor.ChangeTracking
@@ -1021,12 +1024,19 @@ defmodule MingaEditor.KeyDispatch do
 
   defp populate_mode_tries(mode_state, _mode, _state), do: mode_state
 
-  @spec fetch_visual_leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
+  @spec fetch_visual_leader_trie(EditorState.t()) :: Bindings.node_t()
   defp fetch_visual_leader_trie(%{workspace: %{buffers: %{active: buffer}}} = state)
        when is_pid(buffer) do
-    root = leader_trie(state)
-    revision = Buffer.sync_revision(buffer)
+    visual_leader_trie(leader_trie(state), buffer, Buffer.sync_revision(buffer))
+  catch
+    :exit, _ -> Bindings.new()
+  end
 
+  defp fetch_visual_leader_trie(_state), do: Bindings.new()
+
+  @spec visual_leader_trie(Bindings.node_t(), pid(), {non_neg_integer(), non_neg_integer()}) ::
+          Bindings.node_t()
+  defp visual_leader_trie(root, buffer, revision) do
     Enum.reduce(root.children, Bindings.new(), fn {group_key, group}, acc ->
       Enum.reduce(group.children, acc, fn
         {key, %{command: command, description: description}}, acc
@@ -1049,11 +1059,7 @@ defmodule MingaEditor.KeyDispatch do
           acc
       end)
     end)
-  catch
-    :exit, _ -> Bindings.new()
   end
-
-  defp fetch_visual_leader_trie(_state), do: Bindings.new()
 
   @doc "Returns the dispatch leader trie, including GUI-only extension leader bindings."
   @spec leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
@@ -1070,7 +1076,10 @@ defmodule MingaEditor.KeyDispatch do
   @spec add_gui_only_leader_bindings(Bindings.node_t(), EditorState.t()) :: Bindings.node_t()
   defp add_gui_only_leader_bindings(trie, state) do
     if MingaEditor.Frontend.gui?(state.frontend.capabilities) and
-         match?({:ok, _}, Command.lookup(:git_diff_toggle_layout)) do
+         match?(
+           {:ok, _},
+           Command.Registry.lookup(state.interaction.command_registry, :git_diff_toggle_layout)
+         ) do
       trie
       |> promote_default_diff_binding_for_gui()
       |> bind_gui_side_by_side_if_missing()
@@ -1108,6 +1117,212 @@ defmodule MingaEditor.KeyDispatch do
         trie
     end
   end
+
+  @doc "Resolves registered-command chords using the current mode and scope without running input handlers."
+  @spec command_bindings(EditorState.t(), atom()) ::
+          {:ok, %{atom() => [String.t()]}} | :unavailable
+  def command_bindings(state, filetype) do
+    scope = state.workspace.keymap_scope
+    mode = CoreEditing.mode(state)
+
+    if scope in [:editor, :agent] and mode in [:normal, :visual, :insert] and
+         not CoreEditing.owns_next_key?(state) and
+         not home_keys?(state) and
+         not Enum.any?(MingaEditor.Input.surface_handler_entries(state), fn {_, source} ->
+           source != :builtin
+         end) do
+      inspect_routes(state, mode, filetype)
+    else
+      :unavailable
+    end
+  end
+
+  @spec home_keys?(EditorState.t()) :: boolean()
+  defp home_keys?(state),
+    do:
+      not is_nil(state.workspace.launchpad) and MingaEditor.Input.EmptyState.showing_home?(state)
+
+  @spec inspect_routes(EditorState.t(), Mode.mode(), atom()) :: {:ok, %{atom() => [String.t()]}}
+  defp inspect_routes(state, mode, filetype) do
+    {model, mode_state, candidates} = help_mode_routes(state, mode, filetype)
+    scope_candidates = MingaEditor.Input.Scoped.command_chords(state)
+    global = [[{?s, 2}], [{?s, 8}], [{?q, 2}]]
+
+    bindings =
+      (candidates ++ scope_candidates ++ global)
+      |> Enum.uniq()
+      |> Enum.reduce(%{}, fn sequence, grouped ->
+        case inspect_route(state, model, mode_state, sequence) do
+          nil ->
+            grouped
+
+          command ->
+            key = format_help_sequence(model, sequence)
+
+            Map.update(
+              grouped,
+              command,
+              [key],
+              &[key | &1]
+            )
+        end
+      end)
+      |> Map.new(fn {command, keys} -> {command, keys |> Enum.uniq() |> Enum.sort()} end)
+
+    {:ok, bindings}
+  end
+
+  @spec format_help_sequence(module(), [Bindings.key()]) :: String.t()
+  defp format_help_sequence(CUAModel, [{codepoint, mods}])
+       when codepoint in ?a..?z and band(mods, 1) != 0,
+       do: "S-" <> Bindings.format_key({codepoint, mods - 1})
+
+  defp format_help_sequence(_model, keys), do: Bindings.format_sequence(keys)
+
+  @spec help_mode_routes(EditorState.t(), Mode.mode(), atom()) ::
+          {module(), Mode.state() | Bindings.node_t(), [[Bindings.key()]]}
+  defp help_mode_routes(state, mode, filetype) do
+    case CoreEditing.active_model(state) do
+      VimModel -> help_vim_routes(state, mode, filetype)
+      model -> help_cua_routes(state, model, filetype)
+    end
+  end
+
+  @spec help_vim_routes(EditorState.t(), Mode.mode(), atom()) ::
+          {module(), Mode.state(), [[Bindings.key()]]}
+  defp help_vim_routes(state, mode, filetype) do
+    current = Editing.mode_state(state)
+    server = state.interaction.keymap_server
+    root = leader_trie(state)
+    trie = fetch_mode_trie(state, mode, filetype)
+
+    {prepared, leader, normal} =
+      case {mode, current} do
+        {:normal, %Mode.State{} = normal} ->
+          leader = Commands.leader_with_mode_leader(state, root, filetype)
+          bindings = Keymap.normal_bindings(server)
+
+          {%{normal | leader_trie: leader, normal_bindings: bindings, filetype: filetype}, leader,
+           Map.keys(bindings)}
+
+        {:visual, %Mode.VisualState{} = visual} ->
+          leader =
+            if is_pid(state.workspace.buffers.active),
+              do: visual_leader_trie(root, state.workspace.buffers.active, {0, 0}),
+              else: Bindings.new()
+
+          {%{visual | leader_trie: leader, mode_trie: trie}, leader, []}
+
+        {:insert, %{mode_trie: _trie} = insert} ->
+          {%{insert | mode_trie: trie}, Bindings.new(), []}
+      end
+
+    leader_paths = Enum.map(binding_paths(leader), &[{32, 0} | &1])
+    {VimModel, prepared, Enum.map(normal, &[&1]) ++ leader_paths ++ binding_paths(trie)}
+  end
+
+  @spec help_cua_routes(EditorState.t(), module(), atom()) ::
+          {module(), Bindings.node_t(), [[Bindings.key()]]}
+  defp help_cua_routes(state, model, filetype) do
+    native? = MingaEditor.Frontend.gui?(state.frontend.capabilities)
+
+    leader =
+      if (native? and MingaEditor.Input.CUA.SpaceLeader.active?(state)) or
+           MingaEditor.Input.CUA.TUISpaceLeader.active?(state) do
+        root = Keymap.leader_trie(state.interaction.keymap_server)
+        Commands.leader_with_mode_leader(state, root, filetype)
+      else
+        Bindings.new()
+      end
+
+    direct = Enum.map(CUAModel.document_keys(), &[&1])
+    {model, leader, direct ++ Enum.map(binding_paths(leader), &[{32, 0} | &1])}
+  end
+
+  @spec binding_paths(Bindings.node_t() | nil) :: [[Bindings.key()]]
+  defp binding_paths(nil), do: []
+  defp binding_paths(node), do: Enum.map(Bindings.commands(node), &elem(&1, 0))
+
+  @spec inspect_route(EditorState.t(), module(), Mode.state() | Bindings.node_t(), [
+          Bindings.key()
+        ]) :: atom() | nil
+  defp inspect_route(state, model, mode_state, [first | rest] = sequence) do
+    import MingaEditor.Input.Interrupt, only: [is_interrupt_key: 2]
+
+    unless Enum.any?(sequence, fn {cp, mods} -> is_interrupt_key(cp, mods) end) do
+      case MingaEditor.Input.Scoped.command_route(state, first) do
+        {:command, command} when rest == [] -> command
+        {:prefix, node} -> trie_command(node, rest)
+        :not_found -> inspect_fallback(state, model, mode_state, sequence)
+        _other -> nil
+      end
+    end
+  end
+
+  @spec inspect_fallback(EditorState.t(), module(), Mode.state() | Bindings.node_t(), [
+          Bindings.key()
+        ]) :: atom() | nil
+  defp inspect_fallback(state, model, mode_state, [first | rest] = sequence) do
+    case MingaEditor.Input.GlobalBindings.command_for_chord(state, first) do
+      nil -> inspect_model_route(state, model, mode_state, sequence)
+      command when rest == [] -> command
+      _shadowed -> nil
+    end
+  end
+
+  @spec inspect_model_route(EditorState.t(), module(), Mode.state() | Bindings.node_t(), [
+          Bindings.key()
+        ]) :: atom() | nil
+  defp inspect_model_route(state, VimModel, prepared, [first | rest] = keys) do
+    unless MingaEditor.Input.AgentNav.consumes_key?(state, first) or
+             Enum.any?(rest, &MingaEditor.Input.GlobalBindings.command_for_chord(state, &1)) do
+      CoreEditing.mode(state)
+      |> VimModel.from_editor(prepared)
+      |> walk_vim_route(keys)
+    end
+  end
+
+  defp inspect_model_route(_state, _model, leader, [{32, 0} | [_ | _] = keys]),
+    do: trie_command(leader, keys)
+
+  defp inspect_model_route(state, CUAModel, _leader, [key]) do
+    unless MingaEditor.Input.AgentNav.consumes_key?(state, key),
+      do: MingaEditor.Input.CUA.Dispatch.command_for_key(state, key)
+  end
+
+  defp inspect_model_route(_state, _model, _leader, _keys), do: nil
+
+  @spec trie_command(Bindings.node_t(), [Bindings.key()]) :: atom() | nil
+  defp trie_command(node, keys) do
+    case Bindings.lookup_sequence(node, keys) do
+      {:command, command, _description} when is_atom(command) -> command
+      _ -> nil
+    end
+  end
+
+  @spec walk_vim_route(VimModel.t(), [Bindings.key()]) :: atom() | nil
+  defp walk_vim_route(vim, [key | rest]) do
+    case VimModel.process_key(vim, key) do
+      {_mode, commands, _next} when rest == [] ->
+        Enum.find_value(commands, &routed_command/1)
+
+      {_mode, [], next} ->
+        walk_vim_route(next, rest)
+
+      {_mode, [{operation, _node}], next} when operation in [:leader_start, :leader_progress] ->
+        walk_vim_route(next, rest)
+
+      _intercepted ->
+        nil
+    end
+  end
+
+  @spec routed_command(Mode.command()) :: atom() | nil
+  defp routed_command(:leader_cancel), do: nil
+  defp routed_command(command) when is_atom(command), do: command
+  defp routed_command({command, count}) when is_atom(command) and is_integer(count), do: command
+  defp routed_command({:review_visual, _buffer, _revision, command}), do: command
+  defp routed_command(_other), do: nil
 
   @spec fetch_normal_bindings(EditorState.t()) :: %{
           Minga.Keymap.Bindings.key() => {atom(), String.t()}

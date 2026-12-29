@@ -20,8 +20,13 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.OAuth.Flow, as: OAuthFlow
   alias MingaAgent.RemoteAPI.AttachResult
   alias MingaAgent.RemoteAPI.CatalogSubscriber
+  alias MingaAgent.RemoteAPI.DiagnosticsSubscriber
+  alias MingaAgent.RemoteAPI.GitTrackerSubscriber
   alias MingaAgent.RemoteAPI.LogSubscriber
+  alias MingaAgent.RemoteAPI.ReviewIndexSubscriber
   alias MingaAgent.RemoteAPI.SessionInfo
+  alias MingaAgent.RemoteAPI.StoreSubscriber
+  alias MingaAgent.RemoteAPI.ToolManagerSubscriber
   alias MingaAgent.Session
   alias MingaAgent.Session.{ConnectionTarget, Transcript}
   alias MingaAgent.SessionListing
@@ -211,6 +216,146 @@ defmodule MingaAgent.RemoteAPI do
   @doc "Cancels a catalog subscription created by `subscribe_catalog/2`."
   @spec unsubscribe_catalog(CatalogSubscriber.subscription() | pid()) :: :ok
   def unsubscribe_catalog(subscription), do: CatalogSubscriber.stop(subscription)
+
+  @doc """
+  Subscribes `subscriber_pid` to credit-gated `Minga.Session.ReviewIndex` updates for `:root`.
+
+  Returns `{:ok, subscription, snapshot}` where `snapshot` is `{epoch, rev, files}` (or `nil` when no index runs for `:root`). Subsequent updates arrive as `{:remote_review_index_delta, ref, {epoch, rev, added, removed}}` or `{:remote_review_index_snapshot, ref, {epoch, rev, files}}` on resync.
+  """
+  @spec subscribe_review_index(pid(), keyword()) ::
+          {:ok, ReviewIndexSubscriber.subscription(), ReviewIndexSubscriber.snapshot() | nil}
+          | {:error, term()}
+  def subscribe_review_index(subscriber_pid, opts \\ [])
+      when is_pid(subscriber_pid) and is_list(opts) do
+    ReviewIndexSubscriber.start(subscriber_pid, opts)
+  end
+
+  @doc "Acknowledges delivery of `{epoch, rev}` on a review-index subscription, releasing credit for the next coalesced delta or resync snapshot."
+  @spec ack_review_index(
+          ReviewIndexSubscriber.subscription() | pid(),
+          pos_integer(),
+          non_neg_integer()
+        ) :: :ok | {:error, :not_found | :invalid_subscription | :invalid_ack}
+  def ack_review_index(subscription, epoch, rev) do
+    StoreSubscriber.ack(subscription, epoch, rev)
+  end
+
+  @doc "Requests an immediate full snapshot resync on an existing review-index subscription and resets any stalled in-flight wait."
+  @spec resync_review_index(ReviewIndexSubscriber.subscription() | pid()) ::
+          {:ok, ReviewIndexSubscriber.snapshot() | nil}
+          | {:error, :not_found | :invalid_subscription}
+  def resync_review_index(subscription) do
+    StoreSubscriber.resync(subscription)
+  end
+
+  @doc "Cancels a review-index subscription created by `subscribe_review_index/2`."
+  @spec unsubscribe_review_index(ReviewIndexSubscriber.subscription() | pid()) :: :ok
+  def unsubscribe_review_index(subscription), do: StoreSubscriber.stop(subscription)
+
+  @doc """
+  Subscribes `subscriber_pid` to credit-gated `Minga.Diagnostics` updates on this node.
+
+  Returns `{:ok, subscription, snapshot}` where `snapshot` is `{epoch, rev, entries}` with `entries` as sorted `{uri, diagnostics}` pairs (or `nil` when diagnostics are unavailable). Subsequent updates arrive as `{:remote_diagnostics_delta, ref, {epoch, rev, upserts, deleted_uris}}` or `{:remote_diagnostics_snapshot, ref, {epoch, rev, entries}}` on resync.
+  """
+  @spec subscribe_diagnostics(pid(), keyword()) ::
+          {:ok, DiagnosticsSubscriber.subscription(), DiagnosticsSubscriber.snapshot() | nil}
+          | {:error, term()}
+  def subscribe_diagnostics(subscriber_pid, opts \\ [])
+      when is_pid(subscriber_pid) and is_list(opts) do
+    DiagnosticsSubscriber.start(subscriber_pid, opts)
+  end
+
+  @doc "Acknowledges delivery of `{epoch, rev}` on a diagnostics subscription, releasing credit for the next coalesced delta or resync snapshot."
+  @spec ack_diagnostics(
+          DiagnosticsSubscriber.subscription() | pid(),
+          pos_integer(),
+          non_neg_integer()
+        ) :: :ok | {:error, :not_found | :invalid_subscription | :invalid_ack}
+  def ack_diagnostics(subscription, epoch, rev) do
+    StoreSubscriber.ack(subscription, epoch, rev)
+  end
+
+  @doc "Requests an immediate full snapshot resync on an existing diagnostics subscription and resets any stalled in-flight wait."
+  @spec resync_diagnostics(DiagnosticsSubscriber.subscription() | pid()) ::
+          {:ok, DiagnosticsSubscriber.snapshot() | nil}
+          | {:error, :not_found | :invalid_subscription}
+  def resync_diagnostics(subscription) do
+    StoreSubscriber.resync(subscription)
+  end
+
+  @doc "Cancels a diagnostics subscription created by `subscribe_diagnostics/2`."
+  @spec unsubscribe_diagnostics(DiagnosticsSubscriber.subscription() | pid()) :: :ok
+  def unsubscribe_diagnostics(subscription), do: StoreSubscriber.stop(subscription)
+
+  @doc """
+  Subscribes `subscriber_pid` to credit-gated `Minga.Git.Tracker` updates on this node.
+
+  Returns `{:ok, subscription, snapshot}` where `snapshot` is `{epoch, rev, entries}` with `entries` as sorted `{buffer_pid, git_pid}` pairs (or `nil` when the tracker table is unavailable). Subsequent updates arrive as `{:remote_git_tracker_delta, ref, {epoch, rev, upserts, deleted_pids}}` or `{:remote_git_tracker_snapshot, ref, {epoch, rev, entries}}` on resync.
+  """
+  @spec subscribe_git_tracker(pid(), keyword()) ::
+          {:ok, GitTrackerSubscriber.subscription(), GitTrackerSubscriber.snapshot() | nil}
+          | {:error, term()}
+  def subscribe_git_tracker(subscriber_pid, opts \\ [])
+      when is_pid(subscriber_pid) and is_list(opts) do
+    GitTrackerSubscriber.start(subscriber_pid, opts)
+  end
+
+  @doc "Acknowledges delivery of `{epoch, rev}` on a git-tracker subscription, releasing credit for the next coalesced delta or resync snapshot."
+  @spec ack_git_tracker(
+          GitTrackerSubscriber.subscription() | pid(),
+          pos_integer(),
+          non_neg_integer()
+        ) :: :ok | {:error, :not_found | :invalid_subscription | :invalid_ack}
+  def ack_git_tracker(subscription, epoch, rev) do
+    StoreSubscriber.ack(subscription, epoch, rev)
+  end
+
+  @doc "Requests an immediate full snapshot resync on an existing git-tracker subscription and resets any stalled in-flight wait."
+  @spec resync_git_tracker(GitTrackerSubscriber.subscription() | pid()) ::
+          {:ok, GitTrackerSubscriber.snapshot() | nil}
+          | {:error, :not_found | :invalid_subscription}
+  def resync_git_tracker(subscription) do
+    StoreSubscriber.resync(subscription)
+  end
+
+  @doc "Cancels a git-tracker subscription created by `subscribe_git_tracker/2`."
+  @spec unsubscribe_git_tracker(GitTrackerSubscriber.subscription() | pid()) :: :ok
+  def unsubscribe_git_tracker(subscription), do: StoreSubscriber.stop(subscription)
+
+  @doc """
+  Subscribes `subscriber_pid` to credit-gated `Minga.Tool.Manager` updates on this node.
+
+  Returns `{:ok, subscription, snapshot}` where `snapshot` is `{epoch, rev, entries}` with `entries` as sorted `Minga.Tool.Manager.tool_entry()` maps (or `nil` when the manager table is unavailable). Subsequent updates arrive as `{:remote_tool_manager_delta, ref, {epoch, rev, upserts, deleted_names}}` or `{:remote_tool_manager_snapshot, ref, {epoch, rev, entries}}` on resync.
+  """
+  @spec subscribe_tool_manager(pid(), keyword()) ::
+          {:ok, ToolManagerSubscriber.subscription(), ToolManagerSubscriber.snapshot() | nil}
+          | {:error, term()}
+  def subscribe_tool_manager(subscriber_pid, opts \\ [])
+      when is_pid(subscriber_pid) and is_list(opts) do
+    ToolManagerSubscriber.start(subscriber_pid, opts)
+  end
+
+  @doc "Acknowledges delivery of `{epoch, rev}` on a tool-manager subscription, releasing credit for the next coalesced delta or resync snapshot."
+  @spec ack_tool_manager(
+          ToolManagerSubscriber.subscription() | pid(),
+          pos_integer(),
+          non_neg_integer()
+        ) :: :ok | {:error, :not_found | :invalid_subscription | :invalid_ack}
+  def ack_tool_manager(subscription, epoch, rev) do
+    StoreSubscriber.ack(subscription, epoch, rev)
+  end
+
+  @doc "Requests an immediate full snapshot resync on an existing tool-manager subscription and resets any stalled in-flight wait."
+  @spec resync_tool_manager(ToolManagerSubscriber.subscription() | pid()) ::
+          {:ok, ToolManagerSubscriber.snapshot() | nil}
+          | {:error, :not_found | :invalid_subscription}
+  def resync_tool_manager(subscription) do
+    StoreSubscriber.resync(subscription)
+  end
+
+  @doc "Cancels a tool-manager subscription created by `subscribe_tool_manager/2`."
+  @spec unsubscribe_tool_manager(ToolManagerSubscriber.subscription() | pid()) :: :ok
+  def unsubscribe_tool_manager(subscription), do: StoreSubscriber.stop(subscription)
 
   @doc "Starts a new session through the broker."
   @spec start_session(keyword()) :: {:ok, session_info()} | {:error, term()}

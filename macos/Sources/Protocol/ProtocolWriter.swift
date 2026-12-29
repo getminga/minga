@@ -476,6 +476,8 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if actionID == "set_font_size", rowID > 255 {
                 return .invalidPayload("Onboarding set_font_size requires row id in 0..255")
             }
+        case .messageImages:
+            return .invalidPayload("Message image actions must carry a payload")
         }
         return nil
     }
@@ -496,6 +498,10 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             }
             if ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts", "toggle_mcp_harness", "remote_host_change", "remote_host_remove"].contains(actionID), rowID != 0 || auxID != 0 {
                 return .invalidPayload("Onboarding payload surface actions must carry row id 0 and aux id 0")
+            }
+        case .messageImages:
+            if actionID == "open_image", rowID == 0 || auxID > 1 || payload.isEmpty {
+                return .invalidPayload("Message image open_image requires row id > 0, surface aux id 0 or 1, and a non-empty sha256 payload")
             }
         }
         return nil

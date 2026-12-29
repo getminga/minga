@@ -31,7 +31,7 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
     :result_list
   ]
 
-  laws "a bound menu key belongs to its exact offer and live keyboard owner" do
+  laws "menu keys follow the exact offer and keyboard ownership follows the active pane" do
     # Escape has no choice to execute. Other menu key branches can invoke
     # commands and process effects; they are not in this law's domain.
     cutoff(&ActMenuWorkflow.choose_presented/4)
@@ -66,6 +66,17 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
       expects: escape_while_quitting(pid) === {:prompt, @current.id},
       proof: ~LEAN"first | rfl | (refine ⟨0, fun depth _ => ?_⟩; rfl)"
     )
+
+    law(menu_owner_at_active_pane(scope, id),
+      requires: scope in @scopes and id in [1, 2],
+      expects: pane_owner(scope, id) === {:editor_view, :act_menu, id, 0},
+      proof: ~LEAN"""
+      refine ⟨0, fun depth _ => ?_⟩
+      let owner := Lynx.Term.tuple #[.atom "editor_view", .atom "act_menu", id, .integer 0]
+      change Erlang.erlang.«=:=/2» owner owner = _
+      simp [Erlang.erlang.«=:=/2»]
+      """
+    )
   end
 
   defp escape(pid, offer) do
@@ -95,25 +106,6 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
   end
 
   defp bound_menu(menu, pid), do: %{menu | source: {:task, menu.title, {pid, @target, 1}}}
-
-  laws "the advertised keyboard pane follows window identity under a menu" do
-    # The menu preempts the ordinary scopes, so no lower handler is queried.
-    cutoff(&MingaEditor.Input.InlineEdit.spec/0)
-    cutoff(&MingaEditor.Input.InlineAsk.spec/1)
-    cutoff(&MingaEditor.Layout.GUI.diagnostics_available?/1)
-    cutoff(&MingaEditor.Shell.Traditional.ModalWorkflow.completion_generation/1)
-
-    law(menu_owner_at_active_pane(scope, id),
-      requires: scope in @scopes and id in [1, 2],
-      expects: pane_owner(scope, id) === {:editor_view, :act_menu, id, 0},
-      proof: ~LEAN"""
-      refine ⟨0, fun depth _ => ?_⟩
-      let owner := Lynx.Term.tuple #[.atom "editor_view", .atom "act_menu", id, .integer 0]
-      change Erlang.erlang.«=:=/2» owner owner = _
-      simp [Erlang.erlang.«=:=/2»]
-      """
-    )
-  end
 
   defp pane_owner(scope, id) do
     state = ActMenuWorkflow.replace(@base, @current)

@@ -46,14 +46,16 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
   @move_coordinator __MODULE__.Claims
   @journal __MODULE__.Journal
+  @live_buffers __MODULE__.LiveBuffers
 
   setup_all do
     start_supervised!({MoveCoordinator, name: @move_coordinator})
     start_move_journal!(@journal)
+    start_supervised!({Registry, keys: :unique, name: @live_buffers})
     :ok
   end
 
-  defp routing_state(dir), do: portable_state(dir, @move_coordinator)
+  defp routing_state(dir), do: portable_state(dir, @move_coordinator, @live_buffers)
 
   # These cases supply worker replies directly, so start at the identity the event handler receives.
   defp begin_routed_move(state, id, session, move_details) do
@@ -194,7 +196,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
     session = start_move_peer(source)
 
     state =
-      portable_state(dir, @move_coordinator, buffer)
+      portable_state(dir, @move_coordinator, @live_buffers, buffer)
       |> attach_session(id, session)
       |> Conversations.update(id, &Conversation.set_status(&1, :idle))
       |> ConversationWorkflow.open(id)

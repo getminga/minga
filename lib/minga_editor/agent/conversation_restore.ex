@@ -44,10 +44,11 @@ defmodule MingaEditor.Agent.ConversationRestore do
           tool_call: String.t() | nil,
           source: MingaEditor.Agent.ProvenanceJump.origin() | nil,
           remote_offer: {pid(), String.t()} | nil,
-          reload_local?: boolean()
+          reload_local?: boolean(),
+          command_help_origin: MingaEditor.Agent.CommandHelp.origin() | nil
         }
   @enforce_keys [:context, :key, :origin]
-  @derive {Inspect, except: [:remote_offer]}
+  @derive {Inspect, except: [:remote_offer, :command_help_origin]}
   defstruct [
     :context,
     :key,
@@ -55,6 +56,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     :tool_call,
     :source,
     :remote_offer,
+    :command_help_origin,
     last_seen: 0,
     reload_local?: false
   ]
@@ -107,6 +109,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
       context: context(state),
       key: key,
       origin: origin(state),
+      command_help_origin: local_command_help_origin(state, key),
       tool_call: call,
       source: source
     })
@@ -135,9 +138,21 @@ defmodule MingaEditor.Agent.ConversationRestore do
       context: ctx,
       key: {id, nil},
       origin: origin(state),
+      command_help_origin: local_command_help_origin(state, {id, nil}),
       reload_local?: true
     })
   end
+
+  @spec local_command_help_origin(State.t(), reference_key()) ::
+          MingaEditor.Agent.CommandHelp.origin() | nil
+  defp local_command_help_origin(state, {id, nil}) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{command_help_origin: {_, _} = origin}} -> origin
+      _ -> nil
+    end
+  end
+
+  defp local_command_help_origin(_state, _key), do: nil
 
   @doc "Opens the exact offered remote registration without blocking the editor."
   @spec schedule_remote(State.t(), reference_key(), pid(), String.t(), non_neg_integer()) ::
@@ -616,7 +631,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     if accepts_identity?(state, intent.key) and current_attachment?(state, request, attach) do
       state =
         state
-        |> register(attach)
+        |> register(attach, command_help_origin(intent))
         |> ConversationWorkflow.open(id, arrival(attach))
         |> present_opened(attach, intent)
         |> maybe_publish_durability_warning(attach)
@@ -647,6 +662,11 @@ defmodule MingaEditor.Agent.ConversationRestore do
   end
 
   defp apply_open_result(state, outcome, _intent), do: {state, outcome}
+
+  @spec command_help_origin(t() | Remote.open_intent()) ::
+          MingaEditor.Agent.CommandHelp.origin() | nil
+  defp command_help_origin(%__MODULE__{command_help_origin: origin}), do: origin
+  defp command_help_origin(_remote_intent), do: nil
 
   @spec present_opened(State.t(), attachment(), t() | Remote.open_intent()) :: State.t()
   defp present_opened(state, {%Conversation{id: id}, _snapshot} = attachment, intent) do
@@ -727,10 +747,12 @@ defmodule MingaEditor.Agent.ConversationRestore do
     end
   end
 
-  @spec register(State.t(), attachment()) :: State.t()
+  @spec register(State.t(), attachment(), MingaEditor.Agent.CommandHelp.origin() | nil) ::
+          State.t()
   def register(
         state,
-        {%Conversation{id: id, session: session, remote_session: remote} = entry, result}
+        {%Conversation{id: id, session: session, remote_session: remote} = entry, result},
+        command_help_origin \\ nil
       ) do
     driver = entry.remote_driver
 
@@ -754,6 +776,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
     state
     |> Conversations.open(Conversation.in_project(entry, root))
+    |> MingaEditor.Agent.CommandHelp.detach(id)
     |> Conversations.update(id, fn current ->
       current = if is_nil(remote), do: Conversation.in_project(current, root), else: current
 
@@ -763,6 +786,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
       |> Conversation.set_remote_driver(driver)
       |> remember_remote_replay(result)
     end)
+    |> MingaEditor.Agent.CommandHelp.bind(id, command_help_origin)
     |> MingaEditor.Agent.TaskWorkflow.follow(session,
       session_id: id,
       title: title(result)

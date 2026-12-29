@@ -3,7 +3,18 @@ defmodule Minga.GitTest do
   use ExUnit.Case, async: true
 
   alias Minga.Git
+  alias Minga.Git.Change
   alias Minga.Git.Stub, as: GitStub
+
+  test "selected staging refuses a same-line index conflict rather than relocating to repeated text" do
+    base = "first\nrepeat\nseparator\nrepeat\nlast\n"
+    indexed = "first\nALREADY STAGED\nseparator\nrepeat\nlast\n"
+    revised = "first\nSELECTED\nseparator\nrepeat\nlast\n"
+    [selected] = Git.diff_lines(Change.lines(base), Change.lines(revised))
+
+    assert {:error, reason} = Change.stage_result(base, revised, selected, indexed)
+    assert reason =~ "index changed"
+  end
 
   describe "delegator with stub" do
     @describetag :tmp_dir

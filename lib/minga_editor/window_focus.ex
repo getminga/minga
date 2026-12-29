@@ -104,11 +104,11 @@ defmodule MingaEditor.WindowFocus do
     end
   end
 
-  defp commit_conversation_focus(state, {:agent_chat, id}, {kind, _}, _arrival)
-       when is_binary(id) and kind in [:buffer, :empty],
-       do: MingaEditor.Commands.Agent.scope_unfocus_input(state)
-
-  defp commit_conversation_focus(state, _previous, _target, _arrival), do: state
+  defp commit_conversation_focus(state, previous, target, _arrival) do
+    if SessionState.returning_from_conversation?(previous, target),
+      do: MingaEditor.Commands.Agent.scope_unfocus_input(state),
+      else: state
+  end
 
   @doc "Focuses a window only while it still presents the expected buffer."
   @spec focus_buffer_result(state(), Window.id(), pid()) :: focus_result()

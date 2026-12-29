@@ -32,7 +32,7 @@ defmodule MingaEditor.FileTree.Rows do
   @doc "Builds semantic rows from a pure file tree and explicit presentation inputs."
   @spec from_tree(FileTree.t(), options()) :: [Row.t()]
   def from_tree(%FileTree{} = tree, opts \\ []) do
-    entries = FileTree.visible_entries(tree)
+    entries = FileTree.cached_entries(tree)
     context = row_context(tree, opts)
     editing = position_creation(entries, context.editing)
     project_entries(entries, 0, nil, tree, %{context | editing: editing})
@@ -94,7 +94,7 @@ defmodule MingaEditor.FileTree.Rows do
   @spec naming_indent(FileTree.entry() | nil, String.t()) :: {non_neg_integer(), [boolean()]}
   defp naming_indent(%{path: parent, depth: depth, guides: guides, last_child?: last?}, parent)
        when depth < 255 do
-    {depth + 1, guides ++ [not last?]}
+    {depth + 1, Enum.concat(guides, [not last?])}
   end
 
   # At maximum wire depth the temporary field uses the parent's indentation.

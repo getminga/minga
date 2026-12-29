@@ -1967,5 +1967,54 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert [model: %MingaAgent.ModelSelection{}, provider_id: "native"] =
                MingaEditor.Commands.Launchpad.selected_model_opts(single_snapshot_state)
     end
+
+    test "home_summary/2 reads pre-captured readiness without calling credentials_reader" do
+      options = start_supervised!({Minga.Config.Options, name: nil}, id: :home_summary_pure_opts)
+
+      state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> then(fn st ->
+          %{
+            st
+            | interaction: %{st.interaction | options_server: options},
+              agent_connection: %{
+                st.agent_connection
+                | agent_provider_module: MingaAgent.Providers.Native,
+                  agent_provider_opts: [
+                    credential_opts: [
+                      env: %{},
+                      credentials_reader: fn _ -> raise "must not read credentials" end
+                    ],
+                    model_resolver_opts: [
+                      inference_routes: :"pure_home_routes_#{System.unique_integer([:positive])}",
+                      models: [],
+                      providers: []
+                    ]
+                  ]
+              }
+          }
+        end)
+
+      home =
+        Launchpad.new(place: :outside)
+        |> Map.put(:readiness_cache, %{
+          native?: false,
+          any_native?: false,
+          discovery_loading?: false,
+          choice: nil,
+          resolved_choice: nil,
+          send_ready?: false,
+          configured_provider: :auto,
+          configured_model: nil,
+          configured_resolution: :unconfigured,
+          provider_id: nil,
+          extension_lookup: nil,
+          route_statuses: :unavailable,
+          extension_ready?: false
+        })
+
+      assert {:none, "", ""} = Launchpad.home_summary(state, home)
+      assert {:none, "", ""} = Launchpad.home_summary(state, Launchpad.new(place: :outside))
+    end
   end
 end
