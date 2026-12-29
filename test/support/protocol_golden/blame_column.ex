@@ -2,10 +2,10 @@ defmodule Minga.Test.ProtocolGolden.BlameColumn do
   @moduledoc """
   Wire examples for the resident blame column in `docs/GUI_PROTOCOL.md`.
 
-  These are documented inbound fixtures: they describe the complete gutter
-  command without calling a production blame encoder. The snapshot deliberately
-  splits one logical splice across two sections. Its expected value contains one
-  ordered list of parts, as specified for repeatable gutter sections.
+  These documented inbound fixtures describe whole gutter commands without
+  calling a production blame encoder. The snapshot carries both splice parts
+  in one canonical `0x0F` section. The independent gutter reference covers
+  ordered parts across repeated sections.
   """
 
   alias Minga.Test.ProtocolGolden
@@ -14,6 +14,7 @@ defmodule Minga.Test.ProtocolGolden.BlameColumn do
   alias Minga.Test.ProtocolGolden.Wire
 
   @opcode "gui_gutter"
+  @pane_width 80
   @width 12
   @epoch 19
   @sequence 0x2_0000_002A
@@ -32,11 +33,11 @@ defmodule Minga.Test.ProtocolGolden.BlameColumn do
 
     [
       gutter("blame_snapshot", header(0, 0, 1, @offer, @sequence, 7, 2), [
-        [part(0, 0, 0, first)],
-        [part(0, 0, 1, last)]
+        part(0, 0, 0, first),
+        part(0, 0, 1, last)
       ]),
       gutter("blame_retain", header(1, 1, 1, @offer, @sequence, 7, 0), []),
-      gutter("blame_splice", header(2, 1, 2, @offer + 1, @sequence + 1, 8, 2), [splice_parts()]),
+      gutter("blame_splice", header(2, 1, 2, @offer + 1, @sequence + 1, 8, 2), splice_parts()),
       gutter("blame_source_advance", header(2, 2, 3, @offer + 2, @sequence + 2, 8, 0), []),
       gutter("blame_clear", nil, [])
     ]
@@ -83,7 +84,7 @@ defmodule Minga.Test.ProtocolGolden.BlameColumn do
   defp group(id, lines, role, flags, label),
     do: %{group_id: id, line_count: lines, role: role, flags: flags, label: label}
 
-  defp gutter(name, header, chunks) do
+  defp gutter(name, header, parts) do
     window =
       section("window", %{
         window_id: 3,
@@ -91,7 +92,7 @@ defmodule Minga.Test.ProtocolGolden.BlameColumn do
         content_col: 0,
         content_height: 24,
         is_active: 1,
-        content_width: 6 + if(header, do: @width, else: 0)
+        content_width: @pane_width
       })
 
     config =
@@ -103,23 +104,17 @@ defmodule Minga.Test.ProtocolGolden.BlameColumn do
       })
 
     entries = section("entries", [])
-    column = if header, do: [{"blame_column", section("blame_column", header)}], else: []
+    column = if header, do: [section("blame_column", header)], else: []
+    chunks = if parts == [], do: [], else: [section("blame_chunks", parts)]
 
-    parts =
-      case chunks do
-        [] -> []
-        _ -> [{"blame_chunks", Wire.concat(Enum.map(chunks, &section("blame_chunks", &1)))}]
-      end
-
-    count = 3 + length(column) + length(chunks)
-    fields = [{nil, Wire.u8(count)}, {"window", window}, {"config", config}, {"entries", entries}]
-    Messages.documented_inbound(@opcode, name, Wire.record(fields ++ column ++ parts))
+    Messages.documented_inbound(
+      @opcode,
+      name,
+      Wire.sections(16, [window, config, entries] ++ column ++ chunks)
+    )
   end
 
-  defp section(name, value) do
-    {id, _name, payload} = Schema.section_entry(@opcode, name, value)
-    Wire.section(id, 16, payload)
-  end
+  defp section(name, value), do: Schema.section_entry(@opcode, name, value)
 
   defp unit(name, decoder, value) do
     %{
