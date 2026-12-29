@@ -90,6 +90,15 @@ defmodule MingaEditor.Commands.DescribeKeyGuiTest do
              describe_keys(state, [{?], 0}, {?e, 0}])
   end
 
+  test "SPC h k renders Help for a text object jump" do
+    state = build_gui_state(:editor, :elixir)
+    result = describe_keys(state, [{?], 0}, {?f, 0}])
+    state = Commands.execute(state, result)
+
+    assert BufferProcess.content(state.workspace.buffers.help) =~
+             "Command:     {:goto_next_textobject, :function}"
+  end
+
   test "SPC h k still resolves :agent and :editor SPC m bindings with GUI leader trie" do
     agent_state = build_gui_state(:agent, :elixir)
 

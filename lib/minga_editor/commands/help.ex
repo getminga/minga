@@ -1140,11 +1140,11 @@ defmodule MingaEditor.Commands.Help do
 
   # ── Shared helpers ─────────────────────────────────────────────────────────
 
-  @spec format_describe_key(String.t(), atom(), String.t()) :: String.t()
+  @spec format_describe_key(String.t(), atom() | tuple(), String.t()) :: String.t()
   defp format_describe_key(key_str, command, description) do
     lines = [
       "Key:         #{key_str}",
-      "Command:     #{command}",
+      "Command:     #{format_command(command)}",
       "Description: #{description}",
       ""
     ]
