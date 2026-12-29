@@ -4040,11 +4040,18 @@ struct BackgroundExtensionInstallChromeTests {
             AgentInlineRun(text: "—baz"),
         ])
 
-        // Escaped delimiters stay literal; non-punctuation backslashes remain untouched.
+        // Escaped inline styling delimiters stay literal; backslashes outside styling syntax stay intact.
         #expect(AgentInlineCode.parse(#"\_both\_ and \*star\* and foo\_bar and \\_ok_ and \\\_no_ and C:\Users\name"#) == [
             AgentInlineRun(text: #"_both_ and *star* and foo_bar and \"#),
             AgentInlineRun(text: "ok", italic: true),
             AgentInlineRun(text: #" and \_no_ and C:\Users\name"#),
+        ])
+
+        // Literal regexes, UNC paths, and trailing backslashes are never corrupted by escaping rules.
+        #expect(AgentInlineCode.parse(#"Use the regex ^v1\.2$ and \\server\share and \\\\_ok_ and foo\\"#) == [
+            AgentInlineRun(text: #"Use the regex ^v1\.2$ and \\server\share and \\"#),
+            AgentInlineRun(text: "ok", italic: true),
+            AgentInlineRun(text: #" and foo\\"#),
         ])
 
         // Backslash-escaped backticks do not start code spans.

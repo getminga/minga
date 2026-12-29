@@ -144,12 +144,22 @@ enum AgentInlineCode {
                     let ch = chars[i]
 
                     if ch == "\\" {
-                        if i + 1 < chars.count && isASCIIPunctuation(chars[i + 1]) {
-                            plainBuffer.append(chars[i + 1])
-                            i += 2
+                        var slashEnd = i
+                        while slashEnd < chars.count && chars[slashEnd] == "\\" {
+                            slashEnd += 1
+                        }
+                        let slashCount = slashEnd - i
+                        if slashEnd < chars.count && isInlineDelimiter(chars[slashEnd]) {
+                            plainBuffer.append(contentsOf: repeatElement("\\", count: slashCount / 2))
+                            if slashCount.isMultiple(of: 2) {
+                                i = slashEnd
+                            } else {
+                                plainBuffer.append(chars[slashEnd])
+                                i = slashEnd + 1
+                            }
                         } else {
-                            plainBuffer.append(ch)
-                            i += 1
+                            plainBuffer.append(contentsOf: repeatElement("\\", count: slashCount))
+                            i = slashEnd
                         }
                         continue
                     }
@@ -539,6 +549,10 @@ enum AgentInlineCode {
             return (canOpen, canClose)
         }
         return (leftFlanking, rightFlanking)
+    }
+
+    private static func isInlineDelimiter(_ ch: Character) -> Bool {
+        ch == "_" || ch == "*" || ch == "`"
     }
 
     private static func isUnicodeWhitespace(_ ch: Character) -> Bool {
