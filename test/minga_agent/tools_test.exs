@@ -23,9 +23,29 @@ defmodule MingaAgent.ToolsTest do
     end
 
     test "raises on absolute paths outside root", %{tmp_dir: dir} do
-      assert_raise ArgumentError, ~r/escapes project root/, fn ->
-        Tools.resolve_and_validate_path!(dir, "/etc/passwd")
-      end
+      error =
+        assert_raise ArgumentError, fn ->
+          Tools.resolve_and_validate_path!(dir, "/etc/passwd")
+        end
+
+      display_root = Minga.UserPaths.collapse_home(Path.expand(dir))
+      assert error.message == "path escapes project root (#{display_root}): /etc/passwd"
+    end
+
+    test "identifies a scratch workspace when a path escapes a scratch root", %{tmp_dir: dir} do
+      id = "session-tools-test-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = MingaAgent.WorkingFolder.scratch(id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Tools.resolve_and_validate_path!(scratch_dir, dir)
+        end
+
+      display_root = Minga.UserPaths.collapse_home(scratch_dir)
+
+      assert error.message ==
+               "path escapes project root (scratch workspace #{display_root}): #{dir}"
     end
 
     test "allows paths with .. that stay within root", %{tmp_dir: dir} do

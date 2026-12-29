@@ -267,11 +267,103 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
     refute read_only_card?.(continued)
   end
 
+  test "active project in project_server roots a new session even when file_tree.project_root is nil",
+       %{outside: outside} do
+    project = Path.join(outside, "active-repo")
+    File.mkdir_p!(Path.join(project, ".git"))
+    project_server = start_project_server(project)
+    manager = recording_manager()
+
+    editor =
+      manager
+      |> state()
+      |> put_project_server(project_server)
+
+    assert editor.workspace.file_tree.project_root == nil
+
+    _opened = AgentCommands.new_agent_session(editor)
+
+    assert_receive {:start_requested, ^manager, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert Keyword.fetch!(provider_opts, :working_folder) == {:project, project}
+    assert Keyword.fetch!(provider_opts, :project_root) == project
+  end
+
+  test "browsing-only file tree does not hijack launch root when no project is active", %{
+    outside: outside
+  } do
+    browsed = Path.join(outside, "browsed")
+    File.mkdir_p!(Path.join(browsed, ".git"))
+    manager = recording_manager()
+
+    file_tree = %MingaEditor.State.FileTree{project_root: browsed, browsing_only?: true}
+
+    editor =
+      manager
+      |> state()
+      |> put_file_tree(file_tree)
+
+    _opened = AgentCommands.new_agent_session(editor)
+
+    assert_receive {:start_requested, ^manager, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert {:scratch, scratch_dir} = Keyword.fetch!(provider_opts, :working_folder)
+    assert String.starts_with?(scratch_dir, WorkingFolder.scratch_base_dir() <> "/")
+    on_exit(fn -> File.rm_rf(scratch_dir) end)
+  end
+
+  test "original_root project wins over a rerooted subfolder in file_tree.project_root", %{
+    outside: outside
+  } do
+    project = Path.join(outside, "repo")
+    subfolder = Path.join(project, "sub")
+    File.mkdir_p!(Path.join(project, ".git"))
+    File.mkdir_p!(subfolder)
+    manager = recording_manager()
+
+    file_tree = %MingaEditor.State.FileTree{
+      project_root: subfolder,
+      original_root: project,
+      browsing_only?: false
+    }
+
+    _opened =
+      manager
+      |> state()
+      |> put_file_tree(file_tree)
+      |> AgentCommands.new_agent_session()
+
+    assert_receive {:start_requested, ^manager, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert Keyword.fetch!(provider_opts, :working_folder) == {:project, project}
+    assert Keyword.fetch!(provider_opts, :project_root) == project
+  end
+
   defp state(manager) do
     state = TestHelpers.base_state(rendering: :disabled)
 
     connection = AgentConnection.new(Minga.Test.StubProvider)
     %{state | agent_connection: %{connection | session_manager: manager}}
+  end
+
+  defp put_project_server(state, server),
+    do: %{state | interaction: %{state.interaction | project_server: server}}
+
+  defp put_file_tree(state, file_tree),
+    do: %{state | workspace: SessionState.set_file_tree(state.workspace, file_tree)}
+
+  defp start_project_server(root_path) do
+    events =
+      start_supervised!(
+        {Registry, keys: :duplicate, name: :"events_#{System.unique_integer([:positive])}"}
+      )
+
+    project =
+      start_supervised!({Minga.Project, name: nil, subscribe: false, events_registry: events})
+
+    {:ok, root} = Minga.Project.Root.directory(root_path)
+    {:ok, _snapshot} = Minga.Project.activate(project, root)
+    project
   end
 
   # Makes `path` the file the person is in.

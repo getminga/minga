@@ -26,6 +26,7 @@ defmodule MingaEditor.Commands.AgentSession do
   alias MingaEditor.Remote.Operation
   alias Minga.Distribution.ConnectionManager
   @behaviour Operation
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations, Launchpad, Remote, Windows}
@@ -777,17 +778,34 @@ defmodule MingaEditor.Commands.AgentSession do
   @spec launch_working_folder(state(), String.t()) :: WorkingFolder.t()
   defp launch_working_folder(state, session_id) do
     tree = state.workspace.file_tree
+    file_candidate = WorkingFolder.for_file(source_path(state.workspace.windows))
 
-    candidate =
-      WorkingFolder.first_available([
-        WorkingFolder.at(tree.project_root),
-        WorkingFolder.folder(tree.original_root),
-        WorkingFolder.for_file(source_path(state.workspace.windows))
-      ])
+    candidates =
+      if tree.browsing_only? do
+        [WorkingFolder.at(project_server_root(state)), file_candidate]
+      else
+        [
+          WorkingFolder.at(SessionState.project_root(state.workspace)),
+          WorkingFolder.at(tree.project_root),
+          WorkingFolder.at(project_server_root(state)),
+          file_candidate
+        ]
+      end
+
+    candidate = WorkingFolder.first_available(candidates)
 
     if WorkingFolder.available?(candidate),
       do: candidate,
       else: WorkingFolder.scratch(session_id)
+  end
+
+  @spec project_server_root(state()) :: String.t() | nil
+  defp project_server_root(%EditorState{interaction: %{project_server: nil}}), do: nil
+
+  defp project_server_root(%EditorState{interaction: %{project_server: server}}) do
+    Minga.Project.root(server)
+  catch
+    :exit, _reason -> nil
   end
 
   @spec source_path(Windows.t()) :: String.t() | nil

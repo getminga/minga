@@ -322,7 +322,6 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           StructuredList.t()
   defp build(state, sidebar, focused?, now, saved_sessions, remote_sessions) do
     project_root = current_project_root(state)
-    project_name = project_basename(project_root)
     idx = index(state, sidebar, now, saved_sessions, remote_sessions)
     selected_key = resolve_selected_key(sidebar.selected_key, idx)
     selected_entry = selected_key && Map.get(idx.by_key, selected_key)
@@ -336,7 +335,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         true -> :ready
       end
 
-    title = if sidebar.project_scope == :all, do: "All projects", else: project_name
+    {title, subtitle} = header_titles(sidebar.project_scope, project_root)
     rows = Enum.map(idx.entries, &to_wire_row(&1, idx, selected_id, focused?))
     empty = build_empty(idx, sidebar)
     banner = peek_banner(state, sidebar, idx) || remote_banner(remote_sessions)
@@ -353,7 +352,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       selected_id: selected_id,
       current_id: current_id,
       title: title,
-      subtitle: "· Sessions",
+      subtitle: subtitle,
       controls: build_controls(sidebar, idx, selected_entry),
       banner: banner,
       empty: empty,
@@ -1627,10 +1626,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     {path, entry_proj, cross?, ro? or extra_ro?}
   end
 
+  @spec header_titles(SessionsSidebar.project_scope(), String.t()) :: {String.t(), String.t()}
+  defp header_titles(:all, _project_root), do: {"All projects", "· Sessions"}
+  defp header_titles(_scope, ""), do: {"Sessions", ""}
+  defp header_titles(_scope, root), do: {Path.basename(root), "· Sessions"}
+
   @spec current_project_root(EditorState.t()) :: String.t()
-  defp current_project_root(%EditorState{workspace: %{file_tree: %{project_root: root}}})
-       when is_binary(root),
-       do: root
+  defp current_project_root(%EditorState{workspace: %MingaEditor.Session.State{} = workspace}) do
+    MingaEditor.Session.State.project_root(workspace) || ""
+  end
 
   defp current_project_root(_state), do: ""
 

@@ -197,7 +197,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert list.placement == :sidebar
     assert list.instance_id == StructuredList.extension_sidebar_instance_id("sessions")
     assert list.offer > 0
-    assert list.subtitle == "· Sessions"
+    assert list.title == "Sessions"
+    assert list.subtitle == ""
 
     # Pressing SPC a l again closes and releases focus.
     _ = StoryboardSession.press(session(ctx), "SPC a l")
@@ -6267,5 +6268,131 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert closed.workspace.windows.map[restored_alpha_win].content == {:agent_chat, "sess-a"}
       assert closed.workspace.windows.active == right_win_id
     end
+  end
+
+  @tag :state_only
+  test "header shows Sessions without a fake minga project name when no project is active" do
+    now = System.os_time(:millisecond)
+
+    no_project =
+      MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], remote_sessions: [])
+
+    list = SessionsSidebarBuilder.build_for_editor(no_project, true, now: now)
+    assert list.title == "Sessions"
+    assert list.subtitle == ""
+
+    browsing_only =
+      no_project
+      |> Map.update!(:workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: "/work/some-dir",
+          browsing_only?: true
+        })
+      end)
+
+    browsing_list = SessionsSidebarBuilder.build_for_editor(browsing_only, true, now: now)
+    assert browsing_list.title == "Sessions"
+    assert browsing_list.subtitle == ""
+
+    with_project =
+      no_project
+      |> Map.update!(:workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: "/work/my-app"
+        })
+      end)
+
+    project_list = SessionsSidebarBuilder.build_for_editor(with_project, true, now: now)
+    assert project_list.title == "my-app"
+    assert project_list.subtitle == "· Sessions"
+  end
+
+  @tag :state_only
+  @tag :tmp_dir
+  test "clicking new_session while peeking a scratch or other-project chat clears peek state and roots in active project",
+       %{tmp_dir: tmp_dir} do
+    now = System.os_time(:millisecond)
+    active_project = Path.join(tmp_dir, "active-project")
+    other_project = Path.join(tmp_dir, "other-project")
+    File.mkdir_p!(Path.join(active_project, ".git"))
+    File.mkdir_p!(Path.join(other_project, ".git"))
+    {:ok, active_canonical} = Minga.Project.Root.canonical_path(active_project)
+    {:ok, other_canonical} = Minga.Project.Root.canonical_path(other_project)
+
+    test_pid = self()
+
+    manager =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", _from, {:start_session, opts}} ->
+            send(test_pid, {:start_requested, opts})
+            receive(do: (:never -> :ok))
+        end
+      end)
+
+    ephemeral_ui = MingaEditor.Agent.UIState.new()
+
+    ephemeral_conv =
+      MingaEditor.State.Conversation.new("peek-other", ephemeral_ui)
+      |> MingaEditor.State.Conversation.pin_launch_folder(
+        MingaAgent.WorkingFolder.pin_launch(MingaAgent.WorkingFolder.at(other_canonical))
+      )
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+    connection = MingaEditor.State.AgentConnection.new(Minga.Test.StubProvider)
+
+    state0 =
+      %{base | agent_connection: %{connection | session_manager: manager}}
+      |> Map.update!(:workspace, fn ws ->
+        MingaEditor.Session.State.set_file_tree(ws, %MingaEditor.State.FileTree{
+          project_root: active_canonical,
+          original_root: active_canonical,
+          browsing_only?: false
+        })
+      end)
+      |> MingaEditor.State.Conversations.open(ephemeral_conv)
+      |> MingaEditor.State.Conversations.remember("peek-other")
+      |> MingaEditor.State.Conversations.open_in_split("peek-other")
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], remote_sessions: [])
+
+    state_peeking =
+      update_in(state0.shell_runtime.state, fn shell ->
+        sidebar =
+          shell
+          |> TraditionalState.sessions_sidebar()
+          |> SessionsSidebar.record_ephemeral_peek("peek-other")
+          |> SessionsSidebar.set_peeking(
+            "session:peek-other",
+            Path.basename(other_canonical),
+            "peek-other"
+          )
+
+        TraditionalState.put_sessions_sidebar(shell, sidebar)
+      end)
+
+    list = SessionsSidebarBuilder.build_for_editor(state_peeking, true, now: now)
+
+    started =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state_peeking,
+        list.offer,
+        "new_session",
+        0,
+        now: now,
+        saved_sessions: [],
+        remote_sessions: []
+      )
+
+    assert_receive {:start_requested, opts}
+    provider_opts = Keyword.fetch!(opts, :provider_opts)
+    assert Keyword.fetch!(provider_opts, :working_folder) == {:project, active_canonical}
+    assert Keyword.fetch!(provider_opts, :project_root) == active_canonical
+
+    assert :error = MingaEditor.State.Conversations.fetch(started, "peek-other")
+    sidebar_after = SessionsSidebarWorkflow.state(started)
+    assert MapSet.size(sidebar_after.ephemeral_peeks) == 0
+    assert sidebar_after.origin == nil
+    assert sidebar_after.peeking_key == nil
   end
 end
