@@ -366,6 +366,19 @@ Users can find your sidebar with `SPC o s` or **Open → Sidebars**, even when i
 
 Sidebar ids are globally stable strings. Duplicate ids from different sources are rejected, and source cleanup removes only sidebars owned by the stopped extension.
 
+Select a replacement by ID from trusted config with `MingaEditor.Extension.Sidebar.replace("sessions", "my_sidebar")`. You can select it before an installed extension starts. Launches use the default until the provider registers its sidebar and action handler. Sessions is the first built-in slot to support replacement. Use `nil` as the second argument to restore the default, or remove the selection and reload config. The replacement publishes rows under its own ID. Actions on a displayed row stay tied to that sidebar's current offer.
+
+The replacement receives `"activate"`, `"toggle"`, and targeted `"reveal"` actions through its normal handler. A notification reveal includes `item_id` and `origin: :notification`. Return `:unhandled` before changing state to delegate a logical action to the stock implementation. For approval review, put the exact approval offer in the row control's `value`. The handler receives it as `context.control_value` from the displayed row. Changing the value rotates the sidebar's offer, and Minga's review workflow checks that the approval offer is still current.
+
+Use `advise` with `{:sidebar, id, action}` to change a single named action. The three-argument around callback receives the continuation, editor state, and action context. It can call the same implementation Minga selected.
+
+```elixir
+advise :around, {:sidebar, "sessions", "view_diff"}, fn review, editor, context ->
+  Minga.Log.info(:editor, "Opening the approval review for #{context.item_id}")
+  review.(editor)
+end
+```
+
 ---
 
 ## Commands

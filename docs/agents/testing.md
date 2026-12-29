@@ -2,6 +2,8 @@
 
 How Minga tests are written, layered, and synchronized. `AGENTS.md` keeps the short version; read this before adding or restructuring tests.
 
+For buffer safety, process recovery and wire compatibility, the [core verification matrix](verification.md) maps each guarantee to its proofs and executable checks.
+
 ## Elixir Testing
 
 - Test files mirror `lib/` structure: `lib/minga/buffer/document.ex` → `test/minga/buffer/document_test.exs`

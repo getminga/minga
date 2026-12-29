@@ -167,8 +167,12 @@ defmodule MingaEditor.MCP.Commands do
       %{
         "name" => "picker_accept",
         "description" =>
-          "Activate a choice in the open model, thinking level or agent switcher picker, by index or exact label.",
-        "arguments" => %{"index" => "integer, optional", "label" => "string, optional"}
+          "Activate a choice in an eligible picker or Sessions by index or exact label. A Sessions replacement requires the displayed offer and index.",
+        "arguments" => %{
+          "index" => "integer, optional",
+          "label" => "string, optional",
+          "offer" => "integer, required with a Sessions replacement index"
+        }
       },
       %{
         "name" => "picker_close",
@@ -218,6 +222,11 @@ defmodule MingaEditor.MCP.Commands do
   defp validate_args("agent_set_thinking", %{"level" => level} = args)
        when is_map_key(@thinking_levels, level) and map_size(args) == 1,
        do: ok("agent_set_thinking", %{level: level})
+
+  defp validate_args("picker_accept", %{"index" => index, "offer" => offer} = args)
+       when is_integer(index) and index >= 0 and is_integer(offer) and offer > 0 and
+              map_size(args) == 2,
+       do: ok("picker_accept", %{index: index, label: nil, offer: offer})
 
   defp validate_args("picker_accept", %{"index" => index} = args)
        when is_integer(index) and index >= 0 and map_size(args) == 1,
@@ -411,6 +420,9 @@ defmodule MingaEditor.MCP.Commands do
           do: accept_sidebar_choice(state, args),
           else: {:error, :not_available}
 
+      _open when is_map_key(args, :offer) ->
+        {:error, :not_available}
+
       _open ->
         with {:ok, source, offer} <- accepting_offer(state),
              {:ok, activation_id, item} <- find_choice(ActivationOffer.offered_items(offer), args),
@@ -426,19 +438,34 @@ defmodule MingaEditor.MCP.Commands do
 
   @spec sessions_sidebar_accepting?(EditorState.t()) :: boolean()
   defp sessions_sidebar_accepting?(state) do
-    SessionsSidebarWorkflow.focused?(state) and is_nil(ActMenuWorkflow.current(state))
+    SessionsSidebarWorkflow.control_focused?(state) and is_nil(ActMenuWorkflow.current(state))
   end
 
   @spec accept_sidebar_choice(EditorState.t(), map()) ::
           {:ok, EditorState.t()} | {:error, refusal()}
   defp accept_sidebar_choice(state, args) do
-    candidates = SessionsSidebarWorkflow.selectable_sessions(state)
+    {offer, candidates} = SessionsSidebarWorkflow.control_session_choices(state)
 
-    with {:ok, entry} <- find_sidebar_choice(candidates, args),
+    with {:ok, entry} <- find_offered_sidebar_choice(candidates, args, offer),
          :ok <- allowed_sidebar_choice(entry) do
-      {:ok, SessionsSidebarWorkflow.commit_entry(state, entry)}
+      {:ok, SessionsSidebarWorkflow.accept_session(state, entry, offer)}
     end
   end
+
+  @spec find_offered_sidebar_choice([map()], map(), pos_integer() | nil) ::
+          {:ok, map()} | {:error, :choice_not_found | :not_available}
+  defp find_offered_sidebar_choice(candidates, %{index: index, offer: offer}, offer)
+       when is_integer(offer) do
+    case Enum.find(candidates, &(&1.row_id == index + 1)) do
+      %{} = entry -> {:ok, entry}
+      nil -> {:error, :choice_not_found}
+    end
+  end
+
+  defp find_offered_sidebar_choice(candidates, args, nil) when not is_map_key(args, :offer),
+    do: find_sidebar_choice(candidates, args)
+
+  defp find_offered_sidebar_choice(_candidates, _args, _offer), do: {:error, :not_available}
 
   @spec find_sidebar_choice([map()], map()) :: {:ok, map()} | {:error, :choice_not_found}
   defp find_sidebar_choice(candidates, %{index: index}) when is_integer(index) do

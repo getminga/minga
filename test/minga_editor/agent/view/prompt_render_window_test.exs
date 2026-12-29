@@ -194,16 +194,25 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
       end
     end
 
-    test "renders collapsed paste placeholders as prompt pill rows" do
+    test "renders collapsed paste placeholders as :paste inline object rows with fold-summary colors" do
       ctx =
         prompt_ctx("before\n\0PASTE:0\nafter",
           pasted_blocks: [%{text: "one\ntwo\nthree", expanded: false}]
         )
 
       model = PromptRenderWindow.build(ctx, 40, {0, 0, 40, 3})
+      colors = Theme.fold_summary_colors(ctx.theme)
 
       assert Enum.map(model.rows, & &1.text) == ["before", "󰆏 [pasted 3 lines]", "after"]
-      assert hd(Enum.at(model.rows, 1).spans).bg != hd(hd(model.rows).spans).bg
+      paste_row = Enum.at(model.rows, 1)
+
+      assert [%{kind: :paste, start_col: 0, end_col: 18, label: "󰆏 [pasted 3 lines]"}] =
+               paste_row.inline_objects
+
+      assert [%{bg: bg, fg: fg}] = paste_row.spans
+      assert bg == colors.capsule_bg
+      assert fg == colors.capsule_fg
+      assert bg != hd(hd(model.rows).spans).bg
     end
 
     test "typed text sits on the editor background even when the theme's agent input colour differs" do
@@ -220,16 +229,18 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
 
       model = PromptRenderWindow.build(ctx, 40, {0, 0, 40, 3})
       [text_row, pill_row, command_row] = model.rows
+      colors = Theme.fold_summary_colors(theme)
 
       for row <- [text_row, command_row], span <- row.spans do
         assert span.bg == theme.editor.bg
       end
 
-      # The paste pill stays a lighter band, derived from the editor background.
+      # The paste capsule uses the fold-summary tint derived from the editor background.
       [pill_span | _] = pill_row.spans
+      assert pill_span.bg == colors.capsule_bg
+      assert pill_span.fg == colors.capsule_fg
       assert pill_span.bg != theme.editor.bg
       assert pill_span.bg != theme.agent.input_bg
-      assert Bitwise.band(pill_span.bg, 0xFF) >= Bitwise.band(theme.editor.bg, 0xFF)
     end
 
     test "tints valid slash commands and file mentions" do

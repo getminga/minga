@@ -17,7 +17,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
   @typedoc "Action handler invoked through the editor action pipeline."
   @type action_handler ::
           (MingaEditor.State.t(), String.t(), map() ->
-             MingaEditor.State.t() | {:schedule, MingaEditor.State.t(), term()})
+             MingaEditor.State.t() | :unhandled | {:schedule, MingaEditor.State.t(), term()})
           | {module(), atom()}
           | {module(), atom(), [term()]}
           | nil

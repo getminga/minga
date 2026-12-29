@@ -8,6 +8,7 @@ defmodule MingaAgent.ImageInput do
   """
 
   @max_bytes 5 * 1024 * 1024
+  @max_label_bytes 255
   # The native reader exits independently after three seconds.
   @read_timeout_ms 3_250
 
@@ -74,6 +75,91 @@ defmodule MingaAgent.ImageInput do
   @doc "Captures a dropped image through a bounded, isolated native reader."
   @spec capture_snapshot(String.t()) :: {:ok, image()} | {:error, refusal()}
   def capture_snapshot(path) when is_binary(path), do: read_image(path, &read_bytes/1)
+
+  @doc """
+  Checks raw image bytes dropped from another application without touching the filesystem.
+
+  Enforces the 5 MB limit first, then validates the magic bytes against PNG, JPEG, GIF, or WebP. The media type always comes from the bytes rather than the advisory `:media_type` option.
+  """
+  @spec from_bytes(binary(), keyword()) :: {:ok, image()} | {:error, refusal()}
+  def from_bytes(bytes, opts \\ []) when is_binary(bytes) and is_list(opts) do
+    suggested_name = Keyword.get(opts, :suggested_name, "")
+
+    if byte_size(bytes) > @max_bytes do
+      {:error, {:too_large, byte_size(bytes)}}
+    else
+      with {:ok, media_type} <- sniffed(bytes) do
+        {:ok,
+         %{
+           path: resolved_name(suggested_name, media_type),
+           bytes: bytes,
+           media_type: media_type,
+           byte_size: byte_size(bytes),
+           sha256: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+         }}
+      end
+    end
+  end
+
+  @spec resolved_name(String.t(), String.t()) :: String.t()
+  defp resolved_name(suggested_name, media_type) do
+    case clean_suggested_name(suggested_name) do
+      "" -> default_filename(media_type)
+      cleaned -> cleaned
+    end
+  end
+
+  @doc "Returns the default filename for a supported image media type, or `\"image\"` when unrecognized."
+  @spec default_filename(String.t() | nil) :: String.t()
+  def default_filename("image/png"), do: "image.png"
+  def default_filename("image/jpeg"), do: "image.jpg"
+  def default_filename("image/jpg"), do: "image.jpg"
+  def default_filename("image/gif"), do: "image.gif"
+  def default_filename("image/webp"), do: "image.webp"
+  def default_filename(_other), do: "image"
+
+  @doc """
+  Resolves the display filename for raw dropped image bytes.
+
+  Uses the cleaned basename of `suggested_name` when non-empty; otherwise derives `"image.<ext>"` from the sniffed magic bytes, falling back to the advisory `media_type` and finally `"image"`.
+  """
+  @spec raw_display_name(String.t(), String.t(), binary()) :: String.t()
+  def raw_display_name(suggested_name, advisory_media_type, bytes)
+      when is_binary(suggested_name) and is_binary(advisory_media_type) and is_binary(bytes) do
+    case clean_suggested_name(suggested_name) do
+      "" ->
+        case sniff(bytes) do
+          {:ok, sniffed_type} ->
+            default_filename(sniffed_type)
+
+          :unknown ->
+            advisory_media_type
+            |> String.trim()
+            |> String.downcase()
+            |> default_filename()
+        end
+
+      name ->
+        name
+    end
+  end
+
+  @doc """
+  Formats the `*Messages*` provenance name for raw dropped image data.
+
+  Uses `"<name> from <App>"` when `source_label` is non-empty, or `"<name> (dropped image data)"` when absent.
+  """
+  @spec raw_provenance_name(String.t(), String.t()) :: String.t()
+  def raw_provenance_name(display_name, source_label)
+      when is_binary(display_name) and is_binary(source_label) do
+    case source_label
+         |> strip_control_chars()
+         |> truncate_utf8_bytes(@max_label_bytes)
+         |> String.trim_trailing() do
+      "" -> "#{display_name} (dropped image data)"
+      label -> "#{display_name} from #{label}"
+    end
+  end
 
   @spec read_image(String.t(), (String.t() -> {:ok, binary()} | {:error, refusal()})) ::
           {:ok, image()} | {:error, refusal()}
@@ -143,6 +229,45 @@ defmodule MingaAgent.ImageInput do
       _other ->
         :not_paths
     end
+  end
+
+  @spec clean_suggested_name(String.t()) :: String.t()
+  defp clean_suggested_name(name) do
+    segment =
+      name
+      |> strip_control_chars()
+      |> String.replace("\\", "/")
+      |> Path.basename()
+      |> String.trim()
+      |> truncate_utf8_bytes(@max_label_bytes)
+      |> String.trim_trailing()
+
+    if segment in ["", ".", "..", "/"], do: "", else: segment
+  end
+
+  @spec strip_control_chars(String.t()) :: String.t()
+  defp strip_control_chars(text) do
+    text
+    |> String.replace(~r/[\x00-\x1F\x7F]/u, "")
+    |> String.trim()
+  end
+
+  @spec truncate_utf8_bytes(String.t(), non_neg_integer()) :: String.t()
+  defp truncate_utf8_bytes(text, max_bytes) when byte_size(text) <= max_bytes, do: text
+
+  defp truncate_utf8_bytes(text, max_bytes) do
+    text
+    |> String.graphemes()
+    |> Enum.reduce_while({[], 0}, fn grapheme, {acc, bytes} ->
+      next_bytes = bytes + byte_size(grapheme)
+
+      if next_bytes <= max_bytes,
+        do: {:cont, {[grapheme | acc], next_bytes}},
+        else: {:halt, {acc, bytes}}
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
   end
 
   @spec extension(String.t()) :: String.t()

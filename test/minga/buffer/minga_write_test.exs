@@ -821,7 +821,7 @@ defmodule Minga.Buffer.MingaWriteTest do
         assert :not_claimed = EffectAdmission.seal(fallback_admission)
       after
         CancellationGate.end_reject_save(token)
-        CancellationGate.retire_session(self(), task_id, {task_id, "req-1"})
+        CancellationGate.retire_session(self())
       end
     end
 

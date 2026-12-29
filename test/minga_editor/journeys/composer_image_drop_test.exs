@@ -200,6 +200,176 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     end
   end
 
+  describe "dropping raw image data" do
+    @tag :rendered
+    test "on the composer with a source app, attaches at the drop point and logs provenance", %{
+      editor_ctx: ctx
+    } do
+      send_keys_sync(ctx, "hello world")
+      before = focus(ctx)
+      model = install_composer_reader(ctx, 42)
+
+      drop_data(ctx, 21, composer_position(model, "hello world", 5), %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "Firefox",
+        data: @png
+      })
+
+      await_markers(ctx, 1)
+
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(id) <> " world"
+      assert {:ok, %{number: 1, name: "image.png"}} = DraftImages.fetch(draft_images(ctx), id)
+      assert focus(ctx) == before
+      assert drop_results(ctx) == [{21, :attached, "Attached image.png as Image 1"}]
+      assert_logged(:info, "Attached image.png from Firefox as Image 1 · PNG · 14 bytes")
+
+      send_keys_sync(ctx, "<Esc>u")
+      assert prompt(ctx) == "hello world"
+    end
+
+    test "on the transcript without a source app, names dropped image data in Messages", %{
+      editor_ctx: ctx
+    } do
+      send_keys_sync(ctx, "ab<Esc>")
+      before = focus(ctx)
+      assert before.mode == :normal
+
+      drop_data(ctx, 22, :transcript, %{
+        media_type: "",
+        suggested_name: "diagram.png",
+        source_label: "",
+        data: @png
+      })
+
+      await_markers(ctx, 1)
+
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "a" <> DraftImages.marker(id) <> " b"
+      assert {:ok, %{number: 1, name: "diagram.png"}} = DraftImages.fetch(draft_images(ctx), id)
+      assert focus(ctx) == before
+      assert drop_results(ctx) == [{22, :attached, "Attached diagram.png as Image 1"}]
+
+      assert_logged(
+        :info,
+        "Attached diagram.png (dropped image data) as Image 1 · PNG · 14 bytes"
+      )
+
+      assert minibuffer(ctx) =~ "Attached diagram.png as Image 1"
+    end
+
+    test "refuses raw image data over 5 MB with provenance in Messages", %{editor_ctx: ctx} do
+      oversized_7_2 = @png <> :binary.copy(<<0>>, round(7.2 * 1024 * 1024) - byte_size(@png))
+
+      drop_data(ctx, 23, :transcript, %{
+        media_type: "image/png",
+        suggested_name: "big.png",
+        source_label: "Firefox",
+        data: oversized_7_2
+      })
+
+      assert_logged(:warning, "Not attached: big.png from Firefox is 7.2 MB, the limit is 5 MB")
+
+      wait_until(ctx, fn _state ->
+        {23, :refused, "Not attached: big.png is 7.2 MB, the limit is 5 MB"} in drop_results(ctx)
+      end)
+
+      assert DraftImages.empty?(draft_images(ctx))
+      assert minibuffer(ctx) == "Not attached: big.png is 7.2 MB, the limit is 5 MB"
+
+      just_over =
+        @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes() - byte_size(@png) + 1)
+
+      drop_data(ctx, 24, :transcript, %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "",
+        data: just_over
+      })
+
+      assert_logged(
+        :warning,
+        "Not attached: image.png (dropped image data) is 5.1 MB, the limit is 5 MB"
+      )
+
+      wait_until(ctx, fn _state ->
+        {24, :refused, "Not attached: image.png is 5.1 MB, the limit is 5 MB"} in drop_results(
+          ctx
+        )
+      end)
+
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "refuses unsupported magic bytes with and without source_label", %{editor_ctx: ctx} do
+      drop_data(ctx, 25, :transcript, %{
+        media_type: "image/bmp",
+        suggested_name: "notes.bmp",
+        source_label: "Firefox",
+        data: "BM...."
+      })
+
+      assert_logged(
+        :warning,
+        "Not attached: notes.bmp from Firefox isn't a PNG, JPEG, GIF or WebP image"
+      )
+
+      wait_until(ctx, fn _state ->
+        {25, :refused, "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"} in drop_results(
+          ctx
+        )
+      end)
+
+      drop_data(ctx, 26, :transcript, %{
+        media_type: "image/bmp",
+        suggested_name: "notes.bmp",
+        source_label: "",
+        data: "BM...."
+      })
+
+      assert_logged(
+        :warning,
+        "Not attached: notes.bmp (dropped image data) isn't a PNG, JPEG, GIF or WebP image"
+      )
+
+      wait_until(ctx, fn _state ->
+        {26, :refused, "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"} in drop_results(
+          ctx
+        )
+      end)
+
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "refuses raw image data dropped onto a non-composer editor pane", %{editor_ctx: ctx} do
+      before_buffers = editor_state(ctx).workspace.buffers.list
+
+      pane_target =
+        {:text, %{window_id: 1, presentation_id: 1, row_index: 0, row_id: 1, utf16_offset: 0}}
+
+      drop_data(ctx, 27, pane_target, %{
+        media_type: "image/png",
+        suggested_name: "shot.png",
+        source_label: "Firefox",
+        data: @png
+      })
+
+      assert_logged(
+        :warning,
+        "Not attached: shot.png from Firefox, because dropped image data can only be attached to an agent conversation"
+      )
+
+      assert drop_results(ctx) == [
+               {27, :refused,
+                "Not attached: shot.png, because dropped image data can only be attached to an agent conversation"}
+             ]
+
+      assert editor_state(ctx).workspace.buffers.list == before_buffers
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+  end
+
   describe "a marker's capsule" do
     setup %{editor_ctx: ctx, dir: dir} do
       send_keys_sync(ctx, "ab cd")
@@ -293,6 +463,12 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
   defp drop(%{editor: editor} = ctx, id, target, paths) do
     send(editor, {:minga_input, {:gui_action, {:drop_files, id, target, paths}}})
+    _ = editor_state(ctx)
+    :ok
+  end
+
+  defp drop_data(%{editor: editor} = ctx, id, target, image_data) do
+    send(editor, {:minga_input, {:gui_action, {:drop_image_data, id, target, image_data}}})
     _ = editor_state(ctx)
     :ok
   end

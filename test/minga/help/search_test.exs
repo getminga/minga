@@ -1,6 +1,7 @@
 defmodule Minga.Help.SearchTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Help.Lookup
   alias Minga.Help.Reference
   alias Minga.Help.Reference.Builder
   alias Minga.Help.Search
@@ -115,6 +116,27 @@ defmodule Minga.Help.SearchTest do
     assert {:unsupported,
             "Config command findings can point to locations in the one buffer the command read."} =
              Search.query(reference, "Publish Quickfix results across files from config", 3)
+  end
+
+  test "UI authoring help finds sidebar advice and replacement" do
+    advice = "Minga.Config.advise/3"
+
+    for query <- [
+          "Override the built-in Sessions sidebar",
+          "Customize how the sidebar session list looks",
+          "Override a built-in command"
+        ] do
+      assert {:ok, %{"status" => "matches", "text" => matches}} =
+               Lookup.call(%{"query" => query}, :host)
+
+      assert matches =~ advice
+    end
+
+    assert {:ok, %{"status" => "entry", "text" => guidance}} =
+             Lookup.call(%{"query" => advice}, :host)
+
+    assert guidance =~ ~s({:sidebar, "sessions", "view_diff"})
+    assert guidance =~ "MingaEditor.Extension.Sidebar.replace"
   end
 
   test "independent questions rank their targets in the first three and ahead of their rivals", %{

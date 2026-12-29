@@ -2,9 +2,7 @@ defmodule Minga.Parser.Protocol do
   @moduledoc """
   Binary protocol encoding/decoding for the tree-sitter parser Port.
 
-  The parser Port (minga-parser) speaks the same wire format as the
-  frontend Port (the Go/Bubble Tea renderer and native GUI clients). This
-  module owns the parser-specific opcodes and encode/decode functions.
+  The Rust parser Port (minga-parser) uses the same framing as the native frontends. This module owns the parser-specific opcodes and encode/decode functions.
   `MingaEditor.Frontend.Protocol` delegates parser functions here so existing
   Layer 2 callers work unchanged.
 
@@ -65,9 +63,43 @@ defmodule Minga.Parser.Protocol do
           {start_row :: non_neg_integer(), start_col :: non_neg_integer(),
            end_row :: non_neg_integer(), end_col :: non_neg_integer()}
 
+  @typedoc "Replies also accepted by the frontend decoder (0x30..0x3E and 0x60)."
+  @type shared_event ::
+          {:highlight_names, buffer_id :: non_neg_integer(), [String.t()]}
+          | {:grammar_loaded, boolean(), String.t()}
+          | {:language_at_response, request_id :: non_neg_integer(), String.t()}
+          | {:injection_ranges, buffer_id :: non_neg_integer(), [InjectionRange.t()]}
+          | {:fold_ranges, buffer_id :: non_neg_integer(), version :: non_neg_integer(),
+             [{non_neg_integer(), non_neg_integer()}]}
+          | {:indent_result, request_id :: non_neg_integer(), line :: non_neg_integer(),
+             integer()}
+          | {:indent_unavailable, request_id :: non_neg_integer()}
+          | {:textobject_result, request_id :: non_neg_integer(), ancestor_range() | nil}
+          | {:textobject_target_result, request_id :: non_neg_integer(),
+             {non_neg_integer(), non_neg_integer()} | nil}
+          | {:conceal_spans, buffer_id :: non_neg_integer(), version :: non_neg_integer(),
+             [conceal_span()]}
+          | {:request_reparse, buffer_id :: non_neg_integer()}
+          | {:match_item_result, request_id :: non_neg_integer(),
+             {non_neg_integer(), non_neg_integer()} | nil}
+          | {:node_info, request_id :: non_neg_integer(), StructuralNavResult.t() | nil}
+          | {:document_symbols_result, request_id :: non_neg_integer(), [Symbol.t()]}
+          | {:log_message, level :: String.t(), text :: String.t()}
+
+  @typedoc "Successful parser replies, including terminal replies that settle outstanding work."
+  @type event ::
+          shared_event()
+          | {:highlight_line_spans, buffer_id :: non_neg_integer(), version :: non_neg_integer(),
+             LineSpans.lines()}
+          | {:parse_complete, buffer_id :: non_neg_integer(), version :: non_neg_integer()}
+          | {:budget_exceeded, :parse | :request, buffer_id :: non_neg_integer(),
+             non_neg_integer()}
+          | {:ancestor_chain_result, request_id :: non_neg_integer(),
+             [ancestor_range()] | :unavailable}
+
   @typedoc "A parser event, including the request ID of a malformed ancestor-chain result when present."
   @type decoded_event ::
-          {:ok, term()}
+          {:ok, event()}
           | :unknown
           | {:error, :malformed | {:malformed_ancestor_chain, non_neg_integer()}}
 

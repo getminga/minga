@@ -603,6 +603,38 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     allow_row = Enum.find(list.rows, &(&1.title == "Allow me"))
     deny_row = Enum.find(list.rows, &(&1.title == "Deny me"))
 
+    advice = __MODULE__.ApprovalKeyAdvice
+    start_supervised!({Minga.Config.Advice, name: advice})
+    state = %{state | interaction: %{state.interaction | advice_table: advice}}
+
+    assert :ok =
+             Minga.Config.Advice.register(
+               advice,
+               :before,
+               {:sidebar, "sessions", "approve_once"},
+               fn current ->
+                 shell = Runtime.state(current.shell_runtime)
+
+                 selected =
+                   current
+                   |> SessionsSidebarWorkflow.state()
+                   |> SessionsSidebar.select("session:t-deny")
+
+                 shell = TraditionalState.put_sessions_sidebar(shell, selected)
+
+                 %{
+                   current
+                   | shell_runtime:
+                       Runtime.install_traditional_state(current.shell_runtime, shell)
+                 }
+               end
+             )
+
+    changed = SessionsSidebarWorkflow.run(state, :sessions_approve, now: now, saved_sessions: [])
+    assert SessionsSidebarWorkflow.state(changed).selected_key == "session:t-deny"
+    refute_received {:approval_decision, _target, _decision}
+    Minga.Config.Advice.reset(advice)
+
     _ =
       SessionsSidebarWorkflow.handle_surface_action(
         state,
@@ -889,6 +921,150 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
     assert Enum.map(list.rows, & &1.title) == ["Task with shell job"]
+  end
+
+  @tag :state_only
+  test "notification and exact approval links reach the selected sidebar through action advice" do
+    alias Minga.Config.Advice
+    alias MingaEditor.Handlers.GuiActionHandler
+    alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
+
+    advice_table = __MODULE__.SidebarAdviceFixture
+    start_supervised!({Advice, name: advice_table})
+
+    state = sidebar_state()
+    state = %{state | interaction: %{state.interaction | advice_table: advice_table}}
+    table = Sidebar.table_for(state)
+    parent = self()
+    pid = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    approval = fake_approval(pid, "mix test")
+    alert = <<42::128>>
+    now = System.os_time(:millisecond)
+
+    task = %Entry{
+      pid: pid,
+      seq: 1,
+      task_id: "needs-review",
+      title: "Needs review",
+      started_at: now,
+      changed_at: now,
+      status: :tool_executing,
+      approval: approval,
+      alert: {:posted, alert}
+    }
+
+    stock =
+      state
+      |> put_fake_entry(pid, task)
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+    stock_list =
+      SessionsSidebarBuilder.build_for_editor(stock, true, now: now, saved_sessions: [])
+
+    stock_row = Enum.find(stock_list.rows, &(&1.title == task.title))
+
+    for action <- ["reveal", "view_diff"] do
+      assert :ok =
+               Advice.register(advice_table, :around, {:sidebar, "sessions", action}, fn next,
+                                                                                         editor,
+                                                                                         context ->
+                 send(parent, {:advised, action, context.item_id})
+                 next.(editor)
+               end)
+    end
+
+    publish = fn editor ->
+      pending = MingaEditor.Agent.Tasks.approval(editor.agent_connection.tasks, pid)
+
+      :ok =
+        Sidebar.publish_snapshot(table, :config, "project_sessions", %{
+          rows: [
+            %{
+              id: "session:needs-review",
+              text: task.title,
+              actions: [
+                %{
+                  label: "Review",
+                  action_id: "view_diff",
+                  value: Integer.to_string(pending.offer)
+                }
+              ]
+            }
+          ]
+        })
+
+      editor
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "project_sessions",
+               display_name: "Project Sessions",
+               action_handler: fn
+                 editor, "reveal", %{item_id: "session:needs-review", origin: :notification} ->
+                   :ok = Sidebar.focus(table, :config, "project_sessions")
+                   publish.(editor)
+
+                 editor, "refresh", _context ->
+                   publish.(editor)
+
+                 editor, "view_diff", %{item_id: "session:needs-review", control_value: value} ->
+                   TasksDrawerWorkflow.open_approval_diff(editor, pid, String.to_integer(value))
+
+                 _editor, _action, _context ->
+                   :unhandled
+               end
+             })
+
+    assert :ok = Sidebar.replace(table, "sessions", "project_sessions")
+    replacement = GuiActionHandler.dispatch(stock, {:agent_notification_open, alert})
+    assert_received {:advised, "reveal", "session:needs-review"}
+    assert %{id: "project_sessions", offer: offer} = Sidebar.active_left(table)
+    refute SessionsSidebarWorkflow.state(replacement).visible?
+
+    assert GuiActionHandler.dispatch(
+             replacement,
+             {:surface_action, 7, stock_list.offer, "view_diff", stock_row.id}
+           ) ==
+             replacement
+
+    refute_received {:advised, "view_diff", _item}
+
+    shown = GuiActionHandler.dispatch(replacement, {:surface_action, 7, offer, "view_diff", 1})
+    assert_received {:advised, "view_diff", "session:needs-review"}
+    assert {:diff, _row, exact_offer} = Runtime.state(shown.shell_runtime).drawers.view
+    assert exact_offer == approval.offer
+
+    changed =
+      put_fake_entry(replacement, pid, %{task | approval: fake_approval(pid, "mix format")})
+
+    assert GuiActionHandler.dispatch(changed, {:surface_action, 7, offer, "view_diff", 1}) ==
+             changed
+
+    assert_received {:advised, "view_diff", "session:needs-review"}
+
+    refreshed =
+      SessionsSidebarWorkflow.on_tasks_changed(changed, replacement.agent_connection.tasks)
+
+    assert %{offer: refreshed_offer} = Sidebar.active_left(table)
+    assert refreshed_offer != offer
+
+    assert GuiActionHandler.dispatch(refreshed, {:surface_action, 7, offer, "view_diff", 1}) ==
+             refreshed
+
+    refute_received {:advised, "view_diff", _item}
+
+    current =
+      GuiActionHandler.dispatch(refreshed, {:surface_action, 7, refreshed_offer, "view_diff", 1})
+
+    assert {:diff, _row, new_offer} = Runtime.state(current.shell_runtime).drawers.view
+    assert new_offer == changed.agent_connection.tasks.entries[pid].approval.offer
+
+    assert :ok = Sidebar.unregister_source(table, :config)
+    stock = GuiActionHandler.dispatch(replacement, {:agent_notification_open, alert})
+    assert SessionsSidebarWorkflow.focused?(stock)
+    assert SessionsSidebarWorkflow.state(stock).selected_key == "session:needs-review"
   end
 
   @tag :state_only

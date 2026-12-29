@@ -45,20 +45,26 @@ impl SpanStyle {
     }
 }
 
-/// Something a row draws in place of its text between two display columns, such as an image marker in the composer.
+/// Something a row draws in place of its text between two display columns, such as an image marker or collapsed paste in the composer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineObject {
     pub start_col: u16,
     pub end_col: u16,
-    /// The wire kind: 1 is an image. A kind the widget does not know keeps its label as ordinary text.
+    /// The wire kind: 1 is an image, 2 is a collapsed paste. A kind the widget does not know keeps its label as ordinary text.
     pub kind: u8,
     pub object_id: u32,
     pub label: String,
     pub accessibility_label: String,
 }
 
-/// The inline object kind the widget draws as a capsule.
+/// The inline object kinds the widget draws as capsules.
 pub const INLINE_OBJECT_IMAGE: u8 = 1;
+pub const INLINE_OBJECT_PASTE: u8 = 2;
+
+/// Whether `kind` is an inline object kind the widget draws as a capsule.
+pub fn is_capsule_inline_object(kind: u8) -> bool {
+    matches!(kind, INLINE_OBJECT_IMAGE | INLINE_OBJECT_PASTE)
+}
 
 /// One presented row.
 #[derive(Clone, Debug, PartialEq, Eq)]

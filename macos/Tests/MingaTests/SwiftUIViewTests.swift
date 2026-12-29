@@ -874,6 +874,27 @@ struct WhichKeyOverlayViewTests {
 
 @Suite("StatusBarView View Structure")
 struct StatusBarViewViewTests {
+    @Test("two mode changes share a flush and reentrant requests own exactly one later turn")
+    @MainActor func reentrantModelineFlush() async {
+        let queue = ModelineFlush()
+        var events: [String] = []
+        queue.request {
+            events.append("begin")
+            queue.request { events.append("successor") }
+            queue.request { events.append("duplicate successor") }
+            events.append("end")
+        }
+        queue.request { events.append("duplicate") }
+        #expect(events.isEmpty)
+
+        // Queue one barrier behind the first flush and a second behind its reentrant requests.
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async {
+                DispatchQueue.main.async { done.resume() }
+            }
+        }
+        #expect(events == ["begin", "end", "successor"])
+    }
 
     private func segment(_ id: Int, _ text: String, kind: String = "custom", command: String = "", drop: UInt8 = 0, compact: String? = nil, state: SpineState? = nil, key: String = "", label: String = "", icon: String = "", detail: String = "") -> Wire.StatusBarSegment {
         Wire.StatusBarSegment(id: id, kind: kind, text: text, fgColor: 0xFFFFFF, bgColor: 0x000000, attrs: 0, command: command, drop: drop, compact: compact, state: state, key: key, label: label, icon: icon, detail: detail)

@@ -194,6 +194,31 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp question_focused?(%Model{}), do: false
 
+  @paste_trace Enum.join(
+                 [
+                   "12:04:11.002 [error] GenServer MingaEditor.Frontend.Manager terminating",
+                   "** (MatchError) no match of right hand side value: {:error, :closed}",
+                   "    (minga 0.1.0) lib/minga_editor/frontend/manager.ex:412: handle_info/2",
+                   "    (stdlib 6.2) gen_server.erl:2345: :gen_server.try_handle_info/3",
+                   "    (stdlib 6.2) gen_server.erl:2433: :gen_server.handle_msg/6",
+                   "    (stdlib 6.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3",
+                   "Last message: {:port_exit, 1}",
+                   "State: %{backend: :gui, capabilities: %{semantic_ui: true}}",
+                   "12:04:11.018 [warning] Reconnecting frontend after exit status 1",
+                   "12:04:11.095 [info] Restoring active composer draft with 1 paste block",
+                   "12:04:11.114 [info] Replayed 24 visible rows on window 65534",
+                   "12:04:11.120 [info] Ready for input"
+                 ],
+                 "\n"
+               )
+
+  @paste_draft [
+    "Compare ",
+    {:image, "before.png"},
+    "with this trace:",
+    {:paste, @paste_trace}
+  ]
+
   @image_draft ["Compare ", {:image, "before.png"}, "with ", {:image, "after.png"}]
   # Image 1 is removed after the others are pasted: its number is not reused.
   @renumbered_draft [
@@ -225,6 +250,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   defp image_labels(%Model{}), do: []
+
+  @spec paste_composer?(Model.t(), :insert | :normal | :visual) :: boolean()
+  defp paste_composer?(%Model{ui: %{agent_chat: %{prompt: prompt}}} = model, mode)
+       when is_binary(prompt) do
+    Model.open?(model, :agent_chat) and not Model.open?(model, :picker) and
+      String.contains?(prompt, "\0PASTE:") and model.mode == mode
+  end
+
+  defp paste_composer?(%Model{}, _mode), do: false
 
   # The draft scenarios differ by mode and by what the draft holds: the two-image
   # sentence, a gap in the numbers, or the one pasted path.
@@ -507,6 +541,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     {"Rename the queue buffer", :stopped}
   ]
 
+  @sessions_click [
+    {:gui_action, {:execute_command, "which_key_open"}},
+    {:gui_action, {:which_key_press, "SPC", ?a, 0}},
+    {:gui_action, {:which_key_press, "SPC a", ?a, 0}}
+  ]
+
+  # Preview and Open need a conversation attached to the selected failed task.
+  @sidebar_tasks Enum.map(@settled_tasks, fn
+                   {title, :failed} -> {title, :failed_output}
+                   task -> task
+                 end)
+
   @new_task_start [tasks: @settled_tasks, new_task?: true]
   @new_task_reach "1 v l l SPC a t f i x"
 
@@ -525,7 +571,55 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @doc "Every `minga` entry."
   @spec entries() :: [Entry.t()]
   def entries do
-    image_entries() ++ other_entries()
+    paste_entries() ++ image_entries() ++ other_entries()
+  end
+
+  # Collapsed paste drafts can sit alongside an image marker, so recognize them before image_entries/0.
+  @spec paste_entries() :: [Entry.t()]
+  defp paste_entries do
+    [
+      Entry.built("minga.composer.paste.draft",
+        start: [conversation: image_conversation(@paste_draft)],
+        reach: "",
+        recognize: &paste_composer?(&1, :insert),
+        checks: [
+          Check.new(
+            "collapsed paste placeholder stays intact beside the image marker",
+            fn model ->
+              assert model.ui.agent_chat.prompt ==
+                       "Compare [Image 1] with this trace:\n\0PASTE:0"
+
+              assert_mode(model, :insert)
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.composer.paste.cursor",
+        start: [conversation: image_conversation(@paste_draft)],
+        reach: "esc",
+        recognize: &paste_composer?(&1, :normal),
+        checks: [
+          Check.new("Normal-mode cursor sits on the collapsed paste line", fn model ->
+            assert model.ui.agent_chat.prompt_cursor_line == 1
+            assert_mode(model, :normal)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.paste.visual",
+        start: [conversation: image_conversation(@paste_draft)],
+        reach: "esc v k",
+        recognize: &paste_composer?(&1, :visual),
+        checks: [
+          Check.new(
+            "Visual selection spans from line 0 across both the image marker and collapsed paste",
+            fn model ->
+              assert model.ui.agent_chat.prompt_cursor_line == 0
+              assert_mode(model, :visual)
+            end
+          )
+        ]
+      )
+    ]
   end
 
   # Image markers come first: their frames are also open conversations, and a frame
@@ -779,6 +873,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           ]
         ],
         reach: "SPC a a o",
+        click_reach:
+          @sessions_click ++ [{:sessions_row, "Audit Storyboard spacing on narrow splits"}],
         recognize: &sessions_sidebar_previewing?/1,
         checks: [
           Check.new(
@@ -799,8 +895,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.sessions_sidebar",
-        start: [tasks: @settled_tasks],
+        start: [tasks: @sidebar_tasks],
         reach: "1 SPC a l",
+        click_reach: [{:gui_action, {:empty_state_activate, "recent-1"}} | @sessions_click],
         recognize: &sessions_sidebar_list?/1,
         checks: [
           Check.new("the Sessions sidebar is open, focused, and uses StructuredList", fn model ->
@@ -1733,7 +1830,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp sessions_sidebar_needs_you?(%Model{} = model) do
     case Model.sessions_sidebar(model) do
-      %{offer: offer, focused?: true, selected_id: sel, rows: rows} when offer > 0 ->
+      %{offer: offer, focused?: true, selected_id: sel, rows: rows, title: title}
+      when offer > 0 and title != "All projects" ->
         Enum.any?(rows, &(&1.id == sel and &1.glyph == :waiting and &1.tone == :warning))
 
       _ ->
@@ -1800,15 +1898,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec reject_all_start() :: keyword()
   defp reject_all_start do
-    [first, second, human] = review_edits()
+    # Reject all fences the task ID across every file, even in another editor. A rejection
+    # must not stop a concurrent journey that happens to use the same example edits.
+    task = "reject-#{System.unique_integer([:positive])}"
+    [first, second, human] = review_edits(task)
 
     [
       review_edits: [first, second, put_elem(human, 3, EditSource.user())],
       review_created:
         {"lib/ledger/workspace/usage_limit.ex", "# Plan limit\n",
-         EditSource.minga(@review_task[:id], "create")},
+         EditSource.minga(task, "create")},
       save_review_edits?: true,
-      review_task: [completed?: true] ++ @review_task
+      review_task: [id: task, title: @review_task[:title], completed?: true]
     ]
   end
 

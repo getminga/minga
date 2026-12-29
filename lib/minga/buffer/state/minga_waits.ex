@@ -28,8 +28,8 @@ defmodule Minga.Buffer.State.MingaWaits do
           optional(:turn_gate) => :atomics.atomics_ref() | nil
         }
 
-  @typedoc "The parked requests, newest first."
-  @type t :: %__MODULE__{waits: [wait()]}
+  @typedoc "Pending requests, drained in arrival order."
+  @opaque t :: %__MODULE__{waits: [wait()]}
 
   defstruct waits: []
 

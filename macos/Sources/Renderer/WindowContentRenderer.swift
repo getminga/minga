@@ -218,20 +218,28 @@ package final class WindowContentRenderer {
     }
 
     /// The styles an inline object's icon slot draws in, each its own atlas slot so two capsules in one frame never share one.
-    enum InlineObjectIcon: UInt64 {
-        /// The photo icon at rest, hovered or selected.
+    package enum InlineObjectIcon: UInt64 {
+        /// The photo icon at rest.
         case photo = 0
         /// The photo icon on a capsule the block cursor fills.
         case photoOnCursor = 1
-        /// The remove button shown while the pointer is on the capsule.
+        /// The remove button shown while the pointer is on an image capsule.
         case remove = 2
         /// The remove button with the pointer on it: a circle behind the ×.
         case removeArmed = 3
+        /// The paste icon at rest.
+        case paste = 4
+        /// The paste icon on a capsule the block cursor fills.
+        case pasteOnCursor = 5
+        /// The paste icon while hovered or in a Visual selection.
+        case pasteHighlighted = 6
+        /// The photo icon in a Visual selection.
+        case photoSelected = 7
     }
 
     /// Rasterizes an inline object's icon slot, `width` pixels wide and one line tall: an SF Symbol centred in `ink`, and for an armed
     /// remove button a circle in `backdrop` behind it.
-    func renderInlineObjectIcon(
+    package func renderInlineObjectIcon(
         _ icon: InlineObjectIcon, ink: UInt32, backdrop: UInt32, width: Int, windowId: UInt16,
         atlas: LineTextureAtlas, metrics: inout FrameMetrics
     ) -> AtlasEntry? {
@@ -263,7 +271,12 @@ package final class WindowContentRenderer {
                 let configuration = NSImage.SymbolConfiguration(
                     pointSize: fontPixels * (removing ? 0.5 : 0.72), weight: removing ? .bold : .regular
                 ).applying(NSImage.SymbolConfiguration(paletteColors: [inkColor]))
-                guard let symbol = NSImage(systemSymbolName: removing ? "xmark" : "photo", accessibilityDescription: nil)?
+                let symbolName = switch icon {
+                case .photo, .photoOnCursor, .photoSelected: "photo"
+                case .remove, .removeArmed: "xmark"
+                case .paste, .pasteOnCursor, .pasteHighlighted: "doc.on.clipboard"
+                }
+                guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
                     .withSymbolConfiguration(configuration) else { return false }
                 let size = symbol.size
                 let fit = (size.width > bounds.width && size.width > 0) ? (bounds.width / size.width) : 1.0

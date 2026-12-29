@@ -1158,15 +1158,14 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   @spec do_resume(state(), String.t() | nil) :: state()
-  defp do_resume(state, config_dir) do
-    opts = if config_dir, do: [config_dir: config_dir], else: []
-    MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(state, opts)
-  end
+  defp do_resume(state, nil), do: do_sessions(state)
+
+  defp do_resume(state, config_dir),
+    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(state, config_dir: config_dir)
 
   @spec do_sessions(state()) :: state()
-  defp do_sessions(state) do
-    MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(state)
-  end
+  defp do_sessions(state),
+    do: MingaEditor.KeyDispatch.dispatch_command(state, :agent_session_history)
 
   # ── Auth command ─────────────────────────────────────────────────────────────
 

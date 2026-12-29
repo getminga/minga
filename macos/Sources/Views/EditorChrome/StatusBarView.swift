@@ -7,16 +7,17 @@ import SwiftUI
 import MingaProtocol
 
 /// Core Animation's implicit transaction belongs to the main thread, not to one window.
-private enum ModelineFlush {
-    private static var queued = false
+final class ModelineFlush {
+    static let shared = ModelineFlush()
+    private var queued = false
 
-    static func request() {
+    func request(_ flush: @escaping @MainActor () -> Void = { CATransaction.flush() }) {
         guard !queued else { return }
         queued = true
         DispatchQueue.main.async {
             // A mode change during the flush must be able to schedule its own turn.
-            queued = false
-            CATransaction.flush()
+            self.queued = false
+            flush()
         }
     }
 }
@@ -67,7 +68,7 @@ public struct StatusBarView: View {
         .frame(height: barHeight)
         .anatomyPart("modeline")
         // Let SwiftUI finish updating the label before committing the pending layer changes.
-        .onChange(of: state.mode) { ModelineFlush.request() }
+        .onChange(of: state.mode) { ModelineFlush.shared.request() }
         .background(theme.roleColor(.surfaceBar))
         .focusable(false)
         .focusEffectDisabled()

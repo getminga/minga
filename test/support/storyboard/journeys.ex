@@ -26,7 +26,12 @@ defmodule Minga.Test.Storyboard.Journeys do
         }
 
   @typedoc "One frame of a journey run: where the step landed and the semantic model."
-  @type frame :: %{scenario: String.t(), keys: String.t(), model: Model.t()}
+  @type frame :: %{
+          scenario: String.t(),
+          keys: String.t(),
+          model: Model.t(),
+          home_window: MingaEditor.Window.id()
+        }
 
   @typedoc "The outcome of a run."
   @type outcome ::
@@ -54,6 +59,23 @@ defmodule Minga.Test.Storyboard.Journeys do
           {"q (while Minga works here)", "edit.working", press: "q"}
         ],
         review_start()
+      ),
+      journey(
+        "recover from a rate limit",
+        "minga.conversation",
+        [
+          {"⌃C", "minga.conversation.stopped"},
+          {"↩ (composer)", "minga.conversation", press: "↩"},
+          {"esc SPC a v (after Continue)", "edit.working", press: "esc SPC a v"}
+        ],
+        conversation: [
+          prompt: "Explain the retry delay",
+          open?: true,
+          turn: :working,
+          turn_events: [
+            %MingaAgent.Event.RetryScheduled{attempt: 1, delay_ms: 40_000, reason: "HTTP 429"}
+          ]
+        ]
       ),
       journey("a failing test, then Minga fixes it, then review", "edit.working", [
         {"SPC o t", "terminal.drawer"},
@@ -155,7 +177,12 @@ defmodule Minga.Test.Storyboard.Journeys do
 
   @spec frame(String.t(), String.t(), Session.t()) :: frame()
   defp frame(scenario, keys, session),
-    do: %{scenario: scenario, keys: keys, model: Session.model(session)}
+    do: %{
+      scenario: scenario,
+      keys: keys,
+      model: Session.model(session),
+      home_window: session.home_window
+    }
 
   @spec pending_issue(String.t()) :: pos_integer() | nil
   defp pending_issue(id) do

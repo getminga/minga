@@ -25,7 +25,7 @@ Screens are nodes; keys and clicks are edges. The edges are not written by hand:
 The local inventory and the Storyboard suite check these invariants:
 
 1. **Reachable.** Every scenario can be reached from a cold start by keyboard alone, and separately by mouse alone.
-2. **Always a way out.** From any scenario, at most three presses of `esc` or `q` return to plain editing with focus restored to the window you came from.
+2. **Always a way out.** From any scenario, at most three presses of `esc` or `q`, or a documented `back = true` exit within the same three presses, return to a resting view with focus restored to the window you came from. A file opened in a new split is a durable window, not a popup. `SPC w d` closes that split and must return focus to the original window. A different window showing the same file does not count.
 3. **Every state has a next action.** Needs you, waiting, failed and done each offer at least one action wherever they appear; waiting says what it waits for and how long.
 4. **Every error names its next step.** The semantic notice type requires a next action, so an error without one cannot be built.
 5. **Empty states exist.** Every list surface has a defined zero case; an empty list never renders as blank space.
@@ -97,7 +97,7 @@ mix test --only storyboard test/storyboard
 
 **Design checks.** `Minga.Test.Storyboard.Assertions` asserts against the semantic model by structure and token name, never by pixel: modeline segment order, which-key groups and counts, state words and colour roles from `Minga.Design.Tokens`, keys shown on transient surfaces, the open and focused surface, and the empty-state anatomy. A check that waits on a ticket is written with `Check.pending/3`; the suite runs it anyway and fails when it starts to pass, so the ticket that lands the surface turns it on.
 
-**The flow explorer.** `Minga.Test.Storyboard.Explorer` presses every key the active trie offers from every built scenario (the Vim normal keys and every leader binding from `edit.plain`, every which-key child from a which-key scenario), plus the scenario's designed exits, each from a fresh editor. Keys come from the keymap, so they follow key moves. It classifies where each key lands, checks the way out within three presses of `esc` or `q` to a resting view (a `home = true` scenario, such as plain editing or the project home), and prints the screens it cannot classify. A random key walk (`key_walk_property_test.exs`) checks the way out and a defined state after every step. Violations that exist today are listed with their issue in `test/fixtures/storyboard/known_violations.tsv`; the list only shrinks.
+**The flow explorer.** `Minga.Test.Storyboard.Explorer` presses every key the active trie offers from every built scenario (the Vim normal keys and every leader binding from `edit.plain`, every which-key child from a which-key scenario), plus the scenario's designed exits, each from a fresh editor. Keys come from the keymap, so they follow key moves. It classifies where each key lands, checks the three-press return to a resting view in the original window (invariant 2), and prints the screens it cannot classify. A random key walk (`key_walk_property_test.exs`) checks the way out and a defined state after every step. Violations that exist today are listed with their issue in `test/fixtures/storyboard/known_violations.tsv`; the list only shrinks.
 
 **Reuse.** The factory is pure data in, semantic model out, so other suites (the frame renderer in #4036) drive the same scenarios and journeys:
 
