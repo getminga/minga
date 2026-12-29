@@ -13,10 +13,15 @@ defmodule Minga.Test.Storyboard.RemoteScene do
   alias MingaEditor.State.Remote
   alias MingaEditor.UI.Picker.RemoteFileSource
 
-  @type t :: nil | {:file_result, reference(), term()} | {:saving, pid(), reference()}
+  @type t ::
+          nil
+          | {:file_result, reference(), term()}
+          | {:saving, pid(), reference()}
+          | {:hosts, atom()}
 
   @spec seed(EditorCase.editor_ctx(), Path.t(), term()) :: {t(), [term()]}
   def seed(_, _, nil), do: {nil, []}
+  def seed(_, _, {:hosts, _} = scene), do: {scene, []}
 
   def seed(ctx, root, :saving) do
     path = Path.join(root, "remote.txt")

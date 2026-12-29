@@ -26,6 +26,7 @@ use minga_wire::generated::messages::{
 };
 use minga_wire::outbound::GuiAction;
 
+use super::agent::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::agent_approval_card::state_mark_role_class;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
@@ -423,6 +424,7 @@ struct RowWidgets {
     button: gtk::Button,
     line: gtk::Box,
     lead: gtk::Label,
+    state_mark: RefCell<Option<(SpineState, gtk::DrawingArea)>>,
     title: gtk::Label,
     subtitle: gtk::Label,
     spacer: gtk::Box,
@@ -638,6 +640,7 @@ impl RowWidgets {
             button,
             line,
             lead,
+            state_mark: RefCell::new(None),
             title,
             subtitle,
             spacer,
@@ -1153,6 +1156,24 @@ impl RowWidgets {
         );
     }
 
+    // A virtual row can be rebound to another state. Reuse its mark across selection changes,
+    // and remove a running orbit as soon as a different glyph takes the slot.
+    fn show_state_mark(&self, state: Option<SpineState>) -> bool {
+        let mut mark = self.state_mark.borrow_mut();
+        if mark.as_ref().map(|(previous, _)| *previous) != state {
+            if let Some((_, widget)) = mark.take() {
+                self.line.remove(&widget);
+            }
+            if let Some(next) = state {
+                let widget = build_state_mark(next, MARK_SIZE_PX);
+                self.line.prepend(&widget);
+                self.lead.set_visible(false);
+                *mark = Some((next, widget));
+            }
+        }
+        state.is_some()
+    }
+
     fn apply_leading(
         &self,
         row: &StructuredListRow,
@@ -1160,6 +1181,15 @@ impl RowWidgets {
         current: bool,
         is_grouped_list: bool,
     ) {
+        let mark = match row.glyph {
+            _ if show_current_arrow => None,
+            StructuredListGlyph::Working => Some(SpineState::Working),
+            StructuredListGlyph::Failed => Some(SpineState::Failed),
+            _ => None,
+        };
+        if self.show_state_mark(mark) {
+            return;
+        }
         clear_tone_classes(&self.lead);
         if show_current_arrow {
             self.lead.remove_css_class("minga-structured-list-icon");
@@ -2607,6 +2637,11 @@ impl StructuredListDrawer {
         if let Some(qc) = query_ctrl {
             let active = qc.flags & CONTROL_ACTIVE != 0;
             let was_active = self.query_active.replace(active);
+            toggle_class(
+                &self.query_wrap,
+                "minga-structured-list-query-focused",
+                active && drawer.focused != 0,
+            );
             let is_grouped = self.surface == StructuredListSurface::InstallOutput
                 && (drawer.flags & FLAG_CONTIGUOUS_IDS == 0);
             let show = active || !qc.value.is_empty() || is_grouped;
@@ -3171,9 +3206,8 @@ fn glyph_mark(glyph: StructuredListGlyph) -> Option<&'static str> {
         StructuredListGlyph::Hint => Some("○"),
         StructuredListGlyph::Debug => Some("d"),
         StructuredListGlyph::Waiting => Some("○"),
-        StructuredListGlyph::Working => Some("◐"),
+        StructuredListGlyph::Working | StructuredListGlyph::Failed => None,
         StructuredListGlyph::Done => Some("●"),
-        StructuredListGlyph::Failed => Some("×"),
         StructuredListGlyph::Supervisor => Some("⊞"),
         StructuredListGlyph::Buffer => Some("▤"),
         StructuredListGlyph::AgentSession => Some("✦"),

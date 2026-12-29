@@ -2096,7 +2096,6 @@ public struct StructuredListView: View {
                 LazyVStack(alignment: .leading, spacing: isExtensions ? 0 : ListDrawerMetrics.rowGap) {
                     if let empty = list.empty {
                         emptyBody(empty, list: list)
-                            .padding(.horizontal, Spacing.lg)
                     } else {
                         let metaWidth = metaColumnWidth(for: rows, isExtensions: isExtensions)
                         let actionsWidth = isExtensions ? actionsColumnWidth(for: rows) : 0
@@ -2377,13 +2376,13 @@ public struct StructuredListView: View {
     }
 
     @ViewBuilder private func emptyBody(_ empty: Wire.EmptyList, list: Wire.StructuredList) -> some View {
-        EmptyListHeader(empty: empty, textColor: theme.editorFg, mutedColor: theme.editorFg)
+        EmptyListHeader(empty: empty, textColor: theme.editorFg, mutedColor: theme.treeMutedFg)
             .padding(.leading, EmptyStateMetrics.inset)
             .padding(.top, EmptyStateMetrics.inset)
             .padding(.bottom, EmptyStateMetrics.whyToActions)
         EmptyListActions(
-            empty: empty, textColor: theme.editorFg, accentColor: theme.editorFg,
-            selectionColor: theme.treeSelectionBg.opacity(0.4), selectedTextColor: theme.editorFg,
+            empty: empty, textColor: theme.editorFg, accentColor: theme.accent,
+            selectionColor: theme.treeSelectionBg.opacity(0.4),
             showsSelectionEdge: true
         ) { action in
             emit(actionID: action.id, rowID: 0, from: list)

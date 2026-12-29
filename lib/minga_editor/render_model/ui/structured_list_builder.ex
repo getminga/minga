@@ -638,7 +638,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     {total, upgrade_required, connected} = HostsDrawer.counts(drawer)
     {status, status_label, subtitle} = hosts_summary(drawer, total, upgrade_required, connected)
 
-    selected_id = HostsDrawer.selected_id(drawer)
+    selected_id = if drawer.query_active?, do: 0, else: HostsDrawer.selected_id(drawer)
 
     rows = Enum.map(drawer.rows, &host_row(drawer, &1))
 
@@ -675,13 +675,34 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   end
 
   defp host_row(drawer, entry) do
+    entry = host_probe(entry, drawer.probes[entry.destination])
+
     drawer_row(entry, fn {label, verb} ->
       key = if cp = HostsDrawer.connection_key(verb), do: <<cp>>, else: ""
       row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), key)
     end)
   end
 
-  defp hosts_summary(%{loading?: true}, _, _, _), do: {:loading, "", "Reading remote hosts"}
+  defp host_probe(entry, nil), do: entry
+  defp host_probe(%{status: :upgrading} = entry, _), do: entry
+
+  defp host_probe(entry, :pending),
+    do: %{entry | glyph: :working, tone: :muted, meta: "Checking status…"}
+
+  defp host_probe(entry, :unavailable) do
+    message = if entry.version, do: "Last known status", else: "Status unavailable"
+    %{entry | glyph: :failed, tone: :error, meta: "Online · " <> message}
+  end
+
+  defp hosts_summary(%{lookup: request}, 0, _, _) when is_integer(request),
+    do: {:loading, "", "Reading remote hosts"}
+
+  defp hosts_summary(%{lookup: request}, _, _, _) when is_integer(request),
+    do: {:working, "", "Refreshing · Last known hosts"}
+
+  defp hosts_summary(%{error: error}, total, _, _) when is_binary(error) and total > 0,
+    do: {:error, "", "Unavailable · Last known hosts"}
+
   defp hosts_summary(%{error: error}, _, _, _) when is_binary(error), do: {:error, "", ""}
   defp hosts_summary(_, 0, _, _), do: {:empty, "", "0 hosts"}
   defp hosts_summary(_, _, 0, _), do: {:ready, "", ""}
@@ -787,9 +808,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @spec hosts_empty(HostsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil
   defp hosts_empty(%HostsDrawer{rows: [_ | _]}, _total), do: nil
 
-  defp hosts_empty(%HostsDrawer{loading?: true}, _), do: nil
+  defp hosts_empty(%HostsDrawer{lookup: request}, 0) when is_integer(request), do: nil
 
-  defp hosts_empty(%HostsDrawer{error: error}, _) when is_binary(error),
+  defp hosts_empty(%HostsDrawer{error: error}, 0) when is_binary(error),
     do: host_empty("Cannot list remote hosts", error)
 
   defp hosts_empty(%HostsDrawer{conversation: %{} = remote}, 0),

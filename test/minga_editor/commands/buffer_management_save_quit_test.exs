@@ -168,7 +168,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
         wait_until(
           editor,
           &match?(
-            %{loading?: false},
+            %{lookup: nil},
             MingaEditor.Shell.Traditional.HostsDrawerWorkflow.shown(&1)
           ),
           message: "expected the host list"

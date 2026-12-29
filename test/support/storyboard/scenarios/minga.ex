@@ -644,7 +644,45 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         )
       end
 
-    sessions ++ files
+    hosts =
+      for {phase, status, subtitle} <- [
+            {:pending, :loading, "Reading remote hosts"},
+            {:unavailable, :error, ""},
+            {:refreshing, :working, "Refreshing · Last known hosts"},
+            {:stale, :error, "Unavailable · Last known hosts"}
+          ] do
+        retained? = phase in [:refreshing, :stale]
+
+        Entry.built("minga.hosts.#{phase}",
+          start: [remote_hosts: {:hosts, phase}, remote_scene: {:hosts, phase}],
+          reach: if(retained?, do: "1 SPC a h R", else: "1 SPC a h"),
+          recognize:
+            &match?(
+              %{title: "Remote Hosts", status: ^status, subtitle: ^subtitle},
+              Model.extensions_drawer(&1)
+            ),
+          checks: [
+            Check.new("The registry state is explicit and old rows cannot connect", fn model ->
+              drawer = Model.extensions_drawer(model)
+              assert drawer.focused?
+              assert drawer.subtitle == subtitle
+
+              if retained? do
+                assert [%{title: "studio", actions: []}] = drawer.rows
+              else
+                assert drawer.rows == []
+              end
+
+              if phase == :unavailable,
+                do: assert(drawer.empty.title == "Cannot list remote hosts")
+
+              model
+            end)
+          ]
+        )
+      end
+
+    sessions ++ files ++ hosts
   end
 
   # Collapsed paste drafts can sit alongside an image marker, so recognize them before image_entries/0.

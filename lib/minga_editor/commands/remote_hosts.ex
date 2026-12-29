@@ -21,7 +21,7 @@ defmodule MingaEditor.Commands.RemoteHosts do
   def execute(state, :remote_hosts), do: open(state)
 
   defp open(state, remote \\ nil),
-    do: state |> monitor_owner() |> HostsDrawerWorkflow.open(conversation: remote)
+    do: HostsDrawerWorkflow.open(state, conversation: remote)
 
   defp monitor_owner(state),
     do: MingaEditor.Remote.Operation.watch_manager(state, GenServer.whereis(state.remote.manager))

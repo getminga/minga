@@ -122,7 +122,7 @@ defmodule MingaEditor.RemoteActivationTest do
   end
 
   defp wait_for_drawer(ctx) do
-    wait_until(ctx, &match?(%{loading?: false}, HostsDrawerWorkflow.shown(&1)),
+    wait_until(ctx, &match?(%{lookup: nil}, HostsDrawerWorkflow.shown(&1)),
       message: "expected the host list"
     )
     |> HostsDrawerWorkflow.shown()
