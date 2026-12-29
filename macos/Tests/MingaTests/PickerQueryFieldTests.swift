@@ -358,6 +358,38 @@ struct PickerQueryFieldTests {
         #expect(PickerNSTextField().mouseDownCanMoveWindow == false)
     }
 
+    @Test("native Paste validation wins over the editor fallback", arguments: [false, true])
+    func pasteValidation(enabled: Bool) {
+        final class Validator: NSObject, NSMenuItemValidation {
+            let enabled: Bool
+            init(enabled: Bool) { self.enabled = enabled }
+            func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+                #expect(menuItem.action == #selector(NSText.paste(_:)))
+                return enabled
+            }
+        }
+
+        let field = NSTextView()
+        let encoder = SpyEncoder()
+        let available = NativeMenuTextRouter.isAvailable(
+            .paste, encoder: encoder, fallbackAvailable: !enabled, responder: field
+        ) { selector, responder in
+            #expect(selector == #selector(NSText.paste(_:)))
+            #expect(responder === field)
+            return Validator(enabled: enabled)
+        }
+        #expect(available == enabled)
+
+        var sentToField = false
+        NativeMenuTextRouter.route(.paste, encoder: encoder, responder: field) { selector, responder in
+            sentToField = selector == #selector(NSText.paste(_:)) && responder === field
+            return enabled
+        } fallback: { _ in
+            Issue.record("Native Paste must not fall through to the editor")
+        }
+        #expect(sentToField)
+    }
+
     @Test("modal fallback gating preserves Edit commands in separate native fields while gating covered editor commands")
     @MainActor func modalGatingPreservesSeparateNativeFields() throws {
         let encoder = SpyEncoder()
@@ -394,7 +426,13 @@ struct PickerQueryFieldTests {
             ) { selector, responder in
                 NSApp.target(forAction: selector, to: responder, from: nil)
             }
-            #expect(available, "Expected \(command.rawValue) to stay available in Settings field")
+            if command == .paste {
+                // A machine with no pasteable text correctly disables Paste.
+                let item = NSMenuItem(title: "", action: #selector(NSText.paste(_:)), keyEquivalent: "")
+                #expect(available == settingsFieldEditor.validateMenuItem(item))
+            } else {
+                #expect(available, "Expected \(command.rawValue) to stay available in Settings field")
+            }
         }
 
         NativeMenuTextRouter.route(
