@@ -86,6 +86,7 @@ struct PopoverState {
     active_object_id: Option<u32>,
     active_window_id: Option<u16>,
     active_sha256: Option<String>,
+    active_message_key: Option<(MessageImageSurface, u64, String)>,
     fallback_label: String,
     fallback_details: String,
     focused: bool,
@@ -267,6 +268,7 @@ impl ImagePreviewPopover {
                         st.active_object_id = None;
                         st.active_window_id = None;
                         st.active_sha256 = None;
+                        st.active_message_key = None;
                         st.focused = false;
                         st.popover_hovered = false;
                         if was_focused {
@@ -334,6 +336,76 @@ impl ImagePreviewPopover {
         (nat.width(), nat.height())
     }
 
+    /// Returns whether the focused preview is currently open for this exact message attachment.
+    pub fn is_showing_message(
+        &self,
+        surface: MessageImageSurface,
+        message_id: u64,
+        sha256: &str,
+    ) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+        let st = self.state.borrow();
+        st.focused
+            && st
+                .active_message_key
+                .as_ref()
+                .is_some_and(|(s, id, sha)| *s == surface && *id == message_id && sha == sha256)
+    }
+
+    /// Shows the shared surface popover anchored to `anchor_widget` in the popover parent's coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_for_widget(
+        &self,
+        anchor_widget: &impl IsA<gtk::Widget>,
+        message_key: (MessageImageSurface, u64, String),
+        content: PreviewContent,
+        fallback_label: String,
+        fallback_details: String,
+        on_open: ActionCallback,
+    ) {
+        let Some(parent) = self.popover.parent() else {
+            return;
+        };
+        let rect = anchor_widget
+            .compute_bounds(&parent)
+            .map(|b| {
+                gdk::Rectangle::new(
+                    b.x().floor() as i32,
+                    b.y().floor() as i32,
+                    b.width().ceil().max(1.0) as i32,
+                    b.height().ceil().max(1.0) as i32,
+                )
+            })
+            .unwrap_or_else(|| {
+                gdk::Rectangle::new(
+                    0,
+                    0,
+                    anchor_widget.width().max(1),
+                    anchor_widget.height().max(1),
+                )
+            });
+        let parent_h = parent.height();
+        let position = if parent_h > 0 && rect.y() + rect.height() / 2 < parent_h / 2 {
+            gtk::PositionType::Bottom
+        } else {
+            gtk::PositionType::Top
+        };
+        self.show(
+            rect,
+            position,
+            None,
+            content,
+            fallback_label,
+            fallback_details,
+            on_open,
+            None,
+            None,
+        );
+        self.state.borrow_mut().active_message_key = Some(message_key);
+    }
+
     /// Shows the popover anchored to `anchor_rect` with `position`.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
@@ -358,6 +430,7 @@ impl ImagePreviewPopover {
             st.active_object_id = content.object_id;
             st.active_window_id = window_id;
             st.active_sha256 = content.sha256.clone();
+            st.active_message_key = None;
             st.fallback_label = fallback_label;
             st.fallback_details = fallback_details;
             st.focused = content.focused;
@@ -396,7 +469,7 @@ impl ImagePreviewPopover {
             timer.remove();
         }
         if hovered {
-            if self.is_visible() && st.active_object_id == object_id {
+            if self.is_visible() && object_id.is_some() && st.active_object_id == object_id {
                 return;
             }
             let weak = Rc::downgrade(self);
@@ -663,13 +736,13 @@ fn build_action_button(label: &str, key_hint: &str, a11y_label: &str) -> gtk::Bu
     btn
 }
 
-/// Builds one interactive inline image pill capsule for a sent transcript message or queued message,
-/// sharing the composer's tint, thumbnail cache, and preview popover (`ImageAttachmentCapsule.swift`).
+/// Builds one interactive inline image pill capsule for a sent transcript message or queued message, sharing the surface's tint, thumbnail cache, and preview popover (`ImageAttachmentCapsule.swift`).
 pub fn build_message_image_capsule(
     attachment: &MessageImageAttachment,
     surface: MessageImageSurface,
     message_id: u64,
     cache: &AssetCache,
+    popover: &Rc<ImagePreviewPopover>,
     sink: &IntentSink,
 ) -> gtk::Widget {
     let decoded = attachment
@@ -753,14 +826,12 @@ pub fn build_message_image_capsule(
 
     if attachment.available {
         btn.set_cursor_from_name(Some("pointer"));
-        let popover = ImagePreviewPopover::new(&btn);
-        popover.bind_cache(cache.clone());
 
         let att = attachment.clone();
         let cache_for_open = cache.clone();
         let sink_for_open = sink.clone();
         let btn_weak = btn.downgrade();
-        let pop_ref = Rc::clone(&popover);
+        let pop_ref = Rc::clone(popover);
         let open_popover = Rc::new(move |focused: bool| {
             let Some(button) = btn_weak.upgrade() else {
                 return;
@@ -780,11 +851,9 @@ pub fn build_message_image_capsule(
                     payload: sha_bytes.clone(),
                 });
             });
-            let rect = gdk::Rectangle::new(0, 0, button.width().max(1), button.height().max(1));
-            pop_ref.show(
-                rect,
-                gtk::PositionType::Top,
-                None,
+            pop_ref.show_for_widget(
+                &button,
+                (surface, message_id, att.sha256.clone()),
                 PreviewContent {
                     object_id: None,
                     sha256: Some(att.sha256.clone()),
@@ -798,15 +867,14 @@ pub fn build_message_image_capsule(
                 att.filename.clone(),
                 details,
                 on_open,
-                None,
-                None,
             );
         });
 
         let open_on_click = Rc::clone(&open_popover);
-        let pop_click = Rc::clone(&popover);
+        let pop_click = Rc::clone(popover);
+        let sha_for_click = attachment.sha256.clone();
         btn.connect_clicked(move |_| {
-            if pop_click.is_visible() && pop_click.is_focused() {
+            if pop_click.is_showing_message(surface, message_id, &sha_for_click) {
                 pop_click.dismiss();
             } else {
                 open_on_click(true);
@@ -814,13 +882,13 @@ pub fn build_message_image_capsule(
         });
 
         let motion = gtk::EventControllerMotion::new();
-        let pop_enter = Rc::clone(&popover);
+        let pop_enter = Rc::clone(popover);
         let open_on_hover = Rc::clone(&open_popover);
         motion.connect_enter(move |_, _, _| {
             let open = Rc::clone(&open_on_hover);
             pop_enter.set_capsule_hovered(true, None, move || open(false));
         });
-        let pop_leave = Rc::clone(&popover);
+        let pop_leave = Rc::clone(popover);
         motion.connect_leave(move |_| {
             pop_leave.set_capsule_hovered(false, None, || {});
         });
@@ -857,6 +925,7 @@ pub fn build_inline_message_widget(
     single_line: bool,
     text_classes: &[&str],
     cache: &AssetCache,
+    popover: &Rc<ImagePreviewPopover>,
     sink: &IntentSink,
 ) -> gtk::Widget {
     if single_line {
@@ -883,7 +952,7 @@ pub fn build_inline_message_widget(
                 }
                 MessageSegment::Image(img) => {
                     row.append(&build_message_image_capsule(
-                        &img, surface, message_id, cache, sink,
+                        &img, surface, message_id, cache, popover, sink,
                     ));
                 }
             }
@@ -914,7 +983,8 @@ pub fn build_inline_message_widget(
             }
             MessageSegment::Image(img) => {
                 let anchor = buffer.create_child_anchor(&mut iter);
-                let capsule = build_message_image_capsule(&img, surface, message_id, cache, sink);
+                let capsule =
+                    build_message_image_capsule(&img, surface, message_id, cache, popover, sink);
                 view.add_child_at_anchor(&capsule, &anchor);
             }
         }

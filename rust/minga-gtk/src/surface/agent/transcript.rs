@@ -1321,6 +1321,7 @@ pub struct TranscriptView {
     focus_state: Cell<TranscriptFocusState>,
     last_scrolled_focus: Cell<TranscriptFocusState>,
     asset_cache: RefCell<Option<(AssetCache, u64)>>,
+    preview_popover: Rc<image_preview::ImagePreviewPopover>,
 }
 
 impl TranscriptView {
@@ -1450,6 +1451,7 @@ impl TranscriptView {
         follow_pill.set_cursor_from_name(Some("pointer"));
         follow_pill.update_property(&[gtk::accessible::Property::Label("Follow output")]);
         root.add_overlay(&follow_pill);
+        let preview_popover = image_preview::ImagePreviewPopover::new(&root);
 
         let view = Rc::new(TranscriptView {
             root,
@@ -1499,6 +1501,7 @@ impl TranscriptView {
             focus_state: Cell::new(TranscriptFocusState::default()),
             last_scrolled_focus: Cell::new(TranscriptFocusState::default()),
             asset_cache: RefCell::new(None),
+            preview_popover,
         });
 
         let _ = view.self_weak.set(Rc::downgrade(&view));
@@ -1511,12 +1514,17 @@ impl TranscriptView {
         self.root.clone().upcast()
     }
 
+    pub fn preview_popover(&self) -> &Rc<image_preview::ImagePreviewPopover> {
+        &self.preview_popover
+    }
+
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         *self.approval_hook.borrow_mut() = Some(hook);
     }
 
     /// Connects the shared asset cache so sent user messages render inline image capsules and refresh when thumbnails finish decoding.
     pub fn set_asset_cache(self: &Rc<Self>, cache: AssetCache) {
+        self.preview_popover.bind_cache(cache.clone());
         let weak = Rc::downgrade(self);
         let id = cache.connect_changed(move |_| {
             if let Some(view) = weak.upgrade()
@@ -1738,6 +1746,9 @@ impl TranscriptView {
         let weak = Rc::downgrade(self);
         vadj.connect_value_changed(move |_| {
             if let Some(view) = weak.upgrade() {
+                if !view.follow.borrow().programmatic_scroll {
+                    view.preview_popover.dismiss();
+                }
                 view.on_scroll_geometry_changed();
             }
         });
@@ -3084,6 +3095,7 @@ impl TranscriptView {
                             false,
                             &["minga-agent-user-text"],
                             &cache,
+                            &self.preview_popover,
                             &self.sink,
                         );
                         widget.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -3124,6 +3136,7 @@ impl TranscriptView {
                     images_and_cache
                         .as_ref()
                         .map(|(imgs, c)| (imgs.as_slice(), c)),
+                    &self.preview_popover,
                     &self.sink,
                 )
                 .upcast()
@@ -3185,6 +3198,7 @@ impl TranscriptView {
     }
 
     pub fn clear(&self) {
+        self.preview_popover.dismiss();
         *self.last_transcript.borrow_mut() = None;
         self.rail_states.borrow_mut().clear();
         self.rail_scroll_states.borrow_mut().clear();
@@ -3423,6 +3437,7 @@ fn build_sent_now_box(
     roles: &RoleColors,
     message_id: u64,
     inline_images: Option<(&[MessageImageAttachment], &AssetCache)>,
+    preview_popover: &Rc<image_preview::ImagePreviewPopover>,
     sink: &IntentSink,
 ) -> gtk::Box {
     let box_root = gtk::Box::builder()
@@ -3461,6 +3476,7 @@ fn build_sent_now_box(
             false,
             &["minga-agent-user-text"],
             cache,
+            preview_popover,
             sink,
         ));
     } else {

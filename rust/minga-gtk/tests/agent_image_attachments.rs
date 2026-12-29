@@ -1477,18 +1477,10 @@ fn child() {
         "missing copy shows fallback note"
     );
 
-    // Clicking the available transcript capsule opens its preview popover; clicking Open sends surface_action_payload (195).
+    // Clicking the available transcript capsule opens its shared preview popover; clicking Open sends surface_action_payload (195).
     outbound.borrow_mut().clear();
-    let mut pop_found = None;
-    let mut sibling = img_capsules[0].first_child();
-    while let Some(c) = sibling {
-        if let Ok(pop) = c.clone().downcast::<gtk::Popover>() {
-            pop_found = Some(pop);
-            break;
-        }
-        sibling = c.next_sibling();
-    }
-    let transcript_pop = pop_found.expect("transcript capsule owns preview popover");
+    let transcript_preview = chat.transcript_view().preview_popover();
+    let transcript_pop = transcript_preview.popover();
     let closed_count = Rc::new(Cell::new(0u32));
     let closed_cb = Rc::clone(&closed_count);
     transcript_pop.connect_closed(move |_| closed_cb.set(closed_cb.get() + 1));
@@ -1496,9 +1488,13 @@ fn child() {
     let visible_immediately = transcript_pop.is_visible();
     settle(&window);
     let (pop_min, pop_nat) = transcript_pop.preferred_size();
+    let pop_parent = transcript_pop.parent();
+    let btn_bounds = pop_parent
+        .as_ref()
+        .and_then(|p| img_capsules[0].compute_bounds(p));
     assert!(
         transcript_pop.is_visible(),
-        "clicking transcript capsule opens preview (immediate={visible_immediately}, visible={}, mapped={}, closed={}, pop_size={}x{}, pop_min={}x{}, pop_nat={}x{}, btn_visible={}, btn_mapped={}, btn_size={}x{})",
+        "clicking transcript capsule opens preview (immediate={visible_immediately}, visible={}, mapped={}, closed={}, pop_size={}x{}, pop_min={}x{}, pop_nat={}x{}, btn_size={}x{}, btn_bounds={btn_bounds:?}, parent_size={:?})",
         transcript_pop.is_visible(),
         transcript_pop.is_mapped(),
         closed_count.get(),
@@ -1508,10 +1504,9 @@ fn child() {
         pop_min.height(),
         pop_nat.width(),
         pop_nat.height(),
-        img_capsules[0].is_visible(),
-        img_capsules[0].is_mapped(),
         img_capsules[0].width(),
         img_capsules[0].height(),
+        pop_parent.as_ref().map(|p| (p.width(), p.height())),
     );
     let mut pop_btns = Vec::new();
     find_buttons(transcript_pop.upcast_ref(), &mut pop_btns);
@@ -1539,6 +1534,13 @@ fn child() {
         other => panic!("expected SurfaceActionPayload open_image, got {other:?}"),
     }
     transcript_pop.popdown();
+
+    // Clicking the same capsule twice opens then toggles the shared preview closed.
+    img_capsules[0].emit_clicked();
+    settle(&window);
+    assert!(transcript_pop.is_visible());
+    img_capsules[0].emit_clicked();
+    assert!(!transcript_pop.is_visible());
 
     // Collapsed outbox splits at original spans before flattening blank lines and indentation.
     let mut q_buttons = Vec::new();

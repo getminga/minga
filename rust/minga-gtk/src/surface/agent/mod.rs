@@ -912,10 +912,19 @@ impl AgentChatSurface {
         })
     }
 
+    /// Handles a window-level key press against any open composer, transcript, or queue image preview popover.
+    pub fn handle_preview_key(&self, keyval: gdk::Key, mods: gdk::ModifierType) -> bool {
+        self.composer.handle_preview_key(keyval, mods)
+            || self.transcript.preview_popover().handle_key(keyval, mods)
+            || self.queue.preview_popover().handle_key(keyval, mods)
+    }
+
     /// Clears transient drop/preview state on BEAM reconnect.
     pub fn reset_connection_state(&self) {
         self.drop_context.borrow_mut().reset_connection();
         self.composer.dismiss_inline_object_preview();
+        self.transcript.preview_popover().dismiss();
+        self.queue.preview_popover().dismiss();
         self.composer.editor_view().reset_inline_interaction();
         self.drop_overlay.reset();
     }
@@ -1082,6 +1091,8 @@ impl AgentChatSurface {
         if !chat.visible {
             self.clear_drop_feedback();
             self.composer.dismiss_inline_object_preview();
+            self.transcript.preview_popover().dismiss();
+            self.queue.preview_popover().dismiss();
             if self.frame.is_visible() {
                 self.frame.set_visible(false);
                 self.frame.set_can_target(false);

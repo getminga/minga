@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -426,6 +427,8 @@ pub fn request_for_row(
 /// Native GTK4 conversation queue mounted inside `AgentChatSurface::queue_slot()`.
 pub struct AgentQueueView {
     root: gtk::Box,
+    content: gtk::Box,
+    preview_popover: Rc<image_preview::ImagePreviewPopover>,
     sink: IntentSink,
     roles: RefCell<RoleColors>,
     frames: RefCell<Vec<DashedFrame>>,
@@ -447,9 +450,19 @@ impl AgentQueueView {
             .css_classes(["minga-agent-queue"])
             .build();
         root.update_property(&[gtk::accessible::Property::Label("Queued")]);
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .vexpand(false)
+            .build();
+        root.append(&content);
+        let preview_popover = image_preview::ImagePreviewPopover::new(&root);
 
         AgentQueueView {
             root,
+            content,
+            preview_popover,
             sink,
             roles: RefCell::new(RoleColors::default()),
             frames: RefCell::new(Vec::new()),
@@ -465,8 +478,13 @@ impl AgentQueueView {
         self.root.clone().upcast()
     }
 
+    pub fn preview_popover(&self) -> &Rc<image_preview::ImagePreviewPopover> {
+        &self.preview_popover
+    }
+
     /// Connects the shared asset cache so queued messages render inline image capsules and thumbnails.
     pub fn set_asset_cache(&self, cache: AssetCache) {
+        self.preview_popover.bind_cache(cache.clone());
         *self.asset_cache.borrow_mut() = Some(cache);
         self.refresh_assets();
     }
@@ -492,6 +510,7 @@ impl AgentQueueView {
     }
 
     pub fn clear(&self) {
+        self.preview_popover.dismiss();
         if self.last_queue.borrow().is_none() {
             return;
         }
@@ -500,7 +519,7 @@ impl AgentQueueView {
         self.frames.borrow_mut().clear();
         self.row_widgets.borrow_mut().clear();
         *self.scroller.borrow_mut() = None;
-        clear_box(&self.root);
+        clear_box(&self.content);
     }
 
     pub fn present(&self, queue: &GuiAgentQueue) {
@@ -525,19 +544,20 @@ impl AgentQueueView {
         self.frames.borrow_mut().clear();
         self.row_widgets.borrow_mut().clear();
         *self.scroller.borrow_mut() = None;
-        clear_box(&self.root);
+        clear_box(&self.content);
 
         if is_collapsed(queue)
             && let Some(first) = queue.pending.first()
         {
             self.last_selected_id.set(None);
-            self.root.append(&self.build_collapsed_outbox(queue, first));
+            self.content
+                .append(&self.build_collapsed_outbox(queue, first));
         } else if is_empty_capsule(queue) {
             self.last_selected_id.set(None);
-            self.root
+            self.content
                 .append(&self.build_empty_capsule(queue, &queue.empty));
         } else {
-            self.root.append(&self.build_expanded_queue(queue));
+            self.content.append(&self.build_expanded_queue(queue));
             let selected =
                 (queue.focused != 0 && queue.selected_id != 0).then_some(queue.selected_id);
             if selected != self.last_selected_id.get() {
@@ -593,6 +613,7 @@ impl AgentQueueView {
                     true,
                     &["minga-text-emphasis", "minga-agent-queue-preview-secondary"],
                     cache,
+                    &self.preview_popover,
                     &self.sink,
                 )
             })
@@ -965,6 +986,7 @@ impl AgentQueueView {
                     false,
                     &preview_classes,
                     cache,
+                    &self.preview_popover,
                     &self.sink,
                 )
             })

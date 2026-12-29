@@ -1254,7 +1254,7 @@ impl Shell {
                 return glib::Propagation::Proceed;
             };
             if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
-                && chat.composer().handle_preview_key(keyval, state)
+                && chat.handle_preview_key(keyval, state)
             {
                 return glib::Propagation::Stop;
             }
