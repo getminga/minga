@@ -6,8 +6,12 @@
 //!
 //! Positions are in two axes the macOS app also uses: x counts from the start of the content, so a horizontal scroll never makes the caret glide, and y counts from the row the BEAM put at the top, so a page scroll that keeps the caret's screen row does not either.
 
+use std::collections::{HashMap, HashSet};
+
 /// `cursorAnimationDuration`, in seconds.
 pub const MOVE_SECONDS: f64 = 0.035;
+/// Inline image capsule fade-in duration (`InlineObjectFade.duration`, 160 ms).
+pub const INLINE_OBJECT_FADE_SECONDS: f64 = 0.160;
 /// A vertical jump of more than this many rows teleports.
 pub const TELEPORT_ROWS: f64 = 50.0;
 /// The macOS default insertion point on and off periods, in seconds (`SystemBlinkTiming.system`'s 530 ms fallback).
@@ -202,6 +206,78 @@ impl Blink {
     }
 }
 
+/// Evaluates CSS `ease-out` (`cubic-bezier(0, 0, 0.58, 1)`) at normalized time `t` in `0.0..=1.0`.
+pub fn css_ease_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    // Solve B_x(u) = t for u using Newton-Raphson with bisection fallback.
+    // P0=(0,0), P1=(0,0), P2=(0.58,1.0), P3=(1,1) =>
+    // B_x(u) = 3*(1-u)*u^2*0.58 + u^3, B_y(u) = 3*(1-u)*u^2 + u^3.
+    let bx = |u: f64| 3.0 * (1.0 - u) * u * u * 0.58 + u * u * u;
+    let dbx = |u: f64| (3.0 * 0.58) * (2.0 * u - 3.0 * u * u) + 3.0 * u * u;
+    let mut u = t;
+    for _ in 0..6 {
+        let err = bx(u) - t;
+        let d = dbx(u);
+        if err.abs() < 1e-6 || d.abs() < 1e-9 {
+            break;
+        }
+        u = (u - err / d).clamp(0.0, 1.0);
+    }
+    (3.0 * (1.0 - u) * u * u + u * u * u).clamp(0.0, 1.0)
+}
+
+/// Fades newly attached inline image capsules in over 160 ms (`EditorNSView+InlineObjects.swift`, `InlineObjectFade`).
+///
+/// Only objects that appear while the composer keeps the same presentation fade; the first frame,
+/// a restored draft (new presentation), and Reduce Motion show objects at once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InlineObjectFade {
+    known: HashSet<u32>,
+    known_presentation: Option<u64>,
+    starts: HashMap<u32, f64>,
+}
+
+impl InlineObjectFade {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        !self.starts.is_empty()
+    }
+
+    pub fn opacities(
+        &mut self,
+        objects: &HashSet<u32>,
+        presentation: Option<u64>,
+        now: f64,
+        reduce_motion: bool,
+    ) -> HashMap<u32, f32> {
+        if let Some(pres) = presentation
+            && Some(pres) == self.known_presentation
+            && !reduce_motion
+        {
+            for &id in objects {
+                if !self.known.contains(&id) {
+                    self.starts.insert(id, now);
+                }
+            }
+        }
+        self.known = objects.clone();
+        self.known_presentation = presentation;
+        self.starts.retain(|id, start| {
+            objects.contains(id) && now - *start < INLINE_OBJECT_FADE_SECONDS && !reduce_motion
+        });
+        self.starts
+            .iter()
+            .map(|(&id, &start)| {
+                let t = (now - start) / INLINE_OBJECT_FADE_SECONDS;
+                (id, css_ease_out(t) as f32)
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +388,33 @@ mod tests {
         // Reduce Motion: a restart leaves the caret solid.
         blink.restart(11.0, false);
         assert!(!blink.is_running() && blink.visible(11.6));
+    }
+
+    #[test]
+    fn inline_object_fade_animates_only_new_objects_in_same_presentation_and_respects_reduce_motion()
+     {
+        let mut fade = InlineObjectFade::new();
+        let one: HashSet<u32> = [1].into_iter().collect();
+        let two: HashSet<u32> = [1, 2].into_iter().collect();
+        assert!(fade.opacities(&one, Some(9), 0.0, false).is_empty());
+        // Presentation change (restored draft) is instant.
+        assert!(fade.opacities(&two, Some(10), 0.01, false).is_empty());
+        assert!(!fade.is_animating());
+
+        // New object in the same presentation fades over 160 ms.
+        let three: HashSet<u32> = [1, 2, 3].into_iter().collect();
+        let start = fade.opacities(&three, Some(10), 1.0, false);
+        assert_eq!(start.get(&3).copied(), Some(0.0));
+        let mid = fade.opacities(&three, Some(10), 1.08, false);
+        let mid_alpha = mid.get(&3).copied().unwrap_or(0.0);
+        assert!(mid_alpha > 0.0 && mid_alpha < 1.0);
+        assert!(fade.is_animating());
+        assert!(fade.opacities(&three, Some(10), 1.2, false).is_empty());
+        assert!(!fade.is_animating());
+
+        // Reduce motion is instant.
+        let four: HashSet<u32> = [1, 2, 3, 4].into_iter().collect();
+        assert!(fade.opacities(&four, Some(10), 2.0, true).is_empty());
+        assert!(!fade.is_animating());
     }
 }

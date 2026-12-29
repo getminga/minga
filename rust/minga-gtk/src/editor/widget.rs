@@ -1,25 +1,32 @@
 //! The editor widget: one GTK widget that draws a window's rows in `snapshot()`.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gtk::{gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 use gtk4 as gtk;
 use minga_wire::hand::set_cursor_shape::CursorShape;
 
-use super::accessible::{AccessibleModel, changed_middle, ordered};
+use super::accessible::{
+    AccessibleModel, InlineObjectAccessible, changed_middle, inline_object_spoken_description,
+    ordered,
+};
 use super::authorship::{AuthorMark, AuthorRole};
 use super::cache::{RowCache, RowKey};
-use super::motion::{Blink, CaretMotion, CaretPoint};
-use super::paint::{self, CapsuleState, Twist, TwistInk, rect, rgba, rgba_alpha};
+use super::columns::RowColumns;
+use super::motion::{Blink, CaretMotion, CaretPoint, InlineObjectFade};
+use super::paint::{self, CapsuleIcon, CapsuleState, Twist, TwistInk, rect, rgba, rgba_alpha};
 use super::source::{
-    EditorSource, EmptySource, FoldMark, Selection, SelectionKind, Sign, annotation_kind,
+    EditorSource, EmptySource, FoldMark, INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE, Selection,
+    SelectionKind, Sign, annotation_kind,
 };
 use super::text::{CapsuleKind, CellMetrics, FontSpec, ShapedRow, shape_label, shape_row};
 use super::theme::EditorTheme;
 use super::{
     GridSize, OwedRelease, PointerArea, PointerCell, PointerEvent, Preedit, ReleaseLedger,
 };
+use crate::assets::AssetCache;
 use crate::style::{self, Rgb, metrics as tokens};
 
 /// Breathing room left of the gutter (`gutterLeftMarginPt`, `macos/Sources/Renderer/CoreTextMetalRenderer.swift`).
@@ -51,6 +58,50 @@ const GUTTER_CACHE_CAPACITY: usize = 1024;
 type GridCallback = Box<dyn Fn(GridSize)>;
 type PointerCallback = Box<dyn Fn(&PointerEvent)>;
 type CaretCallback = Box<dyn Fn(Option<gdk::Rectangle>)>;
+type InlineObjectCallback = Box<dyn Fn(&InlineObjectEvent)>;
+
+/// Minimum pointer travel before a left press on an image capsule becomes a move drag (`Spacing.xs`).
+const CAPSULE_DRAG_THRESHOLD: f64 = 4.0;
+
+/// Hover state over an inline object capsule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoveredCapsule {
+    pub row: usize,
+    pub object_id: u32,
+    pub kind: CapsuleKind,
+    pub on_remove: bool,
+}
+
+/// Presented geometry of one drawn inline object capsule, in widget coordinates.
+#[derive(Clone, Debug)]
+pub struct PresentedCapsule {
+    pub row: usize,
+    pub object_id: u32,
+    pub kind: CapsuleKind,
+    pub start_col: u16,
+    pub end_col: u16,
+    pub bounds: graphene::Rect,
+    pub icon_bounds: graphene::Rect,
+    pub label: String,
+    pub accessibility_label: String,
+}
+
+/// Pointer interactions on an inline image capsule (`EditorNSView+InlineObjects.swift`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum InlineObjectEvent {
+    Open { object_id: u32 },
+    Remove { object_id: u32 },
+    Menu { object_id: u32 },
+    Move { object_id: u32, cell: PointerCell },
+    HoverChanged(Option<HoveredCapsule>),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CapsulePress {
+    object_id: u32,
+    on_remove: bool,
+    dragging: bool,
+}
 
 /// What the widget drew last, in the coordinates input uses.
 #[derive(Clone, Debug, Default)]
@@ -62,11 +113,13 @@ struct Presented {
     scroll_left: u16,
     metrics: Option<CellMetrics>,
     chip: Option<(graphene::Rect, String)>,
-    /// Inline object capsules drawn in the last frame, in widget coordinates, for hover hit testing.
-    capsules: Vec<(usize, u32, graphene::Rect)>,
+    /// Inline object capsules drawn in the last frame, in widget coordinates, for hover, click, drag, and popover anchoring.
+    capsules: Vec<PresentedCapsule>,
     /// The caret's row and the column it was drawn at, after the end-of-row clamp.
     caret: Option<(usize, u16)>,
 }
+
+type AccessibleChildSig = (u32, u8, String, i32, i32, i32, i32);
 
 pub(super) struct State {
     source: Rc<dyn EditorSource>,
@@ -95,8 +148,22 @@ pub(super) struct State {
     icon: Option<gtk::IconPaintable>,
     /// The collapsed paste icon, looked up once per font size and scale.
     paste_icon: Option<gtk::IconPaintable>,
-    /// The inline object capsule currently under the pointer: `(presented_row, object_id)`.
-    hovered_capsule: Option<(usize, u32)>,
+    /// The inline object capsule currently under the pointer.
+    hovered_capsule: Option<HoveredCapsule>,
+    /// Active left-button press on an image capsule (click vs drag-to-move).
+    capsule_press: Option<CapsulePress>,
+    /// Fade-in animation state for newly attached inline image capsules (160 ms).
+    inline_fade: InlineObjectFade,
+    fade_tick: Option<gtk::TickCallbackId>,
+    /// Current presentation identity for fade-in continuity.
+    presentation_id: Option<u64>,
+    /// Shared asset cache and window id for inline image thumbnails and decoded dimensions.
+    asset_cache: Option<(u16, AssetCache, u64)>,
+    /// Active drop / move landing caret `(x, y, height)` in widget coordinates.
+    drop_caret: Option<(f64, f64, f64)>,
+    /// Lightweight accessible child widgets exposing each inline object capsule to Orca.
+    accessible_children: Vec<(u32, gtk::Widget)>,
+    accessible_children_sig: Vec<AccessibleChildSig>,
     grid: Option<GridSize>,
     presented: Presented,
     accessible: AccessibleModel,
@@ -131,6 +198,14 @@ impl Default for State {
             icon: None,
             paste_icon: None,
             hovered_capsule: None,
+            capsule_press: None,
+            inline_fade: InlineObjectFade::new(),
+            fade_tick: None,
+            presentation_id: None,
+            asset_cache: None,
+            drop_caret: None,
+            accessible_children: Vec::new(),
+            accessible_children_sig: Vec::new(),
             grid: None,
             presented: Presented::default(),
             accessible: AccessibleModel::default(),
@@ -148,6 +223,7 @@ mod imp {
         pub(super) state: RefCell<State>,
         pub(super) grid_callbacks: RefCell<Vec<GridCallback>>,
         pub(super) pointer_callbacks: RefCell<Vec<PointerCallback>>,
+        pub(super) inline_object_callbacks: RefCell<Vec<InlineObjectCallback>>,
         pub(super) drawn_callback: RefCell<Option<Box<dyn Fn()>>>,
         pub(super) caret_callbacks: RefCell<Vec<CaretCallback>>,
         pub(super) reduce_motion_handler: RefCell<Option<glib::SignalHandlerId>>,
@@ -202,6 +278,16 @@ mod imp {
             if let Some(tick) = state.gliding_tick.take() {
                 tick.remove();
             }
+            if let Some(tick) = state.fade_tick.take() {
+                tick.remove();
+            }
+            if let Some((_, cache, listener_id)) = state.asset_cache.take() {
+                cache.disconnect_changed(listener_id);
+            }
+            for (_, child) in state.accessible_children.drain(..) {
+                child.unparent();
+            }
+            state.accessible_children_sig.clear();
         }
     }
 
@@ -212,7 +298,9 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
-            self.obj().report_grid();
+            let obj = self.obj();
+            obj.report_grid();
+            obj.allocate_accessible_children();
         }
 
         fn state_flags_changed(&self, previous: &gtk::StateFlags) {
@@ -436,6 +524,353 @@ impl EditorView {
             .push(Box::new(callback));
     }
 
+    /// Calls `callback` on inline image capsule hover, click (open/remove), right-click (menu), and drag move.
+    pub fn connect_inline_object(&self, callback: impl Fn(&InlineObjectEvent) + 'static) {
+        self.imp()
+            .inline_object_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+    }
+
+    /// Binds a shared [`AssetCache`] and window id so image capsules draw decoded thumbnails and report pixel dimensions to Orca.
+    pub fn set_asset_cache(&self, window_id: u16, cache: AssetCache) {
+        let weak = self.downgrade();
+        let listener_id = cache.connect_changed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.queue_draw();
+            }
+        });
+        let old = self
+            .state_mut()
+            .asset_cache
+            .replace((window_id, cache, listener_id));
+        if let Some((_, old_cache, old_id)) = old {
+            old_cache.disconnect_changed(old_id);
+        }
+        self.queue_draw();
+    }
+
+    /// Records the window's active text presentation id so newly attached image capsules fade in only within the same presentation.
+    pub fn set_presentation_id(&self, presentation_id: Option<u64>) {
+        self.state_mut().presentation_id = presentation_id;
+    }
+
+    /// Returns the drawn bounds (in widget coordinates) for the inline object `object_id`, if currently presented.
+    pub fn capsule_bounds(&self, object_id: u32) -> Option<gdk::Rectangle> {
+        let state = self.state();
+        let cap = state
+            .presented
+            .capsules
+            .iter()
+            .find(|c| c.object_id == object_id)?;
+        Some(gdk::Rectangle::new(
+            cap.bounds.x().round() as i32,
+            cap.bounds.y().round() as i32,
+            cap.bounds.width().ceil().max(1.0) as i32,
+            cap.bounds.height().ceil().max(1.0) as i32,
+        ))
+    }
+
+    /// Returns the drawn inline object capsules from the last frame.
+    pub fn presented_capsules(&self) -> Vec<PresentedCapsule> {
+        self.state().presented.capsules.clone()
+    }
+
+    /// Returns the current spoken accessibility descriptions of presented inline object capsules.
+    pub fn inline_object_accessibility(&self) -> Vec<InlineObjectAccessible> {
+        self.state().accessible.inline_objects.clone()
+    }
+
+    /// Sets a synthetic hover state on an inline object capsule (used by visual captures and unit tests).
+    pub fn set_hovered_capsule(&self, hover: Option<HoveredCapsule>) {
+        let changed = {
+            let mut state = self.state_mut();
+            if state.hovered_capsule == hover {
+                false
+            } else {
+                state.hovered_capsule = hover;
+                true
+            }
+        };
+        if changed {
+            let wants_hand = hover.is_some_and(|h| h.kind == CapsuleKind::Image);
+            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.emit_inline_object(&InlineObjectEvent::HoverChanged(hover));
+            self.queue_draw();
+        }
+    }
+
+    /// Draws the live 2 pt focus-role drop landing caret at `(x, y)` snapped to character boundaries and inline object edges, and returns the snapped text cell.
+    pub fn set_drop_caret_at_point(&self, x: f64, y: f64) -> Option<PointerCell> {
+        let (cell, caret) = self.snapped_cell_at(x, y);
+        let changed = {
+            let mut state = self.state_mut();
+            if state.drop_caret == caret {
+                false
+            } else {
+                state.drop_caret = caret;
+                true
+            }
+        };
+        if changed {
+            self.queue_draw();
+        }
+        Some(cell)
+    }
+
+    /// Draws a static 2 pt focus-role drop landing caret at the presented `(row, display_col)` cell (for drags over the transcript, independent of input focus).
+    pub fn set_drop_caret_at_cell(&self, row: usize, col: u32) {
+        let caret = {
+            let state = self.state();
+            let metrics = state.presented.metrics.or(state.metrics);
+            metrics.map(|m| {
+                let origin_x =
+                    state.presented.text_x - f64::from(state.presented.scroll_left) * m.cell_w;
+                let x = origin_x + f64::from(col) * m.cell_w;
+                let y = row as f64 * m.pitch - state.presented.top_px;
+                (x, y, m.pitch)
+            })
+        };
+        let changed = {
+            let mut state = self.state_mut();
+            if state.drop_caret == caret {
+                false
+            } else {
+                state.drop_caret = caret;
+                true
+            }
+        };
+        if changed {
+            self.queue_draw();
+        }
+    }
+
+    /// Clears any visible drop or move landing caret.
+    pub fn clear_drop_caret(&self) {
+        let changed = self.state_mut().drop_caret.take().is_some();
+        if changed {
+            self.queue_draw();
+        }
+    }
+
+    /// Returns the active drop landing caret rectangle `(x, y, height)` if one is currently shown.
+    pub fn drop_caret_rect(&self) -> Option<(f64, f64, f64)> {
+        self.state().drop_caret
+    }
+
+    /// Clears any in-flight inline image capsule press and any drag-move drop caret it owned.
+    pub fn cancel_capsule_press(&self) {
+        let had_drag = {
+            let mut state = self.state_mut();
+            state.capsule_press.take().is_some_and(|p| p.dragging)
+        };
+        if had_drag {
+            self.clear_drop_caret();
+        }
+    }
+
+    /// Clears transient inline capsule press, hover, and drop-caret state (for example on BEAM reconnect).
+    pub fn reset_inline_interaction(&self) {
+        let (cleared_hover, needs_draw) = {
+            let mut state = self.state_mut();
+            let had_press = state.capsule_press.take().is_some();
+            let had_caret = state.drop_caret.take().is_some();
+            let had_hover = state.hovered_capsule.take().is_some();
+            (had_hover, had_press || had_caret || had_hover)
+        };
+        if cleared_hover {
+            self.set_cursor_from_name(None);
+            self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
+        }
+        if needs_draw {
+            self.queue_draw();
+        }
+    }
+
+    /// Returns true while a primary-button press on an inline image capsule is in flight.
+    #[doc(hidden)]
+    pub fn has_capsule_press(&self) -> bool {
+        self.state().capsule_press.is_some()
+    }
+
+    /// Drives the pointer-press handler directly (used by headless Xvfb interaction tests).
+    #[doc(hidden)]
+    pub fn dispatch_pointer_press(
+        &self,
+        button: u32,
+        n_press: i32,
+        x: f64,
+        y: f64,
+        modifiers: gdk::ModifierType,
+    ) {
+        self.handle_pointer_press(button, n_press, x, y, modifiers);
+    }
+
+    /// Drives the pointer-release handler directly (used by headless Xvfb interaction tests).
+    #[doc(hidden)]
+    pub fn dispatch_pointer_release(
+        &self,
+        button: u32,
+        x: f64,
+        y: f64,
+        modifiers: gdk::ModifierType,
+    ) {
+        self.handle_pointer_release(button, x, y, modifiers);
+    }
+
+    /// Drives the capsule drag-update handler directly (used by headless Xvfb interaction tests).
+    #[doc(hidden)]
+    pub fn dispatch_capsule_drag(&self, dx: f64, dy: f64, px: f64, py: f64) -> bool {
+        self.update_capsule_drag(dx, dy, px, py)
+    }
+
+    /// Snaps `(x, y)` to the nearest character boundary or nearer edge of any inline object capsule on that row.
+    pub fn snapped_cell_at(&self, x: f64, y: f64) -> (PointerCell, Option<(f64, f64, f64)>) {
+        let state = self.state();
+        let presented = &state.presented;
+        let Some(metrics) = presented.metrics.or(state.metrics) else {
+            return (
+                PointerCell {
+                    row: 0,
+                    col: 0,
+                    area: PointerArea::Text,
+                },
+                None,
+            );
+        };
+        let row_count = state.source.row_count();
+        let max_row = row_count.saturating_sub(1);
+        let row = (((y + presented.top_px) / metrics.pitch).floor().max(0.0) as usize).min(max_row);
+        let origin_x = presented.text_x - f64::from(presented.scroll_left) * metrics.cell_w;
+        let row_y = row as f64 * metrics.pitch - presented.top_px;
+
+        // If horizontally over any capsule on this row, snap to its nearer edge (start_col or end_col).
+        if let Some(cap) = presented.capsules.iter().find(|c| {
+            c.row == row
+                && x >= f64::from(c.bounds.x())
+                && x < f64::from(c.bounds.x() + c.bounds.width())
+        }) {
+            let mid = f64::from(cap.bounds.x()) + f64::from(cap.bounds.width()) * 0.5;
+            let col = if x < mid {
+                u32::from(cap.start_col)
+            } else {
+                u32::from(cap.end_col)
+            };
+            let caret_x = origin_x + f64::from(col) * metrics.cell_w;
+            return (
+                PointerCell {
+                    row,
+                    col,
+                    area: PointerArea::Text,
+                },
+                Some((caret_x, row_y, metrics.pitch)),
+            );
+        }
+
+        let col_f = (x - origin_x) / metrics.cell_w;
+        let col = if let Some(row_data) = state.source.row(row) {
+            snap_col_to_grapheme_boundary(&RowColumns::new(row_data.text.as_ref()), col_f)
+        } else {
+            let row_width = state
+                .source
+                .row_identity(row)
+                .and_then(|id| {
+                    state
+                        .shaped
+                        .peek(&row_key(state.source.content_epoch(), id))
+                        .map(|s| s.width_cols)
+                })
+                .unwrap_or(u32::MAX);
+            (col_f.round().max(0.0) as u32).min(row_width)
+        };
+        let caret_x = origin_x + f64::from(col) * metrics.cell_w;
+        (
+            PointerCell {
+                row,
+                col,
+                area: PointerArea::Text,
+            },
+            Some((caret_x, row_y, metrics.pitch)),
+        )
+    }
+
+    fn allocate_accessible_children(&self) {
+        let allocations: Vec<(gtk::Widget, gtk::Allocation)> = {
+            let state = self.state();
+            state
+                .accessible_children
+                .iter()
+                .zip(state.accessible_children_sig.iter())
+                .map(|((_, widget), &(_, _, _, x, y, w, h))| {
+                    (
+                        widget.clone(),
+                        gtk::Allocation::new(x, y, w.max(1), h.max(1)),
+                    )
+                })
+                .collect()
+        };
+        for (widget, alloc) in allocations {
+            let _ = widget.measure(gtk::Orientation::Horizontal, -1);
+            let _ = widget.measure(gtk::Orientation::Vertical, alloc.width());
+            widget.size_allocate(&alloc, -1);
+        }
+    }
+
+    fn sync_accessible_children(&self, specs: Vec<AccessibleChildSig>) {
+        let same = self.state().accessible_children_sig == specs;
+        if same {
+            return;
+        }
+        let old_children: Vec<gtk::Widget> = {
+            let mut state = self.state_mut();
+            state.accessible_children_sig = specs.clone();
+            state
+                .accessible_children
+                .drain(..)
+                .map(|(_, w)| w)
+                .collect()
+        };
+        for child in old_children {
+            child.unparent();
+        }
+        let mut new_children = Vec::with_capacity(specs.len());
+        for (object_id, kind, description, x, y, w, h) in &specs {
+            let widget: gtk::Widget = if *kind == INLINE_OBJECT_IMAGE {
+                let btn = gtk::Button::builder()
+                    .can_target(false)
+                    .focusable(false)
+                    .opacity(0.0)
+                    .build();
+                btn.update_property(&[
+                    gtk::accessible::Property::Label(description),
+                    gtk::accessible::Property::Description("Open or remove attached image"),
+                ]);
+                let weak = self.downgrade();
+                let oid = *object_id;
+                btn.connect_clicked(move |_| {
+                    if let Some(view) = weak.upgrade() {
+                        view.emit_inline_object(&InlineObjectEvent::Open { object_id: oid });
+                    }
+                });
+                btn.upcast()
+            } else {
+                let lbl = gtk::Label::builder()
+                    .can_target(false)
+                    .focusable(false)
+                    .opacity(0.0)
+                    .build();
+                lbl.update_property(&[gtk::accessible::Property::Label(description)]);
+                lbl.upcast()
+            };
+            widget.set_parent(self);
+            let _ = widget.measure(gtk::Orientation::Horizontal, -1);
+            let _ = widget.measure(gtk::Orientation::Vertical, (*w).max(1));
+            widget.size_allocate(&gtk::Allocation::new(*x, *y, (*w).max(1), (*h).max(1)), -1);
+            new_children.push((*object_id, widget));
+        }
+        self.state_mut().accessible_children = new_children;
+    }
+
     /// Installs the pane's callback for publication of its drawn hit geometry.
     pub(crate) fn on_drawn(&self, callback: impl Fn() + 'static) {
         *self.imp().drawn_callback.borrow_mut() = Some(Box::new(callback));
@@ -620,39 +1055,25 @@ impl EditorView {
 
         let click = gtk::GestureClick::new();
         click.set_button(0);
+        // Every button, so a middle or right drag past the double-click distance still reports its release; only the primary button drags a selection.
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(0);
+
         let weak = self.downgrade();
         click.connect_pressed(move |gesture, n_press, x, y| {
             let Some(view) = weak.upgrade() else { return };
-            view.grab_focus();
-            view.restart_blink();
-            let button = gesture.current_button();
-            let modifiers = gesture.current_event_state();
-            let event = match view.chip_at(x, y) {
-                Some(target) if button == gdk::BUTTON_PRIMARY => PointerEvent::MingaChip { target },
-                _ => PointerEvent::Press {
-                    cell: view.cell_at(x, y),
-                    button,
-                    n_press: n_press as u32,
-                    modifiers,
-                },
-            };
-            let owed = match &event {
-                PointerEvent::Press { cell, .. } => Some(OwedRelease {
-                    button,
-                    on_text: cell.area == PointerArea::Text,
-                }),
-                _ => None,
-            };
-            let earlier = view.state_mut().releases.press(owed);
-            if let Some(earlier) = earlier {
-                view.send_release(earlier, x, y, modifiers);
-            }
-            view.emit_pointer(&event);
+            view.handle_pointer_press(
+                gesture.current_button(),
+                n_press,
+                x,
+                y,
+                gesture.current_event_state(),
+            );
         });
         let weak = self.downgrade();
         click.connect_released(move |gesture, _, x, y| {
             if let Some(view) = weak.upgrade() {
-                view.release(
+                view.handle_pointer_release(
                     gesture.current_button(),
                     x,
                     y,
@@ -660,11 +1081,19 @@ impl EditorView {
                 );
             }
         });
+        let weak = self.downgrade();
+        let drag_for_click_cancel = drag.downgrade();
+        click.connect_cancel(move |_, _| {
+            if let Some(view) = weak.upgrade()
+                && !drag_for_click_cancel
+                    .upgrade()
+                    .is_some_and(|d| d.is_active())
+            {
+                view.cancel_capsule_press();
+            }
+        });
         self.add_controller(click);
 
-        // Every button, so a middle or right drag past the double-click distance still reports its release; only the primary button drags a selection.
-        let drag = gtk::GestureDrag::new();
-        drag.set_button(0);
         let weak = self.downgrade();
         drag.connect_drag_update(move |gesture, dx, dy| {
             if gesture.current_button() != gdk::BUTTON_PRIMARY {
@@ -672,6 +1101,9 @@ impl EditorView {
             }
             if let (Some(view), Some((x, y))) = (weak.upgrade(), gesture.start_point()) {
                 let (px, py) = (x + dx, y + dy);
+                if view.update_capsule_drag(dx, dy, px, py) {
+                    return;
+                }
                 let (width, height) = (f64::from(view.width()), f64::from(view.height()));
                 let edge = |at: f64, end: f64| {
                     if at < 0.0 {
@@ -695,12 +1127,19 @@ impl EditorView {
         let weak = self.downgrade();
         drag.connect_drag_end(move |gesture, dx, dy| {
             if let (Some(view), Some((x, y))) = (weak.upgrade(), gesture.start_point()) {
-                view.release(
+                let (px, py) = (x + dx, y + dy);
+                view.handle_pointer_release(
                     gesture.current_button(),
-                    x + dx,
-                    y + dy,
+                    px,
+                    py,
                     gesture.current_event_state(),
                 );
+            }
+        });
+        let weak = self.downgrade();
+        drag.connect_cancel(move |_, _| {
+            if let Some(view) = weak.upgrade() {
+                view.cancel_capsule_press();
             }
         });
         self.add_controller(drag);
@@ -738,6 +1177,149 @@ impl EditorView {
         self.add_controller(motion);
     }
 
+    fn handle_pointer_press(
+        &self,
+        button: u32,
+        n_press: i32,
+        x: f64,
+        y: f64,
+        modifiers: gdk::ModifierType,
+    ) {
+        self.grab_focus();
+        self.restart_blink();
+
+        if let Some(cap) = self.capsule_at(x, y)
+            && cap.kind == CapsuleKind::Image
+        {
+            if button == gdk::BUTTON_SECONDARY {
+                self.cancel_capsule_press();
+                let earlier = self.state_mut().releases.press(None);
+                if let Some(earlier) = earlier {
+                    self.send_release(earlier, x, y, modifiers);
+                }
+                self.emit_inline_object(&InlineObjectEvent::Menu {
+                    object_id: cap.object_id,
+                });
+                return;
+            }
+            if button == gdk::BUTTON_PRIMARY && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                self.cancel_capsule_press();
+                let earlier = self.state_mut().releases.press(None);
+                if let Some(earlier) = earlier {
+                    self.send_release(earlier, x, y, modifiers);
+                }
+                let on_remove = cap
+                    .icon_bounds
+                    .contains_point(&graphene::Point::new(x as f32, y as f32));
+                self.state_mut().capsule_press = Some(CapsulePress {
+                    object_id: cap.object_id,
+                    on_remove,
+                    dragging: false,
+                });
+                return;
+            }
+        }
+
+        if button == gdk::BUTTON_PRIMARY {
+            self.cancel_capsule_press();
+        }
+
+        let event = match self.chip_at(x, y) {
+            Some(target) if button == gdk::BUTTON_PRIMARY => PointerEvent::MingaChip { target },
+            _ => PointerEvent::Press {
+                cell: self.cell_at(x, y),
+                button,
+                n_press: n_press as u32,
+                modifiers,
+            },
+        };
+        let owed = match &event {
+            PointerEvent::Press { cell, .. } => Some(OwedRelease {
+                button,
+                on_text: cell.area == PointerArea::Text,
+            }),
+            _ => None,
+        };
+        let earlier = self.state_mut().releases.press(owed);
+        if let Some(earlier) = earlier {
+            self.send_release(earlier, x, y, modifiers);
+        }
+        self.emit_pointer(&event);
+    }
+
+    fn handle_pointer_release(&self, button: u32, x: f64, y: f64, modifiers: gdk::ModifierType) {
+        if button == gdk::BUTTON_PRIMARY && self.finish_capsule_press(x, y) {
+            return;
+        }
+        self.release(button, x, y, modifiers);
+    }
+
+    fn capsule_at(&self, x: f64, y: f64) -> Option<PresentedCapsule> {
+        let state = self.state();
+        let p = graphene::Point::new(x as f32, y as f32);
+        state
+            .presented
+            .capsules
+            .iter()
+            .rev()
+            .find(|c| c.bounds.contains_point(&p))
+            .cloned()
+    }
+
+    fn update_capsule_drag(&self, dx: f64, dy: f64, px: f64, py: f64) -> bool {
+        let dragging = {
+            let mut state = self.state_mut();
+            let Some(press) = state.capsule_press.as_mut() else {
+                return false;
+            };
+            if !press.dragging && dx.hypot(dy) >= CAPSULE_DRAG_THRESHOLD {
+                press.dragging = true;
+            }
+            press.dragging
+        };
+        if dragging {
+            let inside = px >= 0.0
+                && py >= 0.0
+                && px <= f64::from(self.width())
+                && py <= f64::from(self.height());
+            if inside {
+                let _ = self.set_drop_caret_at_point(px, py);
+            } else {
+                self.clear_drop_caret();
+            }
+        }
+        true
+    }
+
+    fn finish_capsule_press(&self, px: f64, py: f64) -> bool {
+        let Some(press) = self.state_mut().capsule_press.take() else {
+            return false;
+        };
+        self.clear_drop_caret();
+        if press.dragging {
+            let inside = px >= 0.0
+                && py >= 0.0
+                && px <= f64::from(self.width())
+                && py <= f64::from(self.height());
+            if inside {
+                let (cell, _) = self.snapped_cell_at(px, py);
+                self.emit_inline_object(&InlineObjectEvent::Move {
+                    object_id: press.object_id,
+                    cell,
+                });
+            }
+        } else if press.on_remove {
+            self.emit_inline_object(&InlineObjectEvent::Remove {
+                object_id: press.object_id,
+            });
+        } else {
+            self.emit_inline_object(&InlineObjectEvent::Open {
+                object_id: press.object_id,
+            });
+        }
+        true
+    }
+
     fn update_capsule_hover(&self, point: Option<(f64, f64)>) {
         let next = point.and_then(|(x, y)| {
             let state = self.state();
@@ -747,8 +1329,13 @@ impl EditorView {
                 .capsules
                 .iter()
                 .rev()
-                .find(|(_, _, bounds)| bounds.contains_point(&p))
-                .map(|&(row, id, _)| (row, id))
+                .find(|c| c.bounds.contains_point(&p))
+                .map(|c| HoveredCapsule {
+                    row: c.row,
+                    object_id: c.object_id,
+                    kind: c.kind,
+                    on_remove: c.kind == CapsuleKind::Image && c.icon_bounds.contains_point(&p),
+                })
         });
         let changed = {
             let mut state = self.state_mut();
@@ -760,7 +1347,20 @@ impl EditorView {
             }
         };
         if changed {
+            let wants_hand = next.is_some_and(|h| h.kind == CapsuleKind::Image);
+            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.emit_inline_object(&InlineObjectEvent::HoverChanged(next));
             self.queue_draw();
+        }
+    }
+
+    fn emit_inline_object(&self, event: &InlineObjectEvent) {
+        let count = self.imp().inline_object_callbacks.borrow().len();
+        for index in 0..count {
+            let callbacks = self.imp().inline_object_callbacks.borrow();
+            if let Some(callback) = callbacks.get(index) {
+                callback(event);
+            }
         }
     }
 
@@ -989,6 +1589,31 @@ impl EditorView {
         let hovered_capsule = state.hovered_capsule;
         let (capsule_y_off, capsule_h) = paint::capsule_vertical_bounds(&metrics);
         let mut presented_capsules = Vec::new();
+        let mut image_object_ids = HashSet::new();
+        for index in first..last {
+            if let Some(identity) = source.row_identity(index) {
+                let key = row_key(epoch, identity);
+                let shaped = state.shaped.get_or_build(key, || {
+                    let row = source.row(index).expect("a row the source just named");
+                    Rc::new(shape_row(&context, &font, &metrics, &row))
+                });
+                for cap in &shaped.capsules {
+                    if cap.kind == CapsuleKind::Image {
+                        image_object_ids.insert(cap.object_id);
+                    }
+                }
+            }
+        }
+        let fade_opacities = state.inline_fade.opacities(
+            &image_object_ids,
+            state.presentation_id,
+            now,
+            style::reduce_motion(),
+        );
+        let asset_cache = state
+            .asset_cache
+            .as_ref()
+            .map(|(wid, cache, _)| (*wid, cache.clone()));
         snapshot.save();
         snapshot.translate(&graphene::Point::new(origin_x as f32, 0.0));
         for index in first..last {
@@ -1024,51 +1649,133 @@ impl EditorView {
                         capsule.start_col,
                         capsule.end_col,
                     );
-                let hovered =
-                    !on_cursor && !selected && hovered_capsule == Some((index, capsule.object_id));
+                let is_hovered = hovered_capsule
+                    .is_some_and(|h| h.row == index && h.object_id == capsule.object_id);
                 let capsule_state = if on_cursor {
                     CapsuleState::Cursor
                 } else if selected {
                     CapsuleState::Selected
-                } else if hovered {
+                } else if is_hovered {
                     CapsuleState::Hover
                 } else {
                     CapsuleState::Rest
                 };
                 let size = (font.size_px * 0.72).round();
-                let icon = match capsule.kind {
-                    CapsuleKind::Image => state
-                        .icon
-                        .get_or_insert_with(|| self.photo_icon(size))
-                        .clone(),
-                    CapsuleKind::Paste => state
-                        .paste_icon
-                        .get_or_insert_with(|| self.paste_icon(size))
-                        .clone(),
+                let decoded_thumb = if capsule.kind == CapsuleKind::Image && !is_hovered {
+                    asset_cache
+                        .as_ref()
+                        .and_then(|(wid, cache)| cache.image_for_object(*wid, capsule.object_id))
+                } else {
+                    None
                 };
-                paint::draw_capsule(
-                    snapshot,
-                    capsule,
-                    capsule_state,
-                    &theme,
-                    &metrics,
-                    row_y(index),
-                    &icon,
-                    size,
+                let opacity = if capsule.kind == CapsuleKind::Image {
+                    fade_opacities
+                        .get(&capsule.object_id)
+                        .copied()
+                        .unwrap_or(1.0)
+                } else {
+                    1.0
+                };
+                match capsule.kind {
+                    CapsuleKind::Image => {
+                        if is_hovered {
+                            let armed = hovered_capsule.is_some_and(|h| h.on_remove);
+                            paint::draw_capsule(
+                                snapshot,
+                                capsule,
+                                capsule_state,
+                                &theme,
+                                &metrics,
+                                row_y(index),
+                                CapsuleIcon::Remove { armed },
+                                opacity,
+                            );
+                        } else if let Some(decoded) = decoded_thumb.as_ref() {
+                            paint::draw_capsule(
+                                snapshot,
+                                capsule,
+                                capsule_state,
+                                &theme,
+                                &metrics,
+                                row_y(index),
+                                CapsuleIcon::Thumbnail(&decoded.thumbnail),
+                                opacity,
+                            );
+                        } else {
+                            let icon = state
+                                .icon
+                                .get_or_insert_with(|| self.photo_icon(size))
+                                .clone();
+                            paint::draw_capsule(
+                                snapshot,
+                                capsule,
+                                capsule_state,
+                                &theme,
+                                &metrics,
+                                row_y(index),
+                                CapsuleIcon::Symbolic(&icon, size),
+                                opacity,
+                            );
+                        }
+                    }
+                    CapsuleKind::Paste => {
+                        let icon = state
+                            .paste_icon
+                            .get_or_insert_with(|| self.paste_icon(size))
+                            .clone();
+                        paint::draw_capsule(
+                            snapshot,
+                            capsule,
+                            capsule_state,
+                            &theme,
+                            &metrics,
+                            row_y(index),
+                            CapsuleIcon::Symbolic(&icon, size),
+                            1.0,
+                        );
+                    }
+                }
+                let cap_bounds = rect(
+                    origin_x + capsule.x,
+                    row_y(index) + capsule_y_off,
+                    capsule.width,
+                    capsule_h,
                 );
-                presented_capsules.push((
-                    index,
-                    capsule.object_id,
-                    rect(
-                        origin_x + capsule.x,
-                        row_y(index) + capsule_y_off,
-                        capsule.width,
-                        capsule_h,
-                    ),
-                ));
+                let icon_bounds = rect(
+                    origin_x + capsule.x + cw,
+                    row_y(index) + capsule_y_off,
+                    2.0 * cw,
+                    capsule_h,
+                );
+                presented_capsules.push(PresentedCapsule {
+                    row: index,
+                    object_id: capsule.object_id,
+                    kind: capsule.kind,
+                    start_col: capsule.start_col,
+                    end_col: capsule.end_col,
+                    bounds: cap_bounds,
+                    icon_bounds,
+                    label: capsule.label.clone(),
+                    accessibility_label: capsule.accessibility_label.clone(),
+                });
             }
         }
         snapshot.restore();
+
+        if let Some(press) = state.capsule_press
+            && !presented_capsules
+                .iter()
+                .any(|c| c.object_id == press.object_id)
+        {
+            state.capsule_press = None;
+            if press.dragging {
+                state.drop_caret = None;
+            }
+        }
+
+        if let Some((dx, dy, dh)) = state.drop_caret {
+            paint::draw_drop_caret(snapshot, snap(dx), snap(dy), snap(dh), theme.focus);
+        }
 
         if let Some(guides) = source.indent_guides() {
             let tab = f64::from(guides.tab_width.max(1));
@@ -1400,14 +2107,55 @@ impl EditorView {
             capsules: presented_capsules,
             caret: resolved_caret,
         };
+        let mut hover_cleared = false;
         if let Some(hover) = state.hovered_capsule
             && !state
                 .presented
                 .capsules
                 .iter()
-                .any(|&(row, id, _)| (row, id) == hover)
+                .any(|c| c.row == hover.row && c.object_id == hover.object_id)
         {
             state.hovered_capsule = None;
+            hover_cleared = true;
+        }
+
+        // Build inline object accessibility entries (enriched with decoded pixel dimensions when ready).
+        let mut inline_a11y = Vec::with_capacity(state.presented.capsules.len());
+        let mut accessible_child_specs: Vec<AccessibleChildSig> =
+            Vec::with_capacity(state.presented.capsules.len());
+        for cap in &state.presented.capsules {
+            let wire_kind = match cap.kind {
+                CapsuleKind::Image => INLINE_OBJECT_IMAGE,
+                CapsuleKind::Paste => INLINE_OBJECT_PASTE,
+            };
+            let dims = if cap.kind == CapsuleKind::Image {
+                asset_cache
+                    .as_ref()
+                    .and_then(|(wid, cache)| cache.image_for_object(*wid, cap.object_id))
+                    .map(|img| (img.pixel_width, img.pixel_height))
+            } else {
+                None
+            };
+            let description = inline_object_spoken_description(
+                &cap.accessibility_label,
+                &cap.label,
+                wire_kind,
+                dims,
+            );
+            inline_a11y.push(InlineObjectAccessible {
+                object_id: cap.object_id,
+                kind: wire_kind,
+                description: description.clone(),
+            });
+            accessible_child_specs.push((
+                cap.object_id,
+                wire_kind,
+                description,
+                cap.bounds.x().round() as i32,
+                cap.bounds.y().round() as i32,
+                cap.bounds.width().ceil().max(1.0) as i32,
+                cap.bounds.height().ceil().max(1.0) as i32,
+            ));
         }
 
         // The accessible text follows what was presented.
@@ -1443,10 +2191,14 @@ impl EditorView {
             } else if let Some(c) = caret {
                 model.caret = model.offset_of_col(c.row, c.col).unwrap_or(0);
             }
+            model.inline_objects = inline_a11y;
             text_change = changed_middle(&state.accessible.text, &model.text);
             state.accessible = model;
             state.accessible_key = Some(accessible_key);
+        } else {
+            state.accessible.inline_objects = inline_a11y;
         }
+        let child_a11y_changed = state.accessible_children_sig != accessible_child_specs;
 
         let caret_rect = resolved_caret.map(|(row, col)| {
             let x = text_x + (f64::from(col) - f64::from(scroll_left)) * metrics.cell_w;
@@ -1474,11 +2226,25 @@ impl EditorView {
 
         let gliding = state.motion.is_gliding();
         let needs_tick = gliding && state.gliding_tick.is_none();
+        let fading = state.inline_fade.is_animating();
+        let needs_fade_tick = fading && state.fade_tick.is_none();
         let label = state.accessible.label.clone();
         drop(guard);
 
+        if hover_cleared {
+            self.set_cursor_from_name(None);
+            self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
+        }
         if let Some(callback) = self.imp().drawn_callback.borrow().as_ref() {
             callback();
+        }
+        if child_a11y_changed {
+            let weak = self.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.sync_accessible_children(accessible_child_specs);
+                }
+            });
         }
         if caret_moved {
             // Outside the draw, so a callback may touch any widget.
@@ -1512,6 +2278,18 @@ impl EditorView {
                 }
             });
             self.state_mut().gliding_tick = Some(id);
+        }
+        if needs_fade_tick {
+            let id = self.add_tick_callback(|view, _| {
+                view.queue_draw();
+                if view.state().inline_fade.is_animating() {
+                    glib::ControlFlow::Continue
+                } else {
+                    view.state_mut().fade_tick = None;
+                    glib::ControlFlow::Break
+                }
+            });
+            self.state_mut().fade_tick = Some(id);
         }
         if accessible_changed {
             let weak = self.downgrade();
@@ -1742,9 +2520,55 @@ fn draw_preedit(
     );
 }
 
+/// Snaps a continuous display-column coordinate to the nearest grapheme boundary in `columns` so wide characters (CJK, emoji) never split mid-glyph and pointer preview always matches release.
+fn snap_col_to_grapheme_boundary(columns: &RowColumns, col_f: f64) -> u32 {
+    let col_f = col_f.max(0.0);
+    let width = columns.width();
+    if col_f >= f64::from(width) {
+        return width;
+    }
+    for cluster in columns.clusters() {
+        if cluster.width == 0 {
+            continue;
+        }
+        let end = cluster.col.saturating_add(u32::from(cluster.width));
+        if col_f < f64::from(end) {
+            let mid = f64::from(cluster.col) + f64::from(cluster.width) * 0.5;
+            return if col_f < mid { cluster.col } else { end };
+        }
+    }
+    width
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snap_col_to_grapheme_boundary_never_splits_wide_characters() {
+        // "界x": 界 occupies columns 0..2, x occupies columns 2..3.
+        let cjk = RowColumns::new("界x");
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, -1.0), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 0.0), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 0.6), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 0.99), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 1.0), 2);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 1.4), 2);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 2.3), 2);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 2.6), 3);
+        assert_eq!(snap_col_to_grapheme_boundary(&cjk, 9.0), 3);
+
+        // Emoji and combining mark clusters snap to their exact boundaries.
+        let mixed = RowColumns::new("e\u{0301}👩‍💻a");
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 0.4), 0);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 0.6), 1);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 1.6), 1);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 2.1), 3);
+        assert_eq!(snap_col_to_grapheme_boundary(&mixed, 3.6), 4);
+
+        let empty = RowColumns::new("");
+        assert_eq!(snap_col_to_grapheme_boundary(&empty, 0.5), 0);
+    }
 
     #[test]
     fn selection_covers_capsule_matches_char_line_and_block_modes() {

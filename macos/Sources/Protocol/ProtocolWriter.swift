@@ -367,11 +367,28 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if case .text(let position) = target, position.windowID == 0 {
                 return .invalidPayload("A drop on text requires a displayed window")
             }
+            if case .homeComposer(let offer) = target, offer == 0 {
+                return .invalidPayload("A drop on Home requires a displayed offer")
+            }
             guard !paths.isEmpty else { return .invalidPayload("A drop requires at least one path") }
             if paths.count > Int(UInt16.max) {
                 return .collectionTooLarge(limitCount: Int(UInt16.max), attemptedCount: paths.count)
             }
             return firstOversizedString(in: paths, limit: Int(UInt16.max))
+        case .dropImageData(_, let target, let image):
+            if case .text(let position) = target, position.windowID == 0 {
+                return .invalidPayload("A raw image drop on text requires a displayed window")
+            }
+            if case .homeComposer(let offer) = target, offer == 0 {
+                return .invalidPayload("A raw image drop on Home requires a displayed offer")
+            }
+            guard !image.data.isEmpty else {
+                return .invalidPayload("A raw image drop requires non-empty image bytes")
+            }
+            if image.data.count > DroppedImageData.maxBytes {
+                return .payloadTooLarge(limitBytes: DroppedImageData.maxBytes, attemptedBytes: image.data.count)
+            }
+            return firstOversizedString(in: [image.mediaType, image.suggestedName, image.sourceLabel], limit: Int(UInt16.max))
         case .inlineObjectAction(let objectID, let intent):
             guard objectID != 0 else { return .invalidPayload("An inline object action requires a displayed object") }
             if case .move(let position) = intent, position.windowID == 0 {

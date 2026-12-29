@@ -34,6 +34,8 @@ defmodule MingaEditor.RenderPipeline.Content do
   @typedoc "Render pipeline input."
   @type state :: Input.t()
 
+  @modal_focus_surfaces [:conflict, :prompt, :picker, :command_completion, :act_menu]
+
   @doc """
   Builds the semantic window models for each buffer window.
 
@@ -483,6 +485,8 @@ defmodule MingaEditor.RenderPipeline.Content do
         cursor_eligible:
           state.intent.frame.focus_owner.responder == :editor_view and
             state.intent.frame.focus_owner.surface == :agent,
+        accessibility_cursor_eligible:
+          state.intent.frame.focus_owner.surface not in @modal_focus_surfaces,
         full_refresh: false
       )
 

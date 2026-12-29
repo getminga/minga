@@ -368,6 +368,98 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert editor_state(ctx).workspace.buffers.list == before_buffers
       assert DraftImages.empty?(draft_images(ctx))
     end
+
+    test "refuses file and raw image drops carrying the previous conversation's composer presentation when the editor switches before the frontend receives the new frame",
+         %{editor_ctx: ctx, dir: dir} do
+      send_keys_sync(ctx, "hello<Esc>")
+      origin_id = MingaEditor.State.Conversations.focused_id(editor_state(ctx))
+      origin_buffer = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
+      origin_model = install_composer_reader(ctx, 41)
+      origin_cursor_target = composer_position(origin_model, "hello", 5)
+      shot = write_png(dir, "switched.png")
+
+      # Switch the editor to a new conversation without installing a new frontend frame or presentation.
+      send_keys_async(ctx, "<SPC>an")
+
+      wait_until(
+        ctx,
+        fn state ->
+          MingaEditor.State.Conversations.focused_id(state) not in [nil, origin_id]
+        end,
+        message: "expected SPC a n to switch to a new conversation"
+      )
+
+      await_session(ctx)
+      assert editor_state(ctx).workspace.agent_ui.panel.prompt_buffer != origin_buffer
+
+      drop(ctx, 31, origin_cursor_target, [shot])
+
+      drop_data(ctx, 32, origin_cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "switched.png",
+        source_label: "Firefox",
+        data: @png
+      })
+
+      assert_logged(
+        :warning,
+        "Not attached: switched.png from Firefox, because the draft position changed. Drop the image again"
+      )
+
+      assert {31, :refused, "The draft position changed. Drop the files again."} in drop_results(
+               ctx
+             )
+
+      assert {32, :refused, "The draft position changed. Drop the image again."} in drop_results(
+               ctx
+             )
+
+      assert DraftImages.empty?(draft_images(ctx))
+      assert prompt(ctx) == ""
+
+      {:ok, origin_conv} = MingaEditor.State.Conversations.fetch(editor_state(ctx), origin_id)
+      assert DraftImages.empty?(origin_conv.ui.panel.draft_images)
+
+      # After presenting the new conversation, stale drops still refuse while fresh ones attach.
+      switched_model = install_composer_reader(ctx, 42)
+
+      drop(ctx, 33, origin_cursor_target, [shot])
+
+      assert {33, :refused, "The draft position changed. Drop the files again."} in drop_results(
+               ctx
+             )
+
+      switched_cursor_target = composer_position(switched_model, "", 0)
+
+      drop(ctx, 34, switched_cursor_target, [shot])
+      await_markers(ctx, 1)
+
+      drop_data(ctx, 35, switched_cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "fresh.png",
+        source_label: "Firefox",
+        data: @png
+      })
+
+      # The first drop edited the draft, so a fresh presentation is needed for the second drop.
+      assert {35, :refused, "The draft position changed. Drop the image again."} in drop_results(
+               ctx
+             )
+
+      refreshed_model = install_composer_reader(ctx, 43)
+      refreshed_cursor_target = composer_position(refreshed_model, "", 0)
+
+      drop_data(ctx, 36, refreshed_cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "fresh.png",
+        source_label: "Firefox",
+        data: @png
+      })
+
+      await_markers(ctx, 2)
+      assert {34, :attached, "Attached switched.png as Image 1"} in drop_results(ctx)
+      assert {36, :attached, "Attached fresh.png as Image 2"} in drop_results(ctx)
+    end
   end
 
   describe "a marker's capsule" do
@@ -502,7 +594,8 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     reader = TextPresentations.reader(registry)
 
     Call.replace_state(editor, fn state ->
-      %{state | render: Render.connect_renderer(state.render, state.render.renderer, reader)}
+      renderer = state.render.renderer || self()
+      %{state | render: Render.connect_renderer(state.render, renderer, reader)}
     end)
 
     model

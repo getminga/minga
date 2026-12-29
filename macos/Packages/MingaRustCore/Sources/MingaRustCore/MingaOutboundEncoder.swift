@@ -24,7 +24,7 @@ public struct MingaOutboundMessage: Sendable, Equatable {
     public static let i32Slots = 2
     public static let u32Slots = 6
     public static let u64Slots = 4
-    public static let byteSlots = 3
+    public static let byteSlots = 4
 
     /// Creates a message whose unnamed slots are zero or empty.
     public init(
@@ -130,6 +130,7 @@ public enum MingaOutboundEncoder {
                 c.bytes_0 = slot(0)
                 c.bytes_1 = slot(1)
                 c.bytes_2 = slot(2)
+                c.bytes_3 = slot(3)
                 c.list_ptr = listBuffer.baseAddress
                 c.list_len = listBuffer.count
                 var out = CMingaMacosCore.MingaByteBuffer()

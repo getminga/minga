@@ -142,11 +142,19 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
           projection.sequence
         )
 
+      accessibility_cursor_eligible =
+        Keyword.get(
+          opts,
+          :accessibility_cursor_eligible,
+          Keyword.get(opts, :cursor_eligible, true)
+        )
+
       {%{
          model
          | text_presentation_id: lease.presentation_id,
            accessibility_generation: lease.presentation_id,
-           accessibility_cursor: accessibility_cursor(model, projection, entries),
+           accessibility_cursor:
+             accessibility_cursor(accessibility_cursor_eligible, projection, entries),
            accessibility_selection_ranges: accessibility_selection(ctx, projection, entries)
        }, lease}
     end
@@ -699,15 +707,22 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   defp normalize_project_file("./" <> path), do: normalize_project_file(path)
   defp normalize_project_file(path), do: path
 
-  @spec accessibility_cursor(RenderWindow.t(), projection(), tuple()) ::
+  @spec accessibility_cursor(boolean(), projection(), tuple()) ::
           {non_neg_integer(), non_neg_integer()} | nil
-  defp accessibility_cursor(%RenderWindow{cursor_visible: false}, _projection, _entries), do: nil
+  defp accessibility_cursor(false, _projection, _entries), do: nil
 
-  defp accessibility_cursor(model, projection, entries) do
-    entry = elem(entries, model.cursor_row)
-    {_line, byte} = projection.cursor
-    byte = PromptProjection.snap_paste_byte(entry.source_offset_map.source_text, byte)
-    {entry.display_row, accessibility_offset(entry, byte, :start)}
+  defp accessibility_cursor(true, projection, entries) do
+    {cursor_visual, _cursor_col} = PromptProjection.position(projection, projection.cursor)
+    display_cursor_row = cursor_visual - projection.scroll
+
+    if display_cursor_row >= 0 and display_cursor_row < tuple_size(entries) do
+      entry = elem(entries, display_cursor_row)
+      {_line, byte} = projection.cursor
+      byte = PromptProjection.snap_paste_byte(entry.source_offset_map.source_text, byte)
+      {entry.display_row, accessibility_offset(entry, byte, :start)}
+    else
+      nil
+    end
   end
 
   @spec accessibility_selection(ctx(), projection(), tuple()) ::

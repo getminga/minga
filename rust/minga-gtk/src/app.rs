@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use minga_gtk::assets::AssetCache;
 use minga_gtk::editor::{EditorTheme, FontSpec, GridSize};
 use minga_gtk::shell::chrome::{Chrome, Effect, MAX_FRAME_COMMANDS, MAX_WINDOW_ROWS, effect_of};
 use minga_gtk::shell::composition::Ime;
@@ -145,6 +146,7 @@ pub(crate) struct Shell {
     chrome: RefCell<Chrome>,
     sink: IntentSink,
     editor: Rc<EditorSurface>,
+    assets: AssetCache,
     agent_chat: Option<agent::AgentSurface>,
     agent_peek: Option<agent::AgentSurface>,
     task_review: Rc<task_review::TaskReviewSurface>,
@@ -276,6 +278,7 @@ impl Shell {
         }
         let tasks_drawer = Rc::new(tasks_drawer::TasksDrawer::new(sink.clone()));
         surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
+        let assets = AssetCache::new();
         let mut agent_chat = None;
         let mut agent_peek = None;
         for kind in agent::KINDS {
@@ -285,6 +288,7 @@ impl Shell {
                     default_roles.clone(),
                     EditorTheme::from_roles(&default_roles),
                 );
+                surface.set_asset_cache(assets.clone());
                 agent_chat = Some(surface.clone());
             } else if kind == minga_gtk::surface::SurfaceKind::SubagentPeek {
                 surface.set_theme(
@@ -352,6 +356,7 @@ impl Shell {
             chrome: RefCell::new(Chrome::default()),
             sink,
             editor,
+            assets,
             agent_chat,
             agent_peek,
             task_review,
@@ -574,6 +579,10 @@ impl Shell {
                     &mut self.resync_state.borrow_mut(),
                     &self.halted,
                 );
+                self.assets.reset();
+                if let Some(chat) = &self.agent_chat {
+                    chat.reset_connection_state();
+                }
                 let had_retry_focus = self.resync.hide();
                 self.error.hide();
                 self.notice.hide();
@@ -779,17 +788,34 @@ impl Shell {
                 Effect::ExtensionRuntime(_) => {}
                 // The editor reads a frame's registered fonts from the committed model (`apply_font`).
                 Effect::RegisterFont(_) => {}
-                // The Linux shell has no link cursor, presentation receipts, native file dialog, file location actions or drop target yet, so these have no reader.
+                Effect::DropResult(result) => {
+                    if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
+                        && (result.drop_id & 0x8000_0000) == 0
+                    {
+                        chat.handle_drop_result(&result);
+                    } else {
+                        let text = minga_gtk::editor::columns::checked_text(&result.announcement);
+                        if !text.is_empty() {
+                            self.window
+                                .widget()
+                                .announce(text.as_ref(), gtk::AccessibleAnnouncementPriority::High);
+                        }
+                    }
+                }
+                Effect::AssetPut(chunk) => self.assets.put_chunk(&chunk),
+                Effect::AssetRelease(release) => self.assets.release(&release),
+                Effect::InlineObjectAssets(bindings) => self.assets.set_bindings(&bindings),
+                Effect::InlineObjectPreview(preview) => {
+                    if let Some(chat) = &self.agent_chat {
+                        chat.handle_inline_object_preview(&preview);
+                    }
+                }
+                Effect::MessageImages(images) => self.assets.set_message_images(&images),
+                // The Linux shell has no link cursor, presentation receipts, native file dialog or file location actions yet, so these have no reader.
                 Effect::LinkCursor(_)
                 | Effect::PresentationOperation(_)
                 | Effect::FileDialog(_)
-                | Effect::FileLocation(_)
-                | Effect::DropResult(_)
-                | Effect::AssetPut(_)
-                | Effect::AssetRelease(_)
-                | Effect::InlineObjectAssets(_)
-                | Effect::InlineObjectPreview(_)
-                | Effect::MessageImages(_) => {}
+                | Effect::FileLocation(_) => {}
             }
         }
     }
@@ -1227,6 +1253,11 @@ impl Shell {
             let Some(shell) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                && chat.handle_preview_key(keyval, state)
+            {
+                return glib::Propagation::Stop;
+            }
             let ctx = shell.window_capture_context();
             let press = keys::WindowKeyPress {
                 controller,
@@ -1590,13 +1621,13 @@ fn send_commit(sink: &IntentSink, peek_target: Option<(u16, &[u8])>, routed: Com
     }
 }
 
-/// `ready` with the grid and what this frontend can do: a native GUI with semantic surfaces, on GTK (`docs/PROTOCOL.md`, capability negotiation). It draws no images and reports focus from the window's active state.
+/// `ready` with the grid and what this frontend can do: a native GUI with semantic surfaces and native inline image rendering, on GTK (`docs/PROTOCOL.md`, capability negotiation). It reports focus from the window's active state.
 fn gtk_capabilities() -> Capabilities {
     Capabilities {
         frontend_type: 1,
         color_depth: 2,
         unicode_width: 1,
-        image_support: 0,
+        image_support: 3,
         float_support: 1,
         text_rendering: 1,
         semantic_ui: 1,

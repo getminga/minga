@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -14,8 +15,10 @@ use minga_wire::generated::enums::AgentQueueAction as WireQueueAction;
 use minga_wire::generated::messages::{AgentQueueHint, AgentQueueRow, EmptyList, GuiAgentQueue};
 use minga_wire::outbound::{AgentQueueAction, GuiAction, QueueRow};
 
+use super::image_preview;
 use super::inline_code;
 use super::pane_label::clear_box;
+use crate::assets::{AssetCache, MessageImageSurface};
 use crate::editor::columns::checked_text;
 use crate::style::{RoleColors, metrics};
 use crate::surface::IntentSink;
@@ -424,6 +427,8 @@ pub fn request_for_row(
 /// Native GTK4 conversation queue mounted inside `AgentChatSurface::queue_slot()`.
 pub struct AgentQueueView {
     root: gtk::Box,
+    content: gtk::Box,
+    preview_popover: Rc<image_preview::ImagePreviewPopover>,
     sink: IntentSink,
     roles: RefCell<RoleColors>,
     frames: RefCell<Vec<DashedFrame>>,
@@ -431,6 +436,7 @@ pub struct AgentQueueView {
     last_selected_id: Cell<Option<u64>>,
     row_widgets: RefCell<Vec<(u64, gtk::Widget)>>,
     scroller: RefCell<Option<gtk::ScrolledWindow>>,
+    asset_cache: RefCell<Option<AssetCache>>,
 }
 
 impl AgentQueueView {
@@ -444,9 +450,19 @@ impl AgentQueueView {
             .css_classes(["minga-agent-queue"])
             .build();
         root.update_property(&[gtk::accessible::Property::Label("Queued")]);
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .vexpand(false)
+            .build();
+        root.append(&content);
+        let preview_popover = image_preview::ImagePreviewPopover::new(&root);
 
         AgentQueueView {
             root,
+            content,
+            preview_popover,
             sink,
             roles: RefCell::new(RoleColors::default()),
             frames: RefCell::new(Vec::new()),
@@ -454,11 +470,31 @@ impl AgentQueueView {
             last_selected_id: Cell::new(None),
             row_widgets: RefCell::new(Vec::new()),
             scroller: RefCell::new(None),
+            asset_cache: RefCell::new(None),
         }
     }
 
     pub fn widget(&self) -> gtk::Widget {
         self.root.clone().upcast()
+    }
+
+    pub fn preview_popover(&self) -> &Rc<image_preview::ImagePreviewPopover> {
+        &self.preview_popover
+    }
+
+    /// Connects the shared asset cache so queued messages render inline image capsules and thumbnails.
+    pub fn set_asset_cache(&self, cache: AssetCache) {
+        self.preview_popover.bind_cache(cache.clone());
+        *self.asset_cache.borrow_mut() = Some(cache);
+        self.refresh_assets();
+    }
+
+    /// Rebuilds the currently displayed queue when image attachments or decoded thumbnails change.
+    pub fn refresh_assets(&self) {
+        let last = self.last_queue.borrow_mut().take();
+        if let Some(queue) = last {
+            self.present(&queue);
+        }
     }
 
     pub fn set_theme(&self, roles: &RoleColors) {
@@ -474,6 +510,7 @@ impl AgentQueueView {
     }
 
     pub fn clear(&self) {
+        self.preview_popover.dismiss();
         if self.last_queue.borrow().is_none() {
             return;
         }
@@ -482,7 +519,7 @@ impl AgentQueueView {
         self.frames.borrow_mut().clear();
         self.row_widgets.borrow_mut().clear();
         *self.scroller.borrow_mut() = None;
-        clear_box(&self.root);
+        clear_box(&self.content);
     }
 
     pub fn present(&self, queue: &GuiAgentQueue) {
@@ -507,19 +544,20 @@ impl AgentQueueView {
         self.frames.borrow_mut().clear();
         self.row_widgets.borrow_mut().clear();
         *self.scroller.borrow_mut() = None;
-        clear_box(&self.root);
+        clear_box(&self.content);
 
         if is_collapsed(queue)
             && let Some(first) = queue.pending.first()
         {
             self.last_selected_id.set(None);
-            self.root.append(&self.build_collapsed_outbox(queue, first));
+            self.content
+                .append(&self.build_collapsed_outbox(queue, first));
         } else if is_empty_capsule(queue) {
             self.last_selected_id.set(None);
-            self.root
+            self.content
                 .append(&self.build_empty_capsule(queue, &queue.empty));
         } else {
-            self.root.append(&self.build_expanded_queue(queue));
+            self.content.append(&self.build_expanded_queue(queue));
             let selected =
                 (queue.focused != 0 && queue.selected_id != 0).then_some(queue.selected_id);
             if selected != self.last_selected_id.get() {
@@ -546,7 +584,8 @@ impl AgentQueueView {
             .build();
 
         let extra_count = queue.pending.len().saturating_sub(1);
-        let preview_text = single_line_preview(&checked_text(&first.preview));
+        let raw_preview = checked_text(&first.preview);
+        let preview_text = single_line_preview(&raw_preview);
 
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -563,16 +602,36 @@ impl AgentQueueView {
             .hexpand(true)
             .build();
         expand_content.append(&build_queue_icon(QueueIcon::Clock, 12, &["minga-muted"]));
-        let preview_lbl = gtk::Label::builder()
-            .label(&preview_text)
-            .xalign(0.0)
-            .hexpand(true)
-            .single_line_mode(true)
-            .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-text-emphasis", "minga-agent-queue-preview-secondary"])
-            .build();
-        inline_code::apply_inline_code(&preview_lbl, &preview_text, &self.roles.borrow());
-        expand_content.append(&preview_lbl);
+        let inline_widget = self.asset_cache.borrow().as_ref().and_then(|cache| {
+            let images = cache.message_images(MessageImageSurface::Queue, first.id);
+            (!images.is_empty()).then(|| {
+                image_preview::build_inline_message_widget(
+                    raw_preview.as_ref(),
+                    &images,
+                    MessageImageSurface::Queue,
+                    first.id,
+                    true,
+                    &["minga-text-emphasis", "minga-agent-queue-preview-secondary"],
+                    cache,
+                    &self.preview_popover,
+                    &self.sink,
+                )
+            })
+        });
+        if let Some(inline_widget) = inline_widget {
+            expand_content.append(&inline_widget);
+        } else {
+            let preview_lbl = gtk::Label::builder()
+                .label(&preview_text)
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-text-emphasis", "minga-agent-queue-preview-secondary"])
+                .build();
+            inline_code::apply_inline_code(&preview_lbl, &preview_text, &self.roles.borrow());
+            expand_content.append(&preview_lbl);
+        }
 
         if first.attachment_count > 0 {
             let pill = gtk::Box::builder()
@@ -916,18 +975,42 @@ impl AgentQueueView {
             (false, true) => vec!["minga-text-emphasis", "minga-agent-queue-preview"],
             (false, false) => vec!["minga-text-emphasis", "minga-agent-queue-preview-secondary"],
         };
-        let preview_lbl = gtk::Label::builder()
-            .label(preview.as_ref())
-            .xalign(0.0)
-            .hexpand(true)
-            .wrap(true)
-            .wrap_mode(pango::WrapMode::WordChar)
-            .css_classes(preview_classes)
-            .build();
-        if !is_code_like {
-            inline_code::apply_inline_code(&preview_lbl, preview.as_ref(), &self.roles.borrow());
+        let inline_widget = self.asset_cache.borrow().as_ref().and_then(|cache| {
+            let images = cache.message_images(MessageImageSurface::Queue, row.id);
+            (!images.is_empty()).then(|| {
+                image_preview::build_inline_message_widget(
+                    preview.as_ref(),
+                    &images,
+                    MessageImageSurface::Queue,
+                    row.id,
+                    false,
+                    &preview_classes,
+                    cache,
+                    &self.preview_popover,
+                    &self.sink,
+                )
+            })
+        });
+        if let Some(inline_widget) = inline_widget {
+            content_col.append(&inline_widget);
+        } else {
+            let preview_lbl = gtk::Label::builder()
+                .label(preview.as_ref())
+                .xalign(0.0)
+                .hexpand(true)
+                .wrap(true)
+                .wrap_mode(pango::WrapMode::WordChar)
+                .css_classes(preview_classes)
+                .build();
+            if !is_code_like {
+                inline_code::apply_inline_code(
+                    &preview_lbl,
+                    preview.as_ref(),
+                    &self.roles.borrow(),
+                );
+            }
+            content_col.append(&preview_lbl);
         }
-        content_col.append(&preview_lbl);
 
         if row.more_lines > 0 {
             let more_row = gtk::Box::builder()

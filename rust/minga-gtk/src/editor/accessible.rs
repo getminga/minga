@@ -6,6 +6,37 @@ use gtk::AccessibleTextGranularity as Granularity;
 use gtk4 as gtk;
 
 use super::columns::{RowColumns, char_offset_of_utf16};
+use super::source::INLINE_OBJECT_IMAGE;
+
+/// Spoken accessibility metadata for one presented inline object capsule (#5300).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineObjectAccessible {
+    pub object_id: u32,
+    pub kind: u8,
+    pub description: String,
+}
+
+/// Builds the screen-reader description for an inline object capsule, matching macOS VoiceOver:
+/// uses `accessibility_label` (falling back to `label`) and appends pixel dimensions for images once decoded.
+pub fn inline_object_spoken_description(
+    accessibility_label: &str,
+    fallback_label: &str,
+    kind: u8,
+    decoded_dimensions: Option<(u32, u32)>,
+) -> String {
+    let base = if !accessibility_label.is_empty() {
+        accessibility_label
+    } else {
+        fallback_label
+    };
+    if kind == INLINE_OBJECT_IMAGE
+        && let Some((w, h)) = decoded_dimensions
+    {
+        format!("{base}, {w} by {h} pixels")
+    } else {
+        base.to_string()
+    }
+}
 
 /// The presented rows as one text, with the caret and selection in character offsets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,6 +52,7 @@ pub struct AccessibleModel {
     pub caret: u32,
     pub selections: Vec<(u32, u32)>,
     pub label: String,
+    pub inline_objects: Vec<InlineObjectAccessible>,
 }
 
 impl AccessibleModel {
@@ -234,5 +266,40 @@ mod tests {
     fn a_reversed_selection_is_ordered() {
         assert_eq!(ordered(9, 4), (4, 9));
         assert_eq!(ordered(4, 9), (4, 9));
+    }
+
+    #[test]
+    fn inline_object_spoken_description_appends_pixel_dimensions_for_decoded_images() {
+        assert_eq!(
+            inline_object_spoken_description(
+                "Image 1, shot.png, PNG, 412 kilobytes",
+                "Image 1",
+                INLINE_OBJECT_IMAGE,
+                None
+            ),
+            "Image 1, shot.png, PNG, 412 kilobytes"
+        );
+        assert_eq!(
+            inline_object_spoken_description(
+                "Image 1, shot.png, PNG, 412 kilobytes",
+                "Image 1",
+                INLINE_OBJECT_IMAGE,
+                Some((1280, 720))
+            ),
+            "Image 1, shot.png, PNG, 412 kilobytes, 1280 by 720 pixels"
+        );
+        assert_eq!(
+            inline_object_spoken_description("", "Image 2", INLINE_OBJECT_IMAGE, Some((64, 64))),
+            "Image 2, 64 by 64 pixels"
+        );
+        assert_eq!(
+            inline_object_spoken_description(
+                "pasted 12 lines",
+                "pasted 12 lines",
+                2,
+                Some((10, 10))
+            ),
+            "pasted 12 lines"
+        );
     }
 }

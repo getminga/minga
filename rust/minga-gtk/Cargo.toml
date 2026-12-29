@@ -43,6 +43,10 @@ name = "agent_composer"
 harness = false
 
 [[test]]
+name = "agent_image_attachments"
+harness = false
+
+[[test]]
 name = "agent_conversation"
 harness = false
 

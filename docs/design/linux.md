@@ -2,7 +2,7 @@
 
 This page holds the few rules where the GTK4 frontend on Linux differs from macOS. Everything not named here follows the macOS board and the rule for that surface: the GTK window draws the same semantic UI model, so its structure, order and words match the macOS boards. Where this page and a macOS board disagree, this page wins on Linux.
 
-The Linux boards are `Linux_WindowFrame`, `Linux_FocusLost`, `Linux_NeedsYou` and `Linux_Keys` in [`design/boards/`](https://github.com/getminga/minga/blob/main/design/boards/README.md).
+The Linux boards are `Linux_WindowFrame`, `Linux_FocusLost`, `Linux_NeedsYou`, `Linux_Keys`, and `Composer_Image_Gtk` in [`design/boards/`](https://github.com/getminga/minga/blob/main/design/boards/README.md).
 
 ## Keys
 
@@ -66,3 +66,12 @@ Today the GTK window does not open until a new extension finishes installing, be
 - **The hover.** The chip's explanation is a GTK tooltip, with the same text and key as the macOS hover.
 - **No startup screen.** macOS keeps its startup screen for the case where every extension is already installed and loads before the first frame. The GTK frontend has no startup screen; that case simply opens when the load finishes, as it does today.
 - **No desktop notification.** A failed install is an error card inside the window and never posts a notification, as on macOS: only needs-you escalates.
+
+## Composer image attachments
+
+The GTK4 app follows `Composer_Image`, `Composer_Image_Preview`, and `Composer_Image_Sent`, with the GTK-specific details shown on `Composer_Image_Gtk`:
+
+- **Drag and drop (`GtkDropTargetAsync`).** The conversation overlay accepts both local file lists (`gdk::FileList` / `text/uri-list` -> `drop_files`) and raw image data with no backing file (`image/png`, `image/webp`, `image/gif`, `image/jpeg`, or `gdk::Texture` -> `drop_image_data` `0xB1`, capped at 5 MB). Only the conversation split outlines using GTK's `:drop(active)` state and theme colour tokens (`@minga_focus` and `@minga_failure`); editor panes beside or behind it keep their own file-open drop target (`drop_files` target `0`).
+- **Thumbnails and decode fallback.** Assets arrive over `asset_put` (`0xBF`) and decode off the main thread with `gdk-pixbuf` (applying EXIF orientation and taking frame 0 for animated GIFs). If the system lacks a loader for a format (for example WebP) or decoding fails, the capsule keeps the GTK symbolic icon `image-x-generic-symbolic` in the same 2-cell slot without shifting width or blocking sending.
+- **Preview popover and Open image.** Resting the pointer on a capsule for 400 ms, or pressing `K` in composer Normal mode, opens a `GtkPopover` with a `GtkPicture` (fitted within 320 × 240 pt, never upscaled) clear of the cursor line. When opened with `K`, `Return` opens the stored copy through `xdg-open`, `x` removes the marker, and `Esc` dismisses back to the composer. Newly attached capsules fade in over 160 ms and refusal flashes animate once unless `gtk-enable-animations` is false, in which case both appear without animation.
+- **Orca accessibility.** Each inline object capsule exposes its spoken description (including pixel dimensions once decoded) as an accessible widget, and `gui_drop_result` announcements speak through GTK accessibility announcements.

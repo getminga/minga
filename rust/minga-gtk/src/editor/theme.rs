@@ -38,6 +38,8 @@ pub struct EditorTheme {
     pub selection: Rgb,
     /// The caret: the `you` role ("your edits, cursor").
     pub caret: Rgb,
+    /// Accent / drop landing caret: the `focus` role.
+    pub focus: Rgb,
     /// Minga's caret and chip: the `minga` role; the chip's text is the `surface` role.
     pub minga: Rgb,
     /// The shade strand of Minga's twist (`minga_shade`), the kept strand (`minga_kept`) and the human strand's shade in a shared twist (`you_shade`).
@@ -65,6 +67,7 @@ impl EditorTheme {
             // The stylesheet's text selection: the focus role at 35% over the surface (`style::css`, `entry text selection`).
             selection: mix(surface, focus, 0.35),
             caret: roles.get(ColorRole::You),
+            focus,
             minga: roles.get(ColorRole::Minga),
             minga_shade: roles.get(ColorRole::MingaShade),
             minga_kept: roles.get(ColorRole::MingaKept),
@@ -105,6 +108,7 @@ impl EditorTheme {
                     if let Some(role) = ColorRole::from_slot(s.slot_id) {
                         match role {
                             ColorRole::You => out.caret = rgb,
+                            ColorRole::Focus => out.focus = rgb,
                             ColorRole::Minga => out.minga = rgb,
                             ColorRole::MingaShade => out.minga_shade = rgb,
                             ColorRole::MingaKept => out.minga_kept = rgb,

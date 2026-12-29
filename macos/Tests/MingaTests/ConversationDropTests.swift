@@ -1,9 +1,13 @@
 /// Tests for the conversation's drag preview and the inline object fade (#5297).
 
+import AppKit
 import MingaCore
+import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 
 @Suite("Conversation drop preview")
 struct ConversationDropPreviewTests {
@@ -112,5 +116,231 @@ struct InlineObjectPreviewPlacementTests {
         let below = EditorNSView.inlineObjectPreviewAnchor(markerRect: markerOnLine2, caretRect: caretOnLine3)
         #expect(below.preferredEdge == .minY)
         #expect(below.rect == CGRect(x: 40, y: 120, width: 70, height: 32))
+    }
+}
+
+@Suite("Raw image pasteboard drops")
+struct RawImageDropTests {
+    private static func makePasteboard() -> NSPasteboard {
+        let pb = NSPasteboard.withUniqueName()
+        pb.clearContents()
+        return pb
+    }
+
+    private static func makeSampleTIFF() throws -> Data {
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 4,
+            pixelsHigh: 4,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            NSColor.systemBlue.setFill()
+            NSRect(x: 0, y: 0, width: 4, height: 4).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return try #require(rep.tiffRepresentation)
+    }
+
+    @Test("extracts PNG data with suggested name from public.url-name and source label")
+    @MainActor
+    func pngWithSuggestedNameAndSource() {
+        let pb = Self.makePasteboard()
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])
+        pb.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
+        pb.setData(png, forType: .png)
+        pb.setString("chart.png", forType: NSPasteboard.PasteboardType("public.url-name"))
+
+        let preview = PasteboardImageDrop.previewCandidate(from: pb)
+        #expect(preview == DroppedFileCandidate(name: "chart.png", isImage: true))
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Safari")
+        #expect(extracted == .image(DroppedImageData(
+            mediaType: "image/png",
+            suggestedName: "chart.png",
+            sourceLabel: "Safari",
+            data: png
+        )))
+    }
+
+    @Test("falls back to non-file URL filename when public.url-name is absent")
+    @MainActor
+    func suggestedNameFromWebURL() throws {
+        let pb = Self.makePasteboard()
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let jpegType = NSPasteboard.PasteboardType(UTType.jpeg.identifier)
+        pb.declareTypes([jpegType, .URL], owner: nil)
+        pb.setData(jpeg, forType: jpegType)
+        let webURL = try #require(NSURL(string: "https://example.com/assets/diagram.jpg"))
+        webURL.write(to: pb)
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "")
+        #expect(extracted == .image(DroppedImageData(
+            mediaType: "image/jpeg",
+            suggestedName: "diagram.jpg",
+            sourceLabel: "",
+            data: jpeg
+        )))
+    }
+
+    @Test("converts raw TIFF pasteboard data to PNG when no compressed image format is present")
+    @MainActor
+    func tiffConvertsToPNG() throws {
+        let pb = Self.makePasteboard()
+        let tiff = try Self.makeSampleTIFF()
+        pb.declareTypes([.tiff], owner: nil)
+        pb.setData(tiff, forType: .tiff)
+
+        let preview = PasteboardImageDrop.previewCandidate(from: pb)
+        #expect(preview == DroppedFileCandidate(name: nil, isImage: true))
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Photos")
+        guard case .image(let image) = extracted else {
+            Issue.record("expected converted PNG image, got \(extracted)")
+            return
+        }
+        #expect(image.mediaType == "image/png")
+        #expect(image.sourceLabel == "Photos")
+        #expect(image.suggestedName.isEmpty)
+        #expect(image.data.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+    }
+
+    @Test("refuses raw image payloads exceeding the 5 MB limit")
+    @MainActor
+    func refusesOverFiveMegabytes() {
+        let pb = Self.makePasteboard()
+        let huge = Data(repeating: 0x42, count: DroppedImageData.maxBytes + 1)
+        pb.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
+        pb.setData(huge, forType: .png)
+        pb.setString("huge.png", forType: NSPasteboard.PasteboardType("public.url-name"))
+
+        let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Safari")
+        #expect(extracted == .tooLarge(byteCount: DroppedImageData.maxBytes + 1, suggestedName: "huge.png"))
+    }
+
+    @Test("resolves release-time composer cursor presentation from accessibilityCursor and refuses absent or out-of-range cursors")
+    @MainActor
+    func transcriptRawImageCursorTargetValidation() {
+        let rows = [
+            EditorNSView.ComposerCursorRow(storeIndex: 0, rowID: 101, text: "hello"),
+            EditorNSView.ComposerCursorRow(storeIndex: 1, rowID: 102, text: "world"),
+        ]
+        let lookup: (Int) -> EditorNSView.ComposerCursorRow? = { index in
+            index >= 0 && index < rows.count ? rows[index] : nil
+        }
+
+        // Exact accessibilityCursor binds presentation and clamps UTF-16 to the row length.
+        let accTarget = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 41,
+            accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: 99),
+            rowAtPresentationRow: lookup
+        )
+        #expect(accTarget == EditorTextTarget(windowID: EditorNSView.composerWindowID, presentationID: 41, rowIndex: 0, rowID: 101, utf16Offset: 5))
+
+        // Absent accessibilityCursor (cursor scrolled off-screen or modal-suppressed) returns nil.
+        #expect(EditorNSView.resolveComposerCursorTarget(
+            presentationID: 42,
+            accessibilityCursor: nil,
+            rowAtPresentationRow: lookup
+        ) == nil)
+
+        // Out-of-range accessibilityCursor row returns nil.
+        #expect(EditorNSView.resolveComposerCursorTarget(
+            presentationID: 42,
+            accessibilityCursor: GUIAccessibilityCursor(row: 8, utf16: 0),
+            rowAtPresentationRow: lookup
+        ) == nil)
+
+        // Zero presentation ID is always refused.
+        #expect(EditorNSView.resolveComposerCursorTarget(
+            presentationID: 0,
+            accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: 0),
+            rowAtPresentationRow: lookup
+        ) == nil)
+    }
+
+    @Test("real wrapped composer wire frame refuses off-screen cursor and resolves unfocused on-screen cursor")
+    @MainActor
+    func realWrappedComposerWireFrameCursorTarget() throws {
+        // Real `PromptRenderWindow` + `WindowEncoder` `0x80` frames for `"aaaabbbbccccddddeeeeffffgggghhhhiii"` wrapped to 4x2 and scrolled to rows 4..5 (`"eeee"`, `"ffff"`), unfocused (`cursor_visible = false`). Both frames emit `row_type = 0` (`:normal`), `buf_line = 0`, and `cursor_row = 0`; only `accessibility_cursor` distinguishes an off-screen cursor at `{0, 1}` (absent) from an on-screen cursor at `{0, 17}` (`(0, 1)`).
+        let offscreenHex = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e0000000000000385ffffffffffff0000000c4167656e742070726f6d7074"
+        let onscreenHex = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e00000000000003860000000000010000000c4167656e742070726f6d7074"
+
+        func decodeHex(_ hex: String) -> Data {
+            var bytes = Data(capacity: hex.count / 2)
+            var idx = hex.startIndex
+            while idx < hex.endIndex {
+                let next = hex.index(idx, offsetBy: 2)
+                bytes.append(UInt8(hex[idx..<next], radix: 16)!)
+                idx = next
+            }
+            return bytes
+        }
+
+        func commitRawWindow(_ hex: String, frameSeq: UInt32, presentationID: UInt64, core: inout MingaCoreSession) throws -> CommittedWindow {
+            var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1))
+            payload.append(CoreFrameHarness.theme(CoreFrameHarness.completeTheme()))
+            payload.append(decodeHex(hex))
+            payload.append(CoreFrameHarness.bytes([.guiTextPresentation(windowID: EditorNSView.composerWindowID, presentationID: presentationID)]))
+            payload.append(CoreFrameHarness.wire(.commitFrame(frameSeq: frameSeq, seq: 0)))
+            var packet = Data()
+            CoreFrameHarness.appendU32(UInt32(payload.count), to: &packet)
+            packet.append(payload)
+            #expect(core.feedData(packet).framesCommitted == 1)
+            let editor = core.editorSnapshot()
+            let facts = editor.frameFacts
+            let snapshot = CommittedEditorSnapshot.make(
+                generation: 1, frameSeq: frameSeq, frameState: FrameState(cols: 80, rows: 24), themeColors: nil,
+                editor: editor, reusing: nil,
+                contentChangedWindowIds: nil,
+                chromeChangedWindowIds: facts.chromeChanged, fullRefreshWindowIds: facts.fullRefresh,
+                rowsChangedWindowIds: facts.rowsChanged, stateChangedWindowIds: facts.stateChanged
+            )
+            return try #require(snapshot.content(for: EditorNSView.composerWindowID))
+        }
+
+        var core = MingaCoreSession()
+        let offscreen = try commitRawWindow(offscreenHex, frameSeq: 1, presentationID: 901, core: &core)
+        #expect(!offscreen.cursorVisible)
+        #expect(offscreen.cursorRow == 0)
+        #expect(offscreen.row(atPresentationRow: 0)?.rowType == 0)
+        #expect(offscreen.row(atPresentationRow: 0)?.text == "eeee")
+        #expect(offscreen.accessibilityCursor == nil)
+        #expect(EditorNSView.resolveComposerCursorTarget(
+            presentationID: 901,
+            accessibilityCursor: offscreen.accessibilityCursor
+        ) { row in
+            offscreen.row(atPresentationRow: row).map {
+                EditorNSView.ComposerCursorRow(storeIndex: UInt32($0.storeIndex), rowID: $0.rowID, text: $0.text)
+            }
+        } == nil)
+
+        let onscreen = try commitRawWindow(onscreenHex, frameSeq: 2, presentationID: 902, core: &core)
+        #expect(!onscreen.cursorVisible)
+        #expect(onscreen.cursorRow == 0)
+        #expect(onscreen.accessibilityCursor == GUIAccessibilityCursor(row: 0, utf16: 1))
+        let target = EditorNSView.resolveComposerCursorTarget(
+            presentationID: 902,
+            accessibilityCursor: onscreen.accessibilityCursor
+        ) { row in
+            onscreen.row(atPresentationRow: row).map {
+                EditorNSView.ComposerCursorRow(storeIndex: UInt32($0.storeIndex), rowID: $0.rowID, text: $0.text)
+            }
+        }
+        #expect(target == EditorTextTarget(
+            windowID: EditorNSView.composerWindowID,
+            presentationID: 902,
+            rowIndex: 0,
+            rowID: 1_152_921_504_606_846_980,
+            utf16Offset: 1
+        ))
     }
 }

@@ -2,7 +2,9 @@
 //! `AgentQueue`), Agent Help (`SurfaceKind::AgentHelp`), and Subagent Peek (`SurfaceKind::SubagentPeek`).
 
 pub mod activity_rail;
+pub mod drop;
 pub mod help;
+pub mod image_preview;
 pub mod inline_code;
 pub mod markdown;
 pub mod pane_label;
@@ -12,18 +14,21 @@ pub mod tool_card;
 pub mod transcript;
 
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{glib, graphene};
+use gtk::{gdk, gio, glib, graphene};
 use gtk4 as gtk;
 use minga_model::conversation::{Chat, HeldTranscript};
 use minga_model::design_tokens::ColorRole;
-use minga_wire::generated::messages::{GuiAgentChatPaneTarget, Rect};
+use minga_wire::generated::messages::{GuiAgentChatPaneTarget, GuiInlineObjectPreview, Rect};
+use minga_wire::hand::gui_drop_result::GuiDropResult;
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
-use minga_wire::outbound::GuiAction;
+use minga_wire::outbound::{DropTarget, GuiAction};
 
+use crate::assets::AssetCache;
 use crate::editor::columns::checked_text;
 use crate::editor::{CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, Preedit};
 use crate::style::{RoleColors, metrics};
@@ -35,6 +40,11 @@ use crate::surface::editor::fit as fit_editor_grid;
 use crate::surface::fallback::Placeholder;
 use crate::surface::{IntentSink, Presented, Surface, SurfaceKind};
 
+use drop::{
+    ConversationDropOverlay, ConversationDropPreview, DroppedCandidate, conversation_drop_formats,
+    preferred_raw_image_mime, read_stream_capped, suggested_name_from_uri,
+    validate_raw_image_bytes,
+};
 use help::AgentHelpSurface;
 use pane_label::{LifecycleBanner, PaneLabel};
 use queue::AgentQueueView;
@@ -351,18 +361,129 @@ pub fn has_active_turn(status: u8) -> bool {
 pub struct AgentChatSurface {
     frame: AgentChatFrame,
     pane_label: PaneLabel,
+    conversation_overlay: gtk::Overlay,
     body_box: gtk::Box,
+    drop_overlay: Rc<ConversationDropOverlay>,
     lifecycle: LifecycleBanner,
     transcript: Rc<TranscriptView>,
     queue_slot: gtk::Box,
-    queue: AgentQueueView,
+    queue: Rc<AgentQueueView>,
     question_slot: gtk::Box,
     question: AgentQuestionCard,
     composer_slot: gtk::Box,
-    composer: AgentComposer,
+    composer: Rc<AgentComposer>,
     completion: CompletionPopup,
     sink: IntentSink,
     last_chat: RefCell<Chat>,
+    drop_context: Rc<RefCell<ConversationDropContext>>,
+    asset_cache: RefCell<AssetCache>,
+    queue_cache_listener: RefCell<Option<(AssetCache, u64)>>,
+}
+
+/// Release-time identity of the active conversation, captured when a drop is released and checked when asynchronous GTK drop reads finish so late results never attach to a different conversation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConversationDropContext {
+    open: bool,
+    epoch_seq: u64,
+    transcript_epoch: Option<u32>,
+    pane_window_id: Option<u16>,
+    session_started_at_unix_ms: u64,
+    sticky_session_id: Option<Vec<u8>>,
+}
+
+impl ConversationDropContext {
+    fn update(
+        &mut self,
+        chat: &Chat,
+        transcript: &HeldTranscript,
+        pane_target: Option<&GuiAgentChatPaneTarget>,
+    ) {
+        self.update_fields(
+            chat.visible && chat.lifecycle.is_none(),
+            transcript.seeded().then_some(transcript.epoch()),
+            pane_target.map(|t| t.window_id),
+            chat.session_started_at_unix_ms,
+            chat_session_id(chat),
+        );
+    }
+
+    fn update_fields(
+        &mut self,
+        now_open: bool,
+        transcript_epoch: Option<u32>,
+        pane_window_id: Option<u16>,
+        session_started_at_unix_ms: u64,
+        session_id: Option<Vec<u8>>,
+    ) {
+        if !now_open {
+            if self.open {
+                self.epoch_seq = self.epoch_seq.wrapping_add(1);
+            }
+            self.open = false;
+            self.transcript_epoch = None;
+            self.pane_window_id = None;
+            self.session_started_at_unix_ms = 0;
+            self.sticky_session_id = None;
+            return;
+        }
+        let session_switched = matches!(
+            (&self.sticky_session_id, &session_id),
+            (Some(prev), Some(next)) if prev != next
+        );
+        let switched = self.open
+            && (self.transcript_epoch != transcript_epoch
+                || self.pane_window_id != pane_window_id
+                || self.session_started_at_unix_ms != session_started_at_unix_ms
+                || session_switched);
+        if switched {
+            self.epoch_seq = self.epoch_seq.wrapping_add(1);
+            self.sticky_session_id = None;
+        }
+        self.open = true;
+        self.transcript_epoch = transcript_epoch;
+        self.pane_window_id = pane_window_id;
+        self.session_started_at_unix_ms = session_started_at_unix_ms;
+        if let Some(sid) = session_id {
+            self.sticky_session_id = Some(sid);
+        }
+    }
+
+    fn reset_connection(&mut self) {
+        self.epoch_seq = self.epoch_seq.wrapping_add(1);
+        self.sticky_session_id = None;
+    }
+
+    /// Returns true when the current conversation still matches the conversation captured at drop release.
+    pub fn matches_release(&self, release: &Self) -> bool {
+        release.open
+            && self.open
+            && self.epoch_seq == release.epoch_seq
+            && self.transcript_epoch == release.transcript_epoch
+            && self.pane_window_id == release.pane_window_id
+            && self.session_started_at_unix_ms == release.session_started_at_unix_ms
+            && match (&release.sticky_session_id, &self.sticky_session_id) {
+                (Some(a), Some(b)) => a == b,
+                (None, Some(_)) => true,
+                (Some(_), None) => false,
+                (None, None) => true,
+            }
+    }
+}
+
+fn chat_session_id(chat: &Chat) -> Option<Vec<u8>> {
+    chat.stop_target
+        .as_ref()
+        .map(|t| &t.session_id)
+        .or_else(|| chat.queue_target.as_ref().map(|t| &t.session_id))
+        .or_else(|| chat.continue_target.as_ref().map(|t| &t.session_id))
+        .filter(|id| !id.is_empty())
+        .cloned()
+}
+
+#[derive(Default)]
+struct ActiveDrag {
+    drop: Option<glib::WeakRef<gdk::Drop>>,
+    preview: Option<ConversationDropPreview>,
 }
 
 impl AgentChatSurface {
@@ -377,6 +498,7 @@ impl AgentChatSurface {
             .build();
         body_box.update_property(&[gtk::accessible::Property::Label("Agent conversation")]);
 
+        let drop_overlay = Rc::new(ConversationDropOverlay::new());
         let lifecycle = LifecycleBanner::new(sink.clone());
         let transcript = TranscriptView::new(sink.clone());
         transcript.set_approval_hook(Rc::new(|_msg_id, card, actions_enabled, sink| {
@@ -391,7 +513,7 @@ impl AgentChatSurface {
             .orientation(gtk::Orientation::Vertical)
             .visible(false)
             .build();
-        let queue = AgentQueueView::new(sink.clone());
+        let queue = Rc::new(AgentQueueView::new(sink.clone()));
         queue_slot.append(&queue.widget());
         let question_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -406,7 +528,7 @@ impl AgentChatSurface {
             .visible(false)
             .build();
 
-        let composer = AgentComposer::new(sink.clone());
+        let composer = Rc::new(AgentComposer::new(sink.clone()));
         let completion = CompletionPopup::new(sink.clone());
         composer_slot.append(&composer.widget());
 
@@ -423,8 +545,8 @@ impl AgentChatSurface {
         composer_column.set_child(&composer_slot);
 
         // Keep lifecycle, transcript, queue, and question slots inside an Overlay above
-        // `composer_slot` so the completion popup floats directly over the bottom edge
-        // above the composer without shifting layout.
+        // `composer_slot` so the completion popup and drag caption float directly over the
+        // composer's top edge without shifting layout.
         let upper_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(0)
@@ -445,18 +567,41 @@ impl AgentChatSurface {
         completion_column.set_halign(gtk::Align::Fill);
         completion_column.set_margin_bottom(metrics::spacing::SM as i32);
         upper_overlay.add_overlay(&completion_column);
+        upper_overlay.add_overlay(drop_overlay.caption_widget());
 
         body_box.append(&upper_overlay);
         body_box.append(&composer_column);
 
-        let frame = AgentChatFrame::new(&pane_label.widget(), &body_box.clone().upcast());
+        // Wrap ONLY the conversation body in an overlay so drag outlines and `:drop(active)`
+        // never leak onto editor panes beside or behind the conversation.
+        let conversation_overlay = gtk::Overlay::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["minga-agent-chat-overlay"])
+            .build();
+        conversation_overlay.set_child(Some(&body_box));
+        conversation_overlay.add_overlay(drop_overlay.outline_widget());
+
+        let drop_context = Rc::new(RefCell::new(ConversationDropContext::default()));
+        install_conversation_drop_target(
+            &conversation_overlay,
+            &drop_overlay,
+            &composer,
+            &drop_context,
+            sink.clone(),
+        );
+
+        let frame =
+            AgentChatFrame::new(&pane_label.widget(), &conversation_overlay.clone().upcast());
         frame.set_visible(false);
         frame.set_can_target(false);
 
-        AgentChatSurface {
+        let surface = AgentChatSurface {
             frame,
             pane_label,
+            conversation_overlay,
             body_box,
+            drop_overlay,
             lifecycle,
             transcript,
             queue_slot,
@@ -468,7 +613,13 @@ impl AgentChatSurface {
             completion,
             sink,
             last_chat: RefCell::new(Chat::default()),
-        }
+            drop_context,
+            asset_cache: RefCell::new(AssetCache::new()),
+            queue_cache_listener: RefCell::new(None),
+        };
+        let default_cache = surface.asset_cache.borrow().clone();
+        surface.set_asset_cache(default_cache);
+        surface
     }
 
     pub fn widget(&self) -> gtk::Widget {
@@ -529,6 +680,271 @@ impl AgentChatSurface {
 
     pub fn completion(&self) -> &CompletionPopup {
         &self.completion
+    }
+
+    pub fn drop_overlay(&self) -> &ConversationDropOverlay {
+        &self.drop_overlay
+    }
+
+    /// Connects the shared asset cache to the composer, transcript, and queue.
+    pub fn set_asset_cache(&self, cache: AssetCache) {
+        *self.asset_cache.borrow_mut() = cache.clone();
+        self.composer.set_asset_cache(cache.clone());
+        self.transcript.set_asset_cache(cache.clone());
+        self.queue.set_asset_cache(cache.clone());
+        let queue_weak = Rc::downgrade(&self.queue);
+        let listener_id = cache.connect_changed(move |_| {
+            if let Some(queue) = queue_weak.upgrade() {
+                queue.refresh_assets();
+            }
+        });
+        if let Some((old_cache, old_id)) = self
+            .queue_cache_listener
+            .borrow_mut()
+            .replace((cache, listener_id))
+        {
+            old_cache.disconnect_changed(old_id);
+        }
+    }
+
+    /// Drives the conversation drag preview for file paths (used by tests and visual captures).
+    pub fn preview_drop_paths(
+        &self,
+        paths: &[&Path],
+        over_composer_point: Option<(f64, f64)>,
+    ) -> ConversationDropPreview {
+        let preview = ConversationDropPreview::from_paths(paths);
+        self.apply_drag_preview(preview.clone(), over_composer_point);
+        preview
+    }
+
+    /// Drives the conversation drag preview for raw image data (used by tests and visual captures).
+    pub fn preview_drop_raw_image(
+        &self,
+        suggested_name: Option<&str>,
+        over_composer_point: Option<(f64, f64)>,
+    ) -> ConversationDropPreview {
+        let preview = ConversationDropPreview::raw_image(suggested_name.map(str::to_string));
+        self.apply_drag_preview(preview.clone(), over_composer_point);
+        preview
+    }
+
+    fn apply_drag_preview(
+        &self,
+        preview: ConversationDropPreview,
+        over_composer_point: Option<(f64, f64)>,
+    ) {
+        let attaches = preview.attaches_anything();
+        self.drop_overlay.show(preview);
+        if !attaches {
+            self.composer.editor_view().clear_drop_caret();
+        } else if let Some((ex, ey)) = over_composer_point {
+            self.composer.editor_view().set_drop_caret_at_point(ex, ey);
+        } else {
+            self.composer.show_cursor_drop_caret();
+        }
+    }
+
+    /// Clears active drag outline, caption, and drop caret.
+    pub fn clear_drop_feedback(&self) {
+        self.drop_overlay.clear();
+        self.composer.editor_view().clear_drop_caret();
+    }
+
+    /// Notice spoken when a transcript drop cannot resolve the composer's cursor (for example when a long draft is scrolled away from its cursor).
+    const UNRESOLVED_CURSOR_DROP_NOTICE: &'static str =
+        "Not attached: scroll the draft back to its cursor or drop directly in the composer";
+
+    /// Commits a local file drop onto the conversation (composer point or transcript).
+    pub fn commit_drop_paths(
+        &self,
+        paths: &[&Path],
+        over_composer_point: Option<(f64, f64)>,
+    ) -> bool {
+        let preview = ConversationDropPreview::from_paths(paths);
+        let target = self.resolve_drop_target(over_composer_point);
+        self.clear_drop_feedback();
+        if !preview.attaches_anything() {
+            return false;
+        }
+        let Some(target) = target else {
+            if self.drop_context.borrow().open {
+                self.drop_overlay.flash_refusal();
+                self.conversation_overlay.announce(
+                    Self::UNRESOLVED_CURSOR_DROP_NOTICE,
+                    gtk::AccessibleAnnouncementPriority::High,
+                );
+            }
+            return false;
+        };
+        let drop_id = self.drop_overlay.next_drop_id(true);
+        let encoded: Vec<Vec<u8>> = paths
+            .iter()
+            .map(|p| p.as_os_str().as_encoded_bytes().to_vec())
+            .collect();
+        self.sink.action(GuiAction::DropFiles {
+            drop_id,
+            target,
+            paths: encoded,
+        })
+    }
+
+    /// Commits a raw image data drop onto the conversation (enforcing the 5 MB cap).
+    pub fn commit_drop_raw_image(
+        &self,
+        media_type: &str,
+        suggested_name: &str,
+        source_label: &str,
+        data: &[u8],
+        over_composer_point: Option<(f64, f64)>,
+    ) -> bool {
+        let target = self.resolve_drop_target(over_composer_point);
+        self.clear_drop_feedback();
+        let Some(target) = target else {
+            if self.drop_context.borrow().open {
+                self.drop_overlay.flash_refusal();
+                self.conversation_overlay.announce(
+                    Self::UNRESOLVED_CURSOR_DROP_NOTICE,
+                    gtk::AccessibleAnnouncementPriority::High,
+                );
+            }
+            return false;
+        };
+        if let Err(msg) = validate_raw_image_bytes(data, suggested_name) {
+            self.drop_overlay.flash_refusal();
+            self.conversation_overlay
+                .announce(&msg, gtk::AccessibleAnnouncementPriority::High);
+            return false;
+        }
+        let drop_id = self.drop_overlay.next_drop_id(true);
+        self.sink.action(GuiAction::DropImageData {
+            drop_id,
+            target,
+            media_type: media_type.as_bytes().to_vec(),
+            suggested_name: suggested_name.as_bytes().to_vec(),
+            source_label: source_label.as_bytes().to_vec(),
+            data: data.to_vec(),
+        })
+    }
+
+    fn resolve_drop_target(&self, over_composer_point: Option<(f64, f64)>) -> Option<DropTarget> {
+        if let Some((ex, ey)) = over_composer_point {
+            let (cell, _) = self.composer.editor_view().snapped_cell_at(ex, ey);
+            if let Some(pos) = self.composer.text_position_for_cell(cell) {
+                return Some(DropTarget::Text(pos));
+            }
+        }
+        self.composer.cursor_text_position().map(DropTarget::Text)
+    }
+
+    /// Handles `Effect::DropResult`: refusal flash + accessibility announcement.
+    pub fn handle_drop_result(&self, result: &GuiDropResult) {
+        self.drop_overlay
+            .handle_drop_result(&self.conversation_overlay, result);
+    }
+
+    /// Handles `Effect::InlineObjectPreview` (`object_id > 0` opens with focus; `0` dismisses).
+    pub fn handle_inline_object_preview(&self, preview: &GuiInlineObjectPreview) {
+        if preview.object_id == 0 {
+            self.composer.dismiss_inline_object_preview();
+        } else {
+            let _ = self
+                .composer
+                .show_inline_object_preview(preview.object_id, true);
+        }
+    }
+
+    /// Captures the active conversation identity at drop release time (used by async drop tests).
+    #[doc(hidden)]
+    pub fn capture_drop_context(&self) -> ConversationDropContext {
+        self.drop_context.borrow().clone()
+    }
+
+    /// Captures the release-time drop target bound to the active composer presentation (used by async drop tests).
+    #[doc(hidden)]
+    pub fn capture_drop_target(
+        &self,
+        over_composer_point: Option<(f64, f64)>,
+    ) -> Option<DropTarget> {
+        if !self.drop_context.borrow().open {
+            return None;
+        }
+        self.resolve_drop_target(over_composer_point)
+    }
+
+    /// Completes a pending async file-list drop only if `release_ctx` still matches the active conversation.
+    #[doc(hidden)]
+    pub fn finish_pending_drop_paths(
+        &self,
+        release_ctx: &ConversationDropContext,
+        paths: &[&Path],
+        target: DropTarget,
+    ) -> bool {
+        if !self.drop_context.borrow().matches_release(release_ctx) {
+            return false;
+        }
+        let preview = ConversationDropPreview::from_paths(paths);
+        if !preview.attaches_anything() {
+            return false;
+        }
+        let drop_id = self.drop_overlay.next_drop_id(true);
+        let encoded: Vec<Vec<u8>> = paths
+            .iter()
+            .map(|p| p.as_os_str().as_encoded_bytes().to_vec())
+            .collect();
+        self.sink.action(GuiAction::DropFiles {
+            drop_id,
+            target,
+            paths: encoded,
+        })
+    }
+
+    /// Completes a pending async raw-image drop only if `release_ctx` still matches the active conversation.
+    #[doc(hidden)]
+    pub fn finish_pending_drop_raw_image(
+        &self,
+        release_ctx: &ConversationDropContext,
+        media_type: &str,
+        suggested_name: &str,
+        source_label: &str,
+        data: &[u8],
+        target: DropTarget,
+    ) -> bool {
+        if !self.drop_context.borrow().matches_release(release_ctx) {
+            return false;
+        }
+        if let Err(msg) = validate_raw_image_bytes(data, suggested_name) {
+            self.drop_overlay.flash_refusal();
+            self.conversation_overlay
+                .announce(&msg, gtk::AccessibleAnnouncementPriority::High);
+            return false;
+        }
+        let drop_id = self.drop_overlay.next_drop_id(true);
+        self.sink.action(GuiAction::DropImageData {
+            drop_id,
+            target,
+            media_type: media_type.as_bytes().to_vec(),
+            suggested_name: suggested_name.as_bytes().to_vec(),
+            source_label: source_label.as_bytes().to_vec(),
+            data: data.to_vec(),
+        })
+    }
+
+    /// Handles a window-level key press against any open composer, transcript, or queue image preview popover.
+    pub fn handle_preview_key(&self, keyval: gdk::Key, mods: gdk::ModifierType) -> bool {
+        self.composer.handle_preview_key(keyval, mods)
+            || self.transcript.preview_popover().handle_key(keyval, mods)
+            || self.queue.preview_popover().handle_key(keyval, mods)
+    }
+
+    /// Clears transient drop/preview state on BEAM reconnect.
+    pub fn reset_connection_state(&self) {
+        self.drop_context.borrow_mut().reset_connection();
+        self.composer.dismiss_inline_object_preview();
+        self.transcript.preview_popover().dismiss();
+        self.queue.preview_popover().dismiss();
+        self.composer.editor_view().reset_inline_interaction();
+        self.drop_overlay.reset();
     }
 
     pub fn set_font(&self, font: FontSpec) {
@@ -687,7 +1103,14 @@ impl AgentChatSurface {
         split_separators: Option<&GuiSplitSeparators>,
     ) {
         *self.last_chat.borrow_mut() = chat.clone();
+        self.drop_context
+            .borrow_mut()
+            .update(chat, transcript, pane_target.as_ref());
         if !chat.visible {
+            self.clear_drop_feedback();
+            self.composer.dismiss_inline_object_preview();
+            self.transcript.preview_popover().dismiss();
+            self.queue.preview_popover().dismiss();
             if self.frame.is_visible() {
                 self.frame.set_visible(false);
                 self.frame.set_can_target(false);
@@ -742,6 +1165,477 @@ impl AgentChatSurface {
         self.frame
             .set_placement(placement, chat.pane_label.is_some(), split_separators);
     }
+}
+
+impl Drop for AgentChatSurface {
+    fn drop(&mut self) {
+        if let Some((cache, id)) = self.queue_cache_listener.borrow_mut().take() {
+            cache.disconnect_changed(id);
+        }
+    }
+}
+
+fn map_point_into_composer(
+    overlay: &gtk::Overlay,
+    composer: &AgentComposer,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64)> {
+    if !composer.is_open() {
+        return None;
+    }
+    let view = composer.editor_view();
+    let w = f64::from(view.width());
+    let h = f64::from(view.height());
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let pt = overlay.compute_point(view, &graphene::Point::new(x as f32, y as f32))?;
+    let (ex, ey) = (f64::from(pt.x()), f64::from(pt.y()));
+    (ex >= 0.0 && ex <= w && ey >= 0.0 && ey <= h).then_some((ex, ey))
+}
+
+fn install_conversation_drop_target(
+    overlay: &gtk::Overlay,
+    drop_overlay: &Rc<ConversationDropOverlay>,
+    composer: &Rc<AgentComposer>,
+    drop_context: &Rc<RefCell<ConversationDropContext>>,
+    sink: IntentSink,
+) {
+    let target =
+        gtk::DropTargetAsync::new(Some(conversation_drop_formats()), gdk::DragAction::COPY);
+    let active_drag = Rc::new(RefCell::new(ActiveDrag::default()));
+
+    target.connect_accept(|_, gdk_drop| {
+        let formats = gdk_drop.formats();
+        formats.contains_type(gdk::FileList::static_type())
+            || formats.contain_mime_type("text/uri-list")
+            || preferred_raw_image_mime(&formats).is_some()
+            || formats.contains_type(gdk::Texture::static_type())
+    });
+
+    let update_motion = {
+        let overlay_weak = overlay.downgrade();
+        let drop_overlay_weak = Rc::downgrade(drop_overlay);
+        let composer_weak = Rc::downgrade(composer);
+        let drop_context = Rc::clone(drop_context);
+        let active_drag = Rc::clone(&active_drag);
+        Rc::new(
+            move |gdk_drop: &gdk::Drop, x: f64, y: f64| -> gdk::DragAction {
+                let (Some(overlay), Some(drop_overlay), Some(composer)) = (
+                    overlay_weak.upgrade(),
+                    drop_overlay_weak.upgrade(),
+                    composer_weak.upgrade(),
+                ) else {
+                    return gdk::DragAction::empty();
+                };
+                if !drop_context.borrow().open || !composer.has_presentation() {
+                    drop_overlay.clear();
+                    composer.editor_view().clear_drop_caret();
+                    return gdk::DragAction::empty();
+                }
+
+                let is_same = active_drag
+                    .borrow()
+                    .drop
+                    .as_ref()
+                    .and_then(|w| w.upgrade())
+                    .is_some_and(|cur| cur == *gdk_drop);
+
+                if !is_same {
+                    let formats = gdk_drop.formats();
+                    let mut drag = active_drag.borrow_mut();
+                    drag.drop = Some(gdk_drop.downgrade());
+                    if formats.contains_type(gdk::FileList::static_type())
+                        || formats.contain_mime_type("text/uri-list")
+                    {
+                        let provisional = ConversationDropPreview::raw_image(None);
+                        drag.preview = Some(provisional.clone());
+                        drop(drag);
+                        drop_overlay.show(provisional);
+
+                        let drop_weak = gdk_drop.downgrade();
+                        let active_for_cb = Rc::clone(&active_drag);
+                        let overlay_for_cb = Rc::downgrade(&drop_overlay);
+                        let composer_for_cb = Rc::downgrade(&composer);
+                        let has_raw = preferred_raw_image_mime(&formats).is_some()
+                            || formats.contains_type(gdk::Texture::static_type());
+                        gdk_drop.read_value_async(
+                            gdk::FileList::static_type(),
+                            glib::Priority::DEFAULT,
+                            None::<&gio::Cancellable>,
+                            move |res| {
+                                let still_active = active_for_cb
+                                    .borrow()
+                                    .drop
+                                    .as_ref()
+                                    .and_then(|w| w.upgrade())
+                                    .zip(drop_weak.upgrade())
+                                    .is_some_and(|(a, b)| a == b);
+                                if !still_active {
+                                    return;
+                                }
+                                let Ok(val) = res else {
+                                    return;
+                                };
+                                let Ok(list) = val.get::<gdk::FileList>() else {
+                                    return;
+                                };
+                                let files = list.files();
+                                let local_paths: Vec<PathBuf> =
+                                    files.iter().filter_map(|f| f.path()).collect();
+                                let refined = if !local_paths.is_empty() {
+                                    ConversationDropPreview::from_paths(&local_paths)
+                                } else {
+                                    let name = files
+                                        .first()
+                                        .and_then(|f| suggested_name_from_uri(&f.uri()));
+                                    if has_raw {
+                                        ConversationDropPreview::raw_image(name)
+                                    } else {
+                                        ConversationDropPreview::from_candidates(&[
+                                            DroppedCandidate {
+                                                name,
+                                                is_image: false,
+                                            },
+                                        ])
+                                    }
+                                };
+                                let attaches = refined.attaches_anything();
+                                active_for_cb.borrow_mut().preview = Some(refined.clone());
+                                if let Some(do_ref) = overlay_for_cb.upgrade() {
+                                    do_ref.show(refined);
+                                }
+                                if !attaches && let Some(c) = composer_for_cb.upgrade() {
+                                    c.editor_view().clear_drop_caret();
+                                }
+                            },
+                        );
+                    } else if preferred_raw_image_mime(&formats).is_some()
+                        || formats.contains_type(gdk::Texture::static_type())
+                    {
+                        let preview = ConversationDropPreview::raw_image(None);
+                        drag.preview = Some(preview.clone());
+                        drop(drag);
+                        drop_overlay.show(preview);
+                    } else {
+                        let preview =
+                            ConversationDropPreview::from_candidates(&[DroppedCandidate {
+                                name: None,
+                                is_image: false,
+                            }]);
+                        drag.preview = Some(preview.clone());
+                        drop(drag);
+                        drop_overlay.show(preview);
+                    }
+                }
+
+                let accepts = active_drag
+                    .borrow()
+                    .preview
+                    .as_ref()
+                    .is_none_or(ConversationDropPreview::attaches_anything);
+                if !accepts {
+                    composer.editor_view().clear_drop_caret();
+                    return gdk::DragAction::empty();
+                }
+                if let Some((ex, ey)) = map_point_into_composer(&overlay, &composer, x, y) {
+                    composer.editor_view().set_drop_caret_at_point(ex, ey);
+                } else {
+                    composer.show_cursor_drop_caret();
+                }
+                gdk::DragAction::COPY
+            },
+        )
+    };
+
+    {
+        let on_enter = Rc::clone(&update_motion);
+        target.connect_drag_enter(move |_, drop, x, y| on_enter(drop, x, y));
+    }
+    {
+        let on_motion = Rc::clone(&update_motion);
+        target.connect_drag_motion(move |_, drop, x, y| on_motion(drop, x, y));
+    }
+    {
+        let drop_overlay_weak = Rc::downgrade(drop_overlay);
+        let composer_weak = Rc::downgrade(composer);
+        let active_drag = Rc::clone(&active_drag);
+        target.connect_drag_leave(move |_, _| {
+            *active_drag.borrow_mut() = ActiveDrag::default();
+            if let Some(do_ref) = drop_overlay_weak.upgrade() {
+                do_ref.clear();
+            }
+            if let Some(c) = composer_weak.upgrade() {
+                c.editor_view().clear_drop_caret();
+            }
+        });
+    }
+    {
+        let overlay_weak = overlay.downgrade();
+        let drop_overlay_weak = Rc::downgrade(drop_overlay);
+        let composer_weak = Rc::downgrade(composer);
+        let drop_context = Rc::clone(drop_context);
+        let active_drag = Rc::clone(&active_drag);
+        target.connect_drop(move |_, drop, x, y| {
+            let (Some(overlay), Some(drop_overlay), Some(composer)) = (
+                overlay_weak.upgrade(),
+                drop_overlay_weak.upgrade(),
+                composer_weak.upgrade(),
+            ) else {
+                drop.finish(gdk::DragAction::empty());
+                return false;
+            };
+
+            let release_ctx = drop_context.borrow().clone();
+            let attaches = active_drag
+                .borrow()
+                .preview
+                .as_ref()
+                .is_none_or(ConversationDropPreview::attaches_anything);
+            let target_pos = if release_ctx.open {
+                map_point_into_composer(&overlay, &composer, x, y)
+                    .map(|(ex, ey)| composer.editor_view().snapped_cell_at(ex, ey).0)
+                    .and_then(|cell| composer.text_position_for_cell(cell))
+                    .or_else(|| composer.cursor_text_position())
+                    .map(DropTarget::Text)
+            } else {
+                None
+            };
+
+            *active_drag.borrow_mut() = ActiveDrag::default();
+            drop_overlay.clear();
+            composer.editor_view().clear_drop_caret();
+
+            let Some(target_pos) = target_pos else {
+                if release_ctx.open && attaches {
+                    drop_overlay.flash_refusal();
+                    overlay.announce(
+                        AgentChatSurface::UNRESOLVED_CURSOR_DROP_NOTICE,
+                        gtk::AccessibleAnnouncementPriority::High,
+                    );
+                }
+                drop.finish(gdk::DragAction::empty());
+                return false;
+            };
+
+            let formats = drop.formats();
+            if formats.contains_type(gdk::FileList::static_type())
+                || formats.contain_mime_type("text/uri-list")
+            {
+                let drop_clone = drop.clone();
+                let drop_overlay_cb = Rc::clone(&drop_overlay);
+                let drop_context_cb = Rc::clone(&drop_context);
+                let overlay_cb = overlay.clone();
+                let sink_cb = sink.clone();
+                drop.read_value_async(
+                    gdk::FileList::static_type(),
+                    glib::Priority::DEFAULT,
+                    None::<&gio::Cancellable>,
+                    move |res| {
+                        if !drop_context_cb.borrow().matches_release(&release_ctx) {
+                            drop_clone.finish(gdk::DragAction::empty());
+                            return;
+                        }
+                        let files = res
+                            .ok()
+                            .and_then(|v| v.get::<gdk::FileList>().ok())
+                            .map(|l| l.files())
+                            .unwrap_or_default();
+                        let local_paths: Vec<PathBuf> =
+                            files.iter().filter_map(|f| f.path()).collect();
+                        if !local_paths.is_empty() {
+                            let preview = ConversationDropPreview::from_paths(&local_paths);
+                            if !preview.attaches_anything() {
+                                drop_clone.finish(gdk::DragAction::empty());
+                                return;
+                            }
+                            let drop_id = drop_overlay_cb.next_drop_id(true);
+                            let paths = local_paths
+                                .iter()
+                                .map(|p| p.as_os_str().as_encoded_bytes().to_vec())
+                                .collect();
+                            let sent = sink_cb.action(GuiAction::DropFiles {
+                                drop_id,
+                                target: target_pos,
+                                paths,
+                            });
+                            drop_clone.finish(if sent {
+                                gdk::DragAction::COPY
+                            } else {
+                                gdk::DragAction::empty()
+                            });
+                        } else {
+                            let suggested = files
+                                .first()
+                                .and_then(|f| suggested_name_from_uri(&f.uri()))
+                                .unwrap_or_default();
+                            extract_and_send_raw_image(
+                                drop_clone,
+                                target_pos,
+                                suggested,
+                                release_ctx,
+                                drop_context_cb,
+                                drop_overlay_cb,
+                                overlay_cb,
+                                sink_cb,
+                            );
+                        }
+                    },
+                );
+                return true;
+            }
+
+            extract_and_send_raw_image(
+                drop.clone(),
+                target_pos,
+                String::new(),
+                release_ctx,
+                Rc::clone(&drop_context),
+                drop_overlay,
+                overlay,
+                sink.clone(),
+            );
+            true
+        });
+    }
+
+    overlay.add_controller(target);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_and_send_raw_image(
+    drop: gdk::Drop,
+    target: DropTarget,
+    suggested_name: String,
+    release_ctx: ConversationDropContext,
+    drop_context: Rc<RefCell<ConversationDropContext>>,
+    drop_overlay: Rc<ConversationDropOverlay>,
+    announce_widget: gtk::Overlay,
+    sink: IntentSink,
+) {
+    let formats = drop.formats();
+    if let Some(mime) = preferred_raw_image_mime(&formats) {
+        let drop_clone = drop.clone();
+        drop.read_async(
+            &[mime],
+            glib::Priority::DEFAULT,
+            None::<&gio::Cancellable>,
+            move |res| {
+                if !drop_context.borrow().matches_release(&release_ctx) {
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                }
+                match res {
+                    Ok((stream, resolved_mime)) => {
+                        let media_type = resolved_mime.to_string();
+                        read_stream_capped(stream, move |bytes_res| {
+                            if !drop_context.borrow().matches_release(&release_ctx) {
+                                drop_clone.finish(gdk::DragAction::empty());
+                                return;
+                            }
+                            match bytes_res {
+                                Ok(bytes) => {
+                                    finish_raw_image_drop(
+                                        &drop_clone,
+                                        target,
+                                        &media_type,
+                                        &suggested_name,
+                                        bytes,
+                                        &drop_overlay,
+                                        &announce_widget,
+                                        &sink,
+                                    );
+                                }
+                                Err(_) => {
+                                    drop_overlay.flash_refusal();
+                                    announce_widget.announce(
+                                        "Not attached: could not read dropped image data",
+                                        gtk::AccessibleAnnouncementPriority::High,
+                                    );
+                                    drop_clone.finish(gdk::DragAction::empty());
+                                }
+                            }
+                        });
+                    }
+                    Err(_) => {
+                        drop_clone.finish(gdk::DragAction::empty());
+                    }
+                }
+            },
+        );
+        return;
+    }
+
+    if formats.contains_type(gdk::Texture::static_type()) {
+        let drop_clone = drop.clone();
+        drop.read_value_async(
+            gdk::Texture::static_type(),
+            glib::Priority::DEFAULT,
+            None::<&gio::Cancellable>,
+            move |res| {
+                if !drop_context.borrow().matches_release(&release_ctx) {
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                }
+                let Ok(val) = res else {
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                };
+                let Ok(texture) = val.get::<gdk::Texture>() else {
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                };
+                let bytes = texture.save_to_png_bytes().as_ref().to_vec();
+                finish_raw_image_drop(
+                    &drop_clone,
+                    target,
+                    "image/png",
+                    &suggested_name,
+                    bytes,
+                    &drop_overlay,
+                    &announce_widget,
+                    &sink,
+                );
+            },
+        );
+        return;
+    }
+
+    drop.finish(gdk::DragAction::empty());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_raw_image_drop(
+    drop: &gdk::Drop,
+    target: DropTarget,
+    media_type: &str,
+    suggested_name: &str,
+    data: Vec<u8>,
+    drop_overlay: &ConversationDropOverlay,
+    announce_widget: &gtk::Overlay,
+    sink: &IntentSink,
+) {
+    if let Err(msg) = validate_raw_image_bytes(&data, suggested_name) {
+        drop_overlay.flash_refusal();
+        announce_widget.announce(&msg, gtk::AccessibleAnnouncementPriority::High);
+        drop.finish(gdk::DragAction::empty());
+        return;
+    }
+    let drop_id = drop_overlay.next_drop_id(true);
+    let sent = sink.action(GuiAction::DropImageData {
+        drop_id,
+        target,
+        media_type: media_type.as_bytes().to_vec(),
+        suggested_name: suggested_name.as_bytes().to_vec(),
+        source_label: Vec::new(),
+        data,
+    });
+    drop.finish(if sent {
+        gdk::DragAction::COPY
+    } else {
+        gdk::DragAction::empty()
+    });
 }
 
 #[derive(Clone)]
@@ -819,6 +1713,30 @@ impl AgentSurface {
     pub fn set_preedit(&self, preedit: Option<Preedit>) {
         if let Inner::Chat(chat) = &self.inner {
             chat.set_preedit(preedit);
+        }
+    }
+
+    pub fn set_asset_cache(&self, cache: AssetCache) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.set_asset_cache(cache);
+        }
+    }
+
+    pub fn handle_drop_result(&self, result: &GuiDropResult) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.handle_drop_result(result);
+        }
+    }
+
+    pub fn handle_inline_object_preview(&self, preview: &GuiInlineObjectPreview) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.handle_inline_object_preview(preview);
+        }
+    }
+
+    pub fn reset_connection_state(&self) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.reset_connection_state();
         }
     }
 }
@@ -916,5 +1834,43 @@ mod tests {
         assert!(has_active_turn(5)); // approval_waiting
         assert!(!has_active_turn(6)); // needs_you
         assert!(!has_active_turn(99)); // unknown
+    }
+
+    #[test]
+    fn conversation_drop_context_rejects_switch_hide_bounce_and_reconnect() {
+        let mut ctx = ConversationDropContext::default();
+        ctx.update_fields(true, Some(1), Some(2), 1000, Some(b"s1".to_vec()));
+        let release = ctx.clone();
+
+        // Staying in the same conversation across turn completion still matches.
+        ctx.update_fields(true, Some(1), Some(2), 1000, None);
+        assert!(ctx.matches_release(&release));
+
+        // Switching to another transcript epoch rejects the pending release.
+        ctx.update_fields(true, Some(2), Some(2), 2000, Some(b"s2".to_vec()));
+        assert!(!ctx.matches_release(&release));
+
+        // Switching back to epoch 1 still rejects the original release (epoch_seq bumped).
+        ctx.update_fields(true, Some(1), Some(2), 1000, Some(b"s1".to_vec()));
+        assert!(!ctx.matches_release(&release));
+
+        // Hiding and reopening rejects a pending release captured before hide.
+        let before_hide = ctx.clone();
+        ctx.update_fields(false, None, None, 0, None);
+        assert!(!ctx.matches_release(&before_hide));
+        ctx.update_fields(true, Some(1), Some(2), 1000, Some(b"s1".to_vec()));
+        assert!(!ctx.matches_release(&before_hide));
+
+        // Reconnect rejects a pending release captured before reset.
+        let before_reset = ctx.clone();
+        ctx.reset_connection();
+        assert!(!ctx.matches_release(&before_reset));
+
+        // Starting a turn in the same idle conversation still matches.
+        let mut idle = ConversationDropContext::default();
+        idle.update_fields(true, Some(3), Some(2), 3000, None);
+        let idle_release = idle.clone();
+        idle.update_fields(true, Some(3), Some(2), 3000, Some(b"s3".to_vec()));
+        assert!(idle.matches_release(&idle_release));
     }
 }

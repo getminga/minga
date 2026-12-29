@@ -309,6 +309,43 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_DROP_FILES, kind: 1, u32s: [0, 0, dropID], list: paths.map { Data($0.utf8) })
         case .dropFiles(let dropID, .homeComposer(let offer), let paths):
             return .guiAction(GUI_ACTION_DROP_FILES, kind: 2, u32s: [0, 0, dropID], u64s: [offer], list: paths.map { Data($0.utf8) })
+        case .dropImageData(let dropID, .text(let position), let image):
+            var message = position.positionMessage(opcode: OP_GUI_ACTION)
+            message.action = GUI_ACTION_DROP_IMAGE_DATA
+            message.kind = 0
+            message.u32s.append(dropID)
+            message.bytes = [
+                Data(image.mediaType.utf8),
+                Data(image.suggestedName.utf8),
+                Data(image.sourceLabel.utf8),
+                image.data,
+            ]
+            return message
+        case .dropImageData(let dropID, .agentTranscript, let image):
+            return .guiAction(
+                GUI_ACTION_DROP_IMAGE_DATA,
+                kind: 1,
+                u32s: [0, 0, dropID],
+                bytes: [
+                    Data(image.mediaType.utf8),
+                    Data(image.suggestedName.utf8),
+                    Data(image.sourceLabel.utf8),
+                    image.data,
+                ]
+            )
+        case .dropImageData(let dropID, .homeComposer(let offer), let image):
+            return .guiAction(
+                GUI_ACTION_DROP_IMAGE_DATA,
+                kind: 2,
+                u32s: [0, 0, dropID],
+                u64s: [offer],
+                bytes: [
+                    Data(image.mediaType.utf8),
+                    Data(image.suggestedName.utf8),
+                    Data(image.sourceLabel.utf8),
+                    image.data,
+                ]
+            )
         case .inlineObjectAction(let objectID, .move(let position)):
             var message = position.positionMessage(opcode: OP_GUI_ACTION)
             message.action = GUI_ACTION_INLINE_OBJECT_ACTION

@@ -23,12 +23,14 @@ use minga_wire::outbound::{GuiAction, SubagentPeekAction};
 use super::activity_rail::{
     RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
 };
+use super::image_preview;
 use super::inline_code;
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
     extract_tool_parts, render_approval_fallback, render_tool_card, resolved_state,
 };
+use crate::assets::{AssetCache, MessageImageAttachment, MessageImageSurface};
 use crate::editor::columns::checked_text;
 use crate::style::{self, RoleColors, metrics};
 use crate::surface::IntentSink;
@@ -932,6 +934,7 @@ struct ItemSnapshot {
     actions_enabled: bool,
     peek_step: Option<(u16, SubagentPeekStep)>,
     theme_generation: u64,
+    message_images_sig: Vec<(String, bool, bool)>,
 }
 
 impl ItemSnapshot {
@@ -941,6 +944,7 @@ impl ItemSnapshot {
             || self.actions_enabled != other.actions_enabled
             || self.peek_step != other.peek_step
             || self.theme_generation != other.theme_generation
+            || self.message_images_sig != other.message_images_sig
         {
             return false;
         }
@@ -1316,6 +1320,8 @@ pub struct TranscriptView {
     last_reported_anchor: Cell<Option<(u32, u32, i32)>>,
     focus_state: Cell<TranscriptFocusState>,
     last_scrolled_focus: Cell<TranscriptFocusState>,
+    asset_cache: RefCell<Option<(AssetCache, u64)>>,
+    preview_popover: Rc<image_preview::ImagePreviewPopover>,
 }
 
 impl TranscriptView {
@@ -1445,6 +1451,7 @@ impl TranscriptView {
         follow_pill.set_cursor_from_name(Some("pointer"));
         follow_pill.update_property(&[gtk::accessible::Property::Label("Follow output")]);
         root.add_overlay(&follow_pill);
+        let preview_popover = image_preview::ImagePreviewPopover::new(&root);
 
         let view = Rc::new(TranscriptView {
             root,
@@ -1493,6 +1500,8 @@ impl TranscriptView {
             last_reported_anchor: Cell::new(None),
             focus_state: Cell::new(TranscriptFocusState::default()),
             last_scrolled_focus: Cell::new(TranscriptFocusState::default()),
+            asset_cache: RefCell::new(None),
+            preview_popover,
         });
 
         let _ = view.self_weak.set(Rc::downgrade(&view));
@@ -1505,8 +1514,41 @@ impl TranscriptView {
         self.root.clone().upcast()
     }
 
+    pub fn preview_popover(&self) -> &Rc<image_preview::ImagePreviewPopover> {
+        &self.preview_popover
+    }
+
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         *self.approval_hook.borrow_mut() = Some(hook);
+    }
+
+    /// Connects the shared asset cache so sent user messages render inline image capsules and refresh when thumbnails finish decoding.
+    pub fn set_asset_cache(self: &Rc<Self>, cache: AssetCache) {
+        self.preview_popover.bind_cache(cache.clone());
+        let weak = Rc::downgrade(self);
+        let id = cache.connect_changed(move |_| {
+            if let Some(view) = weak.upgrade()
+                && let Some(transcript) = view.last_transcript.borrow().clone()
+            {
+                view.reconcile_turns(
+                    &transcript,
+                    view.last_turn_active.get(),
+                    view.last_show_working_tail.get(),
+                    view.last_actions_enabled.get(),
+                );
+            }
+        });
+        if let Some((old_cache, old_id)) = self.asset_cache.borrow_mut().replace((cache, id)) {
+            old_cache.disconnect_changed(old_id);
+        }
+        if let Some(transcript) = self.last_transcript.borrow().clone() {
+            self.reconcile_turns(
+                &transcript,
+                self.last_turn_active.get(),
+                self.last_show_working_tail.get(),
+                self.last_actions_enabled.get(),
+            );
+        }
     }
 
     /// Injects a fixed clock for relative-time dividers (for deterministic tests and snapshots),
@@ -1704,6 +1746,9 @@ impl TranscriptView {
         let weak = Rc::downgrade(self);
         vadj.connect_value_changed(move |_| {
             if let Some(view) = weak.upgrade() {
+                if !view.follow.borrow().programmatic_scroll {
+                    view.preview_popover.dismiss();
+                }
                 view.on_scroll_geometry_changed();
             }
         });
@@ -2245,6 +2290,7 @@ impl TranscriptView {
         }
 
         let theme_generation = self.theme_generation.get();
+        let cache_for_sig = self.asset_cache.borrow().as_ref().map(|(c, _)| c.clone());
         let mut rail_states = self.rail_states.borrow_mut();
         let mut rendered = self.rendered_turns.borrow_mut();
 
@@ -2289,6 +2335,24 @@ impl TranscriptView {
                     .map(|step| (state.window_id, step.clone())),
                 _ => None,
             };
+            let message_images_sig = match (&item, cache_for_sig.as_ref()) {
+                (DisplayItem::Single { msg, .. }, Some(cache))
+                    if matches!(
+                        msg.body,
+                        MessageBody::User { .. } | MessageBody::UserSentNow { .. }
+                    ) =>
+                {
+                    cache
+                        .message_images(MessageImageSurface::Transcript, u64::from(msg.id))
+                        .into_iter()
+                        .map(|img| {
+                            let decoded = img.available && cache.image(&img.sha256).is_some();
+                            (img.sha256, img.available, decoded)
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
             ItemSnapshot {
                 item,
                 rail_folded,
@@ -2296,6 +2360,7 @@ impl TranscriptView {
                 actions_enabled,
                 peek_step,
                 theme_generation,
+                message_images_sig,
             }
         };
 
@@ -3018,6 +3083,27 @@ impl TranscriptView {
         match &msg.body {
             MessageBody::User { text } => {
                 let s = checked_text(text);
+                if let Some(cache) = self.asset_cache.borrow().as_ref().map(|(c, _)| c.clone()) {
+                    let images =
+                        cache.message_images(MessageImageSurface::Transcript, u64::from(msg.id));
+                    if !images.is_empty() {
+                        let widget = image_preview::build_inline_message_widget(
+                            s.as_ref(),
+                            &images,
+                            MessageImageSurface::Transcript,
+                            u64::from(msg.id),
+                            false,
+                            &["minga-agent-user-text"],
+                            &cache,
+                            &self.preview_popover,
+                            &self.sink,
+                        );
+                        widget.update_property(&[gtk::accessible::Property::Label(&format!(
+                            "You: {s}"
+                        ))]);
+                        return widget;
+                    }
+                }
                 let lbl = gtk::Label::builder()
                     .label(s.as_ref())
                     .xalign(0.0)
@@ -3032,7 +3118,28 @@ impl TranscriptView {
                 lbl.upcast()
             }
             MessageBody::UserSentNow { text } => {
-                build_sent_now_box(&checked_text(text), &self.roles.borrow()).upcast()
+                let s = checked_text(text);
+                let images_and_cache = self
+                    .asset_cache
+                    .borrow()
+                    .as_ref()
+                    .map(|(c, _)| c.clone())
+                    .and_then(|cache| {
+                        let images = cache
+                            .message_images(MessageImageSurface::Transcript, u64::from(msg.id));
+                        (!images.is_empty()).then_some((images, cache))
+                    });
+                build_sent_now_box(
+                    &s,
+                    &self.roles.borrow(),
+                    u64::from(msg.id),
+                    images_and_cache
+                        .as_ref()
+                        .map(|(imgs, c)| (imgs.as_slice(), c)),
+                    &self.preview_popover,
+                    &self.sink,
+                )
+                .upcast()
             }
             MessageBody::Assistant { text } => {
                 let s = checked_text(text);
@@ -3091,6 +3198,7 @@ impl TranscriptView {
     }
 
     pub fn clear(&self) {
+        self.preview_popover.dismiss();
         *self.last_transcript.borrow_mut() = None;
         self.rail_states.borrow_mut().clear();
         self.rail_scroll_states.borrow_mut().clear();
@@ -3125,6 +3233,14 @@ impl TranscriptView {
 
     pub fn list_box(&self) -> &gtk::Box {
         &self.list_box
+    }
+}
+
+impl Drop for TranscriptView {
+    fn drop(&mut self) {
+        if let Some((cache, id)) = self.asset_cache.borrow_mut().take() {
+            cache.disconnect_changed(id);
+        }
     }
 }
 
@@ -3316,7 +3432,14 @@ fn build_time_divider(occurred_at_unix_ms: u64, reference_now_unix_ms: Option<u6
     row
 }
 
-fn build_sent_now_box(text: &str, roles: &RoleColors) -> gtk::Box {
+fn build_sent_now_box(
+    text: &str,
+    roles: &RoleColors,
+    message_id: u64,
+    inline_images: Option<(&[MessageImageAttachment], &AssetCache)>,
+    preview_popover: &Rc<image_preview::ImagePreviewPopover>,
+    sink: &IntentSink,
+) -> gtk::Box {
     let box_root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
@@ -3344,17 +3467,31 @@ fn build_sent_now_box(text: &str, roles: &RoleColors) -> gtk::Box {
     header.append(&badge_lbl);
     box_root.append(&header);
 
-    let body = gtk::Label::builder()
-        .label(text)
-        .xalign(0.0)
-        .hexpand(true)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .selectable(true)
-        .css_classes(["minga-agent-user-text"])
-        .build();
-    inline_code::apply_inline_code(&body, text, roles);
-    box_root.append(&body);
+    if let Some((images, cache)) = inline_images {
+        box_root.append(&image_preview::build_inline_message_widget(
+            text,
+            images,
+            MessageImageSurface::Transcript,
+            message_id,
+            false,
+            &["minga-agent-user-text"],
+            cache,
+            preview_popover,
+            sink,
+        ));
+    } else {
+        let body = gtk::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            .css_classes(["minga-agent-user-text"])
+            .build();
+        inline_code::apply_inline_code(&body, text, roles);
+        box_root.append(&body);
+    }
 
     box_root.update_property(&[gtk::accessible::Property::Label(&format!(
         "You, sent now: {text}"

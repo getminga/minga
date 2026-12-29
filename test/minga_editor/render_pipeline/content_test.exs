@@ -455,6 +455,17 @@ defmodule MingaEditor.RenderPipeline.ContentTest do
       assert output.prompt.presentation.buffer == agent_ui.panel.prompt_buffer
       refute Map.has_key?(output.windows.map, PromptRenderWindow.prompt_window_id())
       assert prompt_model.content_epoch == default_prompt.content_epoch
+
+      # Split editor focus emits exact accessibility_cursor with caret hidden; a modal suppresses it.
+      refute prompt_model.cursor_visible
+      assert prompt_model.accessibility_cursor == {0, 0}
+
+      modal_focus = %{input.intent.frame.focus_owner | surface: :picker}
+      modal_input = put_in(input.intent.frame.focus_owner, modal_focus)
+      {[modal_content], _cursor, _output} = Content.build_agent_chat_content(modal_input, layout)
+      [modal_prompt] = modal_content.models
+      refute modal_prompt.cursor_visible
+      assert modal_prompt.accessibility_cursor == nil
     end
 
     test "visual_row_offset resolves the cursor position within the continuation slice" do

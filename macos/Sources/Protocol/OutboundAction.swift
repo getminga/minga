@@ -57,7 +57,25 @@ nonisolated public struct EditorTextTarget: Equatable, Sendable {
     }
 }
 
-/// Where files were dropped. The BEAM decides what the drop means there.
+/// Raw image bytes dropped without a backing file on disk (`drop_image_data`, `0xB1`).
+nonisolated public struct DroppedImageData: Equatable, Sendable {
+    /// Maximum raw image payload size accepted by frontends and the BEAM (5 MiB).
+    public static let maxBytes: Int = 5 * 1024 * 1024
+
+    public let mediaType: String
+    public let suggestedName: String
+    public let sourceLabel: String
+    public let data: Data
+
+    public init(mediaType: String, suggestedName: String = "", sourceLabel: String = "", data: Data) {
+        self.mediaType = mediaType
+        self.suggestedName = suggestedName
+        self.sourceLabel = sourceLabel
+        self.data = data
+    }
+}
+
+/// Where files or raw image data were dropped. The BEAM decides what the drop means there.
 nonisolated public enum DropFilesTarget: Equatable, Sendable {
     /// A text position in a displayed pane, named as a click names one; the composer is window 65534.
     case text(EditorTextTarget)
@@ -256,6 +274,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case openFile(path: String)
     /// Files dropped at `target`; the BEAM answers `dropID` with gui_drop_result.
     case dropFiles(dropID: UInt32, target: DropFilesTarget, paths: [String])
+    /// Raw image bytes dropped without a backing file on disk; the BEAM answers `dropID` with gui_drop_result.
+    case dropImageData(dropID: UInt32, target: DropFilesTarget, image: DroppedImageData)
     /// An action on the inline object the BEAM named `objectID` in the row it sent.
     case inlineObjectAction(objectID: UInt32, intent: InlineObjectIntent)
     case spaceLeaderGesture(SpaceLeaderGesture)

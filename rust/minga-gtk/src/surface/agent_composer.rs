@@ -16,13 +16,21 @@ use minga_model::pure::chat::Chat;
 use minga_wire::generated::messages::{ComposerHint, GuiAgentChatContinueTarget, ThinkingOption};
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::hand::set_cursor_shape::CursorShape;
-use minga_wire::outbound::{GuiAction, PresentationLifetime, QueueKind};
+use minga_wire::outbound::{
+    GuiAction, InlineObjectOperation, PresentationLifetime, QueueKind, TextPosition,
+};
 
+use super::agent::image_preview::{
+    ImagePreviewPopover, PreviewContent, preview_anchor, preview_picture_size,
+};
 use super::{IntentSink, Presented};
+use crate::assets::{AssetCache, caption_for_label, format_details};
 use crate::editor::columns::checked_text;
 use crate::editor::source::{Caret, EditorSource, Row};
+use crate::editor::text::CapsuleKind;
 use crate::editor::{
-    CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, PointerEvent, Preedit,
+    CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, InlineObjectEvent, PointerCell,
+    PointerEvent, Preedit,
 };
 use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
 use crate::shell::source::ModelSource;
@@ -692,6 +700,7 @@ struct SharedState {
     hover_signature: HoverSignature,
     hints_signature: (bool, u8, Vec<ComposerHint>),
     hover_timer: Option<gtk::glib::SourceId>,
+    asset_cache: Option<AssetCache>,
 }
 
 /// The native GTK4 agent composer capsule, unified divider-free control bar, model pill + hover card, and action controls.
@@ -699,6 +708,7 @@ pub struct AgentComposer {
     root: gtk::Box,
     capsule: gtk::Box,
     editor_view: EditorView,
+    preview_popover: Rc<ImagePreviewPopover>,
     placeholder_label: gtk::Label,
     attach_count_label: gtk::Label,
     attach_btn: gtk::Button,
@@ -751,6 +761,7 @@ impl AgentComposer {
         editor_view.set_hexpand(true);
         editor_view.set_font(initial_font.clone());
         editor_view.set_theme(EditorTheme::from_roles(&default_role_colors));
+        let preview_popover = ImagePreviewPopover::new(&editor_view);
 
         let placeholder_label = gtk::Label::builder()
             .label("Ask Minga")
@@ -968,6 +979,7 @@ impl AgentComposer {
             hover_signature: HoverSignature::default(),
             hints_signature: (false, 0, Vec::new()),
             hover_timer: None,
+            asset_cache: None,
         }));
 
         // Wire button signals
@@ -1072,16 +1084,84 @@ impl AgentComposer {
             });
         }
 
+        // Wire EditorView inline object capsule clicks, drags, menus, and hover previews (#5300).
+        {
+            let sink = sink.clone();
+            let shared = Rc::clone(&state);
+            let popover = Rc::clone(&preview_popover);
+            let view_weak = editor_view.downgrade();
+            editor_view.connect_inline_object(move |event| match event {
+                InlineObjectEvent::Open { object_id } => {
+                    if popover.active_object_id() == Some(*object_id) && popover.is_focused() {
+                        popover.dismiss();
+                    } else if let Some(view) = view_weak.upgrade() {
+                        let _ =
+                            show_preview_inner(&view, &popover, &shared, &sink, *object_id, true);
+                    }
+                }
+                InlineObjectEvent::Remove { object_id } => {
+                    popover.dismiss();
+                    sink.action(GuiAction::InlineObjectAction {
+                        object_id: *object_id,
+                        operation: InlineObjectOperation::Remove,
+                    });
+                }
+                InlineObjectEvent::Menu { object_id } => {
+                    popover.dismiss();
+                    sink.action(GuiAction::InlineObjectAction {
+                        object_id: *object_id,
+                        operation: InlineObjectOperation::Menu,
+                    });
+                }
+                InlineObjectEvent::Move { object_id, cell } => {
+                    popover.dismiss();
+                    if let Some(pos) = resolve_text_position(&shared.borrow(), *cell) {
+                        sink.action(GuiAction::InlineObjectAction {
+                            object_id: *object_id,
+                            operation: InlineObjectOperation::Move(pos),
+                        });
+                    }
+                }
+                InlineObjectEvent::HoverChanged(hover) => {
+                    if let Some(h) = hover
+                        && h.kind == CapsuleKind::Image
+                    {
+                        let object_id = h.object_id;
+                        let view_w = view_weak.clone();
+                        let pop_inner = Rc::clone(&popover);
+                        let shared_inner = Rc::clone(&shared);
+                        let sink_inner = sink.clone();
+                        popover.set_capsule_hovered(true, Some(object_id), move || {
+                            if let Some(view) = view_w.upgrade() {
+                                let _ = show_preview_inner(
+                                    &view,
+                                    &pop_inner,
+                                    &shared_inner,
+                                    &sink_inner,
+                                    object_id,
+                                    false,
+                                );
+                            }
+                        });
+                    } else {
+                        popover.set_capsule_hovered(false, None, || {});
+                    }
+                }
+            });
+        }
+
         // Wire EditorView pointer -> editor_text_event / AgentPromptScroll / FocusWindow
         {
             let sink = sink.clone();
             let shared = Rc::clone(&state);
+            let popover = Rc::clone(&preview_popover);
             let root_weak = root.downgrade();
             editor_view.connect_pointer(move |event| {
                 if let PointerEvent::Scroll {
                     dy, unit, pitch, ..
                 } = event
                 {
+                    popover.dismiss();
                     let mut s = shared.borrow_mut();
                     let generation = s.prompt_presentation;
                     if generation == 0 {
@@ -1103,6 +1183,9 @@ impl AgentComposer {
                         });
                     }
                     return;
+                }
+                if matches!(event, PointerEvent::Press { .. }) && !popover.is_focused() {
+                    popover.dismiss();
                 }
 
                 let (intents, generation) = {
@@ -1186,6 +1269,7 @@ impl AgentComposer {
             root,
             capsule,
             editor_view,
+            preview_popover,
             placeholder_label,
             attach_count_label,
             attach_btn,
@@ -1217,6 +1301,90 @@ impl AgentComposer {
 
     pub fn editor_view(&self) -> &EditorView {
         &self.editor_view
+    }
+
+    pub fn preview_popover(&self) -> &Rc<ImagePreviewPopover> {
+        &self.preview_popover
+    }
+
+    /// Connects the shared asset/thumbnail cache so image capsules show thumbnails and the preview popover updates live as decoding completes.
+    pub fn set_asset_cache(&self, cache: AssetCache) {
+        self.state.borrow_mut().asset_cache = Some(cache.clone());
+        self.editor_view
+            .set_asset_cache(PROMPT_WINDOW_ID, cache.clone());
+        self.preview_popover.bind_cache(cache);
+    }
+
+    /// Opens the image preview popover for `object_id` (hover when `!focused`, `K` when `focused`).
+    pub fn show_inline_object_preview(&self, object_id: u32, focused: bool) -> bool {
+        show_preview_inner(
+            &self.editor_view,
+            &self.preview_popover,
+            &self.state,
+            &self.sink,
+            object_id,
+            focused,
+        )
+    }
+
+    /// Dismisses any open inline object preview popover and clears pending hover timers.
+    pub fn dismiss_inline_object_preview(&self) {
+        self.preview_popover.dismiss();
+    }
+
+    /// Handles a window-level key press against the preview popover (`Return` opens, `x` removes, `Escape` dismisses when focused; any key closes an unfocused hover popover without consuming it).
+    pub fn handle_preview_key(&self, keyval: gdk::Key, mods: gdk::ModifierType) -> bool {
+        self.preview_popover.handle_key(keyval, mods)
+    }
+
+    /// Maps a snapped composer grid cell to a wire [`TextPosition`] for `drop_files`, `drop_image_data`, or `Move`.
+    pub fn text_position_for_cell(&self, cell: PointerCell) -> Option<TextPosition> {
+        resolve_text_position(&self.state.borrow(), cell)
+    }
+
+    /// Returns whether the composer holds a committed presentation that can accept drops.
+    pub fn has_presentation(&self) -> bool {
+        let state = self.state.borrow();
+        let Some(source) = state.prompt_source.as_ref() else {
+            return false;
+        };
+        source
+            .presentation_id()
+            .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))
+            .is_some()
+    }
+
+    /// Maps the composer's committed cursor to a wire [`TextPosition`] so transcript drops carry the release-time composer presentation for editor validation, returning `None` if the draft is scrolled away from its cursor.
+    pub fn cursor_text_position(&self) -> Option<TextPosition> {
+        resolve_cursor_text_position(&self.state.borrow())
+    }
+
+    /// Draws a static 2 pt drop landing caret at the exact committed composer cursor (independent of input focus), or clears it when the cursor is absent from the presented rows.
+    pub fn show_cursor_drop_caret(&self) -> bool {
+        let cell = {
+            let state = self.state.borrow();
+            let has_pres = state
+                .prompt_source
+                .as_ref()
+                .and_then(|s| s.presentation_id())
+                .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))
+                .is_some();
+            if has_pres {
+                state
+                    .prompt_source
+                    .as_ref()
+                    .and_then(|src| src.prompt_cursor_cell())
+            } else {
+                None
+            }
+        };
+        if let Some((row, col)) = cell {
+            self.editor_view.set_drop_caret_at_cell(row, col);
+            true
+        } else {
+            self.editor_view.clear_drop_caret();
+            false
+        }
     }
 
     pub fn overflow_menu_button(&self) -> &gtk::MenuButton {
@@ -1338,6 +1506,8 @@ impl AgentComposer {
         if !visible {
             self.overflow_popover.popdown();
             self.model_hover_popover.popdown();
+            self.preview_popover.dismiss();
+            self.editor_view.clear_drop_caret();
             let discarded = {
                 let mut state = self.state.borrow_mut();
                 if let Some(id) = state.hover_timer.take() {
@@ -1408,6 +1578,17 @@ impl AgentComposer {
         for (presentation_id, lifetime) in leases {
             self.sink
                 .presentation(PROMPT_WINDOW_ID, presentation_id, lifetime);
+        }
+        let effective_pres =
+            next_pres.or((chat.prompt_presentation != 0).then_some(chat.prompt_presentation));
+        self.editor_view.set_presentation_id(effective_pres);
+        if let Some(active_id) = self.preview_popover.active_object_id() {
+            let still_present = prompt_source
+                .as_ref()
+                .is_some_and(|src| source_contains_inline_object(src.as_ref(), active_id));
+            if !still_present {
+                self.preview_popover.dismiss();
+            }
         }
         if let Some(source) = prompt_source {
             self.editor_view.set_source(source);
@@ -1905,6 +2086,148 @@ fn clear_box(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
+}
+
+fn resolve_text_position(state: &SharedState, cell: PointerCell) -> Option<TextPosition> {
+    let source = state.prompt_source.as_ref()?;
+    let presentation_id = source
+        .presentation_id()
+        .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))?;
+    let last = EditorSource::row_count(source.as_ref()).checked_sub(1)?;
+    let hit = source.hit(cell.row.min(last), cell.col)?;
+    Some(TextPosition {
+        window_id: source.window_id(),
+        presentation_id,
+        row_index: hit.store_index,
+        row_id: hit.row_id,
+        utf16_offset: hit.utf16_offset,
+    })
+}
+
+fn resolve_cursor_text_position(state: &SharedState) -> Option<TextPosition> {
+    let source = state.prompt_source.as_ref()?;
+    let presentation_id = source
+        .presentation_id()
+        .or((state.prompt_presentation != 0).then_some(state.prompt_presentation))?;
+    let hit = source.prompt_cursor_hit()?;
+    Some(TextPosition {
+        window_id: source.window_id(),
+        presentation_id,
+        row_index: hit.store_index,
+        row_id: hit.row_id,
+        utf16_offset: hit.utf16_offset,
+    })
+}
+
+fn source_contains_inline_object(source: &ModelSource, object_id: u32) -> bool {
+    let count = EditorSource::row_count(source);
+    for idx in 0..count {
+        if let Some(row) = EditorSource::row(source, idx)
+            && row
+                .inline_objects
+                .iter()
+                .any(|obj| obj.object_id == object_id)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn show_preview_inner(
+    editor_view: &EditorView,
+    popover: &Rc<ImagePreviewPopover>,
+    state: &Rc<RefCell<SharedState>>,
+    sink: &IntentSink,
+    object_id: u32,
+    focused: bool,
+) -> bool {
+    let marker_rect = match editor_view.capsule_bounds(object_id) {
+        Some(rect) => rect,
+        None => {
+            let exists = state
+                .borrow()
+                .prompt_source
+                .as_ref()
+                .is_some_and(|src| source_contains_inline_object(src.as_ref(), object_id));
+            if !exists {
+                return false;
+            }
+            editor_view
+                .caret_rect()
+                .unwrap_or_else(|| gdk::Rectangle::new(0, 0, 1, 1))
+        }
+    };
+    let (anchor_rect, position) = preview_anchor(marker_rect, editor_view.caret_rect());
+    let cache = state.borrow().asset_cache.clone();
+    let meta = cache
+        .as_ref()
+        .and_then(|c| c.metadata(PROMPT_WINDOW_ID, object_id));
+    let decoded = match (cache.as_ref(), meta.as_ref()) {
+        (Some(c), Some(m)) => c.image(&m.sha256),
+        _ => None,
+    };
+    let fallback_label = editor_view
+        .presented_capsules()
+        .into_iter()
+        .find(|c| c.object_id == object_id)
+        .map(|c| caption_for_label(&c.label))
+        .unwrap_or_else(|| "Image".to_string());
+    let filename = meta
+        .as_ref()
+        .map(|m| m.filename.clone())
+        .unwrap_or_else(|| fallback_label.clone());
+    let details = meta
+        .as_ref()
+        .map(|m| format_details(decoded.as_ref(), &m.media_type, m.byte_size))
+        .unwrap_or_default();
+    let preview_size = decoded.as_ref().map(preview_picture_size);
+    let sha256 = meta.map(|m| m.sha256);
+
+    let sink_open = sink.clone();
+    let on_open: Rc<dyn Fn()> = Rc::new(move || {
+        sink_open.action(GuiAction::InlineObjectAction {
+            object_id,
+            operation: InlineObjectOperation::Open,
+        });
+    });
+    let sink_remove = sink.clone();
+    let on_remove: Rc<dyn Fn()> = Rc::new(move || {
+        sink_remove.action(GuiAction::InlineObjectAction {
+            object_id,
+            operation: InlineObjectOperation::Remove,
+        });
+    });
+    let view_weak = editor_view.downgrade();
+    let on_dismiss_focus: Option<Rc<dyn Fn()>> = focused.then(|| {
+        Rc::new(move || {
+            if let Some(v) = view_weak.upgrade() {
+                v.grab_focus();
+            }
+        }) as Rc<dyn Fn()>
+    });
+
+    popover.show(
+        anchor_rect,
+        position,
+        Some(PROMPT_WINDOW_ID),
+        PreviewContent {
+            object_id: Some(object_id),
+            sha256,
+            filename: filename.clone(),
+            details: details.clone(),
+            preview: decoded.map(|d| d.preview),
+            preview_size,
+            focused,
+            has_remove: true,
+        },
+        fallback_label,
+        details,
+        on_open,
+        Some(on_remove),
+        on_dismiss_focus,
+    );
+    true
 }
 
 #[cfg(test)]

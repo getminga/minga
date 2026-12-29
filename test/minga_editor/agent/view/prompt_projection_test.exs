@@ -3,6 +3,7 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
 
   alias Minga.Buffer
   alias Minga.Core.Unicode
+  alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
@@ -692,6 +693,103 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
       assert [%{text: "󰆏 [pasted 4 lines]", objects: [%{kind: :paste, end_col: 18}]}] =
                PromptProjection.build(collapsed.panel, 80).rows
     end
+  end
+
+  test "wrapped single-line prompt emits exact accessibility_cursor independent of focus and nil when offscreen" do
+    text = String.duplicate("a", 35)
+    panel = panel(text) |> Panel.fit_prompt(4, 2)
+    Buffer.move_to(panel.prompt_buffer, {0, 1})
+    projection = PromptProjection.build(panel, 80)
+    marker = {projection.version, projection.cursor}
+    scrolled_below = Panel.scroll_prompt(panel, marker, PromptProjection.anchor(projection, 4))
+
+    for focused? <- [true, false] do
+      p = %{scrolled_below | input_focused: focused?}
+
+      {model, _lease} =
+        PromptRenderWindow.build_presented(context(p), 80, nil,
+          presentation_id: 901,
+          project_files: [],
+          project_root: nil
+        )
+
+      # Every wrapped segment is emitted as :normal on logical line 0 and cursor_row clamps to 0.
+      assert Enum.all?(model.rows, &(&1.row_type == :normal and &1.buf_line == 0))
+      assert model.cursor_row == 0
+      refute model.cursor_visible
+      assert model.accessibility_cursor == nil
+      assert encoded_accessibility_cursor(model) == nil
+      assert encoded_overlay_delta_cursor_utf16(model) == 0xFFFF_FFFF
+    end
+
+    # Cursor below the scrolled viewport is also absent, focused or unfocused.
+    Buffer.move_to(panel.prompt_buffer, {0, 35})
+    end_proj = PromptProjection.build(panel, 80)
+    end_marker = {end_proj.version, end_proj.cursor}
+    scrolled_above = Panel.scroll_prompt(panel, end_marker, PromptProjection.anchor(end_proj, 0))
+
+    for focused? <- [true, false] do
+      p = %{scrolled_above | input_focused: focused?}
+
+      {model, _lease} =
+        PromptRenderWindow.build_presented(context(p), 80, nil,
+          presentation_id: 902,
+          project_files: [],
+          project_root: nil
+        )
+
+      refute model.cursor_visible
+      assert model.accessibility_cursor == nil
+      assert encoded_accessibility_cursor(model) == nil
+    end
+
+    # Unfocused cursor inside a visible wrapped continuation emits its exact presented row and UTF-16 offset.
+    Buffer.move_to(panel.prompt_buffer, {0, 17})
+    mid_proj = PromptProjection.build(panel, 80)
+    mid_marker = {mid_proj.version, mid_proj.cursor}
+    at_mid = Panel.scroll_prompt(panel, mid_marker, PromptProjection.anchor(mid_proj, 4))
+    unfocused_mid = %{at_mid | input_focused: false}
+
+    {model, lease} =
+      PromptRenderWindow.build_presented(context(unfocused_mid), 80, nil,
+        presentation_id: 903,
+        project_files: [],
+        project_root: nil
+      )
+
+    refute model.cursor_visible
+    assert model.accessibility_cursor == {0, 1}
+    assert encoded_accessibility_cursor(model) == {0, 1}
+    assert encoded_overlay_delta_cursor_utf16(model) == 1
+    [first_row | _] = model.rows
+    assert {:ok, target} = TextPresentation.resolve(lease, 0, first_row.row_id, 1)
+    assert {target.line, target.byte} == {0, 17}
+  end
+
+  defp encoded_accessibility_cursor(model) do
+    [<<0x80, size::32, payload::binary-size(size)>> | _] = WindowEncoder.encode(model)
+    <<count::8, sections::binary>> = payload
+
+    {sections, <<>>} =
+      Enum.map_reduce(1..count, sections, fn _,
+                                             <<id::8, length::32, data::binary-size(length),
+                                               rest::binary>> ->
+        {{id, data}, rest}
+      end)
+
+    {0x0C, <<_gen::64, cursor_row::16, cursor_utf16::32, _rest::binary>>} =
+      List.keyfind(sections, 0x0C, 0)
+
+    if cursor_row == 0xFFFF or cursor_utf16 == 0xFFFF_FFFF,
+      do: nil,
+      else: {cursor_row, cursor_utf16}
+  end
+
+  defp encoded_overlay_delta_cursor_utf16(model) do
+    <<0xA0, _win::16, _epoch::32, _flags::8, _row::16, _col::16, _shape::8, utf16::32>> =
+      WindowEncoder.encode_overlay_delta(model)
+
+    utf16
   end
 
   defp panel(text) do

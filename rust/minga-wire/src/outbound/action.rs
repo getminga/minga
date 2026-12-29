@@ -156,12 +156,31 @@ impl TextPosition {
     }
 }
 
-/// Where dropped files landed.
+/// Maximum raw image payload size accepted by frontends and the BEAM (5 MiB).
+pub const MAX_DROP_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Where dropped files or raw image data landed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropTarget {
     Text(TextPosition),
     Transcript,
     Home(u64),
+}
+
+impl DropTarget {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            DropTarget::Text(position) => {
+                out.push(0);
+                position.encode(out);
+            }
+            DropTarget::Transcript => out.push(1),
+            DropTarget::Home(offer) => {
+                out.push(2);
+                write_u64(out, *offer);
+            }
+        }
+    }
 }
 
 /// What a click or key on the tasks drawer did.
@@ -1041,6 +1060,14 @@ pub enum GuiAction {
         target: DropTarget,
         paths: Vec<Vec<u8>>,
     },
+    DropImageData {
+        drop_id: u32,
+        target: DropTarget,
+        media_type: Vec<u8>,
+        suggested_name: Vec<u8>,
+        source_label: Vec<u8>,
+        data: Vec<u8>,
+    },
     InlineObjectAction {
         object_id: u32,
         operation: InlineObjectOperation,
@@ -1149,6 +1176,7 @@ impl GuiAction {
             GuiAction::SpaceLeaderGesture(_) => op::GUI_ACTION_SPACE_LEADER_GESTURE,
             GuiAction::TextCommit(_) => op::GUI_ACTION_TEXT_COMMIT,
             GuiAction::DropFiles { .. } => op::GUI_ACTION_DROP_FILES,
+            GuiAction::DropImageData { .. } => op::GUI_ACTION_DROP_IMAGE_DATA,
             GuiAction::InlineObjectAction { .. } => op::GUI_ACTION_INLINE_OBJECT_ACTION,
         }
     }
@@ -1712,18 +1740,22 @@ impl GuiAction {
                 paths,
             } => {
                 write_u32(out, *drop_id);
-                match target {
-                    DropTarget::Text(position) => {
-                        out.push(0);
-                        position.encode(out);
-                    }
-                    DropTarget::Transcript => out.push(1),
-                    DropTarget::Home(offer) => {
-                        out.push(2);
-                        write_u64(out, *offer);
-                    }
-                }
+                target.encode(out);
                 check!(write_string16_list(out, paths));
+            }
+            GuiAction::DropImageData {
+                drop_id,
+                target,
+                media_type,
+                suggested_name,
+                source_label,
+                data,
+            } => {
+                write_u32(out, *drop_id);
+                target.encode(out);
+                check!(write_two_string16(out, media_type, suggested_name));
+                check!(write_string16(out, source_label));
+                check!(write_string32(out, data));
             }
             GuiAction::InlineObjectAction {
                 object_id,

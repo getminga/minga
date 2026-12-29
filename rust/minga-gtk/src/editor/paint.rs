@@ -66,7 +66,17 @@ pub fn capsule_vertical_bounds(metrics: &CellMetrics) -> (f64, f64) {
     (y, height)
 }
 
-/// Draws one inline object capsule (pill, icon slot, and caption glyphs) at row origin `(0, row_y)`.
+/// What draws inside the 2-cell icon slot of an inline object capsule.
+pub enum CapsuleIcon<'a> {
+    /// A symbolic desktop icon (`image-x-generic-symbolic` or `edit-paste-symbolic`).
+    Symbolic(&'a gtk::IconPaintable, f64),
+    /// A decoded centre-cropped square thumbnail texture clipped to `Radius.sm` (4 px).
+    Thumbnail(&'a gdk::Texture),
+    /// The hover remove `×` glyph (with a circular backdrop when `armed` under the pointer).
+    Remove { armed: bool },
+}
+
+/// Draws one inline object capsule (pill, 2-cell icon slot, and caption glyphs) at row origin `(0, row_y)`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_capsule(
     snapshot: &gtk::Snapshot,
@@ -75,9 +85,13 @@ pub fn draw_capsule(
     theme: &EditorTheme,
     metrics: &CellMetrics,
     row_y: f64,
-    icon: &gtk::IconPaintable,
-    icon_size: f64,
+    icon: CapsuleIcon<'_>,
+    opacity: f32,
 ) {
+    let pushed_opacity = opacity < 0.999;
+    if pushed_opacity {
+        snapshot.push_opacity(f64::from(opacity.clamp(0.0, 1.0)));
+    }
     let (fill, icon_ink, label_ink) = capsule_colors(capsule.tint, capsule.fg, state, theme);
     let (y_off, height) = capsule_vertical_bounds(metrics);
     rounded_fill(
@@ -91,13 +105,57 @@ pub fn draw_capsule(
         1.0,
     );
     let slot_x = capsule.x + metrics.cell_w;
-    snapshot.save();
-    snapshot.translate(&graphene::Point::new(
-        (slot_x + (2.0 * metrics.cell_w - icon_size) / 2.0) as f32,
-        (row_y + (metrics.pitch - icon_size) / 2.0) as f32,
-    ));
-    icon.snapshot_symbolic(snapshot, icon_size, icon_size, &[rgba(icon_ink)]);
-    snapshot.restore();
+    let slot_w = 2.0 * metrics.cell_w;
+    match icon {
+        CapsuleIcon::Symbolic(paintable, icon_size) => {
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(
+                (slot_x + (slot_w - icon_size) / 2.0) as f32,
+                (row_y + (metrics.pitch - icon_size) / 2.0) as f32,
+            ));
+            paintable.snapshot_symbolic(snapshot, icon_size, icon_size, &[rgba(icon_ink)]);
+            snapshot.restore();
+        }
+        CapsuleIcon::Thumbnail(texture) => {
+            // Square thumbnail inside the 2-cell icon slot with breathing room before the label, corner Radius.sm (4 px).
+            let thumb_size = (height - 3.0).clamp(1.0, (slot_w - 3.0).max(1.0));
+            let tx = slot_x + (slot_w - thumb_size) / 2.0;
+            let ty = row_y + (metrics.pitch - thumb_size) / 2.0;
+            let radius = 4.0_f64.min(thumb_size / 2.0) as f32;
+            let corner = graphene::Size::new(radius, radius);
+            let bounds = rect(tx, ty, thumb_size, thumb_size);
+            let clip = gsk::RoundedRect::new(bounds, corner, corner, corner, corner);
+            snapshot.push_rounded_clip(&clip);
+            snapshot.append_texture(texture, &bounds);
+            snapshot.pop();
+        }
+        CapsuleIcon::Remove { armed } => {
+            let circle_size = (height - 2.0).clamp(8.0, 12.0);
+            let cx = slot_x + slot_w / 2.0;
+            let cy = row_y + metrics.pitch / 2.0;
+            if armed {
+                rounded_fill(
+                    snapshot,
+                    cx - circle_size / 2.0,
+                    cy - circle_size / 2.0,
+                    circle_size,
+                    circle_size,
+                    circle_size / 2.0,
+                    theme.background,
+                    1.0,
+                );
+            }
+            let arm = (circle_size * 0.28).max(2.5) as f32;
+            let builder = gsk::PathBuilder::new();
+            builder.move_to(cx as f32 - arm, cy as f32 - arm);
+            builder.line_to(cx as f32 + arm, cy as f32 + arm);
+            builder.move_to(cx as f32 + arm, cy as f32 - arm);
+            builder.line_to(cx as f32 - arm, cy as f32 + arm);
+            let stroke = gsk::Stroke::new(1.5);
+            stroke.set_line_cap(gsk::LineCap::Round);
+            snapshot.append_stroke(&builder.to_path(), &stroke, &rgba(icon_ink));
+        }
+    }
 
     let baseline = graphene::Point::new(0.0, (row_y + metrics.baseline) as f32);
     for run in &capsule.caption_runs {
@@ -106,6 +164,14 @@ pub fn draw_capsule(
             snapshot.append_node(&node);
         }
     }
+    if pushed_opacity {
+        snapshot.pop();
+    }
+}
+
+/// Draws the 2 pt focus-role drop landing caret across a row height.
+pub fn draw_drop_caret(snapshot: &gtk::Snapshot, x: f64, y: f64, height: f64, color: Rgb) {
+    snapshot.append_color(&rgba(color), &rect(x - 1.0, y, 2.0, height));
 }
 
 pub fn rgba(rgb: Rgb) -> gdk::RGBA {

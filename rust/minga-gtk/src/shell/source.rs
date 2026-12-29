@@ -493,6 +493,38 @@ impl ModelSource {
         })
     }
 
+    /// The exact cursor text position emitted by the editor for the agent prompt window, returning `None` whenever the cursor is absent from the presented rows (for example when scrolled off-screen, even within a single wrapped line).
+    pub fn prompt_cursor_hit(&self) -> Option<TextHit> {
+        let (acc_row, utf16) = self.chrome.accessibility_cursor?;
+        let presented = self.top.saturating_add(usize::from(acc_row));
+        let row = self.store_row(presented)?;
+        let max_utf16 = row.text().encode_utf16().count() as u32;
+        Some(TextHit {
+            store_index: self.store_index(presented) as u32,
+            row_id: row.row_id(),
+            utf16_offset: utf16.min(max_utf16),
+        })
+    }
+
+    /// The exact presented `(row, display_col)` of the editor's prompt cursor (independent of input focus), or `None` whenever [`Self::prompt_cursor_hit`] is `None`.
+    pub fn prompt_cursor_cell(&self) -> Option<(usize, u32)> {
+        let (acc_row, utf16) = self.chrome.accessibility_cursor?;
+        let presented = self.top.saturating_add(usize::from(acc_row));
+        let row = self.store_row(presented)?;
+        let text = row.text();
+        let mut units = 0u32;
+        let mut byte = text.len();
+        for (idx, ch) in text.char_indices() {
+            if units >= utf16 {
+                byte = idx;
+                break;
+            }
+            units = units.saturating_add(ch.len_utf16() as u32);
+        }
+        let col = RowColumns::new(text).col_at_byte(byte as u32);
+        Some((presented, col))
+    }
+
     /// The selected text, for the primary selection: whole rows of a line selection, the columns of a character or block selection, rows joined by newlines except where a wrapped line continues.
     pub fn selected_text(&self) -> Option<String> {
         let selection = self.selection?;
