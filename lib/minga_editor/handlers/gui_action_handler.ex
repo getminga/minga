@@ -111,6 +111,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     Commands.Launchpad.cancel_composer_image(state, offer, drop_id)
   end
 
+  defp refuse_covered_drop(state, {:drop_image_data, drop_id, {:home, offer}, _image_data}) do
+    :ok =
+      MingaEditor.Frontend.send_drop_result(
+        state.frontend,
+        drop_id,
+        :refused,
+        "Home is covered by another panel. Drop the image again after closing it."
+      )
+
+    Commands.Launchpad.cancel_composer_image(state, offer, drop_id)
+  end
+
+  defp refuse_covered_drop(state, {:drop_image_data, drop_id, _target, _image_data}) do
+    announcement = "Close the active panel before dropping an image."
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+  end
+
   defp refuse_covered_drop(state, _action), do: state
 
   @doc "Executes a typed modeline target, shared by direct chrome clicks and inspected actions."
@@ -1039,6 +1057,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:drop_files, drop_id, target, paths}),
     do: drop_files(state, drop_id, target, paths)
 
+  defp dispatch_action(state, {:drop_image_data, drop_id, target, image_data}),
+    do: drop_image_data(state, drop_id, target, image_data)
+
   defp dispatch_action(state, {:inline_object_action, object_id, action}),
     do: MingaEditor.Agent.InlineObjects.run(state, object_id, action)
 
@@ -1640,6 +1661,51 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
     :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, outcome, announcement)
     state
+  end
+
+  @spec drop_image_data(
+          state(),
+          non_neg_integer(),
+          ProtocolGUI.drop_target(),
+          ProtocolGUI.dropped_image_data()
+        ) :: state()
+  defp drop_image_data(state, drop_id, {:home, offer}, image_data),
+    do: Commands.Launchpad.drop_composer_image_data(state, offer, drop_id, image_data)
+
+  defp drop_image_data(state, drop_id, :transcript, image_data),
+    do: MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, :cursor)
+
+  defp drop_image_data(state, drop_id, {:text, %{window_id: 65_534} = position}, image_data) do
+    case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+      {:ok, _buffer, at} ->
+        MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, at)
+
+      :error ->
+        announcement = "The draft position changed. Drop the image again."
+
+        :ok =
+          MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+    end
+  end
+
+  defp drop_image_data(state, drop_id, {:text, _position}, image_data) do
+    display_name =
+      MingaAgent.ImageInput.raw_display_name(
+        image_data.suggested_name,
+        image_data.media_type,
+        image_data.data
+      )
+
+    provenance =
+      MingaAgent.ImageInput.raw_provenance_name(display_name, image_data.source_label)
+
+    why = "dropped image data can only be attached to an agent conversation"
+    Minga.Log.message(:warning, :agent, "Not attached: #{provenance}, because #{why}")
+    announcement = "Not attached: #{display_name}, because #{why}"
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
   end
 
   @spec open_dropped_path(state(), String.t()) :: {:ok, state()} | :error

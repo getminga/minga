@@ -235,16 +235,47 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec drop_composer_images(state(), non_neg_integer(), non_neg_integer(), [String.t(), ...]) ::
           state()
   def drop_composer_images(state, offer, drop_id, paths) do
+    schedule_composer_image_drop(
+      state,
+      offer,
+      drop_id,
+      length(paths),
+      HomeImageDrop.request(offer, drop_id, paths)
+    )
+  end
+
+  @doc "Captures raw dropped image bytes onto the currently offered Home composer."
+  @spec drop_composer_image_data(
+          state(),
+          non_neg_integer(),
+          non_neg_integer(),
+          MingaEditor.Frontend.Protocol.GUI.dropped_image_data()
+        ) :: state()
+  def drop_composer_image_data(state, offer, drop_id, image_data) do
+    schedule_composer_image_drop(
+      state,
+      offer,
+      drop_id,
+      1,
+      HomeImageDrop.request_data(offer, drop_id, image_data)
+    )
+  end
+
+  @spec schedule_composer_image_drop(
+          state(),
+          non_neg_integer(),
+          non_neg_integer(),
+          pos_integer(),
+          MingaEditor.Effect.Request.t()
+        ) :: state()
+  defp schedule_composer_image_drop(state, offer, drop_id, count, request) do
     if EmptyStateBuilder.home_actionable?(state) do
       home = state.workspace.launchpad
 
       with {:ok, pending} <-
-             Launchpad.begin_composer_image_drop(home, offer, length(paths), drop_id),
+             Launchpad.begin_composer_image_drop(home, offer, count, drop_id),
            {:ok, _, _} <-
-             EffectScheduler.schedule(
-               state.effect_scheduler,
-               HomeImageDrop.request(offer, drop_id, paths)
-             ) do
+             EffectScheduler.schedule(state.effect_scheduler, request) do
         put_home(state, pending)
       else
         {:error, message} when is_binary(message) ->

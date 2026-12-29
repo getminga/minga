@@ -103,6 +103,83 @@ defmodule MingaAgent.ImageInputTest do
     assert ImageInput.sniff("BM") == :unknown
   end
 
+  describe "from_bytes/2" do
+    test "admits PNG, JPEG, GIF, and WebP bytes and derives default names when suggested_name is empty" do
+      gif = "GIF89a..."
+      webp = "RIFF" <> <<1, 2, 3, 4>> <> "WEBPVP8 "
+
+      for {bytes, expected_type, expected_name} <- [
+            {@png, "image/png", "image.png"},
+            {@jpeg, "image/jpeg", "image.jpg"},
+            {gif, "image/gif", "image.gif"},
+            {webp, "image/webp", "image.webp"}
+          ] do
+        assert {:ok,
+                %{
+                  path: ^expected_name,
+                  media_type: ^expected_type,
+                  bytes: ^bytes,
+                  byte_size: size,
+                  sha256: sha
+                }} = ImageInput.from_bytes(bytes)
+
+        assert size == byte_size(bytes)
+        assert sha == :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+      end
+    end
+
+    test "takes media_type from magic bytes instead of advisory media_type" do
+      assert {:ok, %{path: "image.jpg", media_type: "image/jpeg"}} =
+               ImageInput.from_bytes(@jpeg, media_type: "image/png")
+
+      assert {:ok, %{path: "photo.png", media_type: "image/jpeg"}} =
+               ImageInput.from_bytes(@jpeg, suggested_name: "photo.png", media_type: "image/png")
+    end
+
+    test "accepts exactly 5 MB and refuses 5 MB + 1 byte" do
+      max = ImageInput.max_bytes()
+      at_limit = @png <> :binary.copy(<<0>>, max - byte_size(@png))
+      assert {:ok, %{byte_size: ^max, media_type: "image/png"}} = ImageInput.from_bytes(at_limit)
+
+      over = at_limit <> <<0>>
+      over_size = max + 1
+      assert ImageInput.from_bytes(over) == {:error, {:too_large, over_size}}
+    end
+
+    test "refuses empty or unsupported bytes" do
+      assert ImageInput.from_bytes(<<>>) == {:error, :unsupported}
+      assert ImageInput.from_bytes("BM....") == {:error, :unsupported}
+
+      assert ImageInput.from_bytes("not an image", media_type: "image/png") ==
+               {:error, :unsupported}
+    end
+  end
+
+  describe "raw_display_name/3 and raw_provenance_name/2" do
+    test "sanitizes suggested names and falls back from bytes to advisory media_type to image" do
+      assert ImageInput.raw_display_name("diagram.png", "", @png) == "diagram.png"
+      assert ImageInput.raw_display_name("../../tmp/shot λ.png\r\n", "", @png) == "shot λ.png"
+      assert ImageInput.raw_display_name("sub\\clip.jpg", "", @jpeg) == "clip.jpg"
+      assert ImageInput.raw_display_name("   ", "", @png) == "image.png"
+      assert ImageInput.raw_display_name("..", "", @jpeg) == "image.jpg"
+      assert ImageInput.raw_display_name("", "image/webp", "not-image") == "image.webp"
+      assert ImageInput.raw_display_name("", "image/bmp", "BM....") == "image"
+    end
+
+    test "formats provenance with source app or dropped image data fallback" do
+      assert ImageInput.raw_provenance_name("image.png", "Firefox") == "image.png from Firefox"
+
+      assert ImageInput.raw_provenance_name("image.png", "  Safari\n ") ==
+               "image.png from Safari"
+
+      assert ImageInput.raw_provenance_name("image.png", "") ==
+               "image.png (dropped image data)"
+
+      assert ImageInput.raw_provenance_name("image.png", "   \r\n ") ==
+               "image.png (dropped image data)"
+    end
+  end
+
   test "words refusals the way the composer shows them" do
     assert ImageInput.refusal_message("shot.png", {:too_large, round(7.2 * 1024 * 1024)}) ==
              "Not attached: shot.png is 7.2 MB, the limit is 5 MB"

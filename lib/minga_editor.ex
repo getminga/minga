@@ -630,6 +630,9 @@ defmodule MingaEditor do
        ),
        do: true
 
+  defp private_attachment_message?({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
+    do: true
+
   defp private_attachment_message?(_message), do: false
 
   @spec private_attachment_outcome?(Outcome.t()) :: boolean()

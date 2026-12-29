@@ -189,12 +189,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_search_focus Opcodes.gui_action_search_focus()
   @gui_action_file_dialog_result Opcodes.gui_action_file_dialog_result()
   @gui_action_drop_files Opcodes.gui_action_drop_files()
+  @gui_action_drop_image_data Opcodes.gui_action_drop_image_data()
   @gui_action_inline_object_action Opcodes.gui_action_inline_object_action()
   @gui_action_semantic_item_activate Opcodes.gui_action_semantic_item_activate()
   @gui_action_agent_prompt_fit Opcodes.gui_action_agent_prompt_fit()
   @gui_action_agent_prompt_scroll Opcodes.gui_action_agent_prompt_scroll()
   @gui_action_agent_tool_approval Opcodes.gui_action_agent_tool_approval()
   @gui_action_pane_row_fit Opcodes.gui_action_pane_row_fit()
+
+  @max_drop_image_wire_bytes 16 * 1024 * 1024
 
   @search_flag_replace_mode 0x01
   @search_flag_case_sensitive 0x02
@@ -242,8 +245,16 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           utf16_offset: non_neg_integer()
         }
 
-  @typedoc "Where files were dropped: a text position, the agent transcript, or the Home composer's current offer."
+  @typedoc "Where files or raw image bytes were dropped: a text position, the agent transcript, or the Home composer's current offer."
   @type drop_target :: {:text, text_position()} | :transcript | {:home, non_neg_integer()}
+
+  @typedoc "Raw image bytes dropped without a backing file on disk (#5300)."
+  @type dropped_image_data :: %{
+          media_type: String.t(),
+          suggested_name: String.t(),
+          source_label: String.t(),
+          data: binary()
+        }
 
   @typedoc "What to do with an inline object a frontend drew, such as a composer image marker."
   @type inline_object_action :: :open | :remove | :menu | {:move, text_position()}
@@ -375,6 +386,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:file_dialog_result, request_id :: non_neg_integer(),
              :cancel | {:open, [String.t()]} | {:save_as, String.t()}}
           | {:drop_files, drop_id :: non_neg_integer(), drop_target(), [String.t(), ...]}
+          | {:drop_image_data, drop_id :: non_neg_integer(), drop_target(), dropped_image_data()}
           | {:inline_object_action, object_id :: pos_integer(), inline_object_action()}
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -1477,6 +1489,29 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
          {:ok, decoded, <<>>} <- decode_string16_list(paths, path_count),
          {:ok, decoded} <- dropped_paths(decoded) do
       {:ok, {:drop_files, drop_id, target, decoded}}
+    else
+      _malformed -> :error
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_drop_image_data,
+        <<drop_id::32, target_kind::8, rest::binary>>
+      ) do
+    with {:ok, target, rest} <- decode_drop_target(target_kind, rest),
+         {:ok, media_type, rest} <- decode_string16(rest),
+         {:ok, suggested_name, rest} <- decode_string16(rest),
+         {:ok, source_label, rest} <- decode_string16(rest),
+         <<data_len::32, data::binary-size(data_len)>>
+         when data_len > 0 and data_len <= @max_drop_image_wire_bytes <- rest do
+      {:ok,
+       {:drop_image_data, drop_id, target,
+        %{
+          media_type: media_type,
+          suggested_name: suggested_name,
+          source_label: source_label,
+          data: data
+        }}}
     else
       _malformed -> :error
     end

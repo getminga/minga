@@ -1,28 +1,45 @@
 defmodule MingaEditor.Effects.HomeImageDrop do
-  @moduledoc "Captures the files dropped on an exact Home draft without blocking the Editor."
+  @moduledoc "Captures files or raw image bytes dropped on an exact Home draft without blocking the Editor."
   @behaviour MingaEditor.Effect
 
   alias MingaAgent.ImageInput
   alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Effect.{Outcome, Policy, Request}
+  alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.State
 
-  @derive {Inspect, except: [:paths]}
-  @enforce_keys [:offer, :drop_id, :paths]
+  @derive {Inspect, except: [:source]}
+  @enforce_keys [:offer, :drop_id, :source]
   defstruct @enforce_keys
 
+  @type source :: {:paths, [String.t(), ...]} | {:data, ProtocolGUI.dropped_image_data()}
   @type t :: %__MODULE__{
           offer: non_neg_integer(),
           drop_id: non_neg_integer(),
-          paths: [String.t(), ...]
+          source: source()
         }
   @type result :: {:ok, [ImageInput.image(), ...]} | {:error, String.t()}
 
-  @doc "Builds a read request for the admitted offer and drop."
+  @doc "Builds a read request for file paths dropped on the admitted offer."
   @spec request(non_neg_integer(), non_neg_integer(), [String.t(), ...]) :: Request.t()
   def request(offer, drop_id, paths) do
     Request.new(
-      %__MODULE__{offer: offer, drop_id: drop_id, paths: paths},
+      %__MODULE__{offer: offer, drop_id: drop_id, source: {:paths, paths}},
+      :home_image_drop,
+      Policy.fifo(0),
+      timeout_ms: 15_000
+    )
+  end
+
+  @doc "Builds a validation request for raw image bytes dropped on the admitted offer."
+  @spec request_data(
+          non_neg_integer(),
+          non_neg_integer(),
+          ProtocolGUI.dropped_image_data()
+        ) :: Request.t()
+  def request_data(offer, drop_id, image_data) do
+    Request.new(
+      %__MODULE__{offer: offer, drop_id: drop_id, source: {:data, image_data}},
       :home_image_drop,
       Policy.fifo(0),
       timeout_ms: 15_000
@@ -30,8 +47,8 @@ defmodule MingaEditor.Effects.HomeImageDrop do
   end
 
   @impl true
-  @spec run(t()) :: result()
-  def run(%__MODULE__{paths: [_ | _] = paths}) do
+  @spec run(t()) :: result() | {:error, {:refused, String.t(), String.t()}}
+  def run(%__MODULE__{source: {:paths, [_ | _] = paths}}) do
     paths
     |> Enum.reduce_while({:ok, []}, fn path, {:ok, images} ->
       case ImageInput.capture_snapshot(path) do
@@ -48,6 +65,31 @@ defmodule MingaEditor.Effects.HomeImageDrop do
     end
   end
 
+  def run(%__MODULE__{
+        source:
+          {:data,
+           %{
+             media_type: media_type,
+             suggested_name: suggested_name,
+             source_label: source_label,
+             data: data
+           }}
+      }) do
+    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+
+    case ImageInput.from_bytes(data, suggested_name: suggested_name, media_type: media_type) do
+      {:ok, image} ->
+        {:ok, [image]}
+
+      {:error, reason} ->
+        provenance = ImageInput.raw_provenance_name(display_name, source_label)
+
+        {:error,
+         {:refused, ImageInput.refusal_message(display_name, reason),
+          ImageInput.refusal_message(provenance, reason)}}
+    end
+  end
+
   @impl true
   @spec apply(State.t(), Outcome.t()) :: {State.t(), Outcome.t()}
   def apply(
@@ -57,6 +99,12 @@ defmodule MingaEditor.Effects.HomeImageDrop do
     case value do
       {:completed, images} ->
         {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, {:ok, images}),
+         outcome}
+
+      {:failed, {:refused, notice, log_line}} ->
+        Minga.Log.message(:warning, :agent, log_line)
+
+        {Launchpad.composer_images_read(state, effect.offer, effect.drop_id, {:error, notice}),
          outcome}
 
       {:failed, reason} when is_binary(reason) ->

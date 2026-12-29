@@ -745,6 +745,81 @@ defmodule MingaEditor.ProjectHomeTest do
     assert NoticeWorkflow.message(expired) == "The dropped image did not arrive. Drop it again."
   end
 
+  test "Home accepts raw image data drops and refuses unsupported raw bytes", ctx do
+    editor = open_home(ctx, editing_model: :cua)
+    offer = editor_state(editor).workspace.launchpad.composer_image_offer
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "home-pixels">>
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, 10, {:home, offer},
+         %{media_type: "image/png", suggested_name: "", source_label: "Firefox", data: png}}}}
+    )
+
+    wait_until(editor, fn state ->
+      match?([{_, %{path: "image.png", bytes: ^png}}], state.workspace.launchpad.composer_images)
+    end)
+
+    attached = editor_state(editor)
+    intent = MingaEditor.RenderPipeline.Intent.from_editor_state(attached)
+    assert [{_, "image.png"}] = intent.frame.home_composer_images
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, 11, {:home, offer},
+         %{media_type: "image/bmp", suggested_name: "bad.bmp", source_label: "", data: "BM...."}}}}
+    )
+
+    wait_until(editor, fn state ->
+      NoticeWorkflow.message(state) ==
+        "Not attached: bad.bmp isn't a PNG, JPEG, GIF or WebP image"
+    end)
+
+    assert length(editor_state(editor).workspace.launchpad.composer_images) == 1
+  end
+
+  test "covered Home and modal panels refuse drop_image_data cleanly" do
+    home = home_state()
+    offer = home.workspace.launchpad.composer_image_offer
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "covered">>
+
+    image_data = %{
+      media_type: "image/png",
+      suggested_name: "shot.png",
+      source_label: "",
+      data: png
+    }
+
+    covered =
+      home
+      |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+        {:surface_action_payload, 192, 1, "composer_image_promise", 5, offer, ""}
+      )
+      |> MingaEditor.Commands.Launchpad.pick_model()
+
+    refused_home =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        covered,
+        {:drop_image_data, 5, {:home, offer}, image_data}
+      )
+
+    assert refused_home.workspace.launchpad.composer_image_promise == nil
+    assert refused_home.workspace.launchpad.composer_image_offer != offer
+
+    refused_transcript =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        covered,
+        {:drop_image_data, 6, :transcript, image_data}
+      )
+
+    assert NoticeWorkflow.message(refused_transcript) ==
+             "Close the active panel before dropping an image."
+  end
+
   test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do
     editor =
       open_home(ctx,

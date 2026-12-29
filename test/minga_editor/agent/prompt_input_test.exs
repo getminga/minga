@@ -236,6 +236,29 @@ defmodule MingaEditor.Agent.PromptInputTest do
       assert_drop_reply(port, 7, 1, "Could not open #{missing}")
       assert NoticeWorkflow.message(refused) == "Could not open #{missing}"
     end
+
+    test "raw image data dropped when no composer is open refuses with provenance" do
+      :ok = Events.subscribe(:log_message)
+      {state, port, _target} = file_drop_state()
+      no_composer = %{state | workspace: %{state.workspace | agent_ui: %UIState{}}}
+
+      refused =
+        GuiActionHandler.dispatch(
+          no_composer,
+          {:drop_image_data, 8, :transcript,
+           %{media_type: "image/png", suggested_name: "", source_label: "Firefox", data: @png}}
+        )
+
+      expected_notice =
+        "Not attached: image.png, because the composer is not ready to save attachments. Try again in a moment"
+
+      assert_drop_reply(port, 8, 1, expected_notice)
+      assert NoticeWorkflow.message(refused) == expected_notice
+
+      assert_drop_warning(
+        "[agent/warning] Not attached: image.png from Firefox, because the composer is not ready to save attachments. Try again in a moment"
+      )
+    end
   end
 
   @tag :tmp_dir
@@ -1704,6 +1727,21 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
              "The draft position changed. Drop the files again."
+
+    refused_data =
+      GuiActionHandler.dispatch(
+        state,
+        {:drop_image_data, 2, {:text, position},
+         %{
+           media_type: "image/png",
+           suggested_name: "shot.png",
+           source_label: "Firefox",
+           data: @png
+         }}
+      )
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused_data) ==
+             "The draft position changed. Drop the image again."
 
     {fresh_state, _fresh_output, fresh_model, _fresh_lease, _fresh_registry} =
       present(state, 20, 402)

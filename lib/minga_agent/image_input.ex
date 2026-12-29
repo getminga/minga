@@ -75,6 +75,83 @@ defmodule MingaAgent.ImageInput do
   @spec capture_snapshot(String.t()) :: {:ok, image()} | {:error, refusal()}
   def capture_snapshot(path) when is_binary(path), do: read_image(path, &read_bytes/1)
 
+  @doc """
+  Checks raw image bytes dropped from another application without touching the filesystem.
+
+  Enforces the 5 MB limit first, then validates the magic bytes against PNG, JPEG, GIF, or WebP. The media type always comes from the bytes rather than the advisory `:media_type` option.
+  """
+  @spec from_bytes(binary(), keyword()) :: {:ok, image()} | {:error, refusal()}
+  def from_bytes(bytes, opts \\ []) when is_binary(bytes) and is_list(opts) do
+    suggested_name = Keyword.get(opts, :suggested_name, "")
+    advisory_media_type = Keyword.get(opts, :media_type, "")
+
+    if byte_size(bytes) > @max_bytes do
+      {:error, {:too_large, byte_size(bytes)}}
+    else
+      with {:ok, media_type} <- sniffed(bytes) do
+        name = raw_display_name(suggested_name, advisory_media_type, bytes)
+
+        {:ok,
+         %{
+           path: name,
+           bytes: bytes,
+           media_type: media_type,
+           byte_size: byte_size(bytes),
+           sha256: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+         }}
+      end
+    end
+  end
+
+  @doc "Returns the default filename for a supported image media type, or `\"image\"` when unrecognized."
+  @spec default_filename(String.t() | nil) :: String.t()
+  def default_filename("image/png"), do: "image.png"
+  def default_filename("image/jpeg"), do: "image.jpg"
+  def default_filename("image/jpg"), do: "image.jpg"
+  def default_filename("image/gif"), do: "image.gif"
+  def default_filename("image/webp"), do: "image.webp"
+  def default_filename(_other), do: "image"
+
+  @doc """
+  Resolves the display filename for raw dropped image bytes.
+
+  Uses the cleaned basename of `suggested_name` when non-empty; otherwise derives `"image.<ext>"` from the sniffed magic bytes, falling back to the advisory `media_type` and finally `"image"`.
+  """
+  @spec raw_display_name(String.t(), String.t(), binary()) :: String.t()
+  def raw_display_name(suggested_name, advisory_media_type, bytes)
+      when is_binary(suggested_name) and is_binary(advisory_media_type) and is_binary(bytes) do
+    case clean_suggested_name(suggested_name) do
+      "" ->
+        case sniff(bytes) do
+          {:ok, sniffed_type} ->
+            default_filename(sniffed_type)
+
+          :unknown ->
+            advisory_media_type
+            |> String.trim()
+            |> String.downcase()
+            |> default_filename()
+        end
+
+      name ->
+        name
+    end
+  end
+
+  @doc """
+  Formats the `*Messages*` provenance name for raw dropped image data.
+
+  Uses `"<name> from <App>"` when `source_label` is non-empty, or `"<name> (dropped image data)"` when absent.
+  """
+  @spec raw_provenance_name(String.t(), String.t()) :: String.t()
+  def raw_provenance_name(display_name, source_label)
+      when is_binary(display_name) and is_binary(source_label) do
+    case strip_control_chars(source_label) do
+      "" -> "#{display_name} (dropped image data)"
+      label -> "#{display_name} from #{label}"
+    end
+  end
+
   @spec read_image(String.t(), (String.t() -> {:ok, binary()} | {:error, refusal()})) ::
           {:ok, image()} | {:error, refusal()}
   defp read_image(path, reader) do
@@ -143,6 +220,25 @@ defmodule MingaAgent.ImageInput do
       _other ->
         :not_paths
     end
+  end
+
+  @spec clean_suggested_name(String.t()) :: String.t()
+  defp clean_suggested_name(name) do
+    segment =
+      name
+      |> strip_control_chars()
+      |> String.split(["/", "\\"])
+      |> List.last("")
+      |> String.trim()
+
+    if segment in ["", ".", ".."], do: "", else: segment
+  end
+
+  @spec strip_control_chars(String.t()) :: String.t()
+  defp strip_control_chars(text) do
+    text
+    |> String.replace(~r/[\x00-\x1F\x7F]/u, "")
+    |> String.trim()
   end
 
   @spec extension(String.t()) :: String.t()
