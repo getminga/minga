@@ -661,7 +661,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         retained? = phase in [:refreshing, :stale]
 
         Entry.built("minga.hosts.#{phase}",
-          start: [remote_hosts: {:hosts, phase}, remote_scene: {:hosts, phase}],
+          start: [remote_hosts: {:hosts, phase}],
           reach: if(retained?, do: "1 SPC a h R", else: "1 SPC a h"),
           recognize:
             &match?(
