@@ -267,6 +267,7 @@ fn model_source_cursor_hit_resolves_focused_unfocused_and_accessibility_cursors(
 
     // Unfocused top row that is a wrap continuation at row 0 may be scrolled past the cursor -> None.
     below.rows[0].row_type = 4;
+    below.rows[0].source_lines = 0;
     below.rows[0].content_hash = content_hash(&below.rows[0]);
     let wrapped_top = source(&below);
     assert_eq!(wrapped_top.prompt_cursor_hit(false, 5), None);
