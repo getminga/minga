@@ -254,6 +254,7 @@ struct InlineMessageTextView: View {
     let textColor: Color
     let rowLead: CGFloat
     var singleLine: Bool = false
+    var inlineMarkdownFontSize: CGFloat? = nil
     let themeColors: ThemeColors
     let cache: AssetThumbnailCache
     var anatomyPartName: String? = nil
@@ -261,11 +262,12 @@ struct InlineMessageTextView: View {
 
     private enum InlineItem: Identifiable {
         case text(id: Int, String)
+        case styledRuns(id: Int, [AgentInlineRun], leadingCodePad: Bool)
         case image(id: Int, MessageImageAttachment)
 
         var id: Int {
             switch self {
-            case .text(let id, _), .image(let id, _): id
+            case .text(let id, _), .styledRuns(let id, _, _), .image(let id, _): id
             }
         }
     }
@@ -298,9 +300,27 @@ struct InlineMessageTextView: View {
     private func itemView(_ item: InlineItem, singleLine: Bool) -> some View {
         switch item {
         case .text(_, let chunk):
-            Text(chunk)
-                .font(font)
-                .foregroundStyle(textColor)
+            if let fontSize = inlineMarkdownFontSize {
+                AgentInlineCode.text(chunk, fontSize: fontSize, color: textColor, theme: themeColors)
+                    .textRenderer(InlineCodePillTextRenderer(fillColor: themeColors.agentCodeBg, borderColor: themeColors.agentTextFg.opacity(0.08)))
+                    .lineLimit(singleLine ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(chunk)
+                    .font(font)
+                    .foregroundStyle(textColor)
+                    .lineLimit(singleLine ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .styledRuns(_, let runs, let leadingCodePad):
+            let fontSize = inlineMarkdownFontSize ?? ConversationMetrics.proseFontSize
+            let pillPad = leadingCodePad ? InlineCodePillTextRenderer.horizontalPad : 0
+            AgentInlineCode.text(runs: runs, fontSize: fontSize, color: textColor, theme: themeColors)
+                .textRenderer(InlineCodePillTextRenderer(
+                    fillColor: themeColors.agentCodeBg,
+                    borderColor: themeColors.agentTextFg.opacity(0.08),
+                    leadingPadding: pillPad
+                ))
                 .lineLimit(singleLine ? 1 : nil)
                 .fixedSize(horizontal: false, vertical: true)
         case .image(_, let image):
@@ -353,9 +373,19 @@ struct InlineMessageTextView: View {
                     if lineIdx > 0 {
                         paragraphs.append([])
                     }
-                    for chunk in MessageImageSegments.wrapChunks(String(rawLine)) {
-                        paragraphs[paragraphs.count - 1].append(.text(id: nextID, chunk))
-                        nextID += 1
+                    let line = String(rawLine)
+                    if inlineMarkdownFontSize != nil {
+                        let groups = AgentInlineCode.wordGroups(from: AgentInlineCode.parse(line))
+                        for group in groups {
+                            let needsLeadingPad = group.first?.code == true && !paragraphs[paragraphs.count - 1].isEmpty
+                            paragraphs[paragraphs.count - 1].append(.styledRuns(id: nextID, group, leadingCodePad: needsLeadingPad))
+                            nextID += 1
+                        }
+                    } else {
+                        for chunk in MessageImageSegments.wrapChunks(line) {
+                            paragraphs[paragraphs.count - 1].append(.text(id: nextID, chunk))
+                            nextID += 1
+                        }
                     }
                 }
             case .image(let image):
