@@ -332,6 +332,46 @@ defmodule MingaAgent.Tools.FetchUrlTest do
              {:error, "fetch failed with HTTP 404: not found"}
   end
 
+  test "summarizes HTTP, timeout, DNS, validation, and transport failures concisely" do
+    assert FetchUrl.failure_summary("fetch failed with HTTP 404: not found") == "404 Not Found"
+
+    assert FetchUrl.failure_summary("fetch failed with HTTP 500: internal error") ==
+             "500 Internal Server Error"
+
+    assert FetchUrl.failure_summary("fetch failed with HTTP 418: teapot") == "HTTP 418"
+
+    assert FetchUrl.failure_summary(
+             "failed to fetch https://example.test/page: request timed out after 10000ms"
+           ) == "Timed out"
+
+    assert FetchUrl.failure_summary(
+             "failed to fetch https://example.test/page: request timed out"
+           ) ==
+             "Timed out"
+
+    assert FetchUrl.failure_summary("DNS lookup failed for example.test: no DNS records found") ==
+             "DNS lookup failed"
+
+    assert FetchUrl.failure_summary("failed to fetch https://example.test/page: :econnrefused") ==
+             "Connection refused"
+
+    assert FetchUrl.failure_summary("blocked URL host: localhost") == "Blocked host"
+    assert FetchUrl.failure_summary("unsupported URL scheme: ftp") == "Unsupported URL scheme"
+    assert FetchUrl.failure_summary("url must include http:// or https://") == "Invalid URL"
+
+    assert FetchUrl.failure_summary("fetch failed: invalid HTTP response") ==
+             "Invalid HTTP response"
+
+    assert FetchUrl.failure_summary(
+             "failed to fetch https://example.test/page: bearer ghp_1234567890abcdef"
+           ) == "bearer [REDACTED]"
+
+    assert FetchUrl.failure_summary("") == nil
+    assert FetchUrl.truncation_summary(%{"max_bytes" => 1000}) == "Truncated at 1,000 bytes"
+    assert FetchUrl.truncation_summary(%{}) == "Truncated at 51,200 bytes"
+    assert FetchUrl.format_bytes(1) == "1 byte"
+  end
+
   test "validates URLs" do
     fetcher = fn _url, _opts -> raise "should not fetch" end
 

@@ -1006,6 +1006,32 @@ defmodule MingaAgent.ToolApprovalTest do
       assert invalid.lines == ["target: 123"]
     end
 
+    test "builds a redacted URL and output limit preview for fetch_url transcript cards" do
+      preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{
+          "url" => "https://user:secret@example.com/docs/keybindings?token=abc#top",
+          "max_bytes" => 1000
+        })
+
+      assert preview.kind == :target
+      assert preview.summary == "example.com/docs/keybindings"
+
+      assert preview.lines == [
+               "URL: https://example.com/docs/keybindings",
+               "Output limit: 1,000 bytes"
+             ]
+
+      default_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{
+          "url" => "https://example.com/ghp_1234567890abcdef"
+        })
+
+      assert default_preview.lines == [
+               "URL: https://example.com/[REDACTED]",
+               "Output limit: 51,200 bytes"
+             ]
+    end
+
     test "builds target preview for git_stage tools" do
       preview = ToolApproval.build_preview("git_stage", %{"paths" => ["lib/a.ex", "mix.exs"]})
 

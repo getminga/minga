@@ -130,6 +130,30 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummaryTest do
                "status task-9"
     end
 
+    test "summarizes fetch_url by redacted host and path without raw arguments" do
+      assert ToolArgSummary.summarize("fetch_url", %{
+               "url" =>
+                 "https://raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org",
+               "max_bytes" => 1000
+             }) ==
+               "raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org"
+
+      assert ToolArgSummary.summarize("fetch_url", %{
+               "url" => "https://user:secret@example.com:8443/docs/guide/?token=abc#top",
+               "timeout_ms" => 5000
+             }) == "example.com:8443/docs/guide"
+
+      assert ToolArgSummary.summarize("fetch_url", %{"url" => "https://github.com/"}) ==
+               "github.com"
+
+      assert ToolArgSummary.summarize("fetch_url", %{
+               "url" => "http://[::1]:8080/health?secret=xyz"
+             }) == "[::1]:8080/health"
+
+      assert ToolArgSummary.summarize("fetch_url", %{"max_bytes" => 1000}) == ""
+      assert ToolArgSummary.summarize("fetch_url", %{"url" => 42, "max_bytes" => 1000}) == ""
+    end
+
     test "any other tool reads as its plain arguments, never as an Elixir map" do
       for {args, summary} <- [
             {%{"query" => "drafts"}, "drafts"},

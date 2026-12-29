@@ -11,6 +11,7 @@ defmodule MingaAgent.ToolApproval do
   alias Minga.Core.Diff
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
   alias MingaAgent.ProjectView
+  alias MingaAgent.Redaction
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.FileDiff
   alias MingaAgent.ToolApproval.MoveBinding
@@ -19,6 +20,7 @@ defmodule MingaAgent.ToolApproval do
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
   alias MingaAgent.Tools
+  alias MingaAgent.Tools.FetchUrl
   alias MingaAgent.Tools.MoveToProject
 
   @typedoc "Structured preview kind for an approval card."
@@ -355,6 +357,8 @@ defmodule MingaAgent.ToolApproval do
     Preview.new(:command, command, command_preview_lines(command))
   end
 
+  defp pure_simple_preview("fetch_url", args), do: fetch_url_preview(args)
+
   defp pure_simple_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
     read_only_preview(name, args)
@@ -404,6 +408,8 @@ defmodule MingaAgent.ToolApproval do
 
     Preview.new(:target, path, preview_lines(["target: #{path}"]))
   end
+
+  defp do_build_transcript_preview("fetch_url", args), do: fetch_url_preview(args)
 
   defp do_build_transcript_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
@@ -457,6 +463,32 @@ defmodule MingaAgent.ToolApproval do
   defp read_only_preview(name, args) do
     summary = name |> ToolArgSummary.summarize(args) |> stringify_value()
     Preview.new(:args, summary, [])
+  end
+
+  @spec fetch_url_preview(map()) :: preview()
+  defp fetch_url_preview(args) do
+    summary = ToolArgSummary.summarize("fetch_url", args)
+    limit_line = "Output limit: #{FetchUrl.format_bytes(FetchUrl.output_limit_bytes(args))}"
+
+    lines =
+      case Map.get(args, "url", Map.get(args, :url)) do
+        url when is_binary(url) ->
+          case String.trim(url) do
+            "" ->
+              [limit_line]
+
+            trimmed ->
+              [
+                "URL: #{trimmed |> FetchUrl.redacted_url() |> Redaction.redact_string()}",
+                limit_line
+              ]
+          end
+
+        _other ->
+          [limit_line]
+      end
+
+    Preview.new(:target, summary, preview_lines(lines))
   end
 
   @spec transcript_safe_preview(preview()) :: preview()

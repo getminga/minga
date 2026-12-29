@@ -165,6 +165,7 @@ const KNOWN_VERB_PREFIXES: &[&str] = &[
     "Managing task ",
     "Managed task ",
     "You denied ",
+    "Couldn’t ",
     "Could not ",
     "Reading ",
     "Writing ",
@@ -172,6 +173,7 @@ const KNOWN_VERB_PREFIXES: &[&str] = &[
     "Deleting ",
     "Listing ",
     "Finding ",
+    "Fetching ",
     "Running ",
     "Staging ",
     "Committing ",
@@ -182,6 +184,7 @@ const KNOWN_VERB_PREFIXES: &[&str] = &[
     "Deleted ",
     "Listed ",
     "Found ",
+    "Fetched ",
     "Ran ",
     "Staged ",
     "Committed ",
@@ -192,6 +195,7 @@ const COMPOUND_CLAUSE_PREFIXES: &[&str] = &[
     "Approval expired for ",
     "Stopped while ",
     "You denied ",
+    "Couldn’t ",
     "Could not ",
 ];
 
@@ -208,6 +212,7 @@ const INNER_VERB_PREFIXES: &[&str] = &[
     "deleting ",
     "listing ",
     "finding ",
+    "fetching ",
     "running ",
     "staging ",
     "committing ",
@@ -218,6 +223,7 @@ const INNER_VERB_PREFIXES: &[&str] = &[
     "delete ",
     "list ",
     "find ",
+    "fetch ",
     "run ",
     "stage ",
     "commit ",
@@ -995,6 +1001,34 @@ mod tests {
         assert_eq!(
             split_sentence("Could not run `git status`"),
             ("Could not run".to_string(), "git status".to_string())
+        );
+        assert_eq!(
+            split_sentence("Fetching github.com/doomemacs/doomemacs"),
+            (
+                "Fetching".to_string(),
+                "github.com/doomemacs/doomemacs".to_string()
+            )
+        );
+        assert_eq!(
+            split_sentence("Fetched docs.example.com/guide · Truncated at 1,000 bytes"),
+            (
+                "Fetched".to_string(),
+                "docs.example.com/guide · Truncated at 1,000 bytes".to_string()
+            )
+        );
+        assert_eq!(
+            split_sentence("Couldn’t fetch docs.example.com/missing · 404 Not Found"),
+            (
+                "Couldn’t fetch".to_string(),
+                "docs.example.com/missing · 404 Not Found".to_string()
+            )
+        );
+        assert_eq!(
+            split_sentence("Stopped while fetching docs.example.com/guide"),
+            (
+                "Stopped while fetching".to_string(),
+                "docs.example.com/guide".to_string()
+            )
         );
         assert_eq!(
             split_sentence("Asked you a question"),

@@ -1119,6 +1119,118 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert Enum.all?(views, &(&1.preview_lines == []))
   end
 
+  test "build/1 summarizes fetch_url by destination, error, and truncation with redacted preview details" do
+    session = fake_session_pid()
+
+    doom_url =
+      "https://raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org"
+
+    doom_label = "raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org"
+    secret_url = "https://user:secret@docs.example.com/guide?token=abc#top"
+    secret_redacted = "https://docs.example.com/guide"
+
+    {:ok, full_range} = Range.new(:full, :bytes, 0, 7, 7)
+    {:ok, full_output} = Output.new("# Guide", :complete, full_range)
+    {:ok, truncated_range} = Range.new(:requested, :bytes, 0, 1000, :unknown)
+
+    {:ok, truncated_output} =
+      Output.new(
+        "[Response truncated at max_bytes. The text below is a prefix.]\n\nhello",
+        :complete,
+        truncated_range
+      )
+
+    running = ToolCall.new("f-run", "fetch_url", %{"url" => doom_url, "max_bytes" => 1000})
+
+    succeeded =
+      ToolCall.new("f-ok", "fetch_url", %{"url" => secret_url, "max_bytes" => 51_200})
+      |> ToolCall.complete("# Guide", full_output)
+
+    not_found =
+      ToolCall.new("f-404", "fetch_url", %{"url" => doom_url, "max_bytes" => 1000})
+      |> ToolCall.error("fetch failed with HTTP 404: not found")
+
+    timed_out =
+      ToolCall.new("f-to", "fetch_url", %{"url" => secret_url, "max_bytes" => 1000})
+      |> ToolCall.error("failed to fetch #{secret_redacted}: request timed out after 10000ms")
+
+    truncated =
+      ToolCall.new("f-trunc", "fetch_url", %{"url" => secret_url, "max_bytes" => 1000})
+      |> ToolCall.complete(truncated_output.view, truncated_output)
+
+    stale_restored =
+      ToolCall.restore(
+        id: "f-stale",
+        name: "fetch_url",
+        args: %{"url" => doom_url, "max_bytes" => 1000},
+        preview: Preview.new(:args, "%{max_bytes: 1000}", ["%{max_bytes: 1000}"]),
+        status: :error,
+        is_error: true,
+        collapsed: false,
+        result: "fetch failed with HTTP 404: not found",
+        failure_summary: nil
+      )
+
+    calls = [running, succeeded, not_found, timed_out, truncated, stale_restored]
+
+    panel =
+      calls
+      |> Enum.map(&{:tool_call, &1})
+      |> synced_panel(styled_messages: List.duplicate(nil, length(calls)))
+
+    model = context(session, panel) |> AgentChatBuilder.build()
+    views = for {_id, {:tool_call, view}} <- model.resident_messages, do: view
+
+    assert Enum.map(views, &{&1.state, &1.step, &1.collapsed}) == [
+             {:working, "Fetching #{doom_label}", true},
+             {:done, "Fetched docs.example.com/guide", true},
+             {:failed, "Couldn’t fetch #{doom_label} · 404 Not Found", false},
+             {:failed, "Couldn’t fetch docs.example.com/guide · Timed out", false},
+             {:done, "Fetched docs.example.com/guide · Truncated at 1,000 bytes", true},
+             {:failed, "Couldn’t fetch #{doom_label} · 404 Not Found", false}
+           ]
+
+    for view <- views do
+      refute view.step =~ "max_bytes"
+      refute view.step =~ "secret"
+      refute view.step =~ "token="
+    end
+
+    assert Enum.at(views, 1).preview_lines == [
+             "URL: #{secret_redacted}",
+             "Output limit: 51,200 bytes"
+           ]
+
+    assert Enum.at(views, 2).preview_lines == [
+             "URL: #{doom_url}",
+             "Output limit: 1,000 bytes"
+           ]
+
+    assert Enum.at(views, 3).preview_lines == [
+             "URL: #{secret_redacted}",
+             "Output limit: 1,000 bytes"
+           ]
+
+    assert Enum.at(views, 4).preview_lines == [
+             "URL: #{secret_redacted}",
+             "Output limit: 1,000 bytes"
+           ]
+
+    assert Enum.at(views, 5).preview_lines == [
+             "URL: #{doom_url}",
+             "Output limit: 1,000 bytes"
+           ]
+
+    activity =
+      MingaEditor.Agent.Activity.new()
+      |> MingaEditor.Agent.Activity.start_tool("f-run", "fetch_url", %{
+        "url" => doom_url,
+        "max_bytes" => 1000
+      })
+
+    assert activity.active_action == Enum.at(views, 0).step
+  end
+
   test "a run of finished reads and searches shows as one row that counts them and lists each call" do
     session = fake_session_pid()
 

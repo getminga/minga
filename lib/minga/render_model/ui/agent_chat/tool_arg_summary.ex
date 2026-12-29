@@ -72,6 +72,14 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
   end
 
   defp raw_summary("git_commit", args), do: arg(args, ["message", :message])
+
+  defp raw_summary("fetch_url", args) do
+    case arg(args, ["url", :url]) do
+      url when is_binary(url) -> url_label(url)
+      _other -> nil
+    end
+  end
+
   defp raw_summary(_name, args) when map_size(args) == 0, do: ""
 
   # Any other tool reads as its plain arguments, never as an Elixir map: one
@@ -143,4 +151,32 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
   end
 
   defp plain_arg(_nested), do: []
+
+  @spec url_label(String.t()) :: String.t()
+  defp url_label(url) do
+    trimmed = String.trim(url)
+
+    case URI.parse(trimmed) do
+      %URI{host: host} = uri when is_binary(host) and host != "" ->
+        format_host_port(host, uri.port, uri.scheme) <> format_url_path(uri.path)
+
+      _other ->
+        trimmed |> String.split(["?", "#"], parts: 2) |> hd()
+    end
+  end
+
+  @spec format_host_port(String.t(), :inet.port_number() | nil, String.t() | nil) :: String.t()
+  defp format_host_port(host, port, scheme) do
+    host = if String.contains?(host, ":"), do: "[#{host}]", else: host
+
+    if is_nil(port) or (is_binary(scheme) and URI.default_port(scheme) == port) do
+      host
+    else
+      "#{host}:#{port}"
+    end
+  end
+
+  @spec format_url_path(String.t() | nil) :: String.t()
+  defp format_url_path(path) when path in [nil, "", "/"], do: ""
+  defp format_url_path(path), do: String.trim_trailing(path, "/")
 end

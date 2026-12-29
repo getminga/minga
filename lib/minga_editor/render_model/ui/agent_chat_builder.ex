@@ -5,10 +5,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec, as: AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.EncodingError
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Range
   alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
   alias MingaAgent.ToolCall
+  alias MingaAgent.Tools.FetchUrl
   alias MingaAgent.TurnUsage
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.PendingApproval
@@ -1175,6 +1178,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   @spec tool_call_preview(ToolCall.t()) :: MingaAgent.ToolApproval.Preview.t() | nil
+  defp tool_call_preview(%ToolCall{
+         name: "fetch_url",
+         args: args,
+         preview: %MingaAgent.ToolApproval.Preview{kind: :args}
+       }),
+       do: ToolApproval.build_transcript_preview("fetch_url", args)
+
   defp tool_call_preview(%ToolCall{preview: %MingaAgent.ToolApproval.Preview{} = preview}),
     do: preview
 
@@ -1207,6 +1217,22 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
          :cancelled
        ),
        do: ToolStep.sentence(name, args, :cancelled_before_execution)
+
+  defp tool_call_step(
+         %ToolCall{
+           name: "fetch_url",
+           args: args,
+           output: %Output{capture: :complete, selection: %Range{kind: :requested}}
+         },
+         :complete
+       ),
+       do: ToolStep.sentence("fetch_url", args, :complete, FetchUrl.truncation_summary(args))
+
+  defp tool_call_step(
+         %ToolCall{name: "fetch_url", args: args, failure_summary: nil, result: result},
+         :error
+       ),
+       do: ToolStep.sentence("fetch_url", args, :error, FetchUrl.failure_summary(result))
 
   defp tool_call_step(%ToolCall{name: name, args: args, failure_summary: summary}, status),
     do: ToolStep.sentence(name, args, status, summary)

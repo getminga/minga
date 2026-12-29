@@ -101,6 +101,37 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStepTest do
     end
   end
 
+  test "fetch_url uses destination-first plain language across statuses" do
+    args = %{
+      "url" =>
+        "https://raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org",
+      "max_bytes" => 1000
+    }
+
+    target = "raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org"
+
+    assert ToolStep.sentence("fetch_url", args, :running) == "Fetching #{target}"
+    assert ToolStep.sentence("fetch_url", args, :complete) == "Fetched #{target}"
+
+    assert ToolStep.sentence("fetch_url", args, :complete, "Truncated at 1,000 bytes") ==
+             "Fetched #{target} · Truncated at 1,000 bytes"
+
+    assert ToolStep.sentence("fetch_url", args, :error, "404 Not Found") ==
+             "Couldn’t fetch #{target} · 404 Not Found"
+
+    assert ToolStep.sentence("fetch_url", args, :error, "Timed out") ==
+             "Couldn’t fetch #{target} · Timed out"
+
+    assert ToolStep.sentence("fetch_url", args, :error) == "Couldn’t fetch #{target}"
+    assert ToolStep.sentence("fetch_url", args, :denied) == "You denied fetching #{target}"
+
+    assert ToolStep.sentence("fetch_url", args, :cancelled) ==
+             "Stopped while fetching #{target}"
+
+    assert ToolStep.sentence("fetch_url", args, :approval_expired) ==
+             "Approval expired for fetching #{target}"
+  end
+
   test "an argument that is not text names nothing instead of failing" do
     for {name, args, sentence} <- [
           {"read_file", %{"path" => nil}, "Read"},

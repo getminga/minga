@@ -225,6 +225,7 @@ public struct AgentToolCallCard: View {
         "Managing task ",
         "Managed task ",
         "You denied ",
+        "Couldn’t ",
         "Could not ",
         "Reading ",
         "Writing ",
@@ -232,6 +233,7 @@ public struct AgentToolCallCard: View {
         "Deleting ",
         "Listing ",
         "Finding ",
+        "Fetching ",
         "Running ",
         "Staging ",
         "Committing ",
@@ -242,6 +244,7 @@ public struct AgentToolCallCard: View {
         "Deleted ",
         "Listed ",
         "Found ",
+        "Fetched ",
         "Ran ",
         "Staged ",
         "Committed ",
@@ -252,6 +255,7 @@ public struct AgentToolCallCard: View {
         "Approval expired for ",
         "Stopped while ",
         "You denied ",
+        "Couldn’t ",
         "Could not "
     ]
 
@@ -268,6 +272,7 @@ public struct AgentToolCallCard: View {
         "deleting ",
         "listing ",
         "finding ",
+        "fetching ",
         "running ",
         "staging ",
         "committing ",
@@ -278,6 +283,7 @@ public struct AgentToolCallCard: View {
         "delete ",
         "list ",
         "find ",
+        "fetch ",
         "run ",
         "stage ",
         "commit ",

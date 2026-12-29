@@ -37,6 +37,7 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
     "list_directory" => {"Listing", "Listed", "list"},
     "find" => {"Finding", "Found", "find"},
     "grep" => {"Searching for", "Searched for", "search for"},
+    "fetch_url" => {"Fetching", "Fetched", "fetch"},
     "shell" => {"Running", "Ran", "run"},
     "bash" => {"Running", "Ran", "run"},
     "run_command" => {"Running", "Ran", "run"},
@@ -72,9 +73,21 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
     {gerund, past, infinitive} = verbs(name)
     target = target(name, args)
 
-    case {status, failure_summary} do
-      {:error, detail} when is_binary(detail) -> join(past, target) <> " · " <> detail
-      _ -> phrase(status, gerund, past, infinitive, target)
+    case {name, status, failure_summary} do
+      {"fetch_url", :error, detail} when is_binary(detail) and detail != "" ->
+        join("Couldn’t " <> infinitive, target) <> " · " <> detail
+
+      {"fetch_url", :error, _} ->
+        join("Couldn’t " <> infinitive, target)
+
+      {"fetch_url", :complete, detail} when is_binary(detail) and detail != "" ->
+        join(past, target) <> " · " <> detail
+
+      {_name, :error, detail} when is_binary(detail) ->
+        join(past, target) <> " · " <> detail
+
+      {_name, _status, _detail} ->
+        phrase(status, gerund, past, infinitive, target)
     end
   end
 
