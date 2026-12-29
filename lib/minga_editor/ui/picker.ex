@@ -277,7 +277,7 @@ defmodule MingaEditor.UI.Picker do
       when is_integer(rows) and rows > 0 do
     last = length(filtered) - 1
     target = min(sel + rows, last)
-    %{picker | selected: nearest_selectable(filtered, target, 1)}
+    %{picker | selected: bounded_selectable(filtered, target, sel, 1)}
   end
 
   @doc "Moves the selection up by one page of `rows` items, clamped to the first selectable item. See `page_down/2`."
@@ -288,7 +288,7 @@ defmodule MingaEditor.UI.Picker do
   def page_up(%__MODULE__{selected: sel, filtered: filtered} = picker, rows)
       when is_integer(rows) and rows > 0 do
     target = max(sel - rows, 0)
-    %{picker | selected: nearest_selectable(filtered, target, -1)}
+    %{picker | selected: bounded_selectable(filtered, target, sel, -1)}
   end
 
   @doc "Selects the filtered item at `index`; an out-of-range or disabled index leaves the picker unchanged."
@@ -719,6 +719,25 @@ defmodule MingaEditor.UI.Picker do
       idx = rem(sel + dir * step + count, count)
       if not item_disabled?(Enum.at(filtered, idx)), do: idx
     end)
+  end
+
+  @spec bounded_selectable([item()], non_neg_integer(), non_neg_integer(), 1 | -1) ::
+          non_neg_integer()
+  defp bounded_selectable(filtered, target, fallback, dir) do
+    last = length(filtered) - 1
+
+    {primary, secondary} =
+      case dir do
+        1 -> {Range.new(target, last, 1), Range.new(target - 1, 0, -1)}
+        -1 -> {Range.new(target, 0, -1), Range.new(target + 1, last, 1)}
+      end
+
+    find_selectable_in(filtered, primary) || find_selectable_in(filtered, secondary) || fallback
+  end
+
+  @spec find_selectable_in([item()], Range.t()) :: non_neg_integer() | nil
+  defp find_selectable_in(filtered, range) do
+    Enum.find(range, fn idx -> idx >= 0 and not item_disabled?(Enum.at(filtered, idx)) end)
   end
 
   @spec nearest_selectable([item()], non_neg_integer(), 1 | -1) :: non_neg_integer()

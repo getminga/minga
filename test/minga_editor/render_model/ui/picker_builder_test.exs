@@ -293,6 +293,25 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
     wrapped_up = MingaEditor.UI.Picker.move_up(moved_up)
     assert wrapped_up.selected == 3
 
+    # Page moves stop at the first or last available item instead of wrapping.
+    edge_picker =
+      MingaEditor.UI.Picker.new(
+        [
+          %Item{id: "e0", label: "Leading Offline", group: "Leading Offline", disabled: true},
+          %Item{id: "e1", label: "Model A", group: "API"},
+          %Item{id: "e2", label: "Model B", group: "API"},
+          %Item{id: "e3", label: "Trailing Offline", group: "Trailing Offline", disabled: true}
+        ],
+        title: "Models and connections"
+      )
+
+    assert edge_picker.selected == 1
+    assert MingaEditor.UI.Picker.page_up(edge_picker, 5).selected == 1
+    at_last_available = MingaEditor.UI.Picker.page_down(edge_picker, 5)
+    assert at_last_available.selected == 2
+    assert MingaEditor.UI.Picker.page_down(at_last_available, 5).selected == 2
+    assert MingaEditor.UI.Picker.page_up(at_last_available, 5).selected == 1
+
     encoded = PickerEncoder.encode_command(model)
     assert is_binary(encoded) and byte_size(encoded) > 0
   end
