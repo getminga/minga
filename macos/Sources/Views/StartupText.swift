@@ -28,13 +28,17 @@ struct StartupText: NSViewRepresentable {
     let active: Bool
     let editing: StartupEditing
     var retry: ((Bool) -> Void)? = nil
+    var logStart = 0
 
     func makeNSView(context: Context) -> ScrollView {
         let scroll = ScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-        let view = Document(frame: scroll.contentView.bounds)
+        // The bounded log needs the exact height, not TextKit 2's estimates
+        // for unlaid-out paragraphs. Keep native editing on TextKit 2.
+        let view = Document(usingTextLayoutManager: editable)
+        view.frame = scroll.contentView.bounds
         view.isEditable = editable
         view.isSelectable = true
         view.isRichText = false
@@ -46,9 +50,12 @@ struct StartupText: NSViewRepresentable {
         view.textColor = NSColor(BundledFrappe.roleColor(.text))
         view.backgroundColor = NSColor(BundledFrappe.roleColor(.surfaceBar))
         view.insertionPointColor = NSColor(BundledFrappe.roleColor(.focus))
+        // AppKit substitutes an inactive fill but keeps the selected ink.
+        // Both fills must suit the same light ink on this always-dark surface.
+        view.appearance = NSAppearance(named: .darkAqua)
         view.selectedTextAttributes = [
-            .backgroundColor: NSColor(BundledFrappe.roleColor(.focus)),
-            .foregroundColor: NSColor(BundledFrappe.roleColor(.surface))
+            .backgroundColor: NSColor(BundledFrappe.roleColor(.youShade)),
+            .foregroundColor: NSColor(BundledFrappe.roleColor(.text))
         ]
         view.textContainerInset = NSSize(width: Spacing.lg, height: Spacing.lg)
         view.textContainer?.lineFragmentPadding = 0
@@ -56,7 +63,7 @@ struct StartupText: NSViewRepresentable {
         view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         view.setAccessibilityLabel(editable ? "Bug report" : "Startup log")
-        view.string = text
+        if editable { view.string = text }
         view.editing = editing
         view.delegate = view
         if editable {
@@ -71,30 +78,52 @@ struct StartupText: NSViewRepresentable {
         guard let view = scroll.documentView as? Document else { return }
         view.active = active
         view.retry = retry
-        guard !editable, view.string != text else { return }
-        let selection = view.selectedRange()
-        let following = scroll.followsTail
-        view.string = text
-        if following {
-            scroll.revealTail()
-        } else {
-            view.setSelectedRange(NSIntersectionRange(selection, NSRange(location: 0, length: text.utf16.count)))
-        }
+        if !editable { scroll.updateLog(text, start: logStart) }
     }
 
     /// AppKit can lay out the log at its provisional height before SwiftUI
     /// supplies the final window size. Keep the last record in view across
     /// that resize, but never jump while someone is reading or selecting.
     final class ScrollView: NSScrollView {
-        private var pendingTail = false
+        private var pendingTail = true
+        private var start = 0
 
-        var followsTail: Bool {
+        func updateLog(_ text: String, start: Int) {
+            guard let view = documentView as? Document, self.start != start || view.string != text else { return }
+            let dropped = start - self.start
+            self.start = start
+            if followsTail {
+                view.string = text
+                revealTail()
+                return
+            }
+
+            // Eviction removes whole records. Subtract their laid-out height,
+            // not a line count: a single record can wrap across several rows.
+            var origin = contentView.bounds.origin
+            if dropped >= view.string.utf16.count {
+                origin = .zero
+            } else if dropped > 0, let layout = view.layoutManager {
+                let glyph = layout.glyphIndexForCharacter(at: dropped)
+                let removedHeight = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+                origin.y = max(0, origin.y - removedHeight)
+            }
+            let selection = view.selectedRange()
+            view.string = text
+            let length = text.utf16.count
+            let first = min(length, max(0, selection.location - dropped))
+            let last = min(length, max(0, NSMaxRange(selection) - dropped))
+            view.setSelectedRange(NSRange(location: first, length: last - first))
+            contentView.scroll(to: origin)
+        }
+
+        private var followsTail: Bool {
             guard let view = documentView as? Document, !view.isEditable,
                   view.selectedRange().length == 0 else { return false }
             return pendingTail || documentVisibleRect.maxY >= view.bounds.maxY
         }
 
-        func revealTail() {
+        private func revealTail() {
             pendingTail = true
             needsLayout = true
         }
@@ -107,9 +136,13 @@ struct StartupText: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            guard pendingTail else { return }
+            guard pendingTail, let view = documentView as? Document, !view.isEditable,
+                  contentSize.width > 2 * view.textContainerInset.width,
+                  let container = view.textContainer, let layout = view.layoutManager else { return }
             pendingTail = false
-            documentView?.scrollToEndOfDocument(nil)
+            guard view.selectedRange().length == 0 else { return }
+            layout.ensureLayout(for: container)
+            contentView.scroll(to: NSPoint(x: 0, y: max(0, view.bounds.height - contentSize.height)))
         }
     }
 
@@ -142,7 +175,6 @@ struct StartupText: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if active { EditorFocusPolicy.registerStartupText(self) }
-            if window != nil && !isEditable { scrollToEndOfDocument(nil) }
         }
 
         // Undo can restore the backing storage without an NSTextView change
