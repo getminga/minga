@@ -2130,21 +2130,28 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     origin = sidebar.origin
 
     prepared =
-      if sidebar.previewed? and is_map(origin) and not origin.had_chat_window? do
-        editor
-        |> restore_origin(origin, opts)
-        |> close_other_ephemeral_peeks(id)
+      if sidebar.previewed? and is_map(origin) do
+        restore_origin(editor, origin, opts)
       else
         editor
       end
 
     case existing_chat_window(prepared.workspace.windows, id) do
       {:same, existing_win_id} ->
-        handle_existing_chat_split(editor, prepared, existing_win_id, entry, id, direction, opts)
+        case apply_existing_chat_split(prepared, existing_win_id, entry, id, direction, opts) do
+          {:ok, next} ->
+            next
+
+          {:error, message} ->
+            prepared
+            |> cleanup_preview_for_refusal(sidebar, origin)
+            |> NoticeWorkflow.publish(message)
+        end
 
       {:other, _other_win_id} ->
-        NoticeWorkflow.publish(
-          editor,
+        prepared
+        |> cleanup_preview_for_refusal(sidebar, origin)
+        |> NoticeWorkflow.publish(
           "Cannot open another chat in a split while a chat pane is already open."
         )
 
@@ -2153,47 +2160,73 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
-  @spec handle_existing_chat_split(
-          EditorState.t(),
+  @spec apply_existing_chat_split(
           EditorState.t(),
           MingaEditor.Window.id(),
           SessionsSidebarBuilder.row_entry(),
           String.t(),
           MingaEditor.WindowTree.direction(),
           keyword()
-        ) :: EditorState.t()
-  defp handle_existing_chat_split(editor, prepared, existing_win_id, entry, id, direction, opts) do
+        ) :: {:ok, EditorState.t()} | {:error, String.t()}
+  defp apply_existing_chat_split(prepared, existing_win_id, entry, id, direction, opts) do
     case reorient_split(prepared.workspace.windows.tree, existing_win_id, direction) do
       :already_oriented ->
-        prepared
-        |> apply_split_peek_state(entry, id)
-        |> focus_split_window(existing_win_id, entry, id, opts)
+        next =
+          prepared
+          |> close_other_ephemeral_peeks(id)
+          |> apply_split_peek_state(entry, id)
+          |> focus_split_window(existing_win_id, entry, id, opts)
+
+        {:ok, next}
 
       {:ok, new_tree} ->
         reoriented_windows = Windows.set_tree(prepared.workspace.windows, new_tree)
 
-        prepared
-        |> Map.update!(
-          :workspace,
-          &MingaEditor.Session.State.set_windows(&1, reoriented_windows)
-        )
-        |> Layout.fit_windows()
-        |> apply_split_peek_state(entry, id)
-        |> focus_split_window(existing_win_id, entry, id, opts)
+        next =
+          prepared
+          |> Map.update!(
+            :workspace,
+            &MingaEditor.Session.State.set_windows(&1, reoriented_windows)
+          )
+          |> Layout.fit_windows()
+          |> close_other_ephemeral_peeks(id)
+          |> apply_split_peek_state(entry, id)
+          |> focus_split_window(existing_win_id, entry, id, opts)
 
-      :solo ->
-        NoticeWorkflow.publish(
-          editor,
-          "This session is already the only open pane. Open a file or close it first to open it #{orientation_label(direction)}."
-        )
+        {:ok, next}
 
-      :cannot_reorient ->
-        NoticeWorkflow.publish(
-          editor,
-          "This session is already open in another layout. Close it first to open it #{orientation_label(direction)}."
-        )
+      reason when reason in [:solo, :cannot_reorient] ->
+        {:error, cannot_reorient_message(reason, direction)}
     end
   end
+
+  @spec cleanup_preview_for_refusal(
+          EditorState.t(),
+          SessionsSidebar.t(),
+          SessionsSidebar.origin() | nil
+        ) :: EditorState.t()
+  defp cleanup_preview_for_refusal(prepared, %{previewed?: true}, origin)
+       when is_map(origin) do
+    prepared
+    |> close_other_ephemeral_peeks(origin.conversation_id)
+    |> update(fn s ->
+      s
+      |> SessionsSidebar.set_peeking(nil)
+      |> SessionsSidebar.clear_origin()
+    end)
+  end
+
+  defp cleanup_preview_for_refusal(prepared, _sidebar, _origin), do: prepared
+
+  @spec cannot_reorient_message(:solo | :cannot_reorient, MingaEditor.WindowTree.direction()) ::
+          String.t()
+  defp cannot_reorient_message(:solo, direction),
+    do:
+      "This session is already the only open pane. Open a file or close it first to open it #{orientation_label(direction)}."
+
+  defp cannot_reorient_message(:cannot_reorient, direction),
+    do:
+      "This session is already open in another layout. Close it first to open it #{orientation_label(direction)}."
 
   @spec reorient_split(
           MingaEditor.WindowTree.t() | nil,

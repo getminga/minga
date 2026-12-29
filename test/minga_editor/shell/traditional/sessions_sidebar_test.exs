@@ -5756,5 +5756,168 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert Runtime.state(solo_refused.shell_runtime).notice.message =~ "only open pane"
       assert Runtime.state(solo_refused.shell_runtime).notice.message =~ "below"
     end
+
+    test "previewing Beta over Alpha and choosing Open below refuses and keeps Alpha after closing Sessions",
+         ctx do
+      now = 1_700_000_000_000
+      dir = Minga.Test.TempDir.create!()
+      {:ok, project_root} = Minga.Project.Root.canonical_path(dir)
+      pid_a = start_sidebar_session()
+      pid_b = start_sidebar_session()
+
+      base =
+        :sys.get_state(ctx.editor)
+        |> put_in(
+          [Access.key(:workspace), Access.key(:file_tree), Access.key(:project_root)],
+          project_root
+        )
+
+      origin_win_id = base.workspace.windows.active
+      origin_content = base.workspace.windows.map[origin_win_id].content
+
+      conv_a =
+        MingaEditor.State.Conversation.new("sess-a", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid_a)
+        |> Map.put(:project_root, project_root)
+
+      conv_b =
+        MingaEditor.State.Conversation.new("sess-b", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(pid_b)
+        |> Map.put(:project_root, project_root)
+
+      base =
+        base
+        |> Conversations.open(conv_a)
+        |> Conversations.open(conv_b)
+
+      saved = [
+        %{
+          id: "sess-a",
+          title: "Alpha",
+          project_path: project_root,
+          last_message_at: now,
+          archived?: false
+        },
+        %{
+          id: "sess-b",
+          title: "Beta",
+          project_path: project_root,
+          last_message_at: now - 1_000,
+          archived?: false
+        }
+      ]
+
+      opts = [saved_sessions: saved, remote_sessions: [], now: now, config_dir: dir]
+      unarmed_ms = System.monotonic_time(:millisecond) + 1_000
+
+      # Case 1: Alpha open in a vertical split with a buffer, preview Beta over Alpha, choose Open below.
+      split_alpha =
+        base
+        |> SessionsSidebarWorkflow.open(Keyword.put(opts, :selected_key, "session:sess-a"))
+        |> SessionsSidebarWorkflow.run(
+          :sessions_open_split_vertical,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical, {:leaf, ^origin_win_id}, {:leaf, chat_win}, _} =
+               split_alpha.workspace.windows.tree
+
+      opened = SessionsSidebarWorkflow.open(split_alpha, opts)
+
+      idx =
+        SessionsSidebarBuilder.index(
+          opened,
+          SessionsSidebarWorkflow.state(opened),
+          now,
+          saved,
+          []
+        )
+
+      entry_b = Map.fetch!(idx.by_key, "session:sess-b")
+      previewed_b = SessionsSidebarWorkflow.peek_entry(opened, entry_b, opts)
+      assert SessionsSidebarWorkflow.state(previewed_b).previewed?
+
+      assert {_preview_win, _} =
+               MingaEditor.State.Windows.find_conversation(
+                 previewed_b.workspace.windows,
+                 "sess-b"
+               )
+
+      refused =
+        SessionsSidebarWorkflow.run(
+          previewed_b,
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:split, :vertical, {:leaf, ^origin_win_id}, {:leaf, restored_chat_win}, _} =
+               refused.workspace.windows.tree
+
+      assert refused.workspace.windows.map[origin_win_id].content == origin_content
+      assert refused.workspace.windows.map[restored_chat_win].content == {:agent_chat, "sess-a"}
+
+      assert MingaEditor.State.Windows.find_conversation(refused.workspace.windows, "sess-b") ==
+               nil
+
+      assert Runtime.state(refused.shell_runtime).notice.message ==
+               "Cannot open another chat in a split while a chat pane is already open."
+
+      closed = SessionsSidebarWorkflow.close(refused)
+
+      assert {:split, :vertical, {:leaf, ^origin_win_id}, {:leaf, ^restored_chat_win}, _} =
+               closed.workspace.windows.tree
+
+      assert closed.workspace.windows.map[restored_chat_win].content == {:agent_chat, "sess-a"}
+      assert Conversations.focused_id(closed) == "sess-a"
+
+      # Case 2: Alpha open as solo chat pane, preview Beta over Alpha, choose Open below.
+      solo_windows =
+        split_alpha.workspace.windows
+        |> MingaEditor.State.Windows.set_tree({:leaf, chat_win})
+        |> Map.put(:map, %{chat_win => split_alpha.workspace.windows.map[chat_win]})
+        |> Map.put(:active, chat_win)
+
+      solo_alpha =
+        Map.update!(
+          split_alpha,
+          :workspace,
+          &MingaEditor.Session.State.set_windows(&1, solo_windows)
+        )
+
+      solo_opened = SessionsSidebarWorkflow.open(solo_alpha, opts)
+      solo_previewed_b = SessionsSidebarWorkflow.peek_entry(solo_opened, entry_b, opts)
+
+      assert {_solo_preview_win, _} =
+               MingaEditor.State.Windows.find_conversation(
+                 solo_previewed_b.workspace.windows,
+                 "sess-b"
+               )
+
+      solo_refused =
+        SessionsSidebarWorkflow.run(
+          solo_previewed_b,
+          :sessions_open_split_horizontal,
+          Keyword.put(opts, :now_ms, unarmed_ms)
+        )
+
+      assert {:leaf, solo_restored_win} = solo_refused.workspace.windows.tree
+
+      assert solo_refused.workspace.windows.map[solo_restored_win].content ==
+               {:agent_chat, "sess-a"}
+
+      assert MingaEditor.State.Windows.find_conversation(solo_refused.workspace.windows, "sess-b") ==
+               nil
+
+      assert Runtime.state(solo_refused.shell_runtime).notice.message ==
+               "Cannot open another chat in a split while a chat pane is already open."
+
+      solo_closed = SessionsSidebarWorkflow.close(solo_refused)
+      assert solo_closed.workspace.windows.tree == {:leaf, solo_restored_win}
+
+      assert solo_closed.workspace.windows.map[solo_restored_win].content ==
+               {:agent_chat, "sess-a"}
+
+      assert Conversations.focused_id(solo_closed) == "sess-a"
+    end
   end
 end
