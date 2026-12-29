@@ -8,8 +8,8 @@ defmodule MingaEditor.Agent.Activity do
   """
 
   alias Minga.RenderModel.UI.AgentChat.ToolStep
-  alias MingaAgent.Redaction
   alias MingaAgent.TodoItem
+  alias MingaAgent.Tools.FetchUrl
   alias MingaEditor.Agent.TaskFiles
   alias MingaAgent.Session.TurnExecution
 
@@ -85,9 +85,11 @@ defmodule MingaEditor.Agent.Activity do
         count = activity.tool_count + 1
 
         action =
-          if name == "fetch_url",
-            do: name |> ToolStep.sentence(args, :running) |> Redaction.redact_string(),
-            else: ToolStep.sentence(name, args, :running)
+          if name == "fetch_url" do
+            ToolStep.sentence(name, sanitize_fetch_args(args), :running)
+          else
+            ToolStep.sentence(name, args, :running)
+          end
 
         %{
           activity
@@ -174,6 +176,15 @@ defmodule MingaEditor.Agent.Activity do
   def progress(%__MODULE__{todos: todos}) do
     {Enum.count(todos, &(&1.status != :pending)), Enum.count(todos)}
   end
+
+  @spec sanitize_fetch_args(map()) :: map()
+  defp sanitize_fetch_args(%{"url" => url} = args) when is_binary(url),
+    do: %{args | "url" => FetchUrl.redacted_url(url)}
+
+  defp sanitize_fetch_args(%{url: url} = args) when is_binary(url),
+    do: %{args | url: FetchUrl.redacted_url(url)}
+
+  defp sanitize_fetch_args(args), do: args
 
   @spec project_tools(t(), %{String.t() => running_tool()}) :: t()
   defp project_tools(activity, running_tools) do

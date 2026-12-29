@@ -1265,6 +1265,78 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         assert Enum.all?(view.preview_lines, &(not String.contains?(&1, secret)))
       end
     end
+
+    # Cancelled-before-execution and approval headlines redact before clipping as well.
+    token_url = "https://example.com/ghp_1234567890abcdef"
+
+    long_token_url =
+      "https://example.com/" <> String.duplicate("a", 215) <> "ghp_1234567890abcdef"
+
+    cancelled_before =
+      ToolCall.restore(
+        id: "f-cancel-before",
+        name: "fetch_url",
+        args: %{"url" => token_url, "max_bytes" => 1000},
+        status: :cancelled,
+        terminal_reason: :before_execution,
+        is_error: true,
+        collapsed: true,
+        result: "cancelled"
+      )
+
+    long_cancelled_before =
+      ToolCall.restore(
+        id: "f-long-cancel-before",
+        name: "fetch_url",
+        args: %{"url" => long_token_url, "max_bytes" => 1000},
+        status: :cancelled,
+        terminal_reason: :before_execution,
+        is_error: true,
+        collapsed: true,
+        result: "cancelled"
+      )
+
+    cancel_model =
+      [{:tool_call, cancelled_before}, {:tool_call, long_cancelled_before}]
+      |> synced_panel(styled_messages: [nil, nil])
+      |> then(&context(session, &1))
+      |> AgentChatBuilder.build()
+
+    cancel_views = for {_id, {:tool_call, view}} <- cancel_model.resident_messages, do: view
+
+    for view <- cancel_views do
+      refute view.summary =~ "ghp_"
+      refute view.step =~ "ghp_"
+      assert view.step =~ "[REDACTED]"
+    end
+
+    target = ApprovalTarget.new("session-fetch-redact", "req-fetch-redact", "f-approval-redact")
+    approval_args = %{"url" => token_url, "max_bytes" => 1000}
+
+    approval =
+      PublicApproval.new(
+        target,
+        "fetch_url",
+        approval_args,
+        ToolApproval.build_preview("fetch_url", approval_args)
+      )
+
+    pending = PendingApproval.new(session, approval)
+    agent = AgentState.set_pending_approval(%AgentState{}, pending)
+
+    approval_panel =
+      synced_panel(
+        [{:tool_call, ToolCall.new(target.tool_call_id, "fetch_url", approval_args)}],
+        styled_messages: [nil]
+      )
+
+    assert [{_id, {:approval_tool_call, %ApprovalView{summary: headline}}}] =
+             context(session, approval_panel, agent: agent)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:resident_messages)
+
+    assert headline == "Fetch example.com/[REDACTED]?"
+    refute headline =~ "ghp_1234567890abcdef"
   end
 
   test "a run of finished reads and searches shows as one row that counts them and lists each call" do

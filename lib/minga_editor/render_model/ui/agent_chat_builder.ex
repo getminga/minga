@@ -7,7 +7,6 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias Minga.Frontend.Adapter.GUI.EncodingError
   alias MingaAgent.Redaction
   alias MingaAgent.Tool.Output
-  alias MingaAgent.Redaction
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
@@ -1215,6 +1214,15 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     do: sentence
 
   defp tool_call_step(
+         %ToolCall{terminal_reason: :before_execution, name: "fetch_url", args: args},
+         :cancelled
+       ),
+       do:
+         "fetch_url"
+         |> ToolStep.sentence(sanitize_fetch_args(args), :cancelled_before_execution)
+         |> Redaction.redact_string()
+
+  defp tool_call_step(
          %ToolCall{terminal_reason: :before_execution, name: name, args: args},
          :cancelled
        ),
@@ -1230,7 +1238,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
        ),
        do:
          "fetch_url"
-         |> ToolStep.sentence(args, :complete, FetchUrl.truncation_summary(args))
+         |> ToolStep.sentence(
+           sanitize_fetch_args(args),
+           :complete,
+           FetchUrl.truncation_summary(args)
+         )
          |> Redaction.redact_string()
 
   defp tool_call_step(
@@ -1239,11 +1251,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
        ),
        do:
          "fetch_url"
-         |> ToolStep.sentence(args, :error, FetchUrl.failure_summary(result))
+         |> ToolStep.sentence(sanitize_fetch_args(args), :error, FetchUrl.failure_summary(result))
          |> Redaction.redact_string()
 
   defp tool_call_step(%ToolCall{name: "fetch_url", args: args, failure_summary: summary}, status),
-    do: "fetch_url" |> ToolStep.sentence(args, status, summary) |> Redaction.redact_string()
+    do:
+      "fetch_url"
+      |> ToolStep.sentence(sanitize_fetch_args(args), status, summary)
+      |> Redaction.redact_string()
 
   defp tool_call_step(%ToolCall{name: name, args: args, failure_summary: summary}, status),
     do: ToolStep.sentence(name, args, status, summary)
@@ -1277,7 +1292,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       session_id: session_id,
       request_id: request_id,
       # The card's headline: the question in the decision's words, from the admitted call.
-      summary: ToolStep.question(approval.name, approval.args),
+      summary: approval_headline(approval.name, approval.args),
       filename: if(preview.kind == :diff, do: Path.basename(preview.summary)),
       diff_counts: if(preview.kind == :diff, do: {preview.added, preview.removed}),
       preview_kind: preview.kind,
@@ -1311,8 +1326,26 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tool_call_summary(%ToolCall{name: "task"}), do: "Subagent"
 
   defp tool_call_summary(%ToolCall{name: "fetch_url", args: args}),
-    do: "fetch_url" |> ToolArgSummary.summarize(args) |> Redaction.redact_string()
+    do: "fetch_url" |> ToolArgSummary.summarize(sanitize_fetch_args(args))
 
   defp tool_call_summary(%ToolCall{name: name, args: args}),
     do: ToolArgSummary.summarize(name, args)
+
+  @spec approval_headline(String.t(), map()) :: String.t()
+  defp approval_headline("fetch_url", args) do
+    "fetch_url"
+    |> ToolStep.question(sanitize_fetch_args(args))
+    |> Redaction.redact_string()
+  end
+
+  defp approval_headline(name, args), do: ToolStep.question(name, args)
+
+  @spec sanitize_fetch_args(map()) :: map()
+  defp sanitize_fetch_args(%{"url" => url} = args) when is_binary(url),
+    do: %{args | "url" => FetchUrl.redacted_url(url)}
+
+  defp sanitize_fetch_args(%{url: url} = args) when is_binary(url),
+    do: %{args | url: FetchUrl.redacted_url(url)}
+
+  defp sanitize_fetch_args(args), do: args
 end

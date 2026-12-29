@@ -792,12 +792,18 @@ fn build_expanded_detail(parts: &ToolParts<'_>, is_failed: bool) -> gtk::Box {
             let lbl = gtk::Label::builder()
                 .label(line.as_ref())
                 .xalign(0.0)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .selectable(true)
                 .css_classes([cls])
                 .build();
             preview_box.append(&lbl);
         }
-        detail.append(&preview_box);
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hexpand(true)
+            .child(&preview_box)
+            .build();
+        detail.append(&scroller);
     }
 
     if let Some(lines) = parts.result_lines
