@@ -117,8 +117,19 @@ defmodule MingaEditor.Input.Paste do
       ) do
     kind = if visual.visual_type == :line, do: :linewise, else: :characterwise
 
+    anchor =
+      if checkpoint == :current,
+        do:
+          MingaEditor.Commands.Visual.prepare_selection_anchor(
+            state,
+            buf,
+            kind,
+            visual.visual_anchor
+          ),
+        else: visual.visual_anchor
+
     buf
-    |> Buffer.replace_selection(kind, visual.visual_anchor, replacement, checkpoint)
+    |> Buffer.replace_selection(kind, anchor, replacement, checkpoint)
     |> finish_selection_paste(state)
   end
 

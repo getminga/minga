@@ -827,33 +827,23 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
   defp build_selection(_, _, _, _), do: nil
 
-  # Snap character Visual bounds touching a collapsed paste so the selection covers the whole capsule.
+  # Snap character Visual bounds touching a collapsed paste so the highlight matches Visual commands.
   @spec selection_source_bounds(
           PromptProjection.position(),
           PromptProjection.position(),
           [String.t()],
           boolean()
         ) :: {PromptProjection.position(), non_neg_integer()}
-  defp selection_source_bounds(
-         {from_line, from_byte} = from,
-         {to_line, to_byte},
-         lines,
-         linewise?
-       ) do
-    from_source = Enum.at(lines, from_line)
-    to_source = Enum.at(lines, to_line)
+  defp selection_source_bounds(from, {to_line, to_byte}, lines, true) do
+    {from, Unicode.next_grapheme_byte_offset(Enum.at(lines, to_line, ""), to_byte)}
+  end
 
-    snapped_from =
-      if linewise?,
-        do: from,
-        else: {from_line, PromptProjection.snap_paste_byte(from_source, from_byte, :start)}
-
-    snapped_end = PromptProjection.snap_paste_byte(to_source, to_byte, :end)
+  defp selection_source_bounds(from, to, lines, false) do
+    {snapped_from, {to_line, snapped_to_byte}} =
+      PromptProjection.characterwise_selection_bounds(lines, from, to)
 
     end_exclusive =
-      if snapped_end > to_byte,
-        do: snapped_end,
-        else: Unicode.next_grapheme_byte_offset(to_source, to_byte)
+      Unicode.next_grapheme_byte_offset(Enum.at(lines, to_line, ""), snapped_to_byte)
 
     {snapped_from, end_exclusive}
   end

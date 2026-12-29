@@ -188,6 +188,65 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     end
   end
 
+  @doc """
+  Widens a characterwise selection `{anchor, cursor}` across any collapsed paste placeholder touched by either end.
+
+  Returns ordered inclusive `{from, to}` positions for both selection highlighting and Visual commands.
+  """
+  @spec characterwise_selection_bounds([String.t()], position(), position()) ::
+          {position(), position()}
+  def characterwise_selection_bounds(lines, anchor, cursor) do
+    {from, to} = if anchor <= cursor, do: {anchor, cursor}, else: {cursor, anchor}
+
+    snap_characterwise_endpoints(
+      from,
+      Enum.at(lines, elem(from, 0), ""),
+      to,
+      Enum.at(lines, elem(to, 0), "")
+    )
+  end
+
+  @doc """
+  Resolves characterwise `{anchor, cursor}` against a prompt buffer, widening touched collapsed paste placeholders.
+  """
+  @spec buffer_characterwise_selection_bounds(pid(), position(), position()) ::
+          {position(), position()}
+  def buffer_characterwise_selection_bounds(buffer, anchor, cursor) when is_pid(buffer) do
+    {{from_line, _} = from, {to_line, _} = to} =
+      if anchor <= cursor, do: {anchor, cursor}, else: {cursor, anchor}
+
+    from_source = buffer_line(buffer, from_line)
+    to_source = if to_line == from_line, do: from_source, else: buffer_line(buffer, to_line)
+    snap_characterwise_endpoints(from, from_source, to, to_source)
+  end
+
+  @spec buffer_line(pid(), non_neg_integer()) :: String.t()
+  defp buffer_line(buffer, line) do
+    case Buffer.lines(buffer, line, 1) do
+      [text] -> text
+      _ -> ""
+    end
+  end
+
+  @spec snap_characterwise_endpoints(position(), String.t(), position(), String.t()) ::
+          {position(), position()}
+  defp snap_characterwise_endpoints(
+         {from_line, from_byte},
+         from_source,
+         {to_line, to_byte},
+         to_source
+       ) do
+    snapped_from = {from_line, snap_paste_byte(from_source, from_byte, :start)}
+    snapped_end = snap_paste_byte(to_source, to_byte, :end)
+
+    snapped_to =
+      if snapped_end > to_byte,
+        do: {to_line, snapped_end - 1},
+        else: {to_line, to_byte}
+
+    {snapped_from, snapped_to}
+  end
+
   @spec position(t(), position()) :: {non_neg_integer(), non_neg_integer()}
   def position(%__MODULE__{} = projection, {line, byte}) do
     {[%{offset_map: offset_map} | _] = line_rows, index} =
