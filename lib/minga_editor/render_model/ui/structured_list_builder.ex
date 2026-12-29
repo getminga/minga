@@ -13,6 +13,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias MingaEditor.RenderModel.UI.ObservatoryBuilder
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawer, as: DiagnosticsOffer
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
+  alias MingaEditor.Shell.Traditional.HostsDrawer
   alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
@@ -619,6 +620,160 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       title: "No matching harnesses.",
       why: "Switch the filter to see all external MCP harnesses.",
       actions: [%Action{id: "filter_all", label: "Show all harnesses", key: "a"}],
+      selected: 0
+    }
+  end
+
+  @doc "Builds the Hosts structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
+  @spec build_hosts(HostsDrawer.t() | nil, boolean()) :: StructuredList.t()
+  def build_hosts(nil, _focused?), do: StructuredList.hidden(:install_output)
+
+  def build_hosts(%HostsDrawer{} = drawer, focused?) do
+    {total, upgrade_required, connected} = HostsDrawer.counts(drawer)
+    {status, status_label, subtitle} = hosts_summary(upgrade_required, connected)
+    rows = build_grouped_rows(drawer.rows, &hosts_group_label/1)
+
+    %StructuredList{
+      surface_id: :install_output,
+      instance_id: 0,
+      placement: :drawer,
+      offer: drawer.offer,
+      focused?: focused?,
+      flags: @flag_selection_only_when_focused,
+      status: status,
+      status_label: status_label,
+      height_percent: 0,
+      selected_id: HostsDrawer.selected_id(drawer),
+      current_id: 0,
+      marked_id: 0,
+      anchor_id: 0,
+      resume_generation: 0,
+      scroll_sequence: 0,
+      title: "Hosts",
+      subtitle: subtitle,
+      footer_caption: "",
+      hints: [],
+      controls: hosts_controls(drawer, total, upgrade_required, connected),
+      banner: nil,
+      empty: hosts_empty(drawer, total),
+      first_retained_id: 0,
+      rows: rows
+    }
+  end
+
+  @spec hosts_summary(non_neg_integer(), non_neg_integer()) ::
+          {StructuredList.status(), String.t(), String.t()}
+  defp hosts_summary(0, 0), do: {:ready, "", "No remote hosts connected"}
+
+  defp hosts_summary(upgrade_required, connected) do
+    parts =
+      [
+        if(upgrade_required > 0, do: "#{upgrade_required} upgrade required"),
+        if(connected > 0, do: "#{connected} connected")
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    subtitle = Enum.join(parts, " · ")
+
+    if upgrade_required > 0 do
+      {:error, "#{upgrade_required} upgrade required", subtitle}
+    else
+      {:ready, "", subtitle}
+    end
+  end
+
+  @spec hosts_group_label(HostsDrawer.group()) :: String.t()
+  defp hosts_group_label(:upgrade_required), do: "Upgrade Required"
+  defp hosts_group_label(:connected), do: "Connected"
+
+  @spec hosts_controls(
+          HostsDrawer.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: [Control.t()]
+  defp hosts_controls(drawer, total, upgrade_required, connected) do
+    active = drawer.filter
+
+    filters = [
+      %Control{
+        kind: :filter,
+        label: "All (#{total})",
+        action_id: "filter_all",
+        accessibility_label: "Show all remote hosts",
+        flags: if(active == :all, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        label: "Upgrade Required (#{upgrade_required})",
+        action_id: "filter_upgrade_required",
+        accessibility_label: "Show remote hosts requiring upgrades",
+        flags: if(active == :upgrade_required, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        label: "Connected (#{connected})",
+        action_id: "filter_connected",
+        accessibility_label: "Show connected remote hosts",
+        flags: if(active == :connected, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        key: "/",
+        label: "Filter hosts...",
+        value: drawer.query,
+        action_id: "set_query",
+        accessibility_label: "Filter remote hosts",
+        flags: if(drawer.query_active?, do: @control_active, else: 0)
+      }
+    ]
+
+    toolbar = [
+      %Control{
+        kind: :toolbar,
+        key: "r",
+        label: "Refresh",
+        action_id: "refresh_hosts",
+        accessibility_label: "Refresh remote hosts"
+      },
+      %Control{
+        kind: :toolbar,
+        key: "q",
+        label: "close",
+        action_id: "close",
+        accessibility_label: "Close Hosts"
+      }
+    ]
+
+    filters ++ toolbar
+  end
+
+  @spec hosts_empty(HostsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil
+  defp hosts_empty(%HostsDrawer{rows: [_ | _]}, _total), do: nil
+
+  defp hosts_empty(%HostsDrawer{}, 0) do
+    %EmptyList{
+      title: "No remote hosts connected.",
+      why: "Run `minga remote setup user@host` in a terminal to add a remote host.",
+      actions: [%Action{id: "refresh_hosts", label: "Refresh", key: "r"}],
+      selected: 0
+    }
+  end
+
+  defp hosts_empty(%HostsDrawer{query: query}, _total) when query != "" do
+    %EmptyList{
+      title: "No matching hosts.",
+      why: "Clear the query filter to see hosts in this section.",
+      actions: [%Action{id: "clear_filter", label: "Clear query filter", key: "Esc"}],
+      selected: 0
+    }
+  end
+
+  defp hosts_empty(%HostsDrawer{}, _total) do
+    %EmptyList{
+      title: "No matching hosts.",
+      why: "Switch the filter to see all remote hosts.",
+      actions: [%Action{id: "filter_all", label: "Show all hosts", key: "a"}],
       selected: 0
     }
   end

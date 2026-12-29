@@ -44,6 +44,220 @@ defmodule Minga.Remote.ScriptTest do
       assert {:ok, %{os: "linux", arch: "aarch64", libc: "musl", private_ip: nil}} =
                Script.parse_probe_output(output)
     end
+
+    test "parses install ownership fields for dnf desktop and headless hosts" do
+      fedora_gtk = """
+      os=linux
+      arch=x86_64
+      libc=glibc
+      private_ip=100.64.0.12
+      home=/home/alice
+      data_dir=/home/alice/.local/share/minga
+      config_dir=/home/alice/.config/minga
+      state_dir=/home/alice/.local/state/minga
+      service_exec=/usr/bin/minga
+      service_target=package_manager
+      package_installed=1
+      gtk_installed=1
+      os_id=fedora
+      os_id_like=
+      """
+
+      assert {:ok, probe} = Script.parse_probe_output(fedora_gtk)
+      assert probe.service_target == :package_manager
+      assert probe.package_installed?
+      assert probe.gtk_installed?
+
+      assert {:package_manager,
+              %{
+                package: :desktop,
+                command:
+                  "sudo dnf upgrade minga && systemctl --user restart minga-headless.service",
+                remove_command: "sudo dnf remove minga"
+              }} = Script.install_ownership(probe)
+
+      ubuntu_headless =
+        String.replace(fedora_gtk, "gtk_installed=1", "gtk_installed=0")
+        |> String.replace("os_id=fedora", "os_id=ubuntu")
+        |> String.replace("os_id_like=", "os_id_like=debian")
+
+      assert {:ok, headless_probe} = Script.parse_probe_output(ubuntu_headless)
+
+      assert {:package_manager,
+              %{
+                package: :headless,
+                command:
+                  "sudo apt update && sudo apt install minga-headless && systemctl --user restart minga-headless.service",
+                remove_command: "sudo apt remove minga-headless"
+              }} = Script.install_ownership(headless_probe)
+    end
+
+    test "classifies tarball and custom service ownership" do
+      tarball = %{
+        os: "linux",
+        arch: "x86_64",
+        libc: "glibc",
+        private_ip: "100.64.0.12",
+        home: "/home/alice",
+        data_dir: "/home/alice/.local/share/minga",
+        config_dir: "/home/alice/.config/minga",
+        state_dir: "/home/alice/.local/state/minga",
+        service_exec: "/home/alice/.local/share/minga/server/current/launchers/minga",
+        service_target: :tarball,
+        package_installed?: false,
+        gtk_installed?: false
+      }
+
+      assert :tarball = Script.install_ownership(tarball)
+
+      custom = %{
+        tarball
+        | service_exec: "/opt/custom/minga",
+          service_target: :custom
+      }
+
+      assert {:custom_service, "/opt/custom/minga"} = Script.install_ownership(custom)
+
+      coexisting_tarball = %{tarball | package_installed?: true}
+      assert :tarball = Script.install_ownership(coexisting_tarball)
+
+      unmanaged = %{tarball | service_exec: nil, service_target: :none}
+      assert :unknown = Script.install_ownership(unmanaged)
+    end
+
+    @tag :tmp_dir
+    test "probe_script/0 executes cleanly against systemd ExecStart prefixes/quotes and macOS launchd plists",
+         %{tmp_dir: dir} do
+      script = Script.probe_script()
+
+      # Verify systemd ExecStart= parsing handles strict POSIX/BSD sed range rules, prefixes, and quotes.
+      systemd_dir = Path.join(dir, ".config/systemd/user")
+      File.mkdir_p!(systemd_dir)
+      unit_path = Path.join(systemd_dir, "minga-headless.service")
+
+      File.write!(unit_path, """
+      [Service]
+      ExecStart=-@!+"/usr/bin/minga" --headless
+      """)
+
+      linux_script =
+        String.replace(script, "os_raw=$(uname -s)", "os_raw=Linux")
+
+      {linux_out, 0} =
+        System.cmd("sh", ["-c", linux_script],
+          env: [{"HOME", dir}, {"XDG_CONFIG_HOME", Path.join(dir, ".config")}],
+          stderr_to_stdout: true
+        )
+
+      assert {:ok, linux_probe} = Script.parse_probe_output(linux_out)
+      assert linux_probe.service_exec == "/usr/bin/minga"
+      assert linux_probe.service_target == :package_manager
+
+      # Verify macOS launchd plist awk parsing handles Homebrew paths without regex syntax errors.
+      agents_dir = Path.join(dir, "Library/LaunchAgents")
+      File.mkdir_p!(agents_dir)
+      plist_path = Path.join(agents_dir, "com.minga.headless.plist")
+
+      File.write!(plist_path, """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <plist version="1.0">
+      <dict>
+        <key>ProgramArguments</key>
+        <array>
+          <string>/opt/homebrew/Cellar/minga/0.5.0/bin/minga</string>
+          <string>--headless</string>
+        </array>
+      </dict>
+      </plist>
+      """)
+
+      macos_script =
+        String.replace(script, "os_raw=$(uname -s)", "os_raw=Darwin")
+
+      {macos_out, 0} =
+        System.cmd("sh", ["-c", macos_script],
+          env: [{"HOME", dir}],
+          stderr_to_stdout: true
+        )
+
+      assert {:ok, macos_probe} = Script.parse_probe_output(macos_out)
+      assert macos_probe.service_exec == "/opt/homebrew/Cellar/minga/0.5.0/bin/minga"
+      assert macos_probe.service_target == :package_manager
+      assert macos_probe.package_installed?
+      refute macos_probe.gtk_installed?
+
+      assert {:package_manager,
+              %{
+                package: :headless,
+                command:
+                  "brew upgrade minga && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
+              }} = Script.install_ownership(macos_probe)
+
+      # Verify Linux probe prefers systemd effective ExecStart over the base unit file (drop-in override).
+      bin_dir = Path.join(dir, "bin")
+      File.mkdir_p!(bin_dir)
+      fake_systemctl = Path.join(bin_dir, "systemctl")
+
+      File.write!(fake_systemctl, """
+      #!/bin/sh
+      printf '{ path=/usr/bin/minga ; argv[]=/usr/bin/minga --headless ; }\\n'
+      """)
+
+      File.chmod!(fake_systemctl, 0o755)
+
+      File.write!(unit_path, """
+      [Service]
+      ExecStart=#{dir}/.local/share/minga/server/current/launchers/minga --headless
+      """)
+
+      {dropin_out, 0} =
+        System.cmd("sh", ["-c", linux_script],
+          env: [
+            {"HOME", dir},
+            {"XDG_CONFIG_HOME", Path.join(dir, ".config")},
+            {"PATH", "#{bin_dir}:#{System.get_env("PATH")}"}
+          ],
+          stderr_to_stdout: true
+        )
+
+      assert {:ok, dropin_probe} = Script.parse_probe_output(dropin_out)
+      assert dropin_probe.service_exec == "/usr/bin/minga"
+      assert dropin_probe.service_target == :package_manager
+    end
+  end
+
+  describe "start_after_upgrade_script/1" do
+    @tag :tmp_dir
+    test "restarts the loaded Linux unit without daemon-reload so pending drop-ins cannot bypass the probe",
+         %{tmp_dir: dir} do
+      script = Script.start_after_upgrade_script("linux")
+      refute script =~ "daemon-reload"
+      assert script =~ "systemctl --user restart minga-headless.service"
+
+      bin_dir = Path.join(dir, "bin")
+      log_file = Path.join(dir, "systemctl.log")
+      File.mkdir_p!(bin_dir)
+      fake_systemctl = Path.join(bin_dir, "systemctl")
+
+      File.write!(fake_systemctl, """
+      #!/bin/sh
+      printf '%s\\n' "$*" >> #{inspect(log_file)}
+      if [ "$2" = "daemon-reload" ]; then
+        exit 99
+      fi
+      exit 0
+      """)
+
+      File.chmod!(fake_systemctl, 0o755)
+
+      {_, 0} =
+        System.cmd("sh", ["-c", script],
+          env: [{"PATH", "#{bin_dir}:#{System.get_env("PATH")}"}],
+          stderr_to_stdout: true
+        )
+
+      assert File.read!(log_file) == "--user restart minga-headless.service\n"
+    end
   end
 
   describe "format_inet_dist_interface/1" do

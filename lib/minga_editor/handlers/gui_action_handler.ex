@@ -15,6 +15,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.Mode.CommandState
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
@@ -364,6 +365,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       McpSetupDrawerWorkflow.shown(state) != nil ->
         McpSetupDrawerWorkflow.click(state, offer, action_id, row_id)
 
+      HostsDrawerWorkflow.shown(state) != nil ->
+        HostsDrawerWorkflow.click(state, offer, action_id, row_id)
+
       true ->
         case {action_id, row_id} do
           {"close", 0} ->
@@ -391,6 +395,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
       McpSetupDrawerWorkflow.shown(state) != nil ->
         McpSetupDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
+
+      HostsDrawerWorkflow.shown(state) != nil ->
+        HostsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
 
       true ->
         state

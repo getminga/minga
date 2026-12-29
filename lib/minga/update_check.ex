@@ -246,6 +246,161 @@ defmodule Minga.UpdateCheck do
   end
 
   @doc """
+  Returns the platform-appropriate package-manager upgrade command for `os` (`"linux"` or `"macos"`), parsed `os_release` map/text, and `package_kind` (`:desktop` or `:headless`), or `nil` when no package manager matches.
+  """
+  @spec package_upgrade_command(
+          String.t() | :linux | :macos,
+          String.t() | map() | nil,
+          :desktop | :headless
+        ) ::
+          String.t() | nil
+  def package_upgrade_command(os, os_release, package_kind)
+      when os in ["macos", :macos] and package_kind in [:desktop, :headless] do
+    _ = os_release
+    if package_kind == :desktop, do: "brew upgrade --cask minga-mac", else: "brew upgrade minga"
+  end
+
+  def package_upgrade_command(os, os_release, package_kind)
+      when os in ["linux", :linux] and package_kind in [:desktop, :headless] do
+    parsed = normalize_os_release(os_release)
+    pkg = linux_package_for_kind(package_kind)
+    ids = linux_distro_ids(parsed)
+
+    cond do
+      Enum.any?(ids, &(&1 in ["arch", "omarchy", "manjaro", "endeavouros", "cachyos", "garuda"])) ->
+        "sudo pacman -Syu #{pkg}"
+
+      Enum.any?(ids, &(&1 in ["ubuntu", "debian", "pop", "linuxmint", "neon", "elementary"])) ->
+        "sudo apt update && sudo apt install #{pkg}"
+
+      Enum.any?(ids, &(&1 in ["fedora", "rhel", "centos", "rocky", "almalinux", "nobara"])) ->
+        "sudo dnf upgrade #{pkg}"
+
+      true ->
+        nil
+    end
+  end
+
+  def package_upgrade_command(_os, _os_release, _package_kind), do: nil
+
+  @doc """
+  Returns the package-manager removal command for `os`, `os_release`, and `package_kind`, or `nil` when no package manager matches.
+  """
+  @spec package_remove_command(
+          String.t() | :linux | :macos,
+          String.t() | map() | nil,
+          :desktop | :headless
+        ) ::
+          String.t() | nil
+  def package_remove_command(os, _os_release, package_kind)
+      when os in ["macos", :macos] and package_kind in [:desktop, :headless] do
+    if package_kind == :desktop,
+      do: "brew uninstall --cask minga-mac",
+      else: "brew uninstall minga"
+  end
+
+  def package_remove_command(os, os_release, package_kind)
+      when os in ["linux", :linux] and package_kind in [:desktop, :headless] do
+    parsed = normalize_os_release(os_release)
+    pkg = linux_package_for_kind(package_kind)
+    ids = linux_distro_ids(parsed)
+
+    cond do
+      Enum.any?(ids, &(&1 in ["arch", "omarchy", "manjaro", "endeavouros", "cachyos", "garuda"])) ->
+        "sudo pacman -R #{pkg}"
+
+      Enum.any?(ids, &(&1 in ["ubuntu", "debian", "pop", "linuxmint", "neon", "elementary"])) ->
+        "sudo apt remove #{pkg}"
+
+      Enum.any?(ids, &(&1 in ["fedora", "rhel", "centos", "rocky", "almalinux", "nobara"])) ->
+        "sudo dnf remove #{pkg}"
+
+      true ->
+        nil
+    end
+  end
+
+  def package_remove_command(_os, _os_release, _package_kind), do: nil
+
+  @typedoc "Allowlisted OS package managers supported for remote host upgrade templates."
+  @type package_manager :: :dnf | :apt | :pacman | :brew
+
+  @doc """
+  Detects the allowlisted package manager for `os` (`"linux"` or `"macos"`) and parsed `os_release` map/text, or `nil` when unknown.
+  """
+  @spec detect_package_manager(String.t() | :linux | :macos, String.t() | map() | nil) ::
+          package_manager() | nil
+  def detect_package_manager(os, _os_release) when os in ["macos", :macos], do: :brew
+
+  def detect_package_manager(os, os_release) when os in ["linux", :linux] do
+    ids = os_release |> normalize_os_release() |> linux_distro_ids()
+
+    cond do
+      Enum.any?(ids, &(&1 in ["arch", "omarchy", "manjaro", "endeavouros", "cachyos", "garuda"])) ->
+        :pacman
+
+      Enum.any?(ids, &(&1 in ["ubuntu", "debian", "pop", "linuxmint", "neon", "elementary"])) ->
+        :apt
+
+      Enum.any?(ids, &(&1 in ["fedora", "rhel", "centos", "rocky", "almalinux", "nobara"])) ->
+        :dnf
+
+      true ->
+        nil
+    end
+  end
+
+  def detect_package_manager(_os, _os_release), do: nil
+
+  @doc """
+  Returns the client-owned upgrade-and-restart command template for an allowlisted `{package_manager, package_kind}` pair, or `nil`.
+  """
+  @spec remote_package_upgrade_command_for(package_manager() | nil, :desktop | :headless | nil) ::
+          String.t() | nil
+  def remote_package_upgrade_command_for(:dnf, :desktop),
+    do: "sudo dnf upgrade minga && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:dnf, :headless),
+    do: "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:apt, :desktop),
+    do:
+      "sudo apt update && sudo apt install minga && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:apt, :headless),
+    do:
+      "sudo apt update && sudo apt install minga-headless && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:pacman, :desktop),
+    do: "sudo pacman -Syu minga && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:pacman, :headless),
+    do: "sudo pacman -Syu minga-headless && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:brew, :desktop),
+    do:
+      "brew upgrade --cask minga-mac && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
+
+  def remote_package_upgrade_command_for(:brew, :headless),
+    do: "brew upgrade minga && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
+
+  def remote_package_upgrade_command_for(_pm, _pkg), do: nil
+
+  @doc """
+  Returns the package-manager upgrade command followed by the remote headless service restart command when a package manager matches.
+  """
+  @spec remote_package_upgrade_command(
+          String.t() | :linux | :macos,
+          String.t() | map() | nil,
+          :desktop | :headless
+        ) :: String.t() | nil
+  def remote_package_upgrade_command(os, os_release, package_kind) do
+    os
+    |> detect_package_manager(os_release)
+    |> remote_package_upgrade_command_for(package_kind)
+  end
+
+  @doc """
   Parses `/etc/os-release` key-value lines into a lowercase map.
   """
   @spec parse_os_release(String.t()) :: %{optional(String.t()) => String.t()}
@@ -549,35 +704,23 @@ defmodule Minga.UpdateCheck do
   defp macos_upgrade_command(_backend, _release_name), do: "brew upgrade minga"
 
   @spec linux_upgrade_command(atom(), String.t() | map() | nil) :: String.t()
-  defp linux_upgrade_command(backend, os_release) when is_binary(os_release) do
-    linux_upgrade_command(backend, parse_os_release(os_release))
+  defp linux_upgrade_command(backend, os_release) do
+    package_kind = if backend == :gtk, do: :desktop, else: :headless
+
+    package_upgrade_command("linux", os_release, package_kind) ||
+      "Download the latest release from #{@releases_url}"
   end
 
-  defp linux_upgrade_command(backend, os_release) when is_map(os_release) do
-    pkg = linux_package_name(backend)
-    ids = linux_distro_ids(os_release)
+  @spec linux_package_for_kind(:desktop | :headless) :: String.t()
+  defp linux_package_for_kind(:desktop), do: "minga"
+  defp linux_package_for_kind(:headless), do: "minga-headless"
 
-    cond do
-      Enum.any?(ids, &(&1 in ["arch", "omarchy", "manjaro", "endeavouros", "cachyos", "garuda"])) ->
-        "sudo pacman -Syu #{pkg}"
+  @spec normalize_os_release(String.t() | map() | nil) :: map()
+  defp normalize_os_release(os_release) when is_binary(os_release),
+    do: parse_os_release(os_release)
 
-      Enum.any?(ids, &(&1 in ["ubuntu", "debian", "pop", "linuxmint", "neon", "elementary"])) ->
-        "sudo apt update && sudo apt install #{pkg}"
-
-      Enum.any?(ids, &(&1 in ["fedora", "rhel", "centos", "rocky", "almalinux", "nobara"])) ->
-        "sudo dnf upgrade #{pkg}"
-
-      true ->
-        "Download the latest release from #{@releases_url}"
-    end
-  end
-
-  defp linux_upgrade_command(_backend, _os_release),
-    do: "Download the latest release from #{@releases_url}"
-
-  @spec linux_package_name(atom()) :: String.t()
-  defp linux_package_name(:gtk), do: "minga"
-  defp linux_package_name(_backend), do: "minga-headless"
+  defp normalize_os_release(os_release) when is_map(os_release), do: os_release
+  defp normalize_os_release(_other), do: %{}
 
   @spec linux_distro_ids(map()) :: [String.t()]
   defp linux_distro_ids(os_release) do

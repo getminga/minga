@@ -151,6 +151,7 @@ defmodule Minga.Command.Parser do
           | {:mcp_stop, []}
           | {:mcp_setup, []}
           | {:mcp_doctor, []}
+          | {:remote_hosts, []}
           | {:remote_messages, []}
           | {:remote_messages, [String.t()]}
           | {:unknown, String.t()}
@@ -321,6 +322,7 @@ defmodule Minga.Command.Parser do
   defp do_parse("mcp-stop"), do: {:mcp_stop, []}
   defp do_parse("mcp-setup"), do: {:mcp_setup, []}
   defp do_parse("mcp-doctor"), do: {:mcp_doctor, []}
+  defp do_parse("remote-hosts"), do: {:remote_hosts, []}
   defp do_parse("remote-messages"), do: {:remote_messages, []}
 
   defp do_parse("remote-messages " <> host) do

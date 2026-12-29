@@ -1161,6 +1161,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       state
       |> reconnect_remote_conversations(server_name)
       |> RemoteStatusCheck.schedule(server_name, remote_node)
+      |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
     count = Enum.count(sessions)
     status = remote_connected_status(server_name, count)
@@ -1186,7 +1187,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         remote: Remote.put_server_status(remote, server_name, :disconnected)
     }
 
-    state = disconnect_remote_conversations(state, server_name)
+    state =
+      state
+      |> disconnect_remote_conversations(server_name)
+      |> MingaEditor.Shell.Traditional.HostsDrawerWorkflow.refresh_if_shown()
 
     if active_remote_server?(state, server_name) do
       state

@@ -701,4 +701,47 @@ defmodule MingaAgent.RemoteAPITest do
     assert epoch2 != epoch1
     assert Enum.any?(entries2, &(&1.id == session_id and &1.title == "Persisted across restart"))
   end
+
+  test "detect_install_ownership/1 distinguishes tarball, headless package, and desktop package installs" do
+    assert %{install_kind: :tarball, package_kind: nil, package_manager: nil} =
+             RemoteAPI.detect_install_ownership(
+               release_root: "/home/alice/.local/share/minga/server/0.5.0",
+               os_type: {:unix, :linux}
+             )
+
+    assert %{
+             install_kind: :package_manager,
+             package_kind: :headless,
+             package_manager: :dnf
+           } =
+             RemoteAPI.detect_install_ownership(
+               release_root: "/usr/lib/minga",
+               os_type: {:unix, :linux},
+               gtk_present?: false,
+               os_release: %{"id" => "fedora"}
+             )
+
+    assert %{
+             install_kind: :package_manager,
+             package_kind: :desktop,
+             package_manager: :dnf
+           } =
+             RemoteAPI.detect_install_ownership(
+               release_root: "/usr/lib/minga",
+               os_type: {:unix, :linux},
+               gtk_present?: true,
+               os_release: %{"id" => "fedora"}
+             )
+
+    assert %{
+             install_kind: :package_manager,
+             package_kind: :headless,
+             package_manager: :brew
+           } =
+             RemoteAPI.detect_install_ownership(
+               release_root: "/opt/homebrew/Cellar/minga/0.5.0/libexec",
+               os_type: {:unix, :darwin},
+               gtk_present?: false
+             )
+  end
 end

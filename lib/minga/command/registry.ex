@@ -66,6 +66,7 @@ defmodule Minga.Command.Registry do
     MingaEditor.Commands.InlineAsk,
     MingaEditor.Commands.InlineEdit,
     MingaEditor.Commands.RemoteFiles,
+    MingaEditor.Commands.RemoteHosts,
     MingaEditor.Commands.RemoteMessages,
     MingaEditor.Commands.RemoteCredentials,
     MingaEditor.Commands.FileTree,

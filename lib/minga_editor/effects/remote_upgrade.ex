@@ -11,6 +11,7 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
   alias MingaEditor.Effect.Request
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Remote.HostDrift
+  alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
@@ -39,6 +40,7 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
     else
       %{state | feedback: Feedback.mark_remote_upgrade_in_flight(state.feedback, server_name)}
       |> dispatch_request(server_name, auto?, bootstrap)
+      |> HostsDrawerWorkflow.refresh_if_shown()
     end
   end
 
@@ -47,7 +49,10 @@ defmodule MingaEditor.Effects.RemoteUpgrade do
   def enqueue(%EditorState{} = state, server_name, opts \\ []) when is_binary(server_name) do
     auto? = Keyword.get(opts, :auto?, false)
     bootstrap = Keyword.get(opts, :bootstrap, Bootstrap)
-    dispatch_request(state, server_name, auto?, bootstrap)
+
+    state
+    |> dispatch_request(server_name, auto?, bootstrap)
+    |> HostsDrawerWorkflow.refresh_if_shown()
   end
 
   @spec dispatch_request(EditorState.t(), String.t(), boolean(), module()) :: EditorState.t()

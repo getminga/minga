@@ -4,19 +4,44 @@ defmodule Minga.Remote.Script do
   """
 
   alias Minga.Distribution.Cookie
+  alias Minga.UpdateCheck
 
   @download_failed_exit_code 42
   @default_log_lines 100
 
+  @typedoc "Detected target of the remote headless daemon service definition."
+  @type service_target :: :tarball | :package_manager | :custom | :none
+
+  @typedoc "Package-manager installation details detected on a remote host."
+  @type package_manager_info :: %{
+          package: :desktop | :headless,
+          command: String.t(),
+          remove_command: String.t() | nil,
+          os: String.t()
+        }
+
+  @typedoc "Resolved install ownership classification for a probed remote host."
+  @type install_ownership ::
+          :tarball
+          | {:package_manager, package_manager_info()}
+          | {:custom_service, String.t()}
+          | :unknown
+
   @type probe_info :: %{
-          os: String.t(),
-          arch: String.t(),
-          libc: String.t(),
-          private_ip: String.t() | nil,
-          home: String.t(),
-          data_dir: String.t(),
-          config_dir: String.t(),
-          state_dir: String.t()
+          required(:os) => String.t(),
+          required(:arch) => String.t(),
+          required(:libc) => String.t(),
+          required(:private_ip) => String.t() | nil,
+          required(:home) => String.t(),
+          required(:data_dir) => String.t(),
+          required(:config_dir) => String.t(),
+          required(:state_dir) => String.t(),
+          optional(:service_exec) => String.t() | nil,
+          optional(:service_target) => service_target(),
+          optional(:package_installed?) => boolean(),
+          optional(:gtk_installed?) => boolean(),
+          optional(:os_id) => String.t() | nil,
+          optional(:os_id_like) => String.t() | nil
         }
 
   @type handshake :: %{
@@ -89,8 +114,96 @@ defmodule Minga.Remote.Script do
     data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/minga"
     config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/minga"
     state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/minga"
-    printf 'os=%s\\narch=%s\\nlibc=%s\\nprivate_ip=%s\\nhome=%s\\ndata_dir=%s\\nconfig_dir=%s\\nstate_dir=%s\\n' \\
-      "$os" "$arch" "$libc" "$private_ip" "$HOME" "$data_dir" "$config_dir" "$state_dir"
+    service_exec=""
+    service_target="none"
+    package_installed="0"
+    gtk_installed="0"
+    os_id=""
+    os_id_like=""
+    if [ "$os" = "linux" ]; then
+      if command -v systemctl >/dev/null 2>&1; then
+        effective_exec=$(systemctl --user show -p ExecStart --value minga-headless.service 2>/dev/null || true)
+        if [ -n "$effective_exec" ]; then
+          service_exec=$(printf '%s' "$effective_exec" | awk '{for (i=1; i<=NF; i++) {if ($i ~ /^path=/) {s=substr($i, 6); sub(/;$/, "", s); print s; exit}}}')
+        fi
+      fi
+      if [ -z "$service_exec" ]; then
+        unit_path="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/minga-headless.service"
+        if [ -f "$unit_path" ]; then
+          raw_exec=$(awk -F= '/^ExecStart=/ {sub(/^ExecStart=/, ""); print; exit}' "$unit_path" 2>/dev/null || true)
+          raw_exec=$(printf '%s' "$raw_exec" | sed 's/^[-@+!:[:space:]]*//')
+          case "$raw_exec" in
+            '"'*) service_exec=$(printf '%s' "$raw_exec" | sed 's/^"//; s/".*//') ;;
+            *) service_exec=$(printf '%s' "$raw_exec" | awk '{print $1}') ;;
+          esac
+        fi
+      fi
+      if [ -d /usr/lib/minga ]; then
+        package_installed="1"
+      elif command -v rpm >/dev/null 2>&1 && (rpm -q minga >/dev/null 2>&1 || rpm -q minga-headless >/dev/null 2>&1); then
+        package_installed="1"
+      elif command -v dpkg-query >/dev/null 2>&1 && (dpkg-query -W -f='${Status}' minga 2>/dev/null | grep -q "install ok installed" || dpkg-query -W -f='${Status}' minga-headless 2>/dev/null | grep -q "install ok installed"); then
+        package_installed="1"
+      elif command -v pacman >/dev/null 2>&1 && (pacman -Q minga >/dev/null 2>&1 || pacman -Q minga-headless >/dev/null 2>&1); then
+        package_installed="1"
+      fi
+      for renderer in /usr/lib/minga/lib/minga-*/priv/minga-renderer-gtk; do
+        if [ -e "$renderer" ]; then
+          gtk_installed="1"
+          break
+        fi
+      done
+      if [ "$gtk_installed" = "0" ]; then
+        if command -v rpm >/dev/null 2>&1 && rpm -q minga >/dev/null 2>&1; then
+          gtk_installed="1"
+        elif command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Status}' minga 2>/dev/null | grep -q "install ok installed"; then
+          gtk_installed="1"
+        elif command -v pacman >/dev/null 2>&1 && pacman -Q minga >/dev/null 2>&1; then
+          gtk_installed="1"
+        fi
+      fi
+      if [ -r /etc/os-release ]; then
+        os_id=$(awk -F= '/^ID=/ {sub(/^ID=/, ""); gsub(/^"|"$/, ""); gsub(/^'"'"'|'"'"'$/, ""); print; exit}' /etc/os-release 2>/dev/null || true)
+        os_id_like=$(awk -F= '/^ID_LIKE=/ {sub(/^ID_LIKE=/, ""); gsub(/^"|"$/, ""); gsub(/^'"'"'|'"'"'$/, ""); print; exit}' /etc/os-release 2>/dev/null || true)
+      fi
+    elif [ "$os" = "macos" ]; then
+      plist_path="$HOME/Library/LaunchAgents/com.minga.headless.plist"
+      if [ -f "$plist_path" ]; then
+        service_exec=$(awk 'index($0, "<key>ProgramArguments</key>"){f=1; next} f && index($0, "<string>"){s=$0; sub(/^.*<string>/, "", s); p=index(s, "</string>"); if (p > 0) s=substr(s, 1, p-1); print s; exit}' "$plist_path" 2>/dev/null || true)
+      fi
+    fi
+    if [ -n "$service_exec" ]; then
+      case "$service_exec" in
+        "$data_dir"/server/*) service_target="tarball" ;;
+        /usr/bin/minga|/usr/lib/minga/*|/opt/homebrew/*|/usr/local/Cellar/*|/usr/local/bin/minga|/Applications/Minga.app/*)
+          service_target="package_manager"
+          ;;
+        *) service_target="custom" ;;
+      esac
+    fi
+    if [ "$os" = "macos" ]; then
+      case "$service_exec" in
+        /Applications/Minga.app/*)
+          package_installed="1"
+          gtk_installed="1"
+          ;;
+        /opt/homebrew/*|/usr/local/Cellar/*|/usr/local/bin/minga)
+          package_installed="1"
+          gtk_installed="0"
+          ;;
+        *)
+          if [ -d /Applications/Minga.app ]; then
+            package_installed="1"
+            gtk_installed="1"
+          elif [ -d /opt/homebrew/Cellar/minga ] || [ -d /usr/local/Cellar/minga ]; then
+            package_installed="1"
+            gtk_installed="0"
+          fi
+          ;;
+      esac
+    fi
+    printf 'os=%s\\narch=%s\\nlibc=%s\\nprivate_ip=%s\\nhome=%s\\ndata_dir=%s\\nconfig_dir=%s\\nstate_dir=%s\\nservice_exec=%s\\nservice_target=%s\\npackage_installed=%s\\ngtk_installed=%s\\nos_id=%s\\nos_id_like=%s\\n' \\
+      "$os" "$arch" "$libc" "$private_ip" "$HOME" "$data_dir" "$config_dir" "$state_dir" "$service_exec" "$service_target" "$package_installed" "$gtk_installed" "$os_id" "$os_id_like"
     """
   end
 
@@ -123,11 +236,68 @@ defmodule Minga.Remote.Script do
          home: home,
          data_dir: data_dir,
          config_dir: config_dir,
-         state_dir: state_dir
+         state_dir: state_dir,
+         service_exec: normalize_optional_string(Map.get(values, "service_exec")),
+         service_target: parse_service_target(Map.get(values, "service_target")),
+         package_installed?: Map.get(values, "package_installed") == "1",
+         gtk_installed?: Map.get(values, "gtk_installed") == "1",
+         os_id: normalize_optional_string(Map.get(values, "os_id")),
+         os_id_like: normalize_optional_string(Map.get(values, "os_id_like"))
        }}
     else
       :error -> {:error, {:invalid_probe_output, String.trim(output)}}
     end
+  end
+
+  @doc """
+  Classifies whether a probed remote host is managed by Minga's tarball layout, an OS package manager, or a custom service unit.
+  """
+  @spec install_ownership(probe_info()) :: install_ownership()
+  def install_ownership(probe) when is_map(probe) do
+    service_target = Map.get(probe, :service_target, :none)
+    package_installed? = Map.get(probe, :package_installed?, false)
+    service_exec = Map.get(probe, :service_exec)
+
+    cond do
+      service_target == :tarball ->
+        :tarball
+
+      service_target == :package_manager or (service_target == :none and package_installed?) ->
+        {:package_manager, package_manager_info(probe)}
+
+      service_target == :custom and is_binary(service_exec) and service_exec != "" ->
+        {:custom_service, service_exec}
+
+      true ->
+        :unknown
+    end
+  end
+
+  @doc false
+  @spec package_manager_info(probe_info()) :: package_manager_info()
+  def package_manager_info(probe) do
+    os = Map.get(probe, :os, "linux")
+    package_kind = if Map.get(probe, :gtk_installed?, false), do: :desktop, else: :headless
+
+    os_release = %{
+      "id" => Map.get(probe, :os_id) || "",
+      "id_like" => Map.get(probe, :os_id_like) || ""
+    }
+
+    fallback_cmd =
+      if os == "macos" do
+        "Update Minga via your package manager and restart com.minga.headless"
+      else
+        "Update #{if(package_kind == :desktop, do: "minga", else: "minga-headless")} via your package manager && systemctl --user restart minga-headless.service"
+      end
+
+    %{
+      package: package_kind,
+      command:
+        UpdateCheck.remote_package_upgrade_command(os, os_release, package_kind) || fallback_cmd,
+      remove_command: UpdateCheck.package_remove_command(os, os_release, package_kind),
+      os: os
+    }
   end
 
   @doc "Validates a private network IP (rejecting wildcard addresses like `0.0.0.0` and `::`) and formats it for `-kernel inet_dist_use_interface`."
@@ -458,7 +628,6 @@ defmodule Minga.Remote.Script do
   def start_after_upgrade_script("linux") do
     """
     set -eu
-    systemctl --user daemon-reload
     systemctl --user restart minga-headless.service
     """
   end
@@ -672,6 +841,17 @@ defmodule Minga.Remote.Script do
   defp normalize_optional_ip(nil), do: nil
   defp normalize_optional_ip(""), do: nil
   defp normalize_optional_ip(ip), do: ip
+
+  @spec normalize_optional_string(String.t() | nil) :: String.t() | nil
+  defp normalize_optional_string(nil), do: nil
+  defp normalize_optional_string(""), do: nil
+  defp normalize_optional_string(value), do: value
+
+  @spec parse_service_target(String.t() | nil) :: service_target()
+  defp parse_service_target("tarball"), do: :tarball
+  defp parse_service_target("package_manager"), do: :package_manager
+  defp parse_service_target("custom"), do: :custom
+  defp parse_service_target(_other), do: :none
 
   @spec sh_quote(String.t()) :: String.t()
   defp sh_quote(value) when is_binary(value) do
