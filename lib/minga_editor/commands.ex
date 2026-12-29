@@ -133,6 +133,11 @@ defmodule MingaEditor.Commands do
     :tool_update_named
   ]
 
+  # GitExtended owns these commands when installed so it can also navigate its
+  # diff views. The default keymap still resolves them without the extension, so
+  # dispatch falls back to core source-buffer navigation when none is registered.
+  @git_hunk_commands [:next_git_hunk, :prev_git_hunk]
+
   # Authoritative viewport-jump commands (#2652): a frontend holding a local
   # free-scroll offset must always discard it after one of these runs, even when
   # the committed top lands on exactly the previous/echoed top (a `zz` while
@@ -779,6 +784,9 @@ defmodule MingaEditor.Commands do
 
   def execute(state, :extension_confirm_details), do: ExtCommands.confirm_details(state)
 
+  def execute(state, cmd) when cmd in @git_hunk_commands,
+    do: execute_git_hunk_command(state, cmd, nil)
+
   def execute(state, cmd) when is_atom(cmd) do
     case Command.Registry.lookup_registered(state.interaction.command_registry, cmd) do
       {:ok, command, registration} ->
@@ -851,6 +859,9 @@ defmodule MingaEditor.Commands do
   def execute(state, :extension_confirm_details, _leaving_mode_state),
     do: ExtCommands.confirm_details(state)
 
+  def execute(state, cmd, leaving_mode_state) when cmd in @git_hunk_commands,
+    do: execute_git_hunk_command(state, cmd, leaving_mode_state)
+
   def execute(state, cmd, leaving_mode_state) when is_atom(cmd) do
     case Command.Registry.lookup_registered(state.interaction.command_registry, cmd) do
       {:ok, command, registration} ->
@@ -890,6 +901,18 @@ defmodule MingaEditor.Commands do
          ) do
       :eligible -> execute_eligible(state, cmd, registered, leaving_mode_state)
       {:unavailable, _reason} -> state
+    end
+  end
+
+  @spec execute_git_hunk_command(state(), atom(), Mode.state() | nil) ::
+          state() | {state(), action()}
+  defp execute_git_hunk_command(state, cmd, leaving_mode_state) do
+    case Command.Registry.lookup_registered(state.interaction.command_registry, cmd) do
+      {:ok, command, registration} ->
+        execute_checked(state, cmd, {command, registration}, leaving_mode_state)
+
+      :error ->
+        guard_buffer(state, fn -> Movement.execute(state, cmd) end)
     end
   end
 
