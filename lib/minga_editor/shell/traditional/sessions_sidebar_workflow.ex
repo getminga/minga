@@ -536,9 +536,23 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec route_activation(EditorState.t(), String.t(), map(), (EditorState.t() -> EditorState.t())) ::
           EditorState.t()
   defp route_activation(editor, action, context, stock) do
-    Dispatch.route(editor, @slot, action, context, stock, fn current ->
-      if state(current).visible?, do: do_close(current), else: current
-    end)
+    Dispatch.route(editor, @slot, action, context, stock, &close_stock_if_visible/1)
+  end
+
+  @doc "Reconciles stock Sessions when the active sidebar takes focus."
+  @spec sidebar_focused(EditorState.t(), String.t()) :: EditorState.t()
+  def sidebar_focused(editor, @slot), do: editor
+
+  def sidebar_focused(editor, id) do
+    case Sidebar.replacement(Sidebar.table_for(editor), @slot) do
+      %Sidebar.Entry{id: ^id} -> close_stock_if_visible(editor)
+      _other -> if focused?(editor), do: release(editor), else: editor
+    end
+  end
+
+  @spec close_stock_if_visible(EditorState.t()) :: EditorState.t()
+  defp close_stock_if_visible(editor) do
+    if state(editor).visible?, do: do_close(editor), else: editor
   end
 
   @doc "Checks whether an action still belongs to the presented stock Sessions sidebar."

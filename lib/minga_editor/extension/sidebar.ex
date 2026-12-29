@@ -14,7 +14,7 @@ defmodule MingaEditor.Extension.Sidebar do
   alias MingaEditor.Extension.Sidebar.Dispatch
   alias MingaEditor.Extension.Sidebar.Entry
   alias MingaEditor.Extension.Sidebar.Snapshot
-  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, SessionsSidebarWorkflow}
   alias MingaEditor.State.FileTree, as: FileTreeState
 
   @table __MODULE__
@@ -1088,18 +1088,18 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
-  @doc "Clears File Tree and Sessions focus when another left sidebar took focus."
+  @doc "Reconciles File Tree and Sessions when another left sidebar takes focus."
   @spec clear_file_tree_focus_if_superseded(MingaEditor.State.t()) :: MingaEditor.State.t()
   def clear_file_tree_focus_if_superseded(%MingaEditor.State{} = state) do
     if state.workspace.keymap_scope == :file_tree or file_tree_focused?(state.workspace.file_tree) or
-         MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state) do
+         SessionsSidebarWorkflow.state(state).visible? do
       clear_file_tree_focus_if_superseded(state, table_for(state))
     else
       state
     end
   end
 
-  @doc "Clears File Tree and Sessions focus when another left sidebar in `table` took focus."
+  @doc "Reconciles File Tree and Sessions with the focused sidebar in the registry."
   @spec clear_file_tree_focus_if_superseded(MingaEditor.State.t(), table()) ::
           MingaEditor.State.t()
   def clear_file_tree_focus_if_superseded(state, table) do
@@ -1107,7 +1107,7 @@ defmodule MingaEditor.Extension.Sidebar do
       %Entry{id: id, focused?: true} ->
         state
         |> maybe_clear_file_tree_focus(id)
-        |> maybe_release_sessions_focus(id)
+        |> SessionsSidebarWorkflow.sidebar_focused(id)
 
       _ ->
         state
@@ -1139,17 +1139,6 @@ defmodule MingaEditor.Extension.Sidebar do
 
     if state.workspace.keymap_scope == :file_tree do
       MingaEditor.State.focus_keymap_scope(state, :editor)
-    else
-      state
-    end
-  end
-
-  @spec maybe_release_sessions_focus(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
-  defp maybe_release_sessions_focus(state, "sessions"), do: state
-
-  defp maybe_release_sessions_focus(state, _id) do
-    if MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state) do
-      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release(state)
     else
       state
     end

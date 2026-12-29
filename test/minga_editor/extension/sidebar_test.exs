@@ -318,6 +318,42 @@ defmodule MingaEditor.Extension.SidebarTest do
     refute SessionsSidebarWorkflow.state(after_toggle).visible?
   end
 
+  test "selecting the Sessions replacement by name after a stock reveal refreshes the visible sidebar",
+       %{table: table} do
+    parent = self()
+    id = "project_sessions"
+    state = %{base_state() | extension_surfaces: ExtensionSurfaces.new(sidebar_registry: table)}
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: id,
+               display_name: "Project Sessions",
+               action_handler: fn
+                 editor, "activate", _context ->
+                   :ok = Sidebar.focus(table, :config, id)
+                   editor
+
+                 editor, "refresh", %{origin: origin} ->
+                   send(parent, {:refreshed, origin})
+                   editor
+
+                 _editor, "reveal", _context ->
+                   :unhandled
+               end
+             })
+
+    assert :ok = Sidebar.replace(table, "sessions", id)
+    stock = GuiActionHandler.dispatch(state, {:agent_notification_open, <<37::128>>})
+    assert SessionsSidebarWorkflow.focused?(stock)
+
+    assert {:ok, picked} = Sidebar.select(stock, :config, id)
+    assert %{id: ^id, focused?: true} = Sidebar.active_left(table)
+
+    assert picked == SessionsSidebarWorkflow.refresh_after_conversation_change(picked)
+    assert_received {:refreshed, :conversations}
+    refute SessionsSidebarWorkflow.state(picked).visible?
+  end
+
   test "extension action handlers require an MFA", %{table: table} do
     source = {:extension, :closure_rejected}
     handler = fn state, _action, _context -> state end
