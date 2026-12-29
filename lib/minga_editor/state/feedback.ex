@@ -256,7 +256,7 @@ defmodule MingaEditor.State.Feedback do
   @spec remote_package_managed(t(), String.t(), node()) :: remote_package_info() | nil
   def remote_package_managed(feedback, server_name, remote_node) do
     case remote_package_managed(feedback, server_name) do
-      %{node: ^remote_node} = info when not is_nil(remote_node) -> info
+      %{node: ^remote_node} = info when remote_node != nil -> info
       _ -> nil
     end
   end
