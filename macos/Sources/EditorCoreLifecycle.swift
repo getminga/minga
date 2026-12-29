@@ -31,6 +31,8 @@ package final class EditorCoreLifecycle {
     private var state = State.connected
     /// Unlike ordinary EOF, a terminal write or framing error is not a normal editor quit.
     private var terminalFailure: String?
+    private var startupExit: String?
+    private var readerClosed = false
     private var deadlineToken: UInt64?
     private var nextDeadlineToken: UInt64 = 0
 
@@ -94,6 +96,7 @@ package final class EditorCoreLifecycle {
             let recovered = startupHasTimedOut
             deadlineToken = nil
             state = .connected
+            processManager?.firstFrameCommitted()
             quitCoordinator.startupDidFinish()
             return recovered ? .recovered : .committed
         case .connected, .awaitingProcessExit, .awaitingProcessExitDuringStartup, .awaitingQuitConfirmation, .terminated:
@@ -132,8 +135,13 @@ package final class EditorCoreLifecycle {
             finishCoreTermination(disposition)
         } else if processManager != nil {
             let message = Self.closureMessage(disconnect, otherwise: "The editor core connection closed unexpectedly.")
+            readerClosed = true
             if case .unexpectedOutput = disconnect { terminalFailure = message }
-            waitForProcessExit(message: message)
+            if let startupExit {
+                failStartup(message: terminalFailure ?? startupExit)
+            } else {
+                waitForProcessExit(message: message)
+            }
         } else if isStarting {
             failStartup(message: Self.closureMessage(disconnect, otherwise: "The editor core connection closed before the first frame."))
         } else {
@@ -147,7 +155,15 @@ package final class EditorCoreLifecycle {
     package func coreDidExit(status: Int32) -> Bool {
         guard state != .terminated, state != .awaitingQuitConfirmation else { return true }
         if isStarting {
-            failStartup(message: terminalFailure ?? "The editor core exited before the first frame.")
+            let message = "The editor core exited before the first frame (status \(status))."
+            if readerClosed {
+                failStartup(message: terminalFailure ?? message)
+            } else {
+                // Exit can overtake the reader's diagnostic. Keep that connection's
+                // ordered delivery alive until it closes or its existing deadline wins.
+                startupExit = message
+                waitForProcessExit(message: message)
+            }
             return true
         }
         deadlineToken = nil
@@ -173,6 +189,8 @@ package final class EditorCoreLifecycle {
         deadlineToken = nil
         state = .connected
         terminalFailure = nil
+        startupExit = nil
+        readerClosed = false
         quitCoordinator.replaceConnection()
     }
 
@@ -237,7 +255,7 @@ package final class EditorCoreLifecycle {
                let disposition = lifecycle.quitCoordinator.transportDidDisconnect() {
                 lifecycle.finishCoreTermination(disposition)
             } else if lifecycle.isStarting {
-                lifecycle.failStartup(message: lifecycle.terminalFailure ?? message)
+                lifecycle.failStartup(message: lifecycle.terminalFailure ?? lifecycle.startupExit ?? message)
             } else {
                 lifecycle.failTransport(message: lifecycle.terminalFailure ?? message)
             }

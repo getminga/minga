@@ -81,7 +81,18 @@ struct MingaApp: App {
                 .focusEffectDisabled()
                 .background(EditorWindowIdentifierSetter(onAttach: appDelegate.configureEditorWindow))
                 .overlay {
-                    if let startup = appDelegate.appState.startup {
+                    if case let .failed(reason, canRetry) = appDelegate.appState.startup {
+                        StartupRecoveryView(
+                            reason: reason,
+                            output: appDelegate.appState.startupOutput,
+                            editing: appDelegate.appState.startupEditing,
+                            retry: canRetry ? { appDelegate.retryStartup(inSafeMode: $0) } : nil,
+                            safeModeAvailable: appDelegate.canRestartInSafeMode,
+                            quit: { appDelegate.quitDuringStartup() }
+                        )
+                        .id(appDelegate.appState.startupOutput.map(ObjectIdentifier.init))
+                        .environment(\.anatomyPartRecorder, appDelegate.anatomyPartRecorder)
+                    } else if let startup = appDelegate.appState.startup {
                         StartupOverlay(
                             startup: startup,
                             compilingExtension: appDelegate.appState.compilingExtension,
@@ -158,7 +169,7 @@ private struct StartupOverlay: View {
         case .waitingLonger: "Waiting for the editor…"
         case .slow: "Minga is taking longer than expected"
         case .retrying: "Restarting the editor core…"
-        case .failed: "Minga Could Not Start"
+        case .failed(let reason, _): reason
         }
     }
 
@@ -192,9 +203,6 @@ private struct StartupOverlay: View {
                     if let compilingExtension {
                         Text("Compiling extension \(compilingExtension)…")
                             .foregroundStyle(.secondary)
-                    }
-                    if case .failed(let message, _) = startup {
-                        Text(message).foregroundStyle(.secondary)
                     }
                     if canRetry {
                         Text("Restarting replaces the editor core. Changes not saved or recovered may be lost.")
@@ -644,12 +652,14 @@ struct MingaMenuCommands: Commands {
 
     private func routeTextEditingCommand(_ command: NativeTextCommandRouter.Command, fallback: (OutboundActionEncoding) -> Void) {
         let fallbackAllowed = editMenuFallbackAllowed && (!modalOwnsInput || command == .paste)
-        NativeMenuTextRouter.perform(command, encoder: encoder, fallbackAllowed: fallbackAllowed, fallback: fallback)
+        NativeMenuTextRouter.perform(command, encoder: encoder, fallbackAllowed: fallbackAllowed,
+                                     startupResponder: appState.startupEditing.responder, fallback: fallback)
     }
 
     private func textEditingCommandIsAvailable(_ command: NativeTextCommandRouter.Command) -> Bool {
         let fallbackAvailable = editMenuFallbackAllowed && (!modalOwnsInput || command == .paste)
-        return NativeMenuTextRouter.isAvailable(command, encoder: encoder, fallbackAvailable: fallbackAvailable)
+        return NativeMenuTextRouter.isAvailable(command, encoder: encoder, fallbackAvailable: fallbackAvailable,
+                                                startupResponder: appState.startupEditing.responder)
     }
 }
 
@@ -1075,6 +1085,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             let duration: Double = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
             withAnimation(.easeOut(duration: duration), completionCriteria: .removed) {
+                self.appState.startupOutput = nil
                 self.appState.startup = nil
             } completion: { [weak self] in
                 guard let self, self.outboundConnectionState.isCurrent(connectionID) else { return }
@@ -1785,6 +1796,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch appState.startup {
         case .slow(true), .waitingLonger(true), .failed(_, true):
             appState.startup = .retrying
+            appState.startupOutput = nil
             appState.compilingExtension = nil
             coreLifecycle?.abandonStartup()
             manager.retryStartup(inSafeMode: inSafeMode) { [weak self] in self?.presentStartupProcessFailure($0) }
@@ -1826,6 +1838,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func presentStartupFailure(_ message: String, canRetry: Bool) {
         PortLogger.report(.error, "Minga startup failed", to: appStartupLogger, privateDetail: message)
         appState.compilingExtension = nil
+        appState.startupOutput = beamManager?.startupOutput
         appState.startup = .failed(message: message, canRetry: canRetry)
     }
 

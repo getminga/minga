@@ -43,6 +43,11 @@ package final class BEAMProcessManager {
     package private(set) var process: Process?
     private var pendingReplacement: Replacement?
     package private(set) var isSafeMode = false
+    package private(set) var startupOutput: StartupOutput?
+
+    package func firstFrameCommitted() {
+        startupOutput = nil
+    }
 
     /// Elapsed time on the injected clock, used for child stop deadlines.
     private let elapsed: @Sendable () -> Duration
@@ -243,9 +248,11 @@ package final class BEAMProcessManager {
         self.writeHandle = socket.writeHandle
 
         let logURL = CoreOutputLog.url(environment: configuration.environment)
-        CoreOutputRelay.relay(stdoutPipe.fileHandleForReading, stream: .stdout, logURL: logURL)
+        let output = StartupOutput(environment: configuration.environment)
+        startupOutput = output
+        CoreOutputRelay.relay(stdoutPipe.fileHandleForReading, stream: .stdout, logURL: logURL, startup: output)
         if let stderrPipe {
-            CoreOutputRelay.relay(stderrPipe.fileHandleForReading, stream: .stderr, logURL: logURL) { [weak self, weak proc] name in
+            CoreOutputRelay.relay(stderrPipe.fileHandleForReading, stream: .stderr, logURL: logURL, startup: output) { [weak self, weak proc] name in
                 MainRunLoopAction {
                     guard let self, let proc, self.process === proc, self.exitIntent == .running else { return }
                     self.onStartupCompile?(name)
@@ -312,6 +319,7 @@ package final class BEAMProcessManager {
         stopTimeout: TimeInterval = 3,
         onFailure: @escaping (StartupFailure) -> Void
     ) {
+        startupOutput = nil
         suppressStartupRestart()
         replaceCore(inSafeMode: inSafeMode, stopTimeout: stopTimeout, onFailure: onFailure)
     }
@@ -664,8 +672,17 @@ package struct CoreOutputLines {
     package static let maxLineBytes = 1024
     private var line = Data()
     private var truncated = false
+    // Only a startup line longer than the persistent sink's limit needs
+    // extra storage. Never retain the capture through a blocking read.
+    private weak var startup: StartupOutput?
+    private var overflow = Data()
+    private var lostPrefix = false
 
     package init() {}
+
+    init(startup: StartupOutput) {
+        self.startup = startup
+    }
 
     package mutating func consume(_ data: Data, deliver: (String) -> Void) {
         for byte in data {
@@ -674,7 +691,17 @@ package struct CoreOutputLines {
             } else if line.count < Self.maxLineBytes {
                 line.append(byte)
             } else {
-                truncated = true
+                if !truncated {
+                    truncated = true
+                    if startup != nil { overflow = line }
+                }
+                if !overflow.isEmpty {
+                    if overflow.count == StartupOutput.byteLimit {
+                        overflow = Data(overflow.suffix(StartupOutput.byteLimit / 2))
+                        lostPrefix = true
+                    }
+                    overflow.append(byte)
+                }
             }
         }
     }
@@ -688,9 +715,21 @@ package struct CoreOutputLines {
         var text = String(decoding: line, as: UTF8.self)
         if text.hasSuffix("\r") { text.removeLast() }
         if truncated { text += "…" }
+        if !text.isEmpty, !line.starts(with: StartupCompileRecords.prefix) {
+            if let startup {
+                if overflow.isEmpty {
+                    startup.append(text)
+                } else {
+                    if overflow.last == 13 { overflow.removeLast() }
+                    startup.append(String(decoding: overflow, as: UTF8.self), incomplete: lostPrefix)
+                }
+            }
+            deliver(text)
+        }
         line.removeAll(keepingCapacity: true)
         truncated = false
-        if !text.isEmpty { deliver(text) }
+        overflow = Data()
+        lostPrefix = false
     }
 }
 
@@ -707,18 +746,22 @@ package enum CoreOutputRelay {
         _ handle: FileHandle,
         stream: Stream,
         logURL: URL?,
+        startup: StartupOutput,
         onStartupCompile: (@Sendable (String?) -> Void)? = nil
     ) {
-        Thread.detachNewThread {
+        Thread.detachNewThread { [weak startup] in
             defer { try? handle.close() }
             let log = logURL.flatMap(CoreOutputLog.init(url:))
             var records = StartupCompileRecords()
-            var lines = CoreOutputLines()
-            let report: (String) -> Void = { line in
-                if onStartupCompile != nil, line.utf8.starts(with: StartupCompileRecords.prefix) { return }
+            var lines = startup.map(CoreOutputLines.init(startup:)) ?? CoreOutputLines()
+            var recordedWrite = false
+            let report: (String) -> Void = { [weak startup] line in
                 let message = "Editor core \(stream.rawValue): \(line)"
-                beamLog.info("\(message, privacy: .public)")
-                log?.append(message)
+                beamLog.info("\(message, privacy: .private)")
+                if let log, log.append(message), !recordedWrite {
+                    startup?.recordWrite(log.destination)
+                    recordedWrite = true
+                }
             }
             var buffer = Data(count: 4096)
             while true {
@@ -745,6 +788,7 @@ package enum CoreOutputRelay {
 /// The file is opened with `O_APPEND`, and each line is one `write`, so lines from both relays and the BEAM's logger interleave whole instead of overwriting each other.
 package final class CoreOutputLog {
     private let descriptor: Int32
+    let destination: StartupOutput.WrittenLog
     private let timestamps: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -773,11 +817,17 @@ package final class CoreOutputLog {
             beamLog.warning("Cannot create the editor core log directory: \(error.localizedDescription, privacy: .private)")
             return nil
         }
-        let descriptor = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        let descriptor = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0o644)
         guard descriptor >= 0 else {
             beamLog.warning("Cannot open the editor core log: \(String(cString: strerror(errno)), privacy: .public)")
             return nil
         }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            close(descriptor)
+            return nil
+        }
+        destination = StartupOutput.WrittenLog(url: url, device: info.st_dev, inode: info.st_ino)
         self.descriptor = descriptor
     }
 
@@ -786,14 +836,15 @@ package final class CoreOutputLog {
     }
 
     /// Writes one timestamped line in the BEAM logger's format.
-    package func append(_ message: String) {
+    package func append(_ message: String) -> Bool {
         var bytes = Array("\(timestamps.string(from: Date())) info: \(message)\n".utf8)
         var offset = 0
         while offset < bytes.count {
             let written = bytes.withUnsafeMutableBytes { Darwin.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
             if written < 0, errno == EINTR { continue }
-            guard written > 0 else { return }
+            guard written > 0 else { return false }
             offset += written
         }
+        return true
     }
 }

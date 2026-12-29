@@ -206,7 +206,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         if let targetKind, let responder = panelResponder(for: targetKind) {
             activeNativePanel = targetKind
             applyingOwner = true
-            let applied = applyFirstResponder(responder, in: window)
+            let applied = Self.applyFirstResponder(responder, in: window)
             applyingOwner = false
             if applied {
                 responder.enterPanelFocus(fromEnd: reverse)
@@ -218,7 +218,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
         activeNativePanel = nil
         applyingOwner = true
-        let applied = applyFirstResponder(editor, in: window)
+        let applied = Self.applyFirstResponder(editor, in: window)
         applyingOwner = false
         if applied { (editor as? any EditorFocusReceiving)?.editorFocusDidApply() }
         return applied
@@ -679,7 +679,18 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         return hasFocus(responder, in: window)
     }
 
-    private func applyFirstResponder(_ responder: NSResponder, in window: NSWindow) -> Bool {
+    /// A failed launch has no decoded owner. The log and its sheet each register
+    /// in their own window, without activating the application or the editor.
+    static func registerStartupText(_ text: StartupText.Document) {
+        guard let window = text.window, text.active else { return }
+        if window.firstResponder === text || applyFirstResponder(text, in: window) {
+            Task { @MainActor [weak text] in
+                if let text { text.editing?.changed(text) }
+            }
+        }
+    }
+
+    private static func applyFirstResponder(_ responder: NSResponder, in window: NSWindow) -> Bool {
         window.makeFirstResponder(responder)
     }
 
@@ -731,7 +742,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         applyingOwner = true
         window.initialFirstResponder = view
-        let applied = applyFirstResponder(responder, in: window)
+        let applied = Self.applyFirstResponder(responder, in: window)
         if applied { (responder as? any EditorFocusReceiving)?.editorFocusDidApply() }
         applyingOwner = false
         pendingOwnerApply = !applied

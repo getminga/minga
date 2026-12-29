@@ -367,6 +367,15 @@ struct BEAMProcessManagerProtocolSocketTests {
         }
         #expect(!log.contains("MINGA_STARTUP_COMPILE"))
         #expect(log.split(separator: "\n").count == 3)
+
+        let snapshot = try #require(manager.startupOutput?.snapshot)
+        #expect(snapshot.fullLog == logURL)
+        #expect(snapshot.text.contains("Resolving Hex dependencies..."))
+        #expect(snapshot.text.contains("could not compile dependency"))
+        #expect(snapshot.text.contains("no newline at exit"))
+        #expect(!snapshot.text.contains("MINGA_STARTUP_COMPILE"))
+        manager.firstFrameCommitted()
+        #expect(manager.startupOutput == nil)
     }
 
     @Test("the core log path follows XDG_DATA_HOME, then HOME, and is absent without either")
