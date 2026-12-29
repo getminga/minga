@@ -4652,4 +4652,1169 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  describe "remote server composer images (#6508)" do
+    @png_bytes <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "remote-e2e-png-payload">>
+    @jpeg_bytes <<0xFF, 0xD8, 0xFF, 0xE0, "remote-e2e-jpeg-payload">>
+    @webp_bytes <<"RIFF", 0, 0, 0, 0, "WEBP", "remote-e2e-webp-payload">>
+
+    @tag :tmp_dir
+    test "file drop, raw image drop, path paste, 4.5 MB upload, pre-bind holding, and disconnect flush",
+         %{server: server, tmp_dir: dir} do
+      alias Minga.Protocol.Opcodes
+      alias MingaAgent.DraftImages
+      alias MingaEditor.Agent.ImageAttach
+      alias MingaEditor.Frontend.Capabilities
+
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+      assert is_map(row)
+
+      assert {:ok, %{session_id: record, pid: session, token: token}} =
+               SessionClient.start_session(server, provider: @stub)
+
+      assert {:ok, driver, _attached} =
+               SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row)
+
+      Attachment.commit(driver)
+      endpoint = driver.pid
+      assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
+
+      %{connection: connection} = Session.editor_snapshot(session)
+      buffer = start_supervised!({Buffer, content: ""}, id: {:remote_img_buf, record})
+
+      frontend_port =
+        start_supervised!(
+          {Minga.Test.RecordingFrontend, owner: self()},
+          id: {:remote_img_frontend, record}
+        )
+
+      tasks = start_supervised!(Task.Supervisor, id: {:remote_img_tasks, record})
+
+      scheduler =
+        start_supervised!(
+          {EffectScheduler, task_supervisor: tasks},
+          id: {:remote_img_sched, record}
+        )
+
+      ui =
+        UIState.new()
+        |> UIState.attach_prompt_buffer(buffer)
+        |> UIState.project_connection(connection)
+
+      state =
+        record
+        |> state_with_remote(session, ui, nil)
+        |> Map.put(:effect_scheduler, scheduler)
+        |> Map.put(:frontend, %MingaEditor.State.Frontend{
+          port_manager: frontend_port,
+          capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
+          rendering: :disabled
+        })
+        |> Conversations.remember(record)
+        |> Conversations.open_in_split(record)
+
+      assert state.workspace.agent_ui.draft_save == nil
+
+      # Install the connected driver before driver_reattached binds draft_save.
+      state = Conversations.update(state, record, &Conversation.set_remote_driver(&1, driver))
+
+      # 1. Drop a local file while draft_save is still nil awaiting driver_reattached: it holds cleanly.
+      local_png = Path.join(dir, "local_only_shot.png")
+      File.write!(local_png, @png_bytes)
+
+      state = ImageAttach.drop(state, 101, [local_png], :cursor)
+      assert_receive {:composer_images_read, attempt1, results1}
+
+      # Delete the local file before upload so the remote node cannot possibly read it from disk.
+      File.rm!(local_png)
+      refute :erpc.call(server, File, :exists?, [local_png])
+
+      state = ImageAttach.read(state, attempt1, results1)
+      assert [_] = state.workspace.agent_ui.panel.held_image_attaches
+      op_drop_result = Opcodes.gui_drop_result()
+      refute_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>>]}, 50
+
+      # Workflow.install_agent_ui triggers DraftWorkflow.bind once driver is present; handle the bound read or driver_reattached read.
+      {read_ref, {:ok, 0, nil}} =
+        case state.workspace.agent_ui.draft_save do
+          nil ->
+            state = DraftWorkflow.driver_reattached(state, session)
+            send(self(), {:bound_state, state})
+            receive_draft(session, record, record)
+
+          %DraftSave{} ->
+            send(self(), {:bound_state, state})
+            receive_draft(session, record, record)
+        end
+
+      assert_receive {:bound_state, state}
+      state = DraftWorkflow.handle_result(state, session, record, record, read_ref, {:ok, 0, nil})
+
+      assert_receive {:composer_images_read, held_attempt, held_results}
+      state = ImageAttach.read(state, held_attempt, held_results)
+      assert state.workspace.agent_ui.panel.held_image_attaches == []
+
+      {attach1_ref, {:ok, 1, {:images, [{oid1, img1}]}} = attach1_reply} =
+        receive_draft(session, record, record)
+
+      state =
+        DraftWorkflow.handle_result(state, session, record, record, attach1_ref, attach1_reply)
+
+      assert {:ok, ^img1} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid1)
+      assert Buffer.content(buffer) =~ DraftImages.marker(oid1)
+      assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res1]}
+      assert res1 =~ "Attached local_only_shot.png as Image 1"
+
+      # Confirm the bytes live in the remote session's artifact store.
+      assert {:ok, @png_bytes} = SessionClient.read_image_bytes(session, img1.reference, driver)
+
+      # 2. Drop raw image data (no file on disk at all) onto the connected remote composer.
+      raw_payload = %{
+        media_type: "image/jpeg",
+        suggested_name: "browser_clip.jpg",
+        source_label: "Safari",
+        data: @jpeg_bytes
+      }
+
+      state = ImageAttach.drop_data(state, 102, raw_payload, :cursor)
+      assert_receive {:composer_images_read, attempt2, results2}
+      state = ImageAttach.read(state, attempt2, results2)
+
+      {attach2_ref, {:ok, 2, {:images, [{oid2, img2}]}} = attach2_reply} =
+        receive_draft(session, record, record)
+
+      state =
+        DraftWorkflow.handle_result(state, session, record, record, attach2_ref, attach2_reply)
+
+      assert {:ok, ^img2} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid2)
+      assert img2.number == 2
+      assert Buffer.content(buffer) =~ DraftImages.marker(oid2)
+      assert {:ok, @jpeg_bytes} = SessionClient.read_image_bytes(session, img2.reference, driver)
+      assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res2]}
+      assert res2 =~ "Attached browser_clip.jpg as Image 2"
+
+      # 3. Paste a local image path onto the connected remote composer.
+      local_webp = Path.join(dir, "pasted_diagram.webp")
+      File.write!(local_webp, @webp_bytes)
+
+      assert {:ok, state} = ImageAttach.paste(state, local_webp)
+      assert_receive {:composer_images_read, attempt3, results3}
+      File.rm!(local_webp)
+      state = ImageAttach.read(state, attempt3, results3)
+
+      {attach3_ref, {:ok, 3, {:images, [{oid3, img3}]}} = attach3_reply} =
+        receive_draft(session, record, record)
+
+      state =
+        DraftWorkflow.handle_result(state, session, record, record, attach3_ref, attach3_reply)
+
+      assert {:ok, ^img3} = DraftImages.fetch(state.workspace.agent_ui.panel.draft_images, oid3)
+      assert img3.number == 3
+      assert Buffer.content(buffer) =~ DraftImages.marker(oid3)
+      assert {:ok, @webp_bytes} = SessionClient.read_image_bytes(session, img3.reference, driver)
+
+      # 4. Large ~4.5 MB payload uploads cleanly without hitting a 5-second RPC or GenServer timeout.
+      large_png =
+        <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<0xAB>>, 4_500_000)
+
+      large_payload = %{
+        media_type: "image/png",
+        suggested_name: "large_4_5mb.png",
+        source_label: "Preview",
+        data: large_png
+      }
+
+      state = ImageAttach.drop_data(state, 103, large_payload, :cursor)
+      assert_receive {:composer_images_read, attempt4, results4}
+      state = ImageAttach.read(state, attempt4, results4)
+
+      {attach4_ref, {:ok, 4, {:images, [{_oid4, img4}]}} = attach4_reply} =
+        receive_draft(session, record, record)
+
+      state =
+        DraftWorkflow.handle_result(state, session, record, record, attach4_ref, attach4_reply)
+
+      assert img4.byte_size == byte_size(large_png)
+      assert {:ok, ^large_png} = SessionClient.read_image_bytes(session, img4.reference, driver)
+      assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res4]}
+      assert res4 =~ "Attached large_4_5mb.png as Image 4"
+
+      # 5. Disconnecting while a drop is held flushes and answers it once, and later drops refuse immediately.
+      pre_bind_ui = UIState.project_draft_save(state.workspace.agent_ui, nil)
+      state = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, pre_bind_ui)
+
+      held_payload = %{
+        media_type: "image/png",
+        suggested_name: "held_before_drop.png",
+        source_label: "Browser",
+        data: @png_bytes
+      }
+
+      state = ImageAttach.drop_data(state, 104, held_payload, :cursor)
+      assert_receive {:composer_images_read, attempt5, results5}
+      state = ImageAttach.read(state, attempt5, results5)
+      assert [_] = state.workspace.agent_ui.panel.held_image_attaches
+
+      disconnect_event = %NodeDisconnectedEvent{
+        server_name: "fixture",
+        node: server,
+        destination: row,
+        reason: :test_disconnect,
+        disconnected_at: DateTime.utc_now()
+      }
+
+      state = EventDispatcher.dispatch(state, :node_disconnected, disconnect_event, nil)
+      assert state.workspace.agent_ui.panel.held_image_attaches == []
+
+      assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res5]}
+      assert res5 =~ "the remote conversation is disconnected. Reconnect and try again"
+      refute_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>>]}, 50
+
+      # A fresh drop onto the disconnected remote conversation refuses immediately and answers once.
+      state = ImageAttach.drop_data(state, 105, held_payload, :cursor)
+      assert_receive {:composer_images_read, attempt6, results6}
+      state = ImageAttach.read(state, attempt6, results6)
+
+      assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res6]}
+      assert res6 =~ "the remote conversation is disconnected. Reconnect and try again"
+      assert state.workspace.agent_ui.panel.held_image_attaches == []
+    end
+
+    test "sending a remote draft with images delivers interleaved ContentParts, preserves authored text, persists EventLog cleanly, and projects transcript spans",
+         %{server: server} do
+      alias MingaAgent.DraftAttachment
+      alias MingaAgent.DraftImages
+      alias MingaAgent.ProviderRegistry
+      alias MingaAgent.Test.ModelSelectionFixture
+      alias ReqLLM.Message.ContentPart
+
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+
+      :ok =
+        :erpc.call(server, Application, :put_env, [
+          :ex_unit,
+          :assert_receive_timeout,
+          Call.timeout()
+        ])
+
+      provider_id = "remote_vision_#{System.unique_integer([:positive])}"
+
+      {:ok, reporter} =
+        :erpc.call(server, ProviderRegistry, :register_with_reporter, [
+          ProviderRegistry,
+          [
+            id: provider_id,
+            source: :config,
+            module: Minga.Test.ScriptedProvider,
+            display_name: "Remote Vision",
+            capabilities: [:streaming, :images]
+          ]
+        ])
+
+      :ok =
+        :erpc.call(server, ProviderRegistry, :report_status, [
+          ProviderRegistry,
+          reporter,
+          {:ready, "ok"}
+        ])
+
+      assert {:ok, %{session_id: record, pid: session, token: token}} =
+               SessionClient.start_session(server,
+                 provider_id: provider_id,
+                 provider_opts: [
+                   owner: self(),
+                   observe_requests?: true,
+                   scripts: [
+                     [
+                       {:event, %MingaAgent.Event.AgentStart{}},
+                       {:event, %MingaAgent.Event.TextDelta{delta: "Standalone OK"}},
+                       {:event, %MingaAgent.Event.AgentEnd{}}
+                     ],
+                     [
+                       {:event, %MingaAgent.Event.AgentStart{}},
+                       {:event, %MingaAgent.Event.TextDelta{delta: "Combined OK"}},
+                       {:event, %MingaAgent.Event.AgentEnd{}}
+                     ]
+                   ]
+                 ]
+               )
+
+      assert {:ok, driver, _attached} =
+               SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row)
+
+      Attachment.commit(driver)
+      endpoint = driver.pid
+      assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
+
+      # 1. Standalone image draft submit.
+      marker1 = DraftImages.marker(1)
+      text1 = "Look at " <> marker1 <> " closely"
+      draft1 = %DraftSnapshot{text: text1, cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+      assert {:ok, 1, {:images, [{1, img1}]}} =
+               SessionClient.drive(
+                 driver,
+                 {:composer,
+                  {:attach_images, 0, draft1,
+                   [
+                     %{
+                       object_id: 1,
+                       number: 1,
+                       name: "standalone.png",
+                       media_type: "image/png",
+                       bytes: @png_bytes
+                     }
+                   ]}}
+               )
+
+      sub1 = String.duplicate("a", 24)
+
+      assert {:ok, 2} =
+               SessionClient.drive(driver, {:composer, {:submit, 1, sub1, [], text1}})
+
+      assert_receive {:scripted_provider_request, req1}
+
+      assert [
+               %{
+                 content: [
+                   %ContentPart{type: :text, text: "Look at [Image 1]"},
+                   %ContentPart{type: :image, data: @png_bytes, media_type: "image/png"},
+                   %ContentPart{type: :text, text: " closely"}
+                 ]
+               }
+             ] = req1.messages
+
+      assert_receive {:remote_agent_event, ^endpoint, ^session, :turn_completed}
+
+      # Verify authored text was preserved on the remote Session and EventLog recorded cleanly.
+      remote_state1 = :erpc.call(server, Call, :state, [session])
+      assert remote_state1.event_log_failure == nil
+      assert :ok = :erpc.call(server, EventLog, :await_idle, [])
+
+      remote_db_path = :erpc.call(server, EventLog, :db_path, [])
+      {:ok, db} = EventLog.open_read_connection(db_dir: Path.dirname(remote_db_path))
+
+      events1 =
+        try do
+          {:ok, records} = EventLog.events_after(db, record, 0, 50)
+          records
+        after
+          :ok = EventLog.Store.close(db)
+        end
+
+      user_event1 =
+        Enum.find(events1, fn ev ->
+          ev.event_type == :user_message and ev.payload["text"] == "Look at [Image 1] closely"
+        end)
+
+      assert user_event1 != nil
+      assert [att_json] = user_event1.payload["attachments"]
+      assert att_json["sha256"] == img1.sha256
+      assert att_json["reference"]["media_type"] == "image/png"
+
+      # Verify editor_transcript carries the sent image attachment with exact byte spans.
+      assert {:ok, {_, {:replace, :changed, snapshot1, _}}} =
+               :erpc.call(server, RemoteAPI, :editor_transcript, [
+                 record,
+                 token,
+                 session,
+                 :snapshot
+               ])
+
+      assert Enum.any?(snapshot1.entries, fn
+               %{message: {:user, "Look at [Image 1] closely", [att]}} ->
+                 att.sha256 == img1.sha256 and att.start_byte == 8 and att.end_byte == 17 and
+                   binary_part(
+                     "Look at [Image 1] closely",
+                     att.start_byte,
+                     att.end_byte - att.start_byte
+                   ) ==
+                     "[Image 1]"
+
+               _other ->
+                 false
+             end)
+
+      # 2. Combined image + text snapshot submit (needs a vision ModelSelection for append_to_prompt).
+      vision_selection =
+        ModelSelectionFixture.selection(
+          model_id: "vision-remote-e2e",
+          capabilities: %{tools: true, images: true, streaming: true}
+        )
+
+      :erpc.call(server, Call, :put_state, [session, :model_selection, vision_selection])
+
+      marker2 = DraftImages.marker(2)
+      text2 = "Compare " <> marker2
+      draft2 = %DraftSnapshot{text: text2, cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+      assert {:ok, 3, text_att} =
+               SessionClient.drive(
+                 driver,
+                 {:composer,
+                  {:attach_text, 2, draft2,
+                   {:selection, "lib/foo.ex", "lib/foo.ex:1-2", "def foo, do: :ok"}}}
+               )
+
+      snap_identity = DraftAttachment.identity(text_att)
+      draft2_with_att = %{draft2 | attachments: [text_att]}
+
+      assert {:ok, 4, {:images, [{2, img2}]}} =
+               SessionClient.drive(
+                 driver,
+                 {:composer,
+                  {:attach_images, 3, draft2_with_att,
+                   [
+                     %{
+                       object_id: 2,
+                       number: 1,
+                       name: "combined.png",
+                       media_type: "image/png",
+                       bytes: @png_bytes
+                     }
+                   ]}}
+               )
+
+      sub2 = String.duplicate("b", 24)
+
+      assert {:ok, 5} =
+               SessionClient.drive(
+                 driver,
+                 {:composer, {:submit, 4, sub2, [snap_identity], text2}}
+               )
+
+      assert_receive {:scripted_provider_request, req2}
+
+      assert [
+               _,
+               _,
+               %{
+                 content: [
+                   %ContentPart{type: :text, text: "Compare [Image 1]"},
+                   %ContentPart{type: :image, data: @png_bytes, media_type: "image/png"},
+                   %ContentPart{
+                     type: :text,
+                     text: "\n\nSelection snapshot: lib/foo.ex:1-2\ndef foo, do: :ok"
+                   }
+                 ]
+               }
+             ] = req2.messages
+
+      assert_receive {:remote_agent_event, ^endpoint, ^session, :turn_completed}
+
+      remote_state2 = :erpc.call(server, Call, :state, [session])
+      assert remote_state2.event_log_failure == nil
+      assert {_req_id, "Compare [Image 1]"} = remote_state2.request_authored_text
+      assert :ok = :erpc.call(server, EventLog, :await_idle, [])
+
+      assert {:ok, {_, {:replace, :changed, snapshot2, _}}} =
+               :erpc.call(server, RemoteAPI, :editor_transcript, [
+                 record,
+                 token,
+                 session,
+                 :snapshot
+               ])
+
+      assert Enum.any?(snapshot2.entries, fn
+               %{message: {:user, msg_text, [att]}} ->
+                 String.starts_with?(msg_text, "Compare [Image 1]") and
+                   att.sha256 == img2.sha256 and att.start_byte == 8 and att.end_byte == 17 and
+                   binary_part(msg_text, att.start_byte, att.end_byte - att.start_byte) ==
+                     "[Image 1]"
+
+               _other ->
+                 false
+             end)
+    end
+
+    test "queueing remote images preserves queue summary and drains to model, while text-only models refuse submit and queue with specific notice",
+         %{server: server} do
+      alias MingaAgent.DraftImages
+      alias MingaAgent.ProviderRegistry
+      alias MingaAgent.Session.QueuedInputSummary
+      alias ReqLLM.Message.ContentPart
+
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+
+      :ok =
+        :erpc.call(server, Application, :put_env, [
+          :ex_unit,
+          :assert_receive_timeout,
+          Call.timeout()
+        ])
+
+      vision_provider = "remote_queue_vision_#{System.unique_integer([:positive])}"
+      text_provider = "remote_queue_text_#{System.unique_integer([:positive])}"
+
+      {:ok, r1} =
+        :erpc.call(server, ProviderRegistry, :register_with_reporter, [
+          ProviderRegistry,
+          [
+            id: vision_provider,
+            source: :config,
+            module: Minga.Test.ScriptedProvider,
+            display_name: "Remote Queue Vision",
+            capabilities: [:streaming, :images]
+          ]
+        ])
+
+      :ok =
+        :erpc.call(server, ProviderRegistry, :report_status, [
+          ProviderRegistry,
+          r1,
+          {:ready, "ok"}
+        ])
+
+      {:ok, r2} =
+        :erpc.call(server, ProviderRegistry, :register_with_reporter, [
+          ProviderRegistry,
+          [
+            id: text_provider,
+            source: :config,
+            module: Minga.Test.ScriptedProvider,
+            display_name: "Remote Text Only",
+            capabilities: [:streaming]
+          ]
+        ])
+
+      :ok =
+        :erpc.call(server, ProviderRegistry, :report_status, [
+          ProviderRegistry,
+          r2,
+          {:ready, "ok"}
+        ])
+
+      # 1. Queueing images mid-turn on a vision-capable remote server.
+      assert {:ok, %{session_id: record, pid: session, token: token}} =
+               SessionClient.start_session(server,
+                 provider_id: vision_provider,
+                 provider_opts: [
+                   owner: self(),
+                   observe_requests?: true,
+                   scripts: [
+                     [
+                       {:event, %MingaAgent.Event.AgentStart{}},
+                       :wait_for_continue,
+                       {:event, %MingaAgent.Event.TextDelta{delta: "Turn 1 done"}},
+                       {:event, %MingaAgent.Event.AgentEnd{}}
+                     ],
+                     [
+                       {:event, %MingaAgent.Event.AgentStart{}},
+                       {:event, %MingaAgent.Event.TextDelta{delta: "Turn 2 done"}},
+                       {:event, %MingaAgent.Event.AgentEnd{}}
+                     ]
+                   ]
+                 ]
+               )
+
+      assert {:ok, driver, _attached} =
+               SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row)
+
+      Attachment.commit(driver)
+      endpoint = driver.pid
+      assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
+
+      assert :ok = SessionClient.drive(driver, {:prompt, "Hold turn 1"})
+      assert_receive {:scripted_provider_prompt, provider_pid, "Hold turn 1"}
+      assert_receive {:scripted_provider_request, _first_req}
+
+      assert {:ok, {^record, _req_id, _seq} = queue_target} =
+               :erpc.call(server, Session, :queue_target, [session, record])
+
+      marker = DraftImages.marker(1)
+      queued_text = "Next inspect " <> marker
+      draft = %DraftSnapshot{text: queued_text, cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+      assert {:ok, 1, {:images, [{1, img}]}} =
+               SessionClient.drive(
+                 driver,
+                 {:composer,
+                  {:attach_images, 0, draft,
+                   [
+                     %{
+                       object_id: 1,
+                       number: 1,
+                       name: "queued.png",
+                       media_type: "image/png",
+                       bytes: @png_bytes
+                     }
+                   ]}}
+               )
+
+      q_token = String.duplicate("q", 24)
+
+      assert {:ok, _receipt} =
+               SessionClient.drive(
+                 driver,
+                 {:composer,
+                  {:queue, queue_target, :follow_up, {1, q_token, [], queued_text}, queued_text}}
+               )
+
+      assert {:ok, %{pending: [%QueuedInputSummary{images: [q_img]}]}} =
+               SessionClient.drive(driver, {:composer, :read_queue_contents})
+
+      assert q_img.sha256 == img.sha256
+      assert q_img.media_type == "image/png"
+      assert q_img.reference == img.reference
+      assert q_img.available? == true
+
+      # Drain turn 1 and confirm the queued message delivers the image ContentPart to the model.
+      :ok = Minga.Test.ScriptedProvider.continue(provider_pid)
+      assert_receive {:scripted_provider_request, queued_req}
+
+      assert [
+               _,
+               _,
+               %{
+                 content: [
+                   %ContentPart{type: :text, text: "Next inspect [Image 1]"},
+                   %ContentPart{type: :image, data: @png_bytes, media_type: "image/png"}
+                 ]
+               }
+             ] = queued_req.messages
+
+      assert_receive {:remote_agent_event, ^endpoint, ^session, :turn_completed}
+      assert :erpc.call(server, Call, :state, [session]).event_log_failure == nil
+
+      # 2. Text-only remote model refuses both submit and queue with {:images_unsupported, 1}.
+      assert {:ok, %{session_id: text_rec, pid: text_session, token: text_token}} =
+               SessionClient.start_session(server,
+                 provider_id: text_provider,
+                 provider_opts: [
+                   owner: self(),
+                   observe_requests?: true,
+                   scripts: [
+                     [
+                       {:event, %MingaAgent.Event.AgentStart{}},
+                       :wait_for_continue,
+                       {:event, %MingaAgent.Event.TextDelta{delta: "Done"}},
+                       {:event, %MingaAgent.Event.AgentEnd{}}
+                     ]
+                   ]
+                 ]
+               )
+
+      assert {:ok, text_driver, _attached} =
+               SessionClient.attach_editor(
+                 self(),
+                 text_rec,
+                 text_session,
+                 text_token,
+                 0,
+                 nil,
+                 nil,
+                 row
+               )
+
+      Attachment.commit(text_driver)
+      text_endpoint = text_driver.pid
+      assert_receive {:remote_agent_authority_ready, ^text_endpoint, ^text_session}
+
+      text_draft = %DraftSnapshot{
+        text: queued_text,
+        cursor: {0, 0},
+        paste_blocks: [],
+        attachments: []
+      }
+
+      assert {:ok, 1, {:images, [{1, _text_img}]}} =
+               SessionClient.drive(
+                 text_driver,
+                 {:composer,
+                  {:attach_images, 0, text_draft,
+                   [
+                     %{
+                       object_id: 1,
+                       number: 1,
+                       name: "refused.png",
+                       media_type: "image/png",
+                       bytes: @png_bytes
+                     }
+                   ]}}
+               )
+
+      %{connection: text_conn} = Session.editor_snapshot(text_session)
+      text_buf = start_supervised!({Buffer, content: queued_text}, id: {:text_only_buf, text_rec})
+      text_marker = Buffer.inspection_marker(text_buf)
+      tasks = start_supervised!(Task.Supervisor, id: {:text_only_tasks, text_rec})
+
+      scheduler =
+        start_supervised!(
+          {EffectScheduler, task_supervisor: tasks},
+          id: {:text_only_sched, text_rec}
+        )
+
+      text_save =
+        DraftSave.loading({text_session, text_rec}, text_buf, make_ref(), text_marker)
+        |> DraftSave.loaded(1, text_marker, text_draft)
+
+      text_ui =
+        UIState.new()
+        |> UIState.attach_prompt_buffer(text_buf)
+        |> UIState.project_connection(text_conn)
+        |> UIState.project_draft_save(text_save)
+
+      text_state =
+        text_rec
+        |> state_with_remote(text_session, text_ui, text_driver)
+        |> Map.put(:effect_scheduler, scheduler)
+        |> Conversations.remember(text_rec)
+        |> Conversations.open_in_split(text_rec)
+
+      # Remote submit refusal:
+      submitting_state =
+        DraftWorkflow.submit_remote(text_state, {text_session, text_rec}, [], queued_text)
+
+      {sub_ref, {:error, {:images_unsupported, 1}} = sub_err} =
+        receive_draft(text_session, text_rec, text_rec)
+
+      refused_submit =
+        DraftWorkflow.handle_result(
+          submitting_state,
+          text_session,
+          text_rec,
+          text_rec,
+          sub_ref,
+          sub_err
+        )
+
+      expected_refusal =
+        "Not sent: this model doesn't accept images (1 attached) · SPC a m to change model"
+
+      assert refused_submit.shell_runtime.state.notice.message == expected_refusal
+      assert Buffer.content(text_buf) == queued_text
+
+      # Start an active turn on the text-only remote session, then try queueing the image draft.
+      assert :ok = SessionClient.drive(text_driver, {:prompt, "Hold text turn"})
+      assert_receive {:scripted_provider_prompt, _text_prov_pid, "Hold text turn"}
+
+      assert {:ok, text_queue_target} =
+               :erpc.call(server, Session, :queue_target, [text_session, text_rec])
+
+      queue_state =
+        MingaEditor.Shell.Traditional.Workflow.install_agent_state(
+          refused_submit,
+          AgentState.project_queue_target(%AgentState{}, text_session, text_queue_target)
+        )
+
+      assert {:saved, queueing_state} =
+               DraftWorkflow.queue(queue_state, :follow_up, queued_text, text_queue_target)
+
+      {q_ref, {:error, {:images_unsupported, 1}} = q_err} =
+        receive_draft(text_session, text_rec, text_rec)
+
+      refused_queue =
+        DraftWorkflow.handle_result(
+          queueing_state,
+          text_session,
+          text_rec,
+          text_rec,
+          q_ref,
+          q_err
+        )
+
+      assert refused_queue.shell_runtime.state.notice.message == expected_refusal
+      assert Buffer.content(text_buf) == queued_text
+    end
+
+    test "brokered image reads power thumbnails and Open image, never dial disconnected hosts, and retry thumbnails after reattach with restored draft images",
+         %{server: server} do
+      alias Minga.Protocol.Opcodes
+      alias Minga.RenderModel.Window, as: RenderWindow
+      alias Minga.RenderModel.Window.InlineObject
+      alias Minga.RenderModel.Window.Row, as: RenderRow
+      alias Minga.RenderModel.Window.Span, as: RenderSpan
+      alias MingaAgent.DraftAttachment
+      alias MingaAgent.DraftImages
+      alias MingaAgent.ImageInput
+      alias MingaAgent.Tool.Output.Reference
+      alias MingaEditor.Agent.ImageOpen
+      alias MingaEditor.Agent.InlineObjects
+      alias MingaEditor.Agent.View.PromptRenderWindow
+      alias MingaEditor.Frontend.Capabilities
+      alias MingaEditor.Frontend.Emit
+      alias MingaEditor.Frontend.Emit.Context
+      alias MingaEditor.Frontend.Manager
+      alias MingaEditor.Renderer.Caches
+
+      register_connected_peer("fixture", server)
+      row = ConnectionManager.connected("fixture")
+
+      assert {:ok, %{session_id: record, pid: session, token: token}} =
+               SessionClient.start_session(server, provider: @stub)
+
+      assert {:ok, driver1, _attached} =
+               SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row)
+
+      Attachment.commit(driver1)
+      endpoint1 = driver1.pid
+      assert_receive {:remote_agent_authority_ready, ^endpoint1, ^session}
+
+      marker = DraftImages.marker(1)
+      draft_text = "Reattach keeps " <> marker
+      draft = %DraftSnapshot{text: draft_text, cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+      assert {:ok, 1, {:images, [{1, image}]}} =
+               SessionClient.drive(
+                 driver1,
+                 {:composer,
+                  {:attach_images, 0, draft,
+                   [
+                     %{
+                       object_id: 1,
+                       number: 1,
+                       name: "reattach.png",
+                       media_type: "image/png",
+                       bytes: @png_bytes
+                     }
+                   ]}}
+               )
+
+      # Verify RemoteAPI.read_image_bytes/4 auth, non-image, and 5 MB cap enforcement across nodes.
+      assert {:ok, @png_bytes} =
+               :erpc.call(server, RemoteAPI, :read_image_bytes, [
+                 record,
+                 token,
+                 session,
+                 image.reference
+               ])
+
+      assert {:error, :unauthorized} =
+               :erpc.call(server, RemoteAPI, :read_image_bytes, [
+                 record,
+                 "bad-token",
+                 session,
+                 image.reference
+               ])
+
+      assert {:error, :stale_target} =
+               :erpc.call(server, RemoteAPI, :read_image_bytes, [
+                 record,
+                 token,
+                 self(),
+                 image.reference
+               ])
+
+      {:ok, remote_store} = :erpc.call(server, Session, :artifact_store, [session])
+
+      {:ok, text_ref, _key} =
+        :erpc.call(server, DraftAttachment, :capture_bytes, [
+          remote_store,
+          "not an image",
+          "text/plain"
+        ])
+
+      assert {:error, :invalid_image_reference} =
+               :erpc.call(server, RemoteAPI, :read_image_bytes, [record, token, session, text_ref])
+
+      %Reference{} = image_ref = image.reference
+      oversized = %Reference{image_ref | bytes: ImageInput.max_bytes() + 1}
+
+      assert {:error, :image_too_large} =
+               :erpc.call(server, RemoteAPI, :read_image_bytes, [
+                 record,
+                 token,
+                 session,
+                 oversized
+               ])
+
+      # Verify brokered ImageOpen.open writes a read-only local cache copy and opens it locally.
+      expected_path = ImageOpen.path(image)
+      _ = File.rm(expected_path)
+      on_exit(fn -> File.rm(expected_path) end)
+
+      Minga.Platform.Stub.notify_open_file(self())
+      assert :ok = ImageOpen.open(session, image, driver1)
+      assert_receive {:platform_open_file, ^expected_path}
+      assert File.read!(expected_path) == @png_bytes
+      assert {:ok, %{access: :read}} = File.stat(expected_path)
+
+      # Detach driver1, disconnect the node, and prove zero implicit dialing on reads and Emit skips doomed fetches.
+      assert :ok = SessionClient.drive(driver1, :detach)
+      assert true == Node.disconnect(server)
+      refute server in Node.list(:connected)
+
+      assert {:error, :destination_changed} =
+               SessionClient.read_image_bytes(session, image.reference, nil)
+
+      assert {:error, "the remote conversation is disconnected"} =
+               ImageOpen.open(session, image, nil)
+
+      refute server in Node.list(:connected)
+
+      # InlineObjects refuses opening on a disconnected remote conversation without dialing.
+      local_buf = start_supervised!({Buffer, content: marker}, id: {:open_disc_buf, record})
+      Buffer.move_to(local_buf, {0, 0})
+      disc_images = DraftImages.new() |> DraftImages.put(1, image)
+
+      disc_ui =
+        UIState.new()
+        |> UIState.attach_prompt_buffer(local_buf)
+        |> UIState.restore_draft_images(disc_images)
+
+      disc_ui =
+        UIState.project_draft_save(disc_ui, %DraftSave{
+          target: {session, record},
+          buffer: local_buf,
+          request: {:ready, 1, nil}
+        })
+
+      disc_state =
+        %EditorState{
+          frontend: %MingaEditor.State.Frontend{
+            port_manager: self(),
+            capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
+            rendering: :disabled
+          },
+          workspace: %MingaEditor.Session.State{agent_ui: disc_ui}
+        }
+        |> Conversations.open(
+          Conversation.new(record, disc_ui)
+          |> Conversation.attach(session)
+          |> Conversation.set_remote_session(
+            RemoteSession.new("fixture", record, :disconnected, 0)
+          )
+        )
+        |> Conversations.remember(record)
+
+      refused_open = InlineObjects.run(disc_state, 1, :open)
+
+      assert refused_open.shell_runtime.state.notice.message ==
+               "Can't open Image 1: the remote conversation is disconnected"
+
+      refute server in Node.list(:connected)
+
+      # Start a real Frontend.Manager and emit while disconnected: Emit skips doomed remote fetches.
+      {manager, fake_port} = start_test_frontend_manager()
+      composer_win_id = PromptRenderWindow.prompt_window_id()
+
+      inline_obj = %InlineObject{
+        start_col: 0,
+        end_col: 10,
+        kind: :image,
+        object_id: 1,
+        label: "[Image 1]",
+        accessibility_label: "Image 1, reattach.png"
+      }
+
+      frame =
+        MingaEditor.RenderPipeline.TestHelpers.build_frame_with_window(
+          MingaEditor.RenderPipeline.TestHelpers.base_state(port_manager: manager),
+          viewport_top: 0
+        )
+
+      frame = %{
+        frame
+        | windows: [
+            %RenderWindow{
+              window_id: 1,
+              content_kind: :buffer,
+              rect: {0, 0, 80, 20},
+              rows: [
+                %RenderRow{
+                  row_id: RenderRow.stable_id(:normal, 0),
+                  row_type: :normal,
+                  buf_line: 0,
+                  text: "buffer",
+                  spans: [
+                    %RenderSpan{start_col: 0, end_col: 6, fg: 0xBBC2CF, bg: 0x282C34, attrs: 0}
+                  ]
+                }
+              ],
+              cursor_row: 0,
+              cursor_col: 0,
+              cursor_shape: :block
+            },
+            %RenderWindow{
+              window_id: composer_win_id,
+              content_kind: :buffer,
+              rect: {0, 20, 80, 4},
+              rows: [],
+              cursor_row: 0,
+              cursor_col: 0,
+              cursor_shape: :beam
+            }
+          ]
+      }
+
+      emit_ctx = fn active_driver, images_table, seq ->
+        base = MingaEditor.RenderPipeline.TestHelpers.base_state(port_manager: manager)
+        %MingaEditor.State.Frontend{} = base_frontend = base.frontend
+
+        base = %{
+          base
+          | frontend: %MingaEditor.State.Frontend{
+              base_frontend
+              | capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+            }
+        }
+
+        ctx = Context.from_editor_state(base)
+
+        frame_intent = %{
+          ctx.intent.frame
+          | port_manager: manager,
+            active_remote_driver: active_driver
+        }
+
+        agent_ui = %{
+          panel: %{draft_images: images_table},
+          draft_save: %DraftSave{
+            target: {session, record},
+            buffer: self(),
+            request: {:ready, 1, nil}
+          }
+        }
+
+        %{
+          ctx
+          | intent: %{ctx.intent | frame: frame_intent},
+            workspace: %{ctx.workspace | agent_ui: agent_ui},
+            prompt: %{window: %{rows: [%{inline_objects: [inline_obj]}]}},
+            frame_seq: seq,
+            gui?: true,
+            acknowledgement_required?: false
+        }
+      end
+
+      op_asset_put = Opcodes.asset_put()
+
+      {caches_disconnected, _font, _admission} =
+        Emit.emit(frame, emit_ctx.(nil, disc_images, 1), nil, %Caches{})
+
+      assert caches_disconnected.last_synced_assets == {[image.sha256], session, nil}
+      send(manager, {fake_port, {:data, <<0x0A, 0::32, 1::32>>}})
+      refute_receive {:port_written, <<^op_asset_put, _::binary>>}, 100
+      refute server in Node.list(:connected)
+
+      # Reconnect and reattach to the SAME surviving remote session pid with a fresh driver.
+      assert true == Node.connect(server)
+      register_connected_peer("fixture", server)
+      row2 = ConnectionManager.connected("fixture")
+
+      assert {:ok, driver2, _attached} =
+               SessionClient.attach_editor(self(), record, session, token, 0, nil, nil, row2)
+
+      Attachment.commit(driver2)
+      endpoint2 = driver2.pid
+      assert_receive {:remote_agent_authority_ready, ^endpoint2, ^session}
+      refute driver2.pid == driver1.pid
+
+      # Restoring the saved draft from the surviving remote session restores draft images.
+      assert {:ok, 1, %DraftSnapshot{text: ^draft_text, images: restored_images} = saved_draft} =
+               SessionClient.drive(driver2, {:composer, :read})
+
+      assert {:ok, restored_img} = DraftImages.fetch(restored_images, 1)
+      assert restored_img.sha256 == image.sha256
+      assert {:ok, restored_ui} = PromptBuffer.restore_draft(UIState.new(), saved_draft)
+      assert {:ok, ^restored_img} = DraftImages.fetch(restored_ui.panel.draft_images, 1)
+
+      # Emit with the new driver retries the thumbnail fetch automatically and delivers asset_put!
+      {caches_reconnected, _font, _admission} =
+        Emit.emit(
+          frame,
+          emit_ctx.(driver2, restored_ui.panel.draft_images, 2),
+          nil,
+          caches_disconnected
+        )
+
+      assert caches_reconnected.last_synced_assets == {[image.sha256], session, driver2.pid}
+      assert_receive {:port_written, <<^op_asset_put, _::binary>> = put_cmd}
+      assert put_cmd =~ image.sha256
+      assert put_cmd =~ @png_bytes
+
+      # Mixed-version v2 peer without read_image_bytes/4 returns :unsupported and a clear open error.
+      strip_remote_api_function(server, :read_image_bytes, 4)
+
+      assert {:error, :unsupported} =
+               SessionClient.read_image_bytes(session, image.reference, driver2)
+
+      assert {:error, "the remote server needs an upgrade to open images"} =
+               ImageOpen.open(session, image, driver2)
+    end
+
+    defp strip_remote_api_function(server, fun_name, arity) do
+      {MingaAgent.RemoteAPI, beam_binary, _beam_path} =
+        :erpc.call(server, :code, :get_object_code, [MingaAgent.RemoteAPI])
+
+      {:ok, {MingaAgent.RemoteAPI, [{:abstract_code, {:raw_abstract_v1, forms}}]}} =
+        :beam_lib.chunks(beam_binary, [:abstract_code])
+
+      legacy_forms =
+        forms
+        |> Enum.reject(fn
+          {:function, _, ^fun_name, ^arity, _} -> true
+          {:attribute, _, :spec, {{^fun_name, ^arity}, _}} -> true
+          _other -> false
+        end)
+        |> Enum.map(fn
+          {:attribute, line, :export, exports} ->
+            {:attribute, line, :export, Enum.reject(exports, &(&1 == {fun_name, arity}))}
+
+          other ->
+            other
+        end)
+
+      {:ok, MingaAgent.RemoteAPI, legacy_binary} =
+        :compile.forms(legacy_forms, [:nowarn_unused_vars])
+
+      assert {:module, MingaAgent.RemoteAPI} =
+               :erpc.call(server, :code, :load_binary, [
+                 MingaAgent.RemoteAPI,
+                 ~c"legacy_remote_api_no_images.ex",
+                 legacy_binary
+               ])
+
+      assert :ok = ConnectionManager.check_remote_api_version(server)
+    end
+
+    defp start_test_frontend_manager do
+      alias Minga.Protocol.Opcodes
+      alias MingaEditor.Frontend.Manager
+
+      test_pid = self()
+
+      opener = fn _spec, _opts ->
+        endpoint = make_ref()
+        send(test_pid, {:fake_port, endpoint})
+        endpoint
+      end
+
+      commander = fn
+        _port, <<0x63, _epoch::32>>, [:nosuspend] ->
+          true
+
+        _port, batch, [:nosuspend] ->
+          send(test_pid, {:port_written, batch})
+          true
+      end
+
+      name = :"remote_img_mgr_#{System.unique_integer([:positive])}"
+
+      pid =
+        start_supervised!(
+          {Manager,
+           name: name,
+           renderer_path: "/nonexistent",
+           port_mode: :connected,
+           conn_epoch: 1,
+           port_opener: opener,
+           port_commander: commander,
+           output_retry_ms: 5},
+          id: name
+        )
+
+      assert_receive {:fake_port, port}
+      capabilities = <<0, 2, 1, 0, 0, 0, 1, 1, 64 * 1024 * 1024::32, 0::32, 0::32>>
+      version = Opcodes.protocol_version()
+      ready = <<0x03, 80::16, 24::16, 2, 20, capabilities::binary, version::16, 0::8, 1::32>>
+      send(pid, {port, {:data, ready}})
+      assert Manager.ready?(pid)
+      assert Call.state(pid).ready
+      {pid, port}
+    end
+  end
 end

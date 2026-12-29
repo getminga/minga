@@ -581,6 +581,95 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
     :ok = Store.close(db)
   end
 
+  test "recording a user message with image attachments persists cleanly without event log failure",
+       %{tmp_dir: tmp_dir} do
+    alias MingaAgent.DraftImages
+    alias MingaAgent.DraftSnapshot
+    alias MingaAgent.SessionStore
+    alias MingaAgent.Tool.Output.Reference
+
+    log_name = unique_name("image-user-msg-log")
+    store_dir = Path.join(tmp_dir, "sessions")
+    File.mkdir_p!(store_dir)
+
+    log_pid =
+      start_supervised!(
+        {EventLog, name: log_name, db_dir: tmp_dir, retention_sweep?: false, health_check: :none}
+      )
+
+    session_id = "image-event-log-#{System.unique_integer([:positive])}"
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "event-log-image-bytes">>
+
+    session =
+      start_supervised!(
+        {Session,
+         session_id: session_id,
+         session_store_dir: store_dir,
+         provider: SteeringProvider,
+         event_log_server: log_name,
+         hooks_enabled?: false,
+         provider_opts: [prompt_observer: self()]}
+      )
+
+    assert :ok = Session.subscribe(session)
+
+    # Enable image support on the test provider so Session resolves and sends the image part.
+    Call.replace_state(session, fn state ->
+      %{state | provider: %{state.provider | capabilities: [:streaming, :images]}}
+    end)
+
+    marker = DraftImages.marker(1)
+    text = "Inspect " <> marker <> " closely"
+    draft = %DraftSnapshot{text: text, cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+    assert {:ok, 1, {:images, [{1, image}]}} =
+             SessionStore.attach_images(
+               session_id,
+               0,
+               draft,
+               [
+                 %{
+                   object_id: 1,
+                   number: 1,
+                   name: "diagram.png",
+                   media_type: "image/png",
+                   bytes: png
+                 }
+               ],
+               store_dir,
+               []
+             )
+
+    assert %Reference{} = image.reference
+    assert :ok = Session.send_prompt(session, text)
+    assert_receive {:steering_provider_prompt, _prompt_text, _request}
+
+    db = open_read_connection!(tmp_dir, log_pid)
+    assert {:ok, events} = EventLog.events_after(db, session_id, 0, 50)
+    :ok = Store.close(db)
+
+    assert Call.state(session).event_log_failure == nil
+    refute_received {:agent_event, ^session, %Failure{}}
+
+    user_event = Enum.find(events, &(&1.event_type == :user_message))
+    assert user_event != nil
+    assert user_event.payload["text"] == "Inspect [Image 1] closely"
+
+    assert [att] = user_event.payload["attachments"]
+    assert att["filename"] == "diagram.png"
+    assert att["label"] == "[Image 1]"
+    assert att["sha256"] == image.sha256
+    assert att["media_type"] == "image/png"
+    assert att["byte_size"] == byte_size(png)
+    assert att["start_byte"] == 8
+    assert att["end_byte"] == 17
+    assert att["available?"] == true
+    assert is_map(att["reference"])
+    assert att["reference"]["sha256"] == image.reference.sha256
+    assert att["reference"]["media_type"] == "image/png"
+    assert att["reference"]["bytes"] == byte_size(png)
+  end
+
   @spec open_read_connection!(String.t(), pid()) :: Store.db()
   defp open_read_connection!(tmp_dir, log_pid) do
     assert :ok = EventLog.await_idle(log_pid)

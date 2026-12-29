@@ -169,6 +169,14 @@ Use `minga detach` to disconnect the local frontend. Detaching only removes the 
 
 Use `minga kill-session ssh://devbox/work/app` to end the session for that server-side working directory. Under the hood this calls the brokered `MingaAgent.RemoteAPI.stop_session/2`, which validates the session token and stops that session on the server.
 
+## Send local images to a remote conversation
+
+When your editor is connected to a headless server registered in `~/.config/minga/servers.exs`, you do not need to copy screenshots or diagrams to the remote host before asking the agent about them. Drag local image files (PNG, JPEG, GIF, or WebP up to 5 MB) onto the remote conversation, drop raw image data from another app such as a browser, or paste local image file paths into the composer.
+
+Minga reads the image bytes on your local machine, uploads them to the remote session's artifact store automatically, and inserts numbered markers such as `[Image 1]` where you placed them. Sending or queueing the message delivers each image to the remote model at its marker.
+
+Thumbnails, hover and `K` previews, sent message history, queued message cards, and **Open image** work across the remote boundary too. When you inspect or open an image, Minga fetches the stored copy back from the server through the token-authorized `MingaAgent.RemoteAPI` broker, caches a read-only local copy for your system image viewer, and never dials a disconnected host implicitly. If the remote conversation disconnects and later reconnects or reattaches, Minga restores saved draft images and automatically retries any thumbnails that could not load while offline. If the remote model does not accept images, Minga keeps your draft in the composer and reports that the model cannot accept images so you can switch models with `SPC a m`.
+
 ## Answer a remote Agent question
 
 If Minga needs a decision before it can continue, the attached editor shows an inline question card in the conversation. A disconnect does not answer it. Reattach as the driver to inspect the same question and choose, type, or decline. If the server restarts before it saves an answer, the recovered conversation records the interruption instead of inventing an answer or asking again automatically.

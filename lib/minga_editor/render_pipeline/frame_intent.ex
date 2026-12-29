@@ -81,6 +81,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     home_git_status_available?: false,
     conversation_title: nil,
     disconnected_chat: nil,
+    active_remote_driver: nil,
     minga_tasks: %{},
     task_titles: %{},
     transcript_source_scope: nil,
@@ -178,6 +179,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
           disconnected_chat: MingaEditor.State.Conversation.RemoteSession.t() | nil,
+          active_remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           minga_tasks: %{String.t() => String.t()},
           task_titles: %{String.t() => String.t()},
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
@@ -361,6 +363,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       home_git_status_available?: home.git_status_available?,
       conversation_title: conversation_title(state),
       disconnected_chat: disconnected_chat(state),
+      active_remote_driver: active_remote_driver(state),
       minga_tasks: minga_tasks(state),
       task_titles: task_titles(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
@@ -596,6 +599,32 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     case Map.get(state.conversations, state.last_conversation) do
       %Conversation{remote_session: %{connection_status: :disconnected} = remote} -> remote
       _ -> nil
+    end
+  end
+
+  @spec active_remote_driver(EditorState.t()) ::
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+  defp active_remote_driver(%EditorState{} = state) do
+    case active_agent_session_pid(state) do
+      pid when is_pid(pid) and node(pid) != node() ->
+        MingaEditor.Remote.SessionClient.driver(state, pid)
+
+      _local_or_none ->
+        nil
+    end
+  end
+
+  @spec active_agent_session_pid(EditorState.t()) :: pid() | nil
+  defp active_agent_session_pid(%EditorState{workspace: %{agent_ui: agent_ui}} = state) do
+    case agent_ui do
+      %{draft_save: %MingaEditor.Agent.DraftSave{target: {pid, _id}}} when is_pid(pid) ->
+        pid
+
+      %{connection: %{target: %{session: pid}}} when is_pid(pid) ->
+        pid
+
+      _other ->
+        MingaEditor.State.Conversations.session(state)
     end
   end
 

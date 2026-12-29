@@ -17,6 +17,7 @@ defmodule MingaAgent.RemoteAPI do
   alias Minga.UserPaths
   alias MingaAgent.Credentials
   alias MingaAgent.EventLog
+  alias MingaAgent.ImageInput
   alias MingaAgent.ModelDiscovery
   alias MingaAgent.OAuth.Flow, as: OAuthFlow
   alias MingaAgent.RemoteAPI.AttachResult
@@ -928,6 +929,29 @@ defmodule MingaAgent.RemoteAPI do
       {:error, _reason} = error -> error
     end
   end
+
+  @doc "Reads stored image bytes for an authorized exact session outside its GenServer mailbox."
+  @spec read_image_bytes(String.t(), String.t(), pid(), Reference.t()) ::
+          {:ok, binary()} | {:error, term()}
+  def read_image_bytes(session_id, token, expected_pid, reference)
+      when is_binary(session_id) and is_binary(token) and is_pid(expected_pid) do
+    with_authorized_exact_session(session_id, token, expected_pid, fn pid ->
+      with :ok <- validate_image_reference(reference) do
+        Session.read_image_bytes(pid, reference)
+      end
+    end)
+  end
+
+  @spec validate_image_reference(term()) ::
+          :ok | {:error, :invalid_image_reference | :image_too_large}
+  defp validate_image_reference(%Reference{media_type: "image/" <> _, bytes: bytes})
+       when is_integer(bytes) and bytes > 0 do
+    if bytes <= ImageInput.max_bytes(),
+      do: :ok,
+      else: {:error, :image_too_large}
+  end
+
+  defp validate_image_reference(_other), do: {:error, :invalid_image_reference}
 
   @doc "Authorizes a broker call with the per-session token."
   @spec authorize(String.t(), String.t()) :: :ok | {:error, :unauthorized | :not_found}

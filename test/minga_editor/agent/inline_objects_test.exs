@@ -113,7 +113,7 @@ defmodule MingaEditor.Agent.InlineObjectsTest do
   end
 
   test "g. act menu on a composer marker offers Open image and Remove image" do
-    {state, _buffer} = state_with_marker(frontend: :gui)
+    {state, _buffer} = state_with_marker(frontend: :gui, port_manager: self())
     updated = ActMenuWorkflow.open(state)
     menu = updated.shell_runtime.state.act_menu
     assert menu != nil
@@ -156,7 +156,7 @@ defmodule MingaEditor.Agent.InlineObjectsTest do
       available?: false
     }
 
-    {state, _buffer} = state_with_marker(frontend: :gui)
+    {state, _buffer} = state_with_marker(frontend: :gui, port_manager: self())
 
     projection =
       Minga.Test.TranscriptFixture.projection([{:user, "[Image 1]", [att]}],
@@ -168,6 +168,58 @@ defmodule MingaEditor.Agent.InlineObjectsTest do
 
     assert updated.shell_runtime.state.notice.message ==
              "Can't open Image 1: its stored copy is no longer available"
+  end
+
+  test "ImageOpen.remote_read_error/1 explains upgrade, timeout, disconnect, and unreachable errors" do
+    alias MingaEditor.Agent.ImageOpen
+
+    assert ImageOpen.remote_read_error(:unsupported) ==
+             "the remote server needs an upgrade to open images"
+
+    assert ImageOpen.remote_read_error({:remote_unavailable, :timeout}) ==
+             "reading the image from the remote server timed out"
+
+    assert ImageOpen.remote_read_error({:remote_unavailable, :noconnection}) ==
+             "the remote server is unreachable"
+
+    assert ImageOpen.remote_read_error(:destination_changed) ==
+             "the remote conversation is disconnected"
+
+    assert ImageOpen.remote_read_error(:not_driver) ==
+             "the remote conversation is disconnected"
+
+    assert ImageOpen.remote_read_error(:not_found) == "its conversation is not running"
+    assert ImageOpen.remote_read_error(:stale_target) == "its conversation is not running"
+
+    assert ImageOpen.remote_read_error(:unauthorized) ==
+             "access to the remote conversation was denied"
+
+    assert ImageOpen.remote_read_error(:unknown_error) == "its stored copy could not be read"
+  end
+
+  test "opening an image on a disconnected remote conversation refuses without spawning a read" do
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.State.Conversation.RemoteSession
+
+    {state, _buffer} = state_with_marker(frontend: :gui, port_manager: self())
+    id = "disconnected-remote-open"
+
+    entry =
+      id
+      |> Conversation.new(state.workspace.agent_ui)
+      |> Conversation.set_remote_session(RemoteSession.new("devbox", id, :disconnected, 0))
+
+    state =
+      state
+      |> Conversations.open(entry)
+      |> Conversations.remember(id)
+
+    refused = InlineObjects.run(state, 1, :open)
+
+    assert refused.shell_runtime.state.notice.message ==
+             "Can't open Image 1: the remote conversation is disconnected"
+
+    refute_received {:composer_image_opened, _, _}
   end
 
   defmodule ManagerSpy do

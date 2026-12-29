@@ -703,4 +703,179 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
     ui = if text == "", do: ui, else: PromptBuffer.set_prompt_text(ui, text)
     Conversations.open(state, Conversation.new(id, ui) |> Conversation.attach(session))
   end
+
+  test "remote submit and queue report specific image-unsupported refusal while keeping the draft" do
+    id = "remote-images-unsupported"
+    session = self()
+    buffer = start_supervised!({Buffer, content: "check image"}, id: {:draft, id})
+    marker = Buffer.inspection_marker(buffer)
+    submit_ref = make_ref()
+
+    submitting = %DraftSave{
+      target: {session, id},
+      buffer: buffer,
+      request: {:submitting, submit_ref, 1, marker, marker, String.duplicate("s", 24)}
+    }
+
+    ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(buffer)
+      |> UIState.project_draft_save(submitting)
+
+    state =
+      %State{workspace: %Workspace{agent_ui: ui}, frontend: %State.Frontend{rendering: :disabled}}
+      |> Conversations.open(Conversation.new(id, ui) |> Conversation.attach(session))
+      |> Conversations.remember(id)
+
+    after_submit =
+      DraftWorkflow.handle_result(
+        state,
+        session,
+        id,
+        id,
+        submit_ref,
+        {:error, {:images_unsupported, 2}}
+      )
+
+    assert after_submit.shell_runtime.state.notice.message ==
+             "Not sent: this model doesn't accept images (2 attached) · SPC a m to change model"
+
+    assert %DraftSave{request: {:ready, 1, ^marker}} = after_submit.workspace.agent_ui.draft_save
+    assert Buffer.content(buffer) == "check image"
+
+    queue_ref = make_ref()
+
+    queueing = %DraftSave{
+      target: {session, id},
+      buffer: buffer,
+      request:
+        {:queueing, queue_ref, 1, marker, marker,
+         {1, String.duplicate("q", 24), :follow_up, "req-1"}},
+      queued_raw: "check image"
+    }
+
+    ui_queue = UIState.project_draft_save(after_submit.workspace.agent_ui, queueing)
+
+    state_queue =
+      after_submit
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui_queue)
+
+    after_queue =
+      DraftWorkflow.handle_result(
+        state_queue,
+        session,
+        id,
+        id,
+        queue_ref,
+        {:error, {:images_unsupported, 1}}
+      )
+
+    assert after_queue.shell_runtime.state.notice.message ==
+             "Not sent: this model doesn't accept images (1 attached) · SPC a m to change model"
+
+    assert %DraftSave{request: {:ready, 1, ^marker}} = after_queue.workspace.agent_ui.draft_save
+    assert Buffer.content(buffer) == "check image"
+  end
+
+  test "disconnected remote conversation refuses drops with disconnected notice and flushes held attaches once" do
+    alias Minga.Protocol.Opcodes
+    alias MingaEditor.Agent.ImageAttach
+    alias MingaEditor.Frontend.Capabilities
+    alias MingaEditor.State.Conversation.RemoteSession
+
+    id = "remote-disconnected-drop"
+    buffer = start_supervised!({Buffer, content: ""}, id: {:draft, id})
+    :ok = Buffer.set_local_mark_at(buffer, "drop-1", {0, 0})
+    :ok = Buffer.set_local_mark_at(buffer, "drop-2", {0, 0})
+
+    frontend_port =
+      start_supervised!(
+        {Minga.Test.RecordingFrontend, owner: self()},
+        id: {:recording_frontend, id}
+      )
+
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "bytes">>
+
+    image = %{
+      path: "/local/shot.png",
+      bytes: png,
+      media_type: "image/png",
+      byte_size: byte_size(png),
+      sha256: :crypto.hash(:sha256, png) |> Base.encode16(case: :lower)
+    }
+
+    disconnected_attempt = %{
+      owner: id,
+      buffer: buffer,
+      mark: "drop-1",
+      text: "",
+      paths: [image.path],
+      mode: :insert,
+      drop: %{id: 77, skipped: [], source: :files}
+    }
+
+    ui = UIState.new() |> UIState.attach_prompt_buffer(buffer)
+    disconnected_remote = RemoteSession.new("devbox", id, :disconnected, 0)
+
+    state =
+      %State{
+        workspace: %Workspace{agent_ui: ui},
+        frontend: %State.Frontend{
+          port_manager: frontend_port,
+          capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
+          rendering: :disabled
+        }
+      }
+      |> Conversations.open(
+        Conversation.new(id, ui)
+        |> Conversation.set_remote_session(disconnected_remote)
+      )
+      |> Conversations.remember(id)
+
+    refused = DraftWorkflow.attach_images(state, id, [image], disconnected_attempt)
+
+    expected_notice =
+      "Not attached: shot.png, because the remote conversation is disconnected. Reconnect and try again"
+
+    assert refused.shell_runtime.state.notice.message == expected_notice
+    assert Buffer.local_mark(buffer, "drop-1") == :unset
+
+    op_drop_result = Opcodes.gui_drop_result()
+    assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = cmd]}
+    assert cmd =~ expected_notice
+
+    # Flushing a held image attach on disconnect clears held_image_attaches and answers its drop once.
+    held_attempt = %{
+      disconnected_attempt
+      | mark: "drop-2",
+        drop: %{id: 88, skipped: [], source: :files}
+    }
+
+    ui_with_held = UIState.hold_image_attach(ui, ImageAttach.held(held_attempt, [image]))
+
+    held_state =
+      refused
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui_with_held)
+
+    # Confirm Editor crash status redaction strips raw image bytes held on remote conversations.
+    redacted_status =
+      MingaEditor.format_status(%{state: held_state, message: :tick, reason: :boom})
+
+    assert redacted_status.state == :redacted
+    refute inspect(redacted_status) =~ "bytes"
+
+    flushed = DraftWorkflow.flush_held_image_attaches(held_state, id, :disconnected)
+    assert flushed.workspace.agent_ui.panel.held_image_attaches == []
+    assert {:ok, conv} = Conversations.fetch(flushed, id)
+    assert conv.ui.panel.held_image_attaches == []
+    assert Buffer.local_mark(buffer, "drop-2") == :unset
+    assert flushed.shell_runtime.state.notice.message == expected_notice
+
+    assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = cmd2]}
+    assert cmd2 =~ expected_notice
+
+    # Flushing a second time is a no-op so no drop is ever answered twice.
+    _again = DraftWorkflow.flush_held_image_attaches(flushed, id, :disconnected)
+    refute_receive {:frontend_commands, ^frontend_port, _}, 50
+  end
 end

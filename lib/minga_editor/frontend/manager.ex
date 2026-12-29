@@ -118,16 +118,42 @@ defmodule MingaEditor.Frontend.Manager do
 
   @doc "Reconciles live session image assets without blocking Manager or Editor on ArtifactStore reads."
   @spec sync_session_assets(
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil
+        ) :: :ok
+  def sync_session_assets(images, session),
+    do: sync_session_assets(__MODULE__, images, session, nil)
+
+  @doc "Reconciles live session image assets without blocking Manager or Editor on ArtifactStore reads."
+  @spec sync_session_assets(
           GenServer.server() | nil,
           [%{sha256: String.t(), media_type: String.t(), reference: term()}],
           pid() | nil
         ) :: :ok
-  def sync_session_assets(server \\ __MODULE__, images, session)
-  def sync_session_assets(nil, _images, _session), do: :ok
+  def sync_session_assets(server, images, session),
+    do: sync_session_assets(server, images, session, nil)
 
-  def sync_session_assets(server, images, session) when is_list(images) do
-    GenServer.cast(server, {:sync_session_assets, images, session})
+  @doc "Reconciles live session image assets with an optional remote driver without blocking Manager or Editor."
+  @spec sync_session_assets(
+          GenServer.server() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil,
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: :ok
+  def sync_session_assets(nil, _images, _session, _driver), do: :ok
+
+  def sync_session_assets(server, images, session, driver) when is_list(images) do
+    GenServer.cast(server, {:sync_session_assets, images, session, driver})
   end
+
+  @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically."
+  @spec sync_inline_object_assets(
+          binary() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil
+        ) :: :accepted | :retained | :unwritable
+  def sync_inline_object_assets(cmd, images, session),
+    do: sync_inline_object_assets(__MODULE__, cmd, images, session, nil)
 
   @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically."
   @spec sync_inline_object_assets(
@@ -136,12 +162,26 @@ defmodule MingaEditor.Frontend.Manager do
           [%{sha256: String.t(), media_type: String.t(), reference: term()}],
           pid() | nil
         ) :: :accepted | :retained | :unwritable
-  def sync_inline_object_assets(server \\ __MODULE__, cmd, images, session)
-  def sync_inline_object_assets(nil, _cmd, _images, _session), do: :unwritable
+  def sync_inline_object_assets(server, cmd, images, session),
+    do: sync_inline_object_assets(server, cmd, images, session, nil)
 
-  def sync_inline_object_assets(server, cmd, images, session)
+  @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically with an optional remote driver."
+  @spec sync_inline_object_assets(
+          GenServer.server() | nil,
+          binary() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil,
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: :accepted | :retained | :unwritable
+  def sync_inline_object_assets(nil, _cmd, _images, _session, _driver), do: :unwritable
+
+  def sync_inline_object_assets(server, cmd, images, session, driver)
       when (is_nil(cmd) or is_binary(cmd)) and is_list(images) do
-    GenServer.call(server, {:sync_inline_object_assets, cmd, images, session}, :infinity)
+    GenServer.call(
+      server,
+      {:sync_inline_object_assets, cmd, images, session, driver},
+      :infinity
+    )
   end
 
   @doc "Attempts one lifecycle command without retaining it after rejection."
@@ -338,13 +378,17 @@ defmodule MingaEditor.Frontend.Manager do
     {:reply, admission, state}
   end
 
-  def handle_call({:sync_inline_object_assets, cmd, images, session}, _from, state) do
+  def handle_call({:sync_inline_object_assets, cmd, images, session}, from, state) do
+    handle_call({:sync_inline_object_assets, cmd, images, session, nil}, from, state)
+  end
+
+  def handle_call({:sync_inline_object_assets, cmd, images, session, driver}, _from, state) do
     case admit_inline_object_binding(state, cmd) do
       {:unwritable, next_state} ->
         {:reply, :unwritable, next_state}
 
       {admission, next_state} ->
-        {:reply, admission, reconcile_session_assets(next_state, images, session)}
+        {:reply, admission, reconcile_session_assets(next_state, images, session, driver)}
     end
   end
 
@@ -453,7 +497,11 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   def handle_cast({:sync_session_assets, images, session}, state) do
-    {:noreply, reconcile_session_assets(state, images, session)}
+    {:noreply, reconcile_session_assets(state, images, session, nil)}
+  end
+
+  def handle_cast({:sync_session_assets, images, session, driver}, state) do
+    {:noreply, reconcile_session_assets(state, images, session, driver)}
   end
 
   @impl true
@@ -583,8 +631,13 @@ defmodule MingaEditor.Frontend.Manager do
     end
   end
 
-  @spec reconcile_session_assets(state(), [map()], pid() | nil) :: state()
-  defp reconcile_session_assets(state, images, session) do
+  @spec reconcile_session_assets(
+          state(),
+          [map()],
+          pid() | nil,
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: state()
+  defp reconcile_session_assets(state, images, session, driver) do
     by_sha = Map.new(images, fn img -> {img.sha256, img} end)
     referenced = by_sha |> Map.keys() |> MapSet.new()
 
@@ -608,7 +661,7 @@ defmodule MingaEditor.Frontend.Manager do
     Enum.reduce(missing, state, fn sha256, acc ->
       case {session, Map.get(by_sha, sha256)} do
         {pid, %{media_type: media_type, reference: reference}} when is_pid(pid) ->
-          start_asset_reader(manager, pid, sha256, media_type, reference)
+          start_asset_reader(manager, pid, sha256, media_type, reference, driver)
           acc
 
         _unavailable ->
@@ -642,9 +695,18 @@ defmodule MingaEditor.Frontend.Manager do
     end
   end
 
-  @spec start_asset_reader(pid(), pid(), String.t(), String.t(), term()) :: :ok
-  defp start_asset_reader(manager, session, sha256, media_type, reference) do
-    reader = fn -> send(manager, read_asset_bytes(session, sha256, media_type, reference)) end
+  @spec start_asset_reader(
+          pid(),
+          pid(),
+          String.t(),
+          String.t(),
+          term(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: :ok
+  defp start_asset_reader(manager, session, sha256, media_type, reference, driver) do
+    reader = fn ->
+      send(manager, read_asset_bytes(session, sha256, media_type, reference, driver))
+    end
 
     case Process.whereis(Minga.Eval.TaskSupervisor) do
       nil ->
@@ -664,8 +726,24 @@ defmodule MingaEditor.Frontend.Manager do
       :ok
   end
 
-  @spec read_asset_bytes(pid(), String.t(), String.t(), term()) :: tuple()
-  defp read_asset_bytes(session, sha256, media_type, reference) do
+  @spec read_asset_bytes(
+          pid(),
+          String.t(),
+          String.t(),
+          term(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: tuple()
+  defp read_asset_bytes(session, sha256, media_type, reference, driver)
+       when node(session) != node() do
+    case MingaEditor.Remote.SessionClient.read_image_bytes(session, reference, driver) do
+      {:ok, bytes} -> {:asset_bytes_loaded, sha256, media_type, bytes}
+      _error -> {:asset_bytes_failed, sha256}
+    end
+  catch
+    :exit, _reason -> {:asset_bytes_failed, sha256}
+  end
+
+  defp read_asset_bytes(session, sha256, media_type, reference, _driver) do
     # minga:allow-blocking — runs in an async asset-reader task, never on Editor or Manager
     with {:ok, store} <- MingaAgent.Session.artifact_store(session),
          {:ok, bytes} <- MingaAgent.DraftAttachment.read_bytes(store, reference) do

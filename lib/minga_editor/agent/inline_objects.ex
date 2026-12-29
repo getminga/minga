@@ -316,12 +316,32 @@ defmodule MingaEditor.Agent.InlineObjects do
         cannot_open(state, identifier, "the editor core runs on another machine")
 
       session = active_session(state) ->
-        open_off_editor(state, session, identifier, image)
-        state
+        open_for_session(state, session, identifier, image)
+
+      MingaEditor.State.Conversations.disconnected?(state, state.last_conversation) ->
+        cannot_open(state, identifier, "the remote conversation is disconnected")
 
       true ->
         cannot_open(state, identifier, "its conversation is not running")
     end
+  end
+
+  @spec open_for_session(State.t(), pid(), pos_integer() | String.t(), ImageOpen.openable()) ::
+          State.t()
+  defp open_for_session(state, session, identifier, image) when node(session) != node() do
+    case MingaEditor.Remote.SessionClient.driver(state, session) do
+      %MingaEditor.Remote.SessionClient.Attachment{} = driver ->
+        open_off_editor(state, session, driver, identifier, image)
+        state
+
+      nil ->
+        cannot_open(state, identifier, "the remote conversation is disconnected")
+    end
+  end
+
+  defp open_for_session(state, session, identifier, image) do
+    open_off_editor(state, session, nil, identifier, image)
+    state
   end
 
   @spec active_session(State.t()) :: pid() | nil
@@ -335,13 +355,19 @@ defmodule MingaEditor.Agent.InlineObjects do
 
   defp active_session(_state), do: nil
 
-  @spec open_off_editor(State.t(), pid(), pos_integer() | String.t(), ImageOpen.openable()) :: :ok
-  defp open_off_editor(%State{effect_scheduler: scheduler}, session, identifier, image)
+  @spec open_off_editor(
+          State.t(),
+          pid(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil,
+          pos_integer() | String.t(),
+          ImageOpen.openable()
+        ) :: :ok
+  defp open_off_editor(%State{effect_scheduler: scheduler}, session, driver, identifier, image)
        when scheduler != nil do
     editor = self()
 
     open = fn ->
-      send(editor, {:composer_image_opened, identifier, open_image(session, image)})
+      send(editor, {:composer_image_opened, identifier, open_image(session, image, driver)})
     end
 
     case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), open) do
@@ -355,14 +381,18 @@ defmodule MingaEditor.Agent.InlineObjects do
   end
 
   # Bare test editors have no scheduler; the open happens here.
-  defp open_off_editor(%State{}, session, identifier, image) do
-    send(self(), {:composer_image_opened, identifier, open_image(session, image)})
+  defp open_off_editor(%State{}, session, driver, identifier, image) do
+    send(self(), {:composer_image_opened, identifier, open_image(session, image, driver)})
     :ok
   end
 
-  @spec open_image(pid(), ImageOpen.openable()) :: :ok | {:error, String.t()}
-  defp open_image(session, image) do
-    ImageOpen.open(session, image)
+  @spec open_image(
+          pid(),
+          ImageOpen.openable(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil
+        ) :: :ok | {:error, String.t()}
+  defp open_image(session, image, driver) do
+    ImageOpen.open(session, image, driver)
   rescue
     _error -> {:error, "it could not be opened"}
   end

@@ -61,7 +61,7 @@ defmodule MingaEditor.Agent.ImageAttach do
         }
 
   @typedoc "Why the session did not store images."
-  @type not_attached_reason :: :not_saved | :private | :not_ready | :exhausted
+  @type not_attached_reason :: :not_saved | :private | :not_ready | :exhausted | :disconnected
 
   @typedoc "How an attach the session answered ended, with the drop it answers, if any."
   @type outcome ::
@@ -687,4 +687,7 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   defp not_attached_reason(:not_ready),
     do: "the composer is not ready to save attachments. Try again in a moment"
+
+  defp not_attached_reason(:disconnected),
+    do: "the remote conversation is disconnected. Reconnect and try again"
 end

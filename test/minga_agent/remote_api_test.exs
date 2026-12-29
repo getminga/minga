@@ -744,4 +744,51 @@ defmodule MingaAgent.RemoteAPITest do
                gtk_present?: false
              )
   end
+
+  test "read_image_bytes/4 enforces exact session authorization, image media type, and 5 MB cap",
+       %{tmp_dir: dir} do
+    alias MingaAgent.DraftAttachment
+    alias MingaAgent.ImageInput
+    alias MingaAgent.Tool.Output.Reference
+
+    assert RemoteAPI.remote_api_version() == 2
+
+    assert {:ok, %SessionInfo{session_id: id, pid: pid, token: token}} =
+             RemoteAPI.start_session(provider: Minga.Test.StubProvider, session_store_dir: dir)
+
+    on_exit(fn -> SessionManager.stop_session(id) end)
+
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "brokered-image-bytes">>
+    assert {:ok, store} = Session.artifact_store(pid)
+
+    assert {:ok, %Reference{} = image_ref, _key} =
+             DraftAttachment.capture_bytes(store, png, "image/png")
+
+    assert {:ok, text_ref, _key} =
+             DraftAttachment.capture_bytes(store, "plain text", "text/plain")
+
+    assert {:ok, ^png} = RemoteAPI.read_image_bytes(id, token, pid, image_ref)
+    assert {:error, :unauthorized} = RemoteAPI.read_image_bytes(id, "wrong-token", pid, image_ref)
+
+    assert {:error, :not_found} =
+             RemoteAPI.read_image_bytes("missing-session", token, pid, image_ref)
+
+    assert {:error, :stale_target} = RemoteAPI.read_image_bytes(id, token, self(), image_ref)
+
+    assert {:error, :invalid_image_reference} =
+             RemoteAPI.read_image_bytes(id, token, pid, text_ref)
+
+    assert {:error, :invalid_image_reference} =
+             RemoteAPI.read_image_bytes(id, token, pid, :not_a_reference)
+
+    zero_ref = %Reference{image_ref | bytes: 0}
+
+    assert {:error, :invalid_image_reference} =
+             RemoteAPI.read_image_bytes(id, token, pid, zero_ref)
+
+    oversized_ref = %Reference{image_ref | bytes: ImageInput.max_bytes() + 1}
+
+    assert {:error, :image_too_large} =
+             RemoteAPI.read_image_bytes(id, token, pid, oversized_ref)
+  end
 end

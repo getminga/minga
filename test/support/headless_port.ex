@@ -521,9 +521,13 @@ defmodule Minga.Test.HeadlessPort do
     {:reply, :accepted, apply_commands(state, commands)}
   end
 
-  def handle_call({:sync_inline_object_assets, cmd, images, session}, _from, state) do
+  def handle_call({:sync_inline_object_assets, cmd, images, session}, from, state) do
+    handle_call({:sync_inline_object_assets, cmd, images, session, nil}, from, state)
+  end
+
+  def handle_call({:sync_inline_object_assets, cmd, images, session, driver}, _from, state) do
     next_state = if is_binary(cmd), do: apply_commands(state, [cmd]), else: state
-    next_state = maybe_record_session_assets(next_state, images, session)
+    next_state = maybe_record_session_assets(next_state, images, session, driver)
     {:reply, :accepted, next_state}
   end
 
@@ -541,24 +545,30 @@ defmodule Minga.Test.HeadlessPort do
   def handle_cast({:sync_session_assets, _images, _session}, state),
     do: {:noreply, state}
 
-  @spec maybe_record_session_assets(State.t(), [map()], pid() | nil) :: State.t()
-  defp maybe_record_session_assets(%State{packets: packets} = state, images, session)
+  def handle_cast({:sync_session_assets, _images, _session, _driver}, state),
+    do: {:noreply, state}
+
+  @spec maybe_record_session_assets(State.t(), [map()], pid() | nil, term()) :: State.t()
+  defp maybe_record_session_assets(%State{packets: packets} = state, images, session, driver)
        when packets != nil and is_pid(session) and images != [] do
-    Enum.reduce(images, state, fn image, acc -> record_one_session_asset(acc, image, session) end)
+    Enum.reduce(images, state, fn image, acc ->
+      record_one_session_asset(acc, image, session, driver)
+    end)
   end
 
-  defp maybe_record_session_assets(state, _images, _session), do: state
+  defp maybe_record_session_assets(state, _images, _session, _driver), do: state
 
-  @spec record_one_session_asset(State.t(), map(), pid()) :: State.t()
+  @spec record_one_session_asset(State.t(), map(), pid(), term()) :: State.t()
   defp record_one_session_asset(
          state,
          %{sha256: sha, media_type: media_type, reference: ref},
-         session
+         session,
+         driver
        ) do
     if MapSet.member?(state.sent_assets, sha) do
       state
     else
-      case read_session_asset_bytes(session, ref) do
+      case read_session_asset_bytes(session, ref, driver) do
         {:ok, bytes} ->
           commands =
             MingaEditor.Frontend.AssetChannel.chunk_asset(sha, media_type, bytes)
@@ -582,8 +592,17 @@ defmodule Minga.Test.HeadlessPort do
     end
   end
 
-  @spec read_session_asset_bytes(pid(), term()) :: {:ok, binary()} | :error
-  defp read_session_asset_bytes(session, ref) do
+  @spec read_session_asset_bytes(pid(), term(), term()) :: {:ok, binary()} | :error
+  defp read_session_asset_bytes(session, ref, driver) when node(session) != node() do
+    case MingaEditor.Remote.SessionClient.read_image_bytes(session, ref, driver) do
+      {:ok, bytes} -> {:ok, bytes}
+      _error -> :error
+    end
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp read_session_asset_bytes(session, ref, _driver) do
     with {:ok, store} <- MingaAgent.Session.artifact_store(session),
          {:ok, bytes} <- MingaAgent.DraftAttachment.read_bytes(store, ref) do
       {:ok, bytes}

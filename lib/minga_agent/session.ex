@@ -385,6 +385,17 @@ defmodule MingaAgent.Session do
   @spec artifact_store(GenServer.server()) :: {:ok, GenServer.server()} | {:error, term()}
   def artifact_store(session), do: GenServer.call(session, :artifact_store)
 
+  @doc "Reads stored image bytes for this session outside the Session GenServer mailbox."
+  @spec read_image_bytes(GenServer.server(), Reference.t()) ::
+          {:ok, binary()} | {:error, term()}
+  def read_image_bytes(session, %Reference{} = reference) do
+    with {:ok, store} <- artifact_store(session) do
+      DraftAttachment.read_bytes(store, reference)
+    end
+  catch
+    :exit, reason -> {:error, {:session_unavailable, reason}}
+  end
+
   @doc """
   Sends a user prompt to the agent.
 
@@ -890,8 +901,18 @@ defmodule MingaAgent.Session do
   def remote_composer(session, record_id, {driver, receipt} = authority, operation)
       when is_pid(session) and node(session) == node() and is_binary(record_id) and
              is_pid(driver) and is_binary(receipt) do
-    GenServer.call(session, {:remote_composer, record_id, authority, operation})
+    GenServer.call(
+      session,
+      {:remote_composer, record_id, authority, operation},
+      remote_composer_timeout(operation)
+    )
   end
+
+  @spec remote_composer_timeout(remote_composer_operation()) :: pos_integer()
+  defp remote_composer_timeout({:attach_images, _, _, _}), do: 30_000
+  defp remote_composer_timeout({:submit, _, _, _, _}), do: 15_000
+  defp remote_composer_timeout({:queue, _, _, _, _}), do: 15_000
+  defp remote_composer_timeout(_operation), do: 5_000
 
   @type composer_draft_correlation :: reference() | {String.t() | non_neg_integer(), reference()}
 
@@ -15489,12 +15510,82 @@ defmodule MingaAgent.Session do
   end
 
   defp record_user_message_event(state, {:user, text, attachments}) do
-    record_critical_event(state, :user_message, %{text: text, attachments: attachments})
+    record_critical_event(state, :user_message, %{
+      text: text,
+      attachments: Enum.map(attachments, &serialize_event_attachment/1)
+    })
+
     state
   end
 
   defp record_user_message_event(state, {:user, text, attachments, :sent_now}),
     do: record_user_message_event(state, {:user, text, attachments})
+
+  @spec serialize_event_attachment(Message.image_attachment() | term()) :: map()
+  defp serialize_event_attachment(attachment) when is_map(attachment) do
+    Enum.reduce(attachment, %{}, fn
+      {:reference, %Reference{} = reference}, acc ->
+        Map.put(acc, "reference", OutputCodec.encode_reference(reference))
+
+      {"reference", %Reference{} = reference}, acc ->
+        Map.put(acc, "reference", OutputCodec.encode_reference(reference))
+
+      {key, value}, acc when is_atom(key) or is_binary(key) ->
+        case json_safe_event_value(value) do
+          {:ok, encoded} -> Map.put(acc, to_string(key), encoded)
+          :drop -> acc
+        end
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp serialize_event_attachment(_other), do: %{}
+
+  @spec json_safe_event_value(term()) :: {:ok, term()} | :drop
+  defp json_safe_event_value(value) when is_binary(value) do
+    if String.valid?(value), do: {:ok, value}, else: :drop
+  end
+
+  defp json_safe_event_value(value)
+       when is_integer(value) or is_float(value) or is_boolean(value) or is_nil(value),
+       do: {:ok, value}
+
+  defp json_safe_event_value(value) when is_atom(value), do: {:ok, Atom.to_string(value)}
+
+  defp json_safe_event_value(%Reference{} = reference),
+    do: {:ok, OutputCodec.encode_reference(reference)}
+
+  defp json_safe_event_value(list) when is_list(list) do
+    encoded =
+      Enum.flat_map(list, fn item ->
+        case json_safe_event_value(item) do
+          {:ok, safe} -> [safe]
+          :drop -> []
+        end
+      end)
+
+    {:ok, encoded}
+  end
+
+  defp json_safe_event_value(map) when is_map(map) and not is_struct(map) do
+    encoded =
+      Enum.reduce(map, %{}, fn
+        {key, value}, acc when is_atom(key) or is_binary(key) ->
+          case json_safe_event_value(value) do
+            {:ok, safe} -> Map.put(acc, to_string(key), safe)
+            :drop -> acc
+          end
+
+        _other, acc ->
+          acc
+      end)
+
+    {:ok, encoded}
+  end
+
+  defp json_safe_event_value(_non_json), do: :drop
 
   @spec parse_size_kb(String.t()) :: non_neg_integer()
   defp parse_size_kb(display) do
@@ -18707,9 +18798,11 @@ defmodule MingaAgent.Session do
        when is_integer(revision) and revision >= 0 and is_binary(submission_id) and
               byte_size(submission_id) == 24 and is_list(shown) and
               (is_binary(content) or is_list(content)) do
+    authored = if is_binary(content), do: content, else: nil
+
     with :ok <- validate_writable_composer_record(state, record_id),
          {:ok, ^revision, prompt} <- remote_draft_prompt(state, record_id, shown, content) do
-      handle_draft_prompt(state, {prompt, nil}, {revision, submission_id})
+      handle_draft_prompt(state, {prompt, authored}, {revision, submission_id})
     else
       {:ok, current, _prompt} -> {:reply, {:error, {:stale_draft_revision, current}}, state}
       {:error, _reason} = error -> {:reply, error, state}
