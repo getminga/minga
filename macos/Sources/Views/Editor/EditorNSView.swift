@@ -1963,7 +1963,7 @@ package final class EditorNSView: MTKView {
     /// Commits a debounced live-resize grid: updates local frame metadata and notifies the BEAM.
     private func sendLiveResize(cols: UInt16, rows: UInt16) {
         dispatcher.applyViewportResize(newCols: cols, newRows: rows)
-        encoder.send(.resize(cols: cols, rows: rows, textInset: reportedTextInset))
+        gridEncoder.send(.resize(cols: cols, rows: rows, textInset: reportedTextInset))
         PortLogger.debug("Window resized (debounced): \(cols)x\(rows) rows")
     }
 
