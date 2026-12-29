@@ -3666,6 +3666,48 @@ struct AgentToolOutcomeViewTests {
         #expect(try line.accessibilityLabel().string().hasPrefix(state.word))
     }
 
+    @Test("fetch_url sentences split cleanly and show collapsed and expanded states")
+    func fetchUrlToolStepStates() throws {
+        #expect(AgentToolCallCard.splitSentence("Fetching github.com/doomemacs/doomemacs") == ("Fetching", "github.com/doomemacs/doomemacs"))
+        #expect(AgentToolCallCard.splitSentence("Fetched docs.example.com/guide · Truncated at 1,000 bytes") == ("Fetched", "docs.example.com/guide · Truncated at 1,000 bytes"))
+        #expect(AgentToolCallCard.splitSentence("Couldn’t fetch raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org · 404 Not Found") == ("Couldn’t fetch", "raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org · 404 Not Found"))
+        #expect(AgentToolCallCard.splitSentence("Stopped while fetching docs.example.com/guide") == ("Stopped while fetching", "docs.example.com/guide"))
+
+        let cases: [(UInt8, String, [String], String)] = [
+            (6, "Fetched docs.example.com/guide", ["URL: https://docs.example.com/guide", "Output limit: 51,200 bytes"], "# Guide"),
+            (5, "Couldn’t fetch raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org · 404 Not Found", ["URL: https://raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org", "Output limit: 1,000 bytes"], "fetch failed with HTTP 404: not found"),
+            (5, "Couldn’t fetch docs.example.com/slow · Timed out", ["URL: https://docs.example.com/slow", "Output limit: 1,000 bytes"], "failed to fetch https://docs.example.com/slow: request timed out after 10000ms"),
+            (6, "Fetched docs.example.com/long · Truncated at 1,000 bytes", ["URL: https://docs.example.com/long", "Output limit: 1,000 bytes"], "[Response truncated at max_bytes. The text below is a prefix.]")
+        ]
+
+        for (wire, sentence, previewLines, result) in cases {
+            let state = try #require(SpineState(wire: wire))
+            let collapsedCard = AgentToolCallCard(
+                messageID: 1, name: "fetch_url", summary: "docs.example.com",
+                step: Wire.ToolStep(text: sentence, state: wire), collapsed: true, autoApprovedScope: 0,
+                result: result, resultLines: nil, previewLines: previewLines, sendAction: nil
+            ).environment(\.themeColors, ThemeColors())
+            let collapsedStrings = try collapsedCard.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+            #expect(collapsedStrings.contains(sentence))
+            #expect(!collapsedStrings.contains(previewLines[0]))
+            #expect(!collapsedStrings.contains(previewLines[1]))
+            #expect(!collapsedStrings.contains(result))
+            #expect(try collapsedCard.inspect().findAll(ViewType.HStack.self).contains {
+                (try? $0.accessibilityLabel().string()) == "\(state.word): \(sentence)"
+            })
+
+            let expandedCard = AgentToolCallCard(
+                messageID: 1, name: "fetch_url", summary: "docs.example.com",
+                step: Wire.ToolStep(text: sentence, state: wire), collapsed: false, autoApprovedScope: 0,
+                result: result, resultLines: nil, previewLines: previewLines, sendAction: nil
+            ).environment(\.themeColors, ThemeColors())
+            let expandedStrings = try expandedCard.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+            #expect(expandedStrings.contains(previewLines[0]))
+            #expect(expandedStrings.contains(previewLines[1]))
+            #expect(expandedStrings.contains(result))
+        }
+    }
+
     @Test("A collapsed tool step is one row tall, whatever room the conversation offers it",
           arguments: [UInt8(1), 4, 5, 6])
     func toolStepIsOneRowTall(wire: UInt8) {

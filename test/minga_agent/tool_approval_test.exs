@@ -1006,6 +1006,64 @@ defmodule MingaAgent.ToolApprovalTest do
       assert invalid.lines == ["target: 123"]
     end
 
+    test "builds a redacted URL and output limit preview for fetch_url transcript cards" do
+      preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{
+          "url" => "https://user:secret@example.com/docs/keybindings?token=abc#top",
+          "max_bytes" => 1000
+        })
+
+      assert preview.kind == :target
+      assert preview.summary == "example.com/docs/keybindings"
+
+      assert preview.lines == [
+               "URL: https://example.com/docs/keybindings",
+               "Output limit: 1,000 bytes"
+             ]
+
+      default_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{
+          "url" => "https://example.com/ghp_1234567890abcdef"
+        })
+
+      assert default_preview.summary == "example.com/[REDACTED]"
+      refute default_preview.summary =~ "ghp_1234567890abcdef"
+
+      assert default_preview.lines == [
+               "URL: https://example.com/[REDACTED]",
+               "Output limit: 51,200 bytes"
+             ]
+
+      malformed_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{"url" => "https://user:secret@"})
+
+      refute malformed_preview.summary =~ "user:secret"
+      assert Enum.all?(malformed_preview.lines, &(not String.contains?(&1, "user:secret")))
+
+      schemeless_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{
+          "url" => "user:secret@example.com/path?token=abc"
+        })
+
+      assert schemeless_preview.summary == "example.com/path"
+      refute schemeless_preview.summary =~ "user:secret"
+
+      assert schemeless_preview.lines == [
+               "URL: example.com/path",
+               "Output limit: 51,200 bytes"
+             ]
+
+      long_url = "https://example.com/docs/" <> String.duplicate("a", 340)
+
+      long_preview =
+        ToolApproval.build_transcript_preview("fetch_url", %{"url" => long_url})
+
+      assert long_preview.lines == [
+               "URL: #{long_url}",
+               "Output limit: 51,200 bytes"
+             ]
+    end
+
     test "builds target preview for git_stage tools" do
       preview = ToolApproval.build_preview("git_stage", %{"paths" => ["lib/a.ex", "mix.exs"]})
 

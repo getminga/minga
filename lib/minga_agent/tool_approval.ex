@@ -11,6 +11,7 @@ defmodule MingaAgent.ToolApproval do
   alias Minga.Core.Diff
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
   alias MingaAgent.ProjectView
+  alias MingaAgent.Redaction
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.FileDiff
   alias MingaAgent.ToolApproval.MoveBinding
@@ -19,6 +20,7 @@ defmodule MingaAgent.ToolApproval do
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
   alias MingaAgent.Tools
+  alias MingaAgent.Tools.FetchUrl
   alias MingaAgent.Tools.MoveToProject
 
   @typedoc "Structured preview kind for an approval card."
@@ -355,6 +357,8 @@ defmodule MingaAgent.ToolApproval do
     Preview.new(:command, command, command_preview_lines(command))
   end
 
+  defp pure_simple_preview("fetch_url", args), do: fetch_url_preview(args)
+
   defp pure_simple_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
     read_only_preview(name, args)
@@ -404,6 +408,8 @@ defmodule MingaAgent.ToolApproval do
 
     Preview.new(:target, path, preview_lines(["target: #{path}"]))
   end
+
+  defp do_build_transcript_preview("fetch_url", args), do: fetch_url_preview(args)
 
   defp do_build_transcript_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
@@ -457,6 +463,34 @@ defmodule MingaAgent.ToolApproval do
   defp read_only_preview(name, args) do
     summary = name |> ToolArgSummary.summarize(args) |> stringify_value()
     Preview.new(:args, summary, [])
+  end
+
+  @spec fetch_url_preview(map()) :: preview()
+  defp fetch_url_preview(args) do
+    summary =
+      "fetch_url"
+      |> ToolArgSummary.summarize(args)
+      |> Redaction.redact_string()
+
+    limit_line = "Output limit: #{FetchUrl.format_bytes(FetchUrl.output_limit_bytes(args))}"
+
+    lines =
+      case Map.get(args, "url", Map.get(args, :url)) do
+        url when is_binary(url) ->
+          case String.trim(url) do
+            "" ->
+              [limit_line]
+
+            trimmed ->
+              url_lines = prefixed_wire_lines("URL: ", FetchUrl.redacted_url(trimmed))
+              Enum.reverse([limit_line | Enum.reverse(url_lines)])
+          end
+
+        _other ->
+          [limit_line]
+      end
+
+    Preview.new(:target, summary, lines)
   end
 
   @spec transcript_safe_preview(preview()) :: preview()
@@ -872,15 +906,18 @@ defmodule MingaAgent.ToolApproval do
   defp stringify_value(value), do: inspect(value, printable_limit: 120)
 
   # A command is the decision itself, so its preview is the whole command, never a sample.
-  # The bound keeps one preview line inside the wire's 16-bit string; a command over it says how much it leaves out.
+  # The bound keeps one preview line inside the wire's 16-bit string; a value over it says how much it leaves out.
   @spec command_preview_lines(String.t()) :: [String.t()]
-  defp command_preview_lines(command) when byte_size(command) <= @command_preview_bytes,
-    do: ["$ " <> command]
+  defp command_preview_lines(command), do: prefixed_wire_lines("$ ", command)
 
-  defp command_preview_lines(command) do
-    shown = command |> binary_part(0, @command_preview_bytes) |> valid_prefix()
-    rest = binary_part(command, byte_size(shown), byte_size(command) - byte_size(shown))
-    ["$ " <> shown, "… #{String.length(rest)} more characters are not shown"]
+  @spec prefixed_wire_lines(String.t(), String.t()) :: [String.t()]
+  defp prefixed_wire_lines(prefix, value) when byte_size(value) <= @command_preview_bytes,
+    do: [prefix <> value]
+
+  defp prefixed_wire_lines(prefix, value) do
+    shown = value |> binary_part(0, @command_preview_bytes) |> valid_prefix()
+    rest = binary_part(value, byte_size(shown), byte_size(value) - byte_size(shown))
+    [prefix <> shown, "… #{String.length(rest)} more characters are not shown"]
   end
 
   # The longest prefix that is whole characters: a cut at a byte count can land inside one.

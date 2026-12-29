@@ -7,9 +7,12 @@ defmodule MingaAgent.Tools.FetchUrl do
 
   import Bitwise
 
+  alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
+  alias MingaAgent.Redaction
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.ToolCall
   alias MingaAgent.Tools.OutputCapture
 
   @default_timeout_ms 10_000
@@ -651,13 +654,70 @@ defmodule MingaAgent.Tools.FetchUrl do
   defp error_preview(""), do: "no response body"
   defp error_preview(body), do: body
 
+  @doc "Removes userinfo, query strings, fragments, and secret-shaped tokens from a URL before displaying it."
   @spec redacted_url(String.t()) :: String.t()
-  defp redacted_url(url) do
-    url
-    |> URI.parse()
-    |> redacted_uri()
-    |> URI.to_string()
+  def redacted_url(url) when is_binary(url) do
+    trimmed = String.trim(url)
+
+    redacted =
+      case URI.parse(trimmed) do
+        %URI{host: host} = uri when is_binary(host) and host != "" ->
+          uri |> redacted_uri() |> URI.to_string()
+
+        _other ->
+          ToolArgSummary.strip_url_userinfo(trimmed)
+      end
+
+    Redaction.redact_string(redacted)
   end
+
+  @doc "Returns the effective output byte limit from `fetch_url` arguments."
+  @spec output_limit_bytes(map()) :: pos_integer()
+  def output_limit_bytes(args) when is_map(args) do
+    case Map.get(args, "max_bytes", Map.get(args, :max_bytes)) do
+      value when is_integer(value) and value > 0 ->
+        value
+
+      value when is_binary(value) ->
+        case Integer.parse(value) do
+          {integer, ""} when integer > 0 -> integer
+          _ -> @default_max_bytes
+        end
+
+      _other ->
+        @default_max_bytes
+    end
+  end
+
+  def output_limit_bytes(_args), do: @default_max_bytes
+
+  @doc "Formats a positive byte count with thousands separators."
+  @spec format_bytes(pos_integer()) :: String.t()
+  def format_bytes(1), do: "1 byte"
+
+  def format_bytes(bytes) when is_integer(bytes) and bytes > 0 do
+    formatted =
+      bytes
+      |> Integer.to_string()
+      |> String.reverse()
+      |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+      |> String.reverse()
+
+    "#{formatted} bytes"
+  end
+
+  @doc "Describes the output limit suffix shown when a fetch response was truncated."
+  @spec truncation_summary(map()) :: String.t()
+  def truncation_summary(args) when is_map(args),
+    do: "Truncated at #{format_bytes(output_limit_bytes(args))}"
+
+  @doc """
+  Summarizes a `fetch_url` error string for the collapsed activity row.
+
+  Returns `nil` when the message is empty or carries no useful reason.
+  """
+  @spec failure_summary(String.t()) :: String.t() | nil
+  defdelegate failure_summary(message), to: ToolCall, as: :fetch_url_failure_summary
 
   @spec redacted_uri(URI.t()) :: URI.t()
   defp redacted_uri(%URI{} = uri), do: %{uri | userinfo: nil, query: nil, fragment: nil}

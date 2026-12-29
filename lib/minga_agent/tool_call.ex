@@ -11,9 +11,57 @@ defmodule MingaAgent.ToolCall do
   expiry retain distinct terminal facts. Ordinary late events never reopen a call.
   """
 
+  alias MingaAgent.Redaction
   alias MingaAgent.ShellRules
   alias MingaAgent.Tool.Output
   alias MingaAgent.ToolApproval.Preview
+
+  @http_reason_phrases %{
+    301 => "Moved Permanently",
+    302 => "Found",
+    304 => "Not Modified",
+    307 => "Temporary Redirect",
+    308 => "Permanent Redirect",
+    400 => "Bad Request",
+    401 => "Unauthorized",
+    402 => "Payment Required",
+    403 => "Forbidden",
+    404 => "Not Found",
+    405 => "Method Not Allowed",
+    408 => "Request Timeout",
+    409 => "Conflict",
+    410 => "Gone",
+    413 => "Payload Too Large",
+    414 => "URI Too Long",
+    415 => "Unsupported Media Type",
+    422 => "Unprocessable Content",
+    429 => "Too Many Requests",
+    451 => "Unavailable For Legal Reasons",
+    500 => "Internal Server Error",
+    501 => "Not Implemented",
+    502 => "Bad Gateway",
+    503 => "Service Unavailable",
+    504 => "Gateway Timeout"
+  }
+
+  @fetch_failure_patterns [
+    {"request timed out", "Timed out"},
+    {": :timeout", "Timed out"},
+    {": :connect_timeout", "Timed out"},
+    {"DNS lookup failed for ", "DNS lookup failed"},
+    {": DNS lookup failed", "DNS lookup failed"},
+    {": :nxdomain", "DNS lookup failed"},
+    {"blocked URL host:", "Blocked host"},
+    {"blocked resolved URL host:", "Blocked host"},
+    {"unsupported URL scheme:", "Unsupported URL scheme"},
+    {"url must include http:// or https://", "Invalid URL"},
+    {"invalid URL:", "Invalid URL"},
+    {"url is required", "URL is required"},
+    {"timeout_ms must be", "Invalid timeout"},
+    {"max_bytes must be", "Invalid output limit"},
+    {"fetch failed: invalid HTTP response", "Invalid HTTP response"},
+    {"retention_unavailable", "Couldn’t save response"}
+  ]
 
   @edit_tools ~w(edit_file write_file)
 
@@ -326,6 +374,10 @@ defmodule MingaAgent.ToolCall do
        ),
        do: "Timed out"
 
+  defp failure_summary(%__MODULE__{name: "fetch_url"}, :error, nil, result, _output) do
+    fetch_url_failure_summary(result)
+  end
+
   # Output's live job verdict is not encoded. Keep the summary when reconciling the same
   # saved error after a restart rather than trying to reconstruct it from untyped output.
   defp failure_summary(
@@ -338,6 +390,89 @@ defmodule MingaAgent.ToolCall do
        do: tc.failure_summary
 
   defp failure_summary(_tc, _outcome, _reason, _result, _output), do: nil
+
+  @doc """
+  Summarizes a `fetch_url` error string for the collapsed activity row.
+
+  Returns `nil` when the message is empty or carries no useful reason.
+  """
+  @spec fetch_url_failure_summary(String.t()) :: String.t() | nil
+  def fetch_url_failure_summary(message) when is_binary(message) do
+    case String.trim(message) do
+      "" -> nil
+      trimmed -> classify_fetch_failure(trimmed)
+    end
+  end
+
+  def fetch_url_failure_summary(_other), do: nil
+
+  @spec classify_fetch_failure(String.t()) :: String.t() | nil
+  defp classify_fetch_failure(trimmed) do
+    with nil <- http_failure_summary(trimmed),
+         nil <- known_fetch_failure(trimmed),
+         nil <- fetch_failure_reason(trimmed) do
+      fallback_fetch_failure_summary(trimmed)
+    end
+  end
+
+  @spec http_failure_summary(String.t()) :: String.t() | nil
+  defp http_failure_summary(message) do
+    case Regex.run(~r/^fetch failed with HTTP (\d{3})\b/, message) do
+      [_, code_str] ->
+        code = String.to_integer(code_str)
+
+        case Map.fetch(@http_reason_phrases, code) do
+          {:ok, reason} -> "#{code} #{reason}"
+          :error -> "HTTP #{code}"
+        end
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec known_fetch_failure(String.t()) :: String.t() | nil
+  defp known_fetch_failure(message) do
+    Enum.find_value(@fetch_failure_patterns, fn {fragment, label} ->
+      if String.contains?(message, fragment), do: label
+    end)
+  end
+
+  @spec fetch_failure_reason(String.t()) :: String.t() | nil
+  defp fetch_failure_reason(message) do
+    case Regex.run(~r/^failed to fetch \S+:\s*(.+)\z/s, message) do
+      [_, raw_reason] -> raw_reason |> String.trim() |> humanize_fetch_reason()
+      nil -> nil
+    end
+  end
+
+  @spec humanize_fetch_reason(String.t()) :: String.t()
+  defp humanize_fetch_reason(""), do: "Fetch failed"
+  defp humanize_fetch_reason(":econnrefused"), do: "Connection refused"
+  defp humanize_fetch_reason(":econnreset"), do: "Connection reset"
+  defp humanize_fetch_reason(":closed"), do: "Connection closed"
+  defp humanize_fetch_reason(":ehostunreach"), do: "Host unreachable"
+  defp humanize_fetch_reason(":enetunreach"), do: "Network unreachable"
+  defp humanize_fetch_reason(":nxdomain"), do: "DNS lookup failed"
+  defp humanize_fetch_reason(":timeout"), do: "Timed out"
+  defp humanize_fetch_reason(":connect_timeout"), do: "Timed out"
+  defp humanize_fetch_reason(reason), do: fallback_fetch_failure_summary(reason) || "Fetch failed"
+
+  @spec fallback_fetch_failure_summary(String.t()) :: String.t() | nil
+  defp fallback_fetch_failure_summary(text) do
+    summary =
+      text
+      |> Redaction.redact_string()
+      |> String.split(["\r\n", "\n", "\r"], parts: 2)
+      |> hd()
+      |> String.trim()
+
+    cond do
+      summary == "" -> nil
+      String.length(summary) > 60 -> String.slice(summary, 0, 59) <> "…"
+      true -> summary
+    end
+  end
 
   @spec test_failure_count(map(), String.t()) :: pos_integer() | nil
   defp test_failure_count(%{"command" => command}, view) when is_binary(command) do

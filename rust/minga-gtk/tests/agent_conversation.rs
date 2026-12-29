@@ -2168,11 +2168,76 @@ fn child() {
         assert!(!minga_focus_meta.is_visible());
     }
 
-    // ── 7. Hide surface cleanly ───────────────────────────────────────────────────────────
+    // ── 7. Expanded fetch_url preview URL stays scrollable and selectable at narrow width ──
+    {
+        let raw_url =
+            "https://raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org";
+        let url_line = format!("URL: {raw_url}");
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            18,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 5,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![tool_call(
+                    400,
+                    "fetch_url",
+                    "Couldn’t fetch raw.githubusercontent.com/doomemacs/doomemacs/master/docs/keybindings.org · 404 Not Found",
+                    ToolStatus::Error,
+                    120,
+                    "fetch failed with HTTP 404: not found",
+                    vec![&url_line, "Output limit: 1,000 bytes"],
+                )],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        window.set_default_size(360, 480);
+        settle(&window);
+
+        let mut labels = Vec::new();
+        collect_descendants::<gtk::Label>(&widget, &mut labels);
+        let url_lbl = labels
+            .into_iter()
+            .find(|l| l.text() == url_line.as_str())
+            .expect("expanded fetch_url preview displays the full URL line");
+        assert!(
+            url_lbl.is_selectable(),
+            "expanded URL line must be selectable"
+        );
+        assert_eq!(
+            url_lbl.ellipsize(),
+            gtk::pango::EllipsizeMode::None,
+            "expanded URL line must not ellipsize"
+        );
+
+        let mut cursor = url_lbl.parent();
+        let mut found_hscroll = false;
+        while let Some(ancestor) = cursor {
+            if let Some(scroller) = ancestor.downcast_ref::<gtk::ScrolledWindow>()
+                && scroller.policy() == (gtk::PolicyType::Automatic, gtk::PolicyType::Never)
+            {
+                found_hscroll = true;
+                break;
+            }
+            cursor = ancestor.parent();
+        }
+        assert!(
+            found_hscroll,
+            "expanded URL preview must sit inside a horizontally scrollable container"
+        );
+    }
+
+    // ── 8. Hide surface cleanly ───────────────────────────────────────────────────────────
     publish_frame(
         &mut model,
         &mut chrome,
-        18,
+        19,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {

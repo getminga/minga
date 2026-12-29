@@ -301,6 +301,41 @@ defmodule MingaAgent.ToolCallTest do
     end
   end
 
+  test "records concise failure summaries for fetch_url errors" do
+    args = %{
+      "url" => "https://example.test/missing",
+      "max_bytes" => 1000
+    }
+
+    not_found =
+      ToolCall.new("fetch-404", "fetch_url", args)
+      |> ToolCall.error("fetch failed with HTTP 404: not found")
+
+    assert not_found.failure_summary == "404 Not Found"
+
+    timed_out =
+      ToolCall.new("fetch-timeout", "fetch_url", args)
+      |> ToolCall.error(
+        "failed to fetch https://example.test/missing: request timed out after 10000ms"
+      )
+
+    assert timed_out.failure_summary == "Timed out"
+
+    restored =
+      ToolCall.restore(
+        id: "fetch-restored",
+        name: "fetch_url",
+        args: args,
+        status: :error,
+        is_error: true,
+        result: "fetch failed with HTTP 404: not found",
+        failure_summary: nil
+      )
+
+    assert ToolCall.reconcile(restored, :error, nil, restored.result, nil).failure_summary ==
+             "404 Not Found"
+  end
+
   describe "stop/1" do
     test "a running call the user stops is cancelled, keeping what it printed" do
       stopped = "tc1" |> ToolCall.new("bash") |> ToolCall.stop()

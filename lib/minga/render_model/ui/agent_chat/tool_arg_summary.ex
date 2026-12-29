@@ -72,6 +72,14 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
   end
 
   defp raw_summary("git_commit", args), do: arg(args, ["message", :message])
+
+  defp raw_summary("fetch_url", args) do
+    case arg(args, ["url", :url]) do
+      url when is_binary(url) -> url_label(url)
+      _other -> nil
+    end
+  end
+
   defp raw_summary(_name, args) when map_size(args) == 0, do: ""
 
   # Any other tool reads as its plain arguments, never as an Elixir map: one
@@ -143,4 +151,65 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
   end
 
   defp plain_arg(_nested), do: []
+
+  @spec url_label(String.t()) :: String.t()
+  defp url_label(url) do
+    trimmed = String.trim(url)
+
+    case URI.parse(trimmed) do
+      %URI{host: host} = uri when is_binary(host) and host != "" ->
+        format_host_port(host, uri.port, uri.scheme) <> format_url_path(uri.path)
+
+      _other ->
+        strip_url_userinfo(trimmed)
+    end
+  end
+
+  @doc "Strips query, fragment, and any authority userinfo from a URL string that failed host parsing."
+  @spec strip_url_userinfo(String.t()) :: String.t()
+  def strip_url_userinfo(url) when is_binary(url) do
+    url
+    |> String.split(["?", "#"], parts: 2)
+    |> hd()
+    |> strip_userinfo()
+  end
+
+  @spec strip_userinfo(String.t()) :: String.t()
+  defp strip_userinfo(text) do
+    case String.split(text, "://", parts: 2) do
+      [scheme, rest] -> strip_authority_userinfo(rest, scheme <> "://")
+      [rest] -> strip_authority_userinfo(rest, "")
+    end
+  end
+
+  @spec strip_authority_userinfo(String.t(), String.t()) :: String.t()
+  defp strip_authority_userinfo(rest, prefix) do
+    case String.split(rest, "/", parts: 2) do
+      [authority, path] -> prefix <> drop_at_userinfo(authority) <> "/" <> path
+      [authority] -> prefix <> drop_at_userinfo(authority)
+    end
+  end
+
+  @spec drop_at_userinfo(String.t()) :: String.t()
+  defp drop_at_userinfo(authority) do
+    case String.split(authority, "@") do
+      [_only] -> authority
+      parts -> List.last(parts)
+    end
+  end
+
+  @spec format_host_port(String.t(), :inet.port_number() | nil, String.t() | nil) :: String.t()
+  defp format_host_port(host, port, scheme) do
+    host = if String.contains?(host, ":"), do: "[#{host}]", else: host
+
+    if is_nil(port) or (is_binary(scheme) and URI.default_port(scheme) == port) do
+      host
+    else
+      "#{host}:#{port}"
+    end
+  end
+
+  @spec format_url_path(String.t() | nil) :: String.t()
+  defp format_url_path(path) when path in [nil, "", "/"], do: ""
+  defp format_url_path(path), do: String.trim_trailing(path, "/")
 end
