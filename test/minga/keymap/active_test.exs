@@ -166,6 +166,57 @@ defmodule Minga.Keymap.ActiveTest do
     end
   end
 
+  describe "bind/5 normal prefix bindings" do
+    test "adds a multi-key normal binding alongside the built-in prefixes", %{store: s} do
+      assert :ok = Active.bind(s, :normal, "] c", :next_git_hunk, "Next change")
+
+      trie = Active.normal_prefix_trie(s)
+
+      assert {:command, :next_git_hunk, "Next change"} =
+               Bindings.lookup_sequence(trie, [{?], 0}, {?c, 0}])
+
+      assert {:command, :next_diagnostic, _} =
+               Bindings.lookup_sequence(trie, [{?], 0}, {?e, 0}])
+    end
+
+    test "an extension cannot replace a built-in normal prefix binding", %{store: s} do
+      source = {:extension, :normal_prefix_conflict}
+
+      assert {:error, reason} =
+               Active.bind(s, :normal, "] e", :noop, "Noop", source: source)
+
+      assert reason ==
+               "key binding \"] e\" for :normal already exists and cannot be replaced by #{inspect(source)}"
+    end
+
+    test "rejects a prefix shadowed by a single-key normal binding", %{store: s} do
+      source = {:extension, :normal_prefix_shadow}
+
+      assert {:error, reason} =
+               Active.bind(s, :normal, "d x", :noop, "Noop", source: source)
+
+      assert reason =~ "shadowed by an existing normal-mode binding"
+    end
+
+    test "rejects a prefix shadowed by a shorter normal prefix command", %{store: s} do
+      source = {:extension, :normal_prefix_shorter_command}
+
+      assert {:error, reason} =
+               Active.bind(s, :normal, "g c x", :noop, "Noop", source: source)
+
+      assert reason =~ "shadowed by an existing normal-mode binding"
+    end
+
+    test "rejects a prefix rooted at a count key", %{store: s} do
+      source = {:extension, :normal_prefix_count}
+
+      assert {:error, reason} =
+               Active.bind(s, :normal, "1 x", :noop, "Noop", source: source)
+
+      assert reason =~ "shadowed by an existing normal-mode binding"
+    end
+  end
+
   describe "bind/5 insert mode" do
     test "adds an insert-mode binding", %{store: s} do
       assert :ok = Active.bind(s, :insert, "C-j", :next_line, "Next line")
@@ -228,18 +279,24 @@ defmodule Minga.Keymap.ActiveTest do
     end
   end
 
-  test "filetype false preserves normal-mode write errors without reserving the binding", %{
+  test "filetype false writes a normal prefix binding globally and cleanup removes it", %{
     store: s
   } do
-    for source <- [{:extension, :first}, {:extension, :second}] do
-      log =
-        capture_log(fn ->
-          assert {:error, "unsupported key sequence for normal mode"} =
-                   Active.bind(s, :normal, "t t", :noop, "noop", filetype: false, source: source)
-        end)
+    source = {:extension, :normal_prefix_global}
 
-      assert log =~ "Unsupported key sequence for normal mode:"
-    end
+    assert :ok =
+             Active.bind(s, :normal, "] c", :next_git_hunk, "Next change",
+               filetype: false,
+               source: source
+             )
+
+    keys = [{?], 0}, {?c, 0}]
+
+    assert {:command, :next_git_hunk, _} =
+             Bindings.lookup_sequence(Active.normal_prefix_trie(s), keys)
+
+    assert :ok = Active.unregister_source(s, source)
+    assert :not_found = Bindings.lookup_sequence(Active.normal_prefix_trie(s), keys)
   end
 
   describe "bind/6 with filetype option" do
@@ -483,6 +540,7 @@ defmodule Minga.Keymap.ActiveTest do
     test "removes all user overrides", %{store: s} do
       Active.bind(s, :normal, "SPC z z", :custom_cmd, "Custom command")
       Active.bind(s, :normal, "Q", :replay, "Replay")
+      Active.bind(s, :normal, "] c", :custom_hunk, "Custom hunk")
       Active.bind(s, :insert, "C-j", :next, "Next")
       Active.bind(s, :normal, "SPC m t", :test, "Test", filetype: :elixir)
       Active.bind(s, {:agent, :normal}, "y", :copy, "Copy")
@@ -491,6 +549,10 @@ defmodule Minga.Keymap.ActiveTest do
 
       # Normal overrides cleared
       assert Active.normal_overrides(s) == %{}
+
+      # Normal prefix overrides cleared
+      assert :not_found =
+               Bindings.lookup_sequence(Active.normal_prefix_trie(s), [{?], 0}, {?c, 0}])
 
       # Mode tries cleared
       trie = Active.mode_trie(s, :insert)
@@ -535,6 +597,18 @@ defmodule Minga.Keymap.ActiveTest do
 
       assert :ok = Active.unbind(s, :normal, "Q")
       assert %{} = Active.normal_overrides(s)
+    end
+
+    test "removes a normal prefix override", %{store: s} do
+      Active.bind(s, :normal, "] c", :custom_hunk, "Custom")
+
+      assert {:command, :custom_hunk, _} =
+               Bindings.lookup_sequence(Active.normal_prefix_trie(s), [{?], 0}, {?c, 0}])
+
+      assert :ok = Active.unbind(s, :normal, "] c")
+
+      assert :not_found =
+               Bindings.lookup_sequence(Active.normal_prefix_trie(s), [{?], 0}, {?c, 0}])
     end
 
     test "removes an insert mode binding", %{store: s} do

@@ -24,6 +24,7 @@ defmodule Minga.Keymap do
   alias Minga.Keymap.Active
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
+  alias Minga.Keymap.NormalPrefixes
   alias Minga.Keymap.Scope
 
   @typedoc "Supported editor modes."
@@ -58,6 +59,10 @@ defmodule Minga.Keymap do
   @doc "Returns the merged normal-mode single-key bindings."
   @spec normal_bindings(server()) :: %{Bindings.key() => {atom(), String.t()}}
   defdelegate normal_bindings(server \\ @default_server), to: Active
+
+  @doc "Returns the merged normal-mode multi-key prefix trie."
+  @spec normal_prefix_trie(server()) :: Bindings.node_t()
+  defdelegate normal_prefix_trie(server \\ @default_server), to: Active
 
   @doc "Returns the mode-specific trie for the given mode."
   @spec mode_trie(server(), atom()) :: Bindings.node_t()
@@ -139,4 +144,8 @@ defmodule Minga.Keymap do
   @doc "Returns the default normal-mode single-key bindings."
   @spec default_normal_bindings() :: %{Bindings.key() => {atom(), String.t()}}
   defdelegate default_normal_bindings, to: Defaults, as: :normal_bindings
+
+  @doc "Returns the default normal-mode multi-key prefix trie."
+  @spec default_normal_prefix_trie() :: Bindings.node_t()
+  defdelegate default_normal_prefix_trie, to: NormalPrefixes, as: :trie
 end

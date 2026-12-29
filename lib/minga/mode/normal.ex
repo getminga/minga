@@ -397,25 +397,25 @@ defmodule Minga.Mode.Normal do
     {:continue, %{state | pending: nil, count: nil}}
   end
 
-  # ── Normal prefix trie (g, z, [, ]) ──────────────────────────────────────
+  # ── Normal prefix trie (g, z, [, ], and extension-provided roots) ────────
   # Replaces the old pending_g / pending_z / pending_bracket boolean flags.
   # When a prefix key is pressed, we enter trie-walking mode. The next key
   # is looked up in the trie. Found? Execute. Prefix? Keep walking. Not found? Cancel.
 
-  # Trigger keys: start walking the prefix trie.
-  def handle_key({key, 0}, %ModeState{prefix_node: nil} = state)
+  # Trigger keys: start walking the live prefix trie populated by KeyDispatch.
+  def handle_key(
+        key,
+        %ModeState{prefix_node: nil, normal_prefix_trie: %Bindings.Node{children: children}} =
+          state
+      )
+      when is_map_key(children, key) do
+    dispatch_prefix_key(key, state.normal_prefix_trie, state)
+  end
+
+  # Direct Mode.State fixtures without KeyDispatch keep the built-in prefixes.
+  def handle_key({key, 0} = event, %ModeState{prefix_node: nil, normal_prefix_trie: nil} = state)
       when key in [?g, ?z, ?], ?[] do
-    case Bindings.lookup(@prefix_trie, {key, 0}) do
-      {:prefix, sub_node} ->
-        formatted = Bindings.format_key({key, 0})
-        {:continue, %{state | prefix_node: sub_node, prefix_keys: [formatted]}}
-
-      {:command, command} ->
-        dispatch_prefix_command(command, state)
-
-      :not_found ->
-        {:continue, state}
-    end
+    dispatch_prefix_key(event, @prefix_trie, state)
   end
 
   # Walking the prefix trie: resolve the next key.
@@ -936,6 +936,21 @@ defmodule Minga.Mode.Normal do
   end
 
   # ── Private helpers ──────────────────────────────────────────────────────
+
+  @spec dispatch_prefix_key(Bindings.key(), Bindings.node_t(), ModeState.t()) :: Mode.result()
+  defp dispatch_prefix_key(key, trie, state) do
+    case Bindings.lookup(trie, key) do
+      {:prefix, sub_node} ->
+        formatted = Bindings.format_key(key)
+        {:continue, %{state | prefix_node: sub_node, prefix_keys: [formatted]}}
+
+      {:command, command} ->
+        dispatch_prefix_command(command, state)
+
+      :not_found ->
+        {:continue, state}
+    end
+  end
 
   @spec complete_replace(String.t(), ModeState.t()) :: Mode.result()
   defp complete_replace(char, state) do

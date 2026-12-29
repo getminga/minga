@@ -40,6 +40,7 @@ defmodule Minga.Keymap.Active do
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
   alias Minga.Keymap.KeyParser
+  alias Minga.Keymap.NormalPrefixes
   alias Minga.Keymap.Scope
 
   @typedoc """
@@ -61,6 +62,7 @@ defmodule Minga.Keymap.Active do
   # ETS keys
   @leader_trie_key :leader_trie
   @normal_overrides_key :normal_overrides
+  @normal_prefix_trie_key :normal_prefix_trie
   @routing_revision_key :routing_revision
   @scope_overrides_key :scope_overrides
   @filetype_tries_key :filetype_tries
@@ -76,6 +78,7 @@ defmodule Minga.Keymap.Active do
   @type binding_identity ::
           {:normal_leader, [Bindings.key()]}
           | {:normal_single, Bindings.key()}
+          | {:normal_prefix, [Bindings.key()]}
           | {:filetype_normal, atom(), [Bindings.key()]}
           | {:filetype_mode, atom(), atom(), [Bindings.key()]}
           | {:mode, atom(), [Bindings.key()]}
@@ -241,6 +244,24 @@ defmodule Minga.Keymap.Active do
   end
 
   @doc """
+  Returns the merged normal-mode prefix trie (defaults + overrides).
+
+  Covers multi-key Normal sequences that do not start with the SPC leader,
+  such as `]c` and `[d`. Extensions and configuration add bindings here, and
+  the live trie drives both dispatch and which-key for those prefixes.
+  """
+  @spec normal_prefix_trie() :: Bindings.node_t()
+  @spec normal_prefix_trie(GenServer.server()) :: Bindings.node_t()
+  def normal_prefix_trie, do: normal_prefix_trie(__MODULE__)
+
+  def normal_prefix_trie(server) do
+    case :ets.lookup(table_name(server), @normal_prefix_trie_key) do
+      [{@normal_prefix_trie_key, trie}] -> trie
+      [] -> NormalPrefixes.trie()
+    end
+  end
+
+  @doc """
   Returns the binding trie for a specific mode (insert, visual, etc.).
 
   Returns an empty trie if no user bindings have been defined for that mode.
@@ -359,9 +380,9 @@ defmodule Minga.Keymap.Active do
   Binds a key sequence to a command in the given mode.
 
   For normal mode, leader sequences (starting with `SPC`) are added to
-  the leader trie. Single-key bindings override defaults. For other modes
-  (insert, visual, operator_pending, command), bindings are stored in
-  per-mode tries.
+  the leader trie, single-key bindings override defaults, and other
+  multi-key sequences join the normal prefix trie. For other modes (insert,
+  visual, operator_pending, command), bindings are stored in per-mode tries.
 
   Returns `:ok` on success or `{:error, reason}` on failure.
 
@@ -369,6 +390,7 @@ defmodule Minga.Keymap.Active do
 
       bind(:normal, "SPC g s", :git_status, "Git status")
       bind(:normal, "Q", :replay_macro_q, "Replay macro q")
+      bind(:normal, "] c", :next_git_hunk, "Next change")
       bind(:insert, "C-j", :next_line, "Next line")
       bind(:visual, "SPC x", :custom_delete, "Custom delete")
   """
@@ -596,6 +618,7 @@ defmodule Minga.Keymap.Active do
 
     :ets.insert(table, [
       {@normal_overrides_key, %{}},
+      {@normal_prefix_trie_key, NormalPrefixes.trie()},
       {@scope_overrides_key, %{}},
       {@filetype_tries_key, build_default_filetype_tries()},
       {@filetype_mode_tries_key, %{}},
@@ -679,6 +702,28 @@ defmodule Minga.Keymap.Active do
         ) :: :ok | {:error, String.t()}
   defp validate_untracked_binding_source(_server, :config, _mode, _key_str, _keys, _opts), do: :ok
 
+  defp validate_untracked_binding_source(
+         server,
+         source,
+         :normal,
+         key_str,
+         [_first, _second | _rest] = keys,
+         opts
+       ) do
+    cond do
+      normal_filetype(opts) == nil and normal_prefix_shadowed?(server, keys) ->
+        {:error,
+         "key binding #{inspect(key_str)} for :normal is shadowed by an existing normal-mode binding"}
+
+      binding_resolves_keys?(server, :normal, keys, opts) ->
+        {:error,
+         "key binding #{inspect(key_str)} for :normal already exists and cannot be replaced by #{inspect(source)}"}
+
+      true ->
+        :ok
+    end
+  end
+
   defp validate_untracked_binding_source(server, source, mode, key_str, keys, opts) do
     if binding_resolves_keys?(server, mode, keys, opts) do
       {:error,
@@ -739,22 +784,22 @@ defmodule Minga.Keymap.Active do
   @spec binding_identity_from_keys(atom() | {atom(), atom()}, [Bindings.key()], keyword()) ::
           {:ok, binding_identity()} | {:error, String.t()}
   defp binding_identity_from_keys(:normal, [{32, 0} | rest] = keys, opts) when rest != [] do
-    case Keyword.get(opts, :filetype) do
+    case normal_filetype(opts) do
       nil -> {:ok, {:normal_leader, rest}}
       filetype -> {:ok, {:filetype_normal, filetype, strip_spc_m_prefix(keys)}}
     end
   end
 
   defp binding_identity_from_keys(:normal, [single_key] = keys, opts) do
-    case Keyword.get(opts, :filetype) do
+    case normal_filetype(opts) do
       nil -> {:ok, {:normal_single, single_key}}
       filetype -> {:ok, {:filetype_normal, filetype, keys}}
     end
   end
 
   defp binding_identity_from_keys(:normal, keys, opts) do
-    case Keyword.get(opts, :filetype) do
-      nil -> {:error, "unsupported key sequence for normal mode"}
+    case normal_filetype(opts) do
+      nil -> {:ok, {:normal_prefix, keys}}
       filetype -> {:ok, {:filetype_normal, filetype, keys}}
     end
   end
@@ -815,6 +860,10 @@ defmodule Minga.Keymap.Active do
     do_unbind(server, :normal, [single_key])
   end
 
+  defp do_unbind_identity(server, {:normal_prefix, keys}) do
+    do_unbind(server, :normal, keys)
+  end
+
   defp do_unbind_identity(server, {:filetype_normal, filetype, keys}) do
     ets_update(server, @filetype_tries_key, %{}, fn tries ->
       trie = Map.get(tries, filetype, Bindings.new())
@@ -852,7 +901,7 @@ defmodule Minga.Keymap.Active do
         ) ::
           boolean()
   defp binding_resolves_keys?(server, :normal, [{32, 0} | rest] = keys, opts) when rest != [] do
-    case Keyword.get(opts, :filetype) do
+    case normal_filetype(opts) do
       nil ->
         sequence_bound?(leader_trie(server), rest)
 
@@ -862,10 +911,20 @@ defmodule Minga.Keymap.Active do
   end
 
   defp binding_resolves_keys?(server, :normal, [single_key] = keys, opts) do
-    case Keyword.get(opts, :filetype) do
-      nil -> Map.has_key?(normal_bindings(server), single_key)
-      filetype -> sequence_bound?(filetype_trie(server, filetype), keys)
+    case normal_filetype(opts) do
+      nil ->
+        Map.has_key?(normal_bindings(server), single_key) or
+          Map.has_key?(normal_prefix_trie(server).children, single_key)
+
+      filetype ->
+        sequence_bound?(filetype_trie(server, filetype), keys)
     end
+  end
+
+  defp binding_resolves_keys?(server, :normal, [_first, _second | _rest] = keys, opts) do
+    if normal_filetype(opts) == nil,
+      do: sequence_bound?(normal_prefix_trie(server), keys),
+      else: false
   end
 
   defp binding_resolves_keys?(server, mode, keys, opts) when mode in [:insert, :visual] do
@@ -885,7 +944,6 @@ defmodule Minga.Keymap.Active do
     sequence_bound?(scope_trie(server, scope, vim_state), keys)
   end
 
-  # Bare multi-key normal bindings skip the untracked filetype probe.
   defp binding_resolves_keys?(_server, _mode, _keys, _opts), do: false
 
   @spec sequence_bound?(Bindings.node_t(), [Bindings.key()]) :: boolean()
@@ -926,10 +984,11 @@ defmodule Minga.Keymap.Active do
     end)
   end
 
-  # Normal mode: unsupported multi-key (not SPC-prefixed)
-  defp do_bind(_server, :normal, keys, _command, _description) do
-    Minga.Log.warning(:config, "Unsupported key sequence for normal mode: #{inspect(keys)}")
-    {:error, "unsupported key sequence for normal mode"}
+  # Normal mode: multi-key prefix sequences (not SPC-prefixed)
+  defp do_bind(server, :normal, keys, command, description) do
+    update_normal_prefix_trie(server, fn trie ->
+      bind_configured(trie, keys, command, description)
+    end)
   end
 
   # Insert, visual, operator_pending, command modes: store in per-mode tries
@@ -1002,6 +1061,46 @@ defmodule Minga.Keymap.Active do
   defp strip_spc_m_prefix([{32, 0}, {?m, 0} | rest]) when rest != [], do: rest
   defp strip_spc_m_prefix(keys), do: keys
 
+  @spec normal_filetype(keyword()) :: atom() | nil
+  defp normal_filetype(opts) do
+    case Keyword.get(opts, :filetype) do
+      filetype when is_atom(filetype) and filetype != nil and filetype != false -> filetype
+      _global -> nil
+    end
+  end
+
+  @spec normal_prefix_shadowed?(GenServer.server(), [Bindings.key(), ...]) :: boolean()
+  defp normal_prefix_shadowed?(server, [root | _] = keys) do
+    trie = normal_prefix_trie(server)
+
+    (not Map.has_key?(trie.children, root) and
+       (Map.has_key?(normal_bindings(server), root) or normal_count_root?(root))) or
+      shorter_prefix_command?(trie, keys)
+  end
+
+  @spec normal_count_root?(Bindings.key()) :: boolean()
+  defp normal_count_root?({digit, 0}) when digit in ?1..?9, do: true
+  defp normal_count_root?(_key), do: false
+
+  @spec shorter_prefix_command?(Bindings.node_t(), [Bindings.key()]) :: boolean()
+  defp shorter_prefix_command?(_node, [_last_key]), do: false
+
+  defp shorter_prefix_command?(%Bindings.Node{children: children}, [key | rest]) do
+    case Map.get(children, key) do
+      %Bindings.Node{command: command} when command != nil -> true
+      %Bindings.Node{} = child -> shorter_prefix_command?(child, rest)
+      nil -> false
+    end
+  end
+
+  @spec update_normal_prefix_trie(GenServer.server(), (Bindings.node_t() -> Bindings.node_t())) ::
+          :ok
+  defp update_normal_prefix_trie(server, fun) do
+    trie = fun.(normal_prefix_trie(server))
+    :ets.insert(table_name(server), {@normal_prefix_trie_key, trie})
+    :ok
+  end
+
   # ── Private: unbind dispatch ────────────────────────────────────────────────
 
   @spec do_unbind(GenServer.server(), atom() | {atom(), atom()}, [Bindings.key()]) ::
@@ -1019,9 +1118,11 @@ defmodule Minga.Keymap.Active do
     end)
   end
 
-  # Normal mode: unsupported multi-key
-  defp do_unbind(_server, :normal, _keys) do
-    {:error, "unsupported key sequence for normal mode unbind"}
+  # Normal mode: multi-key prefix sequences (not SPC-prefixed)
+  defp do_unbind(server, :normal, keys) do
+    update_normal_prefix_trie(server, fn trie ->
+      Bindings.unbind(trie, keys)
+    end)
   end
 
   # Insert, visual, operator_pending, command modes

@@ -28,6 +28,30 @@ defmodule Minga.Keymap.ActiveSourceCleanupTest do
     assert :not_found = keymap |> Active.filetype_trie(:elixir) |> Bindings.lookup_sequence(keys)
   end
 
+  test "unregister_source removes normal prefix bindings while keeping defaults", %{
+    keymap: keymap
+  } do
+    source = {:extension, :normal_prefix_cleanup}
+
+    assert :ok =
+             Active.bind(keymap, :normal, "] c", :next_git_hunk, "Next change", source: source)
+
+    keys = [{?], 0}, {?c, 0}]
+
+    assert {:command, :next_git_hunk, _} =
+             keymap |> Active.normal_prefix_trie() |> Bindings.lookup_sequence(keys)
+
+    assert :ok = Active.unregister_source(keymap, source)
+
+    assert :not_found =
+             keymap |> Active.normal_prefix_trie() |> Bindings.lookup_sequence(keys)
+
+    assert {:command, :next_diagnostic, _} =
+             keymap
+             |> Active.normal_prefix_trie()
+             |> Bindings.lookup_sequence([{?], 0}, {?e, 0}])
+  end
+
   test "unregister_source removes scope-specific bindings", %{keymap: keymap} do
     source = {:extension, :active_cleanup}
 

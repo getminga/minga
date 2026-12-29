@@ -996,18 +996,22 @@ defmodule MingaEditor.KeyDispatch do
   defp sync_insert_completion_overlay(state, _old_mode, _new_mode), do: state
 
   # ── Mode trie population ──────────────────────────────────────────────────
-  # Populates leader_trie, normal_bindings, and mode_trie on the mode state
+  # Populates leader_trie, normal_bindings, normal_prefix_trie, and mode_trie on the mode state
   # so Mode FSM modules (Layer 0) never need to call the Keymap GenServer
   # (Layer 1) directly.
 
   @spec populate_mode_tries(Mode.state(), Mode.mode(), EditorState.t()) :: Mode.state()
   defp populate_mode_tries(%Minga.Mode.State{} = mode_state, mode, state) do
+    normal_prefix_trie = fetch_normal_prefix_trie(state)
+
     %{
       mode_state
       | leader_trie: leader_trie(state),
         normal_bindings: fetch_normal_bindings(state),
+        normal_prefix_trie: normal_prefix_trie,
         mode_trie: fetch_mode_trie(state, mode, active_filetype(state))
     }
+    |> reset_stale_normal_prefix(mode_state.normal_prefix_trie, normal_prefix_trie)
   end
 
   defp populate_mode_tries(%Minga.Mode.VisualState{} = mode_state, :visual, state) do
@@ -1023,6 +1027,22 @@ defmodule MingaEditor.KeyDispatch do
   end
 
   defp populate_mode_tries(mode_state, _mode, _state), do: mode_state
+
+  @spec reset_stale_normal_prefix(
+          Mode.state(),
+          Bindings.node_t() | nil,
+          Bindings.node_t()
+        ) :: Mode.state()
+  defp reset_stale_normal_prefix(
+         %Minga.Mode.State{prefix_node: %Bindings.Node{}} = mode_state,
+         previous,
+         current
+       )
+       when previous != current do
+    %{mode_state | prefix_node: nil, prefix_keys: []}
+  end
+
+  defp reset_stale_normal_prefix(mode_state, _previous, _current), do: mode_state
 
   @spec fetch_visual_leader_trie(EditorState.t()) :: Bindings.node_t()
   defp fetch_visual_leader_trie(%{workspace: %{buffers: %{active: buffer}}} = state)
@@ -1202,8 +1222,13 @@ defmodule MingaEditor.KeyDispatch do
           leader = Commands.leader_with_mode_leader(state, root, filetype)
           bindings = Keymap.normal_bindings(server)
 
-          {%{normal | leader_trie: leader, normal_bindings: bindings, filetype: filetype}, leader,
-           Map.keys(bindings)}
+          {%{
+             normal
+             | leader_trie: leader,
+               normal_bindings: bindings,
+               normal_prefix_trie: Keymap.normal_prefix_trie(server),
+               filetype: filetype
+           }, leader, Map.keys(bindings)}
 
         {:visual, %Mode.VisualState{} = visual} ->
           leader =
@@ -1218,7 +1243,18 @@ defmodule MingaEditor.KeyDispatch do
       end
 
     leader_paths = Enum.map(binding_paths(leader), &[{32, 0} | &1])
-    {VimModel, prepared, Enum.map(normal, &[&1]) ++ leader_paths ++ binding_paths(trie)}
+
+    prefix_paths =
+      case prepared do
+        %Mode.State{normal_prefix_trie: %Bindings.Node{} = prefix_trie} ->
+          binding_paths(prefix_trie)
+
+        _other ->
+          []
+      end
+
+    {VimModel, prepared,
+     Enum.map(normal, &[&1]) ++ prefix_paths ++ leader_paths ++ binding_paths(trie)}
   end
 
   @spec help_cua_routes(EditorState.t(), module(), atom()) ::
@@ -1333,6 +1369,15 @@ defmodule MingaEditor.KeyDispatch do
     :exit, _ ->
       Minga.Log.warning(:config, "normal_bindings unavailable; falling back to defaults")
       Keymap.default_normal_bindings()
+  end
+
+  @spec fetch_normal_prefix_trie(EditorState.t()) :: Bindings.node_t()
+  defp fetch_normal_prefix_trie(state) do
+    Keymap.normal_prefix_trie(state.interaction.keymap_server)
+  catch
+    :exit, _ ->
+      Minga.Log.warning(:config, "normal_prefix_trie unavailable; falling back to defaults")
+      Keymap.default_normal_prefix_trie()
   end
 
   @spec fetch_mode_trie(EditorState.t(), Mode.mode(), atom()) ::

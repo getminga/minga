@@ -6,6 +6,7 @@ defmodule Minga.Mode.NormalBracketNavTest do
   """
   use ExUnit.Case, async: true
 
+  alias Minga.Keymap.Bindings
   alias Minga.Mode.Normal
   alias Minga.Mode.State, as: ModeState
 
@@ -96,6 +97,19 @@ defmodule Minga.Mode.NormalBracketNavTest do
       assert new_state.prefix_keys == []
       assert new_state.count == nil
     end
+  end
+
+  test "uses the live prefix trie for extension-provided normal bindings" do
+    trie =
+      Bindings.new()
+      |> Bindings.bind([{?], 0}, {?c, 0}], :next_git_hunk, "Next change")
+
+    state = %ModeState{normal_prefix_trie: trie}
+    {:continue, pending} = Normal.handle_key({?], 0}, state)
+    assert {:command, :next_git_hunk} = Bindings.lookup(pending.prefix_node, {?c, 0})
+
+    assert {:execute, :next_git_hunk, %ModeState{prefix_node: nil, prefix_keys: []},
+            :discard_count} = Normal.handle_key({?c, 0}, pending)
   end
 
   # ── `a` key disambiguation ─────────────────────────────────────────────────

@@ -2,9 +2,11 @@ defmodule Minga.Keymap.NormalPrefixes do
   @moduledoc """
   Declarative prefix key sequences for normal mode.
 
-  Defines all multi-key sequences that use `g`, `z`, `[`, `]` as prefix
-  keys. These are built into a `Bindings` trie at compile time so normal
-  mode can walk the trie instead of using fragile `pending_*` boolean flags.
+  Defines the built-in multi-key sequences that use `g`, `z`, `[`, `]` as
+  prefix keys. These are built into a `Bindings` trie at compile time so
+  normal mode can walk the trie instead of using fragile `pending_*` boolean
+  flags. Extensions and configuration merge additional Normal-mode prefixes
+  into the live trie maintained by `Minga.Keymap.Active`.
 
   Commands that need non-standard results (e.g., `gc` transitions to
   operator-pending mode) use tagged atoms that the normal mode handler
@@ -46,8 +48,6 @@ defmodule Minga.Keymap.NormalPrefixes do
 
     # ] prefix (next). docs/design/keys.md "In a file" is the authority.
     {~k(] e), :next_diagnostic, "Next diagnostic"},
-    {~k(] d), :next_git_hunk, "Next git hunk"},
-    {~k(] c), :next_git_hunk, "Next change"},
     {~k(] h), :next_minga_change, "Next Minga change"},
     {~k(] q), :quickfix_next, "Next quickfix location"},
     {~k(] n), :nav_next_sibling, "Next syntax node"},
@@ -58,8 +58,6 @@ defmodule Minga.Keymap.NormalPrefixes do
 
     # [ prefix (previous)
     {~k([ e), :prev_diagnostic, "Previous diagnostic"},
-    {~k([ d), :prev_git_hunk, "Previous git hunk"},
-    {~k([ c), :prev_git_hunk, "Previous change"},
     {~k([ h), :prev_minga_change, "Previous Minga change"},
     {~k([ q), :quickfix_previous, "Previous quickfix location"},
     {~k([ n), :nav_prev_sibling, "Previous syntax node"},

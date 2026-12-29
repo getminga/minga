@@ -252,7 +252,7 @@ In code buffers, `SPC m` holds keys for the language of the current file. Elixir
 | `SPC m t r` | Rerun the last test |
 | `SPC m t o` | Show the test output |
 
-**Git (`SPC g`)** is empty until you install the optional GitExtended extension, which fills it with the status list, staging, commits and branches. See [Optional extensions](CONFIGURATION.md#optional-extensions).
+**Git (`SPC g`)** is empty until you install the optional GitExtended extension, which fills it with the status list, staging, commits and branches. GitExtended also adds Normal-mode `]d` / `[d` (next / previous Git change) and `]c` / `[c` aliases. See [Optional extensions](CONFIGURATION.md#optional-extensions).
 
 ### Jumps, folds and code navigation
 
@@ -261,8 +261,6 @@ These work in Normal mode without the leader.
 | Keys | Action |
 |------|--------|
 | `]e` / `[e` | Next / previous diagnostic |
-| `]d` / `[d` | Next / previous Git change |
-| `]c` / `[c` | Next / previous Git change (same as `]d` / `[d`) |
 | `]h` / `[h` | Next / previous pending change Minga made |
 | `]x` / `[x` | Next / previous merge conflict |
 | `]f` / `[f` | Next / previous function |
