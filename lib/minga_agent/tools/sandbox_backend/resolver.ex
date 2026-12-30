@@ -13,9 +13,10 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
 
   A backend that is available never falls back. If it fails to build a sandbox for one command, that command is refused with `:backend_unavailable`, which is an error for that command and not the "unsupported or unavailable" case.
 
-  The one test-only exception is compile-time: when `config :minga, sandbox_test_backend: Module` is set while compiling (only `config/test.exs` does), `select/1` returns that module so suites that exercise unrelated behavior can run without a working Bubblewrap. It is read with `Application.compile_env/3`, so a production release cannot change it at runtime, and the module lives under `test/support`.
+  Test builds allow the backends listed in the compile-time `:sandbox_test_backends` setting. The first is the default for suites that do not test real confinement. Production builds have no test backends.
   """
 
+  alias Minga.Config.Options
   alias MingaAgent.Tools.SandboxBackend
   alias MingaAgent.Tools.SandboxBackend.Availability
   alias MingaAgent.Tools.SandboxBackend.Bubblewrap
@@ -24,14 +25,39 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.SandboxTemp
 
-  @test_backend Application.compile_env(:minga, :sandbox_test_backend, nil)
+  @test_backends Application.compile_env(:minga, :sandbox_test_backends, [])
+  @test_backend List.first(@test_backends)
 
   @type refusal ::
           :unsupported_platform | :backend_unavailable | :not_a_backend | :unsafe_temp_dir
   @type select_result :: {:ok, module()} | {:error, refusal(), String.t()}
   @type wrap_result :: {:ok, String.t()} | {:error, {refusal(), String.t()}}
   @type argv_result :: {:ok, [String.t(), ...]} | {:error, {refusal(), String.t()}}
-  @type option :: {:backend, module()} | {:fail_if_unavailable, boolean()} | {:enabled, boolean()}
+  @type option ::
+          {:backend, module()}
+          | {:fail_if_unavailable, boolean()}
+          | {:enabled, boolean()}
+          | {:options_server, Options.server()}
+
+  @doc "Selects the resolver inputs from trusted command execution options."
+  @spec command_options(keyword()) :: [option()]
+  def command_options(opts) do
+    resolver_opts = Keyword.get(opts, :sandbox_resolver_opts, [])
+
+    case Keyword.get(opts, :sandbox_backend) do
+      nil -> resolver_opts
+      backend -> Keyword.put(resolver_opts, :backend, backend)
+    end
+  end
+
+  @doc "Reads a setting from the selected owner, or respects the application default if omitted."
+  @spec setting([option()], Options.option_name()) :: term()
+  def setting(opts, name) do
+    case Keyword.fetch(opts, :options_server) do
+      {:ok, server} -> Options.get(server, name)
+      :error -> Minga.Config.get(name)
+    end
+  end
 
   @doc """
   Returns the sandbox backend module for the current OS.
@@ -103,7 +129,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   """
   @spec refusal_before_approval(String.t() | nil, [option()]) :: String.t() | nil
   def refusal_before_approval(command, opts \\ []) do
-    if enabled?(opts) and fail_if_unavailable?(opts) and not excluded?(command),
+    if enabled?(opts) and fail_if_unavailable?(opts) and not excluded?(command, opts),
       do: unavailable_refusal(select(opts))
   end
 
@@ -114,11 +140,11 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
 
   defp unavailable_refusal(_selection), do: nil
 
-  @spec excluded?(String.t() | nil) :: boolean()
-  defp excluded?(nil), do: false
+  @spec excluded?(String.t() | nil, [option()]) :: boolean()
+  defp excluded?(nil, _opts), do: false
 
-  defp excluded?(command) do
-    entries = Minga.Config.get(:agent_sandbox_excluded_commands) || []
+  defp excluded?(command, opts) do
+    entries = setting(opts, :agent_sandbox_excluded_commands) || []
 
     SandboxPolicy.excluded_command?(
       %SandboxPolicy{workspace: "/", excluded_commands: entries},
@@ -231,7 +257,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   def enabled?(opts \\ []) do
     case Keyword.fetch(opts, :enabled) do
       {:ok, value} -> value
-      :error -> configured_flag(:agent_sandbox_enabled)
+      :error -> configured_flag(opts, :agent_sandbox_enabled)
     end
   end
 
@@ -240,12 +266,20 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   def fail_if_unavailable?(opts \\ []) do
     case Keyword.fetch(opts, :fail_if_unavailable) do
       {:ok, value} -> value
-      :error -> configured_flag(:agent_sandbox_fail_if_unavailable)
+      :error -> configured_flag(opts, :agent_sandbox_fail_if_unavailable)
     end
   end
 
-  @spec configured_flag(atom()) :: boolean()
-  defp configured_flag(option) do
+  @spec configured_flag([option()], Options.option_name()) :: boolean()
+  defp configured_flag(opts, option) do
+    case Keyword.fetch(opts, :options_server) do
+      {:ok, server} -> Options.get(server, option) == true
+      :error -> default_flag(option)
+    end
+  end
+
+  @spec default_flag(Options.option_name()) :: boolean()
+  defp default_flag(option) do
     Minga.Config.get(option) == true
   rescue
     # The Options agent is not started (a bare unit test). Both flags are opt-in.
@@ -307,9 +341,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   defp select_named(Bubblewrap), do: check_available(Bubblewrap, "bwrap (Bubblewrap)")
   defp select_named(SandboxExec), do: check_available(SandboxExec, "sandbox-exec")
 
-  # Only a test build configures a test backend; defining this clause without one would be a guard that can never match.
-  if @test_backend do
-    defp select_named(@test_backend), do: check_test_backend(@test_backend)
+  if @test_backends != [] do
+    defp select_named(backend) when backend in @test_backends, do: check_test_backend(backend)
   end
 
   defp select_named(backend),

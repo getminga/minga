@@ -48,7 +48,12 @@ config :minga, project_search_module: Minga.Test.ProjectSearchStub
 # Suites that need real commands but not real confinement use this passthrough,
 # selected at compile time so a release cannot enable it.
 # Enforcement tests name the real backend explicitly.
-config :minga, sandbox_test_backend: Minga.Test.PassthroughSandboxBackend
+config :minga,
+  sandbox_test_backends: [
+    Minga.Test.PassthroughSandboxBackend,
+    Minga.Test.UnavailableSandboxBackend,
+    Minga.Test.FailingSandboxBackend
+  ]
 
 # Use the platform stub so tests don't shell out to osascript/gio for
 # trash operations. Tests that need real trash behavior override this in setup.

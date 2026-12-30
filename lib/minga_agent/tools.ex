@@ -856,7 +856,8 @@ defmodule MingaAgent.Tools do
               process_backend.find(args["pattern"], search.exec_path, public_args,
                 filter_root: search.filter_root,
                 artifact_store: context.artifact_store,
-                capture_key: context.capture_key
+                capture_key: context.capture_key,
+                sandbox_resolver_opts: sandbox_resolver_opts(context)
               )
               |> retained_process_result(context)
 
@@ -927,7 +928,8 @@ defmodule MingaAgent.Tools do
               process_backend.grep(args["pattern"], search.exec_path, public_args,
                 filter_root: search.filter_root,
                 artifact_store: context.artifact_store,
-                capture_key: context.capture_key
+                capture_key: context.capture_key,
+                sandbox_resolver_opts: sandbox_resolver_opts(context)
               )
               |> retained_process_result(context)
 
@@ -1072,7 +1074,8 @@ defmodule MingaAgent.Tools do
               env: env,
               artifact_store: context.artifact_store,
               capture_key: context.capture_key,
-              sandbox_access: access
+              sandbox_access: access,
+              sandbox_resolver_opts: sandbox_resolver_opts(context)
             ]
 
             shell_opts =
@@ -1080,7 +1083,7 @@ defmodule MingaAgent.Tools do
               |> put_pinned_shell_check(context)
               |> put_command_backend(context)
 
-            with :ok <- check_port_observable(spec, process_backend) do
+            with :ok <- check_port_observable(spec, process_backend, shell_opts) do
               run_shell_job(job_session, spec,
                 shell_opts: shell_opts,
                 on_output: shell_output_callback,
@@ -1125,13 +1128,19 @@ defmodule MingaAgent.Tools do
 
   # The readiness probe connects from Minga, outside the sandbox. A confined command that cannot share the host's
   # loopback would never look ready, so say so before it starts instead of reporting a false timeout.
-  @spec check_port_observable(map(), module()) :: :ok | {:error, String.t()}
+  @spec check_port_observable(map(), module(), keyword()) :: :ok | {:error, String.t()}
   defp check_port_observable(
          %{ready: %{port: port}, command: command, cwd: cwd},
-         SystemProcessBackend
+         SystemProcessBackend,
+         shell_opts
        )
        when is_integer(port) do
-    if SandboxResolver.enabled?() and hidden_listener?(cwd, command) do
+    resolver_opts = SandboxResolver.command_options(shell_opts)
+
+    access = Keyword.fetch!(shell_opts, :sandbox_access)
+
+    if SandboxResolver.sandboxed?(resolver_opts) and
+         hidden_listener?(cwd, command, access, resolver_opts) do
       {:error,
        "ready.port cannot be observed: the sandbox gives this command its own network, so Minga cannot connect to port #{port}. Use ready.pattern on the line the server prints when it is ready instead."}
     else
@@ -1139,13 +1148,20 @@ defmodule MingaAgent.Tools do
     end
   end
 
-  defp check_port_observable(_spec, _backend), do: :ok
+  defp check_port_observable(_spec, _backend, _opts), do: :ok
 
-  @spec hidden_listener?(String.t(), String.t()) :: boolean()
-  defp hidden_listener?(cwd, command) do
-    case SandboxPolicy.for_workspace(cwd) do
-      {:ok, policy} -> not SandboxPolicy.host_reaches_listener?(policy, command)
-      {:error, _invalid} -> false
+  @spec hidden_listener?(String.t(), String.t(), Access.t(), [SandboxResolver.option()]) ::
+          boolean()
+  defp hidden_listener?(cwd, command, access, resolver_opts) do
+    case SandboxPolicy.for_workspace(cwd, Keyword.take(resolver_opts, [:options_server])) do
+      {:ok, policy} ->
+        policy = SandboxPolicy.widen(policy, access)
+
+        not SandboxPolicy.runs_unconfined?(policy, command) and
+          not SandboxPolicy.host_reaches_listener?(policy, command)
+
+      {:error, _invalid} ->
+        false
     end
   end
 
@@ -1710,7 +1726,7 @@ defmodule MingaAgent.Tools do
       build: fn context ->
         fn _args ->
           with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.status(cwd || context.project_root, git_backend: context.git_backend)
+            GitTools.status(cwd || context.project_root, git_tool_opts(context))
             |> retained_process_result(context)
           end
         end
@@ -1748,7 +1764,7 @@ defmodule MingaAgent.Tools do
         fn args ->
           {context, path} = git_file_scope!(context, args["path"])
 
-          opts = [git_backend: context.git_backend]
+          opts = git_tool_opts(context)
           opts = if path, do: [{:path, path} | opts], else: opts
           opts = if args["staged"], do: [{:staged, args["staged"]} | opts], else: opts
 
@@ -1789,7 +1805,7 @@ defmodule MingaAgent.Tools do
       build: fn context ->
         fn args ->
           {context, path} = git_file_scope!(context, args["path"])
-          opts = [git_backend: context.git_backend]
+          opts = git_tool_opts(context)
           opts = if args["count"], do: [{:count, args["count"]} | opts], else: opts
           opts = if path, do: [{:path, path} | opts], else: opts
 
@@ -1829,7 +1845,7 @@ defmodule MingaAgent.Tools do
           paths = args["paths"] || []
 
           with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.stage(cwd || context.project_root, paths, git_backend: context.git_backend)
+            GitTools.stage(cwd || context.project_root, paths, git_tool_opts(context))
           end
         end
       end
@@ -1862,14 +1878,20 @@ defmodule MingaAgent.Tools do
       build: fn context ->
         fn args ->
           with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.commit(cwd || context.project_root, args["message"],
-              git_backend: context.git_backend
-            )
+            GitTools.commit(cwd || context.project_root, args["message"], git_tool_opts(context))
           end
         end
       end
     )
   end
+
+  @spec git_tool_opts(Context.t()) :: keyword()
+  defp git_tool_opts(context) do
+    [git_backend: context.git_backend, sandbox_resolver_opts: sandbox_resolver_opts(context)]
+  end
+
+  @spec sandbox_resolver_opts(Context.t()) :: [SandboxResolver.option()]
+  defp sandbox_resolver_opts(context), do: Map.get(context.metadata, :sandbox_resolver_opts, [])
 
   @spec git_file_scope!(Context.t(), String.t() | nil) :: {Context.t(), String.t() | nil}
   defp git_file_scope!(context, nil), do: {context, nil}

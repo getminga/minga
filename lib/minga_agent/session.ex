@@ -293,6 +293,7 @@ defmodule MingaAgent.Session do
           subscriber_lifecycle: SubscriberLifecycle.t(),
           tool_approval_policy: tool_approval_policy(),
           sandbox_fallback_announced?: boolean(),
+          sandbox_backend: module() | nil,
           # The last shell command the sandbox blocked and what it was denied, so the card for its rerun says so.
           sandbox_denial: {String.t(), SandboxDenial.kind()} | nil,
           tool_authority: map(),
@@ -701,6 +702,12 @@ defmodule MingaAgent.Session do
   @spec subagent_context(GenServer.server()) :: subagent_context()
   def subagent_context(session) do
     GenServer.call(session, :subagent_context, 15_000)
+  end
+
+  @doc "Returns the child context and the sandbox dependencies for a child in this VM."
+  @spec local_child_context(GenServer.server()) :: {subagent_context(), keyword()}
+  def local_child_context(session) do
+    GenServer.call(session, :local_child_context, 15_000)
   end
 
   @doc "Records the ordered file plan before any file is applied."
@@ -2610,11 +2617,17 @@ defmodule MingaAgent.Session do
     :ok = CancellationGate.register_task_session(session_id)
     options_server = Keyword.get(opts, :options_server, Options)
     hook_registry = Keyword.get(opts, :hook_registry, HookRegistry)
-    hook_owners = [options_server: options_server, hook_registry: hook_registry]
+    sandbox_backend = Keyword.get(opts, :sandbox_backend, provider_opts[:sandbox_backend])
+
+    native_dependencies = [
+      options_server: options_server,
+      hook_registry: hook_registry,
+      sandbox_backend: sandbox_backend
+    ]
 
     provider_opts =
       if resolved_provider_resolution.module == MingaAgent.Providers.Native,
-        do: Keyword.merge(provider_opts, hook_owners),
+        do: Keyword.merge(provider_opts, native_dependencies),
         else: provider_opts
 
     raw_model_name = session_model_name(opts, provider_opts, resolved_provider_resolution.module)
@@ -2690,8 +2703,14 @@ defmodule MingaAgent.Session do
           provider_registry: provider_registry,
           options_server: options_server,
           hook_registry: hook_registry,
+          sandbox_backend: sandbox_backend,
           native_provider_opts:
-            initial_native_provider_opts(provider_module, provider_opts, opts, hook_owners)
+            initial_native_provider_opts(
+              provider_module,
+              provider_opts,
+              opts,
+              native_dependencies
+            )
         })
 
       {:error, reason} ->
@@ -2718,6 +2737,7 @@ defmodule MingaAgent.Session do
          provider_registry: provider_registry,
          options_server: options_server,
          hook_registry: hook_registry,
+         sandbox_backend: sandbox_backend,
          native_provider_opts: native_provider_opts
        }) do
     provider =
@@ -2793,6 +2813,7 @@ defmodule MingaAgent.Session do
       subscriber_lifecycle: SubscriberLifecycle.new(),
       tool_approval_policy: Keyword.get(opts, :tool_approval_policy, :interactive),
       sandbox_fallback_announced?: false,
+      sandbox_backend: sandbox_backend,
       sandbox_denial: nil,
       command_help: nil,
       provider_help: %{
@@ -3660,6 +3681,15 @@ defmodule MingaAgent.Session do
 
   defp session_call(:subagent_context, _from, state) do
     {:reply, build_subagent_context(state), state}
+  end
+
+  defp session_call(:local_child_context, _from, state) do
+    sandbox = [
+      options_server: state.tool_authority.options,
+      sandbox_backend: state.sandbox_backend
+    ]
+
+    {:reply, {build_subagent_context(state), sandbox}, state}
   end
 
   defp session_call(:messages, _from, state) do
@@ -5979,7 +6009,7 @@ defmodule MingaAgent.Session do
        do: state
 
   defp announce_sandbox_fallback(state, spec, args, values) do
-    case unconfined_run(spec, args, values) do
+    case unconfined_run(spec.name, args, values, state.sandbox_backend) do
       {:unavailable, reason} ->
         message =
           "Agent commands are running without the sandbox. #{reason} Commands follow your agent_tool_approval setting, which defaults to no prompts. Set agent_sandbox_fail_if_unavailable to refuse them instead."
@@ -6621,7 +6651,7 @@ defmodule MingaAgent.Session do
     # A confined shell command that asks for nothing beyond the sandbox's defaults is not destructive:
     # the sandbox carries the safety, as in Claude Code's sandboxed auto-allow and Codex's on-request mode.
     # `:none` still means no prompts, and an explicit per-tool permission still wins.
-    unconfined = unconfined_run(spec, args, values)
+    unconfined = unconfined_run(spec.name, args, values, state.sandbox_backend)
     sandboxed? = Map.get(values, :agent_sandbox_enabled) == true and unconfined == nil
 
     destructive_call? =
@@ -6671,11 +6701,9 @@ defmodule MingaAgent.Session do
   # `:requested` when it is a shell command that asked to run unconfined,
   # `:excluded` when it is a shell command the user listed in `:agent_sandbox_excluded_commands`,
   # and `nil` when it is confined, refused, not command-backed, or the sandbox is off.
-  @spec unconfined_run(ToolSpec.t() | String.t(), map(), map()) ::
+  @spec unconfined_run(String.t(), map(), map(), module() | nil) ::
           {:unavailable, String.t()} | :excluded | :requested | :checking | nil
-  defp unconfined_run(%ToolSpec{name: name}, args, values), do: unconfined_run(name, args, values)
-
-  defp unconfined_run(name, args, values) when is_binary(name) do
+  defp unconfined_run(name, args, values, sandbox_backend) do
     cond do
       Map.get(values, :agent_sandbox_enabled) != true ->
         nil
@@ -6696,7 +6724,10 @@ defmodule MingaAgent.Session do
         # Never probe here: this runs inside the Session, and a probe can block for seconds.
         # Until the first probe has finished the call is treated as unconfined, and its authorization
         # follows the configured approval policy, but nothing is announced.
-        case SandboxResolver.cached_unavailable_reason() do
+        opts =
+          if sandbox_backend, do: [enabled: true, backend: sandbox_backend], else: [enabled: true]
+
+        case SandboxResolver.cached_unavailable_reason(opts) do
           {:ok, nil} -> nil
           {:ok, reason} -> {:unavailable, reason}
           :unknown -> :checking
@@ -6762,7 +6793,7 @@ defmodule MingaAgent.Session do
     home = System.get_env("HOME")
     root = session_root(state)
     workspace = event.working_directory || root || "/"
-    cause = unconfined_cause(unconfined_run("shell", event.args, values))
+    cause = unconfined_cause(unconfined_run("shell", event.args, values, state.sandbox_backend))
 
     access =
       if cause,
@@ -14761,12 +14792,12 @@ defmodule MingaAgent.Session do
          MingaAgent.Providers.Native,
          provider_opts,
          _opts,
-         _hook_owners
+         _native_dependencies
        ),
        do: provider_opts
 
-  defp initial_native_provider_opts(_provider_module, _provider_opts, opts, hook_owners),
-    do: Keyword.merge(Keyword.get(opts, :provider_opts, []), hook_owners)
+  defp initial_native_provider_opts(_provider_module, _provider_opts, opts, native_dependencies),
+    do: Keyword.merge(Keyword.get(opts, :provider_opts, []), native_dependencies)
 
   @spec handle_external_provider_unloaded(state()) :: state()
   defp handle_external_provider_unloaded(state) do

@@ -14,9 +14,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
   @moduletag skip:
                if(:os.type() == {:unix, :darwin}, do: false, else: "sandbox-exec is macOS only")
 
-  setup do
-    Minga.Test.SandboxEnabled.use!()
-  end
+  @sandbox_resolver_opts [enabled: true, backend: SandboxExec, fail_if_unavailable: false]
 
   setup do
     base = Minga.Test.TempDir.create!() |> SandboxPolicy.canonical_path()
@@ -48,7 +46,10 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
 
   defp run(command, workspace, policy) do
     {:ok, output} =
-      Shell.execute(command, workspace, 20, sandbox: policy, sandbox_backend: SandboxExec)
+      Shell.execute(command, workspace, 20,
+        sandbox: policy,
+        sandbox_resolver_opts: @sandbox_resolver_opts
+      )
 
     output
   end

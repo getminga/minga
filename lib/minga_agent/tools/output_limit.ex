@@ -21,6 +21,7 @@ defmodule MingaAgent.Tools.OutputLimit do
           timeout_ms: pos_integer(),
           sandbox: SandboxPolicy.t(),
           sandbox_backend: module(),
+          sandbox_resolver_opts: [SandboxResolver.option()],
           command_backend: ExternalCommand.backend() | module()
         ]
 
@@ -78,21 +79,17 @@ defmodule MingaAgent.Tools.OutputLimit do
   @spec confined_argv(String.t(), [String.t()], command_opts()) ::
           {:ok, [String.t(), ...]} | {:error, String.t()}
   defp confined_argv(cmd, args, opts) do
+    resolver_opts = SandboxResolver.command_options(opts)
+
     case Keyword.get(opts, :sandbox) do
       %SandboxPolicy{} = policy ->
-        resolver_opts =
-          case opts[:sandbox_backend] do
-            nil -> []
-            backend -> [backend: backend]
-          end
-
         case SandboxResolver.wrap_argv(policy, [cmd | args], resolver_opts) do
           {:ok, argv} -> {:ok, argv}
           {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
         end
 
       nil ->
-        if SandboxResolver.enabled?(),
+        if SandboxResolver.enabled?(resolver_opts),
           do:
             {:error,
              "Command not run: no sandbox policy was supplied, and the sandbox is on, so Minga does not run agent commands without one."},

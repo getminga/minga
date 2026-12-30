@@ -19,6 +19,9 @@ defmodule MingaAgent.Subagent.RunnerTest do
       {:"$gen_call", from, :subagent_context} ->
         GenServer.reply(from, MingaAgent.SubagentContext.default())
 
+      {:"$gen_call", from, :local_child_context} ->
+        GenServer.reply(from, {MingaAgent.SubagentContext.default(), []})
+
       {:"$gen_call", from, _request} ->
         GenServer.reply(from, [])
     end
@@ -568,6 +571,10 @@ defmodule MingaAgent.Subagent.RunnerTest do
     receive do
       {:"$gen_call", from, :subagent_context} ->
         GenServer.reply(from, ctx)
+        fake_parent_loop(test_pid, ctx)
+
+      {:"$gen_call", from, :local_child_context} ->
+        GenServer.reply(from, {ctx, []})
         fake_parent_loop(test_pid, ctx)
 
       {:"$gen_call", from, :session_id} ->

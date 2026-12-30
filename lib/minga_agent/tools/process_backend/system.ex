@@ -53,18 +53,19 @@ defmodule MingaAgent.Tools.ProcessBackend.System do
   @spec confine(String.t(), keyword()) :: {:ok, keyword()} | {:error, String.t()}
   defp confine(cwd, opts) do
     {access, opts} = Keyword.pop(opts, :sandbox_access, Access.default())
+    resolver_opts = SandboxResolver.command_options(opts)
 
-    case {Keyword.fetch(opts, :sandbox), SandboxResolver.enabled?()} do
+    case {Keyword.fetch(opts, :sandbox), SandboxResolver.enabled?(resolver_opts)} do
       {_policy, false} ->
         {:ok, opts}
 
       {{:ok, policy}, true} ->
-        widened(policy, access, opts)
+        widened(policy, access, opts, resolver_opts)
 
       {:error, true} ->
-        case SandboxPolicy.for_workspace(cwd) do
+        case SandboxPolicy.for_workspace(cwd, Keyword.take(resolver_opts, [:options_server])) do
           {:ok, policy} ->
-            widened(policy, access, opts)
+            widened(policy, access, opts, resolver_opts)
 
           {:error, {:invalid_workspace, path}} ->
             {:error, "Command not run: #{path} is not a directory"}
@@ -74,19 +75,26 @@ defmodule MingaAgent.Tools.ProcessBackend.System do
 
   # `:agent_allow_unsandboxed_commands` off (Claude Code's `allowUnsandboxedCommands: false`) means no command runs
   # unconfined on request. The Session refuses such a call before asking; this refuses it again at the spawn.
-  @spec widened(SandboxPolicy.t(), Access.t(), keyword()) ::
+  @spec widened(SandboxPolicy.t(), Access.t(), keyword(), [SandboxResolver.option()]) ::
           {:ok, keyword()} | {:error, String.t()}
-  defp widened(policy, %Access{unconfined: true} = access, opts) do
-    if unsandboxed_allowed?(),
+  defp widened(policy, %Access{unconfined: true} = access, opts, resolver_opts) do
+    if unsandboxed_allowed?(resolver_opts),
       do: {:ok, Keyword.put(opts, :sandbox, SandboxPolicy.widen(policy, access))},
       else: {:error, SandboxPolicy.unsandboxed_refusal()}
   end
 
-  defp widened(policy, access, opts),
+  defp widened(policy, access, opts, _resolver_opts),
     do: {:ok, Keyword.put(opts, :sandbox, SandboxPolicy.widen(policy, access))}
 
-  @spec unsandboxed_allowed?() :: boolean()
-  defp unsandboxed_allowed? do
+  @spec unsandboxed_allowed?([SandboxResolver.option()]) :: boolean()
+  defp unsandboxed_allowed?(resolver_opts) do
+    if Keyword.has_key?(resolver_opts, :options_server),
+      do: SandboxResolver.setting(resolver_opts, :agent_allow_unsandboxed_commands) == true,
+      else: default_unsandboxed_allowed?()
+  end
+
+  @spec default_unsandboxed_allowed?() :: boolean()
+  defp default_unsandboxed_allowed? do
     Minga.Config.get(:agent_allow_unsandboxed_commands) != false
   rescue
     _error -> true

@@ -1,6 +1,5 @@
 defmodule MingaAgent.Session.ShellTrustRulesTest do
-  # The sandbox switch and `agent_allow_unsandboxed_commands` are read from the application's Options by the spawn,
-  # and approved commands run as OS processes.
+  # Approved commands run as OS processes.
   use MingaAgent.Test.PrefixSessionCase, async: false
 
   alias Minga.Config.Options
@@ -15,14 +14,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
   alias MingaAgent.WorkingFolder
   alias ReqLLM.StreamChunk
 
-  setup do
-    Minga.Test.SandboxEnabled.use!()
-  end
-
   setup context do
-    on_exit(fn -> Options.set(:agent_allow_unsandboxed_commands, true) end)
-
-    # The session decides approval from its own options server. The suite turns the sandbox on for the application's.
     assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_enabled, true)
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
 
@@ -265,8 +257,6 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
          context do
       assert {:ok, _} =
                Options.set(context.options_name, :agent_allow_unsandboxed_commands, false)
-
-      assert {:ok, _} = Options.set(:agent_allow_unsandboxed_commands, false)
 
       session =
         start_session(context,
@@ -825,10 +815,6 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
 
     test "local subagent spawned from scratch inherits scratch scope, ignores scratch rules, and cannot grant project trust",
          context do
-      prev_approval = Options.get(:agent_tool_approval)
-      assert {:ok, _} = Options.set(:agent_tool_approval, :destructive)
-      on_exit(fn -> Options.set(:agent_tool_approval, prev_approval) end)
-
       owner = self()
       calls = :atomics.new(1, [])
 
@@ -890,7 +876,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
         start_scratch_session(context,
           session_opts: [
             session_manager: manager,
-            child_supervisor: runners
+            child_runner_supervisor: runners
           ]
         )
 

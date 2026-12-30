@@ -356,8 +356,15 @@ defmodule MingaAgent.Providers.Native do
 
     project_view = init_edit_view(requested_view, project_root)
 
+    sandbox_resolver_opts =
+      case Keyword.get(opts, :sandbox_backend) do
+        nil -> [options_server: options_server]
+        backend -> [backend: backend, options_server: options_server]
+      end
+
     tool_metadata = %{
       parent_session: subscriber,
+      sandbox_resolver_opts: sandbox_resolver_opts,
       help_host_role: Keyword.get(opts, :help_host_role, :host),
       session_checklist?: Keyword.get(opts, :session_checklist?, false),
       shell_output_callback: Keyword.get(opts, :shell_output_callback),
@@ -3196,19 +3203,19 @@ defmodule MingaAgent.Providers.Native do
   @spec execute_confinable(loop_ctx(), map(), ToolContext.t(), execution_signal()) ::
           {boolean(), approved_tool_result()}
   defp execute_confinable(lctx, tool_call, tool_context, signal_execution) do
-    case sandbox_refusal(tool_call) do
+    case sandbox_refusal(tool_call, lctx.tool_metadata.sandbox_resolver_opts) do
       nil -> execute_admitted(lctx, tool_call, tool_context, signal_execution)
       line -> {false, {line, :error, nil, false, nil}}
     end
   end
 
   # A command that asked to run without the sandbox does not need one, so a missing sandbox is no reason to refuse it.
-  @spec sandbox_refusal(map()) :: String.t() | nil
-  defp sandbox_refusal(%{name: "shell", arguments: %{"unconfined" => true}}), do: nil
+  @spec sandbox_refusal(map(), [SandboxResolver.option()]) :: String.t() | nil
+  defp sandbox_refusal(%{name: "shell", arguments: %{"unconfined" => true}}, _opts), do: nil
 
-  defp sandbox_refusal(%{name: name} = tool_call) do
+  defp sandbox_refusal(%{name: name} = tool_call, opts) do
     if Tools.command_backed?(name),
-      do: SandboxResolver.refusal_before_approval(shell_command(tool_call))
+      do: SandboxResolver.refusal_before_approval(shell_command(tool_call), opts)
   end
 
   @spec shell_command(map()) :: String.t() | nil

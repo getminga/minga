@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
   # Starts real Bubblewrap processes, Git and a Unix socket listener.
   use ExUnit.Case, async: false
 
+  alias Minga.Config.Options
   alias MingaAgent.Tools.GitSandbox
   alias MingaAgent.Tools.SandboxBackend.Bubblewrap
   alias MingaAgent.Tools.SandboxGit
@@ -17,9 +18,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
   @moduletag timeout: 120_000
   @moduletag skip: if(:os.type() == {:unix, :linux}, do: false, else: "Bubblewrap is Linux only")
 
-  setup do
-    Minga.Test.SandboxEnabled.use!()
-  end
+  @sandbox_resolver_opts [enabled: true, backend: Bubblewrap, fail_if_unavailable: false]
 
   setup do
     base = Minga.Test.TempDir.create!() |> SandboxPolicy.canonical_path()
@@ -51,7 +50,10 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
   defp run(command, workspace, policy, seconds \\ 20) do
     {:ok, output} =
-      Shell.execute(command, workspace, seconds, sandbox: policy, sandbox_backend: Bubblewrap)
+      Shell.execute(command, workspace, seconds,
+        sandbox: policy,
+        sandbox_resolver_opts: @sandbox_resolver_opts
+      )
 
     output
   end
@@ -472,7 +474,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       assert {:error, message} =
                Shell.execute("touch ran", ctx.workspace, 20,
                  sandbox: policy!(ctx.workspace),
-                 sandbox_backend: Bubblewrap
+                 sandbox_resolver_opts: @sandbox_resolver_opts
                )
 
       assert message =~ "Command not run:"
@@ -876,7 +878,9 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       )
 
       git_root = ctx.workspace
-      opts = [sandbox_backend: Bubblewrap, home: ctx.base, xdg_config_home: nil]
+      options = start_supervised!({Options, name: nil, events_registry: nil})
+      resolver_opts = Keyword.put(@sandbox_resolver_opts, :options_server, options)
+      opts = [sandbox_resolver_opts: resolver_opts, home: ctx.base, xdg_config_home: nil]
 
       result =
         GitSandbox.run(git_root, :read_write, opts, fn ->
