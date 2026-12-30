@@ -17732,14 +17732,20 @@ defmodule MingaAgent.Session do
     with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
          {:ok, prepared} <- prepare_provider_request(state),
          {:ok, turn_id} <- request_turn_id(prepared),
+         retry_messages = retry_request_messages(prepared.continuation, origin),
          {:ok, request, continuation} <-
            Continuation.begin_exact_request(
              prepared.continuation,
              new_request_id(),
              turn_id,
-             origin.messages
+             retry_messages
            ) do
-      retry_origin = %{origin | request_id: request.request_id, tool_activity?: false}
+      retry_origin = %{
+        origin
+        | request_id: request.request_id,
+          messages: retry_messages,
+          tool_activity?: false
+      }
 
       candidate =
         %{prepared | continuation: continuation, last_turn_origin: retry_origin}
@@ -17756,6 +17762,14 @@ defmodule MingaAgent.Session do
          install_send_error_recovery(state, classify_dispatch_failure_kind(reason))}
     end
   end
+
+  # Reuse the retained history so gateway metadata stamped on interruption stays aligned with Continuation checks.
+  @spec retry_request_messages(Continuation.t(), map()) :: [Message.t()]
+  defp retry_request_messages(%Continuation{messages: [_ | _] = retained}, %{messages: original}) do
+    if length(retained) == length(original), do: retained, else: original
+  end
+
+  defp retry_request_messages(_continuation, %{messages: original}), do: original
 
   @spec persist_and_dispatch_retry(state(), state(), Request.t(), TurnExecution.t()) ::
           {:reply, term(), state()}

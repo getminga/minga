@@ -294,6 +294,56 @@ defmodule MingaAgent.Session.GatewayReplayTest do
     assert_gateway_switch_rejected(reopened, gateway_model)
   end
 
+  test "retrying a transient rate limit on a saved named gateway chat preserves gateway metadata and hits the same route",
+       context do
+    alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+
+    reply = {:events, [{:text, "synthetic gateway response"}, {:finish, :stop}]}
+
+    {context, gateway_model, _other_model, replace_installation} =
+      gateway_replay_fixture(context, [{:error, :rate_limited}, reply])
+
+    session = start_session(context, model: gateway_model, tool_call?: false)
+    assert :ok = Session.send_prompt(session, "retryable gateway prompt")
+
+    assert_receive {:fixture_route_request, first_model,
+                    %RouteRequest{
+                      messages: [
+                        %RouteMessage{role: :user, content: [{:text, "retryable gateway prompt"}]}
+                      ]
+                    } = first_request}
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{
+                       kind: :retry,
+                       action_label: "Retry",
+                       offer: offer,
+                       message_id: message_id
+                     }}}
+
+    assert_receive {:agent_event, ^session, {:resumable_boundary, first_revision}}
+
+    assert :ok = Session.retry_send_error(session, offer, message_id)
+
+    assert_receive {:fixture_route_request, second_model,
+                    %RouteRequest{
+                      messages: [
+                        %RouteMessage{role: :user, content: [{:text, "retryable gateway prompt"}]}
+                      ]
+                    } = second_request}
+
+    assert second_model == first_model
+    assert second_request.messages == first_request.messages
+    assert second_request.model == first_request.model
+
+    await_boundary_after(session, first_revision)
+
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
+    replace_installation.()
+    assert_gateway_switch_rejected(session, gateway_model)
+  end
+
   defp gateway_replay_fixture(context, steps \\ nil) do
     registry = :"replay_gateway_routes_#{context.suffix}"
     start_supervised!({InferenceRouteRegistry, name: registry})
