@@ -2112,24 +2112,17 @@ A GUI frontend must satisfy these requirements:
 
 1. **Send `ready` with `frontend_type = 0x01`** (native_gui) in the capabilities payload. This tells the BEAM to send GUI chrome opcodes.
 
-2. **Render cell-grid commands to a pixel surface** (Metal, OpenGL, Vulkan). The BEAM sends editor window content as cell-grid commands. The GUI frontend must maintain a cell grid and render it to a texture/surface.
+2. **Render GUI chrome natively.** Use native UI frameworks such as SwiftUI or GTK4 for file trees, status bars, which-key, completion, pickers, agent chat, structured lists, and popover cards.
 
-3. **Render GUI chrome natively.** File tree, status bar, breadcrumb, which-key, completion, picker, agent chat, structured lists, and popover cards should be rendered using native UI frameworks (SwiftUI, GTK4, Qt). Do not render them from the cell grid.
+3. **Send `gui_action` events for user interactions with chrome.** When a user clicks a tab, selects a completion item, or toggles a panel, encode the action and send it to the BEAM on stdout.
 
-4. **Send `gui_action` events for user interactions with chrome.** When a user clicks a tab, selects a completion item, or toggles a panel, encode the action and send it to the BEAM on stdout.
+4. **Follow the [forward-compatible opcode rules](#forward-compatible-opcodes-0x90).** An unknown BEAM-to-frontend opcode below `0x90` stops decoding the packet. Only an unknown opcode at `0x90` or above with the standard 16-bit length-prefixed envelope can be skipped. Frame transaction validation still applies.
 
-5. **Handle missing opcodes gracefully.** New GUI opcodes may be added in the 0x70-0x8F range. Frontends should skip unknown opcodes rather than crashing. New opcodes in 0x90+ use a documented length-prefixed envelope so frontends can skip unknown standard-envelope opcodes by reading the length. See "Forward-Compatible Opcodes (0x90+)" above.
-
-6. **Process `gui_theme` before rendering other chrome.** The theme command typically arrives early in the first frame. Apply colors before rendering chrome elements to avoid a flash of unstyled content.
+5. **Use the committed theme to render chrome.** Stage `gui_theme` as part of the frame so the chrome appears with its colors when that frame is published.
 
 ## Sequencing
 
-Within a single render cycle (one `{:packet, 4}` framed batch):
-
-1. Cell-grid commands: `clear`, `define_region`, `draw_text` (multiple), `set_cursor`, `set_cursor_shape`, `batch_end`
-2. GUI chrome commands: `gui_theme` (if changed), `gui_file_tree`, `gui_which_key_panel`, `gui_completion`, `gui_status_bar`, `gui_picker`, `gui_agent_chat`, `gui_structured_list`, `gui_popover_card`
-
-Note: GUI chrome commands are sent after `batch_end`. They are separate from the cell-grid frame because they update native UI state, not the pixel surface. The frontend should process them after committing the cell-grid frame to the GPU.
+Stage semantic editor content and native chrome, including `gui_which_key_panel` (`0xB8`), together between `begin_frame` and `commit_frame`. Publish the complete frame only on a valid, matching `commit_frame`. See [Render Frame Lifecycle](PROTOCOL.md#render-frame-lifecycle) and [Frame Transactions](PROTOCOL.md#frame-transactions).
 
 ## Implementation References
 
