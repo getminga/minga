@@ -19,10 +19,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   alias MingaAgent.ToolCall
   alias Minga.Config.Options
   alias Minga.Editing.Scroll
+  alias Minga.Extension.Publication
   alias Minga.Frontend.Adapter.GUI.AgentChatEncoder
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
+  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Frontend.Emit.Context
@@ -1960,6 +1962,31 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   end
 
   describe "streamed transcript transfer" do
+    test "admission uses the owning editor's transcript enrichments captured with the intent" do
+      {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+      source = {:bundle, :test_footer}
+      original = {:system, "Original footer", :info}
+      revised = {:system, "Revised footer", :info}
+
+      :ok =
+        SemanticUIRegistry.register(host, source, %{
+          id: "status",
+          surface: :transcript_enrichment,
+          payload: original
+        })
+
+      session = fake_session_pid()
+      panel = synced_panel([{:user, "Hello"}])
+      captured = context(session, panel, panel_publication: host).intent
+
+      :ok = SemanticUIRegistry.publish(host, source, "status", revised, nil)
+
+      assert {id, ^original} = List.last(seeded_messages(captured, panel.transcript))
+
+      fresh = context(session, panel, panel_publication: host).intent
+      assert {^id, ^revised} = List.last(seeded_messages(fresh, panel.transcript))
+    end
+
     test "carries occurred_at_unix_ms on annotated transcript entries and omits it when absent" do
       session = fake_session_pid()
       at = ~U[2026-12-20 18:15:30.456Z]
@@ -2109,7 +2136,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     window = Window.new_agent_chat(1, "fixture-agent", MingaEditor.Viewport.new(24, 80), nil)
 
     state =
-      TestHelpers.base_state([port_manager: nil] ++ Keyword.take(opts, [:backend, :capabilities]))
+      TestHelpers.base_state(
+        [port_manager: nil] ++ Keyword.take(opts, [:backend, :capabilities, :panel_publication])
+      )
 
     agent_ui =
       %UIState{panel: panel}

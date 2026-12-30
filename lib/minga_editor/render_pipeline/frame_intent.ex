@@ -8,11 +8,12 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias Minga.Git.Tracker, as: GitTracker
   alias Minga.Keymap.ShortcutDisplay
   alias Minga.LSP.SyncServer
-  alias Minga.RenderModel.UI.EmptyState
+  alias Minga.RenderModel.UI.{AgentChat, EmptyState}
   alias Minga.Session.ReviewIndex
   alias Minga.Tool.Manager, as: ToolManager
   alias MingaAgent.ModelCatalog
   alias MingaAgent.SessionCatalog
+  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
@@ -87,6 +88,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     active_remote_driver: nil,
     minga_tasks: %{},
     task_titles: %{},
+    transcript_enrichments: [],
     transcript_source_scope: nil,
     agent_stop_key_hint: nil,
     tasks_drawer: nil,
@@ -191,6 +193,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           active_remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           minga_tasks: %{String.t() => String.t()},
           task_titles: %{String.t() => String.t()},
+          transcript_enrichments: [AgentChat.message()],
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           tasks_drawer_slice: map() | nil,
@@ -339,6 +342,10 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         MingaEditor.State.ExtensionSurfaces.for_render(state.extension_surfaces),
       extension_panels: MingaEditor.Extension.PanelOffers.cards(state),
       extension_panel_binding: MingaEditor.Extension.PanelOffers.frame_binding(state),
+      transcript_enrichments:
+        SemanticUIRegistry.transcript_enrichment_snapshot(
+          state.extension_surfaces.panel_publication
+        ),
       face_override_registries: state.parser.face_override_registries,
       editing_model: state.interaction.editing_model,
       keymap_server: state.interaction.keymap_server,
