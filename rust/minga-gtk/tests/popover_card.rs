@@ -825,6 +825,18 @@ fn verify_extension_panel_payload_actions() {
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&editor));
     ext.mount_on_overlay(&overlay);
+    let scratch_move = gtk::Button::with_label("Move to Project");
+    let working_folder = gtk::MenuButton::builder().label("Working folder").build();
+    let folder_popover = gtk::Popover::new();
+    folder_popover.set_child(Some(&gtk::Label::new(Some("Project folder"))));
+    working_folder.set_popover(Some(&folder_popover));
+    let chat_controls = gtk::Box::builder()
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .build();
+    chat_controls.append(&scratch_move);
+    chat_controls.append(&working_folder);
+    overlay.add_overlay(&chat_controls);
     let window = gtk::Window::builder()
         .title("Popover payload test")
         .default_width(900)
@@ -836,10 +848,14 @@ fn verify_extension_panel_payload_actions() {
     keys.connect_key_pressed({
         let ext = Rc::clone(&ext);
         let editor = editor.clone();
+        let controls = [
+            scratch_move.clone().upcast::<gtk::Widget>(),
+            working_folder.clone().upcast::<gtk::Widget>(),
+        ];
         move |_, keyval, _, state| {
             panels::route_panel_key_press_with_extras(
                 [None, None, Some(&ext)],
-                &[],
+                &controls,
                 || {
                     editor.grab_focus();
                 },
@@ -981,6 +997,19 @@ fn verify_extension_panel_payload_actions() {
     xdotool(&["windowfocus", &native_window.xid().to_string(), "key", "F6"]);
     paint(&window);
     assert!(plain.has_focus(), "F6 reaches the enabled extension footer");
+    xdotool(&["key", "F6"]);
+    paint(&window);
+    assert!(scratch_move.has_focus());
+    xdotool(&["key", "F6"]);
+    paint(&window);
+    let focused = gtk::prelude::GtkWindowExt::focus(&window).expect("focused folder control");
+    assert!(focused.is_ancestor(&working_folder));
+    xdotool(&["key", "shift+F6"]);
+    paint(&window);
+    assert!(scratch_move.has_focus());
+    xdotool(&["key", "shift+F6"]);
+    paint(&window);
+    assert!(plain.has_focus());
     xdotool(&["key", "Tab"]);
     paint(&window);
     assert!(apply.has_focus());
