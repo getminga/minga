@@ -1864,7 +1864,7 @@ defmodule Minga.Config.LoaderTest do
 
       on_exit(cleanup)
 
-      File.write!(Path.join(dir, "after.exs"), """
+      after_declarations = """
       alias MingaEditor.Agent.SemanticUI.Registry
       alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
 
@@ -1877,11 +1877,20 @@ defmodule Minga.Config.LoaderTest do
         %{id: "temporary", surface: :dashboard_section, payload: [%Text{text: "Temporary"}]})
       :ok = Registry.unregister(:config, {:dashboard_section, "temporary"})
 
+      """
+
+      rejected = """
+      alias MingaEditor.Agent.SemanticUI.Registry
+      alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
       {:error, {:duplicate_agent_ui_id, "bad", :same_batch}} = Registry.register_many(:config, [
         %{id: "bad", surface: :dashboard_section, payload: [%Text{text: "First duplicate"}]},
         %{id: "bad", surface: :dashboard_section, payload: [%Text{text: "Second duplicate"}]}
       ])
-      """)
+      """
+
+      after_path = Path.join(dir, "after.exs")
+      File.write!(after_path, rejected <> after_declarations)
 
       loader =
         start_supervised_loader(name: nil, config_home: config_home, cleanup_callbacks: %{})
@@ -1898,6 +1907,7 @@ defmodule Minga.Config.LoaderTest do
       assert [%{text: "From config"}] = config_card.blocks
       assert [%{action_id: "run"}] = config_card.actions
 
+      File.write!(after_path, after_declarations)
       assert :ok = Loader.reload(loader)
       assert [^after_card, rebound] = initial |> PanelOffers.capture() |> projected_config_cards()
       assert rebound.card_id == config_card.card_id
@@ -1907,7 +1917,7 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "reload/1" do
-    for rejection <- [:returned_error, :raised_error] do
+    for rejection <- [:returned_error, :mixed_error, :raised_error] do
       test "preserves a displayed config action after #{rejection}" do
         alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
         alias MingaEditor.Extension.PanelOffers
@@ -1966,6 +1976,20 @@ defmodule Minga.Config.LoaderTest do
             File.write!(config_path, bad_batch)
             assert :ok = Loader.reload(loader)
 
+          :mixed_error ->
+            File.write!(config_path, """
+            :ok = MingaEditor.Agent.SemanticUI.Registry.register(:config,
+              %{id: "before", surface: :dashboard_section, payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Before"}]})
+            #{bad_batch}
+            """)
+
+            File.write!(Path.join(dir, "after.exs"), """
+            :ok = MingaEditor.Agent.SemanticUI.Registry.register(:config,
+              %{id: "after", surface: :dashboard_section, payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "After"}]})
+            """)
+
+            assert :ok = Loader.reload(loader)
+
           :raised_error ->
             File.write!(config_path, """
             use Minga.Config
@@ -1991,12 +2015,87 @@ defmodule Minga.Config.LoaderTest do
         assert_receive :original_config_action
         refute_received :wrong_config_action
 
+        if unquote(rejection) == :mixed_error, do: File.rm!(Path.join(dir, "after.exs"))
         File.write!(config_path, "")
         assert :ok = Loader.reload(loader)
         assert [] = SemanticUIRegistry.all(host)
         send(editor, click)
         EditorCase.editor_state(%{editor: editor})
         refute_received :original_config_action
+      end
+    end
+
+    for project_change <- [:switch, :refused_file] do
+      test "a rejected config reload confines panel command restoration after #{project_change}" do
+        {dir, config_home, cleanup} =
+          make_config_dir("""
+          alias MingaEditor.Agent.SemanticUI.Registry
+          alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+          :ok = Registry.register(:config,
+            %{id: "project-panel", surface: :dashboard_section, payload: [%Text{text: "Project panel"}],
+              actions: [%{id: "run", label: "Run", editor_action: :project_panel_command}]})
+          """)
+
+        on_exit(cleanup)
+        project_a = Path.join(config_home, "project-a")
+        project_b = Path.join(config_home, "project-b")
+        File.mkdir_p!(project_a)
+        File.mkdir_p!(project_b)
+        source_a = Path.join(project_a, ".minga.exs")
+
+        File.write!(source_a, """
+        use Minga.Config
+
+        command :project_panel_command, "Project A action" do
+          :ok
+        end
+        """)
+
+        File.write!(Path.join(project_b, ".minga.exs"), """
+        use Minga.Config
+
+        command :project_panel_command, "Project B action" do
+          :ok
+        end
+        """)
+
+        loader =
+          start_supervised_loader(
+            name: nil,
+            config_home: config_home,
+            project_root: project_a,
+            cleanup_callbacks: %{}
+          )
+
+        start_config_publication_generation(loader)
+
+        assert {:ok, %{description: "Project A action"}, old_id} =
+                 CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
+
+        File.write!(Path.join(dir, "config.exs"), """
+        {:error, {:invalid_payload, :dashboard_section}} =
+          MingaEditor.Agent.SemanticUI.Registry.register_many(:config, [
+            %{id: "project-panel", surface: :dashboard_section, payload: nil}
+          ])
+        """)
+
+        case unquote(project_change) do
+          :switch ->
+            assert :ok = Loader.reload(loader, project_b)
+
+            assert {:ok, %{description: "Project B action"}, new_id} =
+                     CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
+
+            refute new_id == old_id
+
+          :refused_file ->
+            File.chmod!(source_a, 0o666)
+            assert :ok = Loader.reload(loader, project_a)
+
+            assert :error =
+                     CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
+        end
       end
     end
 

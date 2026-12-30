@@ -115,7 +115,6 @@ defmodule Minga.Config.Loader do
 
   @typep config_source :: :config | :config_managed | :project | :gui_settings | :after
   @type semantic_ui_declarations :: %{{Publication.semantic_surface(), String.t()} => term()}
-  @typep semantic_ui_status :: :untouched | :rejected | :accepted
 
   @typep load_report :: %{
            config_path: String.t(),
@@ -469,7 +468,7 @@ defmodule Minga.Config.Loader do
 
   defp record_semantic_ui_result({:error, _reason} = error) do
     case Process.get(@semantic_ui_key) do
-      {:untouched, declarations} -> Process.put(@semantic_ui_key, {:rejected, declarations})
+      {_rejected?, declarations} -> Process.put(@semantic_ui_key, {true, declarations})
       _ -> :ok
     end
 
@@ -481,9 +480,9 @@ defmodule Minga.Config.Loader do
                              {:ok, semantic_ui_declarations()} | :unchanged | {:error, term()})) ::
           Publication.result()
   def stage_semantic_ui(update) do
-    with {_status, current} <- Process.get(@semantic_ui_key),
+    with {rejected?, current} <- Process.get(@semantic_ui_key),
          {:ok, declarations} <- update.(current) do
-      Process.put(@semantic_ui_key, {:accepted, declarations})
+      Process.put(@semantic_ui_key, {rejected?, declarations})
       :ok
     else
       :cleanup -> :ok
@@ -1171,7 +1170,7 @@ defmodule Minga.Config.Loader do
               false,
               {:reuse, report.loaded_modules, report.modules_errors},
               project,
-              report.config_eval_failure,
+              report,
               busy,
               verified_config
             )
@@ -1183,7 +1182,12 @@ defmodule Minga.Config.Loader do
 
         declarations =
           if is_nil(new_report.semantic_ui) or config_error do
-            :ok = CommandRegistry.finish_panel_commands(action_commands, :restore)
+            :ok =
+              CommandRegistry.finish_panel_commands(
+                action_commands,
+                {:restore, admitted_command_project(project)}
+              )
+
             report.semantic_ui
           else
             :ok = CommandRegistry.finish_panel_commands(action_commands, :discard)
@@ -1260,7 +1264,7 @@ defmodule Minga.Config.Loader do
           boolean(),
           user_module_mode(),
           trusted_project(),
-          LoadFailure.t() | nil,
+          load_report() | nil,
           [busy_extension()],
           {String.t(), binary()} | nil
         ) ::
@@ -1270,12 +1274,13 @@ defmodule Minga.Config.Loader do
          safe_mode?,
          user_module_mode,
          project,
-         previous_failure \\ nil,
+         previous_report \\ nil,
          busy \\ [],
          verified_config \\ nil
        )
        when is_boolean(safe_mode?) do
     %{keymap_server: keymap_server, options_server: options_server} = inputs
+    previous_failure = if previous_report, do: previous_report.config_eval_failure
     previous_keymap_server = Process.put(:minga_config_keymap, keymap_server)
     previous_options_server = Process.put(:minga_config_options, options_server)
     previous_lsp_settings = Process.put(:minga_config_lsp_settings, %{})
@@ -1288,7 +1293,7 @@ defmodule Minga.Config.Loader do
       config_cleanup_error =
         cleanup_source_owned_config_contributions(keymap_server, inputs.cleanup_callbacks)
 
-      Process.put(@semantic_ui_key, {:untouched, %{}})
+      Process.put(@semantic_ui_key, {false, %{}})
 
       config_path = resolve_config_path(inputs.config_home)
       config_dir = Path.dirname(config_path)
@@ -1425,7 +1430,8 @@ defmodule Minga.Config.Loader do
           agent_model_stage: Process.get(:minga_config_agent_model_stage),
           semantic_ui:
             verified_semantic_ui(
-              config_eval_failure || project_config_error || gui_settings_error || after_error
+              config_eval_failure || project_config_error || gui_settings_error || after_error,
+              previous_report
             ),
           lsp_settings: lsp_settings,
           pending_installs: pending_installs
@@ -1470,14 +1476,19 @@ defmodule Minga.Config.Loader do
     }
   end
 
-  @spec verified_semantic_ui(term()) :: semantic_ui_declarations() | nil
-  defp verified_semantic_ui(nil), do: accepted_semantic_ui(Process.get(@semantic_ui_key))
-  defp verified_semantic_ui(_eval_failure), do: nil
+  @spec verified_semantic_ui(term(), load_report() | nil) :: semantic_ui_declarations() | nil
+  defp verified_semantic_ui(nil, previous_report),
+    do: accepted_semantic_ui(Process.get(@semantic_ui_key), previous_report)
 
-  @spec accepted_semantic_ui({semantic_ui_status(), semantic_ui_declarations()}) ::
+  defp verified_semantic_ui(_eval_failure, _previous_report), do: nil
+
+  @spec accepted_semantic_ui({boolean(), semantic_ui_declarations()}, load_report() | nil) ::
           semantic_ui_declarations() | nil
-  defp accepted_semantic_ui({:rejected, _declarations}), do: nil
-  defp accepted_semantic_ui({_status, declarations}), do: declarations
+  defp accepted_semantic_ui({true, _declarations}, %{semantic_ui: previous})
+       when is_map(previous),
+       do: nil
+
+  defp accepted_semantic_ui({_rejected?, declarations}, _previous_report), do: declarations
 
   # The extension notice, then each retired option in the order the config set it.
   @spec migration_notices_found() :: [String.t()]
@@ -1580,6 +1591,10 @@ defmodule Minga.Config.Loader do
   @spec trusted_project(String.t() | nil) :: trusted_project()
   defp trusted_project(nil), do: :none
   defp trusted_project(root) when is_binary(root), do: Sources.admit(root)
+
+  @spec admitted_command_project(trusted_project()) :: String.t() | nil
+  defp admitted_command_project({:ok, %Sources{root: root, config: {:ok, _}}}), do: root
+  defp admitted_command_project(_no_project_config), do: nil
 
   @spec project_config(String.t() | nil, trusted_project(), [project_part()]) :: project_config()
   defp project_config(_root, :none, _parts), do: :none

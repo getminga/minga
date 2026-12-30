@@ -321,10 +321,10 @@ defmodule Minga.Command.Registry do
   end
 
   @doc "Settles the captured registrations after a config reload. Rejection restores them."
-  @spec finish_panel_commands(panel_commands(), :restore | :discard) :: :ok
+  @spec finish_panel_commands(panel_commands(), {:restore, String.t() | nil} | :discard) :: :ok
   def finish_panel_commands(:none, _result), do: :ok
 
-  def finish_panel_commands({owner, token}, result) when result in [:restore, :discard] do
+  def finish_panel_commands({owner, token}, result) do
     GenServer.call(owner, {:finish_panel_commands, token, result})
   catch
     :exit, {reason, {GenServer, :call, _}}
@@ -384,13 +384,14 @@ defmodule Minga.Command.Registry do
   end
 
   def handle_call(
-        {:finish_panel_commands, token, :restore},
+        {:finish_panel_commands, token, {:restore, project_root}},
         {caller, _tag},
         {table, {caller, token, rows}}
       ) do
     matching =
-      Enum.filter(rows, fn {name, source, _, _, _, _} ->
-        is_nil(conflicting_source(table, name, source))
+      Enum.filter(rows, fn {name, source, _, _, visibility, _} ->
+        panel_command_admitted?(visibility, project_root) and
+          restorable_panel_slot?(table, name, source, visibility)
       end)
 
     :ets.insert(table, matching)
@@ -425,6 +426,19 @@ defmodule Minga.Command.Registry do
   end
 
   # ── Private helpers ──────────────────────────────────────────────────────
+
+  @spec panel_command_admitted?(visibility(), String.t() | nil) :: boolean()
+  defp panel_command_admitted?({:project, root}, root) when is_binary(root), do: true
+  defp panel_command_admitted?(visibility, _root), do: visibility in [:builtin, :user]
+
+  @spec restorable_panel_slot?(atom(), atom(), contribution_source(), visibility()) :: boolean()
+  defp restorable_panel_slot?(table, name, source, visibility) do
+    case :ets.lookup(table, name) do
+      [] -> true
+      [{^name, ^source, _, _, ^visibility, _}] -> true
+      _ -> false
+    end
+  end
 
   @spec ets_table_name(server()) :: atom()
   defp ets_table_name(name) when is_atom(name), do: :"#{name}_ets"
