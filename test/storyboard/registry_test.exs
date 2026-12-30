@@ -302,7 +302,9 @@ defmodule Minga.Storyboard.RegistryTest do
 
   @tag scenario: "minga.sessions_sidebar"
   test "clicking a local session previews it, but Open session moves focus to the conversation" do
-    Explorer.with_session(fn -> Registry.drive("minga.sessions_sidebar") end, fn session ->
+    start = fn -> Registry.drive("minga.sessions_sidebar", rendering: :enabled) end
+
+    Explorer.with_session(start, fn session ->
       title = "Run the session test suite"
       preview = Session.click(session, {:sessions_row, title})
       model = Session.model(preview)
@@ -314,7 +316,7 @@ defmodule Minga.Storyboard.RegistryTest do
 
       opened =
         preview
-        |> Session.click({:gui_action, {:surface_action, 7, sidebar.offer, "act_menu", row.id}})
+        |> Session.click({:sessions_row, title, "act_menu"})
         |> click_action("Open session")
         |> Session.model()
 

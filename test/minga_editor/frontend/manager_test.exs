@@ -8,11 +8,22 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
   alias Minga.Test.Call
+  alias Minga.Test.EditorCase
   alias Minga.Test.ProcessTreeSignal
   alias MingaEditor.Frontend.Manager
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Frontend.TerminalOverrides
+  alias MingaEditor.GenerationSupervisor
+
+  alias Minga.Extension.{CodeLease, InvocationContext, Publication}
+  alias Minga.Frontend.Adapter.GUI.{Caches, StructuredListEncoder}
+  alias MingaEditor.Extension.{PanelOffers, Sidebar}
+  alias MingaEditor.Extension.Sidebar.View
+  alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.RenderModel.UI.{SessionsSidebarBuilder, StructuredListBuilder}
+  alias MingaEditor.RenderPipeline.{FrameIntent, TestHelpers}
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow, as: Sessions
 
   @moduletag timeout: 60_000
 
@@ -2268,6 +2279,430 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
   defp start_manager(name) do
     start_supervised!({Manager, name: name, renderer_path: "/nonexistent"}, id: name)
+  end
+
+  describe "acknowledged actions on sidebar surface 7" do
+    test "stock Sessions reappears with a fresh offer after an independent extension withdraws" do
+      {pid, port, state, origin} = sidebar_connection()
+      stock = state |> Sessions.open(saved_sessions: []) |> View.capture()
+      {stock, first_offer} = admit_sidebar_frame(pid, port, stock, {7, 41, 0})
+      delayed_close = sidebar_packet(first_offer, "close", 0)
+
+      publish_sidebar(origin, ["A"])
+
+      assert :ok =
+               InvocationContext.with_publication(origin.source, origin, fn ->
+                 Sidebar.focus(origin.source, "outline")
+               end)
+
+      {extension, extension_offer} =
+        admit_sidebar_frame(pid, port, View.capture(stock), {7, 42, 41})
+
+      assert Sessions.state(extension).visible?
+      assert dispatch_sidebar_packet(pid, port, extension, delayed_close) == extension
+
+      withdrawn =
+        dispatch_sidebar_packet(pid, port, extension, sidebar_packet(extension_offer, "close", 0))
+
+      {restored, fresh_offer} = admit_sidebar_frame(pid, port, withdrawn, {7, 43, 42})
+      refute fresh_offer == first_offer
+      assert %{provider: :sessions} = restored.extension_surfaces.displayed_sidebar_offer
+      assert dispatch_sidebar_packet(pid, port, restored, delayed_close) == restored
+
+      closed =
+        dispatch_sidebar_packet(pid, port, restored, sidebar_packet(fresh_offer, "close", 0))
+
+      refute Sessions.state(closed).visible?
+    end
+
+    test "a stock filter query reaches the editor from a connected frontend" do
+      {manager, port} = start_connected(unique_name())
+      mark_ready(manager, manager, port)
+
+      generation =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :headless,
+           port_manager: manager,
+           rendering: :disabled,
+           redirect_console: false}
+        )
+
+      assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+      ctx = %{editor: editor}
+
+      Call.replace_state(editor, fn state ->
+        state
+        |> Sessions.open(saved_sessions: [])
+        |> Sessions.run(:sessions_filter, saved_sessions: [])
+      end)
+
+      offer = write_sidebar_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+
+      EditorCase.wait_until(ctx, fn state ->
+        match?(
+          %{provider: :sessions, offer: ^offer},
+          state.extension_surfaces.displayed_sidebar_offer
+        )
+      end)
+
+      send_port_data(manager, port, sidebar_query_packet(offer, "sidebar-probe"))
+
+      state =
+        EditorCase.wait_until(ctx, fn state ->
+          Sessions.state(state).query == "sidebar-probe"
+        end)
+
+      assert %{empty: %{title: ~s(No sessions match "sidebar-probe".)}} =
+               state
+               |> FrameIntent.from_editor_state()
+               |> Map.fetch!(:sessions_sidebar_slice)
+               |> SessionsSidebarBuilder.build_from_slice(saved_sessions: [])
+    end
+
+    test "a wrong frame result cannot replace the acknowledged provider in either switch direction" do
+      {pid, port, state, origin} = sidebar_connection()
+
+      stock =
+        state
+        |> Sessions.open(saved_sessions: [])
+        |> Sessions.run(:sessions_filter, saved_sessions: [])
+
+      {stock, stock_offer} = admit_sidebar_frame(pid, port, stock, {7, 41, 0})
+
+      stock_close = sidebar_packet(stock_offer, "close", 0)
+      stock_query = sidebar_query_packet(stock_offer, "from stock")
+
+      publish_sidebar(origin, ["A", "B"])
+
+      assert :ok =
+               InvocationContext.with_publication(origin.source, origin, fn ->
+                 Sidebar.focus(origin.source, "outline")
+               end)
+
+      extension = View.capture(stock)
+      extension_offer = write_sidebar_frame(pid, extension, {7, 42, 41})
+      refute extension_offer == stock_offer
+
+      for {wrong_generation, wrong_sequence} <- [{8, 42}, {7, 43}] do
+        send_port_data(pid, port, <<0x0A, wrong_generation::32, wrong_sequence::32>>)
+
+        stale =
+          dispatch_sidebar_packet(
+            pid,
+            port,
+            extension,
+            sidebar_query_packet(extension_offer, "unacknowledged")
+          )
+
+        assert stale == extension
+        refute_received {:extension_panel_frame_applied, _}
+        refute_received {:sidebar_action, _, _}
+      end
+
+      extension = acknowledge_sidebar_frame(pid, port, extension, {7, 42})
+      assert dispatch_sidebar_packet(pid, port, extension, stock_close) == extension
+      assert dispatch_sidebar_packet(pid, port, extension, stock_query) == extension
+      refute_received {:sidebar_action, _, _}
+
+      extension =
+        dispatch_sidebar_packet(
+          pid,
+          port,
+          extension,
+          sidebar_query_packet(extension_offer, "fresh extension")
+        )
+
+      assert_received {:sidebar_action, "set_query", %{payload: "fresh extension"}}
+      refute_received {:sidebar_action, _, _}
+
+      stock = View.capture(Sessions.open(extension, saved_sessions: []))
+      {stock, current_stock_offer} = admit_sidebar_frame(pid, port, stock, {7, 43, 42})
+      assert current_stock_offer not in [stock_offer, extension_offer]
+
+      assert dispatch_sidebar_packet(
+               pid,
+               port,
+               stock,
+               sidebar_packet(extension_offer, "close", 0)
+             ) == stock
+
+      assert dispatch_sidebar_packet(
+               pid,
+               port,
+               stock,
+               sidebar_query_packet(extension_offer, "retired")
+             ) == stock
+
+      refute_received {:sidebar_action, _, _}
+
+      closed =
+        dispatch_sidebar_packet(pid, port, stock, sidebar_packet(current_stock_offer, "close", 0))
+
+      refute Sessions.state(closed).visible?
+      assert %{visible?: true} = Sidebar.get(origin.host, "outline")
+    end
+
+    for {exit_action, remaining_query} <- [{"finish_filter", "second"}, {"clear_filter", ""}] do
+      test "stock filter alias survives a rejected update and retires on #{exit_action}" do
+        {pid, port, state, _origin} = sidebar_connection()
+
+        open =
+          state
+          |> Sessions.open(saved_sessions: [])
+          |> Sessions.run(:sessions_filter, saved_sessions: [])
+
+        {open, first_offer} = admit_sidebar_frame(pid, port, open, {7, 41, 0})
+        held = sidebar_query_packet(first_offer, "second")
+
+        editing =
+          dispatch_sidebar_packet(pid, port, open, sidebar_query_packet(first_offer, "first"))
+
+        assert %{query: "first", filter_offer: ^first_offer} = Sessions.state(editing)
+
+        rejected_offer = write_sidebar_frame(pid, editing, {7, 42, 41})
+        refute rejected_offer == first_offer
+        send_port_data(pid, port, <<0x0B, 7::32, 42::32, 41::32, 1, 1>>)
+        assert_receive {:minga_input, {:frame_rejected, 7, 42, 41, _, _}}
+        refute_received {:extension_panel_frame_applied, _}
+
+        editing = dispatch_sidebar_packet(pid, port, editing, held)
+        assert %{query: "second", filter_offer: ^first_offer} = Sessions.state(editing)
+
+        {editing, current_offer} = admit_sidebar_frame(pid, port, editing, {8, 43, 0})
+        refute current_offer in [first_offer, rejected_offer]
+
+        assert dispatch_sidebar_packet(
+                 pid,
+                 port,
+                 editing,
+                 sidebar_packet(first_offer, "close", 0)
+               ) == editing
+
+        covered =
+          MingaEditor.PickerUI.open(editing, MingaEditor.UI.Picker.SidebarSource, %{
+            entries: Sidebar.all(editing),
+            active: Sidebar.active_in_editor(editing)
+          })
+
+        queued = sidebar_query_packet(first_offer, "covered")
+        assert dispatch_sidebar_packet(pid, port, covered, queued) == covered
+        editing = MingaEditor.PickerUI.close(covered)
+
+        exited =
+          dispatch_sidebar_packet(
+            pid,
+            port,
+            editing,
+            sidebar_packet(first_offer, unquote(exit_action), 0)
+          )
+
+        assert %{
+                 visible?: true,
+                 query: unquote(remaining_query),
+                 filter_open?: false,
+                 filter_offer: nil
+               } =
+                 Sessions.state(exited)
+
+        assert dispatch_sidebar_packet(pid, port, exited, held) == exited
+      end
+    end
+
+    test "reorder and reopen retire old row targets, and only displayed controls can act" do
+      {pid, port, state, origin} = sidebar_connection()
+      publish_sidebar(origin, ["A", "B"])
+      {first, old_offer} = admit_sidebar_frame(pid, port, View.capture(state), {7, 41, 0})
+      delayed = sidebar_packet(old_offer, "visit", 1)
+
+      publish_sidebar(origin, ["B", "A"])
+
+      {reordered, current_offer} =
+        admit_sidebar_frame(pid, port, View.capture(first), {7, 42, 41})
+
+      refute current_offer == old_offer
+      assert dispatch_sidebar_packet(pid, port, reordered, delayed) == reordered
+
+      for invalid <- [
+            sidebar_packet(current_offer, "disabled", 1),
+            sidebar_packet(current_offer, "row_only", 0),
+            sidebar_packet(current_offer, "header_only", 1),
+            sidebar_packet(current_offer, "visit", 3),
+            sidebar_query_packet(current_offer, "text", 1, 0),
+            sidebar_query_packet(current_offer, "text", 0, 1)
+          ] do
+        assert dispatch_sidebar_packet(pid, port, reordered, invalid) == reordered
+      end
+
+      refute_received {:sidebar_action, _, _}
+
+      assert :ok =
+               InvocationContext.with_publication(origin.source, origin, fn ->
+                 :ok = Sidebar.set_visible(origin.source, "outline", false)
+                 Sidebar.set_visible(origin.source, "outline", true)
+               end)
+
+      {reopened, reopened_offer} =
+        admit_sidebar_frame(pid, port, View.capture(reordered), {7, 43, 42})
+
+      assert reopened_offer not in [old_offer, current_offer]
+
+      assert dispatch_sidebar_packet(
+               pid,
+               port,
+               reopened,
+               sidebar_packet(current_offer, "visit", 1)
+             ) == reopened
+
+      refute_received {:sidebar_action, _, _}
+
+      reopened =
+        dispatch_sidebar_packet(pid, port, reopened, sidebar_packet(reopened_offer, "visit", 1))
+
+      assert_received {:sidebar_action, "visit", %{item_id: "B", row_id: 1}}
+
+      row_closed =
+        dispatch_sidebar_packet(pid, port, reopened, sidebar_packet(reopened_offer, "close", 1))
+
+      assert_received {:sidebar_action, "close", %{item_id: "B", row_id: 1}}
+      assert %{visible?: true} = Sidebar.get(origin.host, "outline")
+
+      closed =
+        dispatch_sidebar_packet(pid, port, row_closed, sidebar_packet(reopened_offer, "close", 0))
+
+      refute_received {:sidebar_action, "close", %{row_id: 0}}
+      assert Sidebar.active_in_editor(closed) == nil
+    end
+
+    test "assigning an advice slot retires a previously acknowledged provider offer" do
+      {pid, port, state, origin} = sidebar_connection()
+      publish_sidebar(origin, ["A", "B"])
+      {prior, first_offer} = admit_sidebar_frame(pid, port, View.capture(state), {7, 41, 0})
+      assert %{advice_slot: "outline"} = prior.extension_surfaces.displayed_sidebar_offer
+
+      assert :ok = Sidebar.replace(origin.host, "sessions", "outline")
+
+      assert dispatch_sidebar_packet(pid, port, prior, sidebar_packet(first_offer, "visit", 1)) ==
+               prior
+
+      refute_received {:sidebar_action, _, _}
+
+      {current, current_offer} = admit_sidebar_frame(pid, port, View.capture(prior), {7, 42, 41})
+      refute current_offer == first_offer
+      assert %{advice_slot: "sessions"} = current.extension_surfaces.displayed_sidebar_offer
+      dispatch_sidebar_packet(pid, port, current, sidebar_packet(current_offer, "visit", 1))
+      assert_received {:sidebar_action, "visit", %{item_id: "A"}}
+    end
+  end
+
+  @doc false
+  @spec observe_sidebar_action(MingaEditor.State.t(), String.t(), map(), pid()) ::
+          MingaEditor.State.t()
+  def observe_sidebar_action(state, action, context, receiver) do
+    send(receiver, {:sidebar_action, action, context})
+    state
+  end
+
+  defp sidebar_connection do
+    {pid, port} = start_connected(unique_name())
+    :ok = Manager.subscribe(pid)
+    mark_ready(pid, pid, port)
+    assert_receive {:minga_input, {:ready, _, _, _, :new_connection}}
+
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    admission = start_supervised!({CodeLease, name: nil})
+    source = {:extension, :native_sidebar_admission_test}
+    {:ok, origin} = CodeLease.prepare_publication(source, [__MODULE__], host, server: admission)
+    :ok = CodeLease.activate_source(source, [__MODULE__], server: admission)
+
+    {pid, port, TestHelpers.base_state(panel_publication: host), origin}
+  end
+
+  defp publish_sidebar(origin, rows) do
+    actions = [
+      %{kind: :row_action, action_id: "disabled", label: "Disabled", disabled?: true},
+      %{kind: :row_action, action_id: "close", label: "Close row"},
+      %{kind: :footer, action_id: "header_only", label: "Wrong placement"}
+    ]
+
+    snapshot = %{
+      rows: Enum.map(rows, &%{id: &1, text: &1, actions: actions}),
+      controls: [
+        %{kind: :filter, action_id: "set_query", label: "Filter", active?: true},
+        %{kind: :row_action, action_id: "row_only", label: "Wrong placement"}
+      ]
+    }
+
+    assert :ok =
+             InvocationContext.with_publication(origin.source, origin, fn ->
+               case Publication.sidebar(origin.host, "outline") do
+                 nil ->
+                   Sidebar.register(origin.source, %{
+                     id: "outline",
+                     display_name: "Outline",
+                     visible?: true,
+                     action_handler: {__MODULE__, :observe_sidebar_action, [self()]},
+                     snapshot: snapshot
+                   })
+
+                 _registered ->
+                   Sidebar.publish_snapshot(origin.source, "outline", snapshot)
+               end
+             end)
+  end
+
+  defp admit_sidebar_frame(pid, port, state, {generation, sequence, _base} = frame) do
+    offer = write_sidebar_frame(pid, state, frame)
+    {acknowledge_sidebar_frame(pid, port, state, {generation, sequence}), offer}
+  end
+
+  defp write_sidebar_frame(pid, state, {generation, sequence, base}) do
+    frame = FrameIntent.from_editor_state(state)
+
+    model =
+      case frame.sessions_sidebar_slice do
+        nil -> StructuredListBuilder.build_extension_sidebar(frame.active_left_sidebar)
+        slice -> SessionsSidebarBuilder.build_from_slice(slice, saved_sessions: [])
+      end
+
+    {encoded, _cache} = StructuredListEncoder.encode(model, %Caches{})
+    binding = PanelOffers.with_sessions_binding(frame.extension_panel_binding, [model])
+
+    packets = [
+      Protocol.encode_begin_frame(sequence, base, generation),
+      encoded,
+      Protocol.encode_commit_frame(sequence)
+    ]
+
+    assert :accepted = Manager.send_render_commands(pid, packets, binding)
+    model.offer
+  end
+
+  defp acknowledge_sidebar_frame(pid, port, state, {generation, sequence}) do
+    send_port_data(pid, port, <<0x0A, generation::32, sequence::32>>)
+
+    assert_receive next when elem(next, 0) in [:extension_panel_frame_applied, :minga_input]
+    assert {:extension_panel_frame_applied, binding} = next
+    assert_receive {:minga_input, {:frame_applied, ^generation, ^sequence}}
+    PanelOffers.frame_applied(state, binding)
+  end
+
+  defp dispatch_sidebar_packet(pid, port, state, packet) do
+    send_port_data(pid, port, packet)
+    assert_receive {:minga_input, {:gui_action, action}}
+    GuiActionHandler.dispatch(state, action)
+  end
+
+  defp sidebar_packet(offer, id, row) do
+    <<Minga.Protocol.Opcodes.gui_action(), 0x89, 7, offer::64, byte_size(id), id::binary,
+      row::64>>
+  end
+
+  defp sidebar_query_packet(offer, payload, row \\ 0, aux \\ 0) do
+    <<Minga.Protocol.Opcodes.gui_action(), 0x8A, 7, offer::64, 9, "set_query", row::64, aux::64,
+      byte_size(payload)::16, payload::binary>>
   end
 
   defp send_port_data(pid, port, payload) do

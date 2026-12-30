@@ -9,6 +9,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   alias MingaEditor.Agent.SemanticUI.Registry
   alias MingaEditor.{Commands, State}
   alias MingaEditor.Extension.AsyncJob
+  alias MingaEditor.Extension.Sidebar.Offers, as: SidebarOffers
 
   defstruct version: nil, slots: %{}, by_offer: %{}, cards: []
 
@@ -61,7 +62,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   @typep panel_binding :: {Publication.version(), %{pos_integer() => target()}} | nil
   @type frame_binding ::
           panel_binding()
-          | {:extension_offers, panel_binding(), MingaEditor.Extension.Sidebar.Offers.target()}
+          | {:extension_offers, panel_binding(), SidebarOffers.target()}
   @type wire_action ::
           {:simple, pos_integer(), String.t(), non_neg_integer()}
           | {:payload, pos_integer(), String.t(), non_neg_integer(), non_neg_integer(),
@@ -76,10 +77,22 @@ defmodule MingaEditor.Extension.PanelOffers do
     do: {offers.version, offers.by_offer}
 
   @doc "Combines the extension offers prepared in one immutable frame."
-  @spec frame_binding(State.t(), MingaEditor.Extension.Sidebar.Offers.target() | nil) ::
+  @spec frame_binding(State.t(), SidebarOffers.target() | nil) ::
           frame_binding()
   def frame_binding(state, nil), do: frame_binding(state)
   def frame_binding(state, sidebar), do: {:extension_offers, frame_binding(state), sidebar}
+
+  @doc "Attaches the Sessions controls and logical rows from the actual projected list."
+  @spec with_sessions_binding(frame_binding(), [Minga.RenderModel.UI.StructuredList.t()] | nil) ::
+          frame_binding()
+  def with_sessions_binding({:extension_offers, _, _} = binding, _lists), do: binding
+
+  def with_sessions_binding(binding, lists) do
+    case Enum.find_value(lists || [], fn %{native_binding: binding} -> binding end) do
+      %{provider: :sessions} = sidebar -> {:extension_offers, binding, sidebar}
+      nil -> binding
+    end
+  end
 
   @type binding_version ::
           Publication.version()
@@ -92,6 +105,11 @@ defmodule MingaEditor.Extension.PanelOffers do
   def binding_version({:extension_offers, panels, %{offer: offer, slot: %{value: value}}}),
     do: {:extension_offers, binding_version(panels), offer, value.revision}
 
+  def binding_version(
+        {:extension_offers, panels, %{provider: :sessions, offer: offer, revision: revision}}
+      ),
+      do: {:extension_offers, binding_version(panels), offer, revision}
+
   def binding_version({version, _offers}), do: version
 
   @spec frame_applied(State.t(), frame_binding()) :: State.t()
@@ -99,6 +117,14 @@ defmodule MingaEditor.Extension.PanelOffers do
         %State{extension_surfaces: %{panel_publication: host}} = state,
         {:extension_offers, panels, %{slot: %{origin: %{host: host}}} = sidebar}
       ) do
+    state |> frame_applied(panels) |> State.install_displayed_sidebar_offer(sidebar)
+  end
+
+  def frame_applied(
+        %State{} = state,
+        {:extension_offers, panels, %{provider: :sessions} = sidebar}
+      ) do
+    sidebar = SidebarOffers.retain_filter_alias(state, sidebar)
     state |> frame_applied(panels) |> State.install_displayed_sidebar_offer(sidebar)
   end
 

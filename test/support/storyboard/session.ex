@@ -99,6 +99,7 @@ defmodule Minga.Test.Storyboard.Session do
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
           | {:sessions_row, String.t()}
+          | {:sessions_row, String.t(), String.t()}
           | {:picker_query, String.t()}
           | {:picker_item, String.t()}
           | {:queue_row, String.t()}
@@ -3745,15 +3746,32 @@ defmodule Minga.Test.Storyboard.Session do
     )
   end
 
-  def click(%__MODULE__{} = session, {:sessions_row, title}) do
-    sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(model(session))
-    row = sidebar && Enum.find(sidebar.rows, &(&1.title == title))
+  def click(%__MODULE__{} = session, {:sessions_row, title}),
+    do: click(session, {:sessions_row, title, "visit"})
 
-    unless sidebar && row do
+  def click(%__MODULE__{ctx: ctx} = session, {:sessions_row, title, action}) do
+    state =
+      EditorCase.wait_until(
+        ctx,
+        fn state ->
+          with %{provider: :sessions, offer: offer} <-
+                 state.extension_surfaces.displayed_sidebar_offer do
+            match?(%{offer: ^offer}, Model.sessions_sidebar(model(session, state)))
+          else
+            _other -> false
+          end
+        end,
+        message: "expected the frontend to acknowledge the displayed Sessions sidebar"
+      )
+
+    sidebar = Model.sessions_sidebar(model(session, state))
+    row = Enum.find(sidebar.rows, &(&1.title == title))
+
+    unless row do
       raise ExUnit.AssertionError, message: "No displayed sessions row titled #{inspect(title)}"
     end
 
-    click(session, {:gui_action, {:surface_action, 7, sidebar.offer, "visit", row.id}})
+    click(session, {:gui_action, {:surface_action, 7, sidebar.offer, action, row.id}})
   end
 
   def click(%__MODULE__{} = session, {:extension_sidebar_action, action, title}) do

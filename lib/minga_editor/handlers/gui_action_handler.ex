@@ -26,7 +26,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
-  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.ToolsDrawerWorkflow
@@ -476,36 +475,14 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        ),
        do: state
 
-  defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}) do
-    if SessionsSidebarWorkflow.accepts_offer?(state, offer, action_id, row_id) do
-      SessionsSidebarWorkflow.handle_surface_action(
-        state,
-        offer,
-        action_id,
-        row_id
-      )
-    else
-      Sidebar.Offers.dispatch(state, {:simple, offer, action_id, row_id})
-    end
-  end
+  defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}),
+    do: Sidebar.Offers.dispatch(state, {:simple, offer, action_id, row_id})
 
   defp dispatch_action(
          state,
          {:surface_action_payload, 7, offer, action_id, row_id, aux_id, payload}
-       ) do
-    if SessionsSidebarWorkflow.accepts_offer?(state, offer, action_id, row_id) do
-      SessionsSidebarWorkflow.handle_surface_action_payload(
-        state,
-        offer,
-        action_id,
-        row_id,
-        aux_id,
-        payload
-      )
-    else
-      Sidebar.Offers.dispatch(state, {:payload, offer, action_id, row_id, aux_id, payload})
-    end
-  end
+       ),
+       do: Sidebar.Offers.dispatch(state, {:payload, offer, action_id, row_id, aux_id, payload})
 
   defp dispatch_action(state, {:surface_action, 128, offer, action_id, row_id}) do
     case {action_id, row_id} do

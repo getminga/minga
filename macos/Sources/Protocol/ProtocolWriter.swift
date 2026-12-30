@@ -245,6 +245,9 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                     if actionID == "select", rowID == 0 {
                         return .invalidPayload("Install output select surface action needs a non-zero row id")
                     }
+                case .extensionSidebar:
+                    // The acknowledged sidebar declaration determines which rows offer an action.
+                    break
                 default:
                     if ["close", "lsp_restart", "lsp_info", "tool_manage"].contains(actionID), rowID != 0 {
                         return .invalidPayload("Close and remedy surface actions must carry row id 0")

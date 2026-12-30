@@ -173,6 +173,13 @@ defmodule MingaEditor.State.SessionsSidebar do
   def release_focus(%__MODULE__{} = state),
     do: %{state | focused?: false, filter_offer: nil, awaited_key: nil}
 
+  @doc "Retires native input offers when another provider takes the sidebar surface."
+  @spec withdraw_offer(t()) :: t()
+  def withdraw_offer(%__MODULE__{} = state) do
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | offer: offer, offer_seq: offer_seq, filter_offer: nil}
+  end
+
   @doc "Updates the cached saved-session metadata list while the sidebar is open."
   @spec set_saved_sessions_cache(t(), [map()] | nil) :: t()
   def set_saved_sessions_cache(%__MODULE__{} = state, cache)

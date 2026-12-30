@@ -73,11 +73,17 @@ defmodule Minga.Extension.Publication do
   def replace_sidebar(origin, slot, id, hide),
     do: mutate(origin, {:replace_sidebar, slot, id, hide})
 
+  @doc "Tests the offered sidebar revision and its advice slot in one owner-published record."
+  @spec sidebar_action_current?(t(), key(), reference(), String.t()) :: boolean()
+  def sidebar_action_current?(host, key, revision, advice_slot) do
+    lookup_element(host, {:sidebar_action, key}, 2) == {revision, advice_slot}
+  end
+
   @doc "Hides the exact admitted sidebar, returning the resulting slot for the close callback."
-  @spec close_sidebar(origin(), binding(), (term() -> term())) ::
+  @spec close_sidebar(origin(), binding(), String.t(), (term() -> term())) ::
           {:ok, slot()} | {:error, term()}
-  def close_sidebar(origin, {key, revision}, hide),
-    do: call(origin.host.owner, {:close_sidebar, origin, key, revision, hide})
+  def close_sidebar(origin, {key, revision}, advice_slot, hide),
+    do: call(origin.host.owner, {:close_sidebar, origin, key, revision, advice_slot, hide})
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -426,8 +432,9 @@ defmodule Minga.Extension.Publication do
     end
   end
 
-  def handle_call({:close_sidebar, origin, key, revision, hide}, _from, state) do
+  def handle_call({:close_sidebar, origin, key, revision, advice_slot, hide}, _from, state) do
     with :ok <- admit(state.host, origin, []),
+         {^revision, ^advice_slot} <- lookup_element(state.host, {:sidebar_action, key}, 2),
          %{origin: ^origin, revision: ^revision, value: %{visible?: true} = value} = prior <-
            Map.get(state.slots, key) do
       slot = replace_slot_value(prior, hide.(value))
@@ -654,7 +661,7 @@ defmodule Minga.Extension.Publication do
             value: provider
           }
 
-          {:ok, Map.put(slots, key, value)}
+          {:ok, slots |> Map.put(key, value) |> refresh_sidebar_provider(provider)}
         else
           {:ok, Map.delete(slots, key)}
         end
@@ -819,6 +826,18 @@ defmodule Minga.Extension.Publication do
         error -> {:halt, error}
       end
     end)
+  end
+
+  @spec refresh_sidebar_provider(map(), String.t()) :: map()
+  defp refresh_sidebar_provider(slots, provider) do
+    case public_sidebar_slot(slots, provider) do
+      %{key: key, value: value} = slot ->
+        value = %{value | offer: next_wire_id(), revision: make_ref()}
+        Map.put(slots, key, replace_slot_value(slot, value))
+
+      _unregistered ->
+        slots
+    end
   end
 
   @spec hide_provider(map(), String.t()) :: map()
@@ -988,14 +1007,27 @@ defmodule Minga.Extension.Publication do
 
   @spec sidebar_index_entries(map()) :: map()
   defp sidebar_index_entries(records) do
-    Enum.reduce(records, %{}, fn
-      {{_, _, :sidebar, id}, slot}, acc ->
-        Map.put(acc, {:sidebar, id}, slot)
+    replacements =
+      Enum.reduce(records, %{}, fn
+        {{_, _, :sidebar_replacement, slot}, %{value: id}}, acc ->
+          acc
+          |> Map.put({:sidebar_replacement, :slot, slot}, id)
+          |> Map.put({:sidebar_replacement, :provider, id}, slot)
 
-      {{_, _, :sidebar_replacement, slot}, %{value: id}}, acc ->
+        _other, acc ->
+          acc
+      end)
+
+    Enum.reduce(records, replacements, fn
+      {{_, _, :sidebar, id} = key, slot}, acc ->
+        advice_slot = Map.get(replacements, {:sidebar_replacement, :provider, id}, id)
+
         acc
-        |> Map.put({:sidebar_replacement, :slot, slot}, id)
-        |> Map.put({:sidebar_replacement, :provider, id}, slot)
+        |> Map.put({:sidebar, id}, slot)
+        |> Map.put({:sidebar_action, key}, {slot.revision, advice_slot})
+
+      _other, acc ->
+        acc
     end)
   end
 

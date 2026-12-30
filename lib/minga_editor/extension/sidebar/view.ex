@@ -16,7 +16,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
           slot: Publication.slot() | nil,
           entry: Entry.t() | nil,
           offer: pos_integer() | nil,
-          offered: Offers.target() | nil
+          offered: Offers.extension_target() | nil
         }
 
   @doc "Applies newly published focus requests and captures a single immutable sidebar view."
@@ -74,8 +74,14 @@ defmodule MingaEditor.Extension.Sidebar.View do
           Publication.sidebar(host, fallback)
       end
 
+    advice_slot =
+      if slot do
+        local_id = elem(slot.key, 3)
+        Publication.sidebar_replacement(host, :provider, local_id) || local_id
+      end
+
     if Publication.sidebar_head(host) == head do
-      install(state, prior, head, requested, id, selected, slot)
+      install(state, prior, head, requested, id, selected, slot, advice_slot)
     else
       # This owner publishes before its wakeup. Leave the entire prior view
       # intact until the pending message gives us a fresh capture.
@@ -118,9 +124,10 @@ defmodule MingaEditor.Extension.Sidebar.View do
           Publication.slot() | nil,
           String.t() | nil,
           Publication.slot() | nil,
-          Publication.slot() | nil
+          Publication.slot() | nil,
+          String.t() | nil
         ) :: State.t()
-  defp install(state, prior, head, requested, id, selected, slot) do
+  defp install(state, prior, head, requested, id, selected, slot, advice_slot) do
     state =
       cond do
         requested && selected ->
@@ -154,28 +161,36 @@ defmodule MingaEditor.Extension.Sidebar.View do
                   source != :builtin,
            Sidebar.active_in_editor(state)
          ) do
-      {offer, offered} = bind(prior, slot)
+      {offer, offered} = bind(prior, slot, advice_slot)
+
+      state =
+        if prior.offer == nil, do: SessionsSidebarWorkflow.withdraw_offer(state), else: state
+
       State.install_sidebar_view(state, %{view | offer: offer, offered: offered})
     else
       state
     end
   end
 
-  @spec bind(t(), Publication.slot()) :: {pos_integer(), Offers.target()}
+  @spec bind(t(), Publication.slot(), String.t()) :: {pos_integer(), Offers.extension_target()}
   defp bind(
-         %{offer: offer, offered: %{slot: %{key: key, revision: revision}} = target},
-         %{key: key, revision: revision} = slot
+         %{
+           offer: offer,
+           offered: %{slot: %{key: key, revision: revision}, advice_slot: advice_slot} = target
+         },
+         %{key: key, revision: revision} = slot,
+         advice_slot
        )
        when offer != nil,
        do: {offer, %{target | slot: slot, selected: elem(slot.value.selection, 0)}}
 
-  defp bind(_prior, slot) do
+  defp bind(_prior, slot, advice_slot) do
     offer = Publication.next_wire_id()
-    {offer, Offers.bind(offer, slot)}
+    {offer, Offers.bind(offer, slot, advice_slot)}
   end
 
   @doc "Returns the active sidebar and its exact native controls from the same pinned view."
-  @spec frame(State.t()) :: {Entry.t() | nil, Offers.target() | nil}
+  @spec frame(State.t()) :: {Entry.t() | nil, Offers.extension_target() | nil}
   def frame(%State{extension_surfaces: %{sidebar_view: view}} = state) do
     case Sidebar.active_in_editor(state) do
       %Entry{source: source} = entry when source != :builtin and view.offer != nil ->

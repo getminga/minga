@@ -545,7 +545,7 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     snapshot = %{
       rows: rows,
       selected_id: selected,
-      controls: [%{kind: :filter, action_id: "set_query", label: "Filter"}]
+      controls: [%{kind: :filter, action_id: "set_query", label: "Filter", active?: true}]
     }
 
     in_context(origin, fn ->

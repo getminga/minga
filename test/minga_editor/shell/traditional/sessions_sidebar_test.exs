@@ -19,6 +19,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.FocusOwner
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
+  alias MingaEditor.RenderPipeline.FrameIntent
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
@@ -37,6 +38,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     ctx =
       start_editor("hello world",
         project_server: project_server,
+        rendering: Map.get(tags, :rendering, :disabled),
         agent_provider_module: Map.get(tags, :agent_provider_module)
       )
 
@@ -57,6 +59,29 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       list.surface_id == :extension_sidebar and
         list.instance_id == SessionsSidebarBuilder.instance_id()
     end)
+  end
+
+  defp await_sessions_ack(ctx) do
+    wait_until(ctx, fn state ->
+      case state.extension_surfaces.displayed_sidebar_offer do
+        %{provider: :sessions, offer: offer} ->
+          SessionsSidebarWorkflow.state(state).offer == offer
+
+        _pending ->
+          false
+      end
+    end)
+  end
+
+  defp acknowledge_sessions_projection(state, now) do
+    model =
+      state
+      |> FrameIntent.from_editor_state(nil, now)
+      |> Map.fetch!(:sessions_sidebar_slice)
+      |> SessionsSidebarBuilder.build_from_slice(saved_sessions: [])
+
+    binding = PanelOffers.with_sessions_binding(PanelOffers.frame_binding(state), [model])
+    PanelOffers.frame_applied(state, binding)
   end
 
   defp sidebar_row(%StructuredList{rows: rows}, title) do
@@ -537,9 +562,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert Enum.any?(expanded_list.rows, &(&1.title == "Older session 1"))
   end
 
+  @tag rendering: :enabled
   test "surface_action and surface_action_payload reject stale offers and filter/scope when current",
        ctx do
     _ = StoryboardSession.press(session(ctx), "SPC a l")
+    await_sessions_ack(ctx)
     list = sessions_model(ctx)
     assert list.offer > 0
 
@@ -551,7 +578,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     send_gui_action_sync(ctx, {:surface_action, 7, list.offer, "toggle_projects", 0})
     assert SessionsSidebarWorkflow.state(editor_state(ctx)).project_scope == :all
 
-    # Live query update via surface_action_payload (0x8A).
+    # Open the native query field before sending its text input.
+    await_sessions_ack(ctx)
+    list2 = sessions_model(ctx)
+    send_gui_action_sync(ctx, {:surface_action, 7, list2.offer, "toggle_filter", 0})
+    await_sessions_ack(ctx)
     list2 = sessions_model(ctx)
 
     send_gui_action_sync(
@@ -785,6 +816,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute SessionsSidebarWorkflow.focused?(opened)
   end
 
+  @tag rendering: :enabled
   @tag agent_provider_module: Minga.Test.SessionMockProvider
   test "visiting Yesterday and Earlier preserves age until their restored transcripts change",
        ctx do
@@ -825,6 +857,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     [{earlier, earlier_title}, {yesterday, yesterday_title}] =
       Enum.map(sessions, fn {id, section, age, title} ->
+        await_sessions_ack(ctx)
         list = sessions_model(ctx)
         assert {^section, %{id: row_id, meta: ^age}} = sidebar_row(list, title)
 
@@ -2522,7 +2555,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     # First edit + immediate finish_filter on the same offer through GuiActionHandler.dispatch/2.
     after_q1 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        filtering1,
+        acknowledge_sessions_projection(filtering1, now),
         {:surface_action_payload, 7, offer1, "set_query", 0, 0, "first"}
       )
 
@@ -2542,7 +2575,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q2 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        filtering2,
+        acknowledge_sessions_projection(filtering2, now),
         {:surface_action_payload, 7, offer2, "set_query", 0, 0, "gu"}
       )
 
@@ -2551,7 +2584,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q3 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        after_q2,
+        acknowledge_sessions_projection(after_q2, now),
         {:surface_action_payload, 7, offer3, "set_query", 0, 0, "gui"}
       )
 
@@ -2567,7 +2600,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         {:surface_action, 7, offer3, "approve_once", row_id}
       )
 
-    refute_receive {:approval_decision, _, _}, 50
+    refute_received {:approval_decision, _, _}
 
     finished3 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
@@ -2584,7 +2617,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q4 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        filtering3,
+        acknowledge_sessions_projection(filtering3, now),
         {:surface_action_payload, 7, offer4, "set_query", 0, 0, "x"}
       )
 
@@ -2592,7 +2625,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q5 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        after_q4,
+        acknowledge_sessions_projection(after_q4, now),
         {:surface_action_payload, 7, offer5, "set_query", 0, 0, "xy"}
       )
 

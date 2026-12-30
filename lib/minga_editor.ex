@@ -1485,7 +1485,7 @@ defmodule MingaEditor do
         {:minga_input, {:gui_action, {:surface_action, 7, offer, id, row}} = event},
         %{interaction: %{ordered_input: %{dispatching?: false}}} = state
       ) do
-    {:noreply, admit_sidebar_input(state, event, {:simple, offer, id, row}, offer, id, row)}
+    {:noreply, admit_sidebar_input(state, event, {:simple, offer, id, row})}
   end
 
   def handle_info(
@@ -1493,8 +1493,7 @@ defmodule MingaEditor do
          {:gui_action, {:surface_action_payload, 7, offer, id, row, aux, payload}} = event},
         %{interaction: %{ordered_input: %{dispatching?: false}}} = state
       ) do
-    {:noreply,
-     admit_sidebar_input(state, event, {:payload, offer, id, row, aux, payload}, offer, id, row)}
+    {:noreply, admit_sidebar_input(state, event, {:payload, offer, id, row, aux, payload})}
   end
 
   def handle_info(
@@ -2918,19 +2917,12 @@ defmodule MingaEditor do
     |> present_deferred_extension_confirmation()
   end
 
-  @spec admit_sidebar_input(
-          state(),
-          term(),
-          MingaEditor.Extension.Sidebar.Offers.wire_action(),
-          pos_integer(),
-          String.t(),
-          non_neg_integer()
-        ) :: state()
-  defp admit_sidebar_input(state, event, action, offer, id, row) do
-    if MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.accepts_offer?(state, offer, id, row) or
-         MingaEditor.Extension.Sidebar.Offers.offered?(state, action),
-       do: enqueue_durable_input(state, event),
-       else: state
+  @spec admit_sidebar_input(state(), term(), MingaEditor.Extension.Sidebar.Offers.wire_action()) ::
+          state()
+  defp admit_sidebar_input(state, event, action) do
+    if MingaEditor.Extension.Sidebar.Offers.offered?(state, action),
+      do: enqueue_durable_input(state, event),
+      else: state
   end
 
   @spec admit_panel_input(state(), term(), MingaEditor.Extension.PanelOffers.wire_action()) ::

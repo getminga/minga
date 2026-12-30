@@ -555,6 +555,41 @@ struct EncoderLogMessageTests {
 
 @Suite("Encoder Binary: GUI Actions")
 struct EncoderGUIActionTests {
+    @Test("Sidebar close preserves both the host and the declared row target", arguments: [UInt64(0), 42])
+    func sidebarCloseLayout(rowID: UInt64) throws {
+        let payload = captureFrame {
+            #expect($0.send(.surfaceAction(surface: .structuredList(.extensionSidebar), offer: 17, actionID: "close", rowID: rowID)).wasAccepted)
+        }
+
+        try #require(payload.count == 25)
+        #expect(payload.prefix(3) == Data([OP_GUI_ACTION, GUI_ACTION_SURFACE_ACTION, 7]))
+        #expect(readU64(payload, 3) == 17)
+        #expect(payload[11] == 5)
+        #expect(payload[12..<17] == Data("close".utf8))
+        #expect(readU64(payload, 17) == rowID)
+    }
+
+    @Test("A sidebar query writes the complete text and its displayed offer")
+    func sidebarQueryLayout() throws {
+        let action = StructuredListView.Action.triggerPayload(
+            surface: .extensionSidebar, offer: 17, actionID: "set_query", rowID: 0, auxID: 0, payload: "café"
+        )
+        let payload = captureFrame {
+            #expect($0.send(FrontendActionComposition.outbound(action)).wasAccepted)
+        }
+
+        try #require(payload.count == 44)
+        #expect(payload.prefix(3) == Data([OP_GUI_ACTION, GUI_ACTION_SURFACE_ACTION_PAYLOAD, 7]))
+        #expect(readU64(payload, 3) == 17)
+        #expect(payload[11] == 9)
+        #expect(payload[12..<21] == Data("set_query".utf8))
+        #expect(readU64(payload, 21) == 0)
+        #expect(readU64(payload, 29) == 0)
+        let (query, end) = readString16(payload, 37)
+        #expect(query == "café")
+        #expect(end == payload.count)
+    }
+
     @Test("chat pin intents encode opcode and sub-opcode with no payload")
     func chatPinIntentLayout() {
         let awayPayload = captureFrame { $0.send(.chatScrolledAwayFromBottom) }

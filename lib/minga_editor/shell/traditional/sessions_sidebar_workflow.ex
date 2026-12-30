@@ -31,7 +31,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.BufferActivation
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Extension.Sidebar
-  alias MingaEditor.Extension.Sidebar.Dispatch
+  alias MingaEditor.Extension.Sidebar.{Dispatch, Offers}
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Layout
   alias MingaEditor.PromptUI
@@ -552,6 +552,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
+  @doc "Retires stock input when an extension takes the native sidebar surface."
+  @spec withdraw_offer(EditorState.t()) :: EditorState.t()
+  def withdraw_offer(%EditorState{} = editor),
+    do: update(editor, &SessionsSidebar.withdraw_offer/1)
+
   @spec close_stock_if_visible(EditorState.t()) :: EditorState.t()
   defp close_stock_if_visible(editor) do
     if state(editor).visible?, do: do_close(editor), else: editor
@@ -886,6 +891,76 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp canonical_root(_root), do: nil
 
+  @doc "Dispatches native Sessions input through its acknowledged action and logical row."
+  @spec dispatch_acknowledged(EditorState.t(), Offers.wire_action()) :: EditorState.t()
+  def dispatch_acknowledged(editor, event) do
+    case Offers.sessions_action(editor, event) do
+      {:ok, action, target, context} ->
+        advised =
+          if action == "toggle" and target.item_id != nil, do: "toggle_expand", else: action
+
+        Dispatch.run(editor, @slot, advised, context, fn current ->
+          case Offers.sessions_action(current, event) do
+            {:ok, ^action, ^target, exact_context} ->
+              run_acknowledged(current, action, target, exact_context)
+
+            _stale ->
+              current
+          end
+        end)
+
+      :error ->
+        editor
+    end
+  end
+
+  @spec run_acknowledged(EditorState.t(), String.t(), Offers.stock_action(), map()) ::
+          EditorState.t()
+  defp run_acknowledged(editor, "set_query", _target, %{payload: query, offer: offer}) do
+    editor
+    |> update(&SessionsSidebar.set_query(&1, query, offer))
+    |> sync_registry([])
+    |> maybe_follow_peek([])
+  end
+
+  defp run_acknowledged(editor, action, _target, _context)
+       when action in ["finish_filter", "clear_filter"],
+       do: dispatch_filter_exit(editor, action, [])
+
+  defp run_acknowledged(editor, action, _target, _context)
+       when action in ["select_next", "select_prev"],
+       do: dispatch_filter_nav(editor, action, [])
+
+  defp run_acknowledged(editor, action, %{item_id: key, row_id: row_id} = target, _context) do
+    sidebar = state(editor)
+    idx = current_index(editor, [])
+    entry = if key, do: Map.get(idx.by_key, key)
+
+    cond do
+      key != nil and entry == nil ->
+        editor
+
+      row_id > 0 and entry.row_id != row_id ->
+        editor
+
+      approval_action?(action) and not exact_acknowledged_approval?(target.approval, entry) ->
+        editor
+
+      true ->
+        dispatch_surface_action(editor, sidebar, action, entry, idx, [])
+    end
+  end
+
+  @spec exact_acknowledged_approval?(term(), map() | nil) :: boolean()
+  defp exact_acknowledged_approval?({pid, target, offer}, %{
+         pid: pid,
+         approval: %{approval: %{target: target}},
+         approval_offer: offer
+       })
+       when is_pid(pid) and offer > 0, do: true
+
+  defp exact_acknowledged_approval?(_target, _entry), do: false
+
   @doc "Handles a generic `surface_action` (`0x89`) targeting the Sessions sidebar."
   @spec handle_surface_action(
           EditorState.t(),
@@ -1009,14 +1084,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         %EditorState{} = editor,
         offer,
         action_id,
-        _row_id,
-        _aux_id,
+        row_id,
+        aux_id,
         payload,
         opts \\ []
       ) do
     sidebar = state(editor)
 
-    if filter_offer_matches?(sidebar, offer) and action_id == "set_query" do
+    if row_id == 0 and aux_id == 0 and Minga.Extension.PublicationValidation.text?(payload) and
+         filter_offer_matches?(sidebar, offer) and action_id == "set_query" do
       Dispatch.run(
         editor,
         @slot,
