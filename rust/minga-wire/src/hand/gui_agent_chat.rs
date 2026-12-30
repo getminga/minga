@@ -516,8 +516,9 @@ fn read_working_folder(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatWorkingFol
     Ok(raw)
 }
 
-// The generated decoder reads the bytes; v157 invariants are enforced before accepting the section:
-// message_id != 0, offer != 0, kind in 1..=4 (rejecting None), action_label non-empty valid UTF-8, pending in 0..=1.
+// The generated decoder reads the bytes; v157 structural invariants are enforced here:
+// message_id != 0, offer != 0, kind in 1..=4 (rejecting None), action_label non-empty, pending in 0..=1.
+// UTF-8 validity of action_label is enforced in minga-model (`pure::conversation_text`) so minga-wire stays free of `core::str::from_utf8` for Aeneas.
 fn read_send_error_recovery(
     cursor: &mut Cursor<'_>,
 ) -> Result<GuiAgentChatSendErrorRecovery, ErrorKind> {
@@ -526,12 +527,10 @@ fn read_send_error_recovery(
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let valid_label =
-        !raw.action_label.is_empty() && core::str::from_utf8(&raw.action_label).is_ok();
     if raw.message_id == 0
         || raw.offer == 0
         || raw.kind == AgentSendErrorRecoveryKind::None
-        || !valid_label
+        || raw.action_label.is_empty()
         || raw.pending > 1
     {
         cursor.pos = start;

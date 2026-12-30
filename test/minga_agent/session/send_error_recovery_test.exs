@@ -263,13 +263,17 @@ defmodule MingaAgent.Session.SendErrorRecoveryTest do
     assert Session.editor_snapshot(session).send_error_recovery == nil
   end
 
-  test "after a zero-tool turn, a queued turn that fails never offers retry for the previous turn" do
+  test "queued follow-up failure offers retry for the queued prompt and attachments instead of the previous turn" do
     session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
     assert :ok = Session.send_prompt(session, "First prompt")
     first_request = await_request()
 
-    # Queue a follow-up while turn 1 is active; it runs automatically when turn 1 completes.
-    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Second queued prompt")
+    queued_parts = [
+      %ContentPart{type: :text, text: "Second queued prompt"},
+      %ContentPart{type: :file, data: "queued log\n", media_type: "text/plain", filename: "q.log"}
+    ]
+
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, queued_parts)
 
     emit_event(session, first_request.request_id, %Event.AgentStart{})
     emit_event(session, first_request.request_id, %Event.TextDelta{delta: "ok"})
@@ -289,11 +293,70 @@ defmodule MingaAgent.Session.SendErrorRecoveryTest do
 
     queued_request = await_request()
     assert queued_request.request_id != first_request.request_id
+    assert queued_request.messages != first_request.messages
 
     emit_error(session, queued_request.request_id, :unreachable, "timeout")
 
     assert_receive {:agent_event, ^session,
                     {:send_error_recovery_changed,
-                     %SendErrorRecovery{kind: :open_messages, action_label: "Open Messages"}}}
+                     %SendErrorRecovery{
+                       kind: :retry,
+                       action_label: "Retry",
+                       offer: offer,
+                       message_id: message_id
+                     }}}
+
+    assert :ok = Session.retry_send_error(session, offer, message_id)
+    retry_request = await_request()
+    assert retry_request.request_id != queued_request.request_id
+    assert retry_request.messages == queued_request.messages
+    assert retry_request.messages != first_request.messages
+  end
+
+  test "sent-now queued turn failure offers retry for the sent-now prompt and attachments" do
+    dir = Minga.Test.TempDir.create!()
+
+    session =
+      start_test_session(
+        provider: SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        persist?: true,
+        session_store_dir: dir
+      )
+
+    Session.subscribe(session)
+    record_id = Session.session_id(session)
+    assert :ok = Session.send_prompt(session, "First prompt")
+    first_request = await_request()
+
+    sent_now_parts = [
+      %ContentPart{type: :text, text: "Urgent queued prompt"},
+      %ContentPart{type: :file, data: "urgent log\n", media_type: "text/plain", filename: "u.log"}
+    ]
+
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, sent_now_parts)
+    {:ok, [summary]} = Session.queued_input_summaries(session, record_id)
+    assert :ok = Session.send_queued_input_now(session, record_id, summary.identity)
+
+    sent_now_request = await_request()
+    assert sent_now_request.request_id != first_request.request_id
+    assert sent_now_request.messages != first_request.messages
+
+    emit_error(session, sent_now_request.request_id, :unreachable, "timeout")
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{
+                       kind: :retry,
+                       action_label: "Retry",
+                       offer: offer,
+                       message_id: message_id
+                     }}}
+
+    assert :ok = Session.retry_send_error(session, offer, message_id)
+    retry_request = await_request()
+    assert retry_request.request_id != sent_now_request.request_id
+    assert retry_request.messages == sent_now_request.messages
+    assert retry_request.messages != first_request.messages
   end
 end

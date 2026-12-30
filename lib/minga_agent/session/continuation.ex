@@ -1308,12 +1308,18 @@ defmodule MingaAgent.Session.Continuation do
       Enum.take(checkpoint.messages, length(request.messages)) == request.messages
   end
 
-  # A request adds input to the history, except one that resumes from completed tool results.
+  # Requests extend history, except resuming tool results or retrying an interrupted user prompt.
   @spec extends_history?([Message.t()], [Message.t()]) :: boolean()
   defp extends_history?(request_messages, messages) do
     Enum.take(request_messages, length(messages)) == messages and
-      (length(request_messages) > length(messages) or ends_with_tool_results?(messages))
+      (length(request_messages) > length(messages) or resumable_history_tail?(messages))
   end
+
+  @spec resumable_history_tail?([Message.t()]) :: boolean()
+  defp resumable_history_tail?(messages),
+    do:
+      ends_with_tool_results?(messages) or
+        match?([%Message{role: :user}], Enum.take(messages, -1))
 
   @spec ends_with_tool_results?([Message.t()]) :: boolean()
   defp ends_with_tool_results?(messages),

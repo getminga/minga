@@ -10404,8 +10404,10 @@ defmodule MingaAgent.Session do
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
       # The queue left with this request: an open queue view must hear it, as it hears an edit.
+      origin = build_turn_origin(request, send_content, authored_text, admitted)
+
       admitted =
-        %{admitted | last_turn_origin: nil}
+        %{admitted | last_turn_origin: origin}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
         |> notify_messages_changed()
@@ -11430,8 +11432,10 @@ defmodule MingaAgent.Session do
          candidate = append_msg(prepared, user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
+      origin = build_turn_origin(request, send_content, authored_text, admitted)
+
       admitted =
-        %{admitted | last_turn_origin: nil}
+        %{admitted | last_turn_origin: origin}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
         |> notify_messages_changed()
@@ -11755,16 +11759,7 @@ defmodule MingaAgent.Session do
            request_id
          ) do
       {:ok, request, admitted} ->
-        origin = %{
-          request_id: request.request_id,
-          messages: request.messages,
-          send_content: send_content,
-          authored_text: authored_text,
-          model_selection: admitted.model_selection,
-          provider_id: admitted.provider.id,
-          task_target: target,
-          tool_activity?: false
-        }
+        origin = build_turn_origin(request, send_content, authored_text, admitted, target)
 
         admitted =
           %{admitted | user_turn_started?: true, last_turn_origin: origin}
@@ -11781,6 +11776,26 @@ defmodule MingaAgent.Session do
       {:error, reason, failed_state} ->
         reply_to_prompt_admission_failure(%{failed_state | last_turn_origin: nil}, reason)
     end
+  end
+
+  @spec build_turn_origin(
+          Request.t(),
+          TurnExecution.content(),
+          String.t() | nil,
+          state(),
+          TaskTurn.target() | nil
+        ) :: map()
+  defp build_turn_origin(request, send_content, authored_text, admitted, target \\ nil) do
+    %{
+      request_id: request.request_id,
+      messages: request.messages,
+      send_content: send_content,
+      authored_text: authored_text,
+      model_selection: admitted.model_selection,
+      provider_id: admitted.provider.id,
+      task_target: target,
+      tool_activity?: false
+    }
   end
 
   @spec bind_task_turn(state(), Request.t(), TaskTurn.target() | nil) :: state()

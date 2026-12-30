@@ -292,12 +292,12 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   defp dispatch_send_error_recovery(state, _session, %{kind: :sign_in}) do
-    provider = active_provider_slug(state)
+    case UIState.model_selection(state.workspace.agent_ui) do
+      %ModelSelection{route: %{request_provider: :openai_codex}} ->
+        execute_slash_command(state, "/login")
 
-    if provider == "openai_codex" do
-      execute_slash_command(state, "/login")
-    else
-      MingaEditor.UI.Picker.AgentModelSource.open(state)
+      _other ->
+        MingaEditor.UI.Picker.AgentModelSource.open(state)
     end
   end
 
@@ -307,20 +307,6 @@ defmodule MingaEditor.Commands.Agent do
 
   defp dispatch_send_error_recovery(state, _session, %{kind: :open_messages}) do
     MingaEditor.Commands.execute(state, :view_messages)
-  end
-
-  @spec active_provider_slug(state()) :: String.t() | nil
-  defp active_provider_slug(state) do
-    case state.workspace.agent_ui.panel.model_name do
-      name when is_binary(name) ->
-        case String.split(name, ":", parts: 2) do
-          [slug | _rest] when slug != "" -> slug
-          _other -> nil
-        end
-
-      _other ->
-        nil
-    end
   end
 
   @spec guard_read_only_peek(state(), (state() -> state())) :: state()

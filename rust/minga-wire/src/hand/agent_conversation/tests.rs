@@ -904,13 +904,6 @@ fn send_error_recovery_section_decodes_and_enforces_v157_invariants() {
             },
         ),
         (
-            "invalid utf8 label",
-            GuiAgentChatSendErrorRecovery {
-                action_label: vec![0xFF, 0xFE],
-                ..valid.clone()
-            },
-        ),
-        (
             "pending=2",
             GuiAgentChatSendErrorRecovery {
                 pending: 2,
@@ -922,4 +915,12 @@ fn send_error_recovery_section_decodes_and_enforces_v157_invariants() {
         let err = decode_command(&bad_bytes, 0).expect_err(&format!("{label} must be rejected"));
         assert_eq!(err.kind, ErrorKind::UnknownEnumValue, "{label}");
     }
+
+    // UTF-8 validation lives in minga-model (`pure::conversation_text`) so minga-wire stays Aeneas-clean without `core::str::from_utf8`.
+    let non_utf8 = GuiAgentChatSendErrorRecovery {
+        action_label: vec![0xFF, 0xFE],
+        ..valid
+    };
+    let non_utf8_bytes = encode_cmd(&non_utf8);
+    assert!(decode_command(&non_utf8_bytes, 0).is_ok());
 }

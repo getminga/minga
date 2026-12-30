@@ -201,7 +201,7 @@ defmodule MingaEditor.State.Agent do
   def project_continue_target(%__MODULE__{} = agent, session, {_, _} = target),
     do: %{agent | continue_target: {session, target}}
 
-  @doc "Binds the active send-error recovery offer to its attached Session."
+  @doc "Binds the active send-error recovery offer to its attached Session. Downgrades `:retry` to `:open_messages` on remote sessions because remote retry is not supported yet."
   @spec project_send_error_recovery(
           t(),
           pid(),
@@ -209,6 +209,22 @@ defmodule MingaEditor.State.Agent do
         ) :: t()
   def project_send_error_recovery(%__MODULE__{} = agent, _session, nil),
     do: %{agent | send_error_recovery: nil}
+
+  def project_send_error_recovery(
+        %__MODULE__{} = agent,
+        session,
+        %Minga.RenderModel.UI.AgentChat.SendErrorRecovery{kind: :retry} = recovery
+      )
+      when is_pid(session) and node(session) != node() do
+    downgraded =
+      Minga.RenderModel.UI.AgentChat.SendErrorRecovery.new(
+        recovery.message_id,
+        recovery.offer,
+        :open_messages
+      )
+
+    %{agent | send_error_recovery: {session, downgraded}}
+  end
 
   def project_send_error_recovery(
         %__MODULE__{} = agent,

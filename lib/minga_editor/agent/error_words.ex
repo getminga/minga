@@ -34,9 +34,6 @@ defmodule MingaEditor.Agent.ErrorWords do
   def describe(:retry_not_supported_remote),
     do: "retrying this error is not supported on a remote session yet"
 
-  def describe(:provider_not_ready),
-    do: "the model provider is not ready yet"
-
   def describe({:conversation_persistence_failed, reason}),
     do: "the conversation could not be saved (#{describe(reason)})"
 
