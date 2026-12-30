@@ -1,5 +1,5 @@
 defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
-  # Starts real sandboxed OS processes, a loopback listener and mutates the process environment.
+  # Starts real sandboxed OS processes and a loopback listener.
   use ExUnit.Case, async: false
 
   alias Minga.Test.{FifoGate, ProcessTreeSignal, SandboxProbe}
@@ -17,37 +17,22 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
   @secret "hunter2-private-credential"
 
-  defmodule RealBackend do
-    @moduledoc false
-    # The production process backend, with the platform's real sandbox backend named explicitly,
-    # because the suite's default is the passthrough.
-    @behaviour MingaAgent.Tools.ProcessBackend
-
-    @impl true
-    def find(pattern, path, opts, exec_opts),
-      do: SystemBackend.find(pattern, path, opts, exec_opts)
-
-    @impl true
-    def grep(pattern, path, opts, exec_opts),
-      do: SystemBackend.grep(pattern, path, opts, exec_opts)
-
-    @impl true
-    def shell(command, cwd, timeout_secs, opts) do
-      opts = Keyword.put(opts, :sandbox_backend, Minga.Test.SandboxProbe.backend())
-      SystemBackend.shell(command, cwd, timeout_secs, opts)
-    end
-  end
-
-  setup do
-    Minga.Test.SandboxEnabled.use!()
-  end
-
   setup do
     workspace = Minga.Test.TempDir.create!()
     outside = Minga.Test.TempDir.create!()
     File.write!(Path.join(outside, "secret.txt"), @secret)
     {:ok, policy} = SandboxPolicy.for_workspace(workspace, settings: settings(%{}))
-    %{workspace: workspace, outside: outside, policy: policy}
+
+    %{
+      workspace: workspace,
+      outside: outside,
+      policy: policy,
+      sandbox_resolver_opts: [
+        enabled: true,
+        backend: SandboxProbe.backend(),
+        fail_if_unavailable: false
+      ]
+    }
   end
 
   defp settings(overrides) do
@@ -80,7 +65,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       command,
       ctx.workspace,
       Keyword.get(opts, :timeout, 20),
-      [sandbox: policy, sandbox_backend: SandboxProbe.backend()] ++ shell_opts
+      [sandbox: policy, sandbox_resolver_opts: ctx.sandbox_resolver_opts] ++ shell_opts
     )
   end
 
@@ -202,7 +187,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
     end
 
     test "a read-only workspace refuses writes", ctx do
-      {:ok, read_only} = SandboxPolicy.for_workspace(ctx.workspace, workspace_access: :read_only)
+      read_only = policy!(ctx, [], workspace_access: :read_only)
 
       assert {:ok, output} = run("echo nope > blocked.txt", ctx, policy: read_only)
 
@@ -235,7 +220,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       git_dir = Path.join(ctx.workspace, ".git")
       File.mkdir_p!(Path.join(git_dir, "hooks"))
       File.write!(Path.join(git_dir, "config"), "[core]\n")
-      {:ok, policy} = SandboxPolicy.for_workspace(ctx.workspace)
+      policy = policy!(ctx)
 
       assert {:ok, _output} =
                run(
@@ -428,7 +413,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   describe "production paths use the same boundary" do
     setup ctx do
       owner = start_supervised!({JobOwner, session: self(), epoch: 1})
-      Map.put(ctx, :owner, owner)
+      %{owner: owner, job_opts: [sandbox_resolver_opts: ctx.sandbox_resolver_opts]}
     end
 
     defp job(id, command, cwd, background?) do
@@ -440,7 +425,9 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       target = Path.join(ctx.outside, "prod.txt")
 
       assert {:ok, output} =
-               RealBackend.shell("echo escape > #{target}", ctx.workspace, 20, [])
+               SystemBackend.shell("echo escape > #{target}", ctx.workspace, 20,
+                 sandbox_resolver_opts: ctx.sandbox_resolver_opts
+               )
 
       refute File.exists?(target)
       assert output =~ "[exit code:"
@@ -451,7 +438,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       record = job("fg", "echo escape > #{target}; echo ok > inside.txt", ctx.workspace, false)
 
       assert {:settled, {:ok, _output}, _outcome} =
-               JobOwner.start_foreground(ctx.owner, record, process_backend: RealBackend)
+               JobOwner.start_foreground(ctx.owner, record, ctx.job_opts)
 
       refute File.exists?(target)
       assert File.exists?(Path.join(ctx.workspace, "inside.txt"))
@@ -461,7 +448,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       target = Path.join(ctx.outside, "bg.txt")
       record = job("bg", "echo escape > #{target}; cat #{target}", ctx.workspace, true)
 
-      assert :ok = JobOwner.start_background(ctx.owner, record, process_backend: RealBackend)
+      assert :ok = JobOwner.start_background(ctx.owner, record, ctx.job_opts)
       assert_receive {:job_settled, "bg", 1, _status, _code, _output}
 
       refute File.exists?(target)
@@ -482,7 +469,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       record = Record.admit("svc", 1, spec, DateTime.utc_now())
 
       assert {:running, :ready} =
-               JobOwner.start_service(ctx.owner, record, process_backend: RealBackend)
+               JobOwner.start_service(ctx.owner, record, ctx.job_opts)
 
       refute File.exists?(target)
       assert :ok = JobOwner.cancel(ctx.owner, "svc")
@@ -498,9 +485,10 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       record = job("auto", command, ctx.workspace, false)
 
       assert {:backgrounded, "auto"} =
-               JobOwner.start_foreground(ctx.owner, record,
-                 process_backend: RealBackend,
-                 auto_background_ms: 200
+               JobOwner.start_foreground(
+                 ctx.owner,
+                 record,
+                 Keyword.put(ctx.job_opts, :auto_background_ms, 200)
                )
 
       File.write!(release, "")
@@ -512,7 +500,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
     test "a background job reads the input it is sent through the sandbox", ctx do
       record = job("input", "read line; echo got:$line", ctx.workspace, true)
-      assert :ok = JobOwner.start_background(ctx.owner, record, process_backend: RealBackend)
+      assert :ok = JobOwner.start_background(ctx.owner, record, ctx.job_opts)
 
       assert :ok = JobOwner.send_input(ctx.owner, "input", "hello\n")
       assert_receive {:job_settled, "input", 1, :completed, 0, %{preview: preview}}
@@ -524,7 +512,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
       assert {:ok, found} =
                SystemBackend.grep("needle", ctx.workspace, %{},
-                 sandbox_backend: SandboxProbe.backend()
+                 sandbox_resolver_opts: ctx.sandbox_resolver_opts
                )
 
       assert found =~ "needle.txt"

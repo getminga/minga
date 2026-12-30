@@ -9,7 +9,9 @@ defmodule MingaAgent.Tools.Grep do
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.OutputLimit.Result
   alias MingaAgent.Tools.PathIgnore
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.SandboxDenial
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.SearchRoot
 
   @type exec_opts :: [
@@ -17,7 +19,10 @@ defmodule MingaAgent.Tools.Grep do
           max_output_bytes: pos_integer(),
           timeout_ms: pos_integer(),
           artifact_store: GenServer.server(),
-          capture_key: term()
+          capture_key: term(),
+          sandbox: SandboxPolicy.t(),
+          sandbox_backend: module(),
+          sandbox_resolver_opts: [SandboxResolver.option()]
         ]
 
   @doc "Searches content for a plain, explicitly non-retained consumer."
@@ -83,7 +88,7 @@ defmodule MingaAgent.Tools.Grep do
         cmd,
         args,
         path,
-        {sandbox, exec_opts[:sandbox_backend]},
+        {sandbox, SandboxResolver.command_options(exec_opts)},
         filter_root,
         max_bytes,
         timeout_ms
@@ -97,19 +102,19 @@ defmodule MingaAgent.Tools.Grep do
           String.t(),
           [String.t()],
           String.t(),
-          {MingaAgent.Tools.SandboxPolicy.t(), module() | nil},
+          {SandboxPolicy.t(), [SandboxResolver.option()]},
           String.t(),
           pos_integer(),
           pos_integer()
         ) :: SearchRoot.collect_result()
-  defp run_collect(cmd, args, path, {sandbox, backend}, filter_root, max_bytes, timeout_ms) do
+  defp run_collect(cmd, args, path, {sandbox, resolver_opts}, filter_root, max_bytes, timeout_ms) do
     case OutputLimit.collect_command(cmd, args,
            cd: path,
            stderr_to_stdout: true,
            max_bytes: max_bytes,
            timeout_ms: timeout_ms,
            sandbox: sandbox,
-           sandbox_backend: backend
+           sandbox_resolver_opts: resolver_opts
          ) do
       %Result{output: output, status: status, capture: capture}
       when status in [0, 1, :terminated] ->
@@ -119,7 +124,7 @@ defmodule MingaAgent.Tools.Grep do
         {:ok, filtered_records(output, filter_root, capture), capture}
 
       %Result{output: output, status: status} ->
-        {:error, failure("Search failed: #{String.trim(output)}", sandbox, backend, status)}
+        {:error, failure("Search failed: #{String.trim(output)}", sandbox, resolver_opts, status)}
     end
   rescue
     error in ErlangError -> {:error, "Search command not found: #{Exception.message(error)}"}
@@ -137,18 +142,11 @@ defmodule MingaAgent.Tools.Grep do
   end
 
   # A failed search says when the sandbox probably caused it, so the model does not retry something that can never work.
-  @spec failure(String.t(), MingaAgent.Tools.SandboxPolicy.t(), module() | nil, term()) ::
-          String.t()
-  defp failure(message, sandbox, backend, status) when is_integer(status) do
-    SandboxDenial.annotate(
-      sandbox,
-      status,
-      message,
-      if(backend, do: [backend: backend], else: [])
-    )
-  end
+  @spec failure(String.t(), SandboxPolicy.t(), [SandboxResolver.option()], term()) :: String.t()
+  defp failure(message, sandbox, resolver_opts, status) when is_integer(status),
+    do: SandboxDenial.annotate(sandbox, status, message, resolver_opts)
 
-  defp failure(message, _sandbox, _backend, _status), do: message
+  defp failure(message, _sandbox, _resolver_opts, _status), do: message
 
   @spec build_command(String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
           {String.t(), [String.t()]}

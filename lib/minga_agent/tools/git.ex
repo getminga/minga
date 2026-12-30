@@ -17,7 +17,7 @@ defmodule MingaAgent.Tools.Git do
   @type diff_opts :: keyword()
   @type result :: {:ok, String.t()} | {:error, String.t()}
 
-  @sandbox_opts [:sandbox_backend, :home, :xdg_config_home]
+  @sandbox_opts [:sandbox_backend, :sandbox_resolver_opts, :home, :xdg_config_home]
   @runtime_opts [:git_backend | @sandbox_opts]
 
   @doc """

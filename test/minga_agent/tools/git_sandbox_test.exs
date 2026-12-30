@@ -1,7 +1,8 @@
 defmodule MingaAgent.Tools.GitSandboxTest do
-  # Starts real Git and sandbox processes and changes shared sandbox options.
+  # Starts real Git and sandbox processes.
   use ExUnit.Case, async: false
 
+  alias Minga.Config.Options
   alias Minga.Test.SandboxProbe
   alias MingaAgent.Tools.Git, as: GitTools
 
@@ -9,10 +10,6 @@ defmodule MingaAgent.Tools.GitSandboxTest do
   # Skipped where the host cannot run the backend (see `Minga.Test.SandboxProbe`); required in CI.
   @moduletag :sandbox_os
   @moduletag timeout: 120_000
-
-  setup do
-    Minga.Test.SandboxEnabled.use!()
-  end
 
   setup do
     # An empty home keeps the host's own Git configuration (and its signing setup) out of these tests.
@@ -29,7 +26,11 @@ defmodule MingaAgent.Tools.GitSandboxTest do
       outside: outside,
       opts: [
         git_backend: Minga.Git.System,
-        sandbox_backend: SandboxProbe.backend(),
+        sandbox_resolver_opts: [
+          enabled: true,
+          backend: SandboxProbe.backend(),
+          fail_if_unavailable: false
+        ],
         home: home,
         xdg_config_home: nil
       ]
@@ -134,8 +135,9 @@ defmodule MingaAgent.Tools.GitSandboxTest do
     test "a hook cannot read a path the user put under :agent_sandbox_deny_read", ctx do
       secret = Path.join(ctx.outside, "secret.txt")
       File.write!(secret, "hunter2")
-      {:ok, _} = Minga.Config.Options.set(:agent_sandbox_deny_read, [ctx.outside])
-      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_deny_read, []) end)
+      options_server = start_supervised!({Options, name: nil, events_registry: nil})
+      {:ok, _} = Options.set(options_server, :agent_sandbox_deny_read, [ctx.outside])
+      ctx = put_in(ctx.opts[:sandbox_resolver_opts][:options_server], options_server)
       install_hook(ctx.root, "pre-commit", "cat #{secret} > leaked.txt 2>/dev/null\nexit 0\n")
       {:ok, _} = GitTools.stage(ctx.root, ["file.txt"], ctx.opts)
 
@@ -160,17 +162,10 @@ defmodule MingaAgent.Tools.GitSandboxTest do
     test "an unavailable sandbox refuses the commit and runs no hook", ctx do
       install_hook(ctx.root, "pre-commit", "echo ran > hook-ran.txt\n")
 
-      {:ok, _} =
-        GitTools.stage(ctx.root, ["file.txt"],
-          git_backend: Minga.Git.System,
-          sandbox_backend: SandboxProbe.backend()
-        )
+      {:ok, _} = GitTools.stage(ctx.root, ["file.txt"], ctx.opts)
 
       assert {:error, message} =
-               GitTools.commit(ctx.root, "nope",
-                 git_backend: Minga.Git.System,
-                 sandbox_backend: String
-               )
+               GitTools.commit(ctx.root, "nope", Keyword.put(ctx.opts, :sandbox_backend, String))
 
       assert message =~ "Command not run"
       refute File.exists?(Path.join(ctx.root, "hook-ran.txt"))

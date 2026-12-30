@@ -1,49 +1,39 @@
 defmodule MingaAgent.Session.SandboxFallbackTest do
-  # Flips the test sandbox backend's availability through application env and runs approved commands as OS processes.
+  # Approved commands run as OS processes.
   use MingaAgent.Test.PrefixSessionCase, async: false
 
   alias Minga.Config.Options
   alias Minga.Test.PassthroughSandboxBackend
+  alias Minga.Test.UnavailableSandboxBackend
   alias MingaAgent.Session
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
 
-  setup do
-    Minga.Test.SandboxEnabled.use!()
-  end
-
   setup context do
     Minga.Events.subscribe(:log_message)
 
-    on_exit(fn ->
-      PassthroughSandboxBackend.reset()
-      Options.set(:agent_sandbox_fail_if_unavailable, false)
-    end)
-
     assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, ["shell"])
-
-    # The session decides approval from its own options server. The suite turns the sandbox on for the application's.
     assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_enabled, true)
     :ok
   end
 
-  defp sandbox_unavailable!, do: PassthroughSandboxBackend.simulate_unavailable()
-
-  defp fail_if_unavailable!(context) do
-    # The session decides approval from its own options server; the command spawn reads the application's.
-    assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_fail_if_unavailable, true)
-    assert {:ok, _} = Options.set(:agent_sandbox_fail_if_unavailable, true)
+  @spec start_sandbox_session(map(), keyword()) :: pid()
+  defp start_sandbox_session(context, opts) do
+    backend = Map.get(context, :sandbox_backend, PassthroughSandboxBackend)
+    session_opts = Keyword.put(Keyword.get(opts, :session_opts, []), :sandbox_backend, backend)
+    start_session(context, Keyword.put(opts, :session_opts, session_opts))
   end
 
   describe "when the sandbox is unavailable" do
+    @describetag sandbox_backend: UnavailableSandboxBackend
+
     test "a command asks for approval, then runs unconfined", context do
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
-      sandbox_unavailable!()
       proof = Path.join(context.project, "unconfined.txt")
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"shell", %{"command" => "echo ran > unconfined.txt"}, "prefix-call"}]
         )
 
@@ -71,11 +61,10 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       test "#{name} asks too, so a read-only command tool cannot skip approval", context do
         name = unquote(name)
         assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
-        sandbox_unavailable!()
         register_builtin(context, name)
 
         session =
-          start_session(context,
+          start_sandbox_session(context,
             tool_calls: [{name, unquote(Macro.escape(args)), "prefix-call"}],
             provider_opts: unquote(provider_opts)
           )
@@ -93,11 +82,10 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
     test "a tool that does not start a process is unaffected", context do
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
-      sandbox_unavailable!()
       File.write!(target(context), "read fixture")
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"read_file", %{"path" => "effect.txt"}, "prefix-call"}]
         )
 
@@ -108,10 +96,9 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
     test "approval :none still means no prompts", context do
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :none)
-      sandbox_unavailable!()
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"shell", %{"command" => "echo ran > none.txt"}, "prefix-call"}]
         )
 
@@ -124,10 +111,9 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
     test "tells the user once per session, in the transcript and in *Messages*", context do
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :none)
-      sandbox_unavailable!()
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [
             {"shell", %{"command" => "true"}, "first-call"},
             {"shell", %{"command" => "true"}, "second-call"}
@@ -162,11 +148,15 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
     test "with :agent_sandbox_fail_if_unavailable the command is refused before approval, without a warning",
          context do
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
-      sandbox_unavailable!()
-      fail_if_unavailable!(context)
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_tool_permissions, %{"shell" => :ask})
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_sandbox_fail_if_unavailable, true)
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"shell", %{"command" => "echo ran > refused.txt"}, "prefix-call"}]
         )
 
@@ -189,13 +179,14 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
     test "with the refusal option a read-only tool does not gain a fallback approval", context do
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
-      sandbox_unavailable!()
-      fail_if_unavailable!(context)
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_sandbox_fail_if_unavailable, true)
 
       register_builtin(context, "git_status")
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"git_status", %{}, "prefix-call"}],
           provider_opts: [git_backend: Minga.Git.System]
         )
@@ -218,7 +209,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
                Options.set(context.options_name, :agent_sandbox_excluded_commands, ["echo *"])
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"shell", %{"command" => "echo listed > excluded.txt"}, "prefix-call"}]
         )
 
@@ -238,7 +229,9 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
                Options.set(context.options_name, :agent_sandbox_excluded_commands, ["echo *"])
 
       session =
-        start_session(context, tool_calls: [{"shell", %{"command" => "echo hi"}, "prefix-call"}])
+        start_sandbox_session(context,
+          tool_calls: [{"shell", %{"command" => "echo hi"}, "prefix-call"}]
+        )
 
       assert :ok = Session.send_prompt(session, "run it")
 
@@ -254,17 +247,15 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
   end
 
   describe "when the sandbox is off (the default)" do
+    @tag sandbox_backend: UnavailableSandboxBackend
     test "an unavailable backend changes nothing: no warning, no extra approval, command runs",
          context do
       assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_enabled, false)
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
-      assert {:ok, _} = Options.set(:agent_sandbox_enabled, false)
-      on_exit(fn -> Options.set(:agent_sandbox_enabled, true) end)
-      sandbox_unavailable!()
       register_builtin(context, "grep")
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"grep", %{"pattern" => "nothing"}, "prefix-call"}]
         )
 
@@ -274,6 +265,10 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       refute_received {:agent_event, ^session, {:approval_pending, _}}
       refute_received {:agent_event, ^session, {:warning, _}}
       refute_received {:minga_event, :log_message, %{text: "Agent commands are running" <> _}}
+
+      result = saved_tool_result(context, session)
+      refute result.metadata.is_error
+      assert Enum.map_join(result.content, "", & &1.text) =~ "No matches found."
     end
   end
 
@@ -285,7 +280,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       File.write!(Path.join(context.project, "untracked.txt"), "Git status fixture")
 
       session =
-        start_session(context,
+        start_sandbox_session(context,
           tool_calls: [{"git_status", %{}, "prefix-call"}],
           provider_opts: [git_backend: Minga.Git.System]
         )

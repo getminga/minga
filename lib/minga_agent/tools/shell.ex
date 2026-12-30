@@ -45,6 +45,7 @@ defmodule MingaAgent.Tools.Shell do
           helper_path: String.t(),
           sandbox: MingaAgent.Tools.SandboxPolicy.t(),
           sandbox_backend: module(),
+          sandbox_resolver_opts: [MingaAgent.Tools.SandboxBackend.Resolver.option()],
           monotonic_ms: (-> integer()),
           command_backend: Minga.ExternalCommand.backend() | module()
         ]
@@ -112,7 +113,8 @@ defmodule MingaAgent.Tools.Shell do
       environment.
     - `:sandbox` — the `SandboxPolicy` confining the command and every
       descendant (required while the sandbox is on).
-    - `:sandbox_backend` — names a real backend explicitly (enforcement tests).
+    - `:sandbox_resolver_opts` — trusted sandbox settings and backend selection.
+    - `:sandbox_backend` — overrides that backend selection for direct callers.
   """
   @spec execute(String.t(), String.t(), timeout_secs(), execute_opts()) :: result()
   def execute(command, cwd, timeout_secs, opts \\ [])
@@ -144,6 +146,7 @@ defmodule MingaAgent.Tools.Shell do
     clock = Keyword.get(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
     now = clock.()
     backend = ExternalCommand.backend(opts, OutputReader)
+    resolver_opts = SandboxResolver.command_options(opts)
 
     state = %{
       backend: backend,
@@ -152,7 +155,7 @@ defmodule MingaAgent.Tools.Shell do
       on_output: Keyword.get(opts, :on_output),
       on_exit_status: Keyword.get(opts, :on_exit_status),
       on_data: Keyword.get(opts, :on_data),
-      sandbox: denial_policy(command, opts),
+      sandbox: denial_policy(Keyword.get(opts, :sandbox), command, resolver_opts),
       indicator_ms: Keyword.get(opts, :running_indicator_ms, @running_indicator_ms),
       sink: OutputSink.new(),
       pending: empty_output_state(),
@@ -168,7 +171,7 @@ defmodule MingaAgent.Tools.Shell do
     startup_deadline = startup_deadline(vm_now, deadline(vm_now, timeout_secs))
     env = Keyword.get(opts, :env, [])
 
-    case open_output(backend, command, cwd, env, startup_deadline, opts) do
+    case open_output(backend, command, cwd, env, startup_deadline, opts, resolver_opts) do
       {:ok, handle} ->
         announce_input(backend, handle, opts)
         collect_output(handle, state)
@@ -207,16 +210,17 @@ defmodule MingaAgent.Tools.Shell do
           String.t(),
           [{String.t(), String.t()}],
           integer(),
-          execute_opts()
+          execute_opts(),
+          [SandboxResolver.option()]
         ) :: {:ok, transport()} | {:error, term()}
-  defp open_output(backend, command, cwd, env, deadline, opts) do
-    case apply_sandbox(command, env, opts) do
+  defp open_output(backend, command, cwd, env, deadline, opts, resolver_opts) do
+    case apply_sandbox(Keyword.get(opts, :sandbox), command, env, resolver_opts) do
       {:ok, wrapped} ->
         # With the sandbox on, the policy carries the environment (the backend clears the host's).
         # With it off, the command starts exactly as it always did:
         # the host environment plus the pager and terminal settings.
         port_env =
-          if SandboxResolver.enabled?(resolver_opts(opts)), do: [], else: normalized_env() ++ env
+          if SandboxResolver.enabled?(resolver_opts), do: [], else: normalized_env() ++ env
 
         start_opts =
           opts
@@ -236,51 +240,40 @@ defmodule MingaAgent.Tools.Shell do
   # approved unconfined fallback).
   # The caller-supplied and normalized environment become part of the policy,
   # because the backend clears the host environment before starting the command.
-  @spec apply_sandbox(String.t(), [{String.t(), String.t()}], execute_opts()) ::
-          {:ok, String.t()} | {:error, String.t()}
-  defp apply_sandbox(command, env, opts) do
-    ropts = resolver_opts(opts)
+  @spec apply_sandbox(
+          SandboxPolicy.t() | nil,
+          String.t(),
+          [{String.t(), String.t()}],
+          [SandboxResolver.option()]
+        ) :: {:ok, String.t()} | {:error, String.t()}
+  defp apply_sandbox(%SandboxPolicy{} = policy, command, env, resolver_opts) do
+    policy = %{policy | env: normalized_env() ++ policy.env ++ env}
 
-    case Keyword.get(opts, :sandbox) do
-      %SandboxPolicy{} = policy ->
-        policy = %{policy | env: normalized_env() ++ policy.env ++ env}
+    case SandboxResolver.wrap(policy, command, resolver_opts) do
+      {:ok, wrapped} -> {:ok, wrapped}
+      {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
+    end
+  end
 
-        case SandboxResolver.wrap(policy, command, ropts) do
-          {:ok, wrapped} -> {:ok, wrapped}
-          {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
-        end
-
-      nil ->
-        if SandboxResolver.enabled?(ropts) do
-          {:error,
-           "Command not run: no sandbox policy was supplied, and the sandbox is on, so Minga does not run agent commands without one."}
-        else
-          {:ok, command}
-        end
+  defp apply_sandbox(nil, command, _env, resolver_opts) do
+    if SandboxResolver.enabled?(resolver_opts) do
+      {:error,
+       "Command not run: no sandbox policy was supplied, and the sandbox is on, so Minga does not run agent commands without one."}
+    else
+      {:ok, command}
     end
   end
 
   # Denial detection explains what the sandbox blocked.
   # A command that ran unconfined (sandbox off, unavailable, or excluded) was blocked by nothing the sandbox did,
   # so it must not get a sandbox notice.
-  @spec denial_policy(String.t(), execute_opts()) :: SandboxPolicy.t() | nil
-  defp denial_policy(command, opts) do
-    case Keyword.get(opts, :sandbox) do
-      %SandboxPolicy{} = policy ->
-        if SandboxResolver.confined?(policy, command, resolver_opts(opts)), do: policy, else: nil
-
-      nil ->
-        nil
-    end
+  @spec denial_policy(SandboxPolicy.t() | nil, String.t(), [SandboxResolver.option()]) ::
+          SandboxPolicy.t() | nil
+  defp denial_policy(%SandboxPolicy{} = policy, command, resolver_opts) do
+    if SandboxResolver.confined?(policy, command, resolver_opts), do: policy, else: nil
   end
 
-  @spec resolver_opts(execute_opts()) :: keyword()
-  defp resolver_opts(opts) do
-    case Keyword.get(opts, :sandbox_backend) do
-      nil -> []
-      backend -> [backend: backend]
-    end
-  end
+  defp denial_policy(nil, _command, _resolver_opts), do: nil
 
   @spec failed_start(collect_state(), term()) :: result()
   defp failed_start(%{capture: nil}, :timeout), do: {:error, {:incomplete, :timeout, ""}}

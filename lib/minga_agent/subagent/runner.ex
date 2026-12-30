@@ -469,13 +469,18 @@ defmodule MingaAgent.Subagent.Runner do
 
   @spec child_session_opts(state()) :: {:ok, keyword()} | {:error, String.t()}
   defp child_session_opts(state) do
-    case SessionOptions.build(
-           parent_session: state.parent,
-           provider_opts: [tool_allowlist: AgentType.tool_allowlist(state.agent)]
-         ) do
+    with {%SubagentContext{} = parent, sandbox} <-
+           safe_call(fn -> Session.local_child_context(state.parent) end),
+         {:ok, opts} <-
+           SessionOptions.build(
+             parent_context: parent,
+             provider_opts: [tool_allowlist: AgentType.tool_allowlist(state.agent)]
+           ) do
       # The child is named by its task, not by the instructions its first prompt wraps around it.
-      {:ok, opts} ->
-        {:ok, Keyword.put(opts, :conversation_title, state.task)}
+      {:ok, opts |> Keyword.merge(sandbox) |> Keyword.put(:conversation_title, state.task)}
+    else
+      {:exit, _reason} ->
+        {:error, "The parent session ended before the child could inherit its sandbox settings."}
 
       {:error, {:provider_resolution_failed, reason}} ->
         {:error, "Could not resolve the child agent's provider: #{reason}"}

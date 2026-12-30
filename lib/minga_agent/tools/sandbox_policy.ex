@@ -171,6 +171,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     * `:home` overrides the host `HOME` (for tests).
     * `:host_env` replaces the host environment that `child_env/1` filters, as a map (for tests).
     * `:platform` is `:linux`, `:macos` or `:other`, and defaults to the running OS. It selects the temporary directory and device nodes; tests use it to build the policy of the other OS.
+    * `:options_server` selects the owner of the current sandbox settings when `:settings` is not supplied.
     * `:settings` replaces the configured settings with a map of the keys in `t:settings/0` (for tests).
   """
   @spec for_workspace(String.t(), keyword()) ::
@@ -181,7 +182,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     if File.dir?(canonical) do
       home = opts |> Keyword.get_lazy(:home, &host_home/0) |> canonical_or_nil()
       platform = Keyword.get_lazy(opts, :platform, &current_platform/0)
-      settings = Keyword.get_lazy(opts, :settings, &configured_settings/0)
+      settings = Keyword.get_lazy(opts, :settings, fn -> configured_settings(opts) end)
       resolve = &resolve_paths(&1, home, canonical)
 
       read_write? = Keyword.get(opts, :workspace_access, :read_write) == :read_write
@@ -493,35 +494,33 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
   # ── Settings ──────────────────────────────────────────────────────────────
 
-  @spec configured_settings() :: settings()
-  defp configured_settings do
+  @spec configured_settings(keyword()) :: settings()
+  defp configured_settings(opts) do
+    get =
+      case Keyword.fetch(opts, :options_server) do
+        {:ok, server} -> &Minga.Config.Options.get(server, &1)
+        :error -> &default_setting/1
+      end
+
     @settings_keys
-    |> Map.new(fn {key, option} -> {key, configured_list(option)} end)
-    |> Map.put(:allow_all_unix_sockets, configured_flag(:agent_sandbox_allow_all_unix_sockets))
-    |> Map.put(:allow_local_binding, configured_flag(:agent_sandbox_allow_local_binding))
+    |> Map.new(fn {key, option} -> {key, configured_list(get.(option))} end)
+    |> Map.put(:allow_all_unix_sockets, get.(:agent_sandbox_allow_all_unix_sockets) == true)
+    |> Map.put(:allow_local_binding, get.(:agent_sandbox_allow_local_binding) == true)
   end
 
-  @spec configured_flag(atom()) :: boolean()
-  defp configured_flag(option) do
-    Minga.Config.get(option) == true
+  @spec default_setting(atom()) :: term()
+  defp default_setting(option) do
+    Minga.Config.get(option)
   rescue
-    _error -> false
+    # A bare unit test may not start the application Options agent.
+    _error -> nil
   catch
-    :exit, _reason -> false
+    :exit, _reason -> nil
   end
 
-  @spec configured_list(atom()) :: [String.t()]
-  defp configured_list(option) do
-    case Minga.Config.get(option) do
-      list when is_list(list) -> Enum.filter(list, &is_binary/1)
-      _other -> []
-    end
-  rescue
-    # The Options agent is not started (a bare unit test): the default is empty.
-    _error -> []
-  catch
-    :exit, _reason -> []
-  end
+  @spec configured_list(term()) :: [String.t()]
+  defp configured_list(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
+  defp configured_list(_other), do: []
 
   # Claude Code's prefixes: `/` absolute, `~/` the home directory, `./` or none the workspace.
   # A trailing `/**` names the directory.

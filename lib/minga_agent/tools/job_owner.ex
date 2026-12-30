@@ -22,6 +22,7 @@ defmodule MingaAgent.Tools.JobOwner do
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.OutputSink
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.Shell
 
   @auto_background_ms 60_000
@@ -33,6 +34,7 @@ defmodule MingaAgent.Tools.JobOwner do
   @typedoc "Options for running a job."
   @type start_opts :: [
           process_backend: module(),
+          sandbox_resolver_opts: [SandboxResolver.option()],
           working_directory_check: (-> :ok | {:error, String.t()}),
           on_output: (String.t() -> :ok),
           env: [{String.t(), String.t()}],

@@ -1,7 +1,8 @@
 defmodule MingaAgent.Tools.GitSigningSandboxTest do
-  # Starts real Git, ssh-keygen and sandbox processes and changes shared sandbox options.
+  # Starts real Git, ssh-keygen and sandbox processes.
   use ExUnit.Case, async: false
 
+  alias Minga.Config.Options
   alias Minga.Test.SandboxProbe
   alias MingaAgent.Tools.Git, as: GitTools
 
@@ -9,10 +10,6 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
   # Skipped where the host cannot run the sandbox; required in CI.
   @moduletag :sandbox_os
   @moduletag timeout: 120_000
-
-  setup do
-    Minga.Test.SandboxEnabled.use!()
-  end
 
   setup do
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()
@@ -56,7 +53,11 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
       key: key,
       opts: [
         git_backend: Minga.Git.System,
-        sandbox_backend: SandboxProbe.backend(),
+        sandbox_resolver_opts: [
+          enabled: true,
+          backend: SandboxProbe.backend(),
+          fail_if_unavailable: false
+        ],
         home: home,
         xdg_config_home: nil
       ]
@@ -124,7 +125,9 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
 
     test "with the key's directory under :agent_sandbox_deny_read, signing fails inside the sandbox",
          ctx do
-      deny_read!([Path.dirname(ctx.key)])
+      options_server = start_supervised!({Options, name: nil, events_registry: nil})
+      {:ok, _} = Options.set(options_server, :agent_sandbox_deny_read, [Path.dirname(ctx.key)])
+      ctx = put_in(ctx.opts[:sandbox_resolver_opts][:options_server], options_server)
 
       assert {:error, _reason} = commit!(ctx)
       assert git!(ctx.home, ctx.root, ["rev-list", "--count", "--all"]) == "0\n"
@@ -170,11 +173,5 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
       assert {:ok, "Committed " <> _} = commit!(ctx)
       refute git!(ctx.home, ctx.root, ["cat-file", "-p", "HEAD"]) =~ "gpgsig"
     end
-  end
-
-  # The suite runs with the sandbox on; the paths come from the same option a user would set.
-  defp deny_read!(paths) do
-    {:ok, _} = Minga.Config.Options.set(:agent_sandbox_deny_read, paths)
-    on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_deny_read, []) end)
   end
 end

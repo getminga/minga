@@ -3,6 +3,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
   use ExUnit.Case, async: false
 
   alias Minga.Test.FakeCommand
+  alias Minga.Test.PassthroughSandboxBackend
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Session
@@ -137,7 +138,6 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
   end
 
   test "a port the sandbox hides from Minga is refused before the service starts", ctx do
-    Minga.Test.SandboxEnabled.use!()
     id = make_ref()
     metadata = JobSessionStub.metadata(ctx.session, %{command_backend: FakeCommand.backend(id)})
     shell = tool_callback(ctx, "shell", metadata, nil, SystemProcessBackend)
@@ -227,7 +227,14 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
         artifact_store: ctx.store,
         capture_key:
           capture_key || {:delivery, "checkpoint", "call-#{System.unique_integer([:positive])}"},
-        metadata: Map.put(metadata, :process_backend, backend)
+        metadata:
+          metadata
+          |> Map.put(:process_backend, backend)
+          |> Map.put(:sandbox_resolver_opts,
+            enabled: true,
+            backend: PassthroughSandboxBackend,
+            fail_if_unavailable: false
+          )
       )
 
     spec = Enum.find(Tools.all(), &(&1.name == name))

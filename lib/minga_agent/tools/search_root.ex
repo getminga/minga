@@ -4,6 +4,8 @@ defmodule MingaAgent.Tools.SearchRoot do
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.PathIgnore
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxPolicy
 
   @plain_bytes 51_200
   @capture_bytes 16 * 1_024 * 1_024
@@ -49,7 +51,7 @@ defmodule MingaAgent.Tools.SearchRoot do
   A caller-supplied `:sandbox` wins. Otherwise the policy is the filter root (the project root, so `.gitignore` files above a searched subdirectory stay visible) mounted read-only: a search reads what any sandboxed command reads, minus the user's `deny_read` paths, and cannot write or reach the network.
   """
   @spec sandbox_policy(String.t(), keyword()) ::
-          {:ok, MingaAgent.Tools.SandboxPolicy.t()} | {:error, String.t()}
+          {:ok, SandboxPolicy.t()} | {:error, String.t()}
   def sandbox_policy(path, exec_opts) when is_binary(path) and is_list(exec_opts) do
     case Keyword.fetch(exec_opts, :sandbox) do
       {:ok, policy} ->
@@ -57,8 +59,12 @@ defmodule MingaAgent.Tools.SearchRoot do
 
       :error ->
         root = Keyword.get(exec_opts, :filter_root, path)
+        resolver_opts = SandboxResolver.command_options(exec_opts)
 
-        case MingaAgent.Tools.SandboxPolicy.for_workspace(root, workspace_access: :read_only) do
+        policy_opts =
+          [workspace_access: :read_only] ++ Keyword.take(resolver_opts, [:options_server])
+
+        case SandboxPolicy.for_workspace(root, policy_opts) do
           {:ok, policy} ->
             {:ok, policy}
 
