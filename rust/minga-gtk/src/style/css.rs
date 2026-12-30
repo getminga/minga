@@ -4098,6 +4098,9 @@ textview.minga-home-composer-view:backdrop text {{
   border: 1px dashed alpha(@minga_border, 0.60);
   color: @minga_text;
 }}
+menubutton.minga-chat-folder-badge {{
+  padding: 0;
+}}
 .minga-chat-folder-badge > button {{
   min-height: {target_h}px;
   padding: 0 {md}px;
@@ -4107,6 +4110,9 @@ textview.minga-home-composer-view:backdrop text {{
   color: @minga_focus;
   font-size: {body}px;
   font-weight: 500;
+}}
+popover.minga-chat-folder-popover-card > contents {{
+  min-width: 0;
 }}
 .minga-chat-folder-badge.minga-home-target-scratch > button {{
   color: @minga_text;

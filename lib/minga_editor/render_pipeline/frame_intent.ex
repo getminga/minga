@@ -651,20 +651,31 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   @spec conversation_working_folder(EditorState.t()) ::
           Minga.RenderModel.UI.AgentChat.working_folder() | nil
-  defp conversation_working_folder(%EditorState{workspace: %{windows: %{map: windows}}} = state) do
-    displayed_id =
-      Enum.find_value(windows, fn {_id, window} ->
-        case window.content do
-          {:agent_chat, id} when is_binary(id) -> id
-          _other -> nil
-        end
-      end)
+  defp conversation_working_folder(%EditorState{workspace: %{windows: windows}} = state) do
+    displayed_id = displayed_agent_chat_id(windows)
 
     case displayed_id && MingaEditor.State.Conversations.fetch(state, displayed_id) do
       {:ok, %Conversation{} = conv} -> build_working_folder_badge(conv)
       _none -> nil
     end
   end
+
+  @spec displayed_agent_chat_id(MingaEditor.State.Windows.t()) :: String.t() | nil
+  defp displayed_agent_chat_id(windows) do
+    case Map.get(windows.map, windows.active) do
+      %{content: {:agent_chat, id}} when is_binary(id) ->
+        id
+
+      _other ->
+        windows.map
+        |> Enum.sort_by(fn {win_id, _window} -> win_id end)
+        |> Enum.find_value(&agent_chat_window_id/1)
+    end
+  end
+
+  @spec agent_chat_window_id({term(), map()}) :: String.t() | nil
+  defp agent_chat_window_id({_win_id, %{content: {:agent_chat, id}}}) when is_binary(id), do: id
+  defp agent_chat_window_id(_other), do: nil
 
   @spec build_working_folder_badge(Conversation.t()) ::
           Minga.RenderModel.UI.AgentChat.working_folder() | nil
@@ -681,9 +692,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     format_working_folder_badge(folder, can_move?, remote_host, remote_status)
   end
 
+  # Remote chats never fall back to the local window's project_root or launch_folder.
   @spec resolved_conversation_folder(Conversation.t()) :: MingaAgent.WorkingFolder.t() | nil
+  defp resolved_conversation_folder(%Conversation{
+         remote_session: %MingaEditor.State.Conversation.RemoteSession{},
+         working_folder: folder
+       }),
+       do: folder
+
+  # Respect an explicit working_folder (including {:unavailable, _reason}) instead of overriding it with project_root.
   defp resolved_conversation_folder(%Conversation{working_folder: folder})
-       when folder != nil and folder != {:unavailable, :not_recorded},
+       when folder != nil,
        do: folder
 
   defp resolved_conversation_folder(%Conversation{launch_folder: {{kind, _} = folder, _}})
@@ -694,7 +713,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
        when is_binary(root) and root != "",
        do: {:project, root}
 
-  defp resolved_conversation_folder(%Conversation{working_folder: folder}), do: folder
+  defp resolved_conversation_folder(%Conversation{}), do: nil
 
   @spec remote_badge_attribution(MingaEditor.State.Conversation.RemoteSession.t() | nil) ::
           {String.t(), Minga.RenderModel.UI.AgentChat.remote_connection_status()}

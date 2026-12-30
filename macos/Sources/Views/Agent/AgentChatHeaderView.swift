@@ -15,9 +15,11 @@ public struct AgentChatControls: View {
     public let sendAction: ViewActionHandler<Action>?
     @Environment(\.themeColors) private var theme
     @Environment(\.motionPaused) private var motionPaused
+    @Environment(\.editorFocusPolicy) private var editorFocusPolicy
 
     @State private var isModelHovered: Bool = false
     @State private var isFolderHovered: Bool = false
+    @State private var isFolderFocused: Bool = false
     @State private var isOverflowHovered: Bool = false
     @State private var showModelPopover: Bool = false
     @State private var showFolderPopover: Bool = false
@@ -112,7 +114,10 @@ public struct AgentChatControls: View {
                 }
             }
             .overlay {
-                if useDashedBorder {
+                if isFolderFocused {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .strokeBorder(theme.roleColor(.focus), lineWidth: Spacing.hairline)
+                } else if useDashedBorder {
                     RoundedRectangle(cornerRadius: Radius.sm)
                         .strokeBorder(
                             theme.roleColor(.border).opacity(HomeMetrics.dashedBorderOpacity),
@@ -136,6 +141,35 @@ public struct AgentChatControls: View {
                 sendAction?(.executeCommand(name: "agent_move_to_project"))
             }
             .environment(\.themeColors, theme)
+            .onExitCommand {
+                showFolderPopover = false
+            }
+        }
+        .background {
+            AgentWorkingFolderKeyboardHost(
+                enabled: true,
+                popoverOpen: showFolderPopover,
+                canMove: folder.canMove && sendAction != nil,
+                focusPolicy: editorFocusPolicy,
+                onOpenPopover: {
+                    showModelPopover = false
+                    showFolderPopover = true
+                },
+                onClosePopover: {
+                    showFolderPopover = false
+                },
+                onMoveToProject: {
+                    showFolderPopover = false
+                    sendAction?(.executeCommand(name: "agent_move_to_project"))
+                },
+                onFocusChange: { focused in
+                    if isFolderFocused != focused {
+                        isFolderFocused = focused
+                    }
+                }
+            )
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .help(folder.tooltipText)
         .accessibilityLabel(folder.isRemote ? "Working folder, remote" : "Working folder")
@@ -544,5 +578,158 @@ struct AgentWorkingFolderPopover: View {
             RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
                 .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
         )
+    }
+}
+
+private struct AgentWorkingFolderKeyboardHost: NSViewRepresentable {
+    let enabled: Bool
+    let popoverOpen: Bool
+    let canMove: Bool
+    let focusPolicy: (any EditorFocusControlling)?
+    let onOpenPopover: @MainActor () -> Void
+    let onClosePopover: @MainActor () -> Void
+    let onMoveToProject: @MainActor () -> Void
+    let onFocusChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> AgentWorkingFolderKeyboardResponder {
+        let view = AgentWorkingFolderKeyboardResponder()
+        view.configure(
+            enabled: enabled,
+            popoverOpen: popoverOpen,
+            canMove: canMove,
+            focusPolicy: focusPolicy,
+            onOpenPopover: onOpenPopover,
+            onClosePopover: onClosePopover,
+            onMoveToProject: onMoveToProject,
+            onFocusChange: onFocusChange
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: AgentWorkingFolderKeyboardResponder, context: Context) {
+        nsView.configure(
+            enabled: enabled,
+            popoverOpen: popoverOpen,
+            canMove: canMove,
+            focusPolicy: focusPolicy,
+            onOpenPopover: onOpenPopover,
+            onClosePopover: onClosePopover,
+            onMoveToProject: onMoveToProject,
+            onFocusChange: onFocusChange
+        )
+    }
+
+    static func dismantleNSView(_ nsView: AgentWorkingFolderKeyboardResponder, coordinator: ()) {
+        nsView.unregisterFromPolicy()
+    }
+}
+
+@MainActor
+package final class AgentWorkingFolderKeyboardResponder: NSView, NativePanelFocusResponder {
+    private var enabled = false
+    private var popoverOpen = false
+    private var canMove = false
+    private weak var focusPolicy: (any EditorFocusControlling)?
+    private var onOpenPopover: (@MainActor () -> Void)?
+    private var onClosePopover: (@MainActor () -> Void)?
+    private var onMoveToProject: (@MainActor () -> Void)?
+    private var onFocusChange: (@MainActor (Bool) -> Void)?
+
+    override package var acceptsFirstResponder: Bool { enabled }
+
+    package var hasFocusableControls: Bool { enabled }
+
+    func configure(
+        enabled: Bool,
+        popoverOpen: Bool,
+        canMove: Bool,
+        focusPolicy: (any EditorFocusControlling)?,
+        onOpenPopover: @escaping @MainActor () -> Void,
+        onClosePopover: @escaping @MainActor () -> Void,
+        onMoveToProject: @escaping @MainActor () -> Void,
+        onFocusChange: @escaping @MainActor (Bool) -> Void
+    ) {
+        if self.focusPolicy !== focusPolicy {
+            self.focusPolicy?.unregisterNativePanel(self, kind: .agentWorkingFolder)
+        }
+        self.enabled = enabled
+        self.popoverOpen = popoverOpen
+        self.canMove = canMove
+        self.focusPolicy = focusPolicy
+        self.onOpenPopover = onOpenPopover
+        self.onClosePopover = onClosePopover
+        self.onMoveToProject = onMoveToProject
+        self.onFocusChange = onFocusChange
+        if enabled {
+            focusPolicy?.registerNativePanel(self, kind: .agentWorkingFolder)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .agentWorkingFolder)
+            onFocusChange(false)
+        }
+    }
+
+    func unregisterFromPolicy() {
+        focusPolicy?.unregisterNativePanel(self, kind: .agentWorkingFolder)
+        onFocusChange?(false)
+    }
+
+    package func enterPanelFocus(fromEnd: Bool) {
+        onFocusChange?(true)
+    }
+
+    package func exitPanelFocus() {
+        if popoverOpen {
+            popoverOpen = false
+            onClosePopover?()
+        }
+        onFocusChange?(false)
+    }
+
+    override package func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, enabled {
+            focusPolicy?.registerNativePanel(self, kind: .agentWorkingFolder)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .agentWorkingFolder)
+            onFocusChange?(false)
+        }
+    }
+
+    override package func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if event.keyCode == 97, mods.intersection([.command, .control, .option]).isEmpty {
+            _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
+            return
+        }
+        if event.keyCode == 53, mods.isEmpty {
+            if popoverOpen {
+                popoverOpen = false
+                onClosePopover?()
+                return
+            }
+            focusPolicy?.returnFocusFromNativePanel()
+            return
+        }
+        if event.keyCode == 48, mods.intersection([.command, .control, .option]).isEmpty {
+            return
+        }
+        if enabled,
+           [36, 76, 49].contains(event.keyCode),
+           mods.intersection([.shift, .command, .control, .option]).isEmpty {
+            if popoverOpen {
+                if canMove {
+                    popoverOpen = false
+                    let move = onMoveToProject
+                    focusPolicy?.returnFocusFromNativePanel()
+                    move?()
+                }
+            } else {
+                popoverOpen = true
+                onOpenPopover?()
+            }
+            return
+        }
+        super.keyDown(with: event)
     }
 }

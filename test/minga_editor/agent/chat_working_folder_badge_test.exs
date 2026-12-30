@@ -145,4 +145,34 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
     assert folder.label == "Project · other"
     assert folder.can_move? == false
   end
+
+  test "remote chat without a confirmed remote folder never falls back to local window project_root" do
+    remote = RemoteSession.new("devbox", "remote-local-leak", :connected)
+
+    conv =
+      Conversation.new("remote-local-leak", UIState.new(), "/Users/me/code/local-window-project")
+      |> Conversation.set_remote_session(remote)
+
+    folder =
+      editor_with_chat(conv, active_project_root: "/Users/me/code/local-window-project")
+      |> captured_folder()
+
+    assert folder.kind == :unavailable
+    assert folder.path == ""
+    assert folder.remote_host == "devbox"
+    assert folder.remote_status == :connected
+    assert folder.can_move? == false
+  end
+
+  test "explicit unavailable working_folder is never overridden by project_root" do
+    conv =
+      Conversation.new("unavail-1", UIState.new(), "/Users/me/code/stale-project")
+      |> Conversation.set_working_folder({:unavailable, :not_recorded})
+
+    folder = editor_with_chat(conv) |> captured_folder()
+    assert folder.kind == :unavailable
+    assert folder.label == "Read-only"
+    assert folder.path == ""
+    assert folder.can_move? == false
+  end
 end

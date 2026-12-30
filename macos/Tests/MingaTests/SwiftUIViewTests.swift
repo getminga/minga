@@ -2690,6 +2690,74 @@ struct AgentChatViewTests {
         #expect(remoteButtons.isEmpty)
     }
 
+    @Test("Working folder badge responder cycles via F6, opens popover on Return, moves on second Return, and closes on Escape")
+    @MainActor func workingFolderKeyboardResponderLifecycle() throws {
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(encoder: spy, dispatcher: disp, coreTextRenderer: renderer, fontManager: fm)
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let policy = editor.focusPolicy
+        policy.agentOverlayVisibilityDidChange(true)
+
+        var focused = false
+        var opened = 0
+        var closed = 0
+        var moved = 0
+
+        let responder = AgentWorkingFolderKeyboardResponder()
+        responder.configure(
+            enabled: true,
+            popoverOpen: false,
+            canMove: true,
+            focusPolicy: policy,
+            onOpenPopover: { opened += 1 },
+            onClosePopover: { closed += 1 },
+            onMoveToProject: { moved += 1 },
+            onFocusChange: { focused = $0 }
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        container.addSubview(editor)
+        container.addSubview(responder)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        #expect(window.firstResponder === responder)
+        #expect(focused)
+
+        let returnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36
+        ))
+        let escapeEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53
+        ))
+
+        responder.keyDown(with: returnEvent)
+        #expect(opened == 1)
+        #expect(moved == 0)
+
+        responder.keyDown(with: escapeEvent)
+        #expect(closed == 1)
+        #expect(window.firstResponder === responder)
+
+        responder.keyDown(with: returnEvent)
+        #expect(opened == 2)
+        responder.keyDown(with: returnEvent)
+        #expect(moved == 1)
+        #expect(!focused)
+        #expect(window.firstResponder === editor)
+    }
+
     @Test("F6 focuses scratch Move to Project responder and Return activates it without routing to editor")
     @MainActor func scratchNoticeKeyboardNavigationActivatesMoveToProject() throws {
         let spy = SpyEncoder()

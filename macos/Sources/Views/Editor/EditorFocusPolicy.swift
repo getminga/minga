@@ -41,6 +41,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private weak var sidebarPanel: (any NativePanelFocusResponder)?
     private weak var editTimelinePanel: (any NativePanelFocusResponder)?
     private weak var agentChatPanel: (any NativePanelFocusResponder)?
+    private weak var agentWorkingFolderPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
     private var applyingOwner = false
 
@@ -156,6 +157,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .sidebar: sidebarPanel = responder
         case .editTimeline: editTimelinePanel = responder
         case .agentChat: agentChatPanel = responder
+        case .agentWorkingFolder: agentWorkingFolderPanel = responder
         }
     }
 
@@ -170,6 +172,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .agentChat:
             guard agentChatPanel === responder else { return }
             agentChatPanel = nil
+        case .agentWorkingFolder:
+            guard agentWorkingFolderPanel === responder else { return }
+            agentWorkingFolderPanel = nil
         }
         if activeNativePanel == kind {
             activeNativePanel = nil
@@ -200,6 +205,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         if let agentChat = agentChatPanel, (agentChat as? NSView)?.window === window, agentChat.hasFocusableControls {
             stops.append(.agentChat)
+        }
+        if let workingFolder = agentWorkingFolderPanel, (workingFolder as? NSView)?.window === window, workingFolder.hasFocusableControls {
+            stops.append(.agentWorkingFolder)
         }
         guard stops.count > 1 else { return false }
 
@@ -245,6 +253,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .sidebar: return sidebarPanel
         case .editTimeline: return editTimelinePanel
         case .agentChat: return agentChatPanel
+        case .agentWorkingFolder: return agentWorkingFolderPanel
         }
     }
 

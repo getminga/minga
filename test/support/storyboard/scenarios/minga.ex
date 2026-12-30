@@ -1783,13 +1783,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         start: [
           conversation:
             turn_scene(:working)
-            |> Keyword.update!(
-              :notices,
-              &[
-                {MingaAgent.WorkingFolder.notice({:scratch, "/storyboard-scratch"}), :info}
-                | &1
-              ]
-            )
             |> Keyword.update!(:turn_events, fn events ->
               alias MingaAgent.Event.{ToolEnd, ToolStart}
               {leading, [last]} = Enum.split(events, -1)

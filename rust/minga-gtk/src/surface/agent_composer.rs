@@ -974,7 +974,7 @@ impl AgentComposer {
             .has_arrow(false)
             .position(gtk::PositionType::Top)
             .autohide(true)
-            .css_classes(["minga-model-hover-card"])
+            .css_classes(["minga-model-hover-card", "minga-chat-folder-popover-card"])
             .build();
         let working_folder_btn = gtk::MenuButton::builder()
             .child(&wf_content)
@@ -2193,6 +2193,8 @@ impl AgentComposer {
 
         if folder.can_move != 0 {
             let divider = gtk::Box::builder()
+                .height_request(1)
+                .hexpand(true)
                 .css_classes(["minga-model-hover-divider"])
                 .build();
             self.working_folder_popover_box.append(&divider);
