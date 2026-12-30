@@ -926,7 +926,7 @@ defmodule MingaAgent.MarkdownTest do
              ] = Markdown.parse_blocks("| A | B |\n| --- | --- |\n| 1 | 2 |\n## Next")
     end
 
-    test "keeps issue-number rows starting with # inside a table body" do
+    test "keeps issue-number rows and headers starting with # as tables while preserving real headings" do
       text = """
       | Issue | Status |
       | --- | --- |
@@ -946,6 +946,32 @@ defmodule MingaAgent.MarkdownTest do
                },
                %{kind: :heading, level: 1, text: "Heading ends table"}
              ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+
+      header_text = """
+      #123 | #456
+      --- | ---
+      **Ready** | Queued
+      """
+
+      assert [
+               %{
+                 kind: :table,
+                 alignments: [:none, :none],
+                 header: ["#123", "#456"],
+                 rows: [["**Ready**", "Queued"]]
+               }
+             ] = Markdown.parse_blocks(String.trim_trailing(header_text, "\n"))
+
+      real_heading = """
+      # | Status
+      --- | ---
+      1 | ok
+      """
+
+      assert [
+               %{kind: :heading, level: 1, text: "| Status"},
+               %{kind: :paragraph, lines: ["--- | ---", "1 | ok"]}
+             ] = Markdown.parse_blocks(String.trim_trailing(real_heading, "\n"))
     end
 
     test "parses a one-column table whose header has no pipe when delimiter has one" do

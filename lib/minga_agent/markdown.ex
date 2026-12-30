@@ -314,15 +314,6 @@ defmodule MingaAgent.Markdown do
   @spec classify_non_fence_line(boolean(), String.t(), String.t()) :: :paragraph | prose_block()
   defp classify_non_fence_line(true, _line, _trimmed), do: %{kind: :rule}
 
-  defp classify_non_fence_line(false, _line, "###" <> text),
-    do: %{kind: :heading, level: 3, text: text |> String.trim_leading("#") |> String.trim()}
-
-  defp classify_non_fence_line(false, _line, "##" <> text),
-    do: %{kind: :heading, level: 2, text: String.trim(text)}
-
-  defp classify_non_fence_line(false, _line, "#" <> text),
-    do: %{kind: :heading, level: 1, text: String.trim(text)}
-
   defp classify_non_fence_line(false, _line, ">" <> text),
     do: %{kind: :blockquote, lines: [String.trim_leading(text)]}
 
@@ -330,11 +321,25 @@ defmodule MingaAgent.Markdown do
   defp classify_non_fence_line(false, line, "* " <> text), do: list_block(line, text, false, 0)
 
   defp classify_non_fence_line(false, line, trimmed) do
-    case Regex.run(~r/^(\d+)\.\s+(.*)$/, trimmed) do
-      [_, ordinal, text] -> list_block(line, text, true, String.to_integer(ordinal))
-      _ -> :paragraph
+    cond do
+      match = Regex.run(~r/^(\#{1,6})(?:\s+(.*)|$)/, trimmed) ->
+        parse_atx_heading(match)
+
+      match = Regex.run(~r/^(\d+)\.\s+(.*)$/, trimmed) ->
+        [_, ordinal, text] = match
+        list_block(line, text, true, String.to_integer(ordinal))
+
+      true ->
+        :paragraph
     end
   end
+
+  @spec parse_atx_heading([String.t()]) :: prose_block()
+  defp parse_atx_heading([_, hashes]),
+    do: %{kind: :heading, level: min(byte_size(hashes), 3), text: ""}
+
+  defp parse_atx_heading([_, hashes, text]),
+    do: %{kind: :heading, level: min(byte_size(hashes), 3), text: String.trim(text)}
 
   @spec list_block(String.t(), String.t(), boolean(), non_neg_integer()) :: prose_block()
   defp list_block(line, text, ordered?, ordinal) do
@@ -455,26 +460,11 @@ defmodule MingaAgent.Markdown do
   end
 
   # Per GFM Example 202, a table body line does not need a pipe; only a blank line
-  # or a block-level line (fence, indented code, ATX heading with space/EOL, rule,
-  # blockquote, list item) ends the table.
+  # or a block-level line (fence, indented code, ATX heading, rule, blockquote, list item)
+  # ends the table.
   @spec table_body_row?(String.t(), String.t()) :: boolean()
   defp table_body_row?(_line, ""), do: false
-
-  defp table_body_row?(line, trimmed) do
-    not fence_line?(line) and
-      not indented_block_line?(line, trimmed) and
-      not rule_line?(trimmed) and
-      not atx_heading_line?(trimmed) and
-      not String.starts_with?(trimmed, ">") and
-      not markdown_list_line?(trimmed)
-  end
-
-  @spec rule_line?(String.t()) :: boolean()
-  defp rule_line?(trimmed),
-    do: trimmed in ["---", "***", "___"] or String.match?(trimmed, ~r/^[-*_]{3,}$/)
-
-  @spec atx_heading_line?(String.t()) :: boolean()
-  defp atx_heading_line?(trimmed), do: Regex.match?(~r/^\#{1,6}(?:\s|$)/, trimmed)
+  defp table_body_row?(line, trimmed), do: block_line_kind(line, trimmed, false) == :paragraph
 
   @spec parse_table_delimiter(String.t()) :: {:ok, [table_alignment()]} | :error
   defp parse_table_delimiter(line) do
