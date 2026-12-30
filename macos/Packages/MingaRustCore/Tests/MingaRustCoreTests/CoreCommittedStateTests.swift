@@ -1555,38 +1555,6 @@ extension CoreCommittedStateTests {
         }
     }
 
-    @Test("Legacy which-key can be framed but cannot open, replace, or resurrect the committed panel")
-    func legacyWhichKeyDoesNotPresent() throws {
-        // #6454 takes these legacy bytes out of the corpus. #6449 removes this transition check.
-        let legacy = try Self.loadOverlayGoldens(messages: ["gui_which_key"])
-        guard !legacy.isEmpty else { return }
-        let legacyVisible = try Self.golden("gui_which_key.typical", in: legacy)
-        let legacyHidden = try Self.golden("gui_which_key.hidden", in: legacy)
-        let panels = try Self.loadOverlayGoldens(messages: ["gui_which_key_panel"])
-        let visible = try Self.golden("gui_which_key_panel.typical", in: panels)
-        let hidden = try Self.golden("gui_which_key_panel.hidden", in: panels)
-
-        var session = MingaCoreSession()
-        #expect(session.feedData(Self.packet4(Self.overlayKeyframe([legacyVisible]))).framesCommitted == 1)
-        #expect(session.chromeSnapshot().whichKey == nil)
-
-        #expect(session.feedData(Self.packet4(Self.overlayKeyframe([visible], seq: 2))).framesCommitted == 1)
-        let shown = session.chromeSnapshot()
-        #expect(shown.whichKey?.entries.contains { !$0.icon.isEmpty } == true)
-
-        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
-            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
-            for command in commands { frame.append(command) }
-            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
-            return session.feedData(Self.packet4(frame))
-        }
-
-        #expect(delta(3, [legacyHidden]).framesCommitted == 1)
-        #expect(session.chromeSnapshot().hasSameWhichKey(as: shown))
-        #expect(delta(4, [hidden, legacyVisible]).framesCommitted == 1)
-        #expect(session.chromeSnapshot().whichKey == nil)
-    }
-
     private static func golden(_ name: String, in goldens: [OverlayGolden]) throws -> Data {
         try #require(goldens.first { $0.name == name }, "fixture \(name)").payload
     }
