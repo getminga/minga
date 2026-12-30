@@ -1059,3 +1059,339 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_subagent_peek(
     // SAFETY: forwarded from the caller.
     unsafe { same(snapshot, previous, Chrome::same_subagent_peek_command) }
 }
+
+// --- Subagent peek details (0xC4) ---
+
+/// Committed `gui_subagent_peek_details` (0xC4) matched to the open pane by `(window_id, token)`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaSubagentPeekDetails {
+    pub window_id: u16,
+    pub token: MingaBytes,
+    pub assignment: MingaBytes,
+    pub model: MingaBytes,
+    pub model_source: u8,
+    pub thinking_level: MingaBytes,
+    pub thinking_source: u8,
+    pub brief_block_count: usize,
+}
+
+/// One `brief_markdown_block` inside `gui_subagent_peek_details`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaBriefMarkdownBlock {
+    pub block_id: u32,
+    pub kind: u8,
+    pub level: u8,
+    pub flags: u8,
+    pub number: u32,
+    pub language: MingaBytes,
+    pub code: MingaBytes,
+    pub run_count: usize,
+    pub line_count: usize,
+    pub header_cell_count: usize,
+    pub row_count: usize,
+}
+
+/// One `brief_styled_run` (`fg`/`bg` packed as `0xRRGGBB`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaBriefStyledRun {
+    pub text: MingaBytes,
+    pub fg: u32,
+    pub bg: u32,
+    pub flags: u8,
+    pub url: MingaBytes,
+}
+
+/// One `brief_table_header_cell` (`alignment` is `brief_table_alignment`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaBriefTableHeaderCell {
+    pub alignment: u8,
+    pub run_count: usize,
+}
+
+fn ffi_brief_run(run: &minga_wire::generated::messages::BriefStyledRun) -> MingaBriefStyledRun {
+    MingaBriefStyledRun {
+        text: bytes(&run.text),
+        fg: run.fg,
+        bg: run.bg,
+        flags: run.flags,
+        url: bytes(&run.url),
+    }
+}
+
+/// Writes the committed `gui_subagent_peek_details`. Returns false when none matches the open pane.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_details(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaSubagentPeekDetails,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let d = c.subagent_peek_details()?;
+            Some(MingaSubagentPeekDetails {
+                window_id: d.window_id,
+                token: bytes(&d.token),
+                assignment: bytes(&d.assignment),
+                model: bytes(&d.model),
+                model_source: d.model_source.to_wire(),
+                thinking_level: bytes(&d.thinking_level),
+                thinking_source: d.thinking_source.to_wire(),
+                brief_block_count: d.brief_blocks.len(),
+            })
+        })
+    }
+}
+
+/// Writes brief markdown block `index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_block(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaBriefMarkdownBlock,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let b = c.subagent_peek_details()?.brief_blocks.get(index)?;
+            Some(MingaBriefMarkdownBlock {
+                block_id: b.block_id,
+                kind: b.kind.to_wire(),
+                level: b.level,
+                flags: b.flags,
+                number: b.number,
+                language: bytes(&b.language),
+                code: bytes(&b.code),
+                run_count: b.runs.len(),
+                line_count: b.lines.len(),
+                header_cell_count: b.header_cells.len(),
+                row_count: b.rows.len(),
+            })
+        })
+    }
+}
+
+/// Writes direct run `run_index` of brief block `block_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_run(
+    snapshot: *const MingaChromeSnapshot,
+    block_index: usize,
+    run_index: usize,
+    out: *mut MingaBriefStyledRun,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let run = c
+                .subagent_peek_details()?
+                .brief_blocks
+                .get(block_index)?
+                .runs
+                .get(run_index)?;
+            Some(ffi_brief_run(run))
+        })
+    }
+}
+
+/// Writes the run count of line `line_index` of brief block `block_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_line_len(
+    snapshot: *const MingaChromeSnapshot,
+    block_index: usize,
+    line_index: usize,
+    out: *mut usize,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            Some(
+                c.subagent_peek_details()?
+                    .brief_blocks
+                    .get(block_index)?
+                    .lines
+                    .get(line_index)?
+                    .runs
+                    .len(),
+            )
+        })
+    }
+}
+
+/// Writes run `run_index` of line `line_index` of brief block `block_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_line_run(
+    snapshot: *const MingaChromeSnapshot,
+    block_index: usize,
+    line_index: usize,
+    run_index: usize,
+    out: *mut MingaBriefStyledRun,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let run = c
+                .subagent_peek_details()?
+                .brief_blocks
+                .get(block_index)?
+                .lines
+                .get(line_index)?
+                .runs
+                .get(run_index)?;
+            Some(ffi_brief_run(run))
+        })
+    }
+}
+
+/// Writes table header cell `col_index` of brief block `block_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_table_header(
+    snapshot: *const MingaChromeSnapshot,
+    block_index: usize,
+    col_index: usize,
+    out: *mut MingaBriefTableHeaderCell,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let cell = c
+                .subagent_peek_details()?
+                .brief_blocks
+                .get(block_index)?
+                .header_cells
+                .get(col_index)?;
+            Some(MingaBriefTableHeaderCell {
+                alignment: cell.alignment.to_wire(),
+                run_count: cell.runs.len(),
+            })
+        })
+    }
+}
+
+/// Writes run `run_index` of table header cell `col_index` of brief block `block_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_table_header_run(
+    snapshot: *const MingaChromeSnapshot,
+    block_index: usize,
+    col_index: usize,
+    run_index: usize,
+    out: *mut MingaBriefStyledRun,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let run = c
+                .subagent_peek_details()?
+                .brief_blocks
+                .get(block_index)?
+                .header_cells
+                .get(col_index)?
+                .runs
+                .get(run_index)?;
+            Some(ffi_brief_run(run))
+        })
+    }
+}
+
+/// Writes the run count of table body cell `(row_index, col_index)` of brief block `block_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_table_cell_len(
+    snapshot: *const MingaChromeSnapshot,
+    block_index: usize,
+    row_index: usize,
+    col_index: usize,
+    out: *mut usize,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            Some(
+                c.subagent_peek_details()?
+                    .brief_blocks
+                    .get(block_index)?
+                    .rows
+                    .get(row_index)?
+                    .cells
+                    .get(col_index)?
+                    .runs
+                    .len(),
+            )
+        })
+    }
+}
+
+/// Writes run `run_index` of table body cell `(row_index, col_index)` of brief block `block_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_subagent_peek_brief_table_cell_run(
+    snapshot: *const MingaChromeSnapshot,
+    block_index: usize,
+    row_index: usize,
+    col_index: usize,
+    run_index: usize,
+    out: *mut MingaBriefStyledRun,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let run = c
+                .subagent_peek_details()?
+                .brief_blocks
+                .get(block_index)?
+                .rows
+                .get(row_index)?
+                .cells
+                .get(col_index)?
+                .runs
+                .get(run_index)?;
+            Some(ffi_brief_run(run))
+        })
+    }
+}
+
+/// Whether both snapshots hold the very subagent peek details one frame sent; a NULL `previous` stands for the empty chrome.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_subagent_peek_details(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        same(
+            snapshot,
+            previous,
+            Chrome::same_subagent_peek_details_command,
+        )
+    }
+}

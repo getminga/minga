@@ -1135,7 +1135,7 @@ public struct ContentView<EditorSurface: View>: View {
                     )
                     let peekTop = max(rawPeekFrame.minY, bodyFrame.minY)
                     let peekHeight = max(0, rawPeekFrame.maxY - peekTop)
-                    SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound), resultScrollAttachment: peek.resultScrollAttachment)
+                    SubagentPeekView(pane: pane, details: peek.matchingDetails, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound), resultScrollAttachment: peek.resultScrollAttachment)
                         .frame(width: rawPeekFrame.width, height: peekHeight)
                         .clipped()
                         .offset(x: rawPeekFrame.minX, y: peekTop)

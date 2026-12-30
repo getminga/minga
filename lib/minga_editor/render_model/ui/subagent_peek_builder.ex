@@ -3,6 +3,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
 
   alias Minga.Design.Tokens
   alias Minga.RenderModel.UI.SubagentPeek
+  alias MingaEditor.Agent.MarkdownHighlight
   alias MingaEditor.Agent.SubagentPeekComposer, as: Composer
   alias MingaEditor.Agent.SubagentPeekSession, as: ChildSession
   alias MingaEditor.Agent.TaskWorkflow
@@ -14,6 +15,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
   alias MingaEditor.State
   alias MingaEditor.RenderModel.UI.AgentChatResident
   alias MingaEditor.State.Windows
+  alias MingaEditor.UI.Picker.ThinkingLevelSource
   alias MingaEditor.Window
 
   @doc "Captures the displayed parent's exact activation list and any focused peek."
@@ -53,16 +55,17 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
           Window.t() | nil
         ) :: {SubagentPeek.t(), TranscriptProjection.t() | nil}
   defp capture_peek(state, entry, subagents, steps, parent, peek) do
-    {pane, source} =
+    {pane, details, source} =
       pane_for(
         peek,
         state.workspace.windows.active,
         {entry, subagents},
         state.agent_connection,
-        TaskWorkflow.task_time(state)
+        TaskWorkflow.task_time(state),
+        state.appearance.theme.syntax
       )
 
-    {%SubagentPeek{parent_window_id: parent, steps: steps, pane: pane}, source}
+    {%SubagentPeek{parent_window_id: parent, steps: steps, pane: pane, details: details}, source}
   end
 
   @doc "Places parent and child using the existing window tree's pane rectangles."
@@ -82,7 +85,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
           transcript: resident_transcript(workspace.peek_transcript)
       }
     else
-      _unplaced -> %{model | pane: nil}
+      _unplaced -> %{model | pane: nil, details: nil}
     end
   end
 
@@ -109,21 +112,24 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
           Window.id(),
           {Entry.t(), [Subagent.t()]},
           State.AgentConnection.t(),
-          integer()
+          integer(),
+          map()
         ) ::
-          {SubagentPeek.pane() | nil, TranscriptProjection.t() | nil}
+          {SubagentPeek.pane() | nil, SubagentPeek.details() | nil,
+           TranscriptProjection.t() | nil}
   defp pane_for(
          %Window{id: id, content: {:subagent_peek, {_, {_, key} = identity}}},
          active,
          {entry, subagents},
          connection,
-         now
+         now,
+         syntax
        ) do
     siblings = Subagent.siblings(subagents, key)
 
     case Enum.find_index(siblings, &(&1.id == key)) do
       nil ->
-        {nil, nil}
+        {nil, nil, nil}
 
       index ->
         selected = Enum.at(siblings, index)
@@ -133,21 +139,23 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
 
         {source, brief_open?} = child_source(connection.peek_session, identity)
         mixed_hosts? = Enum.any?(subagents, &is_binary(&1.host))
+        token = Subagent.action_token(identity)
+        full_brief = selected.kickoff || selected.brief
 
         {%{
            window_id: id,
-           token: Subagent.action_token(identity),
+           token: token,
            parent: Entry.title(entry),
            title: SubagentPeek.task_summary(selected.brief),
            state: selected.state,
            elapsed: format_elapsed(selected, mixed_hosts?, now),
            siblings:
              Enum.map(siblings, fn sibling ->
-               token = Subagent.action_token({entry.task_id, sibling.id})
-               {token, SubagentPeek.task_summary(sibling.brief), sibling.state}
+               sibling_token = Subagent.action_token({entry.task_id, sibling.id})
+               {sibling_token, SubagentPeek.task_summary(sibling.brief), sibling.state}
              end),
            index: index + 1,
-           brief: selected.kickoff || selected.brief,
+           brief: full_brief,
            brief_open?: brief_open?,
            result: selected.result,
            prompt: prompt,
@@ -156,11 +164,62 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
            editing?: active == id and connection.peek_composer.focused == {id, identity},
            sending?: sending?,
            notice: notice
-         }, source}
+         }, build_details(id, token, selected, entry, full_brief, syntax), source}
     end
   end
 
-  defp pane_for(nil, _active, _entry, _connection, _now), do: {nil, nil}
+  defp pane_for(nil, _active, _entry, _connection, _now, _syntax), do: {nil, nil, nil}
+
+  @spec build_details(
+          Window.id(),
+          String.t(),
+          Subagent.t(),
+          Entry.t(),
+          String.t(),
+          map()
+        ) :: SubagentPeek.details()
+  defp build_details(window_id, token, selected, parent_entry, full_brief, syntax) do
+    {model, model_source} = model_provenance(selected, parent_entry)
+    {thinking_level, thinking_source} = thinking_provenance(selected, parent_entry)
+    ordered_brief = SubagentPeek.order_brief_assignment_first(full_brief)
+    blocks = MarkdownHighlight.render_blocks(ordered_brief, syntax, 0)
+
+    %{
+      window_id: window_id,
+      token: token,
+      assignment: SubagentPeek.extract_assignment(selected.brief),
+      model: model,
+      model_source: model_source,
+      thinking_level: thinking_level,
+      thinking_source: thinking_source,
+      brief_blocks: blocks
+    }
+  end
+
+  @spec model_provenance(Subagent.t(), Entry.t()) :: {String.t(), SubagentPeek.setting_source()}
+  defp model_provenance(%Subagent{model: model}, _parent)
+       when not is_binary(model) or model == "" or model == "unknown",
+       do: {"", :unavailable}
+
+  defp model_provenance(%Subagent{model: model}, %Entry{} = parent) do
+    parent_model = parent.connection_model || parent.model
+    source = if model == parent_model, do: :inherited, else: :explicit
+    {model, source}
+  end
+
+  @spec thinking_provenance(Subagent.t(), Entry.t()) ::
+          {String.t(), SubagentPeek.setting_source()}
+  defp thinking_provenance(%Subagent{thinking_options: []}, _parent), do: {"", :unsupported}
+
+  defp thinking_provenance(%Subagent{thinking_level: level}, _parent)
+       when not is_binary(level) or level == "",
+       do: {"", :unavailable}
+
+  defp thinking_provenance(%Subagent{thinking_level: level}, %Entry{} = parent) do
+    label = ThinkingLevelSource.display_name(level)
+    source = if level == parent.thinking_level, do: :inherited, else: :explicit
+    {label, source}
+  end
 
   @spec child_source(ChildSession.t() | nil, Subagent.identity()) ::
           {TranscriptProjection.t() | nil, boolean()}

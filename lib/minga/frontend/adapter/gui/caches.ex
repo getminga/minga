@@ -37,6 +37,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_onboarding_fp: integer() | nil,
           last_agent_transcript: AgentTranscriptSentState.t(),
           last_subagent_peek: Minga.RenderModel.UI.SubagentPeek.t() | nil,
+          last_subagent_peek_details: Minga.RenderModel.UI.SubagentPeek.details() | nil,
           last_subagent_transcript: {String.t(), AgentTranscriptSentState.t()} | nil,
           last_extension_overlay_fp: fingerprint() | nil,
           last_popover_cards: %{
@@ -96,6 +97,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_onboarding_fp: nil,
             last_agent_transcript: %AgentTranscriptSentState{},
             last_subagent_peek: nil,
+            last_subagent_peek_details: nil,
             last_subagent_transcript: nil,
             last_extension_overlay_fp: nil,
             last_popover_cards: %{},

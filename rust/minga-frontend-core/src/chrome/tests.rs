@@ -1237,6 +1237,108 @@ fn agent_queue_help_and_subagent_peek_retain_across_deltas_and_clear_on_hide_or_
     assert_eq!(chrome.agent_queue(), None);
     assert_eq!(chrome.agent_help(), None);
     assert_eq!(chrome.subagent_peek(), None);
+    assert_eq!(chrome.subagent_peek_details(), None);
+}
+
+#[test]
+fn subagent_peek_details_match_open_pane_ignore_stale_and_validate_bounds() {
+    use minga_wire::generated::enums::{BriefMarkdownBlockKind, SubagentSettingSource};
+    use minga_wire::generated::messages::{
+        BriefMarkdownBlock, BriefTableHeaderCell, BriefTableRow, GuiSubagentPeekDetails,
+    };
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let peek = |window_id: u16, token: &[u8]| {
+        Command::GuiSubagentPeek(GuiSubagentPeek {
+            parent_window_id: 1,
+            steps: Vec::new(),
+            panes: vec![SubagentPeekPane {
+                window_id,
+                token: token.to_vec(),
+                ..SubagentPeekPane::default()
+            }],
+        })
+    };
+    let details = |window_id: u16, token: &[u8], model_name: &[u8]| GuiSubagentPeekDetails {
+        window_id,
+        token: token.to_vec(),
+        assignment: b"Full task".to_vec(),
+        model: model_name.to_vec(),
+        model_source: SubagentSettingSource::Explicit,
+        thinking_level: b"High".to_vec(),
+        thinking_source: SubagentSettingSource::Inherited,
+        brief_blocks: Vec::new(),
+    };
+
+    let d1 = details(2, b"child-a", b"child-model");
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                peek(2, b"child-a"),
+                Command::GuiSubagentPeekDetails(d1.clone()),
+                Command::GuiSubagentPeekDetails(details(2, b"stale-token", b"wrong-model")),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.subagent_peek_details(), Some(&d1));
+
+    // Switching token clears previous details.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(2, vec![peek(2, b"child-b")]),
+    )
+    .unwrap();
+    assert_eq!(chrome.subagent_peek_details(), None);
+
+    // Unavailable model must have empty string.
+    let bad_unavailable = GuiSubagentPeekDetails {
+        window_id: 2,
+        token: b"child-b".to_vec(),
+        model: b"leaked".to_vec(),
+        model_source: SubagentSettingSource::Unavailable,
+        ..GuiSubagentPeekDetails::default()
+    };
+    assert!(
+        publish(
+            &mut model,
+            &mut chrome,
+            &delta(3, vec![Command::GuiSubagentPeekDetails(bad_unavailable)]),
+        )
+        .is_err()
+    );
+
+    // Non-rectangular table is rejected.
+    let bad_table = GuiSubagentPeekDetails {
+        window_id: 2,
+        token: b"child-b".to_vec(),
+        model_source: SubagentSettingSource::Unavailable,
+        thinking_source: SubagentSettingSource::Unsupported,
+        brief_blocks: vec![BriefMarkdownBlock {
+            block_id: 1,
+            kind: BriefMarkdownBlockKind::Table,
+            header_cells: vec![BriefTableHeaderCell::default()],
+            rows: vec![BriefTableRow {
+                cells: vec![Default::default(), Default::default()],
+            }],
+            ..BriefMarkdownBlock::default()
+        }],
+        ..GuiSubagentPeekDetails::default()
+    };
+    assert!(
+        publish(
+            &mut model,
+            &mut chrome,
+            &delta(4, vec![Command::GuiSubagentPeekDetails(bad_table)]),
+        )
+        .is_err()
+    );
 }
 
 #[test]

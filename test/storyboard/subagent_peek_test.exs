@@ -29,6 +29,13 @@ defmodule Minga.Storyboard.SubagentPeekTest do
     assert %{text: "1 working"} = Enum.find(Model.modeline_segments(model), &(&1.id == :minga))
     assert model.ui.subagent_peek.pane.title == "Editorial and Jargon Roaster"
 
+    assert %{assignment: "Editorial and Jargon Roaster", brief_blocks: blocks} =
+             model.ui.subagent_peek.details
+
+    assert Enum.any?(blocks, &(&1.kind == :table))
+    assert Enum.any?(blocks, &(&1.kind == :heading))
+    assert Enum.any?(blocks, &(&1.kind == :code_block))
+
     Session.stop(keyboard)
 
     pointer = Session.start(entry.start)

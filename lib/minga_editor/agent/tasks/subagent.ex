@@ -23,6 +23,9 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
           brief: String.t(),
           kickoff: String.t() | nil,
           host: String.t() | nil,
+          model: String.t() | nil,
+          thinking_level: String.t() | nil,
+          thinking_options: [String.t()] | nil,
           state: state(),
           started_at: integer(),
           changed_at: integer(),
@@ -30,7 +33,18 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
         }
 
   @enforce_keys [:id, :pid, :title, :state, :started_at, :changed_at]
-  defstruct @enforce_keys ++ [:call, :entry_id, :result, :kickoff, host: nil, brief: ""]
+  defstruct @enforce_keys ++
+              [
+                :call,
+                :entry_id,
+                :result,
+                :kickoff,
+                :model,
+                :thinking_level,
+                :thinking_options,
+                host: nil,
+                brief: ""
+              ]
 
   @doc "Views a child entry, finding the parent transcript row its `task` call drew."
   @spec from_entry(Entry.t(), Entry.t()) :: t()
@@ -46,6 +60,9 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
       brief: spawn.brief,
       kickoff: Map.get(spawn, :kickoff),
       host: child.host,
+      model: resolved_model(child.connection_model, child.model),
+      thinking_level: child.thinking_level,
+      thinking_options: child.thinking_options,
       state: if(request, do: request_state(request.status), else: state(Entry.state(child))),
       started_at: child.started_at,
       changed_at: child.changed_at,
@@ -89,6 +106,17 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
   def request_state(status) when status in [:queued, :running], do: :working
 
   # A child waiting on you, on a retry or on its limit is still working, as far as its parent is concerned.
+  @spec resolved_model(String.t() | nil, String.t() | nil) :: String.t() | nil
+  defp resolved_model(model, _fallback)
+       when is_binary(model) and model != "" and model != "unknown",
+       do: model
+
+  defp resolved_model(_missing, model)
+       when is_binary(model) and model != "" and model != "unknown",
+       do: model
+
+  defp resolved_model(_missing, _also_missing), do: nil
+
   @spec state(Entry.state() | nil) :: state()
   defp state(state) when state in [:done, :failed, :stopped], do: state
   defp state(_working), do: :working

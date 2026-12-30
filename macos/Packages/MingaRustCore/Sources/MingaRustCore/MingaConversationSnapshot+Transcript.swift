@@ -581,4 +581,126 @@ extension MingaChromeSnapshot {
     public func hasSameSubagentPeek(as previous: MingaChromeSnapshot?) -> Bool {
         minga_chrome_snapshot_same_subagent_peek(handle, previous?.handle)
     }
+
+    /// The committed `gui_subagent_peek_details` (0xC4) matched to the open pane, or `nil`.
+    public var subagentPeekDetails: MingaSubagentPeekDetails? {
+        var raw = CMingaMacosCore.MingaSubagentPeekDetails()
+        guard minga_chrome_snapshot_subagent_peek_details(handle, &raw) else { return nil }
+        let blocks = (0..<raw.brief_block_count).compactMap { blockIndex -> MingaSubagentPeekDetails.Block? in
+            var rawBlock = CMingaMacosCore.MingaBriefMarkdownBlock()
+            guard minga_chrome_snapshot_subagent_peek_brief_block(handle, blockIndex, &rawBlock) else { return nil }
+            let runs = (0..<rawBlock.run_count).compactMap { runIndex -> MingaSubagentPeekDetails.Run? in
+                var rawRun = CMingaMacosCore.MingaBriefStyledRun()
+                guard minga_chrome_snapshot_subagent_peek_brief_run(handle, blockIndex, runIndex, &rawRun) else { return nil }
+                return Self.briefRun(rawRun)
+            }
+            let lines = (0..<rawBlock.line_count).compactMap { lineIndex -> [MingaSubagentPeekDetails.Run]? in
+                var len: Int = 0
+                guard minga_chrome_snapshot_subagent_peek_brief_line_len(handle, blockIndex, lineIndex, &len) else { return nil }
+                return (0..<len).compactMap { runIndex in
+                    var rawRun = CMingaMacosCore.MingaBriefStyledRun()
+                    guard minga_chrome_snapshot_subagent_peek_brief_line_run(handle, blockIndex, lineIndex, runIndex, &rawRun) else { return nil }
+                    return Self.briefRun(rawRun)
+                }
+            }
+            let headerCells = (0..<rawBlock.header_cell_count).compactMap { colIndex -> MingaSubagentPeekDetails.HeaderCell? in
+                var rawCell = CMingaMacosCore.MingaBriefTableHeaderCell()
+                guard minga_chrome_snapshot_subagent_peek_brief_table_header(handle, blockIndex, colIndex, &rawCell) else { return nil }
+                let cellRuns = (0..<rawCell.run_count).compactMap { runIndex -> MingaSubagentPeekDetails.Run? in
+                    var rawRun = CMingaMacosCore.MingaBriefStyledRun()
+                    guard minga_chrome_snapshot_subagent_peek_brief_table_header_run(handle, blockIndex, colIndex, runIndex, &rawRun) else { return nil }
+                    return Self.briefRun(rawRun)
+                }
+                return MingaSubagentPeekDetails.HeaderCell(alignment: rawCell.alignment, runs: cellRuns)
+            }
+            let rows = (0..<rawBlock.row_count).compactMap { rowIndex -> [[MingaSubagentPeekDetails.Run]]? in
+                return (0..<rawBlock.header_cell_count).compactMap { colIndex in
+                    var len: Int = 0
+                    guard minga_chrome_snapshot_subagent_peek_brief_table_cell_len(handle, blockIndex, rowIndex, colIndex, &len) else { return nil }
+                    return (0..<len).compactMap { runIndex in
+                        var rawRun = CMingaMacosCore.MingaBriefStyledRun()
+                        guard minga_chrome_snapshot_subagent_peek_brief_table_cell_run(handle, blockIndex, rowIndex, colIndex, runIndex, &rawRun) else { return nil }
+                        return Self.briefRun(rawRun)
+                    }
+                }
+            }
+            return MingaSubagentPeekDetails.Block(
+                blockID: rawBlock.block_id,
+                kind: rawBlock.kind,
+                level: rawBlock.level,
+                flags: rawBlock.flags,
+                number: rawBlock.number,
+                language: MingaText.display(rawBlock.language),
+                code: MingaText.display(rawBlock.code),
+                runs: runs,
+                lines: lines,
+                headerCells: headerCells,
+                rows: rows
+            )
+        }
+        return MingaSubagentPeekDetails(
+            windowID: raw.window_id,
+            token: MingaText.string(raw.token),
+            assignment: MingaText.display(raw.assignment),
+            model: MingaText.display(raw.model),
+            modelSource: raw.model_source,
+            thinkingLevel: MingaText.display(raw.thinking_level),
+            thinkingSource: raw.thinking_source,
+            briefBlocks: blocks
+        )
+    }
+
+    /// Whether this snapshot holds the very `gui_subagent_peek_details` `previous` holds.
+    public func hasSameSubagentPeekDetails(as previous: MingaChromeSnapshot?) -> Bool {
+        minga_chrome_snapshot_same_subagent_peek_details(handle, previous?.handle)
+    }
+
+    private static func briefRun(_ raw: CMingaMacosCore.MingaBriefStyledRun) -> MingaSubagentPeekDetails.Run {
+        MingaSubagentPeekDetails.Run(
+            text: MingaText.display(raw.text),
+            fg: raw.fg,
+            bg: raw.bg,
+            flags: raw.flags,
+            url: MingaText.string(raw.url)
+        )
+    }
+}
+
+/// The committed `gui_subagent_peek_details` (0xC4).
+public struct MingaSubagentPeekDetails: Sendable, Equatable {
+    public struct Run: Sendable, Equatable {
+        public let text: String
+        public let fg: UInt32
+        public let bg: UInt32
+        public let flags: UInt8
+        public let url: String
+    }
+
+    public struct HeaderCell: Sendable, Equatable {
+        public let alignment: UInt8
+        public let runs: [Run]
+    }
+
+    public struct Block: Sendable, Equatable {
+        public let blockID: UInt32
+        public let kind: UInt8
+        public let level: UInt8
+        public let flags: UInt8
+        public let number: UInt32
+        public let language: String
+        public let code: String
+        public let runs: [Run]
+        public let lines: [[Run]]
+        public let headerCells: [HeaderCell]
+        public let rows: [[[Run]]]
+    }
+
+    public let windowID: UInt16
+    public let token: String
+    public let assignment: String
+    public let model: String
+    public let modelSource: UInt8
+    public let thinkingLevel: String
+    public let thinkingSource: UInt8
+    public let briefBlocks: [Block]
 }

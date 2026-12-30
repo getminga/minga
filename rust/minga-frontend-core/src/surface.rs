@@ -172,6 +172,7 @@ impl SurfaceKind {
                 K::SubagentPeek,
                 Some(!peek.panes.is_empty() || !peek.steps.is_empty()),
             ),
+            Command::GuiSubagentPeekDetails(_) => (K::SubagentPeek, None),
             Command::GuiSubagentPeekTranscript(_) => (K::SubagentPeek, None),
             Command::GuiTaskReview(review) => (
                 K::TaskReview,

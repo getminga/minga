@@ -2353,6 +2353,81 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  test "retained partial grep with usable matches reports partial results instead of failure" do
+    session = fake_session_pid()
+    {:ok, range} = Range.new(:requested, :items, 0, 2, :unknown)
+    matches = "design/boards/a.html:1:match one\ndesign/boards/b.html:2:match two"
+    {:ok, output} = Output.new(matches, {:incomplete, :capture_byte_limit}, range)
+
+    tc = %{
+      ToolCall.new("grep-1", "grep", %{"pattern" => "match", "path" => "design/boards"})
+      | status: :error,
+        is_error: true,
+        collapsed: true,
+        result: matches,
+        output: output
+    }
+
+    panel = synced_panel([{:tool_call, tc}], styled_messages: [nil])
+    model = context(session, panel) |> AgentChatBuilder.build()
+    assert {1, {:tool_call, %ToolCallView{} = view}} = List.first(model.resident_messages)
+    assert view.step =~ "Partial results · output limit reached"
+    refute view.step =~ "Could not search"
+    assert view.state == :stopped
+    refute view.is_error
+    refute view.collapsed
+    assert view.result =~ "Partial results · output limit reached"
+    assert view.result =~ "Narrow"
+    assert view.result =~ "design/boards/a.html:1:match one"
+  end
+
+  test "plain partial grep with retained prefix reports partial results and preserves matches" do
+    session = fake_session_pid()
+
+    raw =
+      "Search capture incomplete (capture_byte_limit). Retained prefix:\nfoo.ex:10:needle\nbar.ex:20:needle"
+
+    tc = %{
+      ToolCall.new("grep-2", "grep", %{"pattern" => "needle", "path" => "."})
+      | status: :error,
+        is_error: true,
+        collapsed: true,
+        result: raw
+    }
+
+    panel = synced_panel([{:tool_call, tc}], styled_messages: [nil])
+    model = context(session, panel) |> AgentChatBuilder.build()
+    assert {1, {:tool_call, %ToolCallView{} = view}} = List.first(model.resident_messages)
+    assert view.step =~ "Partial results · output limit reached"
+    refute view.step =~ "Could not search"
+    assert view.state == :stopped
+    refute view.is_error
+    refute view.collapsed
+    assert view.result =~ "Narrow"
+    assert view.result =~ "foo.ex:10:needle"
+    refute view.result =~ "Search capture incomplete (capture_byte_limit)"
+  end
+
+  test "genuine grep errors stay distinct and failed" do
+    session = fake_session_pid()
+
+    tc = %{
+      ToolCall.new("grep-3", "grep", %{"pattern" => "[unclosed", "path" => "."})
+      | status: :error,
+        is_error: true,
+        collapsed: false,
+        result: "Search failed: regex parse error"
+    }
+
+    panel = synced_panel([{:tool_call, tc}], styled_messages: [nil])
+    model = context(session, panel) |> AgentChatBuilder.build()
+    assert {1, {:tool_call, %ToolCallView{} = view}} = List.first(model.resident_messages)
+    assert view.step =~ "Could not search"
+    assert view.state == :failed
+    assert view.is_error
+    assert view.result == "Search failed: regex parse error"
+  end
+
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))
 
   defp fake_session_pid do

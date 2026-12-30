@@ -1160,6 +1160,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     {scope, source_scope, stop_key} = context || {nil, nil, nil}
     preview = tool_call_preview(tc)
     status = tool_call_status(tc)
+    partial_grep? = partial_grep_with_matches?(tc)
     source_link = TranscriptSourceTarget.offer(source_scope, id, tc)
 
     %ToolCallView{
@@ -1167,11 +1168,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       summary: tool_call_summary(tc),
       step:
         if(source_link, do: ToolStep.completed_action(tc.name), else: tool_call_step(tc, status)),
-      state: ToolStep.state(status),
-      result: tc.result,
+      state: if(partial_grep?, do: :stopped, else: ToolStep.state(status)),
+      result: if(partial_grep?, do: partial_grep_result(tc.result), else: tc.result),
       status: status,
-      is_error: tc.is_error,
-      collapsed: tc.collapsed,
+      is_error: if(partial_grep?, do: false, else: tc.is_error),
+      collapsed: if(partial_grep?, do: false, else: tc.collapsed),
       duration_ms: tc.duration_ms,
       started_at_unix_ms: if(status == :running, do: tc.started_at_unix_ms),
       stop_key: if(status == :running, do: stop_key),
@@ -1266,8 +1267,51 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       |> ToolStep.sentence(sanitize_fetch_args(args), status, summary)
       |> Redaction.redact_string()
 
+  defp tool_call_step(%ToolCall{name: "grep", args: args} = tc, _status) do
+    if partial_grep_with_matches?(tc) do
+      ToolStep.sentence("grep", args, :error, "Partial results · output limit reached")
+    else
+      ToolStep.sentence("grep", args, tool_call_status(tc), tc.failure_summary)
+    end
+  end
+
   defp tool_call_step(%ToolCall{name: name, args: args, failure_summary: summary}, status),
     do: ToolStep.sentence(name, args, status, summary)
+
+  @partial_grep_prefix "Search capture incomplete (capture_byte_limit). Retained prefix:\n"
+  @partial_grep_notice "Partial results · output limit reached. Narrow the pattern, path, or glob to see all matches."
+
+  @spec partial_grep_with_matches?(ToolCall.t()) :: boolean()
+  defp partial_grep_with_matches?(%ToolCall{
+         name: "grep",
+         output: %Output{capture: {:incomplete, :capture_byte_limit}},
+         result: result
+       })
+       when is_binary(result) do
+    trimmed = String.trim(result)
+    trimmed != "" and trimmed != "No matches found."
+  end
+
+  defp partial_grep_with_matches?(%ToolCall{
+         name: "grep",
+         result: @partial_grep_prefix <> matches
+       }) do
+    String.trim(matches) != ""
+  end
+
+  defp partial_grep_with_matches?(_tc), do: false
+
+  @spec partial_grep_result(String.t()) :: String.t()
+  defp partial_grep_result(@partial_grep_prefix <> matches),
+    do: @partial_grep_notice <> "\n" <> matches
+
+  defp partial_grep_result(result) when is_binary(result) do
+    if String.starts_with?(result, @partial_grep_notice) do
+      result
+    else
+      @partial_grep_notice <> "\n\n" <> result
+    end
+  end
 
   @spec tool_call_status(ToolCall.t()) :: ToolCallView.status()
   defp tool_call_status(%ToolCall{status: :error, terminal_reason: :approval_timeout}),

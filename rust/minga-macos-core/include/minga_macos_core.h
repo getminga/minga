@@ -2424,6 +2424,55 @@ bool minga_chrome_snapshot_subagent_peek_sibling(const MingaChromeSnapshot *snap
 /** Whether both hold the very peek one frame sent; a NULL `previous` is the empty chrome. */
 bool minga_chrome_snapshot_same_subagent_peek(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+typedef struct MingaSubagentPeekDetails {
+    uint16_t window_id;
+    MingaBytes token;
+    MingaBytes assignment;
+    MingaBytes model;
+    uint8_t model_source;
+    MingaBytes thinking_level;
+    uint8_t thinking_source;
+    size_t brief_block_count;
+} MingaSubagentPeekDetails;
+
+typedef struct MingaBriefMarkdownBlock {
+    uint32_t block_id;
+    uint8_t kind;
+    uint8_t level;
+    uint8_t flags;
+    uint32_t number;
+    MingaBytes language;
+    MingaBytes code;
+    size_t run_count;
+    size_t line_count;
+    size_t header_cell_count;
+    size_t row_count;
+} MingaBriefMarkdownBlock;
+
+typedef struct MingaBriefStyledRun {
+    MingaBytes text;
+    uint32_t fg;
+    uint32_t bg;
+    uint8_t flags;
+    MingaBytes url;
+} MingaBriefStyledRun;
+
+typedef struct MingaBriefTableHeaderCell {
+    uint8_t alignment;
+    size_t run_count;
+} MingaBriefTableHeaderCell;
+
+bool minga_chrome_snapshot_subagent_peek_details(const MingaChromeSnapshot *snapshot, MingaSubagentPeekDetails *out);
+bool minga_chrome_snapshot_subagent_peek_brief_block(const MingaChromeSnapshot *snapshot, size_t index, MingaBriefMarkdownBlock *out);
+bool minga_chrome_snapshot_subagent_peek_brief_run(const MingaChromeSnapshot *snapshot, size_t block_index, size_t run_index, MingaBriefStyledRun *out);
+bool minga_chrome_snapshot_subagent_peek_brief_line_len(const MingaChromeSnapshot *snapshot, size_t block_index, size_t line_index, size_t *out);
+bool minga_chrome_snapshot_subagent_peek_brief_line_run(const MingaChromeSnapshot *snapshot, size_t block_index, size_t line_index, size_t run_index, MingaBriefStyledRun *out);
+bool minga_chrome_snapshot_subagent_peek_brief_table_header(const MingaChromeSnapshot *snapshot, size_t block_index, size_t col_index, MingaBriefTableHeaderCell *out);
+bool minga_chrome_snapshot_subagent_peek_brief_table_header_run(const MingaChromeSnapshot *snapshot, size_t block_index, size_t col_index, size_t run_index, MingaBriefStyledRun *out);
+bool minga_chrome_snapshot_subagent_peek_brief_table_cell_len(const MingaChromeSnapshot *snapshot, size_t block_index, size_t row_index, size_t col_index, size_t *out);
+bool minga_chrome_snapshot_subagent_peek_brief_table_cell_run(const MingaChromeSnapshot *snapshot, size_t block_index, size_t row_index, size_t col_index, size_t run_index, MingaBriefStyledRun *out);
+bool minga_chrome_snapshot_same_subagent_peek_details(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

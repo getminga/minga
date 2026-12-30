@@ -8,6 +8,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.AgentQueueImagesEncoder
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptImagesEncoder
+  alias Minga.Frontend.Adapter.GUI.SubagentPeekDetailsEncoder
   alias Minga.Frontend.Adapter.GUI.SubagentPeekEncoder
   alias Minga.Frontend.Adapter.GUI.SubagentPeekTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
@@ -68,6 +69,7 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:agent_chat, AgentTranscriptImagesEncoder},
     {:agent_queue, AgentQueueImagesEncoder},
     {:subagent_peek, SubagentPeekEncoder},
+    {:subagent_peek, SubagentPeekDetailsEncoder},
     {:subagent_peek, SubagentPeekTranscriptEncoder},
     {:tasks_drawer, TasksDrawerEncoder},
     {:structured_lists, StructuredListEncoder},
