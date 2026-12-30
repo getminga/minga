@@ -71,6 +71,7 @@ defmodule Minga.Credo.NoGlobalStateInTestCheck do
       optional_first: [
         pending_installs: 1,
         background_publication: 1,
+        start_without_publication: 1,
         config_path: 1,
         load_error: 1,
         config_eval_error: 1,
@@ -91,6 +92,7 @@ defmodule Minga.Credo.NoGlobalStateInTestCheck do
         project_directory: 1
       ],
       first: [reload: 2, reload_outcome: 2, reload_outcome: 3, pending_restart_reason: 2],
+      optional_last: [start_publications: 3],
       shared: [background_pending: 0, between_reloads: 1]
     ],
     Minga.Config.Options => [
@@ -230,7 +232,8 @@ defmodule Minga.Credo.NoGlobalStateInTestCheck do
         unbind: 4
       ],
       shared: [bind: 4, unbind: 2],
-      first_or_opts: [bind: 5, unbind: 3],
+      keymap_bind_with_opts: [bind: 5],
+      keymap_unbind_with_opts: [unbind: 3],
       optional_last: [leader_key: 2]
     ],
     Minga.Popup.Registry => [
@@ -546,9 +549,21 @@ defmodule Minga.Credo.NoGlobalStateInTestCheck do
 
   defp config_owner(:named, _args, _module, _aliases), do: nil
 
-  # In the shared arity a literal second argument is the key, not a mode.
-  defp config_owner(:first_or_opts, [first, second | _rest] = args, module, aliases) do
-    if is_binary(second) or is_list(List.last(args)),
+  # The explicit-server bind/5 clause requires a mode, string key, atom command and string description.
+  defp config_owner(
+         :keymap_bind_with_opts,
+         [first, second, third, fourth, fifth],
+         module,
+         aliases
+       ) do
+    if is_binary(second) or is_atom(third) or is_binary(fourth) or is_list(fifth),
+      do: :shared,
+      else: config_owner(first, module, aliases)
+  end
+
+  # The explicit-server unbind/3 clause requires a mode and string key.
+  defp config_owner(:keymap_unbind_with_opts, [first, second, third], module, aliases) do
+    if is_binary(second) or is_list(third),
       do: :shared,
       else: config_owner(first, module, aliases)
   end

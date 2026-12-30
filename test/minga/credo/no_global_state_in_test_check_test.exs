@@ -106,6 +106,39 @@ defmodule Minga.Credo.NoGlobalStateInTestCheckTest do
     ])
   end
 
+  test "reports Loader publication defaults and accepts a private Loader" do
+    """
+    alias Minga.Config.Loader
+
+    Loader.start_without_publication()
+    Loader.start_without_publication(Loader)
+    Loader.start_without_publication(loader)
+    Loader.start_publications(host, publish_manifest)
+    Loader.start_publications(host, publish_manifest, Loader)
+    Loader.start_publications(host, publish_manifest, loader)
+    """
+    |> assert_calls([
+      {3, "Minga.Config.Loader.start_without_publication/0"},
+      {4, "Minga.Config.Loader.start_without_publication/1"},
+      {6, "Minga.Config.Loader.start_publications/2"},
+      {7, "Minga.Config.Loader.start_publications/3"}
+    ])
+  end
+
+  test "distinguishes default and private keymap binding with a variable key and options" do
+    """
+    alias Minga.Keymap.Active
+
+    Active.bind(:normal, key, :noop, description, opts)
+    Active.bind(:normal, key, command, "No-op", opts)
+    Active.bind(keymap, :normal, key, :noop, "No-op")
+    """
+    |> assert_calls([
+      {3, "Minga.Keymap.Active.bind/5"},
+      {4, "Minga.Keymap.Active.bind/5"}
+    ])
+  end
+
   test "allows explicit private owners, pure calls and references that do not invoke an owner" do
     """
     alias Minga.Config.{Advice, Hooks, Loader, Options}
