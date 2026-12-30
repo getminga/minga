@@ -68,3 +68,14 @@ rust/minga-frontend-core/src/chrome/popover_cards.rs
 rust/minga-gtk/src/surface/popover_card.rs
 sdk/lib/declarations/minga/extension/agent.ex
 sdk/lib/minga/extension/panel.ex
+
+# Sessions / extension StructuredList admission on shared surface 7.
+lib/minga_editor/extension/sidebar.ex
+lib/minga_editor/extension/sidebar/**
+lib/minga_editor/focus_owner.ex
+lib/minga_editor/frontend/manager/output_pressure.ex
+lib/minga_editor/handlers/gui_action_handler/admission.ex
+lib/minga_editor/shell/traditional/sidebar_workflow.ex
+lib/minga_editor/shell/traditional/sidebars.ex
+macos/Sources/Protocol/ProtocolWriter.swift
+rust/minga-gtk/src/app.rs

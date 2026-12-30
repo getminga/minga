@@ -1006,6 +1006,23 @@ ExtensionEditorIsolation == Publication!EditorIsolation
 ExtensionOwnerLossIsClean == Publication!OwnerLossIsClean
 ExtensionIdleConvergence == Publication!IdleConvergence
 
+\* The surface-7 admission slices reuse the otherwise frozen publication slot.
+Sidebar == INSTANCE SidebarAdmission WITH sidebar <- publication
+SidebarInit(slice) == Init /\ Sidebar!Init(slice)
+SidebarNext(slice) == UNCHANGED vars /\ Sidebar!Next(slice)
+
+SidebarSwitch == SidebarInit("switch") /\ [][SidebarNext("switch")]_AllVars
+SidebarLifetime == SidebarInit("lifetime") /\ [][SidebarNext("lifetime")]_AllVars
+SidebarFilter == SidebarInit("filter") /\ [][SidebarNext("filter")]_AllVars
+SidebarAck == SidebarInit("ack") /\ [][SidebarNext("ack")]_AllVars
+SidebarControls == SidebarInit("controls") /\ [][SidebarNext("controls")]_AllVars
+
+SidebarExactAction == Sidebar!ExactAction
+SidebarOfferedActionAdmitted == Sidebar!OfferedActionAdmitted
+SidebarExitActionAdmitted == Sidebar!ExitActionAdmitted
+SidebarOnlyExactAck == Sidebar!OnlyExactAck
+SidebarFocusRestored == Sidebar!FocusRestored
+
 \* ---------------------------------------------------------------------------
 \* Safety invariants & action properties
 \* ---------------------------------------------------------------------------
