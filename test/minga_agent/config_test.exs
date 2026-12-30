@@ -110,5 +110,4 @@ defmodule MingaAgent.ConfigTest do
       read_extension_hooks: fn -> [] end
     )
   end
-
 end

@@ -606,7 +606,10 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     # Cleanup happens before the reload publishes its settled generation. Do not stop its owner early.
     assert_receive {:handled, ^editor,
                     {:effect_result, ^scheduler_pid,
-                     %Outcome{request: %{handler: ConfigReloadEffect}, value: {:completed, {:ok, _, _}}}}, _state}
+                     %Outcome{
+                       request: %{handler: ConfigReloadEffect},
+                       value: {:completed, {:ok, _, _}}
+                     }}, _state}
 
     HandledObserver.unobserve(editor, observer)
     assert_receive {:cleanup_reached, ^source}

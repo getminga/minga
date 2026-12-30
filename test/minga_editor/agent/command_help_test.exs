@@ -270,6 +270,7 @@ defmodule MingaEditor.Agent.CommandHelpTest do
 
     assert {:evaluated, {:error, _}, _, _} =
              Task.await(loading, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+
     assert {^during, :partial} = Loader.command_generation(loader)
 
     assert {:ok, %{description: "Unsettled new command"}} =
