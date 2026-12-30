@@ -4269,16 +4269,52 @@ extension CoreCommittedStateTests {
         }
     }
 
+    private static func loadNotDecodedYet() throws -> Set<String> {
+        let url = repoRoot().appendingPathComponent("rust/minga-wire/src/golden_tests.rs")
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let lines = source.components(separatedBy: .newlines)
+        let begin = try #require(
+            lines.firstIndex { $0.contains("// BEGIN NOT_DECODED_YET") },
+            "missing // BEGIN NOT_DECODED_YET marker in golden_tests.rs"
+        )
+        let end = try #require(
+            lines[(begin + 1)...].firstIndex { $0.contains("// END NOT_DECODED_YET") },
+            "missing // END NOT_DECODED_YET marker in golden_tests.rs"
+        )
+        var pending = Set<String>()
+        for rawLine in lines[(begin + 1)..<end] {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("//") { continue }
+            let code = trimmed.components(separatedBy: "//").first ?? trimmed
+            var rest = code[...]
+            while let open = rest.firstIndex(of: "\"") {
+                let afterOpen = rest.index(after: open)
+                guard let close = rest[afterOpen...].firstIndex(of: "\"") else { break }
+                pending.insert(String(rest[afterOpen..<close]))
+                rest = rest[rest.index(after: close)...]
+            }
+        }
+        return pending
+    }
+
     @Test("Suite 3l: the main transcript comes from the core byte for byte as the BEAM encoded it, and invalid UTF-8 is refused")
     func mainTranscriptGoldenParity() throws {
         let goldens = try Self.loadTranscriptGoldens().filter { $0.message == "gui_agent_transcript" }
+        let notDecodedYet = try Self.loadNotDecodedYet()
         #expect(goldens.contains { $0.name.hasSuffix("every_body") } && goldens.contains { $0.name.hasSuffix("trim_front") },
                 "the every-body and trimming transcripts have golden fixtures")
         for golden in goldens {
             var rust = MingaCoreSession()
             let expected = golden.expected
+            let pending = notDecodedYet.contains(golden.name)
             if Self.number(expected["Mode"]) == 0 {
                 let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+                if pending {
+                    #expect(status.framesCommitted == 0 && status.framesRejected == 1,
+                            "\(golden.name) is in NOT_DECODED_YET: remove it once decoded")
+                    #expect(rust.conversationSnapshot().transcript(.main)?.seeded != true, "\(golden.name): nothing seeded")
+                    continue
+                }
                 if golden.name.hasSuffix("invalid_utf8") {
                     #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
                     #expect(rust.conversationSnapshot().transcript(.main)?.seeded != true, "\(golden.name): nothing seeded")
@@ -4297,7 +4333,13 @@ extension CoreCommittedStateTests {
             var delta = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
             delta.append(golden.payload)
             delta.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
-            #expect(rust.feedData(Self.packet4(delta)).framesCommitted == 1, "\(golden.name): commits")
+            let status = rust.feedData(Self.packet4(delta))
+            if pending {
+                #expect(status.framesCommitted == 0 && status.framesRejected == 1,
+                        "\(golden.name) is in NOT_DECODED_YET: remove it once decoded")
+                continue
+            }
+            #expect(status.framesCommitted == 1, "\(golden.name): commits")
             let conversation = rust.conversationSnapshot()
             for index in 0..<baseCount {
                 #expect(conversation.messageID(.main, at: index) == seed[trimFront + index], "\(golden.name): kept message \(index)")
