@@ -21,7 +21,7 @@ defmodule Minga.Extension.Supervisor do
   @type start_failure :: %{extension: atom(), reason: term()}
   @type stop_failure :: %{extension: atom(), reason: term()}
 
-  @typedoc "Injected lifecycle collaborators."
+  @typedoc "Injected lifecycle collaborators. Use `:editorless` as the publication owner when the runtime deliberately starts without an Editor."
   @type start_opts :: [
           command_registry: GenServer.server(),
           keymap: GenServer.server(),

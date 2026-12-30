@@ -64,6 +64,31 @@ defmodule Minga.Extension.PanelTest do
     assert [%{title: "New"}] = visible_models(host)
   end
 
+  test "editorless setup accepts valid declarations only for its own source", %{host: host} do
+    source = {:extension, :panel_test}
+    context = {:editorless_setup, source, [__MODULE__]}
+
+    InvocationContext.with_publication(source, context, fn ->
+      assert :ok = Panel.set(:panel_test, "status", %{title: "Ready"})
+
+      assert {:error, :publication_context_unavailable} =
+               Panel.set(:another_extension, "status", %{})
+
+      assert {:error, {:invalid, :position}} =
+               Panel.set(:panel_test, "status", %{position: :center})
+
+      assert {:error, {:action_handler_not_owned, Enum}} =
+               Panel.set(:panel_test, "status", %{action_handler: {Enum, :find}})
+
+      InvocationContext.without_publication(fn ->
+        assert {:error, :publication_context_unavailable} = Panel.set(:panel_test, "status", %{})
+      end)
+    end)
+
+    assert {:error, :publication_context_unavailable} = Panel.set(:panel_test, "status", %{})
+    assert visible_models(host) == []
+  end
+
   test "wire and resource limits reject one-over values without replacing the previous panel", %{
     host: host,
     origin: origin

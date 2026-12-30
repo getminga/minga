@@ -48,7 +48,7 @@ defmodule Minga.RuntimeHeadlessTest do
   end
 
   @tag :tmp_dir
-  test "headless startup with MCP off starts configured extensions without an editor", %{
+  test "headless startup with MCP off runs extensions that declare panels", %{
     tmp_dir: tmp_dir
   } do
     suffix = System.unique_integer([:positive])
@@ -66,7 +66,15 @@ defmodule Minga.RuntimeHeadlessTest do
         @impl true
         def version, do: "1.0.0"
         @impl true
-        def init(_config), do: {:ok, %{}}
+        def init(_config) do
+          with :ok <-
+                 Minga.Extension.Panel.set(name(), "status", %{
+                   title: "Headless startup fixture",
+                   content: [{:text, "Ready"}]
+                 }) do
+            {:ok, %{}}
+          end
+        end
       end
       """)
 
@@ -121,7 +129,7 @@ defmodule Minga.RuntimeHeadlessTest do
     assert Supervisor.which_children(runtime) == []
     assert {:ok, %{status: :running, pid: pid}} = ExtensionRegistry.get(name)
     assert Process.alive?(pid)
-    assert {:ready, nil} = Loader.background_publication(loader)
+    assert {:ready, :editorless} = Loader.background_publication(loader)
   end
 
   test "agent sessions can be started without a frontend" do

@@ -312,12 +312,22 @@ defmodule Minga.Command.Registry do
     GenServer.call(server, :reset)
   end
 
-  @doc "Captures existing built-in and config command registrations referenced by published config panels."
-  @spec snapshot_panel_commands(server(), MapSet.t(atom())) :: panel_commands()
-  def snapshot_panel_commands(server, names) do
-    if MapSet.size(names) == 0,
+  @doc "Binds declared config panel actions to their current built-in or config command registrations."
+  @spec bind_panel_commands(server(), MapSet.t(atom())) :: %{atom() => registration_id()}
+  def bind_panel_commands(server, names) do
+    for name <- names,
+        {:ok, source, _command, id} <- [lookup_owned(server, name)],
+        source in [:builtin, :config],
+        into: %{},
+        do: {name, id}
+  end
+
+  @doc "Captures the exact command registrations that an accepted config panel batch can use."
+  @spec snapshot_panel_commands(server(), %{atom() => registration_id()}) :: panel_commands()
+  def snapshot_panel_commands(server, bindings) do
+    if map_size(bindings) == 0,
       do: :none,
-      else: GenServer.call(server, {:snapshot_panel_commands, names})
+      else: GenServer.call(server, {:snapshot_panel_commands, bindings})
   end
 
   @doc "Settles the captured registrations after a config reload. Rejection restores them."
@@ -372,10 +382,10 @@ defmodule Minga.Command.Registry do
     {:reply, :ok, state}
   end
 
-  def handle_call({:snapshot_panel_commands, names}, {caller, _tag}, {table, _snapshot}) do
+  def handle_call({:snapshot_panel_commands, bindings}, {caller, _tag}, {table, _snapshot}) do
     rows =
-      for name <- names,
-          {^name, source, _, _, _, _} = row <- :ets.lookup(table, name),
+      for {name, id} <- bindings,
+          {^name, source, _, ^id, _, _} = row <- :ets.lookup(table, name),
           source in [:builtin, :config],
           do: row
 

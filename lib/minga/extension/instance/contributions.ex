@@ -18,12 +18,8 @@ defmodule Minga.Extension.Instance.Contributions do
   @spec prepare_runtime(atom(), Artifact.t(), keyword(), keyword()) :: result()
   def prepare_runtime(name, artifact, config, opts) do
     with :ok <- register_options(name, artifact.module, config),
-         {:ok, host} <- setup_publication_host(opts),
-         {:ok, origin} <-
-           CodeLease.prepare_publication(artifact.source, artifact.owned_modules, host,
-             server: code_lease(opts)
-           ),
-         {:ok, _setup} <- call_init(name, artifact.module, config, origin) do
+         {:ok, publication} <- prepare_setup_publication(artifact, opts),
+         {:ok, _setup} <- call_init(artifact, config, publication) do
       register_modeline_segments(artifact.module, name, opts)
     end
   end
@@ -182,25 +178,46 @@ defmodule Minga.Extension.Instance.Contributions do
     error -> {:error, "__option_schema__/0 crashed: #{Exception.message(error)}"}
   end
 
-  @spec setup_publication_host(keyword()) :: {:ok, Publication.t() | nil} | {:error, term()}
-  defp setup_publication_host(opts) do
+  @spec prepare_setup_publication(Artifact.t(), keyword()) ::
+          {:ok, InvocationContext.publication_context()} | {:error, term()}
+  defp prepare_setup_publication(artifact, opts) do
     case Keyword.fetch(opts, :publication_owner) do
-      {:ok, configured} ->
-        Publication.host(configured)
+      {:ok, :editorless} ->
+        with {:ok, nil} <- prepare_publication(artifact, nil, opts) do
+          {:ok, {:editorless_setup, artifact.source, artifact.owned_modules}}
+        end
 
-      :error ->
-        case Publication.host() do
-          {:ok, host} -> {:ok, host}
-          {:error, :publication_host_unavailable} -> {:ok, nil}
+      owner ->
+        with {:ok, host} <- setup_publication_host(owner) do
+          prepare_publication(artifact, host, opts)
         end
     end
   end
 
+  @spec prepare_publication(Artifact.t(), Publication.t() | nil, keyword()) ::
+          {:ok, Publication.origin() | nil} | {:error, term()}
+  defp prepare_publication(artifact, host, opts) do
+    CodeLease.prepare_publication(artifact.source, artifact.owned_modules, host,
+      server: code_lease(opts)
+    )
+  end
+
+  @spec setup_publication_host({:ok, term()} | :error) ::
+          {:ok, Publication.t() | nil} | {:error, term()}
+  defp setup_publication_host({:ok, configured}), do: Publication.host(configured)
+
+  defp setup_publication_host(:error) do
+    case Publication.host() do
+      {:ok, host} -> {:ok, host}
+      {:error, :publication_host_unavailable} -> {:ok, nil}
+    end
+  end
+
   # init/1 runs with the extension as invocation source, so registration APIs attribute to it.
-  @spec call_init(atom(), module(), keyword(), Publication.origin() | nil) ::
+  @spec call_init(Artifact.t(), keyword(), InvocationContext.publication_context()) ::
           {:ok, term()} | {:error, term()}
-  defp call_init(name, module, config, origin) do
-    case InvocationContext.with_publication({:extension, name}, origin, fn ->
+  defp call_init(%Artifact{source: source, module: module}, config, publication) do
+    case InvocationContext.with_publication(source, publication, fn ->
            module.init(config)
          end) do
       {:ok, state} -> {:ok, state}

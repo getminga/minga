@@ -21,6 +21,8 @@ defmodule Minga.Extension.InvocationContext do
   @missing {__MODULE__, :missing}
 
   @type source :: ContributionCleanup.contribution_source()
+  @type publication_context ::
+          Publication.origin() | {:editorless_setup, source(), [module()]} | nil
 
   @doc "Runs a callback with an authoritative contribution source installed."
   @spec with_source(source(), (-> result)) :: result when result: var
@@ -44,8 +46,8 @@ defmodule Minga.Extension.InvocationContext do
     end
   end
 
-  @doc "Installs the lifecycle owner's exact publication context for a host-invoked callback."
-  @spec with_publication(source(), Minga.Extension.Publication.origin() | nil, (-> result)) ::
+  @doc "Installs the lifecycle owner's publication context for a host-invoked callback."
+  @spec with_publication(source(), publication_context(), (-> result)) ::
           result
         when result: var
   def with_publication(source, origin, fun) do
@@ -61,8 +63,27 @@ defmodule Minga.Extension.InvocationContext do
   end
 
   @doc "Returns the exact host and activation for the current invocation, if one is bound."
-  @spec current_publication() :: Minga.Extension.Publication.origin() | nil
+  @spec current_publication() :: Publication.origin() | nil
   def current_publication do
+    case publication_context() do
+      %{} = origin -> origin
+      _ -> nil
+    end
+  end
+
+  @doc "Returns the source's owned action-handler modules during intentional editorless setup."
+  @spec editorless_setup_modules(source()) :: {:ok, [module()]} | :none
+  def editorless_setup_modules(source) do
+    with {:ok, ^source} <- current_source(),
+         {:editorless_setup, ^source, modules} <- publication_context() do
+      {:ok, modules}
+    else
+      _ -> :none
+    end
+  end
+
+  @spec publication_context() :: publication_context()
+  defp publication_context do
     unless Process.get(@worker_key), do: Process.get(@publication_key)
   end
 

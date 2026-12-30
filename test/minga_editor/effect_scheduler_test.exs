@@ -3,6 +3,7 @@ defmodule MingaEditor.EffectSchedulerTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Extension.Publication
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
   alias Minga.Test.Call
@@ -1041,12 +1042,14 @@ defmodule MingaEditor.EffectSchedulerTest do
 
     assert_receive {:effect_owner_started, first_owner, ^scheduler_name}
     first_scheduler = GenServer.whereis(scheduler_name)
+    first_publication = generation_child!(generation, Publication)
     request = EffectProbe.request(self(), :old_generation, :resource, Policy.fifo(0))
     assert EffectScheduler.schedule(first_scheduler, request) == {:ok, request.id, :running}
     assert_receive {:effect_started, :old_generation, worker, [:old_generation]}
 
     worker_monitor = Process.monitor(worker)
     scheduler_monitor = Process.monitor(first_scheduler)
+    publication_monitor = Process.monitor(first_publication)
     Call.state(first_scheduler)
     Process.exit(first_owner, :kill)
 
@@ -1060,11 +1063,14 @@ defmodule MingaEditor.EffectSchedulerTest do
 
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}
     assert_receive {:DOWN, ^scheduler_monitor, :process, ^first_scheduler, :shutdown}
+    assert_receive {:DOWN, ^publication_monitor, :process, ^first_publication, :shutdown}
     assert_receive {:effect_owner_started, second_owner, ^scheduler_name}
     refute second_owner == first_owner
 
     second_scheduler = GenServer.whereis(scheduler_name)
     refute second_scheduler == first_scheduler
+    second_publication = generation_child!(generation, Publication)
+    refute second_publication == first_publication
 
     replacement =
       EffectProbe.request(self(), :new_generation, :resource, Policy.fifo(0), {:return, :ok})
@@ -1080,7 +1086,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     assert_receive {:effect_terminal,
                     %Outcome{request: %{id: ^replacement_id}, value: {:completed, _result}}}
 
-    assert Supervisor.count_children(generation).active == 3
+    assert Supervisor.count_children(generation).active == 4
     refute_received {:effect_terminal, %Outcome{request: %{id: ^request_id}}}
   end
 

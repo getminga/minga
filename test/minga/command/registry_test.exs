@@ -45,8 +45,8 @@ defmodule Minga.Command.RegistryTest do
       assert {:ok, builtin, builtin_id} = Registry.lookup_registered(registry, :save)
       assert {:ok, unrelated, unrelated_id} = Registry.lookup_registered(registry, :quit)
 
-      snapshot =
-        Registry.snapshot_panel_commands(registry, MapSet.new([:missing, :claimed, :save]))
+      bindings = Registry.bind_panel_commands(registry, MapSet.new([:missing, :claimed, :save]))
+      snapshot = Registry.snapshot_panel_commands(registry, bindings)
 
       assert :ok = Registry.reset(registry)
 
@@ -78,8 +78,10 @@ defmodule Minga.Command.RegistryTest do
       assert :ok = register.(:retained, "/project-b")
       assert {:ok, retained, retained_id} = Registry.lookup_registered(registry, :retained)
 
-      snapshot =
-        Registry.snapshot_panel_commands(registry, MapSet.new([:leaving, :shared, :retained]))
+      bindings =
+        Registry.bind_panel_commands(registry, MapSet.new([:leaving, :shared, :retained]))
+
+      snapshot = Registry.snapshot_panel_commands(registry, bindings)
 
       assert :ok = Registry.reset(registry)
       assert :ok = register.(:shared, "/project-b")
@@ -90,7 +92,9 @@ defmodule Minga.Command.RegistryTest do
       assert {:ok, ^shared, ^shared_id} = Registry.lookup_registered(registry, :shared)
       assert {:ok, ^retained, ^retained_id} = Registry.lookup_registered(registry, :retained)
 
-      snapshot = Registry.snapshot_panel_commands(registry, MapSet.new([:shared, :retained]))
+      snapshot =
+        Registry.snapshot_panel_commands(registry, %{shared: shared_id, retained: retained_id})
+
       assert :ok = Registry.reset(registry)
 
       replacement = %Command{
@@ -121,7 +125,7 @@ defmodule Minga.Command.RegistryTest do
                )
 
       assert {:ok, saved, saved_id} = Registry.lookup_registered(registry, :saved)
-      snapshot = Registry.snapshot_panel_commands(registry, MapSet.new([:saved]))
+      snapshot = Registry.snapshot_panel_commands(registry, %{saved: saved_id})
       assert :ok = Registry.reset(registry)
 
       assert :ok =

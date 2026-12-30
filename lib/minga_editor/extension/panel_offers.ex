@@ -139,7 +139,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   def dispatch_bound(state, slot, action, context) do
     target = target(slot, %{})
 
-    case bind_action(action, slot.origin, state.interaction.command_registry) do
+    case bind_action(action, slot, state.interaction.command_registry) do
       {action, command} ->
         dispatch_target(
           state,
@@ -214,7 +214,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   defp project(slot, registry) do
     {presented, offered} =
       Enum.map_reduce(slot.value.actions, %{}, fn action, offered ->
-        case bind_action(action, slot.origin, registry) do
+        case bind_action(action, slot, registry) do
           nil ->
             {%CardAction{action_id: "", label: action.label, tone: tone(action.kind)}, offered}
 
@@ -244,12 +244,14 @@ defmodule MingaEditor.Extension.PanelOffers do
     {card, target(slot, offered)}
   end
 
-  @spec bind_action(Action.t(), Publication.origin(), Command.Registry.server()) ::
+  @spec bind_action(Action.t(), Publication.slot(), Command.Registry.server()) ::
           offered_action() | nil
-  defp bind_action(%Action{enabled?: false}, _origin, _registry), do: nil
-  defp bind_action(%Action{editor_action: nil} = action, _origin, _registry), do: {action, nil}
+  defp bind_action(%Action{enabled?: false}, _slot, _registry), do: nil
+  defp bind_action(%Action{editor_action: nil} = action, _slot, _registry), do: {action, nil}
 
-  defp bind_action(%Action{editor_action: name} = action, origin, registry) when is_atom(name) do
+  defp bind_action(%Action{editor_action: name} = action, slot, registry) when is_atom(name) do
+    %{origin: origin, command_bindings: bindings} = slot
+
     case Command.Registry.lookup_owned(registry, name) do
       {:ok, {:extension, _} = source, command, id}
       when source == origin.source and is_reference(origin.activation) ->
@@ -258,23 +260,24 @@ defmodule MingaEditor.Extension.PanelOffers do
       {:ok, {:extension, _}, _command, _id} ->
         nil
 
-      {:ok, _source, command, id} ->
+      {:ok, _source, command, id}
+      when is_nil(bindings) or :erlang.map_get(name, bindings) == id ->
         {action, {:registered, name, {command, id}}}
 
-      :error ->
+      _unbound ->
         nil
     end
   end
 
   defp bind_action(
          %Action{editor_action: {:select_register, register} = command} = action,
-         _origin,
+         _slot,
          _registry
        )
        when is_binary(register),
        do: {action, {:intrinsic, command}}
 
-  defp bind_action(_action, _origin, _registry), do: nil
+  defp bind_action(_action, _slot, _registry), do: nil
 
   @spec target(Publication.slot(), %{String.t() => offered_action()}) :: target()
   defp target(slot, actions) do

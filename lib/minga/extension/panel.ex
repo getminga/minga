@@ -1,7 +1,7 @@
 defmodule Minga.Extension.Panel do
   @moduledoc "Publishes structured panels to the Editor host assigned to this extension activation."
 
-  alias Minga.Extension.{Publication, PublicationValidation}
+  alias Minga.Extension.{InvocationContext, Publication, PublicationValidation}
   alias Minga.RenderModel.UI.ExtensionPanel.Content
   alias Minga.RenderModel.UI.ExtensionPanel.Panel, as: PanelModel
 
@@ -29,16 +29,23 @@ defmodule Minga.Extension.Panel do
           | {:tree, map()}
   @type id :: atom() | integer() | String.t()
   @type result :: :ok | {:error, term()}
+  @typep destination :: Publication.origin() | {:editorless, [module()]}
 
-  @doc "Publishes a panel from extension setup or a Minga-invoked callback."
+  @doc """
+  Publishes a panel from extension setup or a Minga-invoked callback.
+
+  During intentional editorless startup, setup validates the declaration and discards it.
+  """
   @spec set(atom(), id(), map()) :: result()
   def set(extension, id, opts) do
-    with {:ok, origin} <- Publication.current_origin({:extension, extension}),
-         do: publish(origin, extension, id, opts)
+    case InvocationContext.editorless_setup_modules({:extension, extension}) do
+      {:ok, modules} -> publish({:editorless, modules}, extension, id, opts)
+      :none -> in_context(extension, &publish(&1, extension, id, opts))
+    end
   end
 
-  @spec publish(Publication.origin(), atom(), term(), term()) :: Publication.result()
-  defp publish(origin, extension, id, opts) when is_map(opts) do
+  @spec publish(destination(), atom(), term(), term()) :: result()
+  defp publish(destination, extension, id, opts) when is_map(opts) do
     handler = Map.get(opts, :action_handler)
 
     with :ok <- PublicationValidation.data({id, opts}),
@@ -57,14 +64,28 @@ defmodule Minga.Extension.Panel do
       }
 
       with :ok <- PublicationValidation.panel(panel) do
-        Publication.publish(origin, :panel, [
-          {id, %{panel: panel, actions: actions, action_handler: handler}}
-        ])
+        publish_validated(destination, id, %{
+          panel: panel,
+          actions: actions,
+          action_handler: handler
+        })
       end
     end
   end
 
-  defp publish(_origin, _extension, _id, _opts), do: {:error, :invalid_panel_options}
+  defp publish(_destination, _extension, _id, _opts), do: {:error, :invalid_panel_options}
+
+  @spec publish_validated(destination(), id(), map()) :: result()
+  defp publish_validated({:editorless, modules}, _id, %{action_handler: handler})
+       when is_tuple(handler) do
+    module = elem(handler, 0)
+    if module in modules, do: :ok, else: {:error, {:action_handler_not_owned, module}}
+  end
+
+  defp publish_validated({:editorless, _modules}, _id, %{action_handler: nil}), do: :ok
+
+  defp publish_validated(origin, id, entry),
+    do: Publication.publish(origin, :panel, [{id, entry}])
 
   @spec model_id(term()) :: {:ok, String.t()} | {:error, term()}
   defp model_id(id) when is_atom(id) and not is_nil(id), do: {:ok, Atom.to_string(id)}

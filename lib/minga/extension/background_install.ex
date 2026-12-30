@@ -783,7 +783,7 @@ defmodule Minga.Extension.BackgroundInstall do
   end
 
   @spec activate_with_publication(
-          {:ready, Publication.t() | nil} | :pending,
+          {:ready, Publication.t() | :editorless | nil} | :pending,
           atom(),
           (report() -> :ok),
           GenServer.server(),
@@ -791,8 +791,8 @@ defmodule Minga.Extension.BackgroundInstall do
         ) :: {:done, :ok} | :pending
   defp activate_with_publication(:pending, _name, _report, _registry, _supervisor), do: :pending
 
-  defp activate_with_publication({:ready, host}, name, report, registry, supervisor) do
-    opts = if host, do: [publication_owner: host], else: []
+  defp activate_with_publication({:ready, owner}, name, report, registry, supervisor) do
+    opts = if owner, do: [publication_owner: owner], else: []
     {:done, report.({:done, name, ExtSupervisor.activate(supervisor, registry, name, opts)})}
   end
 end

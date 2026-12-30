@@ -1974,7 +1974,8 @@ defmodule Minga.Config.LoaderTest do
         case unquote(rejection) do
           :returned_error ->
             File.write!(config_path, bad_batch)
-            assert :ok = Loader.reload(loader)
+            assert {:error, error} = Loader.reload(loader)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
 
           :mixed_error ->
             File.write!(config_path, """
@@ -1988,7 +1989,8 @@ defmodule Minga.Config.LoaderTest do
               %{id: "after", surface: :dashboard_section, payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "After"}]})
             """)
 
-            assert :ok = Loader.reload(loader)
+            assert {:error, error} = Loader.reload(loader)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
 
           :raised_error ->
             File.write!(config_path, """
@@ -2015,6 +2017,18 @@ defmodule Minga.Config.LoaderTest do
         assert_receive :original_config_action
         refute_received :wrong_config_action
 
+        assert :ok = stop_supervised(GenerationSupervisor)
+        replacement = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(replacement)
+        state = EditorCase.editor_state(%{editor: editor})
+        host = state.extension_surfaces.panel_publication
+        assert [%{actions: [%{action_id: "run"}]} = replayed] = projected_config_cards(state)
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+        click = {:minga_input, {:gui_action, {:surface_action, 131, replayed.offer, "run", 0}}}
+        send(editor, click)
+        assert_receive :original_config_action
+        refute_received :wrong_config_action
+
         if unquote(rejection) == :mixed_error, do: File.rm!(Path.join(dir, "after.exs"))
         File.write!(config_path, "")
         assert :ok = Loader.reload(loader)
@@ -2027,6 +2041,11 @@ defmodule Minga.Config.LoaderTest do
 
     for project_change <- [:switch, :refused_file] do
       test "a rejected config reload confines panel command restoration after #{project_change}" do
+        alias MingaEditor.Extension.PanelOffers
+        alias MingaEditor.GenerationSupervisor
+
+        caller = inspect(:erlang.pid_to_list(self()))
+
         {dir, config_home, cleanup} =
           make_config_dir("""
           alias MingaEditor.Agent.SemanticUI.Registry
@@ -2048,7 +2067,7 @@ defmodule Minga.Config.LoaderTest do
         use Minga.Config
 
         command :project_panel_command, "Project A action" do
-          :ok
+          send(:erlang.list_to_pid(#{caller}), :project_a_action)
         end
         """)
 
@@ -2056,7 +2075,7 @@ defmodule Minga.Config.LoaderTest do
         use Minga.Config
 
         command :project_panel_command, "Project B action" do
-          :ok
+          send(:erlang.list_to_pid(#{caller}), :project_b_action)
         end
         """)
 
@@ -2068,7 +2087,13 @@ defmodule Minga.Config.LoaderTest do
             cleanup_callbacks: %{}
           )
 
-        start_config_publication_generation(loader)
+        generation = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+        state = EditorCase.editor_state(%{editor: editor})
+        assert [%{actions: [%{action_id: "run"}]} = card] = projected_config_cards(state)
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+        send(editor, {:minga_input, {:gui_action, {:surface_action, 131, card.offer, "run", 0}}})
+        assert_receive :project_a_action
 
         assert {:ok, %{description: "Project A action"}, old_id} =
                  CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
@@ -2082,7 +2107,8 @@ defmodule Minga.Config.LoaderTest do
 
         case unquote(project_change) do
           :switch ->
-            assert :ok = Loader.reload(loader, project_b)
+            assert {:error, error} = Loader.reload(loader, project_b)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
 
             assert {:ok, %{description: "Project B action"}, new_id} =
                      CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
@@ -2091,11 +2117,31 @@ defmodule Minga.Config.LoaderTest do
 
           :refused_file ->
             File.chmod!(source_a, 0o666)
-            assert :ok = Loader.reload(loader, project_a)
+            assert {:error, error} = Loader.reload(loader, project_a)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
 
             assert :error =
                      CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
         end
+
+        assert :ok = stop_supervised(GenerationSupervisor)
+        replacement = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(replacement)
+        state = EditorCase.editor_state(%{editor: editor})
+
+        assert [%{actions: [%{action_id: "", label: "Run"}]} = retained] =
+                 projected_config_cards(state)
+
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+
+        send(
+          editor,
+          {:minga_input, {:gui_action, {:surface_action, 131, retained.offer, "run", 0}}}
+        )
+
+        EditorCase.editor_state(%{editor: editor})
+        refute_received :project_a_action
+        refute_received :project_b_action
       end
     end
 

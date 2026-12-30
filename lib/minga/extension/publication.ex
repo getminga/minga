@@ -26,11 +26,13 @@ defmodule Minga.Extension.Publication do
   @type semantic_surface :: :panel | :dashboard_section | :transcript_enrichment
   @type key :: {source(), reference() | :core, :panel | {:semantic, semantic_surface()}, term()}
   @type binding :: {key(), reference()}
+  @type command_bindings :: %{atom() => Minga.Command.Registry.registration_id()}
   @type slot :: %{
           key: key(),
           origin: origin(),
           card_id: pos_integer(),
           revision: reference(),
+          command_bindings: command_bindings() | nil,
           value: term()
         }
   @type version :: {reference(), non_neg_integer()}
@@ -108,11 +110,16 @@ defmodule Minga.Extension.Publication do
   def publish(origin, kind, entries, mode \\ :merge),
     do: mutate(origin, {:publish, kind, entries, mode})
 
-  @doc "Replaces the accepted config batch and rebinds its actions after command registration."
-  @spec publish_config_semantic(t(), [{{semantic_surface(), String.t()}, term()}]) :: result()
-  def publish_config_semantic(host, entries) do
+  @doc "Replaces the accepted config batch with the registrations captured when it was evaluated."
+  @spec publish_config_semantic(
+          t(),
+          [{{semantic_surface(), String.t()}, term()}],
+          command_bindings()
+        ) ::
+          result()
+  def publish_config_semantic(host, entries, commands) do
     {:ok, origin} = origin(host, :config)
-    mutate(origin, {:publish, :semantic, entries, :replace_config})
+    mutate(origin, {:publish, :semantic, entries, {:replace_config, commands}})
   end
 
   @doc "Invalidates this activation's offers for newly registered commands."
@@ -446,19 +453,6 @@ defmodule Minga.Extension.Publication do
       else: transition(state.slots, origin, {:publish, :semantic, entries, :replace})
   end
 
-  defp apply_operation(state, origin, {:publish, :semantic, entries, :replace_config}) do
-    commands =
-      for {_, entry} <- entries,
-          %{editor_action: command} <- entry.actions,
-          is_atom(command) and not is_nil(command),
-          into: MapSet.new(),
-          do: command
-
-    with {:ok, slots} <- transition(state.slots, origin, {:publish, :semantic, entries, :replace}) do
-      transition(slots, origin, {:refresh_commands, commands})
-    end
-  end
-
   defp apply_operation(state, origin, operation), do: transition(state.slots, origin, operation)
 
   @spec mark_initialized(state(), origin(), term()) :: state()
@@ -479,7 +473,15 @@ defmodule Minga.Extension.Publication do
   end
 
   @spec transition(map(), origin(), term()) :: {:ok, map()} | {:error, term()}
+  defp transition(slots, origin, {:publish, :semantic, entries, {:replace_config, commands}}) do
+    transition(slots, origin, {:publish, :semantic, entries, :replace, commands})
+  end
+
   defp transition(slots, origin, {:publish, kind, entries, mode}) do
+    transition(slots, origin, {:publish, kind, entries, mode, nil})
+  end
+
+  defp transition(slots, origin, {:publish, kind, entries, mode, commands}) do
     retained =
       Map.reject(slots, fn {{source, activation, family, id}, _} ->
         source == origin.source and family_group(family) == kind and
@@ -487,7 +489,15 @@ defmodule Minga.Extension.Publication do
              (mode == :replace and not List.keymember?(entries, local_selector(family, id), 0)))
       end)
 
-    {:ok, Enum.reduce(entries, retained, &publish_slot(&2, slots, origin, kind, &1))}
+    updated =
+      Enum.reduce(entries, retained, fn {selector, value}, acc ->
+        bindings =
+          if commands, do: Map.take(commands, Enum.map(value.actions, & &1.editor_action))
+
+        publish_slot(acc, slots, origin, kind, {selector, value, bindings})
+      end)
+
+    {:ok, updated}
   end
 
   defp transition(slots, origin, {:refresh_commands, commands}) do
@@ -529,8 +539,9 @@ defmodule Minga.Extension.Publication do
     end
   end
 
-  @spec publish_slot(map(), map(), origin(), kind(), {term(), term()}) :: map()
-  defp publish_slot(retained, previous, origin, kind, {selector, value}) do
+  @spec publish_slot(map(), map(), origin(), kind(), {term(), term(), command_bindings() | nil}) ::
+          map()
+  defp publish_slot(retained, previous, origin, kind, {selector, value, bindings}) do
     {family, id} =
       case {kind, selector} do
         {:panel, id} -> {:panel, id}
@@ -541,11 +552,11 @@ defmodule Minga.Extension.Publication do
 
     slot =
       case Map.get(previous, key) do
-        %{value: ^value} = unchanged ->
+        %{value: ^value, command_bindings: ^bindings} = unchanged ->
           unchanged
 
         %{card_id: _} = prior ->
-          %{prior | value: value, revision: make_ref()}
+          %{prior | value: value, command_bindings: bindings, revision: make_ref()}
 
         nil ->
           %{
@@ -553,6 +564,7 @@ defmodule Minga.Extension.Publication do
             origin: origin,
             card_id: next_wire_id(),
             revision: make_ref(),
+            command_bindings: bindings,
             value: value
           }
       end
