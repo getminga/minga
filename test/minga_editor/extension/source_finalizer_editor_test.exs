@@ -16,6 +16,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   alias MingaEditor.Extension.SourceFinalizer
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
   alias MingaEditor.State.Picker, as: PickerState
   alias MingaEditor.UI.Picker
@@ -613,7 +614,10 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     assert :ok = EffectScheduler.cancel_source(scheduler, other_source)
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert_receive {:DOWN, ^unrelated_monitor, :process, ^unrelated_worker, _reason}
-    _barrier = Call.state(ctx.editor)
+    # The cleanup callback fires while the loader is still rebuilding shared registries.
+    wait_until(ctx, &(NoticeWorkflow.message(&1) == "Config reloaded"),
+      message: "config did not finish reloading before editor teardown"
+    )
   end
 
   test "source quiescence prevents pending and claimed spy candidates from applying" do
