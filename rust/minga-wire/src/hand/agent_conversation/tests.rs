@@ -832,3 +832,94 @@ fn working_folder_section_decodes_and_rejects_invalid_can_move() {
     let err = decode_command(&bad_bytes, 0).expect_err("can_move=2 must be rejected");
     assert_eq!(err.kind, ErrorKind::UnknownEnumValue);
 }
+
+#[test]
+fn send_error_recovery_section_decodes_and_enforces_v157_invariants() {
+    use crate::generated::encode::encode_gui_agent_chat_send_error_recovery;
+    use crate::generated::enums::AgentSendErrorRecoveryKind;
+    use crate::generated::messages::GuiAgentChatSendErrorRecovery;
+
+    let encode_cmd = |r: &GuiAgentChatSendErrorRecovery| -> Vec<u8> {
+        let mut body = Vec::new();
+        encode_gui_agent_chat_send_error_recovery(r, &mut body).unwrap();
+        let mut packet = vec![GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x1D];
+        packet.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        packet.extend_from_slice(&body);
+        packet
+    };
+
+    let valid = GuiAgentChatSendErrorRecovery {
+        message_id: 7,
+        offer: 42,
+        kind: AgentSendErrorRecoveryKind::Retry,
+        action_label: b"Retry".to_vec(),
+        pending: 0,
+    };
+    let bytes = encode_cmd(&valid);
+    let (cmd, end) = decode_command(&bytes, 0).expect("valid send_error_recovery decodes");
+    assert_eq!(end, bytes.len());
+    match cmd {
+        Command::GuiAgentChat(chat) => assert_eq!(
+            chat.sections.last(),
+            Some(&AgentChatSection::SendErrorRecovery(valid.clone()))
+        ),
+        other => panic!("expected GuiAgentChat, got {other:?}"),
+    }
+
+    let pending = GuiAgentChatSendErrorRecovery {
+        pending: 1,
+        action_label: "Retrying\u{2026}".as_bytes().to_vec(),
+        ..valid.clone()
+    };
+    let pending_bytes = encode_cmd(&pending);
+    assert!(decode_command(&pending_bytes, 0).is_ok());
+
+    for (label, bad) in [
+        (
+            "message_id=0",
+            GuiAgentChatSendErrorRecovery {
+                message_id: 0,
+                ..valid.clone()
+            },
+        ),
+        (
+            "offer=0",
+            GuiAgentChatSendErrorRecovery {
+                offer: 0,
+                ..valid.clone()
+            },
+        ),
+        (
+            "kind=None",
+            GuiAgentChatSendErrorRecovery {
+                kind: AgentSendErrorRecoveryKind::None,
+                ..valid.clone()
+            },
+        ),
+        (
+            "empty label",
+            GuiAgentChatSendErrorRecovery {
+                action_label: Vec::new(),
+                ..valid.clone()
+            },
+        ),
+        (
+            "invalid utf8 label",
+            GuiAgentChatSendErrorRecovery {
+                action_label: vec![0xFF, 0xFE],
+                ..valid.clone()
+            },
+        ),
+        (
+            "pending=2",
+            GuiAgentChatSendErrorRecovery {
+                pending: 2,
+                ..valid.clone()
+            },
+        ),
+    ] {
+        let bad_bytes = encode_cmd(&bad);
+        let err = decode_command(&bad_bytes, 0).expect_err(&format!("{label} must be rejected"));
+        assert_eq!(err.kind, ErrorKind::UnknownEnumValue, "{label}");
+    }
+}

@@ -855,6 +855,43 @@ extension PreviewRegistry {
         return productionAgentChatView(state: state, width: width, height: 600, themeSlots: themeSlots)
     }
 
+    static func agentChatSendErrorRecoveryPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
+        pending: Bool = false
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .error,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "Keep my unfinished draft untouched",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 34,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        state.setModelPill("Sonnet 4 · Medium")
+        state.setSendErrorRecovery(
+            AgentSendErrorRecovery(
+                messageID: 4,
+                offer: 42,
+                kind: .retry,
+                actionLabel: pending ? "Retrying…" : "Retry",
+                pending: pending
+            )
+        )
+        state.seed(messages: [
+            .user(id: 1, text: "Earlier check that timed out."),
+            .system(id: 2, text: "Couldn't reach the model provider. Check your network connection, then try again.", isError: true),
+            .user(id: 3, text: "Summarize the failing migration diff and suggest a fix."),
+            .system(id: 4, text: "Couldn't reach the model provider. Check your network connection, then try again.", isError: true),
+        ])
+        return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
+    }
+
     // MARK: - AgentChatRunningCommands (AstroDark / Frappe / Latte)
 
     private static func makePreviewStopTarget() -> AgentStopTarget {

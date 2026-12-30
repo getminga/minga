@@ -1022,6 +1022,14 @@ impl AgentChatSurface {
         self.composer.working_folder_button()
     }
 
+    /// Returns the live, visible, sensitive send-error recovery button when present (`surface_id = 198`, v157, #6515).
+    pub fn error_recovery_button(&self) -> Option<gtk::Button> {
+        if !self.body_box.is_visible() {
+            return None;
+        }
+        self.transcript.error_recovery_button()
+    }
+
     /// Emits `GuiAction::ExecuteCommand` with `name`.
     pub fn execute_command(&self, name: &str) -> bool {
         self.sink.action(GuiAction::ExecuteCommand {
@@ -1050,6 +1058,8 @@ impl AgentChatSurface {
         }
         let conv = model.committed.conversation();
         self.transcript.set_peek_steps(model.chrome.subagent_peek());
+        self.transcript
+            .set_send_error_recovery(conv.chat().send_error_recovery.as_ref());
         let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
         self.present_conversation_with_chrome(
             conv.chat(),

@@ -2162,6 +2162,15 @@ typedef struct MingaAgentWorkingFolder {
     uint8_t remote_status;
 } MingaAgentWorkingFolder;
 
+/** Optional inline recovery action attached to a gui_agent_transcript error row (section 0x1D). */
+typedef struct MingaAgentSendErrorRecovery {
+    uint32_t message_id;
+    uint64_t offer;
+    uint8_t kind;
+    MingaBytes action_label;
+    bool pending;
+} MingaAgentSendErrorRecovery;
+
 /** The window a split conversation's header focuses (section 0x18). */
 typedef struct MingaAgentPaneTarget {
     uint16_t window_id;
@@ -2188,6 +2197,7 @@ bool minga_conversation_snapshot_chat_composer_hint(const MingaConversationSnaps
 bool minga_conversation_snapshot_chat_thinking_option(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatPair *out);
 bool minga_conversation_snapshot_chat_context_usage(const MingaConversationSnapshot *snapshot, MingaAgentChatPair *out);
 bool minga_conversation_snapshot_chat_working_folder(const MingaConversationSnapshot *snapshot, MingaAgentWorkingFolder *out);
+bool minga_conversation_snapshot_chat_send_error_recovery(const MingaConversationSnapshot *snapshot, MingaAgentSendErrorRecovery *out);
 /** Whether both hold the very chat one gui_agent_chat set; a chat sent again, even unchanged, is a new one. A NULL `previous` stands for a fresh session's hidden chat. */
 bool minga_conversation_snapshot_same_chat(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous);
 /** Writes the pane target of the last gui_agent_chat since the last keyframe; false when that chat was hidden or named none. Read it when the conversation's chat changed. */

@@ -47,7 +47,8 @@ defmodule MingaEditor.State.Agent do
           pending_question: PendingQuestion.t() | nil,
           queue_target: {pid(), MingaAgent.Session.queue_target()} | nil,
           stop_target: {pid(), {String.t(), String.t()}} | nil,
-          continue_target: {pid(), {String.t(), String.t()}} | nil
+          continue_target: {pid(), {String.t(), String.t()}} | nil,
+          send_error_recovery: {pid(), Minga.RenderModel.UI.AgentChat.SendErrorRecovery.t()} | nil
         }
 
   defstruct session: nil,
@@ -58,7 +59,8 @@ defmodule MingaEditor.State.Agent do
             pending_question: nil,
             queue_target: nil,
             stop_target: nil,
-            continue_target: nil
+            continue_target: nil,
+            send_error_recovery: nil
 
   # ── Status ──────────────────────────────────────────────────────────────────
 
@@ -157,7 +159,8 @@ defmodule MingaEditor.State.Agent do
         pending_question: nil,
         queue_target: nil,
         stop_target: nil,
-        continue_target: nil
+        continue_target: nil,
+        send_error_recovery: nil
     }
   end
 
@@ -197,6 +200,22 @@ defmodule MingaEditor.State.Agent do
 
   def project_continue_target(%__MODULE__{} = agent, session, {_, _} = target),
     do: %{agent | continue_target: {session, target}}
+
+  @doc "Binds the active send-error recovery offer to its attached Session."
+  @spec project_send_error_recovery(
+          t(),
+          pid(),
+          Minga.RenderModel.UI.AgentChat.SendErrorRecovery.t() | nil
+        ) :: t()
+  def project_send_error_recovery(%__MODULE__{} = agent, _session, nil),
+    do: %{agent | send_error_recovery: nil}
+
+  def project_send_error_recovery(
+        %__MODULE__{} = agent,
+        session,
+        %Minga.RenderModel.UI.AgentChat.SendErrorRecovery{} = recovery
+      ),
+      do: %{agent | send_error_recovery: {session, recovery}}
 
   @doc "Replaces the question projection for the attached Session."
   @spec project_question(t(), pid(), {QuestionTarget.t(), Question.t()} | nil, integer()) :: t()

@@ -395,6 +395,7 @@ fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
             .saturating_add(wf.path.len())
             .saturating_add(wf.detail.len())
             .saturating_add(wf.remote_host.len()),
+        AgentChatSection::SendErrorRecovery(r) => r.action_label.len(),
         AgentChatSection::Header(_)
         | AgentChatSection::InputFocused(_)
         | AgentChatSection::DraftAttachments(_)

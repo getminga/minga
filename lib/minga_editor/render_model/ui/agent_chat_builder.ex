@@ -173,6 +173,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
     stop_target = bound_turn(shell_agent.stop_target, session)
     continue_target = bound_turn(shell_agent.continue_target, session)
+    send_error_recovery = bound_send_error_recovery(shell_agent.send_error_recovery, session)
     status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
     {pane_label, pane_target} = pane_identity(ctx)
@@ -245,6 +246,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       stop_key_hint: if(stop_target, do: ctx.intent.frame.agent_stop_key_hint),
       transcript_focus: transcript_focus,
       continue_target: continue_target,
+      send_error_recovery: if(preview?, do: nil, else: send_error_recovery),
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
       prompt_completion: build_prompt_completion(panel),
       input_focused: composer_focused?(ctx, panel),
@@ -895,6 +897,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
           {String.t(), String.t()} | nil
   defp bound_turn({session, target}, session), do: target
   defp bound_turn(_target, _session), do: nil
+
+  @spec bound_send_error_recovery(
+          {pid(), AgentChat.SendErrorRecovery.t()} | nil,
+          pid() | nil
+        ) :: AgentChat.SendErrorRecovery.t() | nil
+  defp bound_send_error_recovery({session, recovery}, session) when is_pid(session), do: recovery
+  defp bound_send_error_recovery(_other, _session), do: nil
 
   @spec queue_target(
           {pid(), MingaAgent.Session.queue_target()} | nil,

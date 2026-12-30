@@ -681,6 +681,49 @@ fn working_folder_stores_section_0x1c_and_clears_when_omitted() {
     assert_eq!(model.committed().conversation().chat().working_folder, None);
 }
 
+#[test]
+fn send_error_recovery_stores_section_0x1d_and_clears_when_omitted() {
+    use minga_wire::generated::enums::AgentSendErrorRecoveryKind;
+    use minga_wire::generated::messages::GuiAgentChatSendErrorRecovery;
+
+    let mut model = model_with_transcript();
+    assert_eq!(
+        model.committed().conversation().chat().send_error_recovery,
+        None
+    );
+
+    let recovery = GuiAgentChatSendErrorRecovery {
+        message_id: 5,
+        offer: 99,
+        kind: AgentSendErrorRecoveryKind::Retry,
+        action_label: b"Retry".to_vec(),
+        pending: 0,
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::SendErrorRecovery(recovery.clone()),
+            ])],
+        ),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().send_error_recovery,
+        Some(recovery)
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(3, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().send_error_recovery,
+        None
+    );
+}
+
 fn detail(id: u32, filename: &[u8], stop_key: &[u8]) -> AgentTranscriptEntryDetails {
     AgentTranscriptEntryDetails {
         id,

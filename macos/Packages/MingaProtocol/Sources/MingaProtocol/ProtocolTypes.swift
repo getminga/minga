@@ -514,6 +514,7 @@ public enum Wire {
         case onboarding = 194
         case messageImages = 195
         case remoteConversation = 196
+        case agentErrorRecovery = 198
     }
 
     /// Identifies which shared popover card surface a `gui_popover_card` command or `surface_action` targets.

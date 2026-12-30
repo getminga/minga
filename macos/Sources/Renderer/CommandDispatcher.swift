@@ -1642,6 +1642,7 @@ extension CommandDispatcher {
             )
             state.setTitle(chat.title)
             state.setWorkingFolder(chat.workingFolder)
+            state.setSendErrorRecovery(chat.sendErrorRecovery)
             state.setContextUsage(chat.contextUsage)
             state.setPendingModelChange(chat.pendingModelChange)
             state.setThinkingOptions(chat.thinkingOptions)
@@ -1698,6 +1699,7 @@ struct AgentChatProjection: Sendable {
     let replyChrome: AgentChatReplyChrome
     let modelPill: String
     let workingFolder: AgentWorkingFolder?
+    let sendErrorRecovery: AgentSendErrorRecovery?
     let focusedEntryID: UInt32
     let focusedBlockIndex: Int32
     let railToggleEntryID: UInt32
@@ -1746,6 +1748,17 @@ struct AgentChatProjection: Sendable {
                     remoteHost: folder.remoteHost,
                     remoteStatus: AgentWorkingFolder.RemoteStatus(wire: folder.remoteStatus)
                 )
+            },
+            sendErrorRecovery: chat.sendErrorRecovery.flatMap { recovery in
+                AgentSendErrorRecovery.Kind(wire: recovery.kind).map { kind in
+                    AgentSendErrorRecovery(
+                        messageID: recovery.messageID,
+                        offer: recovery.offer,
+                        kind: kind,
+                        actionLabel: recovery.actionLabel,
+                        pending: recovery.pending
+                    )
+                }
             },
             focusedEntryID: chat.focusedEntryID,
             focusedBlockIndex: chat.focusedBlockIndex,

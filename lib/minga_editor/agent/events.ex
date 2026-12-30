@@ -33,6 +33,9 @@ defmodule MingaEditor.Agent.Events do
   def dispatch(%EditorState{} = state, session_pid, {:continue_target_changed, target}),
     do: StatusEventWorkflow.continue_target_changed(state, session_pid, target)
 
+  def dispatch(%EditorState{} = state, session_pid, {:send_error_recovery_changed, recovery}),
+    do: StatusEventWorkflow.send_error_recovery_changed(state, session_pid, recovery)
+
   def dispatch(%EditorState{} = state, session_pid, :compaction_settled),
     do: MingaEditor.Agent.ProjectMove.run_pending_if_idle(state, session_pid, :idle)
 

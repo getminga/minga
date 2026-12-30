@@ -231,6 +231,29 @@ impl Default for MingaAgentWorkingFolder {
     }
 }
 
+/// Optional inline recovery action attached to a `gui_agent_transcript` error row (section 0x1D).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaAgentSendErrorRecovery {
+    pub message_id: u32,
+    pub offer: u64,
+    pub kind: u8,
+    pub action_label: MingaBytes,
+    pub pending: bool,
+}
+
+impl Default for MingaAgentSendErrorRecovery {
+    fn default() -> Self {
+        Self {
+            message_id: 0,
+            offer: 0,
+            kind: 0,
+            action_label: NO_BYTES,
+            pending: false,
+        }
+    }
+}
+
 /// Borrows the conversation behind a snapshot pointer, or `None` for NULL.
 ///
 /// # Safety
@@ -664,6 +687,30 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat_working_folder(
                 can_move: folder.can_move != 0,
                 remote_host: bytes(&folder.remote_host),
                 remote_status: folder.remote_status.to_wire(),
+            })
+        })
+    }
+}
+
+/// Writes the active send-error recovery offer (section 0x1D). Returns false when absent.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_conversation_snapshot_chat_send_error_recovery(
+    snapshot: *const MingaConversationSnapshot,
+    out: *mut MingaAgentSendErrorRecovery,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_chat(snapshot, out, |chat| {
+            let recovery = chat.send_error_recovery.as_ref()?;
+            Some(MingaAgentSendErrorRecovery {
+                message_id: recovery.message_id,
+                offer: recovery.offer,
+                kind: recovery.kind.to_wire(),
+                action_label: bytes(&recovery.action_label),
+                pending: recovery.pending != 0,
             })
         })
     }

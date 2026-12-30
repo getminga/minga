@@ -44,6 +44,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private weak var agentChatPanel: (any NativePanelFocusResponder)?
     private weak var agentWorkingFolderPanel: (any NativePanelFocusResponder)?
     private weak var subagentPeekPanel: (any NativePanelFocusResponder)?
+    private weak var agentErrorRecoveryPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
     private var applyingOwner = false
 
@@ -166,6 +167,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .agentChat: agentChatPanel = responder
         case .agentWorkingFolder: agentWorkingFolderPanel = responder
         case .subagentPeek: subagentPeekPanel = responder
+        case .agentErrorRecovery: agentErrorRecoveryPanel = responder
         }
     }
 
@@ -189,6 +191,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .subagentPeek:
             guard subagentPeekPanel === responder else { return }
             subagentPeekPanel = nil
+        case .agentErrorRecovery:
+            guard agentErrorRecoveryPanel === responder else { return }
+            agentErrorRecoveryPanel = nil
         }
         if activeNativePanel == kind {
             activeNativePanel = nil
@@ -230,6 +235,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         if let peek = subagentPeekPanel, (peek as? NSView)?.window === window, peek.hasFocusableControls {
             stops.append(.subagentPeek)
+        }
+        if let errorRecovery = agentErrorRecoveryPanel, (errorRecovery as? NSView)?.window === window, errorRecovery.hasFocusableControls {
+            stops.append(.agentErrorRecovery)
         }
         guard stops.count > 1 else { return false }
 
@@ -278,6 +286,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .agentChat: return agentChatPanel
         case .agentWorkingFolder: return agentWorkingFolderPanel
         case .subagentPeek: return subagentPeekPanel
+        case .agentErrorRecovery: return agentErrorRecoveryPanel
         }
     }
 

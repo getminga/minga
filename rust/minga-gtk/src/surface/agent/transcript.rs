@@ -14,11 +14,14 @@ use gtk::{cairo, gdk, glib, graphene, gsk};
 use gtk4 as gtk;
 use minga_model::conversation::{Details, HeldTranscript};
 use minga_model::design_tokens::SpineState;
-use minga_wire::generated::messages::{GuiSubagentPeek, SubagentPeekStep};
+use minga_wire::generated::enums::AgentSendErrorRecoveryKind;
+use minga_wire::generated::messages::{
+    GuiAgentChatSendErrorRecovery, GuiSubagentPeek, SubagentPeekStep,
+};
 use minga_wire::hand::agent_conversation::{
     ApprovalCard, MessageBody, SystemLevel, TranscriptMessage, Usage,
 };
-use minga_wire::outbound::{GuiAction, SubagentPeekAction};
+use minga_wire::outbound::{GuiAction, SURFACE_AGENT_ERROR_RECOVERY, SubagentPeekAction};
 
 use super::activity_rail::{
     RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
@@ -935,6 +938,7 @@ struct ItemSnapshot {
     peek_step: Option<(u16, SubagentPeekStep)>,
     theme_generation: u64,
     message_images_sig: Vec<(String, bool, bool)>,
+    error_recovery: Option<GuiAgentChatSendErrorRecovery>,
 }
 
 impl ItemSnapshot {
@@ -945,6 +949,7 @@ impl ItemSnapshot {
             || self.peek_step != other.peek_step
             || self.theme_generation != other.theme_generation
             || self.message_images_sig != other.message_images_sig
+            || self.error_recovery != other.error_recovery
         {
             return false;
         }
@@ -1310,6 +1315,8 @@ pub struct TranscriptView {
     scratch_move_focus_return: RefCell<Option<Rc<dyn Fn()>>>,
     peek_steps: RefCell<Option<PeekStepsState>>,
     peek_steps_dirty: Cell<bool>,
+    send_error_recovery: RefCell<Option<GuiAgentChatSendErrorRecovery>>,
+    error_recovery_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
@@ -1484,6 +1491,8 @@ impl TranscriptView {
             scratch_move_focus_return: RefCell::new(None),
             peek_steps: RefCell::new(None),
             peek_steps_dirty: Cell::new(false),
+            send_error_recovery: RefCell::new(None),
+            error_recovery_dirty: Cell::new(false),
             follow: Rc::new(RefCell::new(FollowState {
                 following: true,
                 last_geometry: None,
@@ -1644,6 +1653,17 @@ impl TranscriptView {
             }
         });
         self.peek_steps_dirty.set(true);
+    }
+
+    /// Updates the active send-error recovery offer (section 0x1D, v157, #6515).
+    /// Leaves the transcript clean when unchanged so focused recovery buttons never lose focus during live updates.
+    pub fn set_send_error_recovery(&self, recovery: Option<&GuiAgentChatSendErrorRecovery>) {
+        let next = recovery.cloned();
+        if *self.send_error_recovery.borrow() == next {
+            return;
+        }
+        *self.send_error_recovery.borrow_mut() = next;
+        self.error_recovery_dirty.set(true);
     }
 
     pub fn is_following(&self) -> bool {
@@ -2226,6 +2246,7 @@ impl TranscriptView {
         let current_theme_gen = self.theme_generation.get();
         let same = !epoch_changed
             && !self.peek_steps_dirty.get()
+            && !self.error_recovery_dirty.get()
             && self.last_theme_generation.get() == current_theme_gen
             && self.last_turn_active.get() == turn_active
             && self.last_show_working_tail.get() == show_working_tail
@@ -2239,6 +2260,7 @@ impl TranscriptView {
             return;
         }
         self.peek_steps_dirty.set(false);
+        self.error_recovery_dirty.set(false);
         self.last_theme_generation.set(current_theme_gen);
 
         let prev_count = self
@@ -2276,6 +2298,7 @@ impl TranscriptView {
         actions_enabled: bool,
     ) {
         let peek_steps = self.peek_steps.borrow();
+        let active_error_recovery = self.send_error_recovery.borrow();
         let peek_ids: HashSet<u32> = peek_steps
             .as_ref()
             .map(|state| state.by_entry_id.keys().copied().collect())
@@ -2360,6 +2383,14 @@ impl TranscriptView {
                 }
                 _ => Vec::new(),
             };
+            let error_recovery = match (&item, active_error_recovery.as_ref()) {
+                (DisplayItem::Single { msg, .. }, Some(recovery))
+                    if recovery.message_id == msg.id =>
+                {
+                    Some(recovery.clone())
+                }
+                _ => None,
+            };
             ItemSnapshot {
                 item,
                 rail_folded,
@@ -2368,6 +2399,7 @@ impl TranscriptView {
                 peek_step,
                 theme_generation,
                 message_images_sig,
+                error_recovery,
             }
         };
 
@@ -3190,14 +3222,23 @@ impl TranscriptView {
                     render_approval_fallback(msg.id, card, actions_enabled, &self.sink).upcast()
                 }
             }
-            MessageBody::System { level, text } => build_system_message(
-                *level,
-                &checked_text(text),
-                actions_enabled,
-                &self.sink,
-                self.scratch_move_focus_return.borrow().clone(),
-            )
-            .upcast(),
+            MessageBody::System { level, text } => {
+                let recovery = self
+                    .send_error_recovery
+                    .borrow()
+                    .as_ref()
+                    .filter(|r| *level == SystemLevel::Error && r.message_id == msg.id)
+                    .cloned();
+                build_system_message(
+                    *level,
+                    &checked_text(text),
+                    actions_enabled,
+                    &self.sink,
+                    self.scratch_move_focus_return.borrow().clone(),
+                    recovery.as_ref(),
+                )
+                .upcast()
+            }
             MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
                 if let Some(parts) = extract_tool_parts(other) {
@@ -3253,6 +3294,16 @@ impl TranscriptView {
             return None;
         }
         find_descendant_with_class(self.list_box.upcast_ref(), "minga-agent-scratch-move-btn")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .filter(|b| b.is_visible() && b.is_sensitive())
+    }
+
+    /// Returns the live, visible, sensitive send-error recovery button when present.
+    pub fn error_recovery_button(&self) -> Option<gtk::Button> {
+        if !self.root.is_visible() {
+            return None;
+        }
+        find_descendant_with_class(self.list_box.upcast_ref(), "minga-agent-error-recovery-btn")
             .and_then(|w| w.downcast::<gtk::Button>().ok())
             .filter(|b| b.is_visible() && b.is_sensitive())
     }
@@ -3589,12 +3640,23 @@ pub fn is_scratch_folder_notice(text: &str) -> bool {
     text == SCRATCH_FOLDER_NOTICE
 }
 
+fn send_error_recovery_action_id(kind: AgentSendErrorRecoveryKind) -> Option<&'static [u8]> {
+    match kind {
+        AgentSendErrorRecoveryKind::None => None,
+        AgentSendErrorRecoveryKind::Retry => Some(b"retry"),
+        AgentSendErrorRecoveryKind::SignIn => Some(b"sign_in"),
+        AgentSendErrorRecoveryKind::ChooseModel => Some(b"choose_model"),
+        AgentSendErrorRecoveryKind::OpenMessages => Some(b"open_messages"),
+    }
+}
+
 fn build_system_message(
     level: SystemLevel,
     text: &str,
     actions_enabled: bool,
     sink: &IntentSink,
     on_scratch_activate_focus_return: Option<Rc<dyn Fn()>>,
+    error_recovery: Option<&GuiAgentChatSendErrorRecovery>,
 ) -> gtk::Box {
     let is_error = level == SystemLevel::Error;
     let info_row = gtk::Box::builder()
@@ -3649,6 +3711,67 @@ fn build_system_message(
                 restore();
             }
         });
+        wrap.append(&btn);
+        wrap
+    } else if is_error && let Some(recovery) = error_recovery {
+        let wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .css_classes(["minga-agent-system-error"])
+            .build();
+        wrap.append(&info_row);
+
+        let pending = recovery.pending != 0;
+        let label = checked_text(&recovery.action_label);
+        let action_id = send_error_recovery_action_id(recovery.kind);
+        let actionable = actions_enabled && !pending && action_id.is_some();
+
+        let btn = gtk::Button::builder()
+            .halign(gtk::Align::Start)
+            .can_focus(true)
+            .focus_on_click(false)
+            .sensitive(actionable)
+            .css_classes(["minga-agent-error-recovery-btn"])
+            .build();
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .build();
+        if pending {
+            let spinner = gtk::Spinner::builder()
+                .spinning(true)
+                .width_request(12)
+                .height_request(12)
+                .build();
+            inner.append(&spinner);
+        }
+        let text_label = gtk::Label::builder().label(&label).build();
+        inner.append(&text_label);
+        btn.set_child(Some(&inner));
+        if actionable {
+            btn.set_cursor_from_name(Some("pointer"));
+        }
+        btn.update_property(&[gtk::accessible::Property::Label(&label)]);
+        if let Some(action_bytes) = action_id {
+            let sink = sink.clone();
+            let offer = recovery.offer;
+            let row_id = u64::from(recovery.message_id);
+            let focus_return = on_scratch_activate_focus_return;
+            btn.connect_clicked(move |button| {
+                sink.action(GuiAction::SurfaceAction {
+                    surface_id: SURFACE_AGENT_ERROR_RECOVERY,
+                    offer,
+                    action_id: action_bytes.to_vec(),
+                    row_id,
+                });
+                if button.has_focus()
+                    && let Some(restore) = &focus_return
+                {
+                    restore();
+                }
+            });
+        }
         wrap.append(&btn);
         wrap
     } else {

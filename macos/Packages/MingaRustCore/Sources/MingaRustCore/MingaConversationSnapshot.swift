@@ -60,7 +60,8 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             railToggleGen: raw.rail_toggle_gen,
             scrollCmd: raw.scroll_cmd,
             scrollGen: raw.scroll_gen,
-            workingFolder: workingFolder
+            workingFolder: workingFolder,
+            sendErrorRecovery: sendErrorRecovery
         )
     }
 
@@ -123,6 +124,18 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             canMove: raw.can_move,
             remoteHost: MingaText.display(raw.remote_host),
             remoteStatus: raw.remote_status
+        )
+    }
+
+    private var sendErrorRecovery: MingaAgentSendErrorRecovery? {
+        var raw = CMingaMacosCore.MingaAgentSendErrorRecovery()
+        guard minga_conversation_snapshot_chat_send_error_recovery(handle, &raw) else { return nil }
+        return MingaAgentSendErrorRecovery(
+            messageID: raw.message_id,
+            offer: raw.offer,
+            kind: raw.kind,
+            actionLabel: MingaText.display(raw.action_label),
+            pending: raw.pending
         )
     }
 
@@ -199,6 +212,8 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let scrollGen: UInt32
     /// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
     public let workingFolder: MingaAgentWorkingFolder?
+    /// Optional inline recovery action attached to a `gui_agent_transcript` error row (section 0x1D).
+    public let sendErrorRecovery: MingaAgentSendErrorRecovery?
 
     /// The chat a fresh session starts with.
     static let hidden = MingaAgentChat(
@@ -209,8 +224,26 @@ public struct MingaAgentChat: Sendable, Equatable {
         pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: "",
         sessionStartedAtUnixMs: 0, replyReviewKey: "",
         focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0,
-        workingFolder: nil
+        workingFolder: nil,
+        sendErrorRecovery: nil
     )
+}
+
+/// Optional inline recovery action attached to a `gui_agent_transcript` error row (section 0x1D).
+public struct MingaAgentSendErrorRecovery: Sendable, Equatable {
+    public let messageID: UInt32
+    public let offer: UInt64
+    public let kind: UInt8
+    public let actionLabel: String
+    public let pending: Bool
+
+    public init(messageID: UInt32, offer: UInt64, kind: UInt8, actionLabel: String, pending: Bool) {
+        self.messageID = messageID
+        self.offer = offer
+        self.kind = kind
+        self.actionLabel = actionLabel
+        self.pending = pending
+    }
 }
 
 /// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).

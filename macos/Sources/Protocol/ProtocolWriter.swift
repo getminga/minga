@@ -261,7 +261,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                     return .invalidPayload("Link popover surface actions need a non-zero row id")
                 }
             case .singleton(let singletonSurface):
-                guard singletonSurface == .remoteConversation || offer == Wire.SurfaceID.singletonOffer else {
+                guard singletonSurface == .remoteConversation || singletonSurface == .agentErrorRecovery || offer == Wire.SurfaceID.singletonOffer else {
                     return .invalidPayload("Singleton surface actions require offer 1")
                 }
                 if let rejection = validateSingletonSurfaceAction(singletonSurface, actionID: actionID, rowID: rowID) {
@@ -285,7 +285,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 }
             }
             if case .singleton(let singletonSurface) = surface {
-                guard singletonSurface == .remoteConversation || offer == Wire.SurfaceID.singletonOffer else {
+                guard singletonSurface == .remoteConversation || singletonSurface == .agentErrorRecovery || offer == Wire.SurfaceID.singletonOffer else {
                     return .invalidPayload("Singleton payload surface actions require offer 1")
                 }
                 if let rejection = validateSingletonSurfaceActionPayload(singletonSurface, actionID: actionID, rowID: rowID, auxID: auxID, payload: payload) {
@@ -500,6 +500,11 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if actionID != "activate_remote" || rowID != 0 {
                 return .invalidPayload("Saved remote actions use the displayed conversation offer")
             }
+        case .agentErrorRecovery:
+            let validActions = ["retry", "sign_in", "choose_model", "open_messages"]
+            if !validActions.contains(actionID) || rowID == 0 || rowID > UInt64(UInt32.max) {
+                return .invalidPayload("Send-error recovery actions require a known action id and nonzero u32 message id")
+            }
         case .messageImages:
             return .invalidPayload("Message image actions must carry a payload")
         }
@@ -539,6 +544,8 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             }
         case .remoteConversation:
             return .invalidPayload("Saved remote actions have no payload")
+        case .agentErrorRecovery:
+            return .invalidPayload("Send-error recovery actions have no payload")
         case .messageImages:
             if actionID == "open_image", rowID == 0 || auxID > 1 || payload.isEmpty {
                 return .invalidPayload("Message image open_image requires row id > 0, surface aux id 0 or 1, and a non-empty sha256 payload")

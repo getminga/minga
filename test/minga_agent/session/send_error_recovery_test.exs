@@ -1,0 +1,205 @@
+defmodule MingaAgent.Session.SendErrorRecoveryTest do
+  use Minga.Test.SessionCase, async: true
+
+  alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+  alias Minga.Test.SessionContinuationProvider
+  alias MingaAgent.Event
+  alias MingaAgent.Session
+  alias MingaAgent.Session.Outcome
+  alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias ReqLLM.Message.ContentPart
+
+  @moduletag share_session_artifacts: true
+
+  defp await_request do
+    assert_receive {:continuation_request, request}
+    request
+  end
+
+  defp emit_event(session, request_id, event) do
+    send(session, {:agent_provider_event, request_id, event})
+  end
+
+  defp emit_error(session, request_id, kind, message) do
+    emit_event(session, request_id, %Event.Error{kind: kind, message: message})
+    emit_event(session, request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+  end
+
+  test "recoverable unreachable error offers :retry, retries exact original prompt and attachments, prevents duplicate retries, and clears on stream start" do
+    session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+
+    prompt_parts = [
+      %ContentPart{type: :text, text: "Explain this attachment"},
+      %ContentPart{type: :file, data: "log line 1\n", media_type: "text/plain", filename: "a.log"}
+    ]
+
+    assert :ok = Session.send_prompt(session, prompt_parts)
+    first_request = await_request()
+
+    emit_error(session, first_request.request_id, :unreachable, "econnrefused")
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{
+                       kind: :retry,
+                       action_label: "Retry",
+                       pending?: false,
+                       offer: offer,
+                       message_id: message_id
+                     } = recovery}}
+
+    assert offer >= 2
+    assert message_id > 0
+    assert Session.editor_snapshot(session).send_error_recovery == recovery
+
+    user_count_before =
+      session
+      |> Session.messages()
+      |> Enum.count(&(match?({:user, _, _}, &1) or match?({:user, _}, &1)))
+
+    assert user_count_before == 1
+
+    # Retry sends the exact original prompt + attachments without appending a new user message.
+    assert :ok = Session.retry_send_error(session, offer, message_id)
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{
+                       kind: :retry,
+                       action_label: "Retrying…",
+                       pending?: true,
+                       offer: ^offer,
+                       message_id: ^message_id
+                     }}}
+
+    # Duplicate retry while pending is rejected without dispatching another request.
+    assert {:error, :retry_pending} = Session.retry_send_error(session, offer, message_id)
+
+    retry_request = await_request()
+    assert retry_request.request_id != first_request.request_id
+    assert retry_request.messages == first_request.messages
+
+    # No duplicate "try again" or extra user message was added.
+    user_count_after =
+      session
+      |> Session.messages()
+      |> Enum.count(&(match?({:user, _, _}, &1) or match?({:user, _}, &1)))
+
+    assert user_count_after == 1
+
+    # Streaming start clears the pending recovery offer.
+    emit_event(session, retry_request.request_id, %Event.AgentStart{})
+
+    assert_receive {:agent_event, ^session, {:send_error_recovery_changed, nil}}
+    assert Session.editor_snapshot(session).send_error_recovery == nil
+
+    # Finish turn cleanly.
+    emit_event(session, retry_request.request_id, %Event.TextDelta{delta: "Done"})
+
+    emit_event(
+      session,
+      retry_request.request_id,
+      %Event.AgentEnd{
+        usage: nil,
+        outcome: Outcome.new(retry_request, retry_request.messages)
+      }
+    )
+  end
+
+  test "stale offer or wrong message_id is rejected" do
+    session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "Hello")
+    request = await_request()
+
+    emit_error(session, request.request_id, :unreachable, "timeout")
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed, %SendErrorRecovery{} = recovery}}
+
+    assert {:error, :stale_offer} =
+             Session.retry_send_error(session, recovery.offer + 99, recovery.message_id)
+
+    assert {:error, :stale_offer} =
+             Session.retry_send_error(session, recovery.offer, recovery.message_id + 1)
+  end
+
+  test "zero-tool safety check blocks :retry when a tool started during the turn" do
+    session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "Run a check")
+    request = await_request()
+
+    emit_event(
+      session,
+      request.request_id,
+      %Event.ToolStart{
+        tool_call_id: "tc_1",
+        name: "shell",
+        args: %{"command" => "echo hi"}
+      }
+    )
+
+    emit_error(session, request.request_id, :unreachable, "timeout")
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{
+                       kind: :open_messages,
+                       action_label: "Open Messages",
+                       pending?: false
+                     } = recovery}}
+
+    assert {:error, :stale_offer} =
+             Session.retry_send_error(session, recovery.offer, recovery.message_id)
+  end
+
+  test "non-retryable error kinds map to the appropriate recovery action" do
+    cases = [
+      {:auth_failed, :sign_in, "Sign in", "auth failed"},
+      {:unknown, :choose_model, "Choose model", "usage_limit_reached"},
+      {:invalid_model, :choose_model, "Choose model", "invalid model"},
+      {:provider_error, :open_messages, "Open Messages", "unexpected provider error"},
+      {:internal_error, :open_messages, "Open Messages", "internal error"}
+    ]
+
+    for {error_kind, expected_kind, expected_label, message} <- cases do
+      session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "Hello")
+      request = await_request()
+
+      emit_error(session, request.request_id, error_kind, message)
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: ^expected_kind,
+                         action_label: ^expected_label,
+                         pending?: false
+                       }}}
+    end
+  end
+
+  test "surface_action 198 decodes valid intents and rejects malformed payloads" do
+    op = Minga.Protocol.Opcodes.gui_action_surface_action()
+
+    for action <- ["retry", "sign_in", "choose_model", "open_messages"] do
+      payload = <<198, 42::64, byte_size(action)::8, action::binary, 7::64>>
+
+      assert {:ok, {:surface_action, 198, 42, ^action, 7}} =
+               ProtocolGUI.decode_gui_action(op, payload)
+    end
+
+    # offer == 0 rejected
+    assert :error = ProtocolGUI.decode_gui_action(op, <<198, 0::64, 5::8, "retry", 7::64>>)
+    # row_id == 0 rejected
+    assert :error = ProtocolGUI.decode_gui_action(op, <<198, 42::64, 5::8, "retry", 0::64>>)
+    # row_id > u32::MAX rejected
+    assert :error =
+             ProtocolGUI.decode_gui_action(
+               op,
+               <<198, 42::64, 5::8, "retry", 0x1_0000_0000::64>>
+             )
+
+    # unknown action rejected
+    assert :error = ProtocolGUI.decode_gui_action(op, <<198, 42::64, 6::8, "delete", 7::64>>)
+  end
+end
