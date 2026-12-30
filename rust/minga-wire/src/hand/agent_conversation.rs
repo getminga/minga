@@ -1373,9 +1373,12 @@ fn read_table_rows(
     row_count: usize,
     column_count: usize,
 ) -> Result<Vec<Vec<StyledLine>>, ErrorKind> {
-    // `column_count` is validated in 1..=64, so `column_count * 2` is 2..=128.
-    let row_min_bytes = column_count * 2;
-    if row_count > cursor.remaining() / row_min_bytes {
+    if column_count == 0 || column_count > MAX_TABLE_COLUMNS {
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    // Check `row_count * column_count * 2 <= remaining` without multiplying:
+    // `column_count` is guaranteed in 1..=64 here so the Lean totality proof holds locally.
+    if row_count > (cursor.remaining() / 2) / column_count {
         return Err(ErrorKind::CountExceedsWindow);
     }
     let mut rows = Vec::new();
