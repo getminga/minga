@@ -20,7 +20,7 @@ defmodule MingaEditor.State.Render do
   alias MingaEditor.Renderer.Submission
   alias MingaEditor.Renderer.TranscriptUpdate
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
-  alias MingaEditor.RenderPipeline.Intent
+  alias MingaEditor.RenderPipeline.{FrameIntent, Intent}
   alias MingaEditor.UI.Panel.MessageStore
 
   @type t :: %__MODULE__{
@@ -30,6 +30,9 @@ defmodule MingaEditor.State.Render do
           text_interaction_reader: Reader.t() | nil,
           submitted_highlights: Submission.revisions() | nil,
           submitted_semantic_tokens: Submission.revisions(),
+          clock_ms: (-> integer()) | nil,
+          diagnostics_store: GenServer.server(),
+          read_auxiliary_version: FrameIntent.auxiliary_version_reader() | nil,
           render_correlation: term(),
           deferred_ready: Adapter.ready_origin() | nil,
           message_store: MessageStore.t(),
@@ -44,6 +47,9 @@ defmodule MingaEditor.State.Render do
             text_interaction_reader: nil,
             submitted_highlights: nil,
             submitted_semantic_tokens: %{},
+            clock_ms: nil,
+            diagnostics_store: Minga.Diagnostics,
+            read_auxiliary_version: nil,
             render_correlation: RenderCorrelation.new(),
             deferred_ready: nil,
             message_store: %MessageStore{},

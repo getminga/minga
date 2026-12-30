@@ -65,7 +65,9 @@ defmodule MingaAgent.SessionRecoveryTest do
         opts
         |> Keyword.put(:provider_opts, provider_opts)
         |> Keyword.put_new_lazy(:options_server, fn ->
-          start_supervised!({Options, name: nil}, id: make_ref())
+          events = :"recovery_events_#{System.unique_integer([:positive])}"
+          start_supervised!({Minga.Events, name: events}, id: events)
+          start_supervised!({Options, name: nil, events_registry: events}, id: make_ref())
         end)
         |> Keyword.put(:credentials_configured_fn, credentials_configured_fn)
         |> Keyword.put(:credentials_snapshot_fn, credentials_snapshot_fn)
