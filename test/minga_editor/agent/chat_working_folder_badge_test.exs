@@ -345,4 +345,55 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
     assert folder.remote_status == :connected
     assert folder.can_move? == false
   end
+
+  test "opening a viewer-backed remote child settles its chat via snapshot without a driver attach" do
+    parent = self()
+
+    viewer =
+      spawn(fn ->
+        receive do
+          {:installed, _} -> send(parent, :viewer_committed)
+        end
+      end)
+
+    on_exit(fn -> Process.exit(viewer, :kill) end)
+
+    child =
+      start_supervised!(
+        {Minga.Test.StubServer,
+         messages: [{:assistant, "Working remotely"}],
+         working_folder: {:project, "/srv/devbox/minga"}}
+      )
+
+    handle =
+      MingaAgent.Subagent.Handle.new(
+        session_id: "remote-child-open",
+        pid: child,
+        task: "Inspect remote repo",
+        host: "devbox",
+        node: :minga@devbox
+      )
+
+    state =
+      ScopedInputHelpers.base_state(agentic_active: true)
+      |> defer_render()
+      |> MingaEditor.Handlers.EventDispatcher.remote_result(
+        {handle, self(), viewer},
+        {:ok, %{working_folder: {:project, "/srv/devbox/minga"}}}
+      )
+
+    assert_receive :viewer_committed
+
+    opened = MingaEditor.Agent.ConversationWorkflow.open(state, "remote-child-open")
+
+    assert opened.workspace.agent_ui.chat_lifecycle == {:conversation, child}
+    assert opened.remote.pending_attachments == %{}
+
+    folder = captured_folder(opened)
+    assert folder.kind == :project
+    assert folder.path == "/srv/devbox/minga"
+    assert folder.remote_host == "devbox"
+    assert folder.remote_status == :connected
+    assert folder.can_move? == false
+  end
 end

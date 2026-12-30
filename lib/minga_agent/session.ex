@@ -13453,6 +13453,12 @@ defmodule MingaAgent.Session do
   end
 
   @spec effective_working_folder(state()) :: WorkingFolder.t() | nil
+  defp effective_working_folder(%{working_folder: {:unavailable, _reason} = unavailable}),
+    do: unavailable
+
+  defp effective_working_folder(%{tool_worktree: {:reset, _path}}),
+    do: {:unavailable, :none}
+
   defp effective_working_folder(%{
          tool_worktree: {:selected, path},
          working_folder: {:project, root}

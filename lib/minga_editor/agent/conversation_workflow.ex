@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
     SubagentPeekWorkflow
   }
 
+  alias MingaEditor.AgentLifecycle
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Layout
   alias MingaEditor.LayoutPreset
@@ -91,9 +92,15 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
     case {arrival, state.workspace.agent_ui.chat_lifecycle, state.agent_connection.arrival,
           Conversations.fetch(state, id)} do
       {:fetch, :unavailable, nil,
-       {:ok, %Conversation{session: session, ui: ui, remote_session: remote}}}
+       {:ok,
+        %Conversation{
+          session: session,
+          ui: ui,
+          remote_session: remote,
+          remote_driver: driver
+        }}}
       when is_pid(session) or not is_nil(remote) ->
-        install_and_arrive(state, id, session, ui, remote, arrival)
+        install_and_arrive(state, id, session, ui, remote, driver, arrival)
 
       # A source-only tab keeps last_conversation, but an attachment that
       # recovered behind it has not presented its ordered replay yet.
@@ -103,9 +110,10 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
           session: session,
           ui: ui,
           remote_session: %{connection_status: :connected} = remote,
+          remote_driver: driver,
           pending_catchup_events: [_ | _]
         }}} ->
-        install_and_arrive(state, id, session, ui, remote, arrival)
+        install_and_arrive(state, id, session, ui, remote, driver, arrival)
 
       _already_active ->
         state
@@ -117,8 +125,9 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
 
   def activate(%EditorState{} = state, id, arrival) do
     case Conversations.fetch(state, id) do
-      {:ok, %Conversation{session: session, ui: ui, remote_session: remote}} ->
-        install_and_arrive(state, id, session, ui, remote, arrival)
+      {:ok,
+       %Conversation{session: session, ui: ui, remote_session: remote, remote_driver: driver}} ->
+        install_and_arrive(state, id, session, ui, remote, driver, arrival)
 
       :error ->
         state
@@ -131,9 +140,10 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
           pid() | nil,
           MingaEditor.Agent.UIState.t(),
           term(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           arrival()
         ) :: EditorState.t()
-  defp install_and_arrive(state, id, session, ui, remote, arrival) do
+  defp install_and_arrive(state, id, session, ui, remote, driver, arrival) do
     state =
       state
       |> Arrival.cancel()
@@ -145,16 +155,37 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
 
     state =
       cond do
-        arrival == :remote_snapshot -> state
-        remote != nil -> ConversationRestore.refresh(state, remote)
-        is_pid(session) -> Arrival.start(state, id, session)
-        true -> state
+        arrival == :remote_snapshot ->
+          state
+
+        viewer_remote?(remote, driver, session) ->
+          AgentLifecycle.rebuild_agent_from_session(state, session)
+
+        remote != nil ->
+          ConversationRestore.refresh(state, remote)
+
+        is_pid(session) ->
+          Arrival.start(state, id, session)
+
+        true ->
+          state
       end
 
     state
     |> ProjectMove.resync_pending_folder(id)
     |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
   end
+
+  @spec viewer_remote?(
+          term(),
+          MingaEditor.Remote.SessionClient.Attachment.t() | nil,
+          pid() | nil
+        ) :: boolean()
+  defp viewer_remote?(%{connection_status: :connected, activation: :idle}, nil, session)
+       when is_pid(session),
+       do: true
+
+  defp viewer_remote?(_remote, _driver, _session), do: false
 
   @doc "Rejoins the conversation named by a restored window, if it has focus."
   @spec rejoin_focused(EditorState.t()) :: EditorState.t()

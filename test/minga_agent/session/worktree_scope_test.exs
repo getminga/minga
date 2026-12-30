@@ -422,6 +422,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
         assert text =~ "no longer registered"
         assert text =~ context.sibling
         assert text =~ "No tool ran"
+        assert Session.editor_snapshot(session).working_folder == {:unavailable, :none}
         assert :ok = Session.send_prompt(session, "Return to the original project")
 
         assert_receive {:agent_event, ^session,
@@ -429,6 +430,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
 
         assert :ok = Session.respond_to_approval(session, target, :approve)
         await_done(session, "read_file")
+        assert Session.editor_snapshot(session).working_folder == {:project, context.project}
         reselected = saved_tool_result(context, session, "reselected-read")
         refute reselected.metadata.is_error
         assert Enum.map_join(reselected.content, "", & &1.text) =~ "main"
