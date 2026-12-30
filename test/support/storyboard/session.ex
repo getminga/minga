@@ -178,10 +178,10 @@ defmodule Minga.Test.Storyboard.Session do
     file_name = Keyword.get(opts, :file_name, @default_file)
     cursor = Keyword.get_lazy(opts, :cursor, fn -> start_cursor(opts) end)
     fixture_files = Keyword.get_lazy(opts, :fixture_files, &fixture_files/0)
+    conversation = opts[:conversation]
 
     private_edit? =
-      get_in(opts, [:conversation, :verified_source?]) == true or
-        get_in(opts, [:conversation, :tasks_approval?]) == true
+      conversation[:verified_source?] == true or conversation[:tasks_approval?] == true
 
     root =
       make_project(
@@ -192,8 +192,15 @@ defmodule Minga.Test.Storyboard.Session do
         fixture_files
       )
 
-    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
-    root = if private_edit?, do: canonical_root, else: root
+    project_identity =
+      if conversation do
+        {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+        canonical_root
+      else
+        root
+      end
+
+    root = if private_edit?, do: project_identity, else: root
 
     file = Path.join(root, file_name)
     Enum.each(Keyword.get(opts, :empty_dirs, []), &File.mkdir_p!(Path.join(root, &1)))
@@ -231,7 +238,7 @@ defmodule Minga.Test.Storyboard.Session do
           native_models_editor_opts(Keyword.get(opts, :unavailable_model?, false))
 
         true ->
-          conversation_editor_opts(Keyword.get(opts, :conversation), root)
+          conversation_editor_opts(conversation, root)
       end
 
     {session_store, conversation_opts} = Keyword.pop(conversation_opts, :fixture_session_store)
@@ -320,12 +327,12 @@ defmodule Minga.Test.Storyboard.Session do
           host_opts ++ option_opts ++ project_opts ++ command_opts ++ extension_opts
       )
 
-    # Keep the fixture's logical paths for Home, open files and the file tree.
-    # The workspace's original root is its identity for project-scoped sessions.
-    if place != :outside and root != canonical_root do
+    # A seeded conversation uses the canonical project identity. Leave ordinary
+    # fixtures on their logical root so resetting the File Tree keeps that path.
+    if place != :outside and root != project_identity do
       Call.replace_state(ctx.editor, fn state ->
         workspace = state.workspace
-        file_tree = %{workspace.file_tree | original_root: canonical_root}
+        file_tree = %{workspace.file_tree | original_root: project_identity}
         %{state | workspace: MingaEditor.Session.State.set_file_tree(workspace, file_tree)}
       end)
     end
@@ -344,7 +351,7 @@ defmodule Minga.Test.Storyboard.Session do
       Call.state(ctx.editor)
     end
 
-    seed_tasks(ctx, Keyword.get(opts, :tasks, []), canonical_root)
+    seed_tasks(ctx, Keyword.get(opts, :tasks, []), project_identity)
 
     {scene, scene_children} = RemoteScene.seed(ctx, root, opts[:remote_scene])
 
@@ -355,7 +362,7 @@ defmodule Minga.Test.Storyboard.Session do
         ctx,
         parser,
         file,
-        Keyword.get(opts, :conversation),
+        conversation,
         Keyword.get(opts, :paste_draft?, false)
       )
 
@@ -3149,8 +3156,10 @@ defmodule Minga.Test.Storyboard.Session do
     if session_store do
       open = fn state -> SessionsSidebarWorkflow.open(state, config_dir: session_store) end
 
+      commands = MingaEditor.Commands.Agent.__commands__()
+
       for name <- [:agent_session_history, :agent_session_switcher] do
-        {:ok, command} = Minga.Command.lookup(name)
+        command = Enum.find(commands, &(&1.name == name))
 
         :ok =
           Minga.Command.Registry.register_command(registry, :builtin, %{command | execute: open})

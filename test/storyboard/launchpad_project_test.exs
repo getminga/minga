@@ -40,9 +40,12 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
     File.mkdir!(backing)
     File.ln_s!(backing, root)
 
-    home = Session.start(root: root)
-    assert Session.model(home).ui.empty_state.path == root
-    Session.stop(home)
+    ordinary = Session.start(root: root)
+    assert Session.model(ordinary).ui.empty_state.path == root
+
+    tree = Session.press(ordinary, "1 SPC o p ~")
+    assert %{root_path: ^root, status: :ready} = Session.model(tree).ui.file_tree
+    Session.stop(tree)
 
     themes = Render.themes()
 
