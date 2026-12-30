@@ -40,6 +40,7 @@ defmodule Minga.Test.Storyboard.Session do
   alias MingaEditor.State.Windows
   alias MingaEditor.RenderModel.UI.Builder, as: UIBuilder
   alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.StatusBar.Data, as: StatusBarData
@@ -177,10 +178,10 @@ defmodule Minga.Test.Storyboard.Session do
     file_name = Keyword.get(opts, :file_name, @default_file)
     cursor = Keyword.get_lazy(opts, :cursor, fn -> start_cursor(opts) end)
     fixture_files = Keyword.get_lazy(opts, :fixture_files, &fixture_files/0)
+    conversation = opts[:conversation]
 
     private_edit? =
-      get_in(opts, [:conversation, :verified_source?]) == true or
-        get_in(opts, [:conversation, :tasks_approval?]) == true
+      conversation[:verified_source?] == true or conversation[:tasks_approval?] == true
 
     root =
       make_project(
@@ -191,14 +192,15 @@ defmodule Minga.Test.Storyboard.Session do
         fixture_files
       )
 
-    root =
-      if private_edit? do
-        # Use the same canonical private project as the real mutation owner on Darwin.
+    project_identity =
+      if conversation do
         {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
         canonical_root
       else
         root
       end
+
+    root = if private_edit?, do: project_identity, else: root
 
     file = Path.join(root, file_name)
     Enum.each(Keyword.get(opts, :empty_dirs, []), &File.mkdir_p!(Path.join(root, &1)))
@@ -236,8 +238,13 @@ defmodule Minga.Test.Storyboard.Session do
           native_models_editor_opts(Keyword.get(opts, :unavailable_model?, false))
 
         true ->
-          conversation_editor_opts(Keyword.get(opts, :conversation), root)
+          conversation_editor_opts(conversation, root)
       end
+
+    {session_store, conversation_opts} = Keyword.pop(conversation_opts, :fixture_session_store)
+
+    session_store =
+      session_store || if(Keyword.has_key?(opts, :tasks), do: TempDir.create!())
 
     editor_opts =
       [
@@ -268,7 +275,10 @@ defmodule Minga.Test.Storyboard.Session do
 
     {host_opts, host_scene, host_children} = fixture_hosts(opts[:remote_hosts], root)
     {option_opts, option_children} = fixture_options(opts)
-    {command_opts, command_children} = fixture_commands(opts[:git_status], opts[:input_command])
+
+    {command_opts, command_children} =
+      fixture_commands(opts[:git_status], opts[:input_command], session_store)
+
     {extension_opts, extension_children} = extension_registry(Keyword.get(opts, :extensions))
 
     options = Keyword.fetch!(option_opts, :options_server)
@@ -317,6 +327,16 @@ defmodule Minga.Test.Storyboard.Session do
           host_opts ++ option_opts ++ project_opts ++ command_opts ++ extension_opts
       )
 
+    # A seeded conversation uses the canonical project identity. Leave ordinary
+    # fixtures on their logical root so resetting the File Tree keeps that path.
+    if place != :outside and root != project_identity do
+      Call.replace_state(ctx.editor, fn state ->
+        workspace = state.workspace
+        file_tree = %{workspace.file_tree | original_root: project_identity}
+        %{state | workspace: MingaEditor.Session.State.set_file_tree(workspace, file_tree)}
+      end)
+    end
+
     relay = start_relay(ctx, parser)
     restored? = Keyword.get(opts, :restored, false)
     staged = if restored?, do: nil, else: stage_cursor(ctx, file, cursor)
@@ -331,7 +351,7 @@ defmodule Minga.Test.Storyboard.Session do
       Call.state(ctx.editor)
     end
 
-    seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
+    seed_tasks(ctx, Keyword.get(opts, :tasks, []), project_identity)
 
     {scene, scene_children} = RemoteScene.seed(ctx, root, opts[:remote_scene])
 
@@ -342,7 +362,7 @@ defmodule Minga.Test.Storyboard.Session do
         ctx,
         parser,
         file,
-        Keyword.get(opts, :conversation),
+        conversation,
         Keyword.get(opts, :paste_draft?, false)
       )
 
@@ -869,11 +889,12 @@ defmodule Minga.Test.Storyboard.Session do
         native_models_editor_opts()
 
       true ->
-        {manager, children} = isolated_session_manager([])
+        {manager, store, children} = isolated_session_manager([])
 
         {[
            agent_provider_module: Minga.Test.SessionSlowMockProvider,
            agent_session_manager: manager,
+           fixture_session_store: store,
            agent_arrival_budget_ms: 4_000
          ], children}
     end
@@ -1131,21 +1152,22 @@ defmodule Minga.Test.Storyboard.Session do
   defp native_fixture(provider_opts) do
     # The real Native route waits for the packaged catalog even with a fixture resolver. Complete that prerequisite before timing startup.
     {:ok, :ready} = MingaAgent.ModelCatalog.load()
-    {manager, children} = isolated_session_manager(background_provider_opts: provider_opts)
+    {manager, store, children} = isolated_session_manager(background_provider_opts: provider_opts)
 
     {
       [
         agent_provider_module: MingaAgent.Providers.Native,
         agent_provider_opts: provider_opts,
         agent_session_manager: manager,
+        fixture_session_store: store,
         agent_arrival_budget_ms: 4_000
       ],
       children
     }
   end
 
-  # Each fixture's sessions keep their images and tool output in a private artifact store, so a run never fills the application-wide one.
-  @spec isolated_session_manager(keyword()) :: {pid(), [term()]}
+  # Keep transcripts and artifacts private even when several captures use the same project root.
+  @spec isolated_session_manager(keyword()) :: {pid(), Path.t(), [term()]}
   defp isolated_session_manager(manager_opts) do
     suffix = System.unique_integer([:positive])
     sessions_id = make_ref()
@@ -1194,7 +1216,35 @@ defmodule Minga.Test.Storyboard.Session do
         )
       )
 
-    {manager, [manager_id, sessions_id, artifacts_id]}
+    store = TempDir.create!()
+    relay_id = make_ref()
+
+    relay =
+      ExUnit.Callbacks.start_supervised!(
+        Supervisor.child_spec({Task, fn -> session_store_relay(manager, store) end}, id: relay_id)
+      )
+
+    {relay, store, [relay_id, manager_id, sessions_id, artifacts_id]}
+  end
+
+  # Add the fixture's store before the real broker starts or restores a session.
+  # Preserve the original caller and reply address for the broker's async requests.
+  @spec session_store_relay(pid(), Path.t()) :: no_return()
+  defp session_store_relay(manager, store) do
+    receive do
+      {:"$gen_call", from, {:start_session, opts}} ->
+        opts = Keyword.put(opts, :session_store_dir, store)
+        send(manager, {:"$gen_call", from, {:start_session, opts}})
+
+      {:"$gen_call", from, {:start_or_get_session, id, opts}} ->
+        opts = Keyword.put(opts, :session_store_dir, store)
+        send(manager, {:"$gen_call", from, {:start_or_get_session, id, opts}})
+
+      message ->
+        send(manager, message)
+    end
+
+    session_store_relay(manager, store)
   end
 
   # Opens the conversation once to start its session, fills it through the
@@ -3095,12 +3145,26 @@ defmodule Minga.Test.Storyboard.Session do
   @typep input_command :: {atom(), String.t(), (Minga.Config.CommandInput.t() -> term())}
 
   # Each scenario owns its command registrations so concurrent exports cannot change its offers.
-  @spec fixture_commands(map() | nil, input_command() | nil) :: {keyword(), [term()]}
-  defp fixture_commands(nil, nil), do: {[], []}
+  @spec fixture_commands(map() | nil, input_command() | nil, Path.t() | nil) ::
+          {keyword(), [term()]}
+  defp fixture_commands(nil, nil, nil), do: {[], []}
 
-  defp fixture_commands(facts, input_command) do
+  defp fixture_commands(facts, input_command, session_store) do
     registry = Module.concat(__MODULE__, "FixtureCommands#{System.unique_integer([:positive])}")
     ExUnit.Callbacks.start_supervised!({Minga.Command.Registry, name: registry}, id: registry)
+
+    if session_store do
+      open = fn state -> SessionsSidebarWorkflow.open(state, config_dir: session_store) end
+
+      commands = MingaEditor.Commands.Agent.__commands__()
+
+      for name <- [:agent_session_history, :agent_session_switcher] do
+        command = Enum.find(commands, &(&1.name == name))
+
+        :ok =
+          Minga.Command.Registry.register_command(registry, :builtin, %{command | execute: open})
+      end
+    end
 
     for command <- Map.get(facts || %{}, :fixture_commands, []) do
       :ok =
