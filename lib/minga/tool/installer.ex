@@ -55,6 +55,15 @@ defmodule Minga.Tool.Installer do
   @spec curl_timeout_args() :: [String.t()]
   def curl_timeout_args, do: ["--max-time", Integer.to_string(@latest_version_timeout_seconds)]
 
+  @doc "Removes an installer's destination directory."
+  @spec remove_installation(String.t()) :: :ok | {:error, File.posix()}
+  def remove_installation(dest_dir) do
+    case File.rm_rf(dest_dir) do
+      {:ok, _} -> :ok
+      {:error, reason, _} -> {:error, reason}
+    end
+  end
+
   @doc "Returns the default installer backend for a given method atom."
   @spec for_method(atom()) :: backend()
   def for_method(method) when is_atom(method) do

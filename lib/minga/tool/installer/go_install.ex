@@ -36,12 +36,7 @@ defmodule Minga.Tool.Installer.GoInstall do
 
   @impl true
   @spec uninstall(Recipe.t(), String.t(), term()) :: :ok | {:error, term()}
-  def uninstall(_recipe, dest_dir, _context) do
-    case File.rm_rf(dest_dir) do
-      {:ok, _} -> :ok
-      {:error, reason, _} -> {:error, reason}
-    end
-  end
+  def uninstall(_recipe, dest_dir, _context), do: Installer.remove_installation(dest_dir)
 
   @impl true
   @spec installed_version(Recipe.t(), String.t(), term()) :: {:ok, String.t()} | nil
