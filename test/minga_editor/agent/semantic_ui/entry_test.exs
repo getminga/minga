@@ -59,11 +59,17 @@ defmodule MingaEditor.Agent.SemanticUI.EntryTest do
     assert new(:panel, %{missing_size | extension: nil}) == {:error, {:invalid_payload, :panel}}
   end
 
-  test "a malformed transcript notice is rejected instead of failing during render" do
-    assert {:ok, note} = new(:transcript_enrichment, {:system, "Last good notice", :info})
+  test "transcript notices keep atom levels but reject invalid text or non-atom levels" do
+    warning = {:system, "Check this result", :warning}
+    assert {:ok, %Entry{payload: ^warning} = note} = new(:transcript_enrichment, warning)
 
-    assert {:error, {:invalid_payload, :transcript_enrichment}} =
-             Entry.publish(note, {:system, "Not an admitted level", :other})
+    for invalid <- [
+          {:system, <<0xFF>>, :warning},
+          {:system, "Invalid\0text", :warning},
+          {:system, "Check this result", "warning"}
+        ] do
+      assert {:error, {:invalid_payload, :transcript_enrichment}} = Entry.publish(note, invalid)
+    end
   end
 
   test "accepts bounded transcript views without changing their render data" do

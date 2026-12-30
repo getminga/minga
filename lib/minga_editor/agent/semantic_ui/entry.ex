@@ -226,7 +226,7 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
     do: approval?(approval)
 
   defp valid_transcript_body?({:system, text, level}),
-    do: PublicationValidation.text?(text, @u32) and level in [:info, :error]
+    do: PublicationValidation.text?(text, @u32) and is_atom(level)
 
   defp valid_transcript_body?(
          {:usage,

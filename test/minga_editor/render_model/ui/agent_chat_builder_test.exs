@@ -1976,7 +1976,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       declarations = fn status ->
         [
-          %{id: "status", surface: :transcript_enrichment, payload: {:system, status, :info}},
+          %{id: "status", surface: :transcript_enrichment, payload: {:system, status, :warning}},
           %{id: "status", surface: :dashboard_section, payload: [%Text{text: status}]},
           %{
             id: "earlier",
@@ -2012,7 +2012,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         assert [
                  {_, {:user, "Hello"}},
                  {_, {:system, "Before the status", :info}},
-                 {note_id, {:system, note_text, :info}}
+                 {note_id, {:system, note_text, :warning}}
                ] =
                  seeded_messages(intent, panel.transcript)
 
