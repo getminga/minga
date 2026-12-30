@@ -560,9 +560,25 @@ defmodule MingaEditor.Agent.ConversationRestore do
       RemoteSession.new(server, id, :connected, applied)
       |> RemoteSession.at(Atom.to_string(node(session)))
 
-    {Conversation.set_remote_session(entry(id, session), remote),
-     Map.take(result, [:transcript, :snapshot, :events, :latest_event_id])}
+    folder = snapshot_working_folder(result[:snapshot])
+
+    attached =
+      entry(id, session)
+      |> Conversation.set_remote_session(remote)
+      |> Conversation.set_working_folder(folder)
+
+    {attached, Map.take(result, [:transcript, :snapshot, :events, :latest_event_id])}
   end
+
+  @spec snapshot_working_folder(term()) :: WorkingFolder.t() | nil
+  defp snapshot_working_folder(%{working_folder: {kind, root} = folder})
+       when kind in [:project, :folder, :scratch] and is_binary(root) and root != "",
+       do: folder
+
+  defp snapshot_working_folder(%{working_folder: {:unavailable, _reason} = unavailable}),
+    do: unavailable
+
+  defp snapshot_working_folder(_snapshot), do: nil
 
   @spec entry(String.t(), pid()) :: Conversation.t()
   defp entry(id, session),
@@ -1069,16 +1085,8 @@ defmodule MingaEditor.Agent.ConversationRestore do
     |> Conversations.open(Conversation.in_project(entry, root))
     |> MingaEditor.Agent.CommandHelp.detach(id)
     |> Conversations.update(id, fn current ->
-      current =
-        if is_nil(remote) do
-          current
-          |> Conversation.in_project(root)
-          |> Conversation.set_working_folder(entry.working_folder)
-        else
-          current
-        end
-
       current
+      |> restore_conversation_folder(remote, root, entry.working_folder)
       |> Conversation.attach(session)
       |> update_applied_remote(remote)
       |> Conversation.set_remote_driver(driver)
@@ -1090,6 +1098,23 @@ defmodule MingaEditor.Agent.ConversationRestore do
       title: title(result)
     )
   end
+
+  @spec restore_conversation_folder(
+          Conversation.t(),
+          RemoteSession.t() | nil,
+          String.t() | nil,
+          WorkingFolder.t() | nil
+        ) :: Conversation.t()
+  defp restore_conversation_folder(current, nil, root, folder) do
+    current
+    |> Conversation.in_project(root)
+    |> Conversation.set_working_folder(folder)
+  end
+
+  defp restore_conversation_folder(current, _remote, _root, nil), do: current
+
+  defp restore_conversation_folder(current, _remote, _root, folder),
+    do: Conversation.set_working_folder(current, folder)
 
   @spec remember_remote_replay(
           Conversation.t(),

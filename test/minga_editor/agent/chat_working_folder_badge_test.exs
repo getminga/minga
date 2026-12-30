@@ -175,4 +175,54 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
     assert folder.path == ""
     assert folder.can_move? == false
   end
+
+  test "remote_attachment stores confirmed remote folder from snapshot and keeps nil when absent" do
+    session = self()
+
+    {with_folder, _result} =
+      MingaEditor.Agent.ConversationRestore.remote_attachment(
+        "remote-attach-1",
+        "devbox",
+        session,
+        0,
+        %{
+          events: [],
+          latest_event_id: 0,
+          snapshot: %{working_folder: {:project, "/srv/devbox/minga"}}
+        }
+      )
+
+    assert with_folder.working_folder == {:project, "/srv/devbox/minga"}
+
+    folder =
+      editor_with_chat(with_folder, active_project_root: "/Users/me/code/local-only")
+      |> captured_folder()
+
+    assert folder.kind == :project
+    assert folder.label == "Project · minga"
+    assert folder.path == "/srv/devbox/minga"
+    assert folder.remote_host == "devbox"
+    assert folder.remote_status == :connected
+    assert folder.can_move? == false
+
+    {without_folder, _result} =
+      MingaEditor.Agent.ConversationRestore.remote_attachment(
+        "remote-attach-2",
+        "devbox",
+        session,
+        0,
+        %{events: [], latest_event_id: 0, snapshot: %{}}
+      )
+
+    assert without_folder.working_folder == nil
+
+    unavail_folder =
+      editor_with_chat(without_folder, active_project_root: "/Users/me/code/local-only")
+      |> captured_folder()
+
+    assert unavail_folder.kind == :unavailable
+    assert unavail_folder.path == ""
+    assert unavail_folder.remote_host == "devbox"
+    assert unavail_folder.can_move? == false
+  end
 end

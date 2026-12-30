@@ -741,6 +741,7 @@ defmodule MingaAgent.Session do
   @typedoc "Snapshot of session state needed by the editor for rendering."
   @type editor_snapshot :: %{
           optional(:conversation_title) => String.t() | nil,
+          optional(:working_folder) => MingaAgent.WorkingFolder.t() | nil,
           optional(:child_activity) => Children.activity(),
           created_at: DateTime.t() | nil,
           status: status(),
@@ -13415,6 +13416,7 @@ defmodule MingaAgent.Session do
     %{
       status: TurnExecution.status(state.turn_execution),
       conversation_title: state.custom_title,
+      working_folder: state.working_folder,
       child_activity: Children.activity(state.children),
       created_at: state.created_at,
       display_status: TurnExecution.display_status(state.turn_execution),

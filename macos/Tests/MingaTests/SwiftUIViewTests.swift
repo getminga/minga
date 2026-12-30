@@ -2758,6 +2758,49 @@ struct AgentChatViewTests {
         #expect(window.firstResponder === editor)
     }
 
+    @Test("Disconnected remote chat keeps working-folder badge visible without rendering the prompt composer")
+    @MainActor func disconnectedChatKeepsWorkingFolderBadgeVisible() throws {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "",
+            thinkingLevel: "",
+            prompt: "",
+            promptLineCount: 0,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 0,
+            promptCompletion: nil,
+            lifecycle: .disconnected(
+                reason: "devbox offline",
+                label: "Connect",
+                key: "c",
+                notice: AgentLifecycleNotice(headline: "Remote conversation disconnected", note: "")
+            )
+        )
+        state.setWorkingFolder(AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga",
+            path: "/srv/devbox/minga",
+            canMove: false,
+            remoteHost: "devbox",
+            remoteStatus: .disconnected
+        ))
+
+        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let folderButtons = try sut.inspect().findAll(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Working folder, remote"
+        }
+        #expect(folderButtons.count == 1)
+        let value = try folderButtons[0].accessibilityValue().string()
+        #expect(value.contains("Remote devbox (offline)"))
+        #expect(value.contains("/srv/devbox/minga"))
+        #expect(try sut.inspect().findAll(AgentPromptView.self).isEmpty)
+    }
+
     @Test("F6 focuses scratch Move to Project responder and Return activates it without routing to editor")
     @MainActor func scratchNoticeKeyboardNavigationActivatesMoveToProject() throws {
         let spy = SpyEncoder()

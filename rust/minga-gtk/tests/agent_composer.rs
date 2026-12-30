@@ -1451,5 +1451,250 @@ fn child() {
         vec![(PROMPT_WINDOW_ID, 777, PresentationLifetime::Discarded)]
     );
 
+    // 10c. Working-folder badge is reachable via F6 -> Return/Space -> popover without a click,
+    // and remains visible and reachable in a disconnected remote chat without enabling the prompt.
+    let scratch_folder = minga_wire::generated::messages::GuiAgentChatWorkingFolder {
+        kind: minga_wire::generated::enums::AgentWorkingFolderKind::Scratch,
+        label: b"Scratch".to_vec(),
+        path: b"/Users/demo/.local/state/minga/scratch/s1".to_vec(),
+        detail: b"File tools use this chat's isolated folder.".to_vec(),
+        can_move: 1,
+        remote_host: Vec::new(),
+        remote_status: minga_wire::generated::enums::AgentRemoteConnectionStatus::Local,
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        6,
+        vec![
+            full_window(&text_window(
+                1,
+                4,
+                StoreMode::Resident,
+                &["defmodule Demo do", "  def hi, do: :ok", "end"],
+            )),
+            Command::GuiTextPresentation(GuiTextPresentation {
+                window_id: 1,
+                presentation_id: 101,
+            }),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 0,
+                window_id: 1,
+                generation: 0,
+            }),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                        label: "claude-sonnet-4 \u{00b7} medium".as_bytes().to_vec(),
+                    }),
+                    AgentChatSection::Prompt(ChatPrompt {
+                        prompt: b"".to_vec(),
+                        line_count: 1,
+                        cursor_line: 0,
+                        cursor_col: 0,
+                        vim_mode: 1,
+                        visible_rows: 1,
+                    }),
+                    AgentChatSection::WorkingFolder(scratch_folder),
+                ],
+            }),
+        ],
+    );
+    let wf_presented = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    editor_surface.present(wf_presented);
+    agent_surface.present(wf_presented);
+    settle(&integ_win);
+
+    let badge = chat_impl
+        .working_folder_button()
+        .expect("live chat with working_folder exposes a visible, sensitive badge");
+    let badge_controls = [badge.clone().upcast::<gtk::Widget>()];
+    let restored = std::cell::Cell::new(false);
+    assert_eq!(
+        minga_gtk::surface::panels::route_panel_key_press_with_extras(
+            None,
+            None,
+            &badge_controls,
+            || restored.set(true),
+            gdk::Key::F6,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop),
+        "F6 must cycle focus to the working-folder badge"
+    );
+    settle(&integ_win);
+    let focused = integ_win
+        .focus()
+        .expect("window has a focused widget after F6 to the badge");
+    assert!(
+        focused.is_ancestor(&badge) && focused.is::<gtk::ToggleButton>(),
+        "F6 must focus the MenuButton's inner ToggleButton so Return/Space opens the popover"
+    );
+    assert_eq!(
+        minga_gtk::surface::panels::route_panel_key_press_with_extras(
+            None,
+            None,
+            &badge_controls,
+            || restored.set(true),
+            gdk::Key::Return,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Proceed),
+        "Return must reach the focused working-folder badge instead of the editor"
+    );
+    assert_eq!(
+        minga_gtk::surface::panels::route_panel_key_press_with_extras(
+            None,
+            None,
+            &badge_controls,
+            || restored.set(true),
+            gdk::Key::space,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Proceed),
+        "Space must reach the focused working-folder badge instead of the editor"
+    );
+    let inner_btn = focused
+        .downcast::<gtk::Button>()
+        .expect("inner ToggleButton is a gtk::Button");
+    inner_btn.emit_clicked();
+    settle(&integ_win);
+    let wf_popover = badge
+        .popover()
+        .expect("working-folder badge owns a popover");
+    assert!(
+        wf_popover.is_visible(),
+        "activating the focused badge opens its working-folder popover"
+    );
+    wf_popover.popdown();
+    settle(&integ_win);
+    assert_eq!(
+        minga_gtk::surface::panels::route_panel_key_press_with_extras(
+            None,
+            None,
+            &badge_controls,
+            || {
+                restored.set(true);
+                chat_impl.composer().editor_view().grab_focus();
+            },
+            gdk::Key::Escape,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop),
+        "Escape from focused working-folder badge must restore focus"
+    );
+    settle(&integ_win);
+    assert!(restored.get(), "Escape must call restore focus callback");
+
+    let remote_folder = minga_wire::generated::messages::GuiAgentChatWorkingFolder {
+        kind: minga_wire::generated::enums::AgentWorkingFolderKind::Project,
+        label: b"Project \xc2\xb7 minga".to_vec(),
+        path: b"/srv/minga".to_vec(),
+        detail: Vec::new(),
+        can_move: 0,
+        remote_host: b"devbox".to_vec(),
+        remote_status: minga_wire::generated::enums::AgentRemoteConnectionStatus::Disconnected,
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        7,
+        vec![Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![
+                AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 0,
+                }),
+                AgentChatSection::Lifecycle(minga_wire::hand::gui_agent_chat::ChatLifecycle {
+                    kind: minga_wire::hand::gui_agent_chat::LifecycleKind::Disconnected,
+                    reason: b"Connection lost.".to_vec(),
+                    remedy: minga_wire::hand::gui_agent_chat::LifecycleRemedy::None,
+                    action_label: b"Reconnect".to_vec(),
+                    key_hint: Vec::new(),
+                    headline: b"Disconnected".to_vec(),
+                    note: Vec::new(),
+                }),
+                AgentChatSection::Prompt(ChatPrompt {
+                    prompt: Vec::new(),
+                    line_count: 0,
+                    cursor_line: 0,
+                    cursor_col: 0,
+                    vim_mode: 0,
+                    visible_rows: 0,
+                }),
+                AgentChatSection::WorkingFolder(remote_folder),
+            ],
+        })],
+    );
+    let disc_presented = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    editor_surface.present(disc_presented);
+    agent_surface.present(disc_presented);
+    settle(&integ_win);
+
+    assert!(
+        chat_impl.composer_slot().is_visible(),
+        "disconnected chat with working_folder must keep the composer slot visible for the badge"
+    );
+    let disc_badge = chat_impl
+        .working_folder_button()
+        .expect("disconnected chat with working_folder must keep the badge visible and focusable");
+    assert!(disc_badge.is_mapped());
+    assert!(
+        !chat_impl.composer().editor_view().is_mapped(),
+        "disconnected chat must keep the prompt hidden"
+    );
+    let model_btn = find_descendant::<gtk::Button>(&chat_impl.composer().widget(), |b| {
+        b.has_css_class("minga-model-pill")
+    })
+    .expect("model pill button exists");
+    assert!(
+        !model_btn.is_mapped(),
+        "disconnected chat must keep the model selector hidden"
+    );
+    let send_btn = find_descendant::<gtk::Button>(&chat_impl.composer().widget(), |b| {
+        b.has_css_class("minga-composer-primary")
+    })
+    .expect("primary send button exists");
+    assert!(
+        !send_btn.is_mapped(),
+        "disconnected chat must keep the send button hidden"
+    );
+
+    publish(
+        &mut model,
+        &mut chrome,
+        8,
+        vec![Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                visible: 0,
+                status: 0,
+            })],
+        })],
+    );
+    let hidden_again = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    editor_surface.present(hidden_again);
+    agent_surface.present(hidden_again);
+    settle(&integ_win);
+    assert!(!chat_impl.composer_slot().is_visible());
+    assert!(chat_impl.working_folder_button().is_none());
+
     integ_win.destroy();
 }

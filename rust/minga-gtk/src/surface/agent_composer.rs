@@ -810,6 +810,8 @@ pub struct AgentComposer {
     placeholder_label: gtk::Label,
     attach_count_label: gtk::Label,
     attach_btn: gtk::Button,
+    prompt_overlay: gtk::Overlay,
+    controls_spacer: gtk::Box,
     working_folder_btn: gtk::MenuButton,
     working_folder_icon_box: gtk::Box,
     working_folder_kind_label: gtk::Label,
@@ -980,6 +982,7 @@ impl AgentComposer {
             .child(&wf_content)
             .popover(&working_folder_popover)
             .visible(false)
+            .can_focus(true)
             .hexpand(false)
             .css_classes(["minga-home-target-tag", "minga-chat-folder-badge"])
             .build();
@@ -1449,6 +1452,8 @@ impl AgentComposer {
             placeholder_label,
             attach_count_label,
             attach_btn,
+            prompt_overlay,
+            controls_spacer,
             working_folder_btn,
             working_folder_icon_box,
             working_folder_kind_label,
@@ -1613,6 +1618,18 @@ impl AgentComposer {
         }
     }
 
+    /// Returns the live, visible, sensitive working-folder badge when present (including in disconnected chats).
+    pub fn working_folder_button(&self) -> Option<gtk::MenuButton> {
+        if self.root.is_visible()
+            && self.working_folder_btn.is_visible()
+            && self.working_folder_btn.is_sensitive()
+        {
+            Some(self.working_folder_btn.clone())
+        } else {
+            None
+        }
+    }
+
     /// Updates the editor theme and role colors used inside the composer.
     pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
         let (pill_text, is_backdrop) = {
@@ -1685,10 +1702,10 @@ impl AgentComposer {
         cursor_animation: bool,
     ) {
         let visible = is_composer_visible(chat);
-        self.root.set_visible(visible);
+        let badge_only = !visible && chat.visible && chat.working_folder.is_some();
+        self.root.set_visible(visible || badge_only);
         if !visible {
             self.overflow_popover.popdown();
-            self.working_folder_popover.popdown();
             self.model_hover_popover.popdown();
             self.preview_popover.dismiss();
             self.editor_view.clear_drop_caret();
@@ -1704,8 +1721,36 @@ impl AgentComposer {
                 self.sink
                     .presentation(PROMPT_WINDOW_ID, id, PresentationLifetime::Discarded);
             }
+            self.prompt_overlay.set_visible(false);
+            self.placeholder_label.set_visible(false);
+            self.attach_btn.set_visible(false);
+            self.model_pill_btn.set_visible(false);
+            self.overflow_btn.set_visible(false);
+            self.controls_spacer.set_visible(false);
+            self.primary_btn.set_visible(false);
+            self.stop_btn.set_visible(false);
+            self.pending_model_box.set_visible(false);
+            self.question_note_label.set_visible(false);
+            self.hints_box.set_visible(false);
+            self.capsule.remove_css_class("minga-composer-insert");
+            self.capsule.remove_css_class("minga-composer-focused");
+            if badge_only {
+                if self.state.borrow().working_folder_signature != chat.working_folder {
+                    self.update_working_folder_badge(chat.working_folder.as_ref());
+                    self.state.borrow_mut().working_folder_signature = chat.working_folder.clone();
+                }
+            } else {
+                self.working_folder_popover.popdown();
+                self.working_folder_btn.set_visible(false);
+                self.state.borrow_mut().working_folder_signature = None;
+            }
             return;
         }
+        self.prompt_overlay.set_visible(true);
+        self.attach_btn.set_visible(true);
+        self.model_pill_btn.set_visible(true);
+        self.overflow_btn.set_visible(true);
+        self.controls_spacer.set_visible(true);
 
         if let Some(roles) = roles {
             self.state.borrow_mut().roles = roles;

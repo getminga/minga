@@ -112,6 +112,31 @@ pub fn route_panel_key_press_with_extra(
     state: gdk::ModifierType,
     panel_focus_allowed: bool,
 ) -> Option<glib::Propagation> {
+    let extras: Vec<gtk::Widget> = extra_control
+        .map(|b| b.clone().upcast::<gtk::Widget>())
+        .into_iter()
+        .collect();
+    route_panel_key_press_with_extras(
+        sidebar,
+        edit_timeline,
+        &extras,
+        restore_editor_focus,
+        keyval,
+        state,
+        panel_focus_allowed,
+    )
+}
+
+/// Same as [`route_panel_key_press`], with zero or more extra focusable widget stops (such as the scratch notice's `Move to Project…` button and the composer's working-folder badge).
+pub fn route_panel_key_press_with_extras(
+    sidebar: Option<&Panel>,
+    edit_timeline: Option<&Panel>,
+    extra_controls: &[gtk::Widget],
+    restore_editor_focus: impl FnOnce(),
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+    panel_focus_allowed: bool,
+) -> Option<glib::Propagation> {
     if !panel_focus_allowed {
         if let Some(p) = sidebar {
             p.clear_pending_focus();
@@ -133,34 +158,37 @@ pub fn route_panel_key_press_with_extra(
     }
     let sidebar_focused = sidebar.is_some_and(Panel::focus_inside);
     let timeline_focused = edit_timeline.is_some_and(Panel::focus_inside);
-    let extra_ready = extra_control.filter(|b| b.is_visible() && b.is_sensitive());
-    let extra_focused = extra_control.is_some_and(|b| b.has_focus());
-    let any_panel_focused = sidebar_focused || timeline_focused || extra_focused;
+    let ready_extras: Vec<&gtk::Widget> = extra_controls
+        .iter()
+        .filter(|w| w.is_visible() && w.is_sensitive())
+        .collect();
+    let focused_extra_idx = ready_extras.iter().position(|w| widget_has_focus(w));
+    let any_panel_focused = sidebar_focused || timeline_focused || focused_extra_idx.is_some();
 
     if keyval == gdk::Key::F6 {
         let sidebar_ready = sidebar.filter(|p| p.has_focusable_control());
         let timeline_ready = edit_timeline.filter(|p| p.has_focusable_control());
-        if sidebar_ready.is_none() && timeline_ready.is_none() && extra_ready.is_none() {
+        if sidebar_ready.is_none() && timeline_ready.is_none() && ready_extras.is_empty() {
             return None;
         }
-        let mut stops: Vec<u8> = vec![0];
+        let mut stops: Vec<(u8, usize)> = vec![(0, 0)];
         if sidebar_ready.is_some() {
-            stops.push(1);
+            stops.push((1, 0));
         }
         if timeline_ready.is_some() {
-            stops.push(2);
+            stops.push((2, 0));
         }
-        if extra_ready.is_some() {
-            stops.push(3);
+        for idx in 0..ready_extras.len() {
+            stops.push((3, idx));
         }
         let current = if sidebar_focused {
-            1
+            (1, 0)
         } else if timeline_focused {
-            2
-        } else if extra_focused {
-            3
+            (2, 0)
+        } else if let Some(idx) = focused_extra_idx {
+            (3, idx)
         } else {
-            0
+            (0, 0)
         };
         let pos = stops.iter().position(|&s| s == current).unwrap_or(0);
         let next_pos = if state.contains(gdk::ModifierType::SHIFT_MASK) {
@@ -169,12 +197,12 @@ pub fn route_panel_key_press_with_extra(
             (pos + 1) % stops.len()
         };
         match stops[next_pos] {
-            1 => {
+            (1, _) => {
                 if let Some(p) = sidebar_ready {
                     let _ = p.focus_first_control();
                 }
             }
-            2 => {
+            (2, _) => {
                 if let Some(p) = sidebar {
                     p.clear_pending_focus();
                 }
@@ -182,12 +210,15 @@ pub fn route_panel_key_press_with_extra(
                     let _ = p.focus_first_control();
                 }
             }
-            3 => {
+            (3, idx) => {
                 if let Some(p) = sidebar {
                     p.clear_pending_focus();
                 }
-                if let Some(b) = extra_ready {
-                    let _ = b.grab_focus();
+                let widget = ready_extras[idx];
+                if !widget.grab_focus()
+                    && let Some(inner) = find_first_focusable_control(widget)
+                {
+                    let _ = inner.grab_focus();
                 }
             }
             _ => {
