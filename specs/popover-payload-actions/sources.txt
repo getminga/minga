@@ -1,0 +1,24 @@
+# Schema and frame path for committed PopoverCard footer actions.
+docs/GUI_PROTOCOL.md
+docs/protocol_schema.toml
+lib/minga/frontend/adapter/gui/popover_card_encoder.ex
+lib/minga/render_model/ui/popover_card.ex
+lib/minga_editor/render_model/ui/extension_panel_builder.ex
+lib/minga_editor/render_model/ui/popover_card_builder.ex
+lib/minga_editor/frontend/manager.ex
+lib/minga_editor/frontend/manager/output_handler.ex
+lib/minga_editor/frontend/protocol/gui.ex
+lib/minga_editor/handlers/gui_action_handler.ex
+lib/minga_editor/state/extension_surfaces.ex
+macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaChromeSnapshot+PopoverCards.swift
+macos/Sources/Protocol/FrameCommitAuthority.swift
+macos/Sources/Renderer/CommandDispatcher.swift
+macos/Sources/Views/Overlays/PopoverCardCollectionState.swift
+macos/Sources/Views/Overlays/PopoverCardView.swift
+rust/minga-frontend-core/src/chrome.rs
+rust/minga-frontend-core/src/chrome/popover_cards.rs
+rust/minga-model/src/model.rs
+rust/minga-gtk/src/surface/popover_card.rs
+rust/minga-macos-core/src/ffi/popover_cards.rs
+rust/minga-wire/src/outbound/action.rs
+sdk/lib/minga/extension/panel.ex

@@ -548,6 +548,15 @@ pub struct PopoverAction {
     pub tone: PopoverTone,
 }
 
+/// The `popover_payload_action` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopoverPayloadAction {
+    pub action_index: u8,
+    pub row_id: u64,
+    pub aux_id: u64,
+    pub payload: Vec<u8>,
+}
+
 /// The `popover_span` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverSpan {
@@ -1795,6 +1804,7 @@ pub struct GuiPopoverCard {
     pub badge: Vec<u8>,
     pub actions: Vec<PopoverAction>,
     pub blocks: Vec<PopoverBlock>,
+    pub payload_actions: Vec<PopoverPayloadAction>,
 }
 
 /// The `gui_new_project_modal` command.

@@ -36,7 +36,8 @@ defmodule Minga.Test.ProtocolGolden.Messages do
     Minga.Test.ProtocolGolden.Messages.Popups,
     Minga.Test.ProtocolGolden.Messages.Panels,
     Minga.Test.ProtocolGolden.Messages.Surfaces,
-    Minga.Test.ProtocolGolden.BlameColumn
+    Minga.Test.ProtocolGolden.BlameColumn,
+    Minga.Test.ProtocolGolden.Messages.PopoverPayload
   ]
 
   @outbound_modules [
@@ -51,7 +52,10 @@ defmodule Minga.Test.ProtocolGolden.Messages do
   @doc "Fixtures for every `frontend_to_beam` opcode and `gui_action` kind, in opcode and action order."
   @spec frontend_to_beam() :: [fixture()]
   def frontend_to_beam do
-    fixtures = Enum.flat_map(@outbound_modules, & &1.fixtures())
+    fixtures =
+      Enum.flat_map(@outbound_modules, & &1.fixtures()) ++
+        Minga.Test.ProtocolGolden.Messages.PopoverPayload.outbound_fixtures()
+
     check_documented_kinds!(fixtures)
     sort(fixtures)
   end

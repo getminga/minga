@@ -156,6 +156,7 @@ defmodule Minga.Test.ProtocolGolden.Schema do
     case op do
       "==" -> actual == expected
       "!=" -> actual != expected
+      ">=" -> actual >= expected
     end
   end
 end
