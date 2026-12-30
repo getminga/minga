@@ -24,6 +24,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var deferredReclaimTask: Task<Void, Never>?
     private var windowEventMonitor: Any?
     private var nativeModalDepth = 0
+    private var leftMouseDownActive = false
+    private var nativeSelectionSurface: UInt8?
     private var presentationFocusRequested = false
     private var firstResponderEventCount = 0
     package let focusOwnerState: FocusOwnerState
@@ -374,6 +376,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         removeWindowEventMonitor()
         attachedWindow = nil
         activeNativePanel = nil
+        leftMouseDownActive = false
+        nativeSelectionSurface = nil
         presentationFocusRequested = false
     }
 
@@ -401,12 +405,19 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         clearActiveNativePanel()
         let focusedLocal = localTextField
         localTextFieldWantsFocus = false
-        if nativeModalDepth == 0,
-           let window = attachedWindow,
-           let focusedLocal,
-           hasFocus(focusedLocal, in: window) {
-            localTextField = nil
-            window.endEditing(for: focusedLocal)
+        if nativeModalDepth == 0, let window = attachedWindow {
+            if let focusedLocal, hasFocus(focusedLocal, in: window) {
+                localTextField = nil
+                window.endEditing(for: focusedLocal)
+            } else if decodedOwner?.responderKind == .editorView,
+                      NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder),
+                      let editorView, editorView.window === window {
+                nativeSelectionSurface = nil
+                applyingOwner = true
+                let applied = Self.applyFirstResponder(editorView, in: window)
+                applyingOwner = false
+                if applied { (editorView as? any EditorFocusReceiving)?.editorFocusDidApply() }
+            }
         }
         applyDecodedOwner()
     }
@@ -506,6 +517,29 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         return decodedResponderHasFocus()
     }
 
+    /// Returns focus from a read-only native text selection to the editor on Escape or ordinary keys so Vim/CUA typing never gets trapped.
+    package func routeNativeSelectionKeyEvent(_ event: NSEvent) -> NSEvent? {
+        guard nativeModalDepth == 0,
+              event.type == .keyDown,
+              let window = attachedWindow,
+              event.windowNumber == window.windowNumber,
+              decodedOwner?.retainsNativeTextSelection == true,
+              NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder),
+              !shouldYieldShortcut(event),
+              let editorView, editorView.window === window
+        else {
+            return event
+        }
+        leftMouseDownActive = false
+        nativeSelectionSurface = nil
+        applyingOwner = true
+        let applied = Self.applyFirstResponder(editorView, in: window)
+        applyingOwner = false
+        if applied { (editorView as? any EditorFocusReceiving)?.editorFocusDidApply() }
+        editorView.keyDown(with: event)
+        return nil
+    }
+
     /// Routes one overlay event through the editor's existing responder methods when policy permits.
     package func routeAgentOverlayEvent(_ event: NSEvent) -> NSEvent? {
         guard nativeModalDepth == 0,
@@ -543,15 +577,16 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// responder. Keep yielding actual application and window commands to AppKit.
     func shouldYieldShortcut(_ event: NSEvent) -> Bool {
         if decodedOwner?.ownsActMenu == true {
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+            let key = event.charactersIgnoringModifiers?.lowercased()
             if modifiers == .command {
-                switch event.charactersIgnoringModifiers {
+                switch key {
                 case "a", "c", "v", "x", "z": return false
                 default: break
                 }
             } else if modifiers == [.command, .shift] {
-                switch event.charactersIgnoringModifiers {
-                case "z", "Z": return false
+                switch key {
+                case "z": return false
                 default: break
                 }
             }
@@ -561,10 +596,11 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Returns true for shortcuts that AppKit or the menu bar must handle.
     package static func shouldYieldSystemCommandShortcut(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        let key = event.charactersIgnoringModifiers?.lowercased()
 
         if modifiers == .command {
-            switch event.charactersIgnoringModifiers {
+            switch key {
             // "[" and "]" are the Go menu's Back and Forward, the macOS aliases of ⌃O and ⌃I.
             case "q", "h", "m", "n", "o", "p", "s", "w", "z", "x", "c", "v", "a", "f", "b", ",", "=", "+", "-", "0", "[", "]":
                 return true
@@ -574,8 +610,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
 
         if modifiers == [.command, .shift] {
-            switch event.charactersIgnoringModifiers {
-            case "n", "N", "p", "P", "r", "R", "s", "S", "z", "Z", "=", "+":
+            switch key {
+            case "n", "p", "r", "s", "z", "=", "+":
                 return true
             default:
                 return false
@@ -583,7 +619,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
 
         if modifiers == [.command, .control] {
-            return event.charactersIgnoringModifiers == "f"
+            return key == "f"
         }
 
         return false
@@ -744,6 +780,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         let responder = target.responder
         let view = target.view
         if hasFocus(responder, in: window) {
+            nativeSelectionSurface = nil
             pendingOwnerApply = false
             syncPromptControlsSuspended()
             (responder as? any EditorFocusReceiving)?.editorFocusDidApply()
@@ -752,7 +789,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         applyingOwner = true
         window.initialFirstResponder = view
         let applied = Self.applyFirstResponder(responder, in: window)
-        if applied { (responder as? any EditorFocusReceiving)?.editorFocusDidApply() }
+        if applied {
+            nativeSelectionSurface = nil
+            (responder as? any EditorFocusReceiving)?.editorFocusDidApply()
+        }
         applyingOwner = false
         pendingOwnerApply = !applied
         syncPromptControlsSuspended()
@@ -765,6 +805,13 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         let composing = attachedWindow.map { ($0.firstResponder as? NSTextView)?.hasMarkedText() == true } ?? false
         focusOwnerState.publishPromptSuspended(!composing)
+    }
+
+    private func hasAvailableNativeCopySelection(_ responder: NSResponder?) -> Bool {
+        guard let responder else { return false }
+        return NativeTextCommandRouter.isAvailable(.copy, to: responder) { selector, target in
+            NSApp.target(forAction: selector, to: target, from: nil)
+        }
     }
 
     private func resolvedKind(in window: NSWindow) -> Wire.FocusOwner.Responder? {
@@ -783,6 +830,21 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
             && PopoverCardView.isNativeDocumentResponder(window.firstResponder)
+        let dragInProgress = leftMouseDownActive || (NSEvent.pressedMouseButtons & 1) != 0
+        let nativeSelectionActive = NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder)
+            && (dragInProgress || hasAvailableNativeCopySelection(window.firstResponder))
+        let nativeSelectionRetained: Bool
+        if nativeSelectionActive, let owner = decodedOwner, owner.retainsNativeTextSelection {
+            if nativeSelectionSurface == nil {
+                nativeSelectionSurface = owner.surface
+            }
+            nativeSelectionRetained = nativeSelectionSurface == owner.surface
+        } else {
+            if !nativeSelectionActive {
+                nativeSelectionSurface = nil
+            }
+            nativeSelectionRetained = false
+        }
         return FocusResolution.resolve(
             committed: decodedOwner,
             lifecycle: FocusLifecycleState(
@@ -792,6 +854,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
                 windowIsKey: window.isKeyWindow || !window.isVisible,
                 nativeTextEditingActive: (editorView as? EditorNSView)?.hasMarkedText() == true
                     || (nativeTextEditingIsActive() && !alreadyFocused && !overlayFieldHandsOff && !hoverHandsOff)
+                    || nativeSelectionRetained
             )
         )
     }
@@ -811,9 +874,31 @@ package final class EditorFocusPolicy: EditorFocusControlling {
                    self.handleModalKeyDown(event) {
                     return nil
                 }
-                return self.routeAgentOverlayEvent(event)
+                guard let forwarded = self.routeNativeSelectionKeyEvent(event) else {
+                    return nil
+                }
+                return self.routeAgentOverlayEvent(forwarded)
             case .keyUp, .flagsChanged:
                 return self.routeAgentOverlayEvent(event)
+            case .leftMouseDown:
+                if let window = self.attachedWindow, event.window === window {
+                    self.leftMouseDownActive = true
+                    if editorView?.window === window {
+                        editorView?.retireEarlyKeyOffer()
+                    }
+                }
+                return event
+            case .leftMouseUp:
+                if let window = self.attachedWindow, event.window === window {
+                    self.leftMouseDownActive = false
+                    if NativeTextCommandRouter.isNativeCopySelectionResponder(window.firstResponder) {
+                        self.scheduleDeferredReclaim()
+                    }
+                    if editorView?.window === window {
+                        editorView?.retireEarlyKeyOffer()
+                    }
+                }
+                return event
             default:
                 // Native chrome shares this window but does not call the editor's mouse handlers.
                 // Fence real pointer input before either surface can emit unsequenced work.

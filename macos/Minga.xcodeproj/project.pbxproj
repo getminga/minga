@@ -109,6 +109,7 @@
 		28E5444432A6B3AF05FE9762 /* PreviewRegistry+AgentChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6904499C06BDDEDCECC5D364 /* PreviewRegistry+AgentChat.swift */; };
 		28EB9EB7C3E8487EBCF76C16 /* MingaTestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B011E9582FCA7EC7DC536D /* MingaTestHost.swift */; };
 		28F3D7BFADCE4A2509D66C2B /* CommandDispatcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 470991E7B3850B1AADFD46FD /* CommandDispatcherTests.swift */; };
+		29034618512D5031A510B15D /* AgentTranscriptCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BB2539DE5BA149051126688 /* AgentTranscriptCopyTests.swift */; };
 		299D254485CD8CE4C2924F8C /* TaskReviewPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 817A4D72AEFE8518879290FA /* TaskReviewPaneView.swift */; };
 		2B07429CE5DF797FAF4E1C13 /* AgentPromptCompletionPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 690599A712049A49A1E2A376 /* AgentPromptCompletionPopup.swift */; };
 		2B38CBB40D62126524C5C608 /* AppKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 050C6F47BA44B920060A4775 /* AppKit.framework */; };
@@ -818,6 +819,7 @@
 		3A8ED3A3F8087ADD7AD5DC49 /* OnboardingIntegrationsStepView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingIntegrationsStepView.swift; sourceTree = "<group>"; };
 		3B36F38D3441B0FF500D91C5 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		3B52108C43975B874F781C72 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		3BB2539DE5BA149051126688 /* AgentTranscriptCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTranscriptCopyTests.swift; sourceTree = "<group>"; };
 		3BE22623414F870C4F22F87C /* MingaIPC */ = {isa = PBXFileReference; includeInIndex = 0; path = MingaIPC; sourceTree = BUILT_PRODUCTS_DIR; };
 		3C85068F0199E155E5349C53 /* ExtensionOverlayState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionOverlayState.swift; sourceTree = "<group>"; };
 		3C914EE8DA15BECCCBBFE035 /* AgentQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentQueueTests.swift; sourceTree = "<group>"; };
@@ -1448,6 +1450,7 @@
 		6401211E11EE0E5C79DBCBA4 /* MingaHostedTests */ = {
 			isa = PBXGroup;
 			children = (
+				3BB2539DE5BA149051126688 /* AgentTranscriptCopyTests.swift */,
 				10A11C88BF520D885CF1FC6E /* EditorFocusPolicyTests.swift */,
 				453C4548EEFE9FA2E38FBB4A /* FocusReplayWindowTests.swift */,
 				A250402ED07149E703E55117 /* FocusTestApplicationScope.swift */,
@@ -2539,6 +2542,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				29034618512D5031A510B15D /* AgentTranscriptCopyTests.swift in Sources */,
 				83D14911D2F0A107995F7AC6 /* ConformanceCorpusSupport.swift in Sources */,
 				1CFCAB0F3BB4E1269300189D /* CoreEditorFrames.swift in Sources */,
 				8483443B1EC1A8DD8FBAF5D6 /* CoreFrameTestSupport.swift in Sources */,

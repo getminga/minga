@@ -140,6 +140,63 @@ struct PickerQueryFieldTests {
         #expect(!NativeTextCommandRouter.route(.copy, to: NSTextField()) { _, _ in true })
     }
 
+    @Test("read-only native copy selection responders consume Copy without falling back to the editor")
+    @MainActor func nativeCopySelectionResponder() {
+        final class ObjCCopySelectionView: NSView {
+            var hasSelection = false
+            var copyCount = 0
+
+            @objc func copy(_ sender: Any?) {
+                copyCount += 1
+            }
+
+            @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+                menuItem.action == #selector(copy(_:)) && hasSelection
+            }
+        }
+
+        let selectionView = ObjCCopySelectionView()
+        let encoder = SpyEncoder()
+        var routedSelectors: [String] = []
+
+        // With an active selection, Copy is available and routes natively without BEAM fallback.
+        selectionView.hasSelection = true
+        #expect(NativeMenuTextRouter.isAvailable(.copy, encoder: encoder, responder: selectionView) { _, responder in responder })
+        NativeMenuTextRouter.route(.copy, encoder: encoder, responder: selectionView) { selector, target in
+            #expect(target === selectionView)
+            routedSelectors.append(NSStringFromSelector(selector))
+            return true
+        } fallback: { _ in
+            Issue.record("Read-only native selection Copy must not fall back to the editor")
+        }
+        #expect(routedSelectors == ["copy:"])
+        #expect(encoder.actions.isEmpty)
+
+        // With an empty selection, Copy is unavailable via ObjC validateMenuItem: and still does not overwrite the clipboard via BEAM fallback.
+        selectionView.hasSelection = false
+        #expect(!NativeMenuTextRouter.isAvailable(.copy, encoder: encoder, responder: selectionView) { _, responder in responder })
+        NativeMenuTextRouter.route(.copy, encoder: encoder, responder: selectionView) { selector, target in
+            #expect(target === selectionView)
+            routedSelectors.append(NSStringFromSelector(selector))
+            return true
+        } fallback: { _ in
+            Issue.record("Empty read-only native selection Copy must not fall back to the editor")
+        }
+        #expect(encoder.actions.isEmpty)
+
+        // Non-copy editing commands keep their existing fallback behavior for non-NSTextView responders.
+        var fallbacks: [NativeTextCommandRouter.Command] = []
+        for command in NativeTextCommandRouter.Command.allCases where command != .copy {
+            NativeMenuTextRouter.route(command, encoder: encoder, responder: selectionView) { _, _ in
+                Issue.record("Read-only copy selection must not claim \(command.rawValue)")
+                return false
+            } fallback: { _ in
+                fallbacks.append(command)
+            }
+        }
+        #expect(fallbacks == NativeTextCommandRouter.Command.allCases.filter { $0 != .copy })
+    }
+
     @Test("standard Edit actions use exactly one editor fallback outside native fields")
     @MainActor func menuEditorFallback() {
         let encoder = SpyEncoder()

@@ -26,7 +26,7 @@ package enum NativeTextCommandRouter {
         to responder: NSResponder?,
         send: (Selector, NSResponder) -> Bool
     ) -> Bool {
-        guard let responder, handles(responder) else { return false }
+        guard let responder, handles(command, responder: responder) else { return false }
         return send(command.selector, responder)
     }
 
@@ -34,27 +34,50 @@ package enum NativeTextCommandRouter {
         responder is NSTextView
     }
 
+    static func handles(_ command: Command, responder: NSResponder?) -> Bool {
+        guard let responder else { return false }
+        if responder is NSTextView { return true }
+        return command == .copy && isNativeCopySelectionResponder(responder)
+    }
+
+    /// Identifies read-only native text selection responders (such as SwiftUI's `.textSelection(.enabled)` view) that handle `copy:` without being `NSTextView`.
+    static func isNativeCopySelectionResponder(_ responder: NSResponder?) -> Bool {
+        guard let responder else { return false }
+        if responder is NSTextView || responder is NSTextField { return false }
+        guard responder is NSView else { return false }
+        return responder.responds(to: Command.copy.selector)
+    }
+
     static func isAvailable(
         _ command: Command,
         to responder: NSResponder?,
         target: (Selector, NSResponder) -> Any?
     ) -> Bool {
-        guard let textView = responder as? NSTextView else { return false }
-        switch command {
-        case .undo:
-            return textView.undoManager?.canUndo ?? false
-        case .redo:
-            return textView.undoManager?.canRedo ?? false
-        case .cut, .copy, .paste, .selectAll:
-            break
+        guard let responder, handles(command, responder: responder) else { return false }
+        if let textView = responder as? NSTextView {
+            switch command {
+            case .undo:
+                return textView.undoManager?.canUndo ?? false
+            case .redo:
+                return textView.undoManager?.canRedo ?? false
+            case .cut, .copy, .paste, .selectAll:
+                break
+            }
         }
-        guard let target = target(command.selector, textView) else { return false }
+        guard let actionTarget = target(command.selector, responder) else { return false }
         let menuItem = NSMenuItem(title: "", action: command.selector, keyEquivalent: "")
-        if let validator = target as? NSMenuItemValidation {
+        if let validator = actionTarget as? NSMenuItemValidation {
             return validator.validateMenuItem(menuItem)
         }
-        if let validator = target as? NSUserInterfaceValidations {
+        let object = actionTarget as AnyObject
+        if object.responds(to: #selector(NSMenuItemValidation.validateMenuItem(_:))) {
+            return object.validateMenuItem?(menuItem) ?? false
+        }
+        if let validator = actionTarget as? NSUserInterfaceValidations {
             return validator.validateUserInterfaceItem(menuItem)
+        }
+        if object.responds(to: #selector(NSUserInterfaceValidations.validateUserInterfaceItem(_:))) {
+            return object.validateUserInterfaceItem?(menuItem) ?? false
         }
         return true
     }
@@ -115,7 +138,7 @@ package enum NativeMenuTextRouter {
         sendNative: (Selector, NSResponder) -> Bool,
         fallback: (OutboundActionEncoding) -> Void
     ) {
-        if NativeTextCommandRouter.handles(responder) {
+        if NativeTextCommandRouter.handles(command, responder: responder) {
             _ = NativeTextCommandRouter.route(command, to: responder, send: sendNative)
             return
         }
@@ -130,7 +153,7 @@ package enum NativeMenuTextRouter {
         responder: NSResponder?,
         target: (Selector, NSResponder) -> Any?
     ) -> Bool {
-        if NativeTextCommandRouter.handles(responder) {
+        if NativeTextCommandRouter.handles(command, responder: responder) {
             return NativeTextCommandRouter.isAvailable(command, to: responder, target: target)
         }
         return encoder != nil && fallbackAvailable

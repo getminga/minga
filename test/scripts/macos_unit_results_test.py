@@ -83,6 +83,12 @@ def policy_tree():
     ])
 
 
+def transcript_copy_tree():
+    return tree(native.TRANSCRIPT_COPY, [
+        case(f"{native.TRANSCRIPT_COPY}/{name}()") for name in sorted(native.TRANSCRIPT_COPY_FUNCTIONS)
+    ])
+
+
 def hosted_plan():
     return {
         "__xctestrun_metadata__": {"FormatVersion": 1},
@@ -583,6 +589,7 @@ class MacOSUnitResultsTest(unittest.TestCase):
             {"name": "isolated-layout", "summary": summary(60), "tests": tree("Title Bar", [case("TitleBarTests/layout()")]), "success": True},
             {"name": "focus-policy", "summary": summary(12), "tests": tree(native.POLICY, [case("lifecycleAppliesOnlyDecodedOwner()")]), "success": True},
             {"name": "focus-replay", "summary": summary(), "tests": replay_tree(), "success": True},
+            {"name": "transcript-copy", "summary": summary(3), "tests": transcript_copy_tree(), "success": True},
             {"name": "approval-geometry", "summary": None, "tests": None, "success": True, **{key: list(native.GEOMETRY_WIDTHS) for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths")}},
         ]
         original = copy.deepcopy(actions)
@@ -590,7 +597,7 @@ class MacOSUnitResultsTest(unittest.TestCase):
             output = Path(directory)
             result = native.save_results(output, actions, time.monotonic())
             self.assertTrue(result["success"])
-            self.assertEqual(result["total_passed_tests"], 584)
+            self.assertEqual(result["total_passed_tests"], 587)
             self.assertEqual(result["total_failed_tests"], 0)
             self.assertEqual(json.loads((output / "results.json").read_text())["actions"], original)
             for index in (0, 1):
@@ -610,12 +617,12 @@ class MacOSUnitResultsTest(unittest.TestCase):
             invented[-1]["summary"] = summary(3)
             result = native.save_results(output, invented, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 584)
-            actions[-2]["summary"] = None
-            actions[-2]["success"] = False
+            self.assertEqual(result["total_passed_tests"], 587)
+            actions[-3]["summary"] = None
+            actions[-3]["success"] = False
             result = native.save_results(output, actions, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 582)
+            self.assertEqual(result["total_passed_tests"], 585)
             self.assertFalse(native.save_results(output, actions[:2], time.monotonic())["success"])
             self.assertFalse(native.save_results(output, original[:3], time.monotonic())["success"])
 

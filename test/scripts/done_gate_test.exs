@@ -251,7 +251,7 @@ defmodule Minga.DoneGateTest do
       )
 
     assert File.dir?(bundle)
-    assert %{"success" => true, "actions" => [_, _, _, _, geometry]} = native_results(ctx.dir)
+    assert %{"success" => true, "actions" => [_, _, _, _, _, geometry]} = native_results(ctx.dir)
     assert geometry["command"] == []
   end
 
@@ -328,7 +328,7 @@ defmodule Minga.DoneGateTest do
     write!(ctx.dir, "macos/project.yml", "changed\n")
     {output, 1} = gate(ctx, [{"HOSTED_BUILD_EXIT", "65"}])
     evidence = native_results(ctx.dir)
-    [ordinary, layout, policy, replay, geometry] = evidence["actions"]
+    [ordinary, layout, policy, replay, transcript_copy, geometry] = evidence["actions"]
     assert output =~ "[FAIL] swift.test"
     assert output =~ "Unit build-for-testing exited 65"
 
@@ -341,7 +341,7 @@ defmodule Minga.DoneGateTest do
     assert ["xcodebuild", "build" | _] = geometry["command"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 
-    for action <- [ordinary, layout, policy, replay] do
+    for action <- [ordinary, layout, policy, replay, transcript_copy] do
       refute action["success"]
       refute action["executed"]
       assert action["exit_code"] == 125
@@ -357,13 +357,13 @@ defmodule Minga.DoneGateTest do
        ctx do
     {output, 1} = native_runner(ctx, [{"ISOLATED_LAYOUT_EXIT", "65"}])
     evidence = native_results(ctx.dir)
-    [ordinary, layout, policy, replay, geometry] = evidence["actions"]
+    [ordinary, layout, policy, replay, transcript_copy, geometry] = evidence["actions"]
     assert output =~ "FAIL isolated-layout: xcresult:"
     assert layout["executed"]
     assert layout["exit_code"] == 65
     refute layout["success"]
     refute evidence["success"]
-    assert Enum.all?([ordinary, policy, replay, geometry], & &1["success"])
+    assert Enum.all?([ordinary, policy, replay, transcript_copy, geometry], & &1["success"])
   end
 
   test "site-only changes skip Elixir and Swift gates and run site checks", ctx do
@@ -584,6 +584,14 @@ defmodule Minga.DoneGateTest do
 
     write_xcresult!(bin, "focus-policy", policy, "EditorFocusPolicyTests")
     write_xcresult!(bin, "focus-replay", replay, "FocusReplayWindowTests")
+
+    transcript_copy =
+      Enum.map(
+        ~w(transcriptCopyMatchesContextMenu transcriptSelectionHandsOffCleanly transcriptSelectionReleasesOnKeyAndDeselect),
+        &test_case("AgentTranscriptCopyTests/#{&1}()")
+      )
+
+    write_xcresult!(bin, "transcript-copy", transcript_copy, "AgentTranscriptCopyTests")
 
     layouts =
       for suite <-
