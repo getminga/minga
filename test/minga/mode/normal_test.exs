@@ -55,13 +55,25 @@ defmodule Minga.Mode.NormalTest do
   end
 
   describe "normal commands" do
-    test "a scoped bracket binding leaves the built-in keys under that prefix available" do
-      trie = Bindings.bind(Bindings.new(), [{?], 0}, {?d, 0}], :move_down, "Move down")
-      state = %{fresh_state() | mode_trie: Minga.Keymap.NormalPrefixes.with_overrides(trie)}
+    test "a scoped single-key command does not hide the shared Normal prefix or its children" do
+      for {prefix, child, command, built_in_child, built_in} <- [
+            {?g, ?x, :move_down, ?g, :move_to_document_start},
+            {?], ?d, :move_down, ?e, :next_diagnostic},
+            {?], ?c, :next_git_hunk, ?e, :next_diagnostic}
+          ] do
+        root = {prefix, 0}
 
-      assert {:continue, pending} = handle({?], 0}, state)
-      assert {:execute, :move_down, _, :discard_count} = handle({?d, 0}, pending)
-      assert {:execute, :next_diagnostic, _, :discard_count} = handle({?e, 0}, pending)
+        trie =
+          Bindings.new()
+          |> Bindings.bind([root], :move_up, "Move up")
+          |> Bindings.bind([root, {child, 0}], command, "Configured command")
+
+        state = %{fresh_state() | mode_trie: Minga.Keymap.NormalPrefixes.with_overrides(trie)}
+
+        assert {:continue, pending} = handle(root, state)
+        assert {:execute, ^command, _, :discard_count} = handle({child, 0}, pending)
+        assert {:execute, ^built_in, _, :discard_count} = handle({built_in_child, 0}, pending)
+      end
     end
 
     test "movement, paste, scrolling, undo, redo, and dot-repeat keys execute commands" do

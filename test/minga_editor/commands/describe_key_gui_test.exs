@@ -71,20 +71,30 @@ defmodule MingaEditor.Commands.DescribeKeyGuiTest do
              describe_keys(state, [{?\s, 0}, {?V, 0}, {?f, 0}])
   end
 
-  test "SPC h k uses the same bracket bindings as Normal mode" do
+  test "SPC h k describes shared Normal prefixes even when a config binds the root key" do
     state = build_gui_state(:editor, :elixir)
+    keymap = state.interaction.keymap_server
+    scope = {:editor, :normal}
+
+    assert :ok = ActiveKeymap.bind(keymap, scope, "g", :move_up, "Up")
+    assert :ok = ActiveKeymap.bind(keymap, scope, "g x", :move_down, "Down")
+    assert :ok = ActiveKeymap.bind(keymap, scope, "]", :move_up, "Up")
+    assert :ok = ActiveKeymap.bind(keymap, scope, "] d", :move_down, "Down")
 
     assert :ok =
-             ActiveKeymap.bind(
-               state.interaction.keymap_server,
-               {:editor, :normal},
-               "] d",
-               :move_down,
-               "Down"
+             ActiveKeymap.bind(keymap, scope, "] c", :next_git_hunk, "Next Git hunk",
+               source: {:extension, :minga_git_extended},
+               default: true
              )
+
+    assert {:describe_key_result, "g x", :move_down, "Down"} =
+             describe_keys(state, [{?g, 0}, {?x, 0}])
 
     assert {:describe_key_result, "] d", :move_down, "Down"} =
              describe_keys(state, [{?], 0}, {?d, 0}])
+
+    assert {:describe_key_result, "] c", :next_git_hunk, "Next Git hunk"} =
+             describe_keys(state, [{?], 0}, {?c, 0}])
 
     assert {:describe_key_result, "] e", :next_diagnostic, "Next diagnostic"} =
              describe_keys(state, [{?], 0}, {?e, 0}])

@@ -76,10 +76,11 @@ defmodule Minga.Keymap.NormalPrefixes do
   def with_overrides(%Bindings.Node{children: overrides}) do
     trie = @trie
 
-    Enum.reduce(overrides, trie, fn {key, configured}, acc ->
+    Enum.reduce(overrides, trie, fn {key, %Bindings.Node{children: children}}, acc ->
       case Bindings.lookup(trie, key) do
-        {:prefix, builtin} when map_size(configured.children) > 0 ->
-          %{acc | children: Map.put(acc.children, key, Bindings.merge(builtin, configured))}
+        {:prefix, builtin} when map_size(children) > 0 ->
+          prefix = Bindings.merge(builtin, %Bindings.Node{children: children})
+          %{acc | children: Map.put(acc.children, key, prefix)}
 
         _ ->
           acc
