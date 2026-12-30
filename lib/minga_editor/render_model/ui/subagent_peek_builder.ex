@@ -187,13 +187,21 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
     %{
       window_id: window_id,
       token: token,
-      assignment: SubagentPeek.extract_assignment(selected.brief),
+      assignment: full_task_assignment(selected.brief, full_brief),
       model: model,
       model_source: model_source,
       thinking_level: thinking_level,
       thinking_source: thinking_source,
       brief_blocks: blocks
     }
+  end
+
+  @spec full_task_assignment(String.t(), String.t()) :: String.t()
+  defp full_task_assignment(raw_task, full_brief) do
+    case String.trim(raw_task) do
+      "" -> SubagentPeek.extract_assignment(full_brief)
+      trimmed -> trimmed
+    end
   end
 
   @spec model_provenance(Subagent.t(), Entry.t()) :: {String.t(), SubagentPeek.setting_source()}

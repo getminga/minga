@@ -630,6 +630,53 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     assert model_remote.pane.elapsed =~ "· basement"
   end
 
+  test "SubagentPeekBuilder keeps all headings of a multi-section task in details.assignment" do
+    parent = spawn_link(fn -> receive do: (:stop -> :ok) end)
+    state = with_conversation(["batch:multi"], parent)
+
+    task = """
+    ## Objective
+
+    Audit the remote-host indicator in narrow splits.
+
+    ## Details
+
+    Check macOS and GTK.
+    """
+
+    kickoff =
+      MingaAgent.Subagent.AgentType.prompt(:scout, "Shared context across siblings.", task)
+
+    child_pid =
+      state.agent_connection.tasks.entries
+      |> Enum.find_value(fn {pid, entry} ->
+        if entry.spawn && entry.spawn.child_id == "batch:multi", do: pid
+      end)
+
+    entry = Map.fetch!(state.agent_connection.tasks.entries, child_pid)
+    updated_entry = %{entry | spawn: %{entry.spawn | brief: task, kickoff: kickoff}}
+
+    state = %{
+      state
+      | agent_connection: %{
+          state.agent_connection
+          | tasks: %{
+              state.agent_connection.tasks
+              | entries: Map.put(state.agent_connection.tasks.entries, child_pid, updated_entry)
+            }
+        }
+    }
+
+    state = Peek.open(state, 2, {"parent", "batch:multi"})
+    {model, _source} = SubagentPeekBuilder.capture(state)
+
+    assert model.pane.title == "Audit the remote-host indicator in narrow splits."
+    assert model.details.assignment =~ "## Objective"
+    assert model.details.assignment =~ "Audit the remote-host indicator in narrow splits."
+    assert model.details.assignment =~ "## Details"
+    assert model.details.assignment =~ "Check macOS and GTK."
+  end
+
   defp with_conversation(keys, parent \\ self(), opts \\ []) do
     state = base_state([{:content, "another window"} | opts])
 

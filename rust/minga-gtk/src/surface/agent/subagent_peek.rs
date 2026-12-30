@@ -543,7 +543,6 @@ impl SubagentPeekSurface {
         self.draft_area.queue_draw();
     }
 
-    /// Sends `SubagentPeekAction::InsertText` for the currently displayed pane.
     /// Returns the mounted "Full task" toggle button when visible and sensitive for F6 panel cycling.
     pub fn full_task_button(&self) -> Option<gtk::ToggleButton> {
         self.full_task_toggle
@@ -553,6 +552,7 @@ impl SubagentPeekSurface {
             .cloned()
     }
 
+    /// Sends `SubagentPeekAction::InsertText` for the currently displayed pane.
     pub fn insert_text(&self, text: &str) -> bool {
         if text.is_empty() {
             return false;
@@ -609,7 +609,7 @@ impl SubagentPeekSurface {
         if pane_changed || details_changed {
             *self.last_pane.borrow_mut() = Some(pane.clone());
             *self.last_details.borrow_mut() = matching_details.cloned();
-            self.rebuild_chrome(pane, matching_details);
+            self.rebuild_chrome(pane, matching_details, !token_changed);
         }
 
         let turn_active = SpineState::from_wire(pane.state) == Some(SpineState::Working);
@@ -623,9 +623,20 @@ impl SubagentPeekSurface {
         self.frame.set_visible(true);
     }
 
-    fn rebuild_chrome(&self, pane: &SubagentPeekPane, details: Option<&GuiSubagentPeekDetails>) {
+    fn rebuild_chrome(
+        &self,
+        pane: &SubagentPeekPane,
+        details: Option<&GuiSubagentPeekDetails>,
+        same_child: bool,
+    ) {
         let flags = PaneFlags::from_wire(pane.flags);
         let inspecting = flags.inspecting();
+        let restore_full_task_focus = same_child
+            && self
+                .full_task_toggle
+                .borrow()
+                .as_ref()
+                .is_some_and(|b| b.has_focus());
 
         if flags.focused {
             self.body_box
@@ -744,19 +755,21 @@ impl SubagentPeekSurface {
                 .build();
             let full_ref = full_lbl.clone();
             let state_ref = Rc::clone(&self.assignment_open);
-            let toggle_ref = toggle.clone();
             toggle.connect_toggled(move |btn| {
                 let open = btn.is_active();
                 if let Ok(mut guard) = state_ref.try_borrow_mut() {
                     *guard = open;
                 }
                 full_ref.set_visible(open);
-                toggle_ref.set_label(if open { "Hide full task" } else { "Full task" });
-                toggle_ref.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+                btn.set_label(if open { "Hide full task" } else { "Full task" });
+                btn.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
             });
             *self.full_task_toggle.borrow_mut() = Some(toggle.clone());
             self.header_box.append(&toggle);
             self.header_box.append(&full_lbl);
+            if restore_full_task_focus {
+                let _ = toggle.grab_focus();
+            }
         } else {
             *self.full_task_toggle.borrow_mut() = None;
         }
