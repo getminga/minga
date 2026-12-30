@@ -1907,6 +1907,99 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "reload/1" do
+    for rejection <- [:returned_error, :raised_error] do
+      test "preserves a displayed config action after #{rejection}" do
+        alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
+        alias MingaEditor.Extension.PanelOffers
+        alias MingaEditor.GenerationSupervisor
+
+        caller = inspect(:erlang.pid_to_list(self()))
+
+        {dir, config_home, cleanup} =
+          make_config_dir("""
+          use Minga.Config
+          alias MingaEditor.Agent.SemanticUI.Registry
+          alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+          command :retained_panel_action, "Run the original config panel action" do
+            send(:erlang.list_to_pid(#{caller}), :original_config_action)
+          end
+
+          :ok = Registry.register_many(:config, [
+            %{id: "retained", surface: :dashboard_section, payload: [%Text{text: "Last good"}],
+              actions: [%{id: "run", label: "Run", editor_action: :retained_panel_action}]}
+          ])
+          """)
+
+        on_exit(cleanup)
+
+        loader =
+          start_supervised_loader(
+            name: nil,
+            config_home: config_home,
+            cleanup_callbacks: %{
+              agent_semantic_ui_registry: &SemanticUIRegistry.unregister_source/1
+            }
+          )
+
+        generation = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+        state = EditorCase.editor_state(%{editor: editor})
+        assert [%{actions: [%{action_id: "run"}]} = card] = projected_config_cards(state)
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+        click = {:minga_input, {:gui_action, {:surface_action, 131, card.offer, "run", 0}}}
+
+        send(editor, click)
+        assert_receive :original_config_action
+
+        bad_batch = """
+        {:error, {:invalid_payload, :dashboard_section}} =
+          MingaEditor.Agent.SemanticUI.Registry.register_many(:config, [
+            %{id: "bad", surface: :dashboard_section, payload: nil}
+          ])
+        """
+
+        config_path = Path.join(dir, "config.exs")
+
+        case unquote(rejection) do
+          :returned_error ->
+            File.write!(config_path, bad_batch)
+            assert :ok = Loader.reload(loader)
+
+          :raised_error ->
+            File.write!(config_path, """
+            use Minga.Config
+
+            command :retained_panel_action, "Wrong callback" do
+              send(:erlang.list_to_pid(#{caller}), :wrong_config_action)
+            end
+
+            #{bad_batch}
+            raise "invalid config"
+            """)
+
+            assert {:error, error} = Loader.reload(loader)
+            assert error =~ "invalid config"
+        end
+
+        state_after_reload = EditorCase.editor_state(%{editor: editor})
+        host = state_after_reload.extension_surfaces.panel_publication
+        assert %{id: "retained"} = SemanticUIRegistry.get(host, "retained")
+        assert [^card] = projected_config_cards(PanelOffers.capture(state_after_reload))
+
+        send(editor, click)
+        assert_receive :original_config_action
+        refute_received :wrong_config_action
+
+        File.write!(config_path, "")
+        assert :ok = Loader.reload(loader)
+        assert [] = SemanticUIRegistry.all(host)
+        send(editor, click)
+        EditorCase.editor_state(%{editor: editor})
+        refute_received :original_config_action
+      end
+    end
+
     test "preserves the last good semantic batch on failed eval and replays it to a new owner" do
       alias Minga.Extension.Publication
       alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry

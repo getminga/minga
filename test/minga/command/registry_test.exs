@@ -14,6 +14,56 @@ defmodule Minga.Command.RegistryTest do
   end
 
   describe "built-in commands" do
+    test "restores only selected panel commands whose names still belong to their source", %{
+      registry: registry
+    } do
+      assert :ok = Registry.register(registry, :missing, "Missing", &Function.identity/1)
+      assert :ok = Registry.register(registry, :claimed, "Claimed", &Function.identity/1)
+
+      assert {:ok, missing, missing_id} = Registry.lookup_registered(registry, :missing)
+      assert {:ok, builtin, builtin_id} = Registry.lookup_registered(registry, :save)
+      assert {:ok, unrelated, unrelated_id} = Registry.lookup_registered(registry, :quit)
+
+      snapshot =
+        Registry.snapshot_panel_commands(registry, MapSet.new([:missing, :claimed, :save]))
+
+      assert :ok = Registry.reset(registry)
+
+      source = {:extension, :other}
+
+      assert :ok =
+               Registry.register(registry, source, :claimed, "New owner", &Function.identity/1)
+
+      assert {:ok, ^source, claimed, claimed_id} = Registry.lookup_owned(registry, :claimed)
+
+      assert :ok = Registry.finish_panel_commands(snapshot, :restore)
+      assert {:ok, ^missing, ^missing_id} = Registry.lookup_registered(registry, :missing)
+      assert {:ok, ^builtin, ^builtin_id} = Registry.lookup_registered(registry, :save)
+      assert {:ok, ^source, ^claimed, ^claimed_id} = Registry.lookup_owned(registry, :claimed)
+      assert {:ok, ^unrelated, new_id} = Registry.lookup_registered(registry, :quit)
+      assert new_id != unrelated_id
+    end
+
+    test "only the original caller can consume a captured registration", %{registry: registry} do
+      assert :ok = Registry.register(registry, :saved, "Saved", &Function.identity/1)
+      assert {:ok, saved, saved_id} = Registry.lookup_registered(registry, :saved)
+      snapshot = Registry.snapshot_panel_commands(registry, MapSet.new([:saved]))
+      assert :ok = Registry.reset(registry)
+
+      assert :ok =
+               Task.await(
+                 Task.async(fn -> Registry.finish_panel_commands(snapshot, :restore) end)
+               )
+
+      assert :error = Registry.lookup_registered(registry, :saved)
+
+      assert :ok = Registry.finish_panel_commands(snapshot, :restore)
+      assert {:ok, ^saved, ^saved_id} = Registry.lookup_registered(registry, :saved)
+      assert :ok = Registry.reset(registry)
+      assert :ok = Registry.finish_panel_commands(snapshot, :restore)
+      assert :error = Registry.lookup_registered(registry, :saved)
+    end
+
     test "each insertion gets a fresh identity without changing execution lookup", %{registry: r} do
       {:ok, builtin, builtin_id} = Registry.lookup_registered(r, :save)
       assert Registry.lookup(r, :save) == {:ok, builtin}

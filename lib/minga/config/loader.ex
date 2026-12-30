@@ -35,6 +35,7 @@ defmodule Minga.Config.Loader do
   use Agent
 
   alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Advice
   alias Minga.Config.Hooks
   alias Minga.Config.LoadFailure
@@ -114,6 +115,7 @@ defmodule Minga.Config.Loader do
 
   @typep config_source :: :config | :config_managed | :project | :gui_settings | :after
   @type semantic_ui_declarations :: %{{Publication.semantic_surface(), String.t()} => term()}
+  @typep semantic_ui_status :: :untouched | :rejected | :accepted
 
   @typep load_report :: %{
            config_path: String.t(),
@@ -452,20 +454,40 @@ defmodule Minga.Config.Loader do
     :ok
   end
 
-  @doc "Returns whether this process is collecting semantic UI declarations during config evaluation."
-  @spec collecting_semantic_ui?() :: boolean()
-  def collecting_semantic_ui?, do: is_map(Process.get(@semantic_ui_key))
+  @doc "Runs a semantic UI write in the calling config evaluation, recording a rejected declaration."
+  @spec with_semantic_ui_declarations((-> Publication.result())) ::
+          Publication.result() | :not_collecting
+  def with_semantic_ui_declarations(write) do
+    case Process.get(@semantic_ui_key) do
+      nil -> :not_collecting
+      _ -> write.() |> record_semantic_ui_result()
+    end
+  end
+
+  @spec record_semantic_ui_result(Publication.result()) :: Publication.result()
+  defp record_semantic_ui_result(:ok), do: :ok
+
+  defp record_semantic_ui_result({:error, _reason} = error) do
+    case Process.get(@semantic_ui_key) do
+      {:untouched, declarations} -> Process.put(@semantic_ui_key, {:rejected, declarations})
+      _ -> :ok
+    end
+
+    error
+  end
 
   @doc "Applies a validated semantic UI declaration change to the calling config evaluation."
   @spec stage_semantic_ui((semantic_ui_declarations() ->
-                             {:ok, semantic_ui_declarations()} | {:error, term()})) ::
+                             {:ok, semantic_ui_declarations()} | :unchanged | {:error, term()})) ::
           Publication.result()
   def stage_semantic_ui(update) do
-    with current when is_map(current) <- Process.get(@semantic_ui_key),
+    with {_status, current} <- Process.get(@semantic_ui_key),
          {:ok, declarations} <- update.(current) do
-      Process.put(@semantic_ui_key, declarations)
+      Process.put(@semantic_ui_key, {:accepted, declarations})
       :ok
     else
+      :cleanup -> :ok
+      :unchanged -> :ok
       nil -> {:error, :publication_context_unavailable}
       error -> error
     end
@@ -1129,6 +1151,8 @@ defmodule Minga.Config.Loader do
     # partially live and a reset would orphan it. Start again the extensions that did stop, so none is left stopped.
     case stop_extensions_for_reload(inputs.cleanup_callbacks) do
       {:ok, busy} ->
+        action_commands = snapshot_semantic_ui_commands(host)
+
         # Reset all registries to defaults while preserving this VM's admitted user modules.
         options_baseline = maybe_reset_options(inputs.options_server)
         Hooks.reset()
@@ -1158,9 +1182,13 @@ defmodule Minga.Config.Loader do
         config_error = publish_semantic_ui(host, new_report.semantic_ui)
 
         declarations =
-          if config_error,
-            do: report.semantic_ui,
-            else: new_report.semantic_ui || report.semantic_ui
+          if is_nil(new_report.semantic_ui) or config_error do
+            :ok = CommandRegistry.finish_panel_commands(action_commands, :restore)
+            report.semantic_ui
+          else
+            :ok = CommandRegistry.finish_panel_commands(action_commands, :discard)
+            new_report.semantic_ui
+          end
 
         new_report = record_load_failure(%{new_report | semantic_ui: declarations}, config_error)
         Agent.update(server, &%{&1 | report: new_report, inputs: inputs})
@@ -1206,6 +1234,19 @@ defmodule Minga.Config.Loader do
     end
   end
 
+  @spec snapshot_semantic_ui_commands(Publication.t() | nil) :: CommandRegistry.panel_commands()
+  defp snapshot_semantic_ui_commands(host) do
+    names =
+      for %{origin: %{source: :config}, value: entry} <- Publication.semantic_entries(host),
+          entry.surface in [:panel, :dashboard_section],
+          %{editor_action: name} <- entry.actions,
+          is_atom(name) and not is_nil(name),
+          into: MapSet.new(),
+          do: name
+
+    CommandRegistry.snapshot_panel_commands(CommandRegistry, names)
+  end
+
   # ── Private ─────────────────────────────────────────────────────────────────
 
   # The process dictionary bridges per-loader state into config DSL functions,
@@ -1241,11 +1282,13 @@ defmodule Minga.Config.Loader do
     previous_bound_commands = Process.put(:minga_config_bound_commands, MapSet.new())
     previous_retired_notes = Process.put(:minga_config_retired_notes, [])
     previous_agent_model_stage = Process.put(:minga_config_agent_model_stage, nil)
-    previous_semantic_ui = Process.put(@semantic_ui_key, %{})
+    previous_semantic_ui = Process.put(@semantic_ui_key, :cleanup)
 
     try do
       config_cleanup_error =
         cleanup_source_owned_config_contributions(keymap_server, inputs.cleanup_callbacks)
+
+      Process.put(@semantic_ui_key, {:untouched, %{}})
 
       config_path = resolve_config_path(inputs.config_home)
       config_dir = Path.dirname(config_path)
@@ -1428,8 +1471,13 @@ defmodule Minga.Config.Loader do
   end
 
   @spec verified_semantic_ui(term()) :: semantic_ui_declarations() | nil
-  defp verified_semantic_ui(nil), do: Process.get(@semantic_ui_key)
+  defp verified_semantic_ui(nil), do: accepted_semantic_ui(Process.get(@semantic_ui_key))
   defp verified_semantic_ui(_eval_failure), do: nil
+
+  @spec accepted_semantic_ui({semantic_ui_status(), semantic_ui_declarations()}) ::
+          semantic_ui_declarations() | nil
+  defp accepted_semantic_ui({:rejected, _declarations}), do: nil
+  defp accepted_semantic_ui({_status, declarations}), do: declarations
 
   # The extension notice, then each retired option in the order the config set it.
   @spec migration_notices_found() :: [String.t()]

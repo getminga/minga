@@ -131,7 +131,7 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
            {:ok, updated} <- transform.(Map.fetch!(entries, key)) do
         {:ok, if(updated, do: Map.put(entries, key, updated), else: Map.delete(entries, key))}
       else
-        {:error, :not_found} when missing == :ok -> {:ok, entries}
+        {:error, :not_found} when missing == :ok -> :unchanged
         error -> error
       end
     end)
@@ -308,9 +308,10 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   @spec with_origin(table(), source(), (destination() -> Publication.result())) ::
           Publication.result()
   defp with_origin(Publication, :config, fun) do
-    if Loader.collecting_semantic_ui?(),
-      do: fun.(:config_declarations),
-      else: with_host_origin(Publication, :config, fun)
+    case Loader.with_semantic_ui_declarations(fn -> fun.(:config_declarations) end) do
+      :not_collecting -> with_host_origin(Publication, :config, fun)
+      result -> result
+    end
   end
 
   defp with_origin(host, {:extension, _} = source, fun) do
