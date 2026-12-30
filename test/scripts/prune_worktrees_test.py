@@ -106,6 +106,28 @@ esac
         for path in [*directory.rglob("*"), directory]:
             os.utime(path, (1, 1), follow_symlinks=False)
 
+    def test_artifact_preview_leaves_invoking_checkout_eligible_for_retirement(self):
+        scripts = self.main / "scripts"
+        scripts.mkdir()
+        for name in (PRUNE.name, "prune_worktree_outputs.py", "worktree_fs.py"):
+            shutil.copy2(PRUNE.with_name(name), scripts)
+        with (self.main / ".gitignore").open("a") as ignored:
+            ignored.write("__pycache__/\n")
+        self.git(self.main, "add", "scripts", ".gitignore")
+        self.git(self.main, "commit", "-m", "install public cleanup scripts")
+        self.git(self.main, "update-ref", "refs/remotes/origin/main", "HEAD")
+        tree = self.add_tree("preview")
+        env = {key: value for key, value in self.env.items() if not key.startswith("PYTHON")}
+        preview = subprocess.check_output([tree / "scripts" / PRUNE.name, "--artifacts"],
+                                          cwd=tree, env=env, text=True, timeout=10)
+        self.assertIn("Dry run:", preview)
+        self.assertEqual(self.git(tree, "status", "--porcelain", "--ignored", "--untracked-files=all"), "")
+
+        retired = subprocess.check_output([scripts / PRUNE.name, "--integrated", "0", "--yes"],
+                                          cwd=self.main, env=env, text=True, timeout=10)
+        self.assertIn("removed preview:", retired)
+        self.assertFalse(tree.exists())
+
     def test_offline_cleanup_of_fuzz_lean_and_exact_mathlib_build(self):
         self.gh.unlink()
         package = self.mathlib(self.tree)

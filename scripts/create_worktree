@@ -130,7 +130,7 @@ prune_script="$script_dir/prune_worktrees"
 cache_seeding=1
 
 measure_free_space() {
-  free_kib=$(python3 -c '
+  free_kib=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import os, sys
 try:
     space = os.statvfs(sys.argv[1])
@@ -243,7 +243,7 @@ clone_tree() {
   if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$helper" ]]; then
     echo "Clone-only cache helper unavailable; leaving caches cold." >&2
     cache_seeding=0
-  elif python3 "$helper" "$source" "$worktree_path" "$rel" "$@"; then
+  elif PYTHONDONTWRITEBYTECODE=1 python3 "$helper" "$source" "$worktree_path" "$rel" "$@"; then
     echo "Cloned $rel/"
   fi
 }

@@ -84,7 +84,7 @@ if [[ $mode == artifacts ]]; then
   set -- artifacts "$stale_days"
   if [[ $dry_run == 0 ]]; then set -- "$@" --yes; fi
   if [[ $quiet == 1 ]]; then set -- "$@" --quiet; fi
-  exec python3 "$helper" "$@"
+  PYTHONDONTWRITEBYTECODE=1 exec python3 "$helper" "$@"
 fi
 
 if ! command -v gh >/dev/null 2>&1; then
@@ -253,7 +253,7 @@ quarantine_dirty_worktree() {
     return 1
   fi
   recovery=$(mktemp -d "$common_dir/minga-prune-recovery.XXXXXX") || return 1
-  if ! python3 - "$path" "$git_dir" "$recovery" <<'PY'
+  if ! PYTHONDONTWRITEBYTECODE=1 python3 - "$path" "$git_dir" "$recovery" <<'PY'
 from contextlib import ExitStack
 import os
 import stat
@@ -352,7 +352,7 @@ fail_check() {
 
 integrated_check() {
   local explanation result
-  if explanation=$(python3 "$helper" "$1" "$stale_days" "$path" "$branch" "$head" "$current_dir"); then
+  if explanation=$(PYTHONDONTWRITEBYTECODE=1 python3 "$helper" "$1" "$stale_days" "$path" "$branch" "$head" "$current_dir"); then
     return 0
   else
     result=$?
