@@ -286,7 +286,7 @@ defmodule MingaEditor.Renderer do
   @spec prepare_submission(state(), non_neg_integer()) :: {state(), Submission.t()}
   defp prepare_submission(state, revision) do
     state = MingaEditor.refresh_gui_leader_menu(state)
-    now_ms = System.os_time(:millisecond)
+    now_ms = frame_time_ms(state.render)
     state = SessionsSidebarWorkflow.rebind_if_catalog_stale(state, now: now_ms)
     intent = Intent.from_editor_state(state, revision, now_ms)
 
@@ -299,6 +299,10 @@ defmodule MingaEditor.Renderer do
 
     {%{state | render: render}, submission}
   end
+
+  @spec frame_time_ms(RenderState.t()) :: integer()
+  defp frame_time_ms(%RenderState{clock_ms: nil}), do: System.os_time(:millisecond)
+  defp frame_time_ms(%RenderState{clock_ms: clock}), do: clock.()
 
   @spec ensure_synchronous_renderer(state()) :: {state(), pid()}
   defp ensure_synchronous_renderer(%EditorState{render: %{renderer: renderer}} = state)

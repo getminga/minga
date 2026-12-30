@@ -3683,9 +3683,13 @@ defmodule MingaEditor.ProjectHomeTest do
          %{root: root} do
       second_project = Path.join(Minga.Test.TempDir.create!(), "removable-proj")
       File.mkdir_p!(second_project)
+      options = home_options(persist_known_projects: false, persist_recent_files: false)
 
       project_server =
-        start_supervised!({Minga.Project, name: nil, subscribe: false, command_frecency: %{}})
+        start_supervised!(
+          {Minga.Project,
+           name: nil, subscribe: false, command_frecency: %{}, options_server: options}
+        )
 
       Minga.Project.add(project_server, root)
       Minga.Project.add(project_server, second_project)

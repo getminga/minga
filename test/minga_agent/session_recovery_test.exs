@@ -1,6 +1,7 @@
 defmodule MingaAgent.SessionRecoveryTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Config.Options
   alias Minga.Extension.CodeLease
   alias Minga.Test.Call
   alias Minga.Test.StubProvider
@@ -56,12 +57,18 @@ defmodule MingaAgent.SessionRecoveryTest do
       |> Keyword.merge(skip_api_key_env: true)
       |> Keyword.put_new(:model_resolver_opts, recovery_model_opts())
       |> Keyword.put_new(:credential_opts, env: %{"ANTHROPIC_API_KEY" => "fixture-anthropic-key"})
+      |> Keyword.put_new(:config, %AgentConfig{})
       |> Keyword.put_new(:tool_allowlist, [])
 
     {:ok, session} =
       Session.start_link(
         opts
         |> Keyword.put(:provider_opts, provider_opts)
+        |> Keyword.put_new_lazy(:options_server, fn ->
+          events = :"recovery_events_#{System.unique_integer([:positive])}"
+          start_supervised!({Minga.Events, name: events}, id: events)
+          start_supervised!({Options, name: nil, events_registry: events}, id: make_ref())
+        end)
         |> Keyword.put(:credentials_configured_fn, credentials_configured_fn)
         |> Keyword.put(:credentials_snapshot_fn, credentials_snapshot_fn)
       )

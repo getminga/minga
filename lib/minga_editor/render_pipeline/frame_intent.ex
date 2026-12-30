@@ -130,6 +130,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           optional(:review_index) => %{String.t() => store_version()}
         }
 
+  @typedoc "Reads one version from the editor's auxiliary render stores without blocking."
+  @type auxiliary_version_reader :: (atom() -> store_version())
+
   @type t :: %__MODULE__{
           port_manager: GenServer.server() | nil,
           theme: term(),
@@ -532,18 +535,26 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   defp edit_timeline_generation(_conv), do: 0
 
   @spec capture_store_versions(EditorState.t()) :: store_versions()
-  defp capture_store_versions(%EditorState{} = state) do
+  defp capture_store_versions(%EditorState{render: render} = state) do
+    reader = render.read_auxiliary_version
+
     %{
-      diagnostics: Diagnostics.version(),
-      extension_badges: ExtensionBadge.version(),
-      extension_installs: BackgroundInstall.version(),
-      git_tracker: GitTracker.version(),
-      model_catalog: ModelCatalog.version(),
-      session_catalog: SessionCatalog.version(),
-      tool_manager: ToolManager.version(),
+      diagnostics: Diagnostics.version(render.diagnostics_store),
+      extension_badges: store_version(reader, :extension_badges, &ExtensionBadge.version/0),
+      extension_installs:
+        store_version(reader, :extension_installs, &BackgroundInstall.version/0),
+      git_tracker: store_version(reader, :git_tracker, &GitTracker.version/0),
+      model_catalog: store_version(reader, :model_catalog, &ModelCatalog.version/0),
+      session_catalog: store_version(reader, :session_catalog, &SessionCatalog.version/0),
+      tool_manager: store_version(reader, :tool_manager, &ToolManager.version/0),
       review_index: review_index_versions(state)
     }
   end
+
+  @spec store_version(auxiliary_version_reader() | nil, atom(), (-> store_version())) ::
+          store_version()
+  defp store_version(nil, _key, read), do: read.()
+  defp store_version(reader, key, _default), do: reader.(key)
 
   @spec review_index_versions(EditorState.t()) :: %{String.t() => store_version()}
   defp review_index_versions(%EditorState{} = state) do

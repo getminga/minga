@@ -1232,6 +1232,7 @@ defmodule MingaEditor.Renderer.ServerTest do
           start_ack_renderer(self(), pipeline: &RenderPipeline.run/1, ack_timeout_ms: 60_000)
 
         editor = build_editor_state(:tui, renderer)
+        diagnostics = editor.render.diagnostics_store
         port = editor.frontend.port_manager
         name = "unopened.ex"
         path = Path.join(root, name)
@@ -1252,11 +1253,12 @@ defmodule MingaEditor.Renderer.ServerTest do
           message: "original warning"
         }
 
-        source = {:terminal_tree_test, self()}
-        on_exit(fn -> Diagnostics.clear(source, uri) end)
-        :ok = Diagnostics.publish(source, uri, [diagnostic])
+        source = :terminal_tree_test
+        :ok = Diagnostics.publish(diagnostics, source, uri, [diagnostic])
 
         intent = Intent.from_editor_state(state, 611)
+        assert intent.frame.store_versions.diagnostics == Diagnostics.version(diagnostics)
+
         first = HeadlessPort.prepare_await(port)
         RendererServer.cast_snapshot(renderer, Submission.full(intent), 1)
         assert {:ok, _screen} = HeadlessPort.collect_frame(first)
@@ -1264,10 +1266,13 @@ defmodule MingaEditor.Renderer.ServerTest do
 
         case change do
           :clear ->
-            :ok = Diagnostics.clear(source, uri)
+            :ok = Diagnostics.clear(diagnostics, source, uri)
 
           :same_counts ->
-            :ok = Diagnostics.publish(source, uri, [%{diagnostic | message: "updated detail"}])
+            :ok =
+              Diagnostics.publish(diagnostics, source, uri, [
+                %{diagnostic | message: "updated detail"}
+              ])
 
           :unchanged ->
             :ok
@@ -1275,7 +1280,9 @@ defmodule MingaEditor.Renderer.ServerTest do
 
         unblocks? = change in [:clear, :same_counts]
         next = if unblocks?, do: HeadlessPort.prepare_await(port)
+
         next_intent = Intent.from_editor_state(state, 612)
+        assert next_intent.frame.store_versions.diagnostics == Diagnostics.version(diagnostics)
         RendererServer.cast_snapshot(renderer, Submission.full(next_intent), 2)
 
         RendererServer.frame_status(
@@ -3699,6 +3706,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     editor = %{
       state
       | frontend: %{state.frontend | port_manager: manager},
+        render: %{state.render | clock_ms: fn -> 60_000 end},
         session: MingaEditor.State.Session.complete_startup(state.session, state.session)
     }
 
@@ -4031,8 +4039,22 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp build_editor_state(backend, renderer_pid, content \\ "test") do
+    events = unique_process_name(:renderer_editor_events)
+    start_supervised!({Minga.Events, name: events}, id: events)
+
+    diagnostics =
+      start_supervised!({Diagnostics, name: nil, events_registry: events}, id: make_ref())
+
+    options =
+      start_supervised!({Minga.Config.Options, name: nil, events_registry: events},
+        id: make_ref()
+      )
+
     buf =
-      start_supervised!(Supervisor.child_spec({Minga.Buffer, content: content}, id: make_ref()))
+      start_supervised!(
+        {Minga.Buffer, content: content, options_server: options, events_registry: events},
+        id: make_ref()
+      )
 
     workspace = %MingaEditor.Session.State{
       buffers: %MingaEditor.State.Buffers{
@@ -4058,7 +4080,12 @@ defmodule MingaEditor.Renderer.ServerTest do
     %MingaEditor.State{
       frontend: %MingaEditor.State.Frontend{backend: backend, port_manager: port},
       workspace: workspace,
-      render: %MingaEditor.State.Render{renderer: renderer_pid},
+      interaction: MingaEditor.State.Interaction.new(options_server: options),
+      render: %MingaEditor.State.Render{
+        renderer: renderer_pid,
+        diagnostics_store: diagnostics,
+        read_auxiliary_version: fn _store -> nil end
+      },
       lsp: MingaEditor.State.LSP.new(sync_server: self()),
       parser: MingaEditor.State.Parser.new(__MODULE__.Parser),
       shell_runtime:
