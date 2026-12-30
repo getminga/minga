@@ -2864,8 +2864,8 @@ fn child() {
     assert!(
         sent_actions
             .borrow()
-            .contains(&GuiAction::OnboardingRetryFailed),
-        "Retry failed button emits 0xAF"
+            .contains(&surface_action(b"retry_failed", 0)),
+        "Retry failed button emits the checked onboarding action"
     );
     assert!(
         !find_button_by_label(&root, "Open Home").is_visible(),
@@ -3479,7 +3479,7 @@ fn child() {
     assert!(retry_step4_btn.is_visible());
     sent_actions.borrow_mut().clear();
     retry_step4_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+    wait_for_action(&sent_actions, &surface_action(b"retry_failed", 0));
 
     let continue_home_btn = find_button_by_label(&root, "Continue to Home");
     assert!(continue_home_btn.is_visible());
@@ -3497,7 +3497,7 @@ fn child() {
     }
     sent_actions.borrow_mut().clear();
     continue_home_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
 
     // ── Step 5: Extras & live ON FINISH checklist (#6180) ──────────────────
     let base_extensions = vec![
@@ -4066,7 +4066,7 @@ fn child() {
     assert!(widget_tree_visible(retry_step5_btn.upcast_ref()));
     sent_actions.borrow_mut().clear();
     retry_step5_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+    wait_for_action(&sent_actions, &surface_action(b"retry_failed", 0));
 
     // Failed state with `can_continue_to_home == 1` shows BOTH `Retry failed` and `Continue to Home`.
     let finish_failed_with_home = OnboardingFinishResult {
@@ -4093,7 +4093,7 @@ fn child() {
         "minga-onboarding-btn-secondary",
         "Retry failed",
     );
-    // Unfocused Return / KP_Enter follows the footer Home action (0xB0) on partial failure.
+    // Unfocused Return / KP_Enter follows the footer Home action on partial failure.
     root.grab_focus();
     flush_events();
     sent_actions.borrow_mut().clear();
@@ -4101,15 +4101,15 @@ fn child() {
         surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
         Some(glib::Propagation::Stop)
     );
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
     sent_actions.borrow_mut().clear();
     assert_eq!(
         surface.route_key_press(gdk::Key::KP_Enter, gdk::ModifierType::empty()),
         Some(glib::Propagation::Stop)
     );
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
 
-    // Focused Retry failed button still activates Retry (0xAF).
+    // A focused Retry failed button still activates Retry instead.
     retry_partial_btn.grab_focus();
     flush_events();
     assert_eq!(
@@ -4118,7 +4118,7 @@ fn child() {
     );
     sent_actions.borrow_mut().clear();
     assert!(retry_partial_btn.activate());
-    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+    wait_for_action(&sent_actions, &surface_action(b"retry_failed", 0));
 
     let continue_step5_btn = find_visible_button_by_class_and_text(
         &root,
@@ -4132,7 +4132,7 @@ fn child() {
     }
     sent_actions.borrow_mut().clear();
     continue_step5_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
 
     // Completed state with `restart_required` (`SavedForNextLaunch`) shows BEAM status text,
     // `restart_summary` banner, and `Open Home`.
@@ -4189,7 +4189,7 @@ fn child() {
     assert!(widget_tree_visible(open_home_btn.upcast_ref()));
     sent_actions.borrow_mut().clear();
     open_home_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
 
     // Completed state with `after.exs` config override renders BOTH status_text and recovery_text.
     let mut extras_override = extras_installable;

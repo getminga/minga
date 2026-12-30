@@ -446,12 +446,21 @@ pub fn set_available_fonts_action(families: &[String]) -> GuiAction {
     onboarding_surface_action_payload(b"set_available_fonts", encode_available_fonts(families))
 }
 
-/// Outbound `0xA3`: toggle a curated official AI plugin.
+/// Set the desired selection of the offered AI plugin by its catalog ID.
 pub fn toggle_ai_plugin_action(plugin_id: impl Into<Vec<u8>>, selected: bool) -> GuiAction {
-    GuiAction::OnboardingToggleAiPlugin {
-        plugin_id: plugin_id.into(),
-        selected,
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_ONBOARDING,
+        offer: SINGLETON_OFFER,
+        action_id: b"set_ai_plugin_selected".to_vec(),
+        row_id: u64::from(selected),
+        aux_id: 0,
+        payload: plugin_id.into(),
     }
+}
+
+/// Set or clear the offered Apple Intelligence default.
+pub fn set_apple_intelligence_action(selected: bool) -> GuiAction {
+    onboarding_surface_action(b"set_apple_intelligence", u64::from(selected))
 }
 
 /// Outbound `0xA5`: start or retry a fresh ChatGPT OAuth browser sign-in flow.
@@ -487,9 +496,9 @@ pub fn api_key_delete_action(provider_id: impl Into<Vec<u8>>) -> GuiAction {
     }
 }
 
-/// Outbound `0xAA`: expand or collapse the company gateway card.
+/// Expand or collapse the company gateway card without writing a credential.
 pub fn gateway_toggle_action(expanded: bool) -> GuiAction {
-    GuiAction::OnboardingGatewayToggle { expanded }
+    onboarding_surface_action(b"set_gateway_expanded", u64::from(expanded))
 }
 
 /// Outbound `0xAB` (kind 0): set the draft gateway name.
@@ -556,14 +565,14 @@ pub fn ai_input_focus_action(focused: bool) -> GuiAction {
     GuiAction::OnboardingAiInputFocus { focused }
 }
 
-/// Outbound `0xAF`: retry a failed Finish (re-running only Apply when config was already saved).
+/// Retry a failed Finish (re-running only Apply when config was already saved).
 pub fn retry_failed_action() -> GuiAction {
-    GuiAction::OnboardingRetryFailed
+    onboarding_surface_action(b"retry_failed", 0)
 }
 
-/// Outbound `0xB0`: close onboarding to Home once Finish permits it.
+/// Close onboarding to Home once Finish permits it.
 pub fn open_home_action() -> GuiAction {
-    GuiAction::OnboardingOpenHome
+    onboarding_surface_action(b"open_home", 0)
 }
 
 /// Outbound `surface_action`: set local MCP server mode (`0` = Off, `1` = Read-only, `2` = Sessions).
@@ -4216,7 +4225,7 @@ impl OnboardingInner {
             }
         });
 
-        // Finish recovery buttons (0xAF / 0xB0)
+        // Finish recovery buttons
         let weak = Rc::downgrade(self);
         self.finish_retry_btn.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
@@ -7199,11 +7208,7 @@ impl OnboardingInner {
             let weak = Rc::downgrade(self);
             btn.connect_clicked(move |_| {
                 if let Some(inner) = weak.upgrade() {
-                    inner
-                        .sink
-                        .action(GuiAction::OnboardingSetAppleIntelligence {
-                            selected: !selected,
-                        });
+                    inner.sink.action(set_apple_intelligence_action(!selected));
                 }
             });
             card.append(&btn);
@@ -8636,9 +8641,6 @@ mod tests {
 
     #[test]
     fn finish_recovery_actions_and_home_labels() {
-        assert_eq!(retry_failed_action(), GuiAction::OnboardingRetryFailed);
-        assert_eq!(open_home_action(), GuiAction::OnboardingOpenHome);
-
         let mut finish = OnboardingFinishResult::default();
         assert_eq!(finish_home_label(&finish), None);
 
@@ -8665,21 +8667,25 @@ mod tests {
 
         payload.finish.phase = OnboardingFinishPhase::Failed;
         payload.finish.can_retry = 1;
-        assert_eq!(primary_action(&payload), GuiAction::OnboardingRetryFailed);
+        assert_eq!(primary_action(&payload), retry_failed_action());
 
         payload.finish.phase = OnboardingFinishPhase::Completed;
         payload.finish.can_retry = 0;
         payload.finish.can_open_home = 1;
-        assert_eq!(primary_action(&payload), GuiAction::OnboardingOpenHome);
+        assert_eq!(primary_action(&payload), open_home_action());
     }
 
     #[test]
     fn step3_outbound_actions_and_guards() {
         assert_eq!(
             toggle_ai_plugin_action("claude_bridge", true),
-            GuiAction::OnboardingToggleAiPlugin {
-                plugin_id: b"claude_bridge".to_vec(),
-                selected: true,
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_ai_plugin_selected".to_vec(),
+                row_id: 1,
+                aux_id: 0,
+                payload: b"claude_bridge".to_vec(),
             }
         );
         assert_eq!(oauth_start_action(), GuiAction::OnboardingOauthStart);
@@ -8700,7 +8706,12 @@ mod tests {
         );
         assert_eq!(
             gateway_toggle_action(true),
-            GuiAction::OnboardingGatewayToggle { expanded: true }
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_gateway_expanded".to_vec(),
+                row_id: 1,
+            }
         );
         assert_eq!(
             gateway_discard_draft_action(),

@@ -869,13 +869,6 @@ pub enum GuiAction {
     EmptyStateActivate {
         item_id: Vec<u8>,
     },
-    OnboardingToggleAiPlugin {
-        plugin_id: Vec<u8>,
-        selected: bool,
-    },
-    OnboardingSetAppleIntelligence {
-        selected: bool,
-    },
     OnboardingOauthStart,
     OnboardingOauthCancel,
     OnboardingOauthSignOut,
@@ -886,17 +879,12 @@ pub enum GuiAction {
     OnboardingApiKeyDelete {
         provider_id: Vec<u8>,
     },
-    OnboardingGatewayToggle {
-        expanded: bool,
-    },
     OnboardingGatewayUpdate(OnboardingGatewayUpdate),
     OnboardingGatewayVerify,
     OnboardingGatewayDiscardDraft,
     OnboardingAiInputFocus {
         focused: bool,
     },
-    OnboardingRetryFailed,
-    OnboardingOpenHome,
     ChatScrolledAwayFromBottom,
     ChatReturnedToBottom,
     ChatVisibleAnchor {
@@ -1115,26 +1103,17 @@ impl GuiAction {
             GuiAction::ExtensionAction { .. } => op::GUI_ACTION_EXTENSION_ACTION,
             GuiAction::SystemWillUnmount { .. } => op::GUI_ACTION_SYSTEM_WILL_UNMOUNT,
             GuiAction::EmptyStateActivate { .. } => op::GUI_ACTION_EMPTY_STATE_ACTIVATE,
-            GuiAction::OnboardingToggleAiPlugin { .. } => {
-                op::GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN
-            }
-            GuiAction::OnboardingSetAppleIntelligence { .. } => {
-                op::GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE
-            }
             GuiAction::OnboardingOauthStart => op::GUI_ACTION_ONBOARDING_OAUTH_START,
             GuiAction::OnboardingOauthCancel => op::GUI_ACTION_ONBOARDING_OAUTH_CANCEL,
             GuiAction::OnboardingOauthSignOut => op::GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT,
             GuiAction::OnboardingApiKeySave { .. } => op::GUI_ACTION_ONBOARDING_API_KEY_SAVE,
             GuiAction::OnboardingApiKeyDelete { .. } => op::GUI_ACTION_ONBOARDING_API_KEY_DELETE,
-            GuiAction::OnboardingGatewayToggle { .. } => op::GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE,
             GuiAction::OnboardingGatewayUpdate(_) => op::GUI_ACTION_ONBOARDING_GATEWAY_UPDATE,
             GuiAction::OnboardingGatewayVerify => op::GUI_ACTION_ONBOARDING_GATEWAY_VERIFY,
             GuiAction::OnboardingGatewayDiscardDraft => {
                 op::GUI_ACTION_ONBOARDING_GATEWAY_DISCARD_DRAFT
             }
             GuiAction::OnboardingAiInputFocus { .. } => op::GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS,
-            GuiAction::OnboardingRetryFailed => op::GUI_ACTION_ONBOARDING_RETRY_FAILED,
-            GuiAction::OnboardingOpenHome => op::GUI_ACTION_ONBOARDING_OPEN_HOME,
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
             GuiAction::ChatReturnedToBottom => op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM,
             GuiAction::ChatVisibleAnchor { .. } => op::GUI_ACTION_CHAT_VISIBLE_ANCHOR,
@@ -1301,21 +1280,11 @@ impl GuiAction {
             }
             GuiAction::SystemWillUnmount { path } => check!(write_string16(out, path)),
             GuiAction::EmptyStateActivate { item_id } => check!(write_string8(out, item_id)),
-            GuiAction::OnboardingToggleAiPlugin {
-                plugin_id,
-                selected,
-            } => {
-                check!(write_string8(out, plugin_id));
-                push_flag(out, *selected);
-            }
-            GuiAction::OnboardingSetAppleIntelligence { selected } => push_flag(out, *selected),
             GuiAction::OnboardingOauthStart
             | GuiAction::OnboardingOauthCancel
             | GuiAction::OnboardingOauthSignOut
             | GuiAction::OnboardingGatewayVerify
-            | GuiAction::OnboardingGatewayDiscardDraft
-            | GuiAction::OnboardingRetryFailed
-            | GuiAction::OnboardingOpenHome => {}
+            | GuiAction::OnboardingGatewayDiscardDraft => {}
             GuiAction::OnboardingApiKeySave {
                 provider_id,
                 api_key,
@@ -1326,7 +1295,6 @@ impl GuiAction {
             GuiAction::OnboardingApiKeyDelete { provider_id } => {
                 check!(write_string8(out, provider_id));
             }
-            GuiAction::OnboardingGatewayToggle { expanded } => push_flag(out, *expanded),
             GuiAction::OnboardingGatewayUpdate(update) => check!(update.encode(out)),
             GuiAction::OnboardingAiInputFocus { focused } => push_flag(out, *focused),
             GuiAction::PickerQueryChanged {

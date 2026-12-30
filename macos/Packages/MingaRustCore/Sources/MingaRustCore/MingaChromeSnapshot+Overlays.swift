@@ -6,7 +6,7 @@ import Foundation
 // Each accessor copies one surface out of the snapshot into Swift values, reading its rows through the core's indexed child accessors. Each `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again (even unchanged); the shell applies a surface only when it does not. `nil` stands for the empty chrome before any frame.
 
 extension MingaChromeSnapshot {
-    /// The open which-key panel, or `nil` while it is hidden. The BEAM sends it as `gui_which_key_panel` and `gui_which_key`; the panel, which carries each entry's icon, wins.
+    /// The open `gui_which_key_panel`, or `nil` while it is hidden.
     public var whichKey: MingaWhichKeyPanel? {
         var raw = CMingaMacosCore.MingaWhichKey()
         guard minga_chrome_snapshot_which_key(handle, &raw) else { return nil }
@@ -230,7 +230,7 @@ public struct MingaWhichKeyHint: Sendable, Equatable {
     public let label: String
 }
 
-/// One which-key row. `kind` is 0 for a command and 1 for a group; `icon` is empty when only `gui_which_key` was sent.
+/// One which-key row. `kind` is 0 for a command and 1 for a group; `icon` is the semantic icon name, or empty.
 public struct MingaWhichKeyEntry: Sendable, Equatable {
     public let kind: UInt8
     public let key: String

@@ -4047,11 +4047,11 @@ defmodule Minga.Test.Storyboard.Session do
 
         :prompt when codepoint == 13 and mods == 0 ->
           # Desktop frontends consume unfocused Return on a partial Extras failure.
-          # Activating the separate Retry button sends :onboarding_retry_failed.
+          # The separate Retry button sends "retry_failed" instead.
           case state.shell_runtime.state.modal do
             {:onboarding, %{active_step: :extras, finish: %{phase: :failed} = finish}}
             when finish.can_continue_to_home? or finish.can_open_home? ->
-              :onboarding_open_home
+              {:surface_action, 194, 1, "open_home", 0}
 
             _other ->
               nil

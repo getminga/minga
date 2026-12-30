@@ -16,6 +16,8 @@ defmodule MingaEditor.ProjectHomeTest do
   alias MingaAgent.Session
   alias MingaEditor.CommandStateHelpers
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.EmptyState, as: HomeInput
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State, as: SessionState
@@ -144,6 +146,23 @@ defmodule MingaEditor.ProjectHomeTest do
   defp decoded_input(state, event) do
     {:noreply, next} = MingaEditor.handle_info({:minga_input, event}, state)
     next
+  end
+
+  defp home_click(item_id) do
+    action = "activate_item"
+
+    {:ok, event} =
+      Protocol.decode_event(
+        <<0x07, 0x8A, 192, 1::64, byte_size(action), action::binary, 0::64, 0::64,
+          byte_size(item_id)::16, item_id::binary>>
+      )
+
+    event
+  end
+
+  defp dispatch_home_click(state, item_id) do
+    {:gui_action, click} = home_click(item_id)
+    GuiActionHandler.dispatch(state, click)
   end
 
   defp decoded_keys(state, keys) do
@@ -1158,7 +1177,7 @@ defmodule MingaEditor.ProjectHomeTest do
           recent_chats: [%{id: "chat", label: "Recent chat", live_state: :done, group: :earlier}]
         ]
       )
-      |> decoded_input({:gui_action, {:empty_state_activate, "action-agent_session_history"}})
+      |> decoded_input(home_click("action-agent_session_history"))
 
     assert_session_picker(state)
   end
@@ -1227,6 +1246,7 @@ defmodule MingaEditor.ProjectHomeTest do
     after_return = after_up |> focus_home(trimmed_chat_id) |> decoded_keys([13])
     assert HomeInput.showing_home?(after_return)
     assert after_return.workspace.launchpad.focused_id == trimmed_chat_id
+    assert dispatch_home_click(after_up, trimmed_chat_id) == after_up
   end
 
   @tag :no_project_fixture
@@ -1652,7 +1672,10 @@ defmodule MingaEditor.ProjectHomeTest do
             focus_home_row(editor, task_id)
             send_keys_sync(editor, "<CR>")
           end,
-          fn -> send_gui_action_sync(editor, {:empty_state_activate, task_id}) end
+          fn ->
+            {:gui_action, action} = home_click(task_id)
+            send_gui_action_sync(editor, action)
+          end
         ] do
       activate.()
       refute showing_home?(editor)
@@ -1671,6 +1694,9 @@ defmodule MingaEditor.ProjectHomeTest do
     registry = __MODULE__.GitStatusCommands
     start_supervised!({Registry, name: registry})
     state = home_state(command_registry: registry, options_server: home_options())
+
+    assert dispatch_home_click(state, "action-git_status_toggle") == state
+    refute_received :project_home_git_status_toggle_ran
 
     refute "action-git_status_toggle" in Launchpad.item_ids(
              Launchpad.put_git_status_available(
@@ -1702,8 +1728,9 @@ defmodule MingaEditor.ProjectHomeTest do
              []
            )
 
-    decoded_input(state, {:gui_action, {:empty_state_activate, "action-git_status_toggle"}})
+    decoded_input(state, home_click("action-git_status_toggle"))
     assert_received :project_home_git_status_toggle_ran
+    refute_received :project_home_git_status_toggle_ran
   end
 
   test "opening a task from a symlinked project's home preserves its source project identity",
@@ -1721,7 +1748,7 @@ defmodule MingaEditor.ProjectHomeTest do
     assert {:ok, %{session: ^session, project_root: ^project_root}} =
              Conversations.fetch(state, state.last_conversation)
 
-    send(editor.editor, {:minga_input, {:gui_action, {:empty_state_activate, task_id}}})
+    send(editor.editor, {:minga_input, home_click(task_id)})
 
     state = editor_state(editor)
     refute showing_home?(editor)
@@ -1733,33 +1760,16 @@ defmodule MingaEditor.ProjectHomeTest do
     assert [%{id: ^task_id, label: "Add tests"}] = home_task_rows(editor_state(editor))
   end
 
-  test "the home's New task opens the New task prompt, and a task started there keeps the home in front",
-       ctx do
-    editor = open_home(ctx)
+  @tag :no_project_fixture
+  test "Home clicks cannot dispatch a known command not offered by this Home" do
+    state = home_state()
+    id = "action-agent_new_task"
+    assert dispatch_home_click(state, id) == state
 
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-agent_new_task"}}}
-    )
+    assert {:ok, {:gui_action, legacy}} =
+             Protocol.decode_event(<<0x07, 0x5B, byte_size(id), id::binary>>)
 
-    assert {:prompt, %{prompt_ui: %{handler: MingaEditor.UI.Prompt.NewTask}}} =
-             editor_state(editor).shell_runtime.state.modal
-
-    # Esc cancels the prompt and leaves the home where it was.
-    send_keys_sync(editor, "<Esc>")
-    assert showing_home?(editor)
-
-    # A started task works in a background workspace, so the home stays in front.
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-agent_new_task"}}}
-    )
-
-    send_keys_sync(editor, "Add tests")
-    submit_new_task(editor)
-
-    assert showing_home?(editor)
-    assert editor_state(editor).workspace.keymap_scope == :editor
+    assert GuiActionHandler.dispatch(state, legacy) == state
   end
 
   test "a first message admitted while the model counts is named by its session, on the home and in the drawer",

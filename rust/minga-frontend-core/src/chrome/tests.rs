@@ -48,7 +48,6 @@ use minga_wire::hand::gui_status_bar::{
     GuiStatusBar, MODELINE_FORMAT_4, Modeline, ModelineSegment, NeedsYou, ReviewConflict,
 };
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
-use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
 use minga_wire::hand::presentation_operation::{Postcondition, PresentationOperation};
 use minga_wire::hand::register_font::RegisterFont;
@@ -516,7 +515,6 @@ fn a_keyframe_clears_retained_chrome_but_keeps_the_settings() {
                     ..GuiFocusOwner::default()
                 }),
                 Command::GuiLineSpacing(GuiLineSpacing { spacing_x100: 120 }),
-                Command::GuiWhichKey(GuiWhichKey::Hidden),
             ],
         ),
     )
@@ -584,7 +582,10 @@ fn a_frames_effects_run_after_it_and_surfaces_follow_what_the_beam_says_is_open(
                 Command::SetTitle(SetTitle {
                     title: b"draft.txt - Minga".to_vec(),
                 }),
-                Command::GuiWhichKey(GuiWhichKey::Visible(Default::default())),
+                Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                    visible: 1,
+                    ..Default::default()
+                }),
             ],
         ),
     )
@@ -682,13 +683,9 @@ fn an_authorship_retain_that_does_not_match_refuses_the_frame_and_changes_nothin
 }
 
 #[test]
-fn which_key_and_minibuffer_payloads_retain_across_deltas_and_clear_on_hidden_or_keyframe() {
+fn minibuffer_payload_retains_across_deltas_and_clears_on_hide_or_keyframe() {
     let mut model = Model::new();
     let mut chrome = Chrome::default();
-    let wk = WhichKeyPanel {
-        path: b"SPC".to_vec(),
-        ..WhichKeyPanel::default()
-    };
     let mb = MinibufferPanel {
         mode: MinibufferMode::Command,
         cursor_pos: 1,
@@ -703,34 +700,23 @@ fn which_key_and_minibuffer_payloads_retain_across_deltas_and_clear_on_hidden_or
             1,
             vec![
                 resident_window(1),
-                Command::GuiWhichKey(GuiWhichKey::Visible(wk.clone())),
                 Command::GuiMinibuffer(GuiMinibuffer::Visible(mb.clone())),
             ],
         ),
     )
     .unwrap();
-    assert_eq!(chrome.which_key(), Some(&wk));
     assert_eq!(chrome.minibuffer(), Some(&mb));
 
-    // A delta frame with no which-key or minibuffer commands retains both.
+    // A delta frame with no minibuffer command retains it.
     publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
-    assert_eq!(chrome.which_key(), Some(&wk));
     assert_eq!(chrome.minibuffer(), Some(&mb));
 
-    // Hidden clears them.
     publish(
         &mut model,
         &mut chrome,
-        &delta(
-            3,
-            vec![
-                Command::GuiWhichKey(GuiWhichKey::Hidden),
-                Command::GuiMinibuffer(GuiMinibuffer::Hidden),
-            ],
-        ),
+        &delta(3, vec![Command::GuiMinibuffer(GuiMinibuffer::Hidden)]),
     )
     .unwrap();
-    assert_eq!(chrome.which_key(), None);
     assert_eq!(chrome.minibuffer(), None);
 
     // A keyframe starts from empty chrome.
@@ -825,6 +811,55 @@ fn gui_which_key_panel_stores_retains_and_clears_on_hidden_or_keyframe() {
     .unwrap();
     assert!(!chrome.is_open(SurfaceKind::WhichKey));
     assert_eq!(chrome.which_key_panel(), None);
+}
+
+#[test]
+fn which_key_icons_count_against_the_staging_budget() {
+    let update = delta(
+        2,
+        vec![Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+            visible: 1,
+            path: b"SPC".to_vec(),
+            entries: vec![WhichKeyPanelEntry {
+                key: b"a".to_vec(),
+                label: b"Agent".to_vec(),
+                icon: b"agent".to_vec(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })],
+    );
+    let stage_panel = |staging_bytes| {
+        let mut model = Model::new();
+        let mut chrome = Chrome::default();
+        publish(
+            &mut model,
+            &mut chrome,
+            &keyframe(1, vec![resident_window(1)]),
+        )
+        .unwrap();
+        stage_with_limits(
+            &mut model,
+            &chrome,
+            &update,
+            super::FrameLimits {
+                staging_bytes,
+                ..super::FrameLimits::DEFAULT
+            },
+        )
+    };
+    assert_eq!(
+        stage_panel(13).err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+    let staged = stage_panel(14).unwrap();
+    assert_eq!(
+        staged.chrome.which_key_panel().unwrap().entries[0].icon,
+        b"agent"
+    );
 }
 
 #[test]

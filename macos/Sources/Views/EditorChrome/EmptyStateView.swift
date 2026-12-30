@@ -12,7 +12,8 @@ import MingaProtocol
 
 public struct EmptyStateView: View {
     public enum Action: Equatable, Sendable {
-        case activate(id: String)
+        case activatePosition(id: String)
+        case activateItem(id: String)
         case openActMenu(id: String)
         case focusComposer(Bool)
         case changeComposer(String)
@@ -256,7 +257,7 @@ public struct EmptyStateView: View {
         let hovered = hoverId == "header-project_add"
 
         return Button {
-            sendAction?(.activate(id: "action-project_add"))
+            sendAction?(.activateItem(id: "action-project_add"))
         } label: {
             HStack(spacing: Spacing.md) {
                 Text("Add as project")
@@ -752,7 +753,7 @@ public struct EmptyStateView: View {
         let hovered = hoverId == item.itemId
 
         return Button {
-            sendAction?(.activate(id: item.itemId))
+            sendAction?(.activateItem(id: item.itemId))
         } label: {
             HStack(spacing: Spacing.md) {
                 HStack(spacing: Spacing.sm) {
@@ -856,7 +857,7 @@ public struct EmptyStateView: View {
         let attention = item.needsYouCount > 0
         let edgeColor: Color? = focused ? theme.roleColor(.focus) : (attention ? theme.roleColor(.needsYou) : nil)
 
-        return rowSurface(item: item, focused: focused, hovered: hovered, edgeColor: edgeColor, attentionTint: false) {
+        return rowSurface(item: item, activation: .activatePosition(id: item.itemId), focused: focused, hovered: hovered, edgeColor: edgeColor, attentionTint: false) {
             HStack(spacing: Spacing.lg) {
                 rowIconWell(kind: .project, icon: "", color: nil)
 
@@ -947,7 +948,7 @@ public struct EmptyStateView: View {
         let displayDir = item.dirPath.isEmpty ? item.detail : item.dirPath
         let recency = item.recencyLabel.isEmpty ? item.meta : item.recencyLabel
 
-        return rowSurface(item: item, focused: focused, hovered: hovered, edgeColor: focused ? theme.roleColor(.focus) : nil, attentionTint: false) {
+        return rowSurface(item: item, activation: .activatePosition(id: item.itemId), focused: focused, hovered: hovered, edgeColor: focused ? theme.roleColor(.focus) : nil, attentionTint: false) {
             HStack(spacing: Spacing.lg) {
                 rowIconWell(kind: .file, icon: item.icon, color: nil)
 
@@ -1151,6 +1152,7 @@ public struct EmptyStateView: View {
 
         return rowSurface(
             item: item,
+            activation: .activateItem(id: item.itemId),
             focused: focused,
             hovered: hovered,
             edgeColor: edgeColor,
@@ -1264,7 +1266,7 @@ public struct EmptyStateView: View {
 
         return HStack {
             Button {
-                sendAction?(.activate(id: item.itemId))
+                sendAction?(.activateItem(id: item.itemId))
             } label: {
                 HStack(spacing: Spacing.md) {
                     Text(item.label)
@@ -1399,6 +1401,7 @@ public struct EmptyStateView: View {
     @ViewBuilder
     private func rowSurface<Content: View>(
         item: EmptyStateItemModel,
+        activation: Action,
         focused: Bool,
         hovered: Bool,
         edgeColor: Color?,
@@ -1441,7 +1444,7 @@ public struct EmptyStateView: View {
             }
             .pointingHandCursor(isEnabled: true)
             .onTapGesture {
-                sendAction?(.activate(id: item.itemId))
+                sendAction?(activation)
             }
             .overlay {
                 SecondaryClick {
@@ -1452,7 +1455,7 @@ public struct EmptyStateView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(focused ? .isSelected : [])
             .accessibilityAction {
-                sendAction?(.activate(id: item.itemId))
+                sendAction?(activation)
             }
             .accessibilityAction(named: "Show actions") {
                 sendAction?(.openActMenu(id: item.itemId))

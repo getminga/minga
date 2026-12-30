@@ -222,7 +222,7 @@ When hidden:
 
 ### 0xB8 — gui_which_key_panel
 
-Schema-described `len32` which-key panel emitted right after legacy `gui_which_key` (`0x72`). Carries the exact same breadcrumb, counts, hints, and entries as `0x72`, plus `icon(string8)` at the end of each `which_key_panel_entry`:
+Schema-described `len32` which-key panel and the only command that shows or hides the native tray. Carries the breadcrumb, counts, hints and entries, including `icon(string8)` at the end of each `which_key_panel_entry`:
 
 ```
 opcode(1) + payload_len(4) + visible(1)
@@ -230,7 +230,7 @@ opcode(1) + payload_len(4) + visible(1)
    + hints(u8 array of which_key_hint) + entries(u16 array of which_key_panel_entry)]
 ```
 
-- `icon` is the BEAM-authored semantic icon name (such as `agent`, `search`, `file`), or empty when there is none; native GUI frontends map it to a platform symbol and never guess icons from labels. Legacy `0x72` remains untouched on the wire while frontends that consume `gui_which_key` migrate.
+- `icon` is the BEAM-authored semantic icon name (such as `agent`, `search`, `file`), or empty when there is none; native GUI frontends map it to a platform symbol and never guess icons from labels. Version 148 still sends and frames the legacy `0x72` command, but it has no effect on native presentation.
 
 ### 0x73 — gui_completion
 
@@ -1572,7 +1572,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x70 | picker_fit | generation(4) + rows(2) | Report how many result rows the frontend's picker list shows. `generation` is the picker's `activation_generation`; `rows` is positive. The BEAM moves a picker page (PageDown, PageUp) by `rows`. |
 | 0x71 | tasks_drawer_action | `flags(u8) + offer(u64) + payload` | Bit 0 clear: pointer `row_id(string8) + action(string8)`, with the row's `approval_offer`. `select` selects the row; `q` and `focus` use an empty row ID. An empty-list action uses an empty row ID and `empty:<command_id>` from the presented empty list (version 91). Bit 0 set: key `codepoint(u32) + modifiers(u8)`, with `key_offer`. Bit 1 says the full request (or Stop prompt) was visible. The BEAM resolves keys. An exact offer permits revealing a request; decisions also require visibility. |
 | 0x72 | agent_notification_open | `identity(16)` | A click on a "needs you" notification. `identity` is the `agent_desktop_notification` (`0x61`) identity of the clicked alert. The BEAM opens the tasks drawer with the keyboard on that alert's task, selected by identity, and answers nothing: the row shows the task as it is now, and single-letter keys are ignored for 300 ms. An identity the BEAM no longer knows opens the drawer on the first task that needs you. |
-| 0x73 | which_key_press | `path(string16) + codepoint(4) + modifiers(1)` | Press a which-key row's key, as if typed. `path` is the open panel's path from `gui_which_key`; the BEAM presses the key only while that panel is still open, so a click on a stale panel does nothing. |
+| 0x73 | which_key_press | `path(string16) + codepoint(4) + modifiers(1)` | Press a which-key row's key, as if typed. Echo `path` from the committed `gui_which_key_panel` (`0xB8`) that drew the row. The BEAM presses the key only while the open panel still matches that path, so a click on a stale panel does nothing. |
 | 0x74 | which_key_back | `path(string16)` | Go back up to a breadcrumb crumb's `path`. The BEAM goes up only while the open panel is below that path. |
 | 0x75 | agent_continue_turn | `session_id(string16) + request_id(string16)` | Continue the interrupted request shown by the stopped conversation. A stale action cannot continue a replacement turn. This action does not send or clear the draft or advance the queue. |
 | 0x76 | agent_queue_action | `action(u8) + workspace_id(u32) + record_id(string16) + row_id(u64) + row_revision(u64) + removed_id(u64) + removed_revision(u64)` | `0` select, `1` remove, `2` put back after, `3` put back before, `4` edit, `5` close, `6` return to the composer from empty, `7` send now (protocol 109, #5433): the pending message goes after Minga's current step, inside its reply. Send the displayed pending pair for select, remove, edit, send now and both placement actions. A row's own icon button sends its own pair, whatever is selected. Placement also names the displayed removed pair. When the queue was drawn with nothing waiting, placement sends an absent pending pair and the removed pair; select, remove and edit always require the pending pair. Close and empty use no pairs. An absent pair is two zeroes. A stale conversation or row leaves the queue unchanged. |
@@ -1614,7 +1614,7 @@ See [Snapshot drawers](#snapshot-drawers) for surface `8` on both `0x89` and `0x
 
 **Checked onboarding click replacements**
 
-These mappings are checked before the senders change (#6452). Swift and GTK keep sending the dedicated sub-opcodes until #6453 installs the receiving routes. All replacements below use `gui_action` (`0x07`), singleton `surface_id = 194` and `offer = 1`. A dash means the field is absent, not an encoded zero or empty string.
+Swift and GTK send the shared actions described here. They use `gui_action` (`0x07`), singleton `surface_id = 194` and `offer = 1`. A dash means the field is absent, not an encoded zero or empty string.
 
 | Current sub-opcode | Replacement | `action_id` | `row_id` | `aux_id` | `payload` | Existing operation (`Commands.Onboarding`) |
 |---|---|---|---|---|---|---|
@@ -1625,7 +1625,7 @@ These mappings are checked before the senders change (#6452). Swift and GTK keep
 | `0xAF` `onboarding_retry_failed` | `0x89` | `retry_failed` | `0` | — | — | `retry_failed(state, async?: true)` |
 | `0xB0` `onboarding_open_home` | `0x89` | `open_home` | `0` | — | — | `open_home(state)` |
 
-- **Malformed bytes:** The decoder rejects a non-`1` onboarding offer, the wrong sub-opcode for a name in the table, out-of-range flags, nonzero reserved fields, and malformed framing (including trailing bytes). For plugin selection it also rejects empty, oversized or non-UTF-8 IDs. The catalog lookup is a separate domain check: a syntactically valid ID does not grant permission to install an unknown extension.
+- **Malformed bytes:** The decoder rejects a non-`1` onboarding offer, the wrong sub-opcode for a name in the table, out-of-range flags, nonzero reserved fields, and malformed framing (including trailing bytes). For plugin selection it also rejects empty, oversized or non-UTF-8 IDs. The catalog lookup is a separate domain check: a syntactically valid ID does not grant permission to select an unknown or Extras-only extension.
 - **Admission and stale controls:** The new routes belong to `GuiActionHandler` under `Admission`'s onboarding scope, not global or service scope. A different exclusive modal rejects them; with no active onboarding modal there is no wizard to act on. A different `surface_id` cannot dispatch to onboarding. `offer = 1` identifies the singleton, not a frame or a reopened wizard. Senders use the committed control, and the receiver checks current eligibility rather than treating a well-formed packet as evidence that the control is still offered.
 - **Appearance:** Only the Swift wizard's decrement and increment buttons move off `0x4E`. Apply their delta to the current BEAM draft on the Appearance step, keep the save lock and the `6..72` point clamp, and do not accept Reset on this route. A late stepper click must not fall through to the global action. View menu and native zoom gestures keep the globally admitted `0x4E` route. When onboarding is active, that existing route still adjusts the wizard draft; Reset still restores its snapshot font size. GTK's wizard steppers already use `set_font_size`, the absolute setter also used for numeric entry.
 - **Step 3:** The AI plugin setter uses the exact offered ID and requested selection, never a blind invert or a row index. Apple Intelligence remains macOS-only when offered; preserve the visibility, source-override and availability checks, including restoration of the prior default on clear. Gateway expansion is a presentation choice, not a credential action. Collapsing still invalidates an in-flight verification reference so a late result cannot reopen or update the card. The three setters require the current AI step and preserve the onboarding owner's save/edit locks.
@@ -1636,13 +1636,13 @@ These mappings are checked before the senders change (#6452). Swift and GTK keep
 
 **Checked Home click replacement**
 
-Home's older `empty_state_activate` (`0x5B`) carries both stable item IDs and positional recent file/project IDs in one `string8`. Only the stable IDs move. The Swift and GTK Next/quick-action controls (including Add as project), All sessions footer, and conversation rows will send `gui_action` (`0x07`) sub-opcode `0x8A` with `(surface_id, offer, action_id, row_id, aux_id, payload) = (192, 1, "activate_item", 0, 0, item_id)`. The payload is the exact offered UTF-8 ID, at most 255 bytes: `action-` plus a nonempty command identifier or `task-` plus a nonempty conversation identifier. This is not a command execution endpoint. `0x89`, missing or invalid IDs, nonzero row/aux fields and non-`1` Home offers reject at the wire boundary.
+Swift and GTK Next controls (including Add as project), All sessions and conversation rows send `gui_action` (`0x07`) sub-opcode `0x8A` with `(surface_id, offer, action_id, row_id, aux_id, payload) = (192, 1, "activate_item", 0, 0, item_id)`. The payload is the exact offered UTF-8 ID, at most 255 bytes: `action-` plus a nonempty command identifier or `task-` plus a nonempty conversation identifier. This is not a command execution endpoint. `0x89`, missing or invalid IDs, nonzero row/aux fields and non-`1` Home offers reject at the wire boundary.
 
 The receiving route belongs to `GuiActionHandler` with ordinary surface admission and the existing `EmptyStateBuilder.home_actionable?/1` guard. Under a covering modal or when Home is no longer the active surface, do nothing. Resolve a command ID against the Home owner's current offered next actions (and the All sessions footer), preserving current project/folder and command availability. Do not fall back to the broader known-command list from `Launchpad.activation/2`. For a conversation, require exact membership in `EmptyStateBuilder.retained_chat_ids/1`; a stale task row cannot open a different session. Call `Commands.Launchpad.activate/2` only after this admission. `offer = 1` is the existing Home singleton marker, not a per-frame token.
 
 Keep `0x5B` for `project-N` and `recent-N`: that index can name a different path after a list changes, and this singleton does not publish an offer identifying the list snapshot. This does not move the Home actions already sent through `0x89` or `0x8A`, and does not change New Project's modal actions.
 
-The `gui_action` sub-opcodes `0x72` (`agent_notification_open`) and `0x7A` (`act_menu_target`) remain live. They are independent of the BEAM-to-frontend `gui_which_key` and `gui_cursorline` commands with the same numeric values.
+The `gui_action` sub-opcodes `0x72` (`agent_notification_open`) and `0x7A` (`act_menu_target`) remain live. They are independent of the BEAM-to-frontend `gui_which_key` and `gui_cursorline` commands with the same numeric values. Both uses of `0x73` remain live: BEAM-to-frontend `gui_completion` and the `which_key_press` action in the opposite direction.
 
 Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
 

@@ -125,7 +125,9 @@ nonisolated public enum FrontendActionComposition {
         let surface: Wire.SurfaceID = .singleton(.emptyState)
         let offer = Wire.SurfaceID.singletonOffer
         return switch action {
-        case .activate(let id): .emptyStateActivate(id: id)
+        case .activatePosition(let id): .emptyStateActivate(id: id)
+        case .activateItem(let id):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "activate_item", rowID: 0, auxID: 0, payload: id)
         case .openActMenu(let id):
             .surfaceActionPayload(surface: surface, offer: offer, actionID: "act_menu", rowID: 0, auxID: 0, payload: id)
         case .focusComposer(let focused):
@@ -187,7 +189,7 @@ nonisolated public enum FrontendActionComposition {
         case .setFontSize(let size):
             .surfaceAction(surface: surface, offer: offer, actionID: "set_font_size", rowID: UInt64(size))
         case .adjustFontSize(let direction):
-            .fontSizeAdjust(direction: direction)
+            .surfaceAction(surface: surface, offer: offer, actionID: "adjust_font_size", rowID: UInt64(direction))
         case .setFontLigatures(let enabled):
             .surfaceAction(surface: surface, offer: offer, actionID: "set_font_ligatures", rowID: enabled ? 1 : 0)
         case .copyConfigPreview:
@@ -195,9 +197,9 @@ nonisolated public enum FrontendActionComposition {
         case .setAvailableFonts(let families):
             .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: families)
         case .toggleAiPlugin(let pluginID, let selected):
-            .onboardingToggleAiPlugin(pluginID: pluginID, selected: selected)
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_ai_plugin_selected", rowID: selected ? 1 : 0, auxID: 0, payload: pluginID)
         case .setAppleIntelligence(let selected):
-            .onboardingSetAppleIntelligence(selected: selected)
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_apple_intelligence", rowID: selected ? 1 : 0)
         case .oauthStart:
             .onboardingOAuthStart
         case .oauthCancel:
@@ -209,7 +211,7 @@ nonisolated public enum FrontendActionComposition {
         case .apiKeyDelete(let providerID):
             .onboardingApiKeyDelete(providerID: providerID)
         case .gatewayToggle(let expanded):
-            .onboardingGatewayToggle(expanded: expanded)
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_gateway_expanded", rowID: expanded ? 1 : 0)
         case .gatewayUpdate(let update):
             .onboardingGatewayUpdate(update)
         case .gatewayVerify:
@@ -219,9 +221,9 @@ nonisolated public enum FrontendActionComposition {
         case .aiInputFocus(let focused):
             .onboardingAiInputFocus(focused: focused)
         case .retryFailed:
-            .onboardingRetryFailed
+            .surfaceAction(surface: surface, offer: offer, actionID: "retry_failed", rowID: 0)
         case .openHome:
-            .onboardingOpenHome
+            .surfaceAction(surface: surface, offer: offer, actionID: "open_home", rowID: 0)
         case .setMcpServer(let mode):
             .surfaceAction(surface: surface, offer: offer, actionID: "set_mcp_server", rowID: UInt64(mode))
         case .toggleMcpHarness(let harnessID):

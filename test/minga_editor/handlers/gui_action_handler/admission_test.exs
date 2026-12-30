@@ -211,8 +211,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
            )
 
     assert Admission.admits?(with_onboarding, :onboarding_oauth_start)
-    assert Admission.admits?(with_onboarding, {:onboarding_toggle_ai_plugin, "claude", true})
-    assert Admission.admits?(with_onboarding, :onboarding_open_home)
+
+    assert Admission.admits?(
+             with_onboarding,
+             {:surface_action_payload, 194, 1, "set_ai_plugin_selected", 1, 0, "claude"}
+           )
+
+    assert Admission.admits?(with_onboarding, {:surface_action, 194, 1, "open_home", 0})
 
     picker = Picker.new([%Picker.Item{id: :a, label: "Alpha"}], title: "Agents")
     ps = %PickerState{picker: picker, source: MingaEditor.UI.Picker.CommandSource}
@@ -220,8 +225,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     refute Admission.admits?(picker_open, {:surface_action, 193, 1, "submit", 0})
     refute Admission.admits?(picker_open, {:surface_action, 194, 1, "next", 0})
     refute Admission.admits?(picker_open, :onboarding_oauth_start)
-    refute Admission.admits?(picker_open, {:onboarding_toggle_ai_plugin, "claude", true})
-    refute Admission.admits?(picker_open, :onboarding_open_home)
+
+    refute Admission.admits?(
+             picker_open,
+             {:surface_action_payload, 194, 1, "set_ai_plugin_selected", 1, 0, "claude"}
+           )
+
+    refute Admission.admits?(picker_open, {:surface_action, 194, 1, "open_home", 0})
   end
 
   test "quit_all dismisses an open Act Menu and hides it from FrameIntent while quit_prompt is active" do

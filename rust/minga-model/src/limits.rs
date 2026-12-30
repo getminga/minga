@@ -12,7 +12,6 @@ use minga_wire::hand::gui_minibuffer::GuiMinibuffer;
 use minga_wire::hand::gui_picker_preview::GuiPickerPreview;
 use minga_wire::hand::gui_resident_semantics::{AnnotationLayer, GuiResidentSemantics};
 use minga_wire::hand::gui_status_bar::{AgentSection, GuiStatusBar};
-use minga_wire::hand::gui_which_key::GuiWhichKey;
 use minga_wire::hand::window_rows::{RowBuffer, RowEntry, RowRef, WindowSections};
 
 /// Maximum commands per frame.
@@ -502,32 +501,6 @@ pub fn command_staged_bytes(command: &Command) -> usize {
             .selected_item_id
             .len()
             .saturating_add(sel.documentation.len()),
-        Command::GuiWhichKey(GuiWhichKey::Visible(panel)) => {
-            let crumbs: usize = panel
-                .crumbs
-                .iter()
-                .map(|c| sum_bytes(&[c.key.len(), c.label.len(), c.path.len()]))
-                .fold(0usize, usize::saturating_add);
-            let hints: usize = panel
-                .hints
-                .iter()
-                .map(|h| h.key.len().saturating_add(h.label.len()))
-                .fold(0usize, usize::saturating_add);
-            let entries: usize = panel
-                .entries
-                .iter()
-                .map(|e| {
-                    sum_bytes(&[
-                        e.key.len(),
-                        e.label.len(),
-                        e.section.len(),
-                        e.count.len(),
-                        e.platform_key.len(),
-                    ])
-                })
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[panel.path.len(), panel.count.len(), crumbs, hints, entries])
-        }
         Command::GuiMinibuffer(GuiMinibuffer::Visible(mb)) => {
             let candidates: usize = mb
                 .candidates

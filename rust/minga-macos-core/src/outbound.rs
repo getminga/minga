@@ -453,17 +453,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         op::GUI_ACTION_EMPTY_STATE_ACTIVATE => GuiAction::EmptyStateActivate {
             item_id: s.bytes(0),
         },
-        // onboarding_toggle_ai_plugin: flags[0] selected, bytes[0] plugin id.
-        op::GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN => GuiAction::OnboardingToggleAiPlugin {
-            plugin_id: s.bytes(0),
-            selected: s.flags[0],
-        },
-        // onboarding_set_apple_intelligence: flags[0] selected.
-        op::GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE => {
-            GuiAction::OnboardingSetAppleIntelligence {
-                selected: s.flags[0],
-            }
-        }
         op::GUI_ACTION_ONBOARDING_OAUTH_START => GuiAction::OnboardingOauthStart,
         op::GUI_ACTION_ONBOARDING_OAUTH_CANCEL => GuiAction::OnboardingOauthCancel,
         op::GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT => GuiAction::OnboardingOauthSignOut,
@@ -475,10 +464,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         // onboarding_api_key_delete: bytes[0] provider id.
         op::GUI_ACTION_ONBOARDING_API_KEY_DELETE => GuiAction::OnboardingApiKeyDelete {
             provider_id: s.bytes(0),
-        },
-        // onboarding_gateway_toggle: flags[0] expanded.
-        op::GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE => GuiAction::OnboardingGatewayToggle {
-            expanded: s.flags[0],
         },
         // onboarding_gateway_update: kind (0 name, 1 base_url, 2 token, 3 toggle_model, 4 upsert_manual_model, 5 remove_manual_model).
         op::GUI_ACTION_ONBOARDING_GATEWAY_UPDATE => {
@@ -511,8 +496,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         op::GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS => GuiAction::OnboardingAiInputFocus {
             focused: s.flags[0],
         },
-        op::GUI_ACTION_ONBOARDING_RETRY_FAILED => GuiAction::OnboardingRetryFailed,
-        op::GUI_ACTION_ONBOARDING_OPEN_HOME => GuiAction::OnboardingOpenHome,
         op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM => GuiAction::ChatScrolledAwayFromBottom,
         op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM => GuiAction::ChatReturnedToBottom,
         // chat_visible_anchor: u32s[0] epoch, u32s[1] entry id, i32s[0] block index (-1 whole entry/rail, >= 0 code block).
@@ -817,6 +800,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     }
                     match (action_id.as_slice(), row_id) {
                         (b"composer_focus", r) if r > 1 => return None,
+                        (b"activate_item", _) => return None,
                         (
                             b"composer_submit"
                             | b"composer_insert_newline"
@@ -847,16 +831,22 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                             | b"finish"
                             | b"skip"
                             | b"cancel"
-                            | b"copy_config_preview",
+                            | b"copy_config_preview"
+                            | b"retry_failed"
+                            | b"open_home",
                             r,
                         ) if r != 0 => return None,
                         (
-                            b"set_editing_model" | b"custom_font_focus" | b"set_font_ligatures",
+                            b"set_editing_model"
+                            | b"custom_font_focus"
+                            | b"set_font_ligatures"
+                            | b"adjust_font_size"
+                            | b"set_apple_intelligence"
+                            | b"set_gateway_expanded",
                             r,
-                        ) if r > 1 => {
-                            return None;
-                        }
+                        ) if r > 1 => return None,
                         (b"set_font_size", r) if r > 255 => return None,
+                        (b"set_ai_plugin_selected", _) => return None,
                         _ => {}
                     }
                 }
@@ -914,10 +904,26 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     _ => {}
                 },
                 SURFACE_EMPTY_STATE => {
-                    if offer != SINGLETON_OFFER
-                        || (action_id == b"composer_change" && (row_id != 0 || aux_id != 0))
-                    {
+                    if offer != SINGLETON_OFFER {
                         return None;
+                    }
+                    match action_id.as_slice() {
+                        b"composer_change" if row_id != 0 || aux_id != 0 => return None,
+                        b"activate_item" => {
+                            let suffix = payload
+                                .strip_prefix(b"action-")
+                                .or_else(|| payload.strip_prefix(b"task-"));
+                            if row_id != 0
+                                || aux_id != 0
+                                || payload.len() > 255
+                                || suffix.is_none_or(|id| {
+                                    id.is_empty() || std::str::from_utf8(id).is_err()
+                                })
+                            {
+                                return None;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 SURFACE_NEW_PROJECT_MODAL => {
@@ -940,6 +946,20 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                         {
                             return None;
                         }
+                        b"set_ai_plugin_selected"
+                            if row_id > 1
+                                || aux_id != 0
+                                || payload.is_empty()
+                                || payload.len() > 255
+                                || std::str::from_utf8(&payload).is_err() =>
+                        {
+                            return None;
+                        }
+                        b"adjust_font_size"
+                        | b"set_apple_intelligence"
+                        | b"set_gateway_expanded"
+                        | b"retry_failed"
+                        | b"open_home" => return None,
                         b"set_theme"
                         | b"set_font_family"
                         | b"custom_font_change"

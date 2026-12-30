@@ -1,4 +1,4 @@
-//! Which-key (`gui_which_key_panel`, 0xB8, with `gui_which_key`, 0x72 fallback; `V41WhichKey` board; `docs/design/surfaces.md`, "Which-key"; `docs/design/anatomy.md`, "Which-key panel").
+//! Which-key (`gui_which_key_panel`, 0xB8; `V41WhichKey` board; `docs/design/surfaces.md`, "Which-key"; `docs/design/anatomy.md`, "Which-key panel").
 //!
 //! Full-width edge-to-edge docked tray anchored flush above the modeline: 40 px tinted header band with 24 px capsule breadcrumb chips, live counts, and clickable hint pills (`⌫ back`, `esc close`), over a balanced multi-column grid of 26 px full-row interactive pills with leading BEAM-authored semantic icons and trailing monospaced keys. Fades in and out in 120 ms (`WhichKeyOverlay.fadeDuration`, `macos/Sources/Views/Overlays/WhichKeyOverlay.swift`), or 0 ms under Reduce Motion (`style::reduce_motion()`).
 
@@ -12,7 +12,6 @@ use gtk::{cairo, glib, graphene, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::messages::{GuiWhichKeyPanel, WhichKeyPanelEntry};
-use minga_wire::hand::gui_which_key::WhichKeyPanel as LegacyWhichKeyPanel;
 use minga_wire::outbound::GuiAction;
 
 use super::{IntentSink, Presented, Surface, SurfaceKind};
@@ -301,49 +300,6 @@ pub fn is_light_rgb(rgb: u32) -> bool {
     let g = (rgb >> 8) & 0xFF;
     let b = rgb & 0xFF;
     (r * 299 + g * 587 + b * 114) > 128_000
-}
-
-/// Converts a legacy `gui_which_key` (`0x72`) payload into a `GuiWhichKeyPanel`.
-pub fn from_legacy_panel(legacy: &LegacyWhichKeyPanel) -> GuiWhichKeyPanel {
-    GuiWhichKeyPanel {
-        visible: 1,
-        path: legacy.path.clone(),
-        crumbs: legacy
-            .crumbs
-            .iter()
-            .map(|c| minga_wire::generated::messages::WhichKeyCrumb {
-                key: c.key.clone(),
-                label: c.label.clone(),
-                path: c.path.clone(),
-            })
-            .collect(),
-        count: legacy.count.clone(),
-        count_tone: legacy.count_tone,
-        hints: legacy
-            .hints
-            .iter()
-            .map(|h| minga_wire::generated::messages::WhichKeyHint {
-                key: h.key.clone(),
-                label: h.label.clone(),
-            })
-            .collect(),
-        entries: legacy
-            .entries
-            .iter()
-            .map(|e| WhichKeyPanelEntry {
-                kind: e.kind.to_wire(),
-                key: e.key.clone(),
-                codepoint: e.codepoint,
-                modifiers: e.modifiers,
-                label: e.label.clone(),
-                section: e.section.clone(),
-                count: e.count.clone(),
-                count_tone: e.count_tone,
-                platform_key: e.platform_key.clone(),
-                icon: Vec::new(),
-            })
-            .collect(),
-    }
 }
 
 fn display_label(label: &str, is_group: bool) -> &str {
@@ -1472,13 +1428,7 @@ impl Surface for WhichKey {
             .is_some_and(is_light_rgb);
         self.set_light_theme(is_light);
 
-        if let Some(panel) = model.chrome.which_key_panel() {
-            self.set_panel(Some(panel));
-        } else if let Some(legacy) = model.chrome.which_key() {
-            self.set_panel(Some(&from_legacy_panel(legacy)));
-        } else {
-            self.set_panel(None);
-        }
+        self.set_panel(model.chrome.which_key_panel());
     }
 }
 
