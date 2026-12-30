@@ -16,7 +16,9 @@ use gtk4 as gtk;
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{Stylesheet, bundled_themes};
-use minga_gtk::surface::home::{HomeSurface, MAX_COMPOSER_BYTES, PROVIDER_INSTALLING};
+use minga_gtk::surface::home::{
+    HomeSurface, MAX_COMPOSER_BYTES, PLACE_FOLDER, PROVIDER_INSTALLING,
+};
 use minga_gtk::surface::{Presented, Surface};
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
@@ -25,7 +27,9 @@ use minga_wire::Command;
 use minga_wire::hand::gui_empty_state::{
     EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
 };
-use minga_wire::outbound::{GuiAction, Outbound, SINGLETON_OFFER, SURFACE_EMPTY_STATE};
+use minga_wire::outbound::{
+    GuiAction, Outbound, SINGLETON_OFFER, SURFACE_EMPTY_STATE, encode_outbound,
+};
 
 const CHILD: &str = "MINGA_HOME_TEST_CHILD";
 
@@ -136,6 +140,33 @@ fn pump_until(label: &str, pred: impl Fn() -> bool) {
     while context.iteration(false) {}
 }
 
+fn click_checked_button(
+    root: &gtk::Widget,
+    class: &str,
+    label: &str,
+    packets: &RefCell<Option<Vec<Vec<u8>>>>,
+    expected: &[u8],
+) {
+    let button = find_descendant_matching::<gtk::Button>(root, &|button| {
+        button.is_mapped()
+            && button.has_css_class(class)
+            && find_descendant_matching::<gtk::Label>(button.upcast_ref(), &|text| {
+                text.label() == label
+            })
+            .is_some()
+    })
+    .unwrap_or_else(|| panic!("missing shown {label} button"));
+    assert!(button.is_sensitive(), "{label} must accept clicks");
+    packets.replace(Some(Vec::new()));
+    button.emit_clicked();
+    while glib::MainContext::default().iteration(false) {}
+    assert_eq!(
+        packets.take().expect("captured click packets"),
+        [expected],
+        "{label} must send one checked packet"
+    );
+}
+
 fn replace_selection(buffer: &gtk::TextBuffer, start: i32, end: i32, replacement: &str) {
     buffer.select_range(&buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
     buffer.begin_user_action();
@@ -169,9 +200,16 @@ fn child() {
     let _sheet = Stylesheet::install(&display, &themes[0].roles);
 
     let sent_actions: Rc<RefCell<Vec<GuiAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let click_packets = Rc::new(RefCell::new(None::<Vec<Vec<u8>>>));
     let sink = {
         let sent_actions = Rc::clone(&sent_actions);
+        let click_packets = Rc::clone(&click_packets);
         IntentSink::new(move |msg| {
+            if let Some(packets) = click_packets.borrow_mut().as_mut() {
+                let mut bytes = Vec::new();
+                encode_outbound(msg, &mut bytes).expect("encode GTK sink message");
+                packets.push(bytes);
+            }
             if let Outbound::GuiAction(action) = msg {
                 sent_actions.borrow_mut().push(action.clone());
             }
@@ -730,7 +768,7 @@ fn child() {
             items: vec![
                 EmptyStateItem {
                     kind: ItemKind::RecentChat,
-                    id: b"task-chat-1".to_vec(),
+                    id: b"task-7b0d6c47".to_vec(),
                     label: b"Fix parser".to_vec(),
                     group: 1,
                     ..EmptyStateItem::default()
@@ -759,7 +797,7 @@ fn child() {
     assert_eq!(
         action_btns.len(),
         2,
-        "only project-1 and task-chat-1 should expose Show actions buttons (not action-project_new or All sessions)"
+        "only the project and chat rows expose Show actions (not New project or All sessions)"
     );
     for btn in &action_btns {
         assert_eq!(btn.tooltip_text().as_deref(), Some("Show actions"));
@@ -785,9 +823,26 @@ fn child() {
                 action_id: b"act_menu".to_vec(),
                 row_id: 0,
                 aux_id: 0,
-                payload: b"task-chat-1".to_vec(),
+                payload: b"task-7b0d6c47".to_vec(),
             },
         ]
+    );
+    // Checked gui_action.surface_action_payload.home_activate_all_sessions and home_activate_chat.
+    click_checked_button(
+        &root,
+        "minga-home-footer-btn",
+        "All sessions",
+        &click_packets,
+        b"\x07\x8a\xc0\0\0\0\0\0\0\0\x01\x0dactivate_item\
+          \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x1caction-agent_session_history",
+    );
+    click_checked_button(
+        &root,
+        "minga-home-row",
+        "Fix parser",
+        &click_packets,
+        b"\x07\x8a\xc0\0\0\0\0\0\0\0\x01\x0dactivate_item\
+          \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x0dtask-7b0d6c47",
     );
 
     // Recent file rows on Project Home also expose "Show actions" and keep primary click intact.
@@ -842,5 +897,52 @@ fn child() {
                 item_id: b"recent-1".to_vec(),
             },
         ]
+    );
+
+    let mut folder_home = home_payload(b"");
+    folder_home.place = PLACE_FOLDER;
+    folder_home.composer_focused = 0;
+    folder_home.sections = vec![EmptyStateSection {
+        section_id: SectionId::NextActions,
+        title: b"Next".to_vec(),
+        empty: Vec::new(),
+        active_count: 0,
+        items: vec![
+            EmptyStateItem {
+                kind: ItemKind::Action,
+                id: b"action-project_find_file".to_vec(),
+                label: b"Find a file".to_vec(),
+                ..EmptyStateItem::default()
+            },
+            EmptyStateItem {
+                kind: ItemKind::Action,
+                id: b"action-project_add".to_vec(),
+                label: b"Add as project".to_vec(),
+                ..EmptyStateItem::default()
+            },
+        ],
+    }];
+    let chrome = stage_home(&mut model, &chrome, 9, folder_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+
+    // Checked gui_action.surface_action_payload.home_activate_quick_action and home_activate_add_project.
+    click_checked_button(
+        &root,
+        "minga-home-action",
+        "Find a file",
+        &click_packets,
+        b"\x07\x8a\xc0\0\0\0\0\0\0\0\x01\x0dactivate_item\
+          \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x18action-project_find_file",
+    );
+    click_checked_button(
+        &root,
+        "minga-home-action",
+        "Add as project",
+        &click_packets,
+        b"\x07\x8a\xc0\0\0\0\0\0\0\0\x01\x0dactivate_item\
+          \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x12action-project_add",
     );
 }
