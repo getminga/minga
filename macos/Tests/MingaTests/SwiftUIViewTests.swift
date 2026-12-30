@@ -2154,6 +2154,12 @@ struct AgentChatViewTests {
         let failed = AgentToolCallCard.splitSentenceParts("Ran `mix test` · 1 failure", toolName: "shell")
         #expect(failed == .init(verb: "Ran", target: "mix test", suffix: " · 1 failure", isCommand: true))
 
+        let waiting = AgentToolCallCard.splitSentenceParts("Waiting to run `mix test`", toolName: "shell")
+        #expect(waiting == .init(verb: "Waiting to run", target: "mix test", suffix: "", isCommand: true))
+
+        let stoppedBefore = AgentToolCallCard.splitSentenceParts("Stopped before running `cargo check`", toolName: "shell")
+        #expect(stoppedBefore == .init(verb: "Stopped before running", target: "cargo check", suffix: "", isCommand: true))
+
         let fallbackCmd = AgentToolCallCard.splitSentenceParts("Running git status --short", toolName: "shell")
         #expect(fallbackCmd == .init(verb: "Running", target: "git status --short", suffix: "", isCommand: true))
 

@@ -193,7 +193,9 @@ const KNOWN_VERB_PREFIXES: &[&str] = &[
 
 const COMPOUND_CLAUSE_PREFIXES: &[&str] = &[
     "Approval expired for ",
+    "Stopped before ",
     "Stopped while ",
+    "Waiting to ",
     "You denied ",
     "Couldn’t ",
     "Could not ",
@@ -247,7 +249,7 @@ pub fn is_command_tool(name: &str) -> bool {
     )
 }
 
-/// Strips matching enclosing backticks around shell/argument targets, keeping any trailing ` · ` suffix intact.
+/// Strips matching enclosing backticks around shell/argument targets when there is no trailing suffix.
 pub fn strip_enclosing_backticks(text: &str) -> &str {
     let trimmed = text.trim();
     if let Some(after_open) = trimmed.strip_prefix('`')
@@ -727,7 +729,7 @@ pub fn build_command_sentence_row(
         .xalign(0.0)
         .valign(gtk::Align::Center)
         .single_line_mode(true)
-        .css_classes(verb_classes.iter().copied())
+        .css_classes(verb_classes)
         .build();
     pair.append(&verb_lbl);
 
@@ -764,7 +766,7 @@ pub fn build_command_sentence_row(
             } else {
                 gtk::pango::EllipsizeMode::End
             })
-            .css_classes(verb_classes.iter().copied())
+            .css_classes(verb_classes)
             .build();
         pair.append(&suffix_lbl);
     }
@@ -863,6 +865,23 @@ fn build_step_lead(
                 ])
                 .build();
             pair.append(&target_lbl);
+        }
+
+        let trimmed_suffix = parts.suffix.trim();
+        if !trimmed_suffix.is_empty() {
+            let suffix_lbl = gtk::Label::builder()
+                .label(trimmed_suffix)
+                .xalign(0.0)
+                .valign(gtk::Align::Center)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes([
+                    "minga-agent-tool-sentence",
+                    "minga-agent-tool-verb",
+                    state_class,
+                ])
+                .build();
+            pair.append(&suffix_lbl);
         }
         text_box.append(&pair);
     }
@@ -1221,6 +1240,24 @@ mod tests {
                 verb: "Ran".to_string(),
                 target: "mix test".to_string(),
                 suffix: " · 1 failure".to_string(),
+                is_command: true,
+            }
+        );
+        assert_eq!(
+            split_sentence_parts("Waiting to run `mix test`", "shell"),
+            ToolSentenceParts {
+                verb: "Waiting to run".to_string(),
+                target: "mix test".to_string(),
+                suffix: String::new(),
+                is_command: true,
+            }
+        );
+        assert_eq!(
+            split_sentence_parts("Stopped before running `cargo check`", "shell"),
+            ToolSentenceParts {
+                verb: "Stopped before running".to_string(),
+                target: "cargo check".to_string(),
+                suffix: String::new(),
                 is_command: true,
             }
         );

@@ -335,7 +335,9 @@ public struct AgentToolCallCard: View {
 
     private static let compoundClausePrefixes: [String] = [
         "Approval expired for ",
+        "Stopped before ",
         "Stopped while ",
+        "Waiting to ",
         "You denied ",
         "Couldn’t ",
         "Could not "
@@ -689,7 +691,7 @@ struct AgentInlineCodeCommandText: View {
                     .foregroundStyle(verbColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .fixedSize(horizontal: trimmedSuffix == "…", vertical: false)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.leading, trimmedSuffix == "…" ? Spacing.hairline : Spacing.xs)
             }
         }
