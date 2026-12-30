@@ -78,14 +78,13 @@ defmodule MingaEditor.Extension.PanelOffers do
 
   @spec frame_applied(State.t(), frame_binding()) :: State.t()
   def frame_applied(
-        %State{extension_surfaces: %{panel_publication: %{epoch: epoch}} = surfaces} = state,
+        %State{extension_surfaces: %{panel_publication: %{epoch: epoch}}} = state,
         {{epoch, _}, offers}
       ) do
-    %{state | extension_surfaces: %{surfaces | displayed_panel_offers: offers}}
+    State.install_displayed_panel_offers(state, offers)
   end
 
-  def frame_applied(%State{extension_surfaces: surfaces} = state, nil),
-    do: %{state | extension_surfaces: %{surfaces | displayed_panel_offers: %{}}}
+  def frame_applied(%State{} = state, nil), do: State.install_displayed_panel_offers(state, %{})
 
   def frame_applied(state, _retired), do: state
 

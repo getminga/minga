@@ -650,9 +650,9 @@ defmodule Minga.Storyboard.RegistryTest do
         assert is_pid(buffer)
         assert Buffer.file_path(buffer) == session.file
         {before, {row, column}} = Buffer.content_and_cursor(buffer)
-        {lines, [line | rest]} = before |> String.split("\n") |> Enum.split(row)
-        <<prefix::binary-size(^column), suffix::binary>> = line
-        expected = Enum.join(lines ++ [prefix <> "Z" <> suffix | rest], "\n")
+        lines = String.split(before, "\n")
+        <<prefix::binary-size(^column), suffix::binary>> = Enum.fetch!(lines, row)
+        expected = lines |> List.replace_at(row, prefix <> "Z" <> suffix) |> Enum.join("\n")
 
         inserting = session |> Session.press("i") |> Session.model()
         assert %{mode: :insert, focus: %{surface: :editor, window_id: ^home}} = inserting

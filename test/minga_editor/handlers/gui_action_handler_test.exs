@@ -19,7 +19,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Commands
   alias MingaEditor.Editing
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{PanelOffers, Sidebar}
   alias MingaEditor.FileTree.Feature, as: FileTreeFeature
   alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.Frontend.Capabilities
@@ -1930,7 +1930,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   defp captured_panel(sidebar_registry, host) do
     state =
       base_state(sidebar_registry, panel_publication: host)
-      |> MingaEditor.Extension.PanelOffers.capture()
+      |> PanelOffers.capture()
 
     [%{offer: offer}] =
       state
@@ -1938,8 +1938,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       |> MingaEditor.RenderModel.UI.PopoverCardBuilder.build()
       |> Enum.filter(&(&1.surface_id == :extension_panel))
 
-    binding = MingaEditor.Extension.PanelOffers.frame_binding(state)
-    {MingaEditor.Extension.PanelOffers.frame_applied(state, binding), offer}
+    binding = PanelOffers.frame_binding(state)
+    {PanelOffers.frame_applied(state, binding), offer}
   end
 
   defp cua_state(sidebar_registry) do
@@ -2058,6 +2058,12 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
               id: "choose_register",
               label: "Choose register",
               editor_action: {:select_register, "p"}
+            },
+            %{
+              id: "payload_register",
+              label: "Choose register",
+              editor_action: {:select_register, "q"},
+              native_input: {:payload, 3, 6, ""}
             }
           ]
         })
@@ -2085,6 +2091,12 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
         )
 
       assert Editing.active_register(handled) == "p"
+
+      payload = {:surface_action_payload, 131, offer, "payload_register", 3, 6, ""}
+      assert Editing.active_register(GuiActionHandler.dispatch(state, payload)) == "q"
+
+      modal = ModalWorkflow.open(state, {:new_project, NewProjectPayload.new()})
+      assert_ignored_actions(modal, [payload])
     end
   end
 end
