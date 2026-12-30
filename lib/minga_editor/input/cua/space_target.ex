@@ -36,12 +36,21 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   The clauses follow the claim order of `MingaEditor.Input` surface handlers, so a change to that order must change this function too.
   """
   @spec resolve(EditorState.t()) :: t()
-  def resolve(%EditorState{workspace: workspace} = state) do
-    surface = FocusOwner.derive(state).surface
+  def resolve(%EditorState{} = state) do
+    if Minga.Editing.prompt_mode?(state),
+      do: :overlay,
+      else: resolve_surface(state, FocusOwner.derive(state).surface)
+  end
 
+  @spec resolve_surface(EditorState.t(), atom()) :: t()
+  defp resolve_surface(state, :sessions_sidebar) do
+    if generic_sidebar_focused?(state), do: :no_text, else: :overlay
+  end
+
+  defp resolve_surface(_state, surface) when surface not in @surfaces, do: :overlay
+
+  defp resolve_surface(%EditorState{workspace: workspace} = state, surface) do
     cond do
-      Minga.Editing.prompt_mode?(state) -> :overlay
-      surface not in @surfaces -> :overlay
       # The focused list drawers take keys ahead of other surfaces and do not take text.
       surface in [:tasks, :diagnostics, :quickfix, :install_output, :output] -> :no_text
       surface == :queue -> :no_text

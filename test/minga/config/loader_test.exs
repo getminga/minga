@@ -2205,6 +2205,40 @@ defmodule Minga.Config.LoaderTest do
       assert [] = SemanticUIRegistry.all(new_host)
     end
 
+    test "startup config can register, show and focus its sidebar in one load" do
+      alias MingaEditor.Extension.Sidebar
+
+      declaration = """
+      alias MingaEditor.Extension.Sidebar
+      :ok = Sidebar.register(:config, %{id: "config_outline", display_name: "Outline"})
+      :ok = Sidebar.set_visible(:config, "config_outline", true)
+      :ok = Sidebar.set_focused(:config, "config_outline", true)
+      """
+
+      {dir, config_home, cleanup} = make_config_dir(declaration)
+      on_exit(cleanup)
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      start_config_publication_generation(loader)
+      assert {:ok, host} = Publication.host()
+
+      assert {:ok, %{visible?: true, focused?: true}} =
+               Sidebar.state(host, :config, "config_outline")
+
+      rejected =
+        String.replace(
+          declaration,
+          "set_visible(:config, \"config_outline\", true)",
+          "set_visible(:config, \"config_outline\", false)"
+        )
+
+      File.write!(Path.join(dir, "config.exs"), rejected)
+      assert {:error, error} = Loader.reload(loader)
+      assert error =~ "sidebar_hidden"
+
+      assert {:ok, %{visible?: true, focused?: true}} =
+               Sidebar.state(host, :config, "config_outline")
+    end
+
     test "installs sidebar replacements before providers start and replays only accepted config" do
       alias Minga.Extension.Publication
       alias MingaEditor.Extension.Sidebar

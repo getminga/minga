@@ -123,11 +123,9 @@ defmodule MingaEditor.Extension.Sidebar do
   def set_focused(source, id, focused?), do: set_focused(@default, source, id, focused?)
 
   def set_focused(table, source, id, true) do
-    with_live_origin(table, source, [], fn origin ->
-      Publication.update(origin, :sidebar, id, fn
-        %Entry{visible?: true} = entry -> {:ok, Entry.request_focus(entry, true)}
-        _hidden -> {:error, :sidebar_hidden}
-      end)
+    change_entry(table, source, id, fn
+      %Entry{visible?: true} = entry -> {:ok, Entry.request_focus(entry, true)}
+      _hidden -> {:error, :sidebar_hidden}
     end)
   end
 
@@ -737,29 +735,40 @@ defmodule MingaEditor.Extension.Sidebar do
   end
 
   @spec update(table(), source(), String.t(), (entry() -> entry())) :: Publication.result()
-  defp update(@default, :config, id, transform) do
+  defp update(table, source, id, transform),
+    do: change_entry(table, source, id, &{:ok, transform.(&1)})
+
+  @spec change_entry(
+          table(),
+          source(),
+          String.t(),
+          (entry() -> {:ok, entry()} | {:error, term()})
+        ) :: Publication.result()
+  defp change_entry(@default, :config, id, change) do
     stage_config(
       fn declared ->
-        case Map.fetch(declared.entries, id) do
-          {:ok, entry} ->
-            {:ok, %{declared | entries: Map.put(declared.entries, id, transform.(entry))}}
-
-          :error ->
-            {:error, :not_found}
+        with {:ok, entry} <- Map.fetch(declared.entries, id),
+             {:ok, changed} <- change.(entry) do
+          {:ok, %{declared | entries: Map.put(declared.entries, id, changed)}}
+        else
+          :error -> {:error, :not_found}
+          {:error, _reason} = error -> error
         end
       end,
-      fn -> update_at_host(@default, :config, id, transform) end
+      fn -> change_at_host(@default, :config, id, change) end
     )
   end
 
-  defp update(table, source, id, transform), do: update_at_host(table, source, id, transform)
+  defp change_entry(table, source, id, change), do: change_at_host(table, source, id, change)
 
-  @spec update_at_host(table(), source(), String.t(), (entry() -> entry())) ::
-          Publication.result()
-  defp update_at_host(table, source, id, transform) do
-    with_live_origin(table, source, [], fn origin ->
-      Publication.update(origin, :sidebar, id, &{:ok, transform.(&1)})
-    end)
+  @spec change_at_host(
+          table(),
+          source(),
+          String.t(),
+          (entry() -> {:ok, entry()} | {:error, term()})
+        ) :: Publication.result()
+  defp change_at_host(table, source, id, change) do
+    with_live_origin(table, source, [], &Publication.update(&1, :sidebar, id, change))
   end
 
   @spec with_live_origin(table(), source(), [module()], (Publication.origin() ->

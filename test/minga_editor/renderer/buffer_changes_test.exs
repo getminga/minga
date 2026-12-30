@@ -242,6 +242,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
              [
                :act_menu,
                :active_buffer_path,
+               :active_left_sidebar,
                :active_remote_driver,
                :agent_stop_key_hint,
                :backend,
@@ -297,7 +298,6 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :shell_id,
                :shell_identity,
                :shell_state,
-               :sidebar_registry,
                :status_bar_data,
                :store_versions,
                :structured_lists,
