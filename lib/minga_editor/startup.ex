@@ -245,6 +245,8 @@ defmodule MingaEditor.Startup do
           editing_model: editing_model,
           keymap_server: keymap_server,
           command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
+          read_config_generation:
+            Keyword.get(opts, :read_config_generation, &Minga.Config.Loader.command_generation/0),
           options_server: options_server,
           advice_table: Keyword.get(opts, :advice_table, Minga.Config.Advice),
           project_server: Keyword.get(opts, :project_server, Minga.Project),

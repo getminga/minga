@@ -1,5 +1,5 @@
 defmodule MingaEditor.OnboardingPersistenceTest do
-  # Uses the real Loader's shared extension contributions and native config writers, including a fresh BEAM.
+  # Starts a child BEAM to check real config persistence across launches.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   import Bitwise, only: [band: 2]
@@ -3763,6 +3763,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.read!(gui_a) =~ "set :tab_width, 8"
     end
 
+    @tag :isolated_config_runtime
     test "normal Finish, first-run Skip, and config rollback succeed with a running Loader" do
       # Case 1: Normal Finish with Loader.config_path() matching config1.
       dir1 = tmp_dir()

@@ -106,7 +106,7 @@ defmodule MingaEditor.Help.CommandFacts do
           {:ok, snapshot()} | {:error, reason()}
   def read(state, origin, reader, selection \\ :all) do
     with {:ok, view} <- subject(state, origin),
-         {:ok, generation} <- verified_generation(view.interaction.config_loader),
+         {:ok, generation} <- verified_generation(view.interaction.read_config_generation.()),
          {:ok, keymap} <- Active.routing_revision(view.interaction.keymap_server),
          {:ok, {filetype, filetype_identity}} <- filetype(view.workspace.buffers.active),
          {:ok, rows} <- visible_rows(view, {reader, origin.project}, selection) do
@@ -125,7 +125,7 @@ defmodule MingaEditor.Help.CommandFacts do
 
       witness = %Freshness{
         pane_revision: 0,
-        loader: view.interaction.config_loader,
+        read_config_generation: view.interaction.read_config_generation,
         config: generation,
         keymap: view.interaction.keymap_server,
         routing: keymap,
@@ -275,15 +275,12 @@ defmodule MingaEditor.Help.CommandFacts do
   defp verify_buffer(%{buffers: %{active: nil}}, {kind, _}) when kind != :buffer, do: :ok
   defp verify_buffer(_workspace, _content), do: :error
 
-  @spec verified_generation(GenServer.server()) :: {:ok, reference()} | {:error, reason()}
-  defp verified_generation(server) do
-    case Loader.command_generation(server) do
-      {generation, :verified} -> {:ok, generation}
-      {_generation, :reloading} -> {:error, :reload_in_progress}
-      {_generation, :partial} -> {:error, :partial_config}
-      :unavailable -> {:error, :unverified}
-    end
-  end
+  @spec verified_generation(Loader.command_generation()) ::
+          {:ok, reference()} | {:error, reason()}
+  defp verified_generation({generation, :verified}), do: {:ok, generation}
+  defp verified_generation({_generation, :reloading}), do: {:error, :reload_in_progress}
+  defp verified_generation({_generation, :partial}), do: {:error, :partial_config}
+  defp verified_generation(:unavailable), do: {:error, :unverified}
 
   @doc "The pane context relevant to Help, without reading the command or keymap owners."
   @spec pane_stamp(State.t(), origin()) :: tuple() | :unavailable

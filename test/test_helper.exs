@@ -97,7 +97,7 @@ ExUnit.start(
   # long deadline costs nothing, and a short one fails a correct test on a busy machine.
   assert_receive_timeout: 30_000,
   exclude:
-    [:pi, :distributed, :perf] ++
+    [:pi, :distributed, :perf, :isolated_config_runtime] ++
       macos_ipc_exclude ++
       apple_inference_exclude ++
       parser_exclude ++ c_compiler_exclude ++ sandbox_exclude

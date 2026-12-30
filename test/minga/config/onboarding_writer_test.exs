@@ -9,9 +9,14 @@ defmodule Minga.Config.OnboardingWriterTest do
   alias Minga.Config.OnboardingExtensions
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
+  alias Minga.Events
+
+  @option_events Module.concat(__MODULE__, Events)
 
   defp assert_config_options(source, expected) do
-    options = start_supervised!({Options, name: nil}, id: make_ref())
+    options =
+      start_supervised!({Options, name: nil, events_registry: @option_events}, id: make_ref())
+
     previous = Process.put(:minga_config_options, options)
 
     try do
@@ -176,6 +181,8 @@ defmodule Minga.Config.OnboardingWriterTest do
     end
 
     test "replaces markers that have trailing spaces or tabs and keeps unmanaged settings" do
+      start_supervised!({Events, name: @option_events})
+
       for suffix <- ["   ", "\t", " \t "] do
         existing =
           "Minga.Config.set(:tab_width, 4)\n\n" <>
@@ -196,6 +203,8 @@ defmodule Minga.Config.OnboardingWriterTest do
     end
 
     test "preserves annotated legacy closers (parenthesized or colon-suffixed) and rejects pairs that span another opener" do
+      start_supervised!({Events, name: @option_events})
+
       for closer_suffix <- [" (do not edit)", ": do not edit"] do
         annotated = """
         # BEGIN minga onboarding (managed by :setup)
@@ -377,6 +386,8 @@ defmodule Minga.Config.OnboardingWriterTest do
     end
 
     test "ignores marker comments inside a single parenthesized unary expression" do
+      start_supervised!({Events, name: @option_events})
+
       for {operator, operand} <- [
             {"not", "(Minga.Config.set(:tab_width, 6) != :ok)"},
             {"!", "Minga.Config.set(:tab_width, 6)"}
@@ -394,6 +405,7 @@ defmodule Minga.Config.OnboardingWriterTest do
     end
 
     test "ignores markers separated by indented standalone and UTF-8 comments inside parenthesized unary expressions" do
+      start_supervised!({Events, name: @option_events})
       choices = %{editing_model: :cua, theme: :astrodark, font_size: 17}
 
       for {operator, operand} <- [

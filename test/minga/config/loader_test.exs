@@ -1,8 +1,9 @@
 defmodule Minga.Config.LoaderTest do
   # credo:disable-for-this-file Credo.Check.Refactor.Apply
-  # Not async: these tests reset the shared extension registry, hooks, advice and command registry, and they
-  # set Application env. One test changes the VM's working directory to prove that the loader does not read it.
+  # This integration suite owns the application registries and runs in its own BEAM.
   use ExUnit.Case, async: false
+
+  @moduletag :isolated_config_runtime
 
   alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config

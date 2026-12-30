@@ -80,6 +80,19 @@ jobs:
       - name: Run extension compile-cache tests in an isolated BEAM
         if: inputs.lane == 'isolated'
         run: mix test --no-compile --warnings-as-errors test/minga/extension/compile_cache_test.exs
+      - name: Run config runtime integration tests in dedicated BEAMs
+        if: inputs.lane == 'isolated'
+        run: |
+          for tests in \
+            test/minga/config/loader_test.exs \
+            test/minga_editor/agent/command_help_test.exs \
+            test/minga_editor/config_reload_instance_deadlock_test.exs \
+            test/minga_editor/extension/source_finalizer_editor_test.exs \
+            test/minga_editor/onboarding_persistence_test.exs \
+            test/minga_editor/onboarding_step3_test.exs
+          do
+            mix test --no-compile --warnings-as-errors --timeout 120000 --only isolated_config_runtime "$tests"
+          done
       - name: Verify language server cleanup on quit and SIGKILL
         if: inputs.lane == 'isolated'
         run: python3 test/scripts/lsp_process_cleanup_test.py

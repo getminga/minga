@@ -79,6 +79,7 @@ defmodule Minga.Config.Writer do
           history_scope: WriterHistory.scope() | nil
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
+  @typep config_loader :: GenServer.server() | nil
   @type loaded_revision ::
           {WriteTarget.stamp(), binary(), non_neg_integer()} | :missing | nil
   @type state :: %{
@@ -90,6 +91,7 @@ defmodule Minga.Config.Writer do
           loaded_target_path: String.t() | nil,
           loaded_identity: FileIdentity.t() | nil,
           overlay_repair_pending?: boolean(),
+          config_loader: config_loader(),
           blocked_config_paths: MapSet.t(String.t()),
           pending_options: %{Options.server() => %{option_name() => term()}},
           writer_instance: pos_integer(),
@@ -104,7 +106,13 @@ defmodule Minga.Config.Writer do
           dirty?: boolean()
         }
 
-  @doc "Starts the GUI settings writer."
+  @doc """
+  Starts the GUI settings writer.
+
+  `:config_loader` supplies the current config target to protect and, unless
+  `:path` is given, the overlay path. With an explicit overlay path, pass `nil`
+  to use only the protected paths supplied in `:config_path` and `:blocked_config_paths`.
+  """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     case Keyword.pop(opts, :name, __MODULE__) do
@@ -307,7 +315,8 @@ defmodule Minga.Config.Writer do
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
     Process.flag(:trap_exit, true)
-    path = Keyword.get_lazy(opts, :path, &Loader.gui_settings_path/0)
+    config_loader = Keyword.get(opts, :config_loader, Loader)
+    path = Keyword.get_lazy(opts, :path, fn -> Loader.gui_settings_path(config_loader) end)
     debounce_ms = Keyword.get(opts, :debounce_ms, @debounce_ms)
     history_ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
     history_scope = Keyword.get(opts, :history_scope, abs_without_collapse(path))
@@ -354,6 +363,7 @@ defmodule Minga.Config.Writer do
       loaded_target_path: loaded_target_path,
       loaded_identity: disk_identity,
       overlay_repair_pending?: load_error != nil or unwritable_loaded_revision?(loaded_revision),
+      config_loader: config_loader,
       blocked_config_paths: blocked_config_paths,
       pending_options: %{},
       writer_instance: System.unique_integer([:monotonic, :positive]),
@@ -542,12 +552,11 @@ defmodule Minga.Config.Writer do
         :before_commit,
         :stamp_fn
       ])
-      |> Keyword.put(:blocked_config_paths, state.blocked_config_paths)
-      |> Keyword.put(:reject_shared_config_target?, true)
+      |> protect_config_targets(state)
 
     with :ok <- verify_expected_writer_instance(state.writer_instance, expected_writer_instance),
          :ok <- verify_loaded_overlay(state.load_error),
-         :ok <- verify_not_shared_config_target(state.path, state.blocked_config_paths),
+         :ok <- verify_not_shared_config_target(state),
          {:ok, target_info} <- inspect_target(state.path),
          {:ok, current_stamp, current_hash, original_bytes} <-
            capture_target_revision_with_bytes(target_info),
@@ -619,7 +628,7 @@ defmodule Minga.Config.Writer do
   def handle_call({:disarm_if_shared_target, config_paths}, _from, state) do
     state = merge_blocked_config_paths(state, blocked_config_paths: config_paths)
 
-    case verify_not_shared_config_target(state.path, state.blocked_config_paths) do
+    case verify_not_shared_config_target(state) do
       :ok ->
         {:reply, :ok, state}
 
@@ -763,6 +772,7 @@ defmodule Minga.Config.Writer do
            dirty_values: dirty_values,
            load_error: load_error,
            loaded_revision: loaded_revision,
+           config_loader: config_loader,
            blocked_config_paths: blocked_config_paths,
            queue_versions: queue_versions
          } = state
@@ -771,7 +781,12 @@ defmodule Minga.Config.Writer do
 
     with :ok <- verify_loaded_overlay(load_error),
          {:ok, target_info} <- inspect_target(path),
-         :ok <- verify_target_not_shared_config_target(target_info, blocked_config_paths),
+         :ok <-
+           verify_target_not_shared_config_target(
+             target_info,
+             blocked_config_paths,
+             config_loader
+           ),
          {:ok, next_revision, next_values, target_path, imported_keys} <-
            write_or_rebase_values(target_info, values, dirty_values, loaded_revision, state) do
       key_versions = record_flush_history(state, target_path, next_values, imported_keys)
@@ -891,7 +906,7 @@ defmodule Minga.Config.Writer do
        ) do
     case verify_loaded_revision(target_info, current_stamp, current_hash, loaded_revision) do
       :ok ->
-        write_verified_values(target_info, values, loaded_revision, state.blocked_config_paths)
+        write_verified_values(target_info, values, loaded_revision, state)
 
       {:error, :write_target_changed} ->
         rebase_onto_target(target_info, current_stamp, current_hash, dirty_values, state)
@@ -902,16 +917,15 @@ defmodule Minga.Config.Writer do
           target_info(),
           %{option_name() => term()},
           loaded_revision(),
-          MapSet.t(String.t())
+          state()
         ) ::
           {:ok, loaded_revision(), %{option_name() => term()}, [option_name()]}
           | {:error, term()}
-  defp write_verified_values(target_info, values, loaded_revision, blocked_config_paths) do
+  defp write_verified_values(target_info, values, loaded_revision, state) do
     native_opts =
       target_info
       |> loaded_revision_write_opts(loaded_revision)
-      |> Keyword.put(:blocked_config_paths, blocked_config_paths)
-      |> Keyword.put(:reject_shared_config_target?, true)
+      |> protect_config_targets(state)
 
     with {:ok, next_revision} <- write_target_values(target_info, values, native_opts) do
       {:ok, next_revision, values, []}
@@ -936,7 +950,7 @@ defmodule Minga.Config.Writer do
              disk_revision,
              disk_values,
              dirty_values,
-             state.blocked_config_paths
+             state
            ) do
       imported_keys =
         imported_keys_on_rebase(target_info.target_path, disk_values, dirty_values, state)
@@ -971,14 +985,14 @@ defmodule Minga.Config.Writer do
           loaded_revision(),
           %{option_name() => term()},
           %{option_name() => term()},
-          MapSet.t(String.t())
+          state()
         ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
   defp commit_rebased_values(
          _target_info,
          disk_revision,
          disk_values,
          dirty_values,
-         _blocked_config_paths
+         _state
        )
        when dirty_values == %{} do
     {:ok, disk_revision, disk_values}
@@ -989,15 +1003,14 @@ defmodule Minga.Config.Writer do
          disk_revision,
          disk_values,
          dirty_values,
-         blocked_config_paths
+         state
        ) do
     rebased_values = Map.merge(disk_values, dirty_values)
 
     native_opts =
       target_info
       |> loaded_revision_write_opts(disk_revision)
-      |> Keyword.put(:blocked_config_paths, blocked_config_paths)
-      |> Keyword.put(:reject_shared_config_target?, true)
+      |> protect_config_targets(state)
 
     with {:ok, next_revision} <- write_target_values(target_info, rebased_values, native_opts) do
       {:ok, next_revision, rebased_values}
@@ -1677,20 +1690,18 @@ defmodule Minga.Config.Writer do
       )
       when is_binary(target_path) and is_binary(bytes) and is_list(opts) do
     stage_name = unique_stage_name(target_path)
-    sync = Application.get_env(:minga, :storage_default_synchronous, :full)
 
     with :ok <- ensure_writable_parent(target_info) do
-      commit_native_save(target_info, stage_name, bytes, sync, opts)
+      commit_native_save(target_info, stage_name, bytes, opts)
     end
   end
 
-  @spec commit_native_save(target_info(), String.t(), binary(), :full | :off, keyword()) ::
+  @spec commit_native_save(target_info(), String.t(), binary(), keyword()) ::
           :ok | {:error, term()}
   defp commit_native_save(
          %{target_path: target_path} = target_info,
          stage_name,
          bytes,
-         sync,
          opts
        ) do
     staged_data_path = Path.join([Path.dirname(target_path), stage_name, "data"])
@@ -1715,7 +1726,7 @@ defmodule Minga.Config.Writer do
            stage_name,
            bytes,
            :replace,
-           Keyword.put_new(native_opts, :synchronous, sync),
+           native_opts,
            check_fn
          ) do
       {:ok, :verified, :ok} ->
@@ -2520,6 +2531,7 @@ defmodule Minga.Config.Writer do
   defp handle_overlay_restore_call(clear_receipt, opts, same_target?, state) do
     disk_opts =
       opts
+      |> protect_config_targets(state)
       |> Keyword.put_new(:history_ledger, state.history_ledger)
       |> Keyword.put(:record_restored_snapshot?, same_target?)
 
@@ -2583,7 +2595,7 @@ defmodule Minga.Config.Writer do
   @spec import_active_target_before_requeue(state(), clear_receipt()) ::
           {:ok, state()} | {:error, term()}
   defp import_active_target_before_requeue(state, clear_receipt) do
-    with :ok <- verify_not_shared_config_target(state.path, state.blocked_config_paths),
+    with :ok <- verify_not_shared_config_target(state),
          {:ok, target_info} <- inspect_target(state.path),
          {:ok, current_stamp, current_hash} <- capture_target_revision(target_info) do
       case verify_loaded_revision(target_info, current_stamp, current_hash, state.loaded_revision) do
@@ -2633,7 +2645,7 @@ defmodule Minga.Config.Writer do
   @spec handle_recover_uncommitted_edits(state(), map()) ::
           {:ok | {:error, term()}, state()}
   defp handle_recover_uncommitted_edits(state, clear_intent) do
-    case verify_not_shared_config_target(state.path, state.blocked_config_paths) do
+    case verify_not_shared_config_target(state) do
       :ok ->
         replay_uncommitted_edits(state, clear_intent)
 
@@ -2717,7 +2729,7 @@ defmodule Minga.Config.Writer do
   defp reconcile_synced_overlay(state, %{noop?: true}, _opts), do: {:ok, state}
 
   defp reconcile_synced_overlay(state, %{target_path: target_path} = clear_receipt, opts) do
-    case verify_not_shared_config_target(state.path, state.blocked_config_paths) do
+    case verify_not_shared_config_target(state) do
       :ok ->
         same_target? = writer_targets_path?(state.path, target_path)
         direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
@@ -2820,11 +2832,12 @@ defmodule Minga.Config.Writer do
          opts
        ) do
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
-    blocked = opts |> Keyword.get(:blocked_config_paths, []) |> MapSet.new()
+    blocked = Keyword.get(opts, :blocked_config_paths, [])
+    config_loader = Keyword.get(opts, :config_loader, Loader)
 
     # shortcut: pure Elixir cannot unlink by inode/fd, upgrade if minga-atomic-save grows conditional remove
     with {:ok, current} <- inspect_target(target_path),
-         :ok <- verify_target_not_shared_config_target(current, blocked) do
+         :ok <- verify_target_not_shared_config_target(current, blocked, config_loader) do
       leave_created_overlay_in_place(current, direct_receipt, clear_receipt, opts)
     end
   end
@@ -2851,7 +2864,7 @@ defmodule Minga.Config.Writer do
 
       restore_opts =
         opts
-        |> Keyword.take([:commit_observer, :before_commit, :blocked_config_paths])
+        |> Keyword.take([:commit_observer, :before_commit, :blocked_config_paths, :config_loader])
         |> Keyword.merge(
           reject_shared_config_target?: true,
           expected_stamp: clear_stamp,
@@ -3292,13 +3305,11 @@ defmodule Minga.Config.Writer do
   defp recover_startup_queued_edits(
          %{
            load_error: nil,
-           loaded_revision: loaded_revision,
-           path: path,
-           blocked_config_paths: blocked_config_paths
+           loaded_revision: loaded_revision
          } = state
        ) do
     if not unwritable_loaded_revision?(loaded_revision) and
-         verify_not_shared_config_target(path, blocked_config_paths) == :ok do
+         verify_not_shared_config_target(state) == :ok do
       do_recover_startup_queued_edits(state)
     else
       state
@@ -3597,14 +3608,13 @@ defmodule Minga.Config.Writer do
   @spec run_native_preflight_probe(String.t(), binary()) :: :ok | {:error, term()}
   defp run_native_preflight_probe(target_path, bytes) do
     stage_name = unique_stage_name(target_path)
-    sync = Application.get_env(:minga, :storage_default_synchronous, :full)
 
     case NativeAtomicSave.write(
            target_path,
            stage_name,
            bytes,
            :replace,
-           [synchronous: sync],
+           [],
            fn -> {:error, :preflight_ok} end
          ) do
       {:error, :preflight_ok} -> :ok
@@ -4285,36 +4295,43 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec verify_not_shared_config_target(String.t(), MapSet.t(String.t())) ::
-          :ok | {:error, :shared_config_target}
-  defp verify_not_shared_config_target(gui_path, blocked_config_paths) do
-    candidates = all_blocked_config_paths(blocked_config_paths)
+  @spec protect_config_targets(keyword(), state()) :: keyword()
+  defp protect_config_targets(opts, state) do
+    Keyword.merge(opts,
+      blocked_config_paths: state.blocked_config_paths,
+      config_loader: state.config_loader,
+      reject_shared_config_target?: true
+    )
+  end
+
+  @spec verify_not_shared_config_target(state()) :: :ok | {:error, :shared_config_target}
+  defp verify_not_shared_config_target(state) do
+    candidates = all_blocked_config_paths(state.blocked_config_paths, state.config_loader)
 
     if candidates == [] do
       :ok
     else
-      check_shared_candidates(gui_path, candidates)
+      check_shared_candidates(state.path, candidates)
     end
   end
 
-  @spec all_blocked_config_paths(Enumerable.t()) :: [String.t()]
-  defp all_blocked_config_paths(blocked_config_paths) do
-    loader_paths =
-      case Process.whereis(Loader) do
-        nil ->
-          []
+  @spec all_blocked_config_paths(Enumerable.t(), config_loader()) :: [String.t()]
+  defp all_blocked_config_paths(blocked_config_paths, config_loader) do
+    paths = Enum.filter(blocked_config_paths, &is_binary/1)
 
-        _pid ->
-          try do
-            [Loader.config_path()]
-          catch
-            :exit, _ -> []
-          end
-      end
+    case loader_config_path(config_loader) do
+      path when is_binary(path) -> [path | paths]
+      _missing -> paths
+    end
+  end
 
-    (Enum.to_list(blocked_config_paths) ++ loader_paths)
-    |> Enum.filter(&is_binary/1)
-    |> Enum.uniq()
+  @spec loader_config_path(config_loader()) :: String.t() | nil
+  defp loader_config_path(nil), do: nil
+
+  defp loader_config_path(loader) do
+    Loader.config_path(loader)
+  catch
+    :exit, _ -> nil
   end
 
   @spec check_shared_candidates(String.t(), [String.t()]) ::
@@ -4339,10 +4356,10 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec verify_target_not_shared_config_target(target_info(), MapSet.t(String.t())) ::
+  @spec verify_target_not_shared_config_target(target_info(), Enumerable.t(), config_loader()) ::
           :ok | {:error, :shared_config_target}
-  defp verify_target_not_shared_config_target(target_info, blocked_config_paths) do
-    candidates = all_blocked_config_paths(blocked_config_paths)
+  defp verify_target_not_shared_config_target(target_info, blocked_config_paths, config_loader) do
+    candidates = all_blocked_config_paths(blocked_config_paths, config_loader)
 
     if candidates == [] do
       :ok
@@ -4356,9 +4373,10 @@ defmodule Minga.Config.Writer do
   defp verify_commit_not_shared_config_target(target_info, opts) do
     if Keyword.get(opts, :reject_shared_config_target?, false) do
       candidates =
-        opts
-        |> Keyword.get(:blocked_config_paths, MapSet.new())
-        |> all_blocked_config_paths()
+        all_blocked_config_paths(
+          Keyword.get(opts, :blocked_config_paths, []),
+          Keyword.get(opts, :config_loader, Loader)
+        )
 
       verify_candidates_not_shared(target_info, candidates)
     else

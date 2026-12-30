@@ -13,7 +13,7 @@ For buffer safety, process recovery and wire compatibility, the [core verificati
 - **Screen snapshot tests**: follow `docs/recipes/update-snapshots.md` after intentional UI changes and review every baseline diff before committing.
 
 - **Test the public promise at the cheapest layer that proves it:** a pure function first, then a single GenServer, then `EditorCase` input wiring, then rendered output.
-- **New test files use `async: true`.** Every `async: false` needs a comment on the line above that names the global resource that forces serialization.
+- **New test files use `async: true`.** Every `async: false` needs a comment on the line above explaining what forces serialization. It does not make a mutable shared dependency safe.
 - **No `Process.sleep/1` and no `Process.alive?/1` assertions.** Synchronize with `:sys.get_state/1`, `Process.monitor/1` plus `assert_receive {:DOWN, ...}`, or `Minga.Events` subscriptions. Do not assert on `:sys.get_state` fields when an `EditorCase` query helper exists.
 - **Async tests must not spawn OS processes.** Use backend stubs such as `Minga.Git.Stub`.
 
@@ -147,23 +147,20 @@ mix test                                  # Full suite, default ExUnit output. U
 - **Avoid `Process.sleep/1` in tests.** Use `:sys.get_state/1` as a synchronization barrier (ensures the process has handled prior messages), or `Process.monitor/1` + `assert_receive {:DOWN, ...}` to wait for process exit. Sleep is acceptable only in integration tests that interact with external OS processes.
 - **Avoid `Process.alive?/1` in assertions.** It's a race condition. Monitor the process instead.
 - **For timer-triggered callbacks** (e.g., `Process.send_after(self(), :timeout, 200)`), send the timer message directly in tests (`send(pid, :timeout)`) followed by `:sys.get_state/1`, instead of sleeping for the timer duration.
-- **For async events** the test needs to wait for, use `Minga.Events.subscribe(topic)` in setup and `assert_receive {:minga_event, topic, payload}` after the action. Pin unique fields (e.g., `^dir`, `^buf`) to avoid matching events from concurrent tests.
+- **For async events** the test needs to wait for, inject a test-owned event registry into the publisher and subscribe with `Minga.Events.subscribe(topic, registry)` before the action. Use `assert_receive {:minga_event, topic, payload}` and pin the identity of the operation or subject you are waiting for.
 - **Never shorten a wait below the suite default.** `test/test_helper.exs` sets `assert_receive_timeout: 30_000` as a pure failure detector: a passing test returns as soon as its message arrives, and a shorter deadline only fails a correct test on a busy machine. Leave `assert_receive` without a timeout (EX9017 rejects a shorter one), and give every other wait that must succeed (`receive ... after` helpers and fixture gates, `Task.await`, `:gen_tcp.recv`, `GenServer.call`, polling deadlines) `Application.fetch_env!(:ex_unit, :assert_receive_timeout)`. A short bound belongs only where absence is the assertion (`refute_receive`, `Task.yield(task, 50) == nil`) or where the timeout is the behaviour under test.
 
 **Test concurrency (`async: true` by default):**
 
-All new test files must use `async: true` unless they have a documented reason for serialization. Every `async: false` must have a comment on the line above explaining the specific global resource that forces serialization.
-Global-state isolation is checked by `NoGlobalStateInTestCheck` (EX9011); the serialization and synchronization rules below still apply.
+All new test files must use `async: true` unless they have a documented reason for serialization. Every `async: false` must have a comment on the line above that names the reason. For example, tests that must spawn real OS processes run serially because the BEAM's `erl_child_setup` can fail with EPIPE when processes start concurrently.
 
-Legitimate reasons for `async: false`:
-- Mutates global state that cannot be parameterized (Application env, Logger config, global telemetry handlers, `persistent_term`)
-- Spawns real OS processes (`System.cmd`, `Port.open`) that hit the BEAM's `erl_child_setup` EPIPE race
-- Uses `capture_io(:stderr)` which replaces the global `:standard_error` registered process
+**Tests must not read or mutate shared mutable state, even indirectly.** An unnamed GenServer can still read the same persisted files, use the same registry, or fall back to the same defaults as the application. Pass private processes, table handles, directories, clocks, or functions to the code that needs them. When several operations belong to the same external dependency, pass a module implementing a `@behaviour` with private options. Keep production defaults at the point that builds the dependencies.
 
-These are NOT legitimate reasons for `async: false`:
-- **HeadlessPort.** `Minga.Test.HeadlessPort` is a pure Elixir GenServer. It does not spawn OS processes, does not touch `:standard_error`, and is safe for concurrent use. Tests using `EditorCase` should be `async: true`.
-- **"Tests are flaky when async."** That means the test has a synchronization bug. Fix the synchronization, don't serialize.
-- **Global ETS table.** Parameterize the table (see below) instead of forcing serialization.
+Changing `Application` env, the process environment, Logger config, registered IO devices, or `persistent_term` and restoring them in `on_exit` is not isolation. Other processes can read those values while the test is running or write them after it exits. If the singleton itself is the public contract, run that integration test in a dedicated BEAM with a private profile and environment. `NoGlobalStateInTestCheck` (EX9011) catches direct uses; review fixture constructors and production defaults for indirect reads. Its legacy baseline is not an exception to the rule.
+
+Use `@tag :isolated_config_runtime` for a test that exercises application-wide config evaluation or reload. The isolated Elixir CI lane starts a fresh BEAM for each listed test file, so add the file there if it is not already listed. To reproduce one of those runs locally, use `mix test.debug --only isolated_config_runtime path/to/test.exs`. Do not combine those files on one command line.
+
+**HeadlessPort does not force serialization.** It is a pure Elixir GenServer that does not spawn OS processes or touch `:standard_error`. When a HeadlessPort test fails only under concurrency, fix the shared dependency or wait for the right event instead of switching to `async: false`.
 
 **ETS singletons must accept a table parameter:**
 

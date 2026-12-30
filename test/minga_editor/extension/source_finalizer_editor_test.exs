@@ -1,8 +1,10 @@
 defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   @moduledoc "Editor unload-finalization coverage for source-owned picker effects."
 
-  # Serial because source admission is projected by the global extension registry.
+  # These wiring tests own the application extension runtime in a dedicated BEAM.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
+
+  @moduletag :isolated_config_runtime
 
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.Registry, as: ExtensionRegistry
@@ -10,6 +12,8 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   alias Minga.Test.Call
   alias Minga.Test.EffectProbe
   alias Minga.Test.HandledObserver
+  alias MingaEditor.ConfigReloadEffect
+  alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.Sidebar
@@ -594,17 +598,27 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
     assert_receive {:effect_started, :unrelated_reload, unrelated_worker, [:unrelated_reload]}
 
-    assert :ok = Call.call(ctx.editor, {:api_execute_command, :reload_config})
+    editor = ctx.editor
+    observer = HandledObserver.observe(editor)
+    assert :ok = Call.call(editor, {:api_execute_command, :reload_config})
 
+    # Cleanup happens before the reload publishes its settled generation. Do not stop its owner early.
+    assert_receive {:handled, ^editor,
+                    {:effect_result, ^scheduler,
+                     %Outcome{
+                       request: %{handler: ConfigReloadEffect},
+                       value: {:completed, {:ok, _, _}}
+                     }}, _state}
+
+    HandledObserver.unobserve(editor, observer)
     assert_receive {:cleanup_reached, ^source}
     assert_receive {:DOWN, ^picker_monitor, :process, ^picker_worker, _reason}
     refute EffectScheduler.active_source?(scheduler, source)
     assert EffectScheduler.active_source?(scheduler, other_source)
-    assert Call.state(ctx.editor).shell_runtime.state.modal == :none
+    assert Call.state(editor).shell_runtime.state.modal == :none
 
     assert_receive {:cleanup_reached, :config}
     assert :error = ExtensionRegistry.get(:finalized_picker)
-
     assert :ok = EffectScheduler.cancel_source(scheduler, other_source)
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert_receive {:DOWN, ^unrelated_monitor, :process, ^unrelated_worker, _reason}

@@ -23,7 +23,7 @@ defmodule MingaAgent.Hooks.Registry do
 
   @type state :: [entry()]
 
-  @doc "Starts the hook registry."
+  @doc "Starts the hook registry. Only the application instance subscribes to shared extension updates."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -81,10 +81,14 @@ defmodule MingaAgent.Hooks.Registry do
 
   @impl true
   @spec init(keyword()) :: {:ok, state()}
-  def init(_opts) do
-    Minga.Events.subscribe(:extension_agent_contributions_started)
-    ContributionCleanup.register(:agent_hook_registry, &__MODULE__.unregister_source/1)
-    {:ok, seed_from_running_extensions([])}
+  def init(opts) do
+    if Keyword.get(opts, :name, __MODULE__) == __MODULE__ do
+      Minga.Events.subscribe(:extension_agent_contributions_started)
+      ContributionCleanup.register(:agent_hook_registry, &__MODULE__.unregister_source/1)
+      {:ok, seed_from_running_extensions([])}
+    else
+      {:ok, []}
+    end
   end
 
   @impl true

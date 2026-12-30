@@ -114,6 +114,7 @@ defmodule Minga.Test.EditorCase do
     - `:swap_dir`: the editor's swap directory, scanned for unsaved text at startup by a non-headless backend (default: off)
     - `:home` — overrides for the project home's reads (`MingaEditor.State.Launchpad.new/1`), such as `recents:` or `place:`
     - `:keymap_server` — optional private keymap for tests that change bindings
+    - `:read_config_generation` — optional command Help generation query (defaults to a private verified generation)
     - `:name` — optional Editor registration name (defaults to a unique test name)
     - `:child_id` — optional supervisor child id, so a caller can `stop_supervised/1` the editor before the test ends
     - `:record_packets` — keep every packet the editor sends, for `Minga.Test.HeadlessPort.packets/1` (default false)
@@ -184,6 +185,8 @@ defmodule Minga.Test.EditorCase do
       clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),
       events_registry: events_registry,
       sidebar_registry: sidebar_registry,
+      read_config_generation:
+        Keyword.get_lazy(opts, :read_config_generation, &verified_config_generation/0),
       suppress_tool_prompts: Keyword.get(opts, :suppress_tool_prompts, true),
       agent_task_clock: Keyword.get(opts, :agent_task_clock),
       agent_monotonic_clock: Keyword.get(opts, :agent_monotonic_clock),
@@ -285,6 +288,13 @@ defmodule Minga.Test.EditorCase do
     })
   end
 
+  @doc "Returns a command Help generation query for a test with settled configuration."
+  @spec verified_config_generation() :: (-> {reference(), :verified})
+  def verified_config_generation do
+    generation = make_ref()
+    fn -> {generation, :verified} end
+  end
+
   @doc "Starts a live editor whose command advice belongs to this test."
   @spec start_advised_editor(String.t(), keyword()) :: {editor_ctx(), atom()}
   def start_advised_editor(content, opts \\ []) do
@@ -352,6 +362,8 @@ defmodule Minga.Test.EditorCase do
       clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),
       events_registry: events_registry,
       sidebar_registry: sidebar_registry,
+      read_config_generation:
+        Keyword.get_lazy(opts, :read_config_generation, &verified_config_generation/0),
       parser_manager: Keyword.get(opts, :parser_manager),
       suppress_tool_prompts: true
     ]

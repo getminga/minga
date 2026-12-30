@@ -5,32 +5,30 @@ defmodule MingaAgent.ConfigTest do
   alias Minga.Config.Options
   alias MingaAgent.Config
 
-  describe "resolve/0" do
-    test "returns a Config struct with all fields populated" do
-      config = Config.resolve()
-      assert %Config{} = config
+  describe "resolve/1" do
+    test "uses the available default model only when no model is configured" do
+      available = fn -> "anthropic:available" end
+      assert resolve(%{}, available).model == "anthropic:available"
 
-      assert provider_qualified_model?(config.model) or
-               config.model == Config.unconfigured_model()
+      config =
+        resolve(%{agent_model: "openai:chosen"}, fn ->
+          flunk("the model catalog should not be queried with an explicit model")
+        end)
 
-      assert is_integer(config.max_tokens)
-      assert is_integer(config.max_turns)
-      assert is_integer(config.max_retries)
-      assert is_boolean(config.prompt_cache)
-      assert is_boolean(config.notifications)
-      assert is_list(config.destructive_tools)
-      assert is_list(config.agent_hooks)
-    end
-
-    test "model defaults to a credential-backed model or the unconfigured sentinel" do
-      config = Config.resolve()
-
-      assert provider_qualified_model?(config.model) or
-               config.model == Config.unconfigured_model()
+      assert config.model == "openai:chosen"
+      assert config.selection_intent == %{"model" => "openai:chosen"}
     end
 
     test "struct defaults match Options defaults" do
-      config = Config.resolve()
+      options = start_supervised!({Options, name: nil})
+
+      config =
+        Config.resolve(
+          read_option: fn key, _default -> Options.get(options, key) end,
+          find_default_model: fn -> nil end,
+          read_extension_hooks: fn -> [] end
+        )
+
       assert config.max_tokens == 16_384
       assert config.max_turns == 100
       assert config.max_retries == 3
@@ -63,26 +61,17 @@ defmodule MingaAgent.ConfigTest do
 
   describe "MCP config" do
     test "defaults to an empty list" do
-      config = Config.resolve()
-      assert config.mcp_servers == []
+      assert resolve().mcp_servers == []
     end
 
     test "keeps raw server maps so provider startup can report config errors" do
-      server = start_supervised!({Options, name: nil})
-      Process.put(:minga_config_options, server)
-
       raw_config = [%{name: "local"}]
-      assert {:ok, ^raw_config} = Options.set(server, :agent_mcp_servers, raw_config)
-      assert Config.resolve().mcp_servers == raw_config
+      assert resolve(%{agent_mcp_servers: raw_config}).mcp_servers == raw_config
     end
   end
 
-  describe "default_model/0" do
-    test "returns a usable model or the unconfigured sentinel" do
-      model = Config.default_model()
-      assert is_binary(model)
-      refute model == ""
-    end
+  test "without a configured model or an available route, the model is unconfigured" do
+    assert resolve().model == Config.unconfigured_model()
   end
 
   describe "model spec parsing" do
@@ -114,7 +103,12 @@ defmodule MingaAgent.ConfigTest do
     end
   end
 
-  defp provider_qualified_model?(model) when is_binary(model) do
-    String.contains?(model, ":") or String.contains?(model, "@")
+  defp resolve(values \\ %{}, find_default \\ fn -> nil end) do
+    Config.resolve(
+      read_option: &Map.get(values, &1, &2),
+      find_default_model: find_default,
+      read_extension_hooks: fn -> [] end
+    )
   end
+
 end

@@ -1,6 +1,8 @@
 defmodule MingaEditor.ConfigReloadInstanceDeadlockTest do
-  # Mutates the production extension declaration registry used by Config.Loader.
+  # This wiring test owns the application extension runtime in a dedicated BEAM.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
+
+  @moduletag :isolated_config_runtime
 
   alias Minga.Config.Loader
   alias Minga.Config.Options

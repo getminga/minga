@@ -1902,6 +1902,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       refute File.exists?(config_path)
     end
 
+    @tag :isolated_config_runtime
     test "successful Finish projects effective values from real Loader instead of overriding after.exs" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2124,6 +2125,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                "Setup choices remain saved in #{config_path}"
     end
 
+    @tag :isolated_config_runtime
     test "Continue to Home keeps Loader-applied settings on partial reload from failing after.exs" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2280,6 +2282,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert after_late.gateway_discovered_models == []
     end
 
+    @tag :isolated_config_runtime
     test "real Loader loading apple:system from trusted .minga.exs sets Apple toggle and source" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2537,6 +2540,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert File.read!(config_path) =~ "set :tab_width, 8"
     end
 
+    @tag :isolated_config_runtime
     test "first-run Cancel and Skip preserve Loader-applied settings after Save" do
       for {mode, exits} <- [
             {:applied, [&OnboardingCommands.cancel/1]},
@@ -2664,6 +2668,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert current_onboarding(st_done).saved_attempt.digest == digest
     end
 
+    @tag :isolated_config_runtime
     test "Loader.reload_outcome/3 rejects when config.exs changed before reload evaluation" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2691,6 +2696,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert Options.get(opts, :font_size) == 16
     end
 
+    @tag :isolated_config_runtime
     test "sticky loader_applied? preserves prior Apply effect across a rejected Retry and Continue to Home" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2743,6 +2749,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert st_home.appearance.font_size_override == nil
     end
 
+    @tag :isolated_config_runtime
     test "after.exs setting apple:system through a variable shows Apple Intelligence checked and locked" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2783,6 +2790,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       refute Onboarding.apple_can_toggle?(current_onboarding(st_open))
     end
 
+    @tag :isolated_config_runtime
     test "Loader rejects initial Finish reload and Retry before restart admission when config changed concurrently" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2833,6 +2841,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert is_pid(writer)
     end
 
+    @tag :isolated_config_runtime
     test "real Loader stage tracking locks conditional after.exs apple:system and unlocks wizard-owned managed apple:system" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -2907,6 +2916,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       refute current_onboarding(unchecked).apple_selected?
     end
 
+    @tag :isolated_config_runtime
     test "real Loader and InferenceRouteRegistry load Apple default and verified gateway after Finish" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
@@ -3013,6 +3023,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       refute result.can_open_home?
     end
 
+    @tag :isolated_config_runtime
     test "untaken conditional set :agent_model after managed block keeps wizard-owned Apple default unlocked" do
       dir = tmp_dir()
       minga_dir = Path.join(dir, "minga")
