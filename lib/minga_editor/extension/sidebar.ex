@@ -480,11 +480,13 @@ defmodule MingaEditor.Extension.Sidebar do
          action,
          context
        ) do
-    with true <- Publication.current?(origin.host, key, revision),
-         {:ok, updated} <- invoke_bound(slot, state, action, context) do
-      updated
+    if Publication.current?(origin.host, key, revision) do
+      case invoke_bound(slot, state, action, context) do
+        {:ok, updated} -> updated
+        _unhandled -> state
+      end
     else
-      _stale_or_unhandled -> state
+      state
     end
   end
 
