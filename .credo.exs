@@ -61,7 +61,9 @@
 
           # ── Test isolation ────────────────────────────────────────────────
           {Minga.Credo.NoEventBusBroadcastInTestCheck, []},
-          {Minga.Credo.NoGlobalStateInTestCheck, []},
+          # Opt in to the config owner audit while existing tests still use shared owners.
+          {Minga.Credo.NoGlobalStateInTestCheck,
+           [config_owners: System.get_env("MINGA_CREDO_CONFIG_OWNERS") == "1"]},
           {Minga.Credo.NoShortAssertReceiveTimeoutCheck, []},
 
           # ── Readability ────────────────────────────────────────────────────
