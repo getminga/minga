@@ -17,6 +17,8 @@ pub const SURFACE_ONBOARDING: u8 = 194;
 pub const SURFACE_MESSAGE_IMAGES: u8 = 195;
 /// Exact displayed connection action of a saved remote conversation.
 pub const SURFACE_REMOTE_CONVERSATION: u8 = 196;
+/// Inline recovery action attached to a `gui_agent_transcript` error row (`0x05`, `level = 1`, v157, #6515).
+pub const SURFACE_AGENT_ERROR_RECOVERY: u8 = 198;
 /// Singleton offer id carried by singleton surfaces (`192`, `193`, `194`, `195`).
 pub const SINGLETON_OFFER: u64 = 1;
 

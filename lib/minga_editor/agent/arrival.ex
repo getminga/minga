@@ -169,7 +169,8 @@ defmodule MingaEditor.Agent.Arrival do
              :question_interrupted,
              :queue_target_changed,
              :stop_target_changed,
-             :continue_target_changed
+             :continue_target_changed,
+             :send_error_recovery_changed
            ],
       do: MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(state, session, event)
 

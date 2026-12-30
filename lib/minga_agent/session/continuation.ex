@@ -523,6 +523,33 @@ defmodule MingaAgent.Session.Continuation do
   end
 
   @doc """
+  Re-issues an exact previously admitted `messages` snapshot with a fresh `request_id` without appending another user message. Used when retrying a recoverable send failure before any tool ran.
+  """
+  @spec begin_exact_request(t(), String.t(), pos_integer(), [Message.t()]) ::
+          {:ok, Request.t(), t()}
+          | {:error, :request_active | :effect_reconciliation_required | :invalid_message}
+  def begin_exact_request(%__MODULE__{tool_checkpoint: %{}}, _request_id, _turn_id, _messages),
+    do: {:error, :effect_reconciliation_required}
+
+  def begin_exact_request(
+        %__MODULE__{active_request: %Request{}},
+        _request_id,
+        _turn_id,
+        _messages
+      ),
+      do: {:error, :request_active}
+
+  def begin_exact_request(%__MODULE__{} = continuation, request_id, turn_id, messages)
+      when is_list(messages) and messages != [] do
+    with :ok <- validate_messages(messages) do
+      prefix = PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected)
+      request = Request.new(request_id, turn_id, continuation.revision, messages, prefix)
+
+      {:ok, request, %{continuation | active_request: request}}
+    end
+  end
+
+  @doc """
   Begins one host-origin request whose only new input is a job notice built by `MingaAgent.Session.JobNotice`.
 
   The notice is appended to the last completed boundary like user content, but it never carries user provenance. A message that is not a valid job notice is refused.
@@ -1281,12 +1308,18 @@ defmodule MingaAgent.Session.Continuation do
       Enum.take(checkpoint.messages, length(request.messages)) == request.messages
   end
 
-  # A request adds input to the history, except one that resumes from completed tool results.
+  # Requests extend history, except resuming tool results or retrying an interrupted user prompt.
   @spec extends_history?([Message.t()], [Message.t()]) :: boolean()
   defp extends_history?(request_messages, messages) do
     Enum.take(request_messages, length(messages)) == messages and
-      (length(request_messages) > length(messages) or ends_with_tool_results?(messages))
+      (length(request_messages) > length(messages) or resumable_history_tail?(messages))
   end
+
+  @spec resumable_history_tail?([Message.t()]) :: boolean()
+  defp resumable_history_tail?(messages),
+    do:
+      ends_with_tool_results?(messages) or
+        match?([%Message{role: :user}], Enum.take(messages, -1))
 
   @spec ends_with_tool_results?([Message.t()]) :: boolean()
   defp ends_with_tool_results?(messages),

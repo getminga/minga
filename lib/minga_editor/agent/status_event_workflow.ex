@@ -137,6 +137,25 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
     end
   end
 
+  @doc "Installs only the active attached Session's send-error recovery offer."
+  @spec send_error_recovery_changed(
+          EditorState.t(),
+          pid(),
+          Minga.RenderModel.UI.AgentChat.SendErrorRecovery.t() | nil
+        ) :: EditorState.t()
+  def send_error_recovery_changed(%EditorState{} = state, session, recovery) do
+    with ^session <- MingaEditor.State.Conversations.session(state),
+         agent = TraditionalState.agent(state.shell_runtime.state),
+         updated when updated != agent <-
+           AgentState.project_send_error_recovery(agent, session, recovery) do
+      state
+      |> TraditionalWorkflow.install_agent_state(updated)
+      |> MingaEditor.schedule_render(16)
+    else
+      _stale_or_unchanged -> state
+    end
+  end
+
   @doc "Projects replayed raw status using the current live approval attachment."
   @spec replay_status_changed(EditorState.t(), pid(), AgentState.display_status()) ::
           EditorState.t()

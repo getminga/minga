@@ -2607,6 +2607,50 @@ struct AgentChatViewTests {
         #expect(strings.contains("cwd: /tmp/project"))
     }
 
+    @Test("Send-error recovery button attaches only to matching error row, disables while pending, and maps to surface 198")
+    @MainActor func sendErrorRecoveryButtonRendersAndEmitsSurface198() throws {
+        let state = chatState(messages: [
+            .system(id: 3, text: "Older provider error", isError: true),
+            .system(id: 7, text: "Couldn't reach the model provider. Check your network connection, then try again.", isError: true)
+        ])
+        state.setSendErrorRecovery(
+            AgentSendErrorRecovery(messageID: 7, offer: 42, kind: .retry, actionLabel: "Retry", pending: false)
+        )
+
+        var recorded: [AgentChatView.Action] = []
+        let sut = AgentConversationList(state: state, sendAction: { recorded.append($0) })
+            .environment(\.themeColors, ThemeColors())
+
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let retryButtons = buttons.filter { (try? $0.find(ViewInspectorQuery.text).string()) == "Retry" }
+        #expect(retryButtons.count == 1)
+
+        try retryButtons[0].tap()
+        #expect(recorded == [.sendErrorRecovery(offer: 42, messageID: 7, kind: .retry)])
+        #expect(
+            FrontendActionComposition.outbound(.sendErrorRecovery(offer: 42, messageID: 7, kind: .retry))
+                == .surfaceAction(surface: .singleton(.agentErrorRecovery), offer: 42, actionID: "retry", rowID: 7)
+        )
+
+        // Pending state shows Retrying… and disables the button.
+        state.setSendErrorRecovery(
+            AgentSendErrorRecovery(messageID: 7, offer: 42, kind: .retry, actionLabel: "Retrying…", pending: true)
+        )
+        let pendingButtons = try sut.inspect().findAll(ViewType.Button.self)
+            .filter { (try? $0.find(ViewInspectorQuery.text).string()) == "Retrying…" }
+        #expect(pendingButtons.count == 1)
+        #expect(pendingButtons[0].isDisabled())
+
+        // Clearing recovery removes the button from all error rows.
+        state.setSendErrorRecovery(nil)
+        let clearedButtons = try sut.inspect().findAll(ViewType.Button.self)
+            .filter {
+                let text = try? $0.find(ViewInspectorQuery.text).string()
+                return text == "Retry" || text == "Retrying…"
+            }
+        #expect(clearedButtons.isEmpty)
+    }
+
     @Test("A tool step adds no approval words of its own to the BEAM's sentence")
     @MainActor func autoApprovedStepAddsNoWords() throws {
         let state = chatState(messages: [

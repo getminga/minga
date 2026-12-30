@@ -94,6 +94,10 @@ defmodule MingaEditor.AgentLifecycle do
       |> AgentState.project_queue_target(session_pid, Map.get(snapshot, :queue_target))
       |> AgentState.project_stop_target(session_pid, Map.get(snapshot, :stop_target))
       |> AgentState.project_continue_target(session_pid, Map.get(snapshot, :continue_target))
+      |> AgentState.project_send_error_recovery(
+        session_pid,
+        Map.get(snapshot, :send_error_recovery)
+      )
 
     ui = state.workspace.agent_ui
 

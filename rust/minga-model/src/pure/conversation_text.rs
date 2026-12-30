@@ -211,6 +211,7 @@ pub fn section_text_is_utf8(section: &AgentChatSection) -> bool {
         }
         AgentChatSection::Lifecycle(lifecycle) => lifecycle_is_utf8(lifecycle),
         AgentChatSection::ComposerHints(hints) => hints_are_utf8(&hints.hints),
+        AgentChatSection::SendErrorRecovery(recovery) => is_utf8(&recovery.action_label),
         _ => true,
     }
 }

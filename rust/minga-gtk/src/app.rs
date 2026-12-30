@@ -1310,6 +1310,9 @@ impl Shell {
                 if let Some(badge) = chat.working_folder_button() {
                     extra_chat_controls.push(badge.upcast());
                 }
+                if let Some(btn) = chat.error_recovery_button() {
+                    extra_chat_controls.push(btn.upcast());
+                }
             }
             if let Some(peek) = shell.agent_peek.as_ref().and_then(|s| s.as_subagent_peek())
                 && let Some(toggle) = peek.full_task_button()

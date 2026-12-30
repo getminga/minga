@@ -4,8 +4,8 @@
 
 use minga_wire::generated::messages::{
     ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
-    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, GuiAgentChatWorkingFolder,
-    ThinkingOption,
+    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, GuiAgentChatSendErrorRecovery,
+    GuiAgentChatWorkingFolder, ThinkingOption,
 };
 use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, ChatPrompt, CompletionList, GuiAgentChat, PromptCompletion,
@@ -79,6 +79,8 @@ pub struct Chat {
     pub scroll_gen: u32,
     /// Section 0x1C: persistent working-folder and remote-host attribution for the open chat's composer badge. Absent: `None`.
     pub working_folder: Option<GuiAgentChatWorkingFolder>,
+    /// Section 0x1D: optional inline recovery action attached to a `gui_agent_transcript` error row (`0x05`, `level = 1`). Absent: `None`.
+    pub send_error_recovery: Option<GuiAgentChatSendErrorRecovery>,
 }
 
 impl Default for Chat {
@@ -122,6 +124,7 @@ impl Default for Chat {
             scroll_cmd: 0,
             scroll_gen: 0,
             working_folder: None,
+            send_error_recovery: None,
         }
     }
 }
@@ -201,6 +204,9 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
         }
         AgentChatSection::WorkingFolder(folder) => {
             chat.working_folder = Some(folder.clone());
+        }
+        AgentChatSection::SendErrorRecovery(recovery) => {
+            chat.send_error_recovery = Some(recovery.clone());
         }
     }
 }

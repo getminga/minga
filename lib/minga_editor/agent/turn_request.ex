@@ -23,6 +23,7 @@ defmodule MingaEditor.Agent.TurnRequest do
           {:send, Session.composer_send(), TurnExecution.content(), raw :: String.t()}
           | {:stop, {String.t(), String.t()}}
           | {:continue, {String.t(), String.t()}}
+          | {:retry_send_error, pos_integer(), pos_integer()}
 
   @typedoc "How the answer comes back: a local Session's reply, or a worker asking a Session on another node. `:unsent` until the request has started."
   @type transport ::
@@ -152,6 +153,29 @@ defmodule MingaEditor.Agent.TurnRequest do
     end
   end
 
+  @doc "Asks `session` to retry the exact failed send offer without touching the composer draft."
+  @spec retry_send_error(EditorState.t(), pid(), pos_integer(), pos_integer()) :: EditorState.t()
+  def retry_send_error(%EditorState{} = state, session, offer, message_id)
+      when is_pid(session) and is_integer(offer) and offer > 0 and is_integer(message_id) and
+             message_id > 0 do
+    owner = DraftWorkflow.front_owner(state)
+
+    if Enum.any?(state.agent_connection.turn_requests, fn {_token, request} ->
+         request.session == session and
+           match?({:retry_send_error, ^offer, ^message_id}, request.work)
+       end) do
+      state
+    else
+      ask(state, %__MODULE__{
+        token: make_ref(),
+        transport: :unsent,
+        conversation: owner,
+        session: session,
+        work: {:retry_send_error, offer, message_id}
+      })
+    end
+  end
+
   # A request that could not be started is settled at once, as a Session that never answered.
   @spec ask(EditorState.t(), t()) :: EditorState.t()
   defp ask(state, %__MODULE__{token: token, session: session, work: work} = request) do
@@ -229,6 +253,10 @@ defmodule MingaEditor.Agent.TurnRequest do
   defp start(_state, _token, session, {:continue, target}) when node(session) == node(),
     do: {:ok, {:request, Session.request_continue_stopped(session, target)}}
 
+  defp start(_state, _token, session, {:retry_send_error, offer, message_id})
+       when node(session) == node(),
+       do: {:ok, {:request, Session.request_retry_send_error(session, offer, message_id)}}
+
   defp start(%EditorState{effect_scheduler: nil}, _token, _session, _work), do: :error
 
   defp start(%EditorState{} = state, token, session, work) do
@@ -257,4 +285,7 @@ defmodule MingaEditor.Agent.TurnRequest do
 
   defp ask_remote(_session, {:continue, target}, driver),
     do: SessionClient.drive(driver, {:continue, target})
+
+  defp ask_remote(_session, {:retry_send_error, _offer, _message_id}, _driver),
+    do: {:error, :retry_not_supported_remote}
 end

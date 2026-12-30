@@ -14,16 +14,18 @@ use crate::generated::decode::{
     decode_gui_agent_chat_pane_label, decode_gui_agent_chat_pane_target,
     decode_gui_agent_chat_pending_model_change, decode_gui_agent_chat_prompt_presentation,
     decode_gui_agent_chat_queue_target, decode_gui_agent_chat_reply_chrome,
-    decode_gui_agent_chat_stop_key_hint, decode_gui_agent_chat_thinking_options,
-    decode_gui_agent_chat_transcript_focus, decode_gui_agent_chat_working_folder,
+    decode_gui_agent_chat_send_error_recovery, decode_gui_agent_chat_stop_key_hint,
+    decode_gui_agent_chat_thinking_options, decode_gui_agent_chat_transcript_focus,
+    decode_gui_agent_chat_working_folder,
 };
+use crate::generated::enums::AgentSendErrorRecoveryKind;
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatConversationTitle, GuiAgentChatDraftAttachments, GuiAgentChatHeader,
     GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPaneTarget,
     GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
-    GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint, GuiAgentChatThinkingOptions,
-    GuiAgentChatTranscriptFocus, GuiAgentChatWorkingFolder,
+    GuiAgentChatReplyChrome, GuiAgentChatSendErrorRecovery, GuiAgentChatStopKeyHint,
+    GuiAgentChatThinkingOptions, GuiAgentChatTranscriptFocus, GuiAgentChatWorkingFolder,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
@@ -87,6 +89,8 @@ pub enum AgentChatSection {
     TranscriptFocus(GuiAgentChatTranscriptFocus),
     /// 0x1C. Persistent working-folder and remote-host attribution for the open chat's composer badge.
     WorkingFolder(GuiAgentChatWorkingFolder),
+    /// 0x1D. Optional inline recovery action attached to a `gui_agent_transcript` error row (`0x05`, `level = 1`).
+    SendErrorRecovery(GuiAgentChatSendErrorRecovery),
 }
 
 /// Section 0x03: the retained composer prompt.
@@ -319,6 +323,7 @@ impl AgentChatSection {
             AgentChatSection::StopKeyHint(_) => 0x1A,
             AgentChatSection::TranscriptFocus(_) => 0x1B,
             AgentChatSection::WorkingFolder(_) => 0x1C,
+            AgentChatSection::SendErrorRecovery(_) => 0x1D,
         }
     }
 }
@@ -484,6 +489,10 @@ fn read_section_body(
             Ok(v) => AgentChatSection::WorkingFolder(v),
             Err(e) => return Err(e),
         },
+        0x1D => match read_send_error_recovery(cursor) {
+            Ok(v) => AgentChatSection::SendErrorRecovery(v),
+            Err(e) => return Err(e),
+        },
         _ => {
             // An unknown section is skipped whole.
             cursor.pos = cursor.bytes.len();
@@ -501,6 +510,36 @@ fn read_working_folder(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatWorkingFol
         Err(e) => return Err(e),
     };
     if raw.can_move > 1 {
+        cursor.pos = start;
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    Ok(raw)
+}
+
+// The generated decoder reads the bytes; v157 structural invariants are enforced here:
+// message_id != 0, offer != 0, kind in 1..=4 (rejecting None), action_label non-empty, pending in 0..=1.
+// UTF-8 validity of action_label is enforced in minga-model (`pure::conversation_text`) so minga-wire stays free of `core::str::from_utf8` for Aeneas.
+// Match `raw.kind` explicitly and check `len() == 0` because Aeneas translates `Vec::len` as pure, whereas `Vec::is_empty` and derived `PartialEq::eq` are unproved monadic calls in `minga-wire`.
+#[allow(clippy::len_zero)]
+fn read_send_error_recovery(
+    cursor: &mut Cursor<'_>,
+) -> Result<GuiAgentChatSendErrorRecovery, ErrorKind> {
+    let start = cursor.pos;
+    let raw = match decode_gui_agent_chat_send_error_recovery(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match raw.kind {
+        AgentSendErrorRecoveryKind::None => {
+            cursor.pos = start;
+            return Err(ErrorKind::UnknownEnumValue);
+        }
+        AgentSendErrorRecoveryKind::Retry
+        | AgentSendErrorRecoveryKind::SignIn
+        | AgentSendErrorRecoveryKind::ChooseModel
+        | AgentSendErrorRecoveryKind::OpenMessages => {}
+    }
+    if raw.message_id == 0 || raw.offer == 0 || raw.action_label.len() == 0 || raw.pending > 1 {
         cursor.pos = start;
         return Err(ErrorKind::UnknownEnumValue);
     }
@@ -1107,6 +1146,10 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
             AgentChatSection::WorkingFolder(wf) => (
                 "WorkingFolder",
                 crate::generated::golden::golden_gui_agent_chat_working_folder(wf),
+            ),
+            AgentChatSection::SendErrorRecovery(r) => (
+                "SendErrorRecovery",
+                crate::generated::golden::golden_gui_agent_chat_send_error_recovery(r),
             ),
         };
         fields.push(entry);

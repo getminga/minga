@@ -243,6 +243,72 @@ defmodule MingaEditor.Commands.Agent do
     end)
   end
 
+  @doc "Handles a surface 198 send-error recovery action only while the displayed offer still matches."
+  @spec run_send_error_recovery(state(), pos_integer(), binary(), pos_integer()) :: state()
+  def run_send_error_recovery(state, offer, action_id, message_id) do
+    alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+    session = MingaEditor.State.Conversations.session(state)
+
+    case agent.send_error_recovery do
+      {^session,
+       %SendErrorRecovery{
+         offer: ^offer,
+         message_id: ^message_id,
+         kind: kind,
+         pending?: false
+       } = recovery}
+      when is_pid(session) ->
+        if SendErrorRecovery.action_id(kind) == action_id do
+          dispatch_send_error_recovery(state, session, recovery)
+        else
+          state
+        end
+
+      _stale_or_pending ->
+        state
+    end
+  end
+
+  @spec dispatch_send_error_recovery(
+          state(),
+          pid(),
+          Minga.RenderModel.UI.AgentChat.SendErrorRecovery.t()
+        ) :: state()
+  defp dispatch_send_error_recovery(state, session, %{kind: :retry} = recovery) do
+    alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+
+    guard_read_only_peek(state, fn state ->
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+      pending = SendErrorRecovery.mark_pending(recovery)
+
+      state
+      |> TraditionalWorkflow.install_agent_state(
+        AgentState.project_send_error_recovery(agent, session, pending)
+      )
+      |> TurnRequest.retry_send_error(session, recovery.offer, recovery.message_id)
+      |> MingaEditor.schedule_render(16)
+    end)
+  end
+
+  defp dispatch_send_error_recovery(state, _session, %{kind: :sign_in}) do
+    case UIState.model_selection(state.workspace.agent_ui) do
+      %ModelSelection{route: %{request_provider: :openai_codex}} ->
+        execute_slash_command(state, "/login")
+
+      _other ->
+        MingaEditor.UI.Picker.AgentModelSource.open(state)
+    end
+  end
+
+  defp dispatch_send_error_recovery(state, _session, %{kind: :choose_model}) do
+    MingaEditor.UI.Picker.AgentModelSource.open(state)
+  end
+
+  defp dispatch_send_error_recovery(state, _session, %{kind: :open_messages}) do
+    MingaEditor.Commands.execute(state, :view_messages)
+  end
+
   @spec guard_read_only_peek(state(), (state() -> state())) :: state()
   defp guard_read_only_peek(state, fun),
     do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.guard_read_only_peek(state, fun)
@@ -565,6 +631,40 @@ defmodule MingaEditor.Commands.Agent do
   def settle_turn_request(state, %TurnRequest{work: {:continue, _target}}, :session_down),
     do: NoticeWorkflow.publish(state, "Agent session unavailable. Your prompt was preserved.")
 
+  def settle_turn_request(state, %TurnRequest{work: {:retry_send_error, _, _}}, :ok), do: state
+
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:retry_send_error, offer, message_id}, session: session},
+        {:error, :retry_pending}
+      ) do
+    _ = {offer, message_id, session}
+    state
+  end
+
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:retry_send_error, offer, message_id}, session: session},
+        {:error, reason}
+      ) do
+    state = maybe_clear_stale_pending_recovery(state, session, offer, message_id)
+
+    NoticeWorkflow.publish(
+      state,
+      "Could not retry: #{MingaEditor.Agent.ErrorWords.describe(reason)}"
+    )
+  end
+
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:retry_send_error, offer, message_id}, session: session},
+        :session_down
+      ) do
+    state
+    |> maybe_clear_stale_pending_recovery(session, offer, message_id)
+    |> NoticeWorkflow.publish("Agent session unavailable. Your draft was kept.")
+  end
+
   def settle_turn_request(
         state,
         %TurnRequest{work: {:send, send, _content, raw}} = request,
@@ -581,6 +681,24 @@ defmodule MingaEditor.Commands.Agent do
     |> DraftWorkflow.send_answered(request.conversation, request.token, raw, outcome)
     |> publish_send_notice(notice)
     |> MingaEditor.Commands.BufferManagement.continue_quit_draft_save(request.conversation)
+  end
+
+  @spec maybe_clear_stale_pending_recovery(state(), pid(), pos_integer(), pos_integer()) ::
+          state()
+  defp maybe_clear_stale_pending_recovery(state, session, offer, message_id) do
+    alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+    case agent.send_error_recovery do
+      {^session, %SendErrorRecovery{offer: ^offer, message_id: ^message_id, pending?: true}} ->
+        TraditionalWorkflow.install_agent_state(
+          state,
+          AgentState.project_send_error_recovery(agent, session, nil)
+        )
+
+      _other ->
+        state
+    end
   end
 
   @spec maybe_remote_credentials_recovery_notice(

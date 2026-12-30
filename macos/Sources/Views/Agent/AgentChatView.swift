@@ -221,6 +221,7 @@ public struct AgentChatView: View {
         /// Runs the remedy a failed start offers, as sent by the BEAM.
         case startRemedy(AgentStartRemedy.Kind)
         case activateRemote(offer: UInt64)
+        case sendErrorRecovery(offer: UInt64, messageID: UInt32, kind: AgentSendErrorRecovery.Kind)
         case chatScrolledAwayFromBottom
         case chatReturnedToBottom
         case chatVisibleAnchor(epoch: UInt32, entryID: UInt32, blockIndex: Int32)
@@ -549,6 +550,7 @@ struct AgentConversationList: View {
     @State private var isTranscriptOverflowing: Bool = false
     @State private var hasScrolledPastStickyThreshold: Bool = false
     @State private var isScratchMoveFocused: Bool = false
+    @State private var isErrorRecoveryFocused: Bool = false
     @State private var scrollBookkeeping = ScrollBookkeeping()
     @State private var hoveredUserID: AgentTranscriptSegment.ID?
     @State private var hoveredReplyGroupIDs: Set<AgentTranscriptSegment.ID> = []
@@ -1142,8 +1144,8 @@ struct AgentConversationList: View {
         case .timeDivider(let occurredAtUnixMs):
             AgentTimeDividerView(occurredAtUnixMs: occurredAtUnixMs)
         case .message(let offset):
-            if case .system(_, let text, let isError) = messages[offset] {
-                systemMessage(text, isError: isError)
+            if case .system(let id, let text, let isError) = messages[offset] {
+                systemMessage(messageID: id, text: text, isError: isError)
             }
         default:
             EmptyView()
@@ -1291,8 +1293,8 @@ struct AgentConversationList: View {
             AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, canStop: state.stopTarget?.keyHint != nil, sendAction: toolCallAction)
         case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
             AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
-        case .system(_, let text, let isError):
-            systemMessage(text, isError: isError)
+        case .system(let id, let text, let isError):
+            systemMessage(messageID: id, text: text, isError: isError)
         case .usage:
             EmptyView()
         }
@@ -1917,16 +1919,24 @@ struct AgentConversationList: View {
     static let scratchFolderNoticeText = "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
 
     @ViewBuilder
-    private func systemMessage(_ text: String, isError: Bool) -> some View {
+    private func systemMessage(messageID: Int, text: String, isError: Bool) -> some View {
         if isError {
             let shape = RoundedRectangle(cornerRadius: Radius.md)
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(Typography.font(.caption))
-                Text(text)
-                    .font(Typography.font(.small))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+            let recovery = state.sendErrorRecovery.flatMap { offer in
+                Int(offer.messageID) == messageID ? offer : nil
+            }
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(Typography.font(.caption))
+                    Text(text)
+                        .font(Typography.font(.small))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let recovery {
+                    sendErrorRecoveryButton(recovery)
+                }
             }
             .foregroundStyle(theme.roleColor(.failure))
             .padding(.horizontal, Spacing.lg)
@@ -1945,6 +1955,82 @@ struct AgentConversationList: View {
             systemInfoRow(text)
                 .padding(.horizontal, Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func sendErrorRecoveryButton(_ recovery: AgentSendErrorRecovery) -> some View {
+        let actionable = sendAction != nil && !recovery.pending
+        let symbolName: String = switch recovery.kind {
+        case .retry: "arrow.clockwise"
+        case .signIn: "person.badge.key"
+        case .chooseModel: "cpu"
+        case .openMessages: "text.bubble"
+        }
+        return Button {
+            sendAction?(.sendErrorRecovery(offer: recovery.offer, messageID: recovery.messageID, kind: recovery.kind))
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                if recovery.pending {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                } else {
+                    Image(systemName: symbolName)
+                        .font(Typography.font(.caption, weight: .semibold))
+                }
+                Text(recovery.actionLabel)
+                    .font(Typography.font(.small, weight: .medium))
+            }
+            .foregroundStyle(
+                recovery.pending
+                    ? theme.agentSecondaryFg
+                    : (isErrorRecoveryFocused ? theme.agentTextFg : theme.roleColor(.failure))
+            )
+            .padding(.horizontal, Spacing.md)
+            .padding(.vertical, Spacing.xs)
+            .background(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .fill(
+                        recovery.pending
+                            ? theme.agentCodeBg.opacity(0.75)
+                            : theme.roleColor(.failure).opacity(isErrorRecoveryFocused ? 0.22 : 0.12)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md).strokeBorder(
+                    isErrorRecoveryFocused
+                        ? theme.roleColor(.focus)
+                        : theme.roleColor(.failure).opacity(recovery.pending ? 0.28 : 0.35),
+                    lineWidth: Spacing.pixel
+                )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .disabled(!actionable)
+        .accessibilityLabel(recovery.actionLabel)
+        .accessibilityHint(
+            recovery.pending
+                ? "Retry in progress"
+                : "Runs the recovery action for this error"
+        )
+        .anatomyPart("conversation.errorRecovery", text: recovery.actionLabel, font: .small)
+        .background {
+            AgentScratchNoticeKeyboardHost(
+                enabled: actionable,
+                kind: .agentErrorRecovery,
+                focusPolicy: editorFocusPolicy,
+                onActivate: {
+                    sendAction?(.sendErrorRecovery(offer: recovery.offer, messageID: recovery.messageID, kind: recovery.kind))
+                },
+                onFocusChange: { focused in
+                    if isErrorRecoveryFocused != focused {
+                        isErrorRecoveryFocused = focused
+                    }
+                }
+            )
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
         }
     }
 
@@ -3040,6 +3126,7 @@ enum AgentTranscriptSegmentation {
 
 private struct AgentScratchNoticeKeyboardHost: NSViewRepresentable {
     let enabled: Bool
+    var kind: NativePanelFocusKind = .agentChat
     let focusPolicy: (any EditorFocusControlling)?
     let onActivate: @MainActor () -> Void
     let onFocusChange: @MainActor (Bool) -> Void
@@ -3048,6 +3135,7 @@ private struct AgentScratchNoticeKeyboardHost: NSViewRepresentable {
         let view = AgentScratchNoticeKeyboardResponder()
         view.configure(
             enabled: enabled,
+            kind: kind,
             focusPolicy: focusPolicy,
             onActivate: onActivate,
             onFocusChange: onFocusChange
@@ -3058,6 +3146,7 @@ private struct AgentScratchNoticeKeyboardHost: NSViewRepresentable {
     func updateNSView(_ nsView: AgentScratchNoticeKeyboardResponder, context: Context) {
         nsView.configure(
             enabled: enabled,
+            kind: kind,
             focusPolicy: focusPolicy,
             onActivate: onActivate,
             onFocusChange: onFocusChange
@@ -3072,6 +3161,7 @@ private struct AgentScratchNoticeKeyboardHost: NSViewRepresentable {
 @MainActor
 package final class AgentScratchNoticeKeyboardResponder: NSView, NativePanelFocusResponder {
     private var enabled = false
+    private var panelKind: NativePanelFocusKind = .agentChat
     private weak var focusPolicy: (any EditorFocusControlling)?
     private var onActivate: (@MainActor () -> Void)?
     private var onFocusChange: (@MainActor (Bool) -> Void)?
@@ -3082,27 +3172,29 @@ package final class AgentScratchNoticeKeyboardResponder: NSView, NativePanelFocu
 
     func configure(
         enabled: Bool,
+        kind: NativePanelFocusKind = .agentChat,
         focusPolicy: (any EditorFocusControlling)?,
         onActivate: @escaping @MainActor () -> Void,
         onFocusChange: @escaping @MainActor (Bool) -> Void
     ) {
-        if self.focusPolicy !== focusPolicy {
-            self.focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+        if self.focusPolicy !== focusPolicy || self.panelKind != kind {
+            self.focusPolicy?.unregisterNativePanel(self, kind: self.panelKind)
         }
         self.enabled = enabled
+        self.panelKind = kind
         self.focusPolicy = focusPolicy
         self.onActivate = onActivate
         self.onFocusChange = onFocusChange
         if enabled {
-            focusPolicy?.registerNativePanel(self, kind: .agentChat)
+            focusPolicy?.registerNativePanel(self, kind: kind)
         } else {
-            focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+            focusPolicy?.unregisterNativePanel(self, kind: kind)
             onFocusChange(false)
         }
     }
 
     func unregisterFromPolicy() {
-        focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+        focusPolicy?.unregisterNativePanel(self, kind: panelKind)
         onFocusChange?(false)
     }
 
@@ -3117,9 +3209,9 @@ package final class AgentScratchNoticeKeyboardResponder: NSView, NativePanelFocu
     override package func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil, enabled {
-            focusPolicy?.registerNativePanel(self, kind: .agentChat)
+            focusPolicy?.registerNativePanel(self, kind: panelKind)
         } else {
-            focusPolicy?.unregisterNativePanel(self, kind: .agentChat)
+            focusPolicy?.unregisterNativePanel(self, kind: panelKind)
             onFocusChange?(false)
         }
     }

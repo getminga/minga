@@ -368,6 +368,40 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       chat = %AgentChat{visible?: true, status: :idle}
       assert section!(encode(chat), 0x1C) == nil
 
+      recovery = %Minga.RenderModel.UI.AgentChat.SendErrorRecovery{
+        message_id: 7,
+        offer: 42,
+        kind: :retry,
+        action_label: "Retry",
+        pending?: false
+      }
+
+      assert section!(encode(chat), 0x1D) == nil
+
+      assert section!(encode(%{chat | send_error_recovery: recovery}), 0x1D) ==
+               IO.iodata_to_binary(
+                 Minga.Protocol.Encode.encode_gui_agent_chat_send_error_recovery(%{
+                   message_id: 7,
+                   offer: 42,
+                   kind: :retry,
+                   action_label: "Retry",
+                   pending: 0
+                 })
+               )
+
+      pending = Minga.RenderModel.UI.AgentChat.SendErrorRecovery.mark_pending(recovery)
+
+      assert section!(encode(%{chat | send_error_recovery: pending}), 0x1D) ==
+               IO.iodata_to_binary(
+                 Minga.Protocol.Encode.encode_gui_agent_chat_send_error_recovery(%{
+                   message_id: 7,
+                   offer: 42,
+                   kind: :retry,
+                   action_label: "Retrying…",
+                   pending: 1
+                 })
+               )
+
       scratch = %{
         kind: :scratch,
         label: "Scratch",

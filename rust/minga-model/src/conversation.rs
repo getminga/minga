@@ -427,6 +427,7 @@ fn chat_section_values(section: &AgentChatSection) -> (u8, ChatSectionPayload) {
         AgentChatSection::StopKeyHint(_) => (0x1A, ChatSectionPayload::Other),
         AgentChatSection::TranscriptFocus(_) => (0x1B, ChatSectionPayload::Other),
         AgentChatSection::WorkingFolder(_) => (0x1C, ChatSectionPayload::Other),
+        AgentChatSection::SendErrorRecovery(_) => (0x1D, ChatSectionPayload::Other),
     }
 }
 

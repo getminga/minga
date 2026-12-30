@@ -26,6 +26,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
+  alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
   alias Minga.RenderModel.UI.AgentChat.StartRemedy
   alias Minga.RenderModel.UI.QuestionCard
 
@@ -65,6 +66,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_stop_key_hint 0x1A
   @section_chat_transcript_focus 0x1B
   @section_chat_working_folder 0x1C
+  @section_chat_send_error_recovery 0x1D
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -161,6 +163,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_model_pill_section(model.model_pill)
       |> add_reply_chrome_section(model.session_started_at_unix_ms, model.reply_review_key)
       |> add_working_folder_section(model.working_folder)
+      |> add_send_error_recovery_section(model.send_error_recovery)
 
     sections =
       case model.prompt_presentation do
@@ -332,6 +335,24 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_working_folder, payload) | sections]
+  end
+
+  @spec add_send_error_recovery_section([binary()], SendErrorRecovery.t() | nil) :: [binary()]
+  defp add_send_error_recovery_section(sections, nil), do: sections
+
+  defp add_send_error_recovery_section(sections, %SendErrorRecovery{} = recovery) do
+    payload =
+      %{
+        message_id: recovery.message_id,
+        offer: recovery.offer,
+        kind: recovery.kind,
+        action_label: recovery.action_label,
+        pending: bool_byte(recovery.pending?)
+      }
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_send_error_recovery()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_send_error_recovery, payload) | sections]
   end
 
   @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]
