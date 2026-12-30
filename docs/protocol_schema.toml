@@ -196,6 +196,7 @@ version = "2.0.0"
 # protocol_version 150 (#6513) adds markdown block kind 0x08 (table) on gui_agent_transcript (0x86) and gui_subagent_peek_transcript (0xB0) with column_count(u8, 1..=64), alignments(column_count * u8, 0..=3), header_cells(column_count * table_cell), row_count(u16, 0 allowed for header-only GFM tables), and rectangular rows(row_count * [column_count * table_cell]), capping total cells at 1024 (column_count * (1 + row_count) <= 1024) where table_cell is run_count(u16) + styled_runs.
 # protocol_version 151 (#6524) reserves optional gui_agent_chat (0x78) section 0x1C (working_folder) with enums agent_working_folder_kind and agent_remote_connection_status so chats can display their working folder and remote connection attribution.
 # protocol_version 152 (GitExtended #4) reserves gui_gutter sections 0x0E and 0x0F for the resident blame column and surface_action surface 197 for its exact intents. Detail reuses the hover PopoverCard.
+# Version 152 also specifies an explicit zero-body pane_row_fit under the active native header rail, with unchanged framing and fields. Zero reporting and handling activate with blame.
 protocol_version = 152
 description = "Minga port protocol opcode registry"
 
@@ -1791,8 +1792,8 @@ value = 0x80
 name = "agent_open_transcript_source"
 value = 0x81
 
-# Native GUI reports the body row count that fits under the 32 pt split pane header rail.
-# Payload: window_id(u16) + generation(u64) + rows(u16).
+# Native GUI reports the number of whole body rows for the exact published pane allocation, including its 32 pt rail when present.
+# Payload: window_id(u16) + generation(u64) + rows(u16). Version 152 defines rows == 0 under an active rail as an explicit no-fit measurement, not an absent report. It refuses pending blame or clears open blame without changing ordinary editor layout. Existing positive fits are unchanged.
 [[gui_actions]]
 name = "pane_row_fit"
 value = 0x86
