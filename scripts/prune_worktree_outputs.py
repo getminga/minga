@@ -1,6 +1,8 @@
 """Local checks for the opt-in modes of scripts/prune_worktrees."""
 import argparse
+from datetime import datetime
 import filecmp
+import json
 import os
 from pathlib import Path
 import re
@@ -46,14 +48,18 @@ def worktrees():
             yield Path(fields["worktree"]), fields
 
 
+def linked_to_primary(path, primary):
+    return (Path(os.fsdecode(git(path, "rev-parse", "--show-toplevel")).rstrip("\n")) == path
+            and (path / os.fsdecode(git(path, "rev-parse", "--git-common-dir")).rstrip("\n")).resolve()
+            == (primary / ".git").resolve())
+
+
 def eligible(path, fields, primary, cwd):
     return (primary.parent / "minga-worktrees" in path.parents
             and path != primary and path != cwd and path not in cwd.parents
             and "branch" in fields and "locked" not in fields and "prunable" not in fields
             and path.is_dir() and path.resolve() == path and (path / ".git").is_file()
-            and Path(os.fsdecode(git(path, "rev-parse", "--show-toplevel")).rstrip("\n")) == path
-            and (path / os.fsdecode(git(path, "rev-parse", "--git-common-dir")).rstrip("\n")).resolve()
-            == (primary / ".git").resolve())
+            and linked_to_primary(path, primary))
 
 
 def crosses_mount(tree, folder):
@@ -72,31 +78,45 @@ def crosses_mount(tree, folder):
     return False
 
 
-def snapshot(folder, device, cutoff, *, artifact=False):
+def looks_like_gitdir(path, casefold_git):
+    if not casefold_git:
+        return ((path / "commondir").is_file() or (
+            (path / "objects").is_dir() and ((path / "refs").is_dir() or (path / "reftable").is_dir())))
+    directories = set()
+    for child in path.iterdir():
+        name = child.name.casefold()
+        if name == "commondir" and child.is_file():
+            return True
+        if name in ("objects", "refs", "reftable") and child.is_dir():
+            directories.add(name)
+    return "objects" in directories and bool(directories & {"refs", "reftable"})
+
+
+def snapshot(folder, device, cutoff, *, artifact=False, casefold_git=False):
     """Account for old directories with recently written files. Never follow links."""
     root = folder.lstat()
     pending = [folder]
     blocks = 0
     newest = 0
-    head_name = "head" if artifact else "HEAD"
+    head_name = "head" if artifact or casefold_git else "HEAD"
     while pending:
         path = pending.pop()
         info = path.lstat()
-        if info.st_dev != device or info.st_mtime_ns > cutoff:
+        if info.st_dev != device or (cutoff is not None and info.st_mtime_ns > cutoff):
             return None
         newest = max(newest, info.st_mtime_ns)
         blocks += info.st_blocks
         if stat.S_ISDIR(info.st_mode):
             for child in path.iterdir():
                 name = child.name
-                if artifact and len(name) == 4:
+                if casefold_git:
+                    name = name.casefold()
+                elif artifact and len(name) == 4:
                     # Git markers can have mixed case on a case-insensitive volume.
                     name = name.lower()
                 if name == ".git" and (artifact or path != folder or child.is_dir()):
                     return None
-                if name == head_name and ((path / "commondir").is_file() or (
-                        (path / "objects").is_dir() and
-                        ((path / "refs").is_dir() or (path / "reftable").is_dir()))):
+                if name == head_name and looks_like_gitdir(path, casefold_git):
                     return None
                 pending.append(child)
         elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
@@ -426,6 +446,32 @@ def landed(tree, primary, head):
         return result.stdout.strip() == git(tree, "rev-parse", main + "^{tree}").strip()
 
 
+def git_operation_in_progress(gitdir):
+    return any((gitdir / item).exists() for item in (
+        "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+        "BISECT_START", "sequencer", "index.lock"))
+
+
+def whole_tree_keep_reason(tree, primary, cutoff=None, *, git_config=(), casefold_git=False):
+    # A clean status can hide assume-unchanged and skip-worktree edits.
+    if any(entry and entry[:1] != b"H"
+           for entry in git(tree, *git_config, "ls-files", "-v", "-z").split(b"\0")):
+        return "index flags may hide local edits"
+    if crosses_mount(tree, tree):
+        return "checkout contains or is a mount point"
+    if snapshot(tree, tree.stat().st_dev, cutoff, casefold_git=casefold_git) is None:
+        unsafe = "nested repository, mount or special file"
+        return unsafe if cutoff is None else f"recent activity, {unsafe}"
+    # Git worktree remove also discards ignored files. Protect local configuration
+    # and any dependency that cannot be reconstructed from the primary checkout.
+    ignored = git(tree, *git_config, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    roots = tuple(p + "/" for p in OUTPUTS)
+    for name in filter(None, os.fsdecode(ignored).split("\0")):
+        if not name.startswith(roots) and not duplicate_dependency(primary, tree, name):
+            return f"protected ignored file {name!r}"
+    return None
+
+
 def keep_reason(tree, branch, head, days, cwd, recheck):
     trees = dict(worktrees())
     primary = next(iter(trees))
@@ -436,34 +482,312 @@ def keep_reason(tree, branch, head, days, cwd, recheck):
         return "checkout changed, outside minga-worktrees or contains another worktree"
     cutoff = time.time_ns() - days * 86400 * 10**9
     gitdir = Path(os.fsdecode(git(tree, "rev-parse", "--absolute-git-dir")).strip())
-    if any((gitdir / item).exists() for item in (
-            "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
-            "BISECT_START", "sequencer", "index.lock")):
+    if git_operation_in_progress(gitdir):
         return "Git operation in progress"
     if (gitdir / "HEAD").stat().st_mtime_ns > cutoff:
         return "recent checkout"
     if not recheck and not landed(tree, primary, head):
         return "merging HEAD would change origin/main"
-    # A clean status can hide assume-unchanged and skip-worktree edits.
-    if any(entry and entry[:1] != b"H" for entry in git(tree, "ls-files", "-v", "-z").split(b"\0")):
-        return "index flags may hide local edits"
-    if crosses_mount(tree, tree):
-        return "checkout contains or is a mount point"
-    if snapshot(tree, tree.stat().st_dev, cutoff) is None:
-        return "recent activity, nested repository, mount or special file"
-    # Git worktree remove also discards ignored files. Protect local configuration
-    # and any dependency that cannot be reconstructed from the primary checkout.
-    ignored = git(tree, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
-    roots = tuple(p + "/" for p in OUTPUTS)
-    for name in filter(None, os.fsdecode(ignored).split("\0")):
-        if not name.startswith(roots) and not duplicate_dependency(primary, tree, name):
-            return f"protected ignored file {name!r}"
+    reason = whole_tree_keep_reason(tree, primary, cutoff)
+    if reason:
+        return reason
     if recheck and crosses_mount(tree, tree):
         return "checkout contains or is a mount point"
     return None
 
 
+class KeepWorktree(Exception):
+    """The exact checkout does not qualify for removal."""
+
+
+def file_identity(path):
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def exact_candidate(path, head, cwd):
+    trees = dict(worktrees())
+    primary = next(iter(trees), None)
+    if (primary is None or trees[primary].get("branch") != "refs/heads/main"
+            or not (cwd == primary or primary in cwd.parents)):
+        raise KeepWorktree("run from the primary main checkout")
+    base = primary.parent / "minga-worktrees"
+    tree = Path(os.path.normpath(path))
+    if base not in tree.parents or path.resolve() != tree:
+        raise KeepWorktree("path must resolve canonically under the managed minga-worktrees directory")
+    if any(other in tree.parents or tree in other.parents for other in trees):
+        raise KeepWorktree("path overlaps another registered worktree")
+
+    fields = trees.get(tree)
+    try:
+        info = tree.lstat()
+    except FileNotFoundError:
+        if fields is None:
+            return None
+        raise KeepWorktree("checkout directory is missing but still registered") from None
+    if fields is None:
+        raise KeepWorktree("path exists but is not a registered worktree")
+    if "locked" in fields:
+        raise KeepWorktree("worktree is locked")
+    if not fields.get("branch", "").startswith("refs/heads/") or "prunable" in fields:
+        raise KeepWorktree("worktree has no checked-out local branch or is marked prunable")
+    if fields.get("HEAD") != head:
+        raise KeepWorktree("checked-out HEAD differs from --expected-head")
+    marker = tree / ".git"
+    if not stat.S_ISDIR(info.st_mode) or marker.is_symlink() or not marker.is_file():
+        raise KeepWorktree("path is not a linked worktree directory")
+    gitdir = Path(os.fsdecode(git(tree, "rev-parse", "--absolute-git-dir"))[:-1])
+    common = primary / ".git"
+    backlink = gitdir / "gitdir"
+    if (gitdir.parent != common / "worktrees" or gitdir.resolve() != gitdir
+            or not gitdir.is_dir() or backlink.is_symlink() or not backlink.is_file()
+            or (gitdir / os.fsdecode(backlink.read_bytes()).rstrip("\n")).resolve() != marker
+            or not linked_to_primary(tree, primary)):
+        raise KeepWorktree("linked worktree or Git registration does not match the path")
+    if git(tree, "rev-parse", "--verify", "HEAD").strip() != head.encode():
+        raise KeepWorktree("checked-out HEAD differs from --expected-head")
+    ref_format = git(tree, "rev-parse", "--show-ref-format").strip()
+    if ref_format == b"reftable":
+        raise KeepWorktree("cannot safely verify the HEAD reflog with reftable ref storage")
+    # Git versions before reftable echo the unknown option.
+    if ref_format not in (b"files", b"--show-ref-format"):
+        raise ValueError("could not verify Git ref storage format")
+    if git_operation_in_progress(gitdir):
+        raise KeepWorktree("Git operation in progress")
+    return (primary, tree, gitdir, fields, file_identity(tree), file_identity(marker),
+            file_identity(gitdir), file_identity(backlink))
+
+
+def full_oid(value):
+    return re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value) is not None
+
+
+def verify_merged_pr(number, head):
+    result = subprocess.run(
+        ["gh", "pr", "view", str(number), "--repo", "github.com/getminga/minga",
+         "--json", "number,state,baseRefName,headRefOid,mergedAt"],
+        check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    )
+    pr = json.loads(result.stdout)
+    if (not isinstance(pr, dict) or type(pr.get("number")) is not int or pr["number"] != number
+            or pr.get("state") not in ("OPEN", "CLOSED", "MERGED")
+            or not isinstance(pr.get("baseRefName"), str) or not pr["baseRefName"]
+            or not isinstance(pr.get("headRefOid"), str) or not full_oid(pr["headRefOid"])):
+        raise ValueError(f"PR #{number} response did not verify its identity, state, base and head")
+    if pr["state"] != "MERGED":
+        raise KeepWorktree(f"PR #{number} is not merged")
+    merged_at = pr.get("mergedAt")
+    if not isinstance(merged_at, str):
+        raise ValueError(f"PR #{number} has no verified merge timestamp")
+    datetime.strptime(merged_at, "%Y-%m-%dT%H:%M:%SZ")
+    if pr["baseRefName"] != "main":
+        raise KeepWorktree(f"PR #{number} did not merge into main")
+    if pr["headRefOid"] != head:
+        raise KeepWorktree(f"PR #{number} head differs from --expected-head")
+
+
+def exact_git_config(tree):
+    # Both status and the status started by worktree remove must compare without
+    # running configured programs. This also permits unrelated global LFS config.
+    config = ["--no-replace-objects", "-c", "core.fsmonitor=false",
+              "-c", "core.untrackedCache=false", "-c", "core.filemode=true"]
+    filters = subprocess.run(
+        ["git", "-C", tree, "config", "--null", "--name-only", "--get-regexp",
+         r"^filter\..*\.(clean|process|smudge)$"], stdout=subprocess.PIPE,
+    )
+    if filters.returncode == 1:
+        return config  # Nothing matches Git's config query.
+    filters.check_returncode()
+    names = {os.fsdecode(key).rpartition(".")[0] for key in filters.stdout.split(b"\0") if key}
+    for name in sorted(names):
+        # Git splits each -c argument at the first equals sign.
+        if "=" in name:
+            raise ValueError("cannot safely override a Git filter name containing '='")
+        config.extend(("-c", f"{name}.clean=", "-c", f"{name}.process=", "-c", f"{name}.smudge=",
+                       "-c", f"{name}.required=false"))
+    return config
+
+
+def original_head_is_retained(tree, original, head, git_config):
+    # A newly created worktree can already have ORIG_HEAD. Discard its name
+    # only if the branch we're retaining really contains that exact commit.
+    if not full_oid(original):
+        return False
+    commit = subprocess.run(
+        ["git", "-C", tree, *git_config, "rev-parse", "--verify", "--quiet", original + "^{commit}"],
+        stdout=subprocess.PIPE,
+    )
+    if commit.returncode != 0 or commit.stdout.strip() != original.encode():
+        return False
+    ancestry = subprocess.run(
+        ["git", "-C", tree, *git_config, "merge-base", "--is-ancestor", original, head],
+        env=dict(os.environ, GIT_GRAFT_FILE=os.devnull),
+    )
+    return ancestry.returncode == 0
+
+
+def exact_admin_files(gitdir):
+    # Worktree removal also deletes the linked Git directory. Unlike the
+    # shared Git directory, only these specific entries can be discarded.
+    required = {"HEAD", "index", "gitdir", "commondir"}
+    allowed = required | {"ORIG_HEAD", "COMMIT_EDITMSG"}
+    device = gitdir.stat().st_dev
+    files = set()
+    pending = [gitdir]
+    while pending:
+        for entry in pending.pop().iterdir():
+            rel = entry.relative_to(gitdir).as_posix()
+            info = entry.lstat()
+            if info.st_dev != device:
+                raise KeepWorktree("checkout Git metadata crosses a filesystem boundary")
+            if rel in ("refs", "logs") and stat.S_ISDIR(info.st_mode):
+                pending.append(entry)
+            elif (rel in allowed or rel == "logs/HEAD") and stat.S_ISREG(info.st_mode):
+                files.add(rel)
+            else:
+                raise KeepWorktree(f"unexpected Git worktree metadata {rel!r}")
+    if not required <= files:
+        raise KeepWorktree("required Git worktree metadata is missing")
+    return files
+
+
+def reflog_git(tree, git_config, *args, input=None):
+    result = subprocess.run(
+        ["git", "--no-optional-locks", "-C", tree, *git_config, "-c", "advice.graftFileDeprecated=false", *args],
+        input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=dict(os.environ, GIT_GRAFT_FILE=os.devnull, GIT_NO_LAZY_FETCH="1"),
+    )
+    if result.returncode or result.stderr:
+        detail = os.fsdecode(result.stderr).strip() or f"Git exited {result.returncode}"
+        raise ValueError(f"could not verify reflog history: {detail}")
+    return result.stdout
+
+
+def loose_head_reflog(log, oid_length):
+    # Git's reflog show prints only each entry's new OID. The old OID,
+    # including the oldest entry's old OID, can also be a recovery root.
+    endpoints = re.compile(rb"([0-9a-f]{%d}) ([0-9a-f]{%d}) " % (oid_length, oid_length))
+    commits = set()
+    with log.open("rb") as entries:
+        for line in entries:
+            entry = endpoints.match(line)
+            if entry is None or not line.endswith(b"\n"):
+                raise ValueError("could not verify malformed HEAD reflog entry")
+            commits.update(entry.groups())
+    commits.discard(b"0" * oid_length)
+    return commits
+
+
+def verify_head_reflog(primary, tree, log, head, git_config):
+    commits = loose_head_reflog(log, len(head))
+    if not commits:
+        return
+    roots = b"\n".join(commits) + b"\n"
+    types = reflog_git(tree, git_config, "cat-file", "--batch-check=%(objecttype)", input=roots)
+    if types != b"commit\n" * len(commits):
+        raise ValueError("could not verify commits in HEAD reflog")
+    # Use the primary checkout so --reflog does not accidentally count
+    # the target's own log as retained. OIDs from stdin are positive roots.
+    lost = reflog_git(primary, git_config, "rev-list", "--single-worktree", "--max-count=1",
+                      "--not", "--all", "--reflog", "--stdin", input=roots)
+    if lost:
+        raise KeepWorktree(f"checkout HEAD reflog is the only verified recovery for {lost.decode().strip()}")
+
+
+def exact_mounts(base, tree, gitdir):
+    admin = gitdir.parent
+    return (crosses_mount(base, tree) or crosses_mount(admin, gitdir)
+            or gitdir.stat().st_dev != admin.stat().st_dev)
+
+
+def verify_exact_tree(primary, tree, gitdir, head, git_config):
+    if exact_mounts(primary.parent / "minga-worktrees", tree, gitdir):
+        raise KeepWorktree("checkout or its Git metadata has an unsafe filesystem boundary")
+    files = exact_admin_files(gitdir)
+    if "ORIG_HEAD" in files:
+        with (gitdir / "ORIG_HEAD").open("rb") as ref:
+            value = ref.read(66)
+        original = os.fsdecode(value[:-1] if value.endswith(b"\n") else value)
+        if not original_head_is_retained(tree, original, head, git_config):
+            raise KeepWorktree("ORIG_HEAD is not a verified commit in the retained branch history")
+    if "logs/HEAD" in files:
+        verify_head_reflog(primary, tree, gitdir / "logs/HEAD", head, git_config)
+    if "COMMIT_EDITMSG" in files:
+        draft_path = gitdir / "COMMIT_EDITMSG"
+        draft = draft_path.read_bytes()
+        # Git can also resolve the raw file as a root ref.
+        if re.match(rb"(?:ref:|[0-9a-fA-F]{%d}(?:\s|\0|$))" % len(head), draft):
+            raise KeepWorktree("COMMIT_EDITMSG could be a worktree ref")
+        commit = git(tree, *git_config, "cat-file", "commit", head)
+        _, separator, message = commit.partition(b"\n\n")
+        if not separator:
+            raise ValueError("could not verify retained commit message")
+        if draft != message:
+            raise KeepWorktree("COMMIT_EDITMSG differs from the retained commit message; "
+                               f"inspect {str(draft_path)!r} and save it elsewhere or remove it before retrying")
+    reason = whole_tree_keep_reason(tree, primary, git_config=git_config, casefold_git=True)
+    if reason:
+        raise KeepWorktree(reason)
+
+
+def exact_retirement(path, pr, head, dry_run):
+    if (not re.fullmatch(r"[1-9][0-9]{0,9}", pr) or int(pr) > 2147483647
+            or not full_oid(head)):
+        print("--pr requires a positive PR number and --expected-head a full lowercase Git object ID.",
+              file=sys.stderr)
+        return 64
+    number = int(pr)
+    try:
+        if any(key in os.environ for key in (
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")):
+            raise ValueError("Git worktree, index or command configuration is overridden")
+        cwd = Path.cwd()
+        target = cwd / path
+        candidate = exact_candidate(target, head, cwd)
+        if candidate is None:
+            print("already-absent: no checkout or registration at the requested path")
+            return 0
+
+        verify_merged_pr(number, head)
+        if exact_candidate(target, head, cwd) != candidate:
+            raise KeepWorktree("checkout identity changed during verification")
+        primary, tree, gitdir, *_ = candidate
+        safe_config = exact_git_config(tree)
+        verify_exact_tree(primary, tree, gitdir, head, safe_config)
+        if git(tree, *safe_config, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+               "--ignore-submodules=none"):
+            raise KeepWorktree("checkout has uncommitted or untracked files")
+        if exact_candidate(target, head, cwd) != candidate:
+            raise KeepWorktree("checkout identity changed during verification")
+        safe_config = exact_git_config(tree)
+        verify_exact_tree(primary, tree, gitdir, head, safe_config)
+        if exact_git_config(tree) != safe_config:
+            raise KeepWorktree("Git filter configuration changed during verification")
+        if exact_mounts(primary.parent / "minga-worktrees", tree, gitdir):
+            raise KeepWorktree("checkout or its Git metadata has an unsafe filesystem boundary")
+        if not dry_run:
+            try:
+                git(primary, *safe_config, "worktree", "remove", "--", tree)
+            except subprocess.CalledProcessError:
+                if "locked" in dict(worktrees()).get(tree, {}):
+                    raise KeepWorktree("worktree is locked") from None
+                raise
+        action = "would-remove" if dry_run else "removed"
+        print(f"{action}: {str(tree)!r} matches merged PR #{number}")
+        return 0
+    except KeepWorktree as error:
+        print(f"kept: {error}")
+        return 3
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"verification-failed: {error}")
+        return 1
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "merged-worktree":
+        path, pr, head, dry_run = sys.argv[2:]
+        sys.exit(exact_retirement(path, pr, head, dry_run == "1"))
     if any(os.environ.get(key) for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")):
         sys.exit("Refusing cleanup with an overridden Git worktree or index.")
     mode, days, *args = sys.argv[1:]

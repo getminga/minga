@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage: scripts/prune_worktrees [--dry-run | --yes] [--stale-days [N] | --artifacts [N] | --integrated [N]] [--quiet]
+Usage: scripts/prune_worktrees [--dry-run | --yes] --merged-worktree PATH --pr NUMBER --expected-head OID
 
 Removes finished worktrees. Without --yes it prints a dry run and changes nothing.
 
@@ -26,6 +27,12 @@ Options:
   --integrated [N]  Only remove idle clean worktrees integrated into origin/main, including squash merges
                     and branches without PRs (default 3 days). Fetch origin first. Open PRs stay.
   --quiet           Print only removals, failures and the space freed.
+  --merged-worktree PATH
+                    Retire one released worktree from the primary main checkout.
+                    Stop jobs using it and leave its directory first. Requires Python 3 and gh.
+  --pr NUMBER       Exact getminga/minga PR that merged into main (with --merged-worktree only).
+  --expected-head OID
+                    Full checked-out commit ID, which must equal the PR head (not the merge commit).
 USAGE
 }
 
@@ -34,12 +41,38 @@ quiet=0
 stale_days=3
 stale_enabled=0
 mode=default
+action_count=0
+merged_tree=
+pr_number=
+expected_head=
 helper="$(cd "$(dirname "$0")" && pwd -P)/prune_worktree_outputs.py"
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --dry-run) dry_run=1 ;;
-    --yes) dry_run=0 ;;
+    --dry-run) dry_run=1; action_count=$((action_count + 1)) ;;
+    --yes) dry_run=0; action_count=$((action_count + 1)) ;;
     --quiet) quiet=1 ;;
+    --merged-worktree|--pr|--expected-head)
+      if [[ $# -lt 2 || -z $2 || $2 == -* ]]; then
+        echo "$1 requires a value." >&2
+        exit 64
+      fi
+      case $1 in
+        --merged-worktree)
+          if [[ $mode != default ]]; then echo "Choose only one cleanup mode." >&2; exit 64; fi
+          mode=merged-worktree
+          merged_tree=$2
+          ;;
+        --pr)
+          if [[ -n $pr_number ]]; then echo "Specify --pr only once." >&2; exit 64; fi
+          pr_number=$2
+          ;;
+        --expected-head)
+          if [[ -n $expected_head ]]; then echo "Specify --expected-head only once." >&2; exit 64; fi
+          expected_head=$2
+          ;;
+      esac
+      shift
+      ;;
     --stale-days|--artifacts|--integrated)
       if [[ $mode != default ]]; then
         echo "Choose only one cleanup mode." >&2
@@ -69,6 +102,21 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ $mode == merged-worktree ]]; then
+  if [[ -z $pr_number || -z $expected_head || $quiet == 1 || $action_count -gt 1 ]]; then
+    echo "Use --merged-worktree PATH --pr NUMBER --expected-head OID with at most one of --dry-run or --yes." >&2
+    exit 64
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "verification-failed: --merged-worktree requires Python 3."
+    exit 1
+  fi
+  PYTHONDONTWRITEBYTECODE=1 exec python3 "$helper" merged-worktree "$merged_tree" "$pr_number" "$expected_head" "$dry_run"
+elif [[ -n $pr_number || -n $expected_head ]]; then
+  echo "--pr and --expected-head require --merged-worktree." >&2
+  exit 64
+fi
 
 say() {
   if [[ $quiet -eq 0 ]]; then

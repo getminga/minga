@@ -82,6 +82,25 @@ All feature branches use git worktrees. This keeps the main checkout clean and l
 2. To clean up by hand, run `scripts/prune_worktrees` for a dry run, then `scripts/prune_worktrees --yes` to remove clean eligible worktrees. Dirty worktrees stay unless you explicitly opt in with `scripts/prune_worktrees --stale-days` (default 3 days), review the candidates, then pass `--yes`. A dirty candidate must match a merged PR head, and its files (plus containing directories for untracked files) must have stopped changing within one hour after merge and remained unchanged for the stale period. Dirty removal moves the checkout and its worktree Git metadata into a recovery directory under the common Git directory; inspect the recovered checkout and delete the recovery directory manually to reclaim its disk space. Gitignored files may be deleted during clean removal. The script always keeps the primary checkout, current worktree, locked and detached worktrees, and branches with open PRs. Removing a checkout requires an authenticated `gh`. Local branches are kept.
 3. Pull main in the primary checkout: `cd <your-main-checkout> && git pull origin main`
 
+### Retiring one merged worktree
+
+When you have finished with one worktree, use `--merged-worktree` to retire that checkout without scanning other candidates or deleting any branches. Stop the builds, editors, and agents using it, leave its directory, and relinquish ownership before running cleanup. A merge does not tell you whether a checkout is still in use.
+
+Run this from the primary checkout on `main`. Replace the example path and PR number, and use the full checkout commit you recorded for the PR. Do not substitute the squash merge commit or reread a potentially replaced checkout to fill in the expected head.
+
+```sh
+scripts/prune_worktrees --merged-worktree ../minga-worktrees/feat-example \
+  --pr 123 --expected-head 0123456789abcdef0123456789abcdef01234567
+```
+
+Review the preview, then repeat the command with `--yes` to remove the checkout and its known build output. The command uses Python 3 and `gh` to check that the PR merged into `getminga/minga`'s `main` at the expected PR head. It keeps locked or unverifiable checkouts, and checkouts with local work, private worktree refs, or unrecognized ignored files. It never forces removal or switches to another cleanup mode.
+
+Git may create an `ORIG_HEAD` when it first creates a worktree. That recovery pointer does not block removal when its commit is already reachable from the branch that cleanup keeps. If the commit cannot be verified or is not in that branch's history, the checkout stays. The checkout also stays if its `HEAD` reflog records a commit that is not reachable from the refs or reflogs retained with the primary checkout. Exact retirement keeps checkouts in repositories using Git's optional reftable storage because it cannot reliably verify their complete reflog history.
+
+Exact retirement also keeps checkouts with unrecognized worktree-specific Git metadata. A `COMMIT_EDITMSG` file must match the retained commit's message byte for byte and must not look like a Git ref. Even after a successful editor commit, leftover comments can be indistinguishable from an unfinished draft. If cleanup keeps the checkout for a message mismatch, inspect the file at the reported path and save it elsewhere or explicitly remove it before retrying.
+
+For automation, read the token before `: ` on standard output. Exit `0` reports `would-remove` in preview, `removed` after applying, or `already-absent` when neither the path nor its registration remains. Exit `3` reports `kept` with a reason; exit `1` reports `verification-failed`. Invalid arguments exit `64`.
+
 ### Reclaiming space from old builds
 
 `git worktree prune` clears metadata for missing checkouts. When the directories still exist, run these previews from the primary checkout. Both modes use Python 3 and only consider registered branches under the primary checkout's sibling `minga-worktrees/`. Worktree creation under disk pressure runs only the artifact preview, never either cleanup.
