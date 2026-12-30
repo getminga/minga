@@ -3,8 +3,12 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
 
   alias Minga.RenderModel.UI.{EmptyList, StructuredList}
   alias Minga.RenderModel.UI.StructuredList.{Hint, Row}
+  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.Sidebar.View
+  alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Quickfix
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
+  alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, QuickfixDrawer}
 
   test "build_diagnostics returns hidden list for nil" do
@@ -273,9 +277,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
 
   test "build_extension_sidebars projects sections, secondary actions, and only the active_left winner" do
     alias Minga.RenderModel.UI.StructuredList.Control
-    alias MingaEditor.Extension.Sidebar
     alias MingaEditor.Extension.Sidebar.Snapshot
-    alias MingaEditor.Frontend.Emit.Context
 
     table = :"sidebar_builder_test_#{System.unique_integer([:positive])}"
     start_supervised!({Sidebar, name: table, notify: false})
@@ -296,7 +298,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     row_action = %Control{kind: :row_action, label: "Pin", action_id: "pin"}
 
     assert :ok =
-             Sidebar.register(table, {:extension, :low}, %{
+             Sidebar.register(table, :config, %{
                id: low_id,
                display_name: "Low Priority",
                priority: 50,
@@ -306,7 +308,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
              })
 
     assert :ok =
-             Sidebar.register(table, {:extension, :high}, %{
+             Sidebar.register(table, :config, %{
                id: high_id,
                display_name: "High Priority",
                priority: 10,
@@ -324,16 +326,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
                  )
              })
 
-    ctx = %Context{
-      intent: %{frame: %{sidebar_registry: table}},
-      workspace: nil,
-      windows: nil,
-      layout: nil,
-      font_registry: nil,
-      title: ""
-    }
-
-    assert [projected] = StructuredListBuilder.build_extension_sidebars(ctx)
+    state = TestHelpers.base_state(sidebar_registry: table)
+    assert [projected] = build_extension_sidebars(state)
     assert projected.title == "High Priority"
     assert projected.instance_id == StructuredList.extension_sidebar_instance_id(high_id)
     assert projected.controls == [toolbar]
@@ -346,15 +340,13 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     assert item_row.actions == [row_action]
 
     # Focusing the lower-priority sidebar switches the winning projection.
-    assert :ok = Sidebar.focus_left(table, low_id)
-    assert [focused_low] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert :ok = Sidebar.focus(table, :config, low_id)
+    assert [focused_low] = build_extension_sidebars(state)
     assert focused_low.title == "Low Priority"
   end
 
   test "build_extension_sidebars supports Snapshot.control/1 flags and legacy structs missing :controls" do
-    alias MingaEditor.Extension.Sidebar
     alias MingaEditor.Extension.Sidebar.Snapshot
-    alias MingaEditor.Frontend.Emit.Context
 
     table = :"sidebar_control_test_#{System.unique_integer([:positive])}"
     start_supervised!({Sidebar, name: table, notify: false})
@@ -377,16 +369,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
                  )
              })
 
-    ctx = %Context{
-      intent: %{frame: %{sidebar_registry: table}},
-      workspace: nil,
-      windows: nil,
-      layout: nil,
-      font_registry: nil,
-      title: ""
-    }
-
-    assert [projected] = StructuredListBuilder.build_extension_sidebars(ctx)
+    state = TestHelpers.base_state(sidebar_registry: table)
+    assert [projected] = build_extension_sidebars(state)
     assert [proj_toolbar] = projected.controls
     assert proj_toolbar.kind == :toolbar
     assert proj_toolbar.flags == 0x02
@@ -407,15 +391,13 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
       )
 
     assert :ok = Sidebar.publish_snapshot(table, :config, "ctl_ext", legacy)
-    assert [legacy_projected] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert [legacy_projected] = build_extension_sidebars(state)
     assert legacy_projected.controls == []
     assert [%{title: "Item", actions: []}] = legacy_projected.rows
   end
 
-  test "build_extension_sidebars forwards subtitle and meta and maps conflict git statuses" do
-    alias MingaEditor.Extension.Sidebar
+  test "build_extension_sidebars forwards subtitle and meta and maps conflicted git statuses" do
     alias MingaEditor.Extension.Sidebar.Snapshot
-    alias MingaEditor.Frontend.Emit.Context
 
     table = :"sidebar_meta_test_#{System.unique_integer([:positive])}"
     start_supervised!({Sidebar, name: table, notify: false})
@@ -434,32 +416,16 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
                        text: "file.ex",
                        subtitle: "lib/",
                        meta: "+2 -1",
-                       git_status: :conflict
+                       git_status: :conflicted
                      },
-                     %{
-                       id: "r2",
-                       text: "other.ex",
-                       git_status: "conflict",
-                       subtitle: nil,
-                       meta: 12
-                     },
-                     %{id: "r3", text: "third.ex", git_status: :conflicted},
-                     %{id: "r4", text: "fourth.ex", git_status: "conflicted"}
+                     %{id: "r2", text: "other.ex", git_status: "conflicted", subtitle: nil}
                    ]
                  )
              })
 
-    ctx = %Context{
-      intent: %{frame: %{sidebar_registry: table}},
-      workspace: nil,
-      windows: nil,
-      layout: nil,
-      font_registry: nil,
-      title: ""
-    }
-
-    assert [projected] = StructuredListBuilder.build_extension_sidebars(ctx)
-    assert [r1, r2, r3, r4] = projected.rows
+    state = TestHelpers.base_state(sidebar_registry: table)
+    assert [projected] = build_extension_sidebars(state)
+    assert [r1, r2] = projected.rows
 
     assert r1.subtitle == "lib/"
     assert r1.meta == "+2 -1"
@@ -470,16 +436,23 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     assert r2.meta == ""
     assert r2.glyph == :git_conflicted
     assert r2.tone == :error
+  end
 
-    assert r3.glyph == :git_conflicted
-    assert r3.tone == :error
-    assert r4.glyph == :git_conflicted
-    assert r4.tone == :error
+  defp build_extension_sidebars(state) do
+    {entry, _} = state |> View.capture() |> View.frame()
+
+    StructuredListBuilder.build_extension_sidebars(%Context{
+      intent: %{frame: %{active_left_sidebar: entry}},
+      workspace: nil,
+      windows: nil,
+      layout: nil,
+      font_registry: nil,
+      title: ""
+    })
   end
 
   test "build_edit_timeline tracks selection with current_id instead of row tone" do
     alias MingaEditor.Agent.{EditTimeline, FileChange}
-    alias MingaEditor.Frontend.Emit.Context
     alias MingaEditor.State.Windows
     alias MingaEditor.Window.Content
 

@@ -6,7 +6,8 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
   alias Minga.RenderModel.UI.StructuredList
   alias Minga.Test.Call
   alias Minga.Test.RecordingFrontend
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{PanelOffers, Sidebar}
+  alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Sidebar, as: SidebarInput
   alias MingaEditor.RenderPipeline.Input
@@ -208,8 +209,9 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
                })
 
       frontend = Process.get(:chrome_dirty_frontend)
-      state = TestHelpers.gui_state(sidebar_registry: table, port_manager: frontend)
-      {state, commands} = render_commands(state)
+      {:ok, host} = Minga.Extension.Publication.host(table)
+      state = TestHelpers.gui_state(panel_publication: host, port_manager: frontend)
+      {state, commands} = render_sidebar_commands(state)
       assert {offer, 0, rows} = outline_command(commands)
       assert offer > 0
       assert rows =~ "initial-outline-row"
@@ -223,7 +225,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
                  rows: [%{id: "b", text: "updated-outline-row"}]
                )
 
-      {state, commands} = render_commands(state)
+      {state, commands} = render_sidebar_commands(state)
       assert {changed_offer, 0, rows} = outline_command(commands)
       assert changed_offer != offer
       assert rows =~ "updated-outline-row"
@@ -236,7 +238,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       refute_received {"visit", _}
 
       assert :ok = Sidebar.set_visible(table, source, "outline", false)
-      {state, commands} = render_commands(state)
+      {state, commands} = render_sidebar_commands(state)
       assert {0, 0, _} = outline_command(commands)
       assert state.render.layout.editor_area == editor_area
 
@@ -251,7 +253,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       assert chrome_fingerprint(state) == original_fingerprint
 
       assert :ok = Sidebar.focus(table, source, "outline")
-      {state, commands} = render_commands(state)
+      {state, commands} = render_sidebar_commands(state)
       assert {offer, 1, rows} = outline_command(commands)
       assert offer > 0
       assert rows =~ "updated-outline-row"
@@ -263,7 +265,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       assert_receive {"visit", %{item_id: "b"}}
       assert {:handled, _} = SidebarInput.handle_key(state, 13, 0)
       assert_receive {"key", %{codepoint: 13, sidebar_id: "outline"}}
-      assert chrome_fingerprint(state) == original_fingerprint
+      assert MingaEditor.FocusOwner.derive(state).surface == :sessions_sidebar
     end
 
     test "second render with unchanged state skips chrome rebuild" do
@@ -355,6 +357,13 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       assert fp_before != fp_after
       assert status.file.name == "second.ex"
     end
+  end
+
+  defp render_sidebar_commands(state) do
+    state = View.capture(state)
+    {_entry, target} = View.frame(state)
+    {rendered, commands} = render_commands(state)
+    {PanelOffers.frame_applied(rendered, PanelOffers.frame_binding(state, target)), commands}
   end
 
   defp render_commands(state) do

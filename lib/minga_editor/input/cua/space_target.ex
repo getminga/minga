@@ -74,8 +74,8 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   # Input.Sidebar (priority 45) claims every key for a focused left sidebar without its own input handler,
   # such as the BEAM Observatory, and hands it to the sidebar's action handler.
   @spec generic_sidebar_focused?(EditorState.t()) :: boolean()
-  defp generic_sidebar_focused?(%EditorState{extension_surfaces: %{sidebar_registry: registry}}) do
-    case Sidebar.active_left(registry) do
+  defp generic_sidebar_focused?(%EditorState{} = state) do
+    case Sidebar.active_in_editor(state) do
       %{focused?: true, input_handler: handler} -> handler in [nil, MingaEditor.Input.Sidebar]
       _no_focused_sidebar -> false
     end

@@ -4,6 +4,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   import ExUnit.Assertions
   import Minga.Test.Storyboard.Assertions
 
+  alias Minga.RenderModel.UI.StructuredList
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.ExtensionFixtures
@@ -361,6 +362,81 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
       %{title: "Extensions", empty: %{title: title}} -> title =~ ~r/^No extensions/
       _other -> false
     end
+  end
+
+  @doc "A real extension sidebar opened from the Sidebars picker, before and after reordering."
+  @spec sidebar_entries() :: [Entry.t()]
+  def sidebar_entries do
+    start = [
+      initial_file: true,
+      extensions: [release_checks_storyboard: {:module, StoryboardReleaseChecks}],
+      fixture_extension: StoryboardReleaseChecks
+    ]
+
+    reach = "SPC o s release ↩"
+
+    click_reach = [
+      {:gui_action, {:execute_command, "which_key_open"}},
+      {:gui_action, {:which_key_press, "SPC", ?o, 0}},
+      {:gui_action, {:which_key_press, "SPC o", ?s, 0}},
+      {:picker_item, "Release checks"}
+    ]
+
+    for {id, keys, clicks, selected, row_order} <- [
+          {"settings.extension_sidebar", reach, click_reach, "Package build",
+           ["Unit tests", "Package build", "Release artifacts"]},
+          {"settings.extension_sidebar.reordered", reach <> " j r",
+           click_reach ++
+             [
+               {:extension_sidebar_action, "visit", "Release artifacts"},
+               {:extension_sidebar_action, "sort_checks", nil}
+             ], "Release artifacts", ["Package build", "Release artifacts", "Unit tests"]}
+        ] do
+      Entry.built(id,
+        start: start,
+        reach: keys,
+        click_reach: clicks,
+        recognize: &release_checks?(&1, selected, row_order),
+        checks: [
+          Check.new("selection and active row remain visually distinct", &check_release_checks/1)
+        ]
+      )
+    end
+  end
+
+  @spec release_checks?(Model.t(), String.t(), [String.t()]) :: boolean()
+  defp release_checks?(model, selected, row_order) do
+    case Model.extension_sidebar(model) do
+      %{title: "Release checks", focused?: true, selected_id: selected_id, rows: rows} ->
+        Enum.map(rows, & &1.title) == ["Verification" | row_order] and
+          match?(%{title: ^selected}, Enum.find(rows, &(&1.id == selected_id)))
+
+      _other ->
+        false
+    end
+  end
+
+  @spec check_release_checks(Model.t()) :: Model.t()
+  defp check_release_checks(model) do
+    list = Model.extension_sidebar(model)
+    assert list.placement == :sidebar
+    assert list.subtitle == "Release candidate"
+    assert list.footer_caption == "3 checks"
+    assert [%{kind: :toolbar, action_id: "sort_checks", label: "Sort checks"}] = list.controls
+    assert [%{action_id: "close", key: "q"}] = list.hints
+
+    assert [heading | rows] = list.rows
+    assert heading.title == "Verification"
+    assert heading.flags == StructuredList.row_section_header()
+    assert list.selected_id != list.current_id
+
+    assert %{title: "Unit tests", meta: "42 passed"} =
+             Enum.find(rows, &(&1.id == list.current_id))
+
+    assert %{subtitle: "Archives and checksums", meta: "3 files"} =
+             Enum.find(rows, &(&1.title == "Release artifacts"))
+
+    model
   end
 
   @doc "The panel pair is narrower than the resting editor or Home scene."

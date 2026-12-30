@@ -1,6 +1,6 @@
 defmodule Minga.Extension.Publication do
   @moduledoc """
-  Serialized panel and semantic UI publications for one Editor host. The host
+  Serialized panel, sidebar and semantic UI publications for one Editor host. The host
   descriptor names one process and table lifetime, not a registered name that
   can resolve to its replacement. Readers copy only the projection they need.
   """
@@ -22,9 +22,11 @@ defmodule Minga.Extension.Publication do
           admission: GenServer.server(),
           module: module() | nil
         }
-  @type kind :: :panel | :semantic
+  @type kind :: :panel | :semantic | :sidebar | :sidebar_replacement
   @type semantic_surface :: :panel | :dashboard_section | :transcript_enrichment
-  @type key :: {source(), reference() | :core, :panel | {:semantic, semantic_surface()}, term()}
+  @type key ::
+          {source(), reference() | :core,
+           :panel | :sidebar | :sidebar_replacement | {:semantic, semantic_surface()}, term()}
   @type binding :: {key(), reference()}
   @type command_bindings :: %{atom() => Minga.Command.Registry.registration_id()}
   @type slot :: %{
@@ -42,9 +44,40 @@ defmodule Minga.Extension.Publication do
            revision: non_neg_integer(),
            slots: %{key() => slot()},
            editor: {pid(), reference()} | nil,
+           sidebar_head: sidebar_head(),
            panel_result: {reference(), origin(), key()} | nil,
            semantic_initialized: MapSet.t({source(), reference() | :core})
          }
+
+  @type sidebar_head :: {version(), {key(), reference()} | nil, String.t() | nil}
+
+  @doc "Reads the sidebar version, latest requested focus, and first visible sidebar by priority."
+  @spec sidebar_head(t() | nil) :: sidebar_head() | nil
+  def sidebar_head(host), do: lookup_element(host, :sidebar_head, 2)
+
+  @doc "Reads one exact sidebar contribution by its public ID."
+  @spec sidebar(t() | nil, String.t()) :: slot() | nil
+  def sidebar(host, id), do: lookup_element(host, {:sidebar, id}, 2)
+
+  @doc "Lists public IDs for the on-demand sidebar picker."
+  @spec sidebar_ids(t() | nil) :: [String.t()]
+  def sidebar_ids(host), do: lookup_element(host, :sidebar_ids, 2) || []
+
+  @doc "Reads a trusted config replacement in either direction."
+  @spec sidebar_replacement(t() | nil, :slot | :provider, String.t()) :: String.t() | nil
+  def sidebar_replacement(host, direction, id),
+    do: lookup_element(host, {:sidebar_replacement, direction, id}, 2)
+
+  @doc "Changes a trusted config replacement and hides its old provider atomically."
+  @spec replace_sidebar(origin(), String.t(), String.t() | nil, (term() -> term())) :: result()
+  def replace_sidebar(origin, slot, id, hide),
+    do: mutate(origin, {:replace_sidebar, slot, id, hide})
+
+  @doc "Hides the exact admitted sidebar, returning the resulting slot for the close callback."
+  @spec close_sidebar(origin(), binding(), (term() -> term())) ::
+          {:ok, slot()} | {:error, term()}
+  def close_sidebar(origin, {key, revision}, hide),
+    do: call(origin.host.owner, {:close_sidebar, origin, key, revision, hide})
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -122,6 +155,13 @@ defmodule Minga.Extension.Publication do
     mutate(origin, {:publish, :semantic, entries, {:replace_config, commands}})
   end
 
+  @doc "Installs the sidebar and semantic UI declarations from one accepted config evaluation."
+  @spec publish_config_ui(t(), list(), command_bindings(), map()) :: result()
+  def publish_config_ui(host, entries, commands, sidebar) do
+    {:ok, origin} = origin(host, :config)
+    mutate(origin, {:config_ui, entries, commands, sidebar})
+  end
+
   @doc "Invalidates this activation's offers for newly registered commands."
   @spec refresh_commands(origin(), MapSet.t(atom())) :: result()
   def refresh_commands(origin, commands), do: mutate(origin, {:refresh_commands, commands})
@@ -149,6 +189,7 @@ defmodule Minga.Extension.Publication do
 
   @doc "Withdraws one source's family from its invocation's activation."
   @spec remove_all(origin(), kind()) :: result()
+  def remove_all(origin, :sidebar), do: mutate(origin, :withdraw_sidebars)
   def remove_all(origin, kind), do: publish(origin, kind, [], :replace)
 
   @doc "Finalizes the exact retired activation, without reading a replacement by name."
@@ -292,6 +333,22 @@ defmodule Minga.Extension.Publication do
 
   defp slot_revision(_origin, :semantic, _invalid), do: {:error, :invalid_agent_ui_id}
 
+  defp slot_revision(origin, :sidebar, id) do
+    case sidebar(origin.host, id) do
+      %{origin: ^origin, key: key, value: %{revision: revision}} ->
+        {:ok, key, revision}
+
+      %{origin: %{source: source}} when source != origin.source ->
+        {:error, {:owned_by, source}}
+
+      %{origin: %{source: source}} when source == origin.source ->
+        {:error, :stale_activation}
+
+      _missing ->
+        {:error, :not_found}
+    end
+  end
+
   defp slot_revision(origin, :panel, id),
     do: exact_revision(origin.host, {origin.source, origin.activation, :panel, id})
 
@@ -315,7 +372,12 @@ defmodule Minga.Extension.Publication do
 
     epoch = make_ref()
     host = %__MODULE__{owner: self(), table: table, epoch: epoch, primary?: name == __MODULE__}
-    :ets.insert(table, [{:host, host}, {:visible_panels, {epoch, 0}, [], false}])
+
+    :ets.insert(table, [
+      {:host, host},
+      {:visible_panels, {epoch, 0}, [], false},
+      {:sidebar_head, {{epoch, 0}, nil, nil}}
+    ])
 
     {:ok,
      %{
@@ -324,6 +386,7 @@ defmodule Minga.Extension.Publication do
        slots: %{},
        editor: nil,
        panel_result: nil,
+       sidebar_head: {{epoch, 0}, nil, nil},
        semantic_initialized: MapSet.new()
      }}
   end
@@ -363,10 +426,22 @@ defmodule Minga.Extension.Publication do
     end
   end
 
+  def handle_call({:close_sidebar, origin, key, revision, hide}, _from, state) do
+    with :ok <- admit(state.host, origin, []),
+         %{origin: ^origin, revision: ^revision, value: %{visible?: true} = value} = prior <-
+           Map.get(state.slots, key) do
+      slot = replace_slot_value(prior, hide.(value))
+      {:reply, {:ok, slot}, commit(state, Map.put(state.slots, key, slot))}
+    else
+      _stale -> {:reply, {:error, :stale_contribution}, state}
+    end
+  end
+
   def handle_call({:mutate, origin, operation, mode}, {caller, _}, state) do
     with :ok <- admit_result_write(state, origin, caller, mode),
-         :ok <- admit(state.host, origin, handler_modules(operation)),
-         {:ok, slots} <- apply_operation(state, origin, operation) do
+         :ok <- admit(state.host, origin, handler_modules(origin, operation)),
+         {:ok, slots} <- apply_operation(state, origin, operation),
+         :ok <- keep_closed(state, slots, mode) do
       {:reply, :ok, state |> mark_initialized(origin, operation) |> commit(slots, mode)}
     else
       {:error, _} = error -> {:reply, error, state}
@@ -406,15 +481,22 @@ defmodule Minga.Extension.Publication do
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  @spec handler_modules(term()) :: [module()]
-  defp handler_modules({:publish, _, entries, _}) do
-    for {_, %{action_handler: handler}} <- entries, is_tuple(handler), do: elem(handler, 0)
+  @spec handler_modules(origin(), term()) :: [module()]
+  defp handler_modules(%{activation: :core}, {:publish, :sidebar, _, _}), do: []
+
+  defp handler_modules(_origin, {:publish, _, entries, _}) do
+    for {_, value} <- entries,
+        handler <- [Map.get(value, :action_handler), Map.get(value, :input_handler)],
+        is_tuple(handler) or (is_atom(handler) and not is_nil(handler)),
+        do: if(is_tuple(handler), do: elem(handler, 0), else: handler)
   end
 
-  defp handler_modules(_), do: []
+  defp handler_modules(_origin, _operation), do: []
 
   @spec admit(t(), origin(), [module()]) :: result()
   defp admit(host, %{host: host, activation: :core}, []), do: :ok
+
+  defp admit(host, %{host: host, activation: :core, source: :builtin}, _handlers), do: :ok
 
   defp admit(host, %{host: host, activation: :core}, [mod | _]),
     do: {:error, {:action_handler_not_owned, mod}}
@@ -446,6 +528,20 @@ defmodule Minga.Extension.Publication do
   defp admit_result_write(_state, _origin, _caller, :panel_result),
     do: {:error, :stale_contribution}
 
+  @spec keep_closed(state(), map(), :panel_result | nil) :: result()
+  defp keep_closed(
+         %{panel_result: {_, _, {_, _, :sidebar, _} = key}, slots: previous},
+         slots,
+         :panel_result
+       ) do
+    if match?(%{value: %{visible?: false}}, Map.get(previous, key)) and
+         match?(%{value: %{visible?: true}}, Map.get(slots, key)),
+       do: {:error, :sidebar_hidden},
+       else: :ok
+  end
+
+  defp keep_closed(_state, _slots, _mode), do: :ok
+
   @spec apply_operation(state(), origin(), term()) :: {:ok, map()} | {:error, term()}
   defp apply_operation(state, origin, {:publish, :semantic, entries, :initialize}) do
     if MapSet.member?(state.semantic_initialized, {origin.source, origin.activation}),
@@ -473,6 +569,98 @@ defmodule Minga.Extension.Publication do
   end
 
   @spec transition(map(), origin(), term()) :: {:ok, map()} | {:error, term()}
+  defp transition(slots, %{source: source, activation: activation} = origin, :withdraw_sidebars) do
+    slots =
+      Map.reject(slots, fn
+        {{^source, ^activation, :sidebar, _}, _} -> true
+        _other -> false
+      end)
+
+    if origin.source == :config, do: config_replacements(slots, origin, %{}), else: {:ok, slots}
+  end
+
+  defp transition(slots, origin, {:config_ui, semantic, commands, sidebar}) do
+    with {:ok, slots} <-
+           transition(slots, origin, {:publish, :semantic, semantic, :replace, commands}),
+         {:ok, slots} <- config_sidebars(slots, origin, sidebar.entries),
+         {:ok, slots} <- config_replacements(slots, origin, sidebar.replacements) do
+      {:ok, slots}
+    end
+  end
+
+  defp transition(slots, origin, {:publish, :sidebar, [{id, value}], :merge}) do
+    case public_sidebar_slot(slots, id) do
+      %{origin: %{source: source}} when source != origin.source ->
+        {:error, {:duplicate_sidebar_id, id, source}}
+
+      previous ->
+        slots = if previous, do: Map.delete(slots, previous.key), else: slots
+        key = {origin.source, origin.activation, :sidebar, id}
+        prior = if previous && previous.key == key, do: previous
+
+        slot =
+          if prior do
+            replace_slot_value(prior, value)
+          else
+            %{
+              key: key,
+              origin: origin,
+              card_id: next_wire_id(),
+              revision: make_ref(),
+              command_bindings: nil,
+              value: value
+            }
+          end
+
+        {:ok, Map.put(slots, key, slot)}
+    end
+  end
+
+  defp transition(slots, %{source: :config} = origin, {:replace_sidebar, slot, provider, hide}) do
+    key = {:config, origin.activation, :sidebar_replacement, slot}
+    previous = Map.get(slots, key)
+
+    cond do
+      slot != "sessions" and public_sidebar_slot(slots, slot) == nil ->
+        {:error, :unsupported_replacement_slot}
+
+      match?(%{value: ^provider}, previous) ->
+        {:ok, slots}
+
+      provider != nil and
+          Enum.any?(slots, fn
+            {{_, _, :sidebar_replacement, _}, %{value: ^provider}} -> true
+            _ -> false
+          end) ->
+        {:error, :sidebar_already_replaces_a_slot}
+
+      true ->
+        slots =
+          case previous && public_sidebar_slot(slots, previous.value) do
+            %{key: key, value: value} = previous_provider ->
+              Map.put(slots, key, replace_slot_value(previous_provider, hide.(value)))
+
+            _missing ->
+              slots
+          end
+
+        if provider do
+          value = %{
+            key: key,
+            origin: origin,
+            card_id: next_wire_id(),
+            revision: make_ref(),
+            command_bindings: nil,
+            value: provider
+          }
+
+          {:ok, Map.put(slots, key, value)}
+        else
+          {:ok, Map.delete(slots, key)}
+        end
+    end
+  end
+
   defp transition(slots, origin, {:publish, :semantic, entries, {:replace_config, commands}}) do
     transition(slots, origin, {:publish, :semantic, entries, :replace, commands})
   end
@@ -518,6 +706,20 @@ defmodule Minga.Extension.Publication do
   defp transition(slots, _origin, :check_origin), do: {:ok, slots}
   defp transition(slots, _origin, {:check_origin, _kind}), do: {:ok, slots}
 
+  defp transition(slots, _origin, {:update, {_, _, :sidebar, _} = key, revision, transform}) do
+    case Map.get(slots, key) do
+      %{value: %{revision: ^revision} = value} = slot ->
+        case transform.(value) do
+          {:ok, ^value} -> {:ok, slots}
+          {:ok, updated} -> {:ok, Map.put(slots, key, replace_slot_value(slot, updated))}
+          error -> error
+        end
+
+      _stale ->
+        {:error, :stale_contribution}
+    end
+  end
+
   defp transition(slots, _origin, {:update, key, revision, transform}) do
     case Map.get(slots, key) do
       %{revision: ^revision, value: previous} = slot ->
@@ -534,6 +736,7 @@ defmodule Minga.Extension.Publication do
 
   defp transition(slots, _origin, {:remove, key, revision}) do
     case Map.get(slots, key) do
+      %{key: {_, _, :sidebar, _}, value: %{revision: ^revision}} -> {:ok, Map.delete(slots, key)}
       %{revision: ^revision} -> {:ok, Map.delete(slots, key)}
       _ -> {:error, :stale_contribution}
     end
@@ -572,11 +775,92 @@ defmodule Minga.Extension.Publication do
     Map.put(retained, key, slot)
   end
 
-  @spec family_group(:panel | {:semantic, semantic_surface()}) :: kind()
-  defp family_group(:panel), do: :panel
+  @spec public_sidebar_slot(map(), String.t()) :: slot() | nil
+  defp public_sidebar_slot(slots, id) do
+    Enum.find_value(slots, fn
+      {{_, _, :sidebar, ^id}, slot} -> slot
+      _other -> nil
+    end)
+  end
+
+  @spec config_sidebars(map(), origin(), map()) :: {:ok, map()} | {:error, term()}
+  defp config_sidebars(slots, origin, entries) do
+    retained =
+      Map.reject(slots, fn
+        {{:config, :core, :sidebar, id}, _slot} -> not Map.has_key?(entries, id)
+        _slot -> false
+      end)
+
+    Enum.reduce_while(entries, {:ok, retained}, fn {id, value}, {:ok, current} ->
+      case transition(current, origin, {:publish, :sidebar, [{id, value}], :merge}) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  @spec config_replacements(map(), origin(), map()) :: {:ok, map()} | {:error, term()}
+  defp config_replacements(slots, origin, replacements) do
+    removed =
+      for {{:config, :core, :sidebar_replacement, slot}, _} <- slots,
+          not Map.has_key?(replacements, slot),
+          do: slot
+
+    cleared =
+      Enum.reduce(removed, slots, fn slot, acc ->
+        key = {:config, :core, :sidebar_replacement, slot}
+        provider = Map.fetch!(acc, key).value
+        acc |> Map.delete(key) |> hide_provider(provider)
+      end)
+
+    Enum.reduce_while(replacements, {:ok, cleared}, fn {slot, provider}, {:ok, current} ->
+      case transition(current, origin, {:replace_sidebar, slot, provider, &hide_sidebar_value/1}) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  @spec hide_provider(map(), String.t()) :: map()
+  defp hide_provider(slots, provider) do
+    case public_sidebar_slot(slots, provider) do
+      %{value: %{visible?: true} = value, key: key} = previous ->
+        Map.put(slots, key, replace_slot_value(previous, hide_sidebar_value(value)))
+
+      _already_hidden ->
+        slots
+    end
+  end
+
+  @spec hide_sidebar_value(map()) :: map()
+  defp hide_sidebar_value(%{visible?: true} = value) do
+    %{
+      value
+      | visible?: false,
+        focused?: false,
+        offer: next_wire_id(),
+        revision: make_ref(),
+        focus_request: {make_ref(), false}
+    }
+  end
+
+  defp hide_sidebar_value(value), do: value
+
+  @spec replace_slot_value(slot(), term()) :: slot()
+  defp replace_slot_value(%{value: %{offer: offer}} = slot, %{offer: offer} = value),
+    do: %{slot | value: value}
+
+  defp replace_slot_value(slot, value), do: %{slot | value: value, revision: make_ref()}
+
+  @spec family_group(:panel | :sidebar | :sidebar_replacement | {:semantic, semantic_surface()}) ::
+          kind()
+  defp family_group(kind) when kind in [:panel, :sidebar, :sidebar_replacement], do: kind
   defp family_group({:semantic, _surface}), do: :semantic
 
-  @spec local_selector(:panel | {:semantic, semantic_surface()}, term()) :: term()
+  @spec local_selector(
+          :panel | :sidebar | :sidebar_replacement | {:semantic, semantic_surface()},
+          term()
+        ) :: term()
   defp local_selector(:panel, id), do: id
   defp local_selector({:semantic, surface}, id), do: {surface, id}
 
@@ -591,6 +875,8 @@ defmodule Minga.Extension.Publication do
     visible = Enum.sort_by(Enum.filter(values, &visible_panel?/1), &panel_order/1)
     revision = state.revision + 1
     by_surface = Enum.group_by(semantic, & &1.value.surface)
+
+    {sidebar_head, sidebar_indexes} = sidebar_indexes(state, slots, revision)
 
     listed = [
       {:visible_panels, {state.host.epoch, revision}, visible, visible != []},
@@ -632,7 +918,10 @@ defmodule Minga.Extension.Publication do
 
     :ets.insert(
       table,
-      Enum.uniq_by(listed ++ revisions ++ Map.to_list(indexes) ++ tombstones, &elem(&1, 0))
+      Enum.uniq_by(
+        listed ++ revisions ++ Map.to_list(indexes) ++ sidebar_indexes ++ tombstones,
+        &elem(&1, 0)
+      )
     )
 
     Enum.each(tombstones, &:ets.delete_object(table, &1))
@@ -643,14 +932,78 @@ defmodule Minga.Extension.Publication do
     end
 
     state = invalidate_panel_result(state, slots, mode)
-    %{state | revision: revision, slots: slots}
+    %{state | revision: revision, slots: slots, sidebar_head: sidebar_head}
+  end
+
+  @spec sidebar_indexes(state(), map(), non_neg_integer()) :: {sidebar_head(), [tuple()]}
+  defp sidebar_indexes(state, slots, revision) do
+    current = sidebar_records(slots)
+    previous = sidebar_records(state.slots)
+
+    if current == previous do
+      {state.sidebar_head, []}
+    else
+      {{epoch, _}, focus, _fallback} = state.sidebar_head
+
+      sidebars =
+        for {{_, _, :sidebar, id}, slot} <- current, do: {id, slot}
+
+      focus =
+        Enum.reduce(sidebars, focus, fn {_, slot}, requested ->
+          case slot.value.focus_request do
+            {_, true} = request ->
+              prior = get_in(previous, [slot.key, :value, Access.key(:focus_request)])
+              if prior == request, do: requested, else: {slot.key, elem(request, 0)}
+
+            _other ->
+              requested
+          end
+        end)
+
+      fallback =
+        sidebars
+        |> Stream.filter(fn {_, slot} -> slot.value.visible? end)
+        |> Enum.min_by(fn {id, slot} -> {slot.value.priority, id} end, fn -> nil end)
+        |> case do
+          {id, _slot} -> id
+          nil -> nil
+        end
+
+      head = {{epoch, revision}, focus, fallback}
+      indexes = sidebar_index_entries(current)
+      removed = Map.keys(sidebar_index_entries(previous)) -- Map.keys(indexes)
+      tombstones = Enum.map(removed, &{&1, nil})
+
+      {head,
+       [
+         {:sidebar_head, head},
+         {:sidebar_ids, Enum.map(sidebars, &elem(&1, 0))} | Map.to_list(indexes) ++ tombstones
+       ]}
+    end
+  end
+
+  @spec sidebar_records(map()) :: map()
+  defp sidebar_records(slots),
+    do: Map.filter(slots, fn {{_, _, kind, _}, _} -> kind in [:sidebar, :sidebar_replacement] end)
+
+  @spec sidebar_index_entries(map()) :: map()
+  defp sidebar_index_entries(records) do
+    Enum.reduce(records, %{}, fn
+      {{_, _, :sidebar, id}, slot}, acc ->
+        Map.put(acc, {:sidebar, id}, slot)
+
+      {{_, _, :sidebar_replacement, slot}, %{value: id}}, acc ->
+        acc
+        |> Map.put({:sidebar_replacement, :slot, slot}, id)
+        |> Map.put({:sidebar_replacement, :provider, id}, slot)
+    end)
   end
 
   # A change made by the admitted result itself does not supersede that result.
   # Any other change to its slot invalidates the guard, even if later undone.
   @spec invalidate_panel_result(state(), map(), :panel_result | nil) :: state()
   defp invalidate_panel_result(%{panel_result: {_, _, key}} = state, slots, nil) do
-    if Map.get(state.slots, key) == Map.get(slots, key),
+    if get_in(state.slots, [key, :revision]) == get_in(slots, [key, :revision]),
       do: state,
       else: %{state | panel_result: nil}
   end
@@ -669,6 +1022,7 @@ defmodule Minga.Extension.Publication do
 
   defp visible_panel?(%{value: %{surface: :panel, payload: %{visible?: visible}}}), do: visible
   defp visible_panel?(%{value: %{surface: surface}}), do: surface == :dashboard_section
+  defp visible_panel?(_other), do: false
 
   @spec lookup(t() | nil, term()) :: [tuple()]
   defp lookup(nil, _key), do: []

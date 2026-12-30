@@ -164,25 +164,19 @@ defmodule MingaEditor.Input.FileTreeFocusTest do
     selected = FileTreeState.resident_tree(tree).cursor
     generation = FileTreeState.presentation_generation(tree)
 
-    source = {:extension, ctx.sidebar_registry}
-    :ok = Minga.Extension.CodeLease.activate_source(source, [__MODULE__])
-
-    on_exit(fn ->
-      {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
-      Minga.Extension.CodeLease.complete_unload(token)
-    end)
+    editor = editor_state(ctx)
+    host = editor.extension_surfaces.panel_publication
 
     :ok =
-      MingaEditor.Extension.Sidebar.register(ctx.sidebar_registry, source, %{
+      MingaEditor.Extension.Sidebar.register(host, :config, %{
         id: "obs_switch",
         display_name: "Obs Switch",
         priority: 20,
-        visible?: true,
-        focused?: true
+        visible?: true
       })
 
-    send_gui_action(ctx, {:execute_command, "tree_close:#{generation}"})
-    assert MingaEditor.Extension.Sidebar.active_left(ctx.sidebar_registry).id == "obs_switch"
+    send_gui_action_sync(ctx, {:execute_command, "tree_close:#{generation}"})
+    assert MingaEditor.Extension.Sidebar.active_left(editor_state(ctx)).id == "obs_switch"
 
     focus_tree(ctx, :command_open)
     reopened = editor_state(ctx).workspace.file_tree

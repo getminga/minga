@@ -11,6 +11,9 @@ defmodule Minga.Test.Storyboard.Model do
 
   alias Minga.RenderModel.UI
   alias Minga.RenderModel.UI.StatusBar.Segment
+  alias Minga.RenderModel.UI.StructuredList
+
+  @sessions_sidebar_id StructuredList.extension_sidebar_instance_id("sessions")
 
   @typedoc "A surface that is open in the frame, by its semantic name."
   @type surface ::
@@ -32,6 +35,7 @@ defmodule Minga.Test.Storyboard.Model do
           | :edit_timeline
           | :tasks_drawer
           | :sessions_sidebar
+          | :extension_sidebar
           | :diagnostics_drawer
           | :quickfix_drawer
           | :install_output_drawer
@@ -141,6 +145,7 @@ defmodule Minga.Test.Storyboard.Model do
     :extension_overlay,
     :tasks_drawer,
     :sessions_sidebar,
+    :extension_sidebar,
     :diagnostics_drawer,
     :quickfix_drawer,
     :install_output_drawer,
@@ -272,6 +277,9 @@ defmodule Minga.Test.Storyboard.Model do
   defp resting?(%__MODULE__{} = model, :sessions_sidebar),
     do: match?(%{focused?: false}, sessions_sidebar(model))
 
+  defp resting?(%__MODULE__{} = model, :extension_sidebar),
+    do: match?(%{focused?: false}, extension_sidebar(model))
+
   defp resting?(%__MODULE__{}, _surface), do: false
 
   @doc "True when a key sequence (leader or prefix) is still pending."
@@ -343,6 +351,7 @@ defmodule Minga.Test.Storyboard.Model do
       edit_timeline: structured_list_open?(ui.structured_lists, :edit_timeline),
       tasks_drawer: visible?(ui.tasks_drawer),
       sessions_sidebar: sessions_sidebar_open?(ui.structured_lists),
+      extension_sidebar: extension_sidebar(ui) != nil,
       diagnostics_drawer: structured_list_open?(ui.structured_lists, :diagnostics),
       quickfix_drawer: structured_list_open?(ui.structured_lists, :quickfix),
       install_output_drawer: install_output_drawer_from_lists(ui.structured_lists) != nil,
@@ -460,10 +469,8 @@ defmodule Minga.Test.Storyboard.Model do
   def sessions_sidebar(%__MODULE__{ui: nil}), do: nil
 
   def sessions_sidebar(%UI{structured_lists: lists}) when is_list(lists) do
-    id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id("sessions")
-
     Enum.find(lists, fn list ->
-      list.surface_id == :extension_sidebar and list.instance_id == id
+      list.surface_id == :extension_sidebar and list.instance_id == @sessions_sidebar_id
     end)
   end
 
@@ -471,14 +478,26 @@ defmodule Minga.Test.Storyboard.Model do
 
   @spec sessions_sidebar_open?(term()) :: boolean()
   defp sessions_sidebar_open?(lists) when is_list(lists) do
-    id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id("sessions")
-
     Enum.any?(lists, fn list ->
-      list.surface_id == :extension_sidebar and list.instance_id == id and list.offer > 0
+      list.surface_id == :extension_sidebar and list.instance_id == @sessions_sidebar_id and
+        list.offer > 0
     end)
   end
 
   defp sessions_sidebar_open?(_lists), do: false
+
+  @doc "Returns the open extension sidebar when a non-Sessions extension supplies it."
+  @spec extension_sidebar(t() | UI.t()) :: StructuredList.t() | nil
+  def extension_sidebar(%__MODULE__{ui: ui}), do: extension_sidebar(ui)
+
+  def extension_sidebar(%UI{structured_lists: lists}) when is_list(lists) do
+    Enum.find(lists, fn list ->
+      list.surface_id == :extension_sidebar and list.instance_id != @sessions_sidebar_id and
+        list.offer > 0
+    end)
+  end
+
+  def extension_sidebar(_ui), do: nil
 
   @spec structured_list_open?(term(), atom()) :: boolean()
   defp structured_list_open?(lists, surface_id) when is_list(lists) do

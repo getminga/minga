@@ -85,9 +85,14 @@ defmodule MingaEditor.Input.Sidebar do
       click_count: click_count
     }
 
+    state =
+      if button == :left and event_type == :press,
+        do: Sidebar.pointer_focus(state, sidebar_id),
+        else: state
+
     {:handled,
      Sidebar.dispatch_action(
-       state.extension_surfaces.sidebar_registry,
+       Sidebar.table_for(state),
        state,
        sidebar_id,
        "mouse",
@@ -101,8 +106,8 @@ defmodule MingaEditor.Input.Sidebar do
 
   @spec active_sidebar(EditorState.t()) :: Sidebar.entry() | nil
   defp active_sidebar(state) do
-    state.extension_surfaces.sidebar_registry
-    |> Sidebar.active_left()
+    state
+    |> Sidebar.active_in_editor()
     |> focused_sidebar()
   end
 

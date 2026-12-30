@@ -955,6 +955,7 @@ exits = [
   { key = "SPC ,", click = "title bar file name", to = "files.switcher" },
   { key = "SPC SPC", click = "", to = "files.project_find" },
   { key = "SPC o p", click = "mode pill › Open › File tree (macOS: also the menu bar)", to = "files.tree" },
+  { key = "SPC o s release ↩ (with Release checks enabled)", click = "mode pill › Open › Sidebars › Release checks", to = "settings.extension_sidebar" },
   { key = "SPC b m", click = "mode pill › Buffers › View messages (macOS: also the menu bar)", to = "files.messages" },
   { key = "SPC b W", click = "mode pill › Buffers › View warnings (macOS: also the menu bar)", to = "files.warnings" },
   { key = ":warnings", click = "mode pill › Buffers › View warnings (macOS: also the menu bar)", to = "files.warnings" },
@@ -3996,6 +3997,39 @@ status = "designed"
 boards = { macos = "Extension_panels.dc.html" }
 home = true
 notes = "Click Refresh build. The Package row changes to Refreshed; the release checklist keeps its contents and controls. Keyboard focus stays in the file editor."
+
+[[scenario]]
+id = "settings.extension_sidebar"
+journey = "settings"
+title = "Release checks opened from the Sidebars picker"
+surfaces = ["extension_sidebar"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "GTK follows the same design and replays the macOS-sized packets."
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
+transient = true
+exits = [
+  { key = "q", click = "Close Release checks", to = "edit.plain" },
+  { key = "j r", click = "Release artifacts › Sort checks", to = "settings.extension_sidebar.reordered" },
+]
+notes = "The Release checks extension publishes a section heading, rows with subtitles and status text, and a footer caption. The focused header and the selected Package build row use the shared Sidebar chrome, while Unit tests has the current-row indicator."
+
+[[scenario]]
+id = "settings.extension_sidebar.reordered"
+journey = "settings"
+title = "Release checks after selecting a row and sorting"
+surfaces = ["extension_sidebar"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "GTK follows the same design and replays the macOS-sized packets."
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
+transient = true
+exits = [
+  { key = "q", click = "Close Release checks", to = "edit.plain" },
+]
+notes = "Release artifacts stays selected after moving above Unit tests. The Unit tests row keeps its current-row indicator."
 
 [[scenario]]
 id = "settings.extensions"

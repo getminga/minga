@@ -14,20 +14,22 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
   setup do
     ctx = start_editor("original file\nsecond line\nthird line")
     source = {:extension, ctx.sidebar_registry}
-    :ok = CodeLease.activate_source(source, [__MODULE__])
+    host = editor_state(ctx).extension_surfaces.panel_publication
+    lease = start_supervised!(Supervisor.child_spec({CodeLease, name: nil}, id: make_ref()))
+    {:ok, origin} = CodeLease.prepare_publication(source, [__MODULE__], host, server: lease)
+    :ok = CodeLease.activate_source(source, [__MODULE__], server: lease)
 
-    on_exit(fn ->
-      {:ok, token} = CodeLease.quiesce_source(source)
-      CodeLease.complete_unload(token)
-    end)
+    ctx = Map.put(ctx, :publication_origin, origin)
 
     assert :ok =
-             Sidebar.register(ctx.sidebar_registry, source, %{
-               id: @id,
-               display_name: @label,
-               description: "Symbols from the enabled extension",
-               action_handler: {__MODULE__, :sidebar_action, [ctx.sidebar_registry, self()]}
-             })
+             in_context(ctx, fn ->
+               Sidebar.register(host, source, %{
+                 id: @id,
+                 display_name: @label,
+                 description: "Symbols from the enabled extension",
+                 action_handler: {__MODULE__, :sidebar_action, [host, self()]}
+               })
+             end)
 
     %{ctx: ctx, source: source}
   end
@@ -36,7 +38,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     ctx: ctx,
     source: source
   } do
-    assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @id)
+    assert %{visible?: false} = Sidebar.get(editor_state(ctx), @id)
 
     send_keys_sync(ctx, "<SPC>osunmatched")
 
@@ -58,7 +60,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
 
     send_keys_sync(ctx, "<CR>")
     assert_receive {:sidebar_action, ^source, "activate"}
-    assert %{id: @id} = Sidebar.active_left(ctx.sidebar_registry)
+    assert %{id: @id} = Sidebar.active_left(editor_state(ctx))
     refute picker_open?(ctx)
 
     send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
@@ -70,7 +72,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     send_gui_action_sync(ctx, {:picker_item_activate, generation, activation_id})
 
     assert_receive {:sidebar_action, ^source, "toggle"}
-    assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @id)
+    assert %{visible?: false} = Sidebar.get(editor_state(ctx), @id)
     refute picker_open?(ctx)
     assert buffer_content(ctx) == "original file\nsecond line\nthird line"
   end
@@ -78,19 +80,19 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
   test "the leader reopens the picker from a focused generic sidebar", %{ctx: ctx, source: source} do
     send_keys_sync(ctx, "<SPC>osoutline<CR>")
     assert_receive {:sidebar_action, ^source, "activate"}
-    assert %{id: @id, focused?: true} = Sidebar.active_left(ctx.sidebar_registry)
+    assert %{id: @id, focused?: true} = Sidebar.active_left(editor_state(ctx))
 
     send_keys_sync(ctx, "j")
     assert_receive {:sidebar_key, ?j}
 
     send_keys_sync(ctx, "<SPC>osoutline")
     assert %Item{active: true} = Picker.selected_item(picker_state(ctx))
-    assert %{id: @id, focused?: true} = Sidebar.active_left(ctx.sidebar_registry)
+    assert %{id: @id, focused?: true} = Sidebar.active_left(editor_state(ctx))
     refute_received {:sidebar_key, _}
 
     send_keys_sync(ctx, "<CR>")
     assert_receive {:sidebar_action, ^source, "toggle"}
-    assert Sidebar.active_left(ctx.sidebar_registry) == nil
+    assert Sidebar.active_left(editor_state(ctx)) == nil
     assert buffer_content(ctx) == "original file\nsecond line\nthird line"
   end
 
@@ -99,10 +101,12 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     source: source
   } do
     assert :ok =
-             Sidebar.register(ctx.sidebar_registry, source, %{
-               id: "read_only",
-               display_name: "Read-only sidebar"
-             })
+             in_context(ctx, fn ->
+               Sidebar.register(ctx.publication_origin.host, source, %{
+                 id: "read_only",
+                 display_name: "Read-only sidebar"
+               })
+             end)
 
     send_keys_sync(ctx, "<SPC>osRead-only")
 
@@ -111,7 +115,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
 
     send_keys_sync(ctx, "<CR>")
     assert notice_message(ctx) == "Sidebar Read-only sidebar has no action handler"
-    assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, "read_only")
+    assert %{visible?: false} = Sidebar.get(editor_state(ctx), "read_only")
   end
 
   test "uses the active registry entry at selection rather than the displayed current marker", %{
@@ -121,11 +125,15 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     send_keys_sync(ctx, "<SPC>osoutline")
     assert %Item{active: false, annotation: nil} = Picker.selected_item(picker_state(ctx))
 
-    assert :ok = Sidebar.set_visible(ctx.sidebar_registry, source, @id, true)
+    assert :ok =
+             in_context(ctx, fn ->
+               Sidebar.set_visible(ctx.publication_origin.host, source, @id, true)
+             end)
+
     send_keys_sync(ctx, "<CR>")
 
     assert_receive {:sidebar_action, ^source, "toggle"}
-    assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @id)
+    assert %{visible?: false} = Sidebar.get(editor_state(ctx), @id)
   end
 
   for change <- [:unregistered, :replaced, :quiescing, :quiescing_replacement] do
@@ -134,7 +142,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
       source: source
     } do
       if unquote(change) == :quiescing_replacement do
-        assert :ok = Sidebar.replace(ctx.sidebar_registry, "sessions", @id)
+        assert :ok = Sidebar.replace(ctx.publication_origin.host, "sessions", @id)
       end
 
       send_keys_sync(ctx, "<SPC>os")
@@ -142,20 +150,28 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
 
       case unquote(change) do
         quiescing when quiescing in [:quiescing, :quiescing_replacement] ->
-          assert {:ok, _token} = CodeLease.quiesce_source(source)
-          assert %{source: ^source} = Sidebar.get(ctx.sidebar_registry, @id)
+          origin = ctx.publication_origin
+          assert {:ok, _token} = CodeLease.quiesce_source(source, server: origin.admission)
+          assert %{source: ^source} = Sidebar.get(editor_state(ctx), @id)
 
         :unregistered ->
-          assert :ok = Sidebar.unregister(ctx.sidebar_registry, source, @id)
+          assert :ok =
+                   in_context(ctx, fn ->
+                     Sidebar.unregister(ctx.publication_origin.host, source, @id)
+                   end)
 
         :replaced ->
-          assert :ok = Sidebar.unregister(ctx.sidebar_registry, source, @id)
+          assert :ok =
+                   in_context(ctx, fn ->
+                     Sidebar.unregister(ctx.publication_origin.host, source, @id)
+                   end)
 
           assert :ok =
-                   Sidebar.register(ctx.sidebar_registry, :config, %{
+                   Sidebar.register(ctx.publication_origin.host, :config, %{
                      id: @id,
                      display_name: "Replacement Outline",
-                     action_handler: {__MODULE__, :sidebar_action, [ctx.sidebar_registry, self()]}
+                     action_handler:
+                       {__MODULE__, :sidebar_action, [ctx.publication_origin.host, self()]}
                    })
       end
 
@@ -165,6 +181,11 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
       refute_received {:sidebar_action, _source, _action}
       refute picker_open?(ctx)
     end
+  end
+
+  defp in_context(ctx, fun) do
+    origin = ctx.publication_origin
+    InvocationContext.with_publication(origin.source, origin, fun)
   end
 
   defp offered_outline(ctx, source) do
@@ -181,11 +202,11 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
   @doc false
   @spec sidebar_action(MingaEditor.State.t(), String.t(), map(), Sidebar.table(), pid()) ::
           MingaEditor.State.t()
-  def sidebar_action(state, action, %{sidebar_id: @id, kind: "generic"}, registry, test_pid)
+  def sidebar_action(state, action, %{sidebar_id: @id, kind: "generic"}, _registry, test_pid)
       when action in ["activate", "toggle"] do
     {:ok, source} = InvocationContext.current_source()
-    :ok = Sidebar.set_visible(registry, source, @id, action == "activate")
-    :ok = Sidebar.set_focused(registry, source, @id, action == "activate")
+    :ok = Sidebar.set_visible(source, @id, action == "activate")
+    :ok = Sidebar.set_focused(source, @id, action == "activate")
     send(test_pid, {:sidebar_action, source, action})
     state
   end

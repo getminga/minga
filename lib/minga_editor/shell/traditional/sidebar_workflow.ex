@@ -6,13 +6,11 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   immutable sidebar and Observatory transitions remain in their value owners.
   """
 
-  alias Minga.Log
-  alias MingaEditor.Extension.Sidebar
-  alias MingaEditor.FileTree.Feature, as: FileTreeFeature
+  alias MingaEditor.Commands.FileTree
+  alias MingaEditor.Layout
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
-  alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.State, as: EditorState
 
   @type state :: EditorState.t()
@@ -24,15 +22,19 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
 
   def active_id(%EditorState{}), do: nil
 
-  @doc "Selects a native sidebar and synchronizes registry focus."
+  @doc "Selects one rail and aligns File Tree focus and the keymap scope."
   @spec select(state(), String.t() | nil) :: state()
-  def select(%EditorState{} = state, id) when is_binary(id) or is_nil(id) do
-    was_sessions_focused? =
-      match?(
-        %Runtime{state: %TraditionalState{}},
-        state.shell_runtime
-      ) and TraditionalState.sessions_sidebar_focused?(state.shell_runtime.state)
+  def select(state, id) do
+    state |> apply_selection(id) |> MingaEditor.Extension.Sidebar.View.capture()
+  end
 
+  @doc false
+  @spec apply_selection(state(), String.t() | nil) :: state()
+  def apply_selection(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = state,
+        id
+      )
+      when is_binary(id) or is_nil(id) do
     state =
       if id == "observatory" and active_id(state) != "observatory" and observatory_visible?(state) do
         refresh_observatory_offer(state)
@@ -40,25 +42,11 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
         state
       end
 
-    sync_file_tree_sidebar(state)
-    updated = update(state, &TraditionalState.select_sidebar(&1, id))
-
-    if was_sessions_focused? and id != "sessions" do
-      sessions = TraditionalState.sessions_sidebar(updated.shell_runtime.state)
-      badge = MingaEditor.RenderModel.UI.SessionsSidebarBuilder.needs_you_count(updated)
-
-      _ =
-        BuiltinSurfaces.sync_sessions(
-          sessions.visible?,
-          sessions.focused?,
-          badge,
-          Sidebar.table_for(updated)
-        )
-    end
-
-    sync_active_sidebar(updated, id)
-    updated
+    state = if id == "file_tree", do: state, else: FileTree.leave_focus(state)
+    state |> update(&TraditionalState.select_sidebar(&1, id)) |> Layout.invalidate()
   end
+
+  def apply_selection(%EditorState{} = state, _id), do: state
 
   @doc "Issues a fresh offer identity for an already-visible Observatory sidebar."
   @spec refresh_observatory_offer(state()) :: state()
@@ -91,8 +79,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       nil -> :ok
     end
 
-    sync_observatory_sidebar(state, true)
-    update(state, &TraditionalState.open_observatory(&1, timer))
+    state |> FileTree.leave_focus() |> update(&TraditionalState.open_observatory(&1, timer))
   end
 
   @doc "Closes Observatory, cancelling its timer, unsubscribing from SystemObserver, and invalidating in-flight work."
@@ -104,7 +91,6 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
     end
 
     unsubscribe_observatory()
-    sync_observatory_sidebar(state, false)
     update(state, &TraditionalState.close_observatory/1)
   end
 
@@ -197,39 +183,6 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
 
       _extension_state ->
         {:stale, state}
-    end
-  end
-
-  @spec sync_file_tree_sidebar(state()) :: :ok
-  defp sync_file_tree_sidebar(state) do
-    case FileTreeFeature.sync_sidebar(
-           state.workspace.file_tree,
-           state.extension_surfaces.sidebar_registry
-         ) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Log.warning(:editor, "File Tree sidebar sync failed: #{inspect(reason)}")
-    end
-  end
-
-  @spec sync_active_sidebar(state(), String.t() | nil) :: :ok
-  defp sync_active_sidebar(state, id) do
-    case MingaEditor.Extension.Sidebar.focus_left(state.extension_surfaces.sidebar_registry, id) do
-      :ok -> :ok
-      {:error, reason} -> Log.warning(:editor, "Sidebar focus sync failed: #{inspect(reason)}")
-    end
-  end
-
-  @spec sync_observatory_sidebar(state(), boolean()) :: :ok
-  defp sync_observatory_sidebar(state, visible?) do
-    case BuiltinSurfaces.sync_observatory(visible?, state.extension_surfaces.sidebar_registry) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Log.warning(:editor, "Observatory sidebar sync failed: #{inspect(reason)}")
     end
   end
 

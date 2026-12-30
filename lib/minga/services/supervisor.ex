@@ -31,7 +31,6 @@ defmodule Minga.Services.Supervisor do
       │   ├── Minga.Command.Registry         Named command lookup
       │   └── Minga.Diagnostics              ETS-backed diagnostics store
       ├── Minga.Extension.Registry           Extension metadata (Agent)
-      ├── MingaEditor.Extension.Sidebar      Source-owned editor sidebar registry
       ├── Minga.Extension.ArtifactGenerationState Persistent VM-generation provenance owner
       ├── Minga.Extension.ArtifactAdmission  VM-generation module admission serializer
       ├── Minga.Extension.CodeLease          Process-owned leases for extension callback modules
@@ -84,7 +83,6 @@ defmodule Minga.Services.Supervisor do
     children = [
       StartupTimer.timed_child_spec(:svc_independent, Minga.Services.Independent),
       StartupTimer.timed_child_spec(:svc_ext_registry, Minga.Extension.Registry),
-      StartupTimer.timed_child_spec(:svc_sidebar, MingaEditor.Extension.Sidebar),
       StartupTimer.timed_child_spec(
         :svc_artifact_generation_state,
         Minga.Extension.ArtifactGenerationState

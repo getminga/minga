@@ -619,10 +619,10 @@ defmodule MingaEditor.Input.PasteEventTest do
     test "focused extension sidebar without paste support protects the background document" do
       ctx = start_editor("document")
       state = editor_state(ctx)
-      table = state.extension_surfaces.sidebar_registry
+      host = state.extension_surfaces.panel_publication
 
       assert :ok =
-               Sidebar.register(table, {:extension, :paste_test}, %{
+               Sidebar.register(host, :config, %{
                  id: "paste_test",
                  display_name: "Paste Test",
                  visible?: true,
@@ -630,9 +630,9 @@ defmodule MingaEditor.Input.PasteEventTest do
                  input_handler: SidebarWithoutPaste
                })
 
-      paste(ctx, "ignored")
+      updated = paste(ctx, "ignored")
 
-      assert Sidebar.get(table, "paste_test").focused?
+      assert %{id: "paste_test", focused?: true} = Sidebar.active_left(updated)
       assert Buffer.content(ctx.buffer) == "document"
     end
   end

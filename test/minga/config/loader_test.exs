@@ -2205,6 +2205,57 @@ defmodule Minga.Config.LoaderTest do
       assert [] = SemanticUIRegistry.all(new_host)
     end
 
+    test "installs sidebar replacements before providers start and replays only accepted config" do
+      alias Minga.Extension.Publication
+      alias MingaEditor.Extension.Sidebar
+      alias MingaEditor.GenerationSupervisor
+
+      declaration = ~S|:ok = MingaEditor.Extension.Sidebar.replace("sessions", "team_sessions")|
+      {dir, config_home, cleanup} = make_config_dir(declaration)
+      on_exit(cleanup)
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      start_config_publication_generation(loader)
+      {:ok, first} = Publication.host()
+
+      assert Publication.sidebar_replacement(first, :slot, "sessions") == "team_sessions"
+      assert Sidebar.replacement(first, "sessions") == nil
+
+      config_path = Path.join(dir, "config.exs")
+
+      File.write!(
+        config_path,
+        ~S|:ok = MingaEditor.Extension.Sidebar.replace("sessions", "other")| <>
+          "\n" <> ~S(raise "failed sidebar config")
+      )
+
+      assert {:error, error} = Loader.reload(loader)
+      assert error =~ "failed sidebar config"
+      assert Publication.sidebar_replacement(first, :slot, "sessions") == "team_sessions"
+
+      assert :ok = stop_supervised(GenerationSupervisor)
+      start_config_publication_generation(loader)
+      {:ok, replacement} = Publication.host()
+
+      assert replacement.epoch != first.epoch
+      assert Publication.sidebar_replacement(replacement, :slot, "sessions") == "team_sessions"
+
+      assert :ok =
+               Sidebar.register(replacement, :config, %{
+                 id: "team_sessions",
+                 display_name: "Team Sessions",
+                 visible?: true,
+                 action_handler: fn editor, _action, _context -> editor end
+               })
+
+      assert %{id: "team_sessions"} = Sidebar.replacement(replacement, "sessions")
+      File.write!(config_path, "")
+      assert :ok = Loader.reload(loader)
+      assert Publication.sidebar_replacement(replacement, :slot, "sessions") == nil
+      assert Sidebar.replacement(replacement, "sessions") == nil
+      assert Sidebar.active_left(replacement) == nil
+    end
+
     test "loads modeline_segment declarations from config" do
       {_dir, config_home, cleanup} =
         make_config_dir("""

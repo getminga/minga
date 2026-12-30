@@ -41,7 +41,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     :shell_identity,
     :shell_state,
     :notifications,
-    :sidebar_registry,
+    :active_left_sidebar,
     :extension_surfaces,
     :extension_panels,
     :extension_panel_binding,
@@ -147,7 +147,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           shell_identity: term(),
           shell_state: term(),
           notifications: term(),
-          sidebar_registry: term(),
+          active_left_sidebar: MingaEditor.Extension.Sidebar.entry() | nil,
           extension_surfaces: MingaEditor.State.ExtensionSurfaces.t(),
           extension_panels: [MingaEditor.Extension.PanelOffers.card()],
           extension_panel_binding: MingaEditor.Extension.PanelOffers.frame_binding(),
@@ -318,6 +318,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           integer() | nil
         ) :: t()
   def from_editor_state(%EditorState{} = state, file_identities \\ nil, now_ms \\ nil) do
+    {active_sidebar, sidebar_binding} = MingaEditor.Extension.Sidebar.View.frame(state)
     focus_owner = MingaEditor.FocusOwner.derive(state)
     resolved_now_ms = resolve_now_ms(state, now_ms)
     minute_bucket = if is_integer(resolved_now_ms), do: div(resolved_now_ms, 60_000), else: 0
@@ -337,11 +338,12 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       shell_identity: Runtime.identity(state.shell_runtime),
       shell_state: Runtime.render_snapshot(state.shell_runtime),
       notifications: state.feedback.notifications,
-      sidebar_registry: state.extension_surfaces.sidebar_registry,
+      active_left_sidebar: active_sidebar,
       extension_surfaces:
         MingaEditor.State.ExtensionSurfaces.for_render(state.extension_surfaces),
       extension_panels: MingaEditor.Extension.PanelOffers.cards(state),
-      extension_panel_binding: MingaEditor.Extension.PanelOffers.frame_binding(state),
+      extension_panel_binding:
+        MingaEditor.Extension.PanelOffers.frame_binding(state, sidebar_binding),
       transcript_enrichments:
         SemanticUIRegistry.transcript_enrichment_snapshot(
           state.extension_surfaces.panel_publication
@@ -396,10 +398,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         install_output_list(state, focus_owner.surface == :install_output)
       ],
       sessions_sidebar_slice:
-        sessions_sidebar_slice(
-          state,
-          focus_owner.surface == :sessions_sidebar,
-          minute_bucket
+        if(match?(%{id: "sessions"}, active_sidebar),
+          do:
+            sessions_sidebar_slice(state, focus_owner.surface == :sessions_sidebar, minute_bucket)
         ),
       quit_prompt: state.session.pending_quit,
       chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,

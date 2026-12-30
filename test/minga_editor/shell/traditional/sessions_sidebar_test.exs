@@ -15,7 +15,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias MingaAgent.{Session, SessionManager, SessionStore}
   alias MingaAgent.ToolApproval.{Offer, Preview, Public, Target}
   alias MingaEditor.Agent.Tasks.Entry
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{PanelOffers, Sidebar}
+  alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.FocusOwner
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.Shell.Runtime
@@ -70,13 +71,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
   defp sidebar_state do
     table = __MODULE__.SidebarFixture
-    start_supervised!({Sidebar, name: table, notify: false})
-    MingaEditor.Sidebar.BuiltinSurfaces.register_contributions(table)
+    owner = start_supervised!({Sidebar, name: table, notify: false})
+    {:ok, host} = Minga.Extension.Publication.host(owner)
 
     %MingaEditor.State{
       workspace: %MingaEditor.Session.State{},
-      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(panel_publication: host)
     }
+  end
+
+  defp display_extension_sidebar(state) do
+    state = View.capture(state)
+    {_entry, target} = View.frame(state)
+    PanelOffers.frame_applied(state, PanelOffers.frame_binding(state, target))
   end
 
   defp put_fake_entry(%MingaEditor.State{} = state, pid, %Entry{} = entry) do
@@ -175,9 +182,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   end
 
   test "SPC a l toggles and focuses the Sessions sidebar via BuiltinSurfaces", ctx do
-    state0 = editor_state(ctx)
-    table = Sidebar.table_for(state0)
-
     # Opening via SPC a l focuses the sidebar and claims keyboard ownership.
     _ = StoryboardSession.press(session(ctx), "SPC a l")
     state1 = editor_state(ctx)
@@ -186,7 +190,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert FocusOwner.derive(state1).surface == :sessions_sidebar
     assert FocusOwner.buffer_edit_target(state1) == :none
 
-    entry = Sidebar.get(table, "sessions")
+    entry = Sidebar.get(state1, "sessions")
     assert entry.semantic_kind == "structured_list"
     assert entry.preferred_width == 36
     assert entry.visible?
@@ -1096,9 +1100,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
              })
 
     assert :ok = Sidebar.replace(table, "sessions", "project_sessions")
-    replacement = GuiActionHandler.dispatch(stock, {:agent_notification_open, alert})
+
+    replacement =
+      stock
+      |> GuiActionHandler.dispatch({:agent_notification_open, alert})
+      |> display_extension_sidebar()
+
     assert_received {:advised, "reveal", "session:needs-review"}
-    assert %{id: "project_sessions", offer: offer} = Sidebar.active_left(table)
+    assert {%{id: "project_sessions", offer: offer}, _} = View.frame(replacement)
     refute SessionsSidebarWorkflow.state(replacement).visible?
 
     assert GuiActionHandler.dispatch(
@@ -1123,9 +1132,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert_received {:advised, "view_diff", "session:needs-review"}
 
     refreshed =
-      SessionsSidebarWorkflow.on_tasks_changed(changed, replacement.agent_connection.tasks)
+      changed
+      |> SessionsSidebarWorkflow.on_tasks_changed(replacement.agent_connection.tasks)
+      |> display_extension_sidebar()
 
-    assert %{offer: refreshed_offer} = Sidebar.active_left(table)
+    assert {%{offer: refreshed_offer}, _} = View.frame(refreshed)
     assert refreshed_offer != offer
 
     assert GuiActionHandler.dispatch(refreshed, {:surface_action, 7, offer, "view_diff", 1}) ==
@@ -2471,7 +2482,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     refute SessionsSidebarWorkflow.focused?(switched)
     assert FocusOwner.derive(switched).surface == :file_tree
-    assert Sidebar.get(Sidebar.table_for(switched), "sessions").focused? == false
+    assert Sidebar.get(switched, "sessions").focused? == false
 
     # Input.SessionsSidebar yields j/k when File Tree owns focus, so Sessions selection does not move.
     assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(switched, ?j, 0)

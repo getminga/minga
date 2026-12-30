@@ -36,7 +36,7 @@ defmodule MingaEditor.Input.Observatory do
   @doc "Resolves a 1-based visible DFS row id against the current Observatory offer."
   @spec resolve_row(state(), pos_integer(), pos_integer()) :: {:ok, TreeNode.t()} | :stale
   def resolve_row(state, offer, row_id) when offer > 0 and row_id > 0 do
-    if StructuredListBuilder.observatory_displayed?(Sidebar.table_for(state)) do
+    if match?(%{id: "observatory"}, Sidebar.active_in_editor(state)) do
       do_resolve_row(state, offer, row_id)
     else
       :stale
@@ -48,7 +48,7 @@ defmodule MingaEditor.Input.Observatory do
   @spec do_resolve_row(state(), pos_integer(), pos_integer()) :: {:ok, TreeNode.t()} | :stale
   defp do_resolve_row(state, offer, row_id) do
     with %Observatory{visible: true} = obs <- SidebarWorkflow.observatory(state),
-         ^offer <- StructuredListBuilder.observatory_offer(obs, Sidebar.table_for(state)),
+         ^offer <- StructuredListBuilder.observatory_offer(obs),
          %TreeNode{} = node <-
            obs
            |> Observatory.data()
@@ -63,7 +63,7 @@ defmodule MingaEditor.Input.Observatory do
   @doc "Handles a `surface_action` (`0x89`) targeting BEAM Observatory (`surface_id = 4`)."
   @spec handle_surface_action(state(), pos_integer(), String.t(), non_neg_integer()) :: state()
   def handle_surface_action(state, offer, "close", 0) when offer > 0 do
-    if StructuredListBuilder.observatory_displayed?(Sidebar.table_for(state)) do
+    if match?(%{id: "observatory"}, Sidebar.active_in_editor(state)) do
       do_close_observatory(state, offer)
     else
       state
@@ -117,7 +117,7 @@ defmodule MingaEditor.Input.Observatory do
   @spec do_close_observatory(state(), pos_integer()) :: state()
   defp do_close_observatory(state, offer) do
     with %Observatory{visible: true} = obs <- SidebarWorkflow.observatory(state),
-         ^offer <- StructuredListBuilder.observatory_offer(obs, Sidebar.table_for(state)) do
+         ^offer <- StructuredListBuilder.observatory_offer(obs) do
       SidebarWorkflow.close_observatory(state)
     else
       _ -> state

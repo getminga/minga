@@ -114,7 +114,10 @@ defmodule Minga.Test.Storyboard.Render do
 
   @doc "Whether `id` is driven only on desktop frontends (`:macos` and `:gtk4`), never `:tui`."
   @spec desktop_only?(String.t()) :: boolean()
-  def desktop_only?(id) when is_binary(id), do: String.starts_with?(id, "start.onboarding.")
+  def desktop_only?(id) when is_binary(id),
+    do:
+      String.starts_with?(id, "start.onboarding.") or
+        id in ["settings.extension_sidebar", "settings.extension_sidebar.reordered"]
 
   @doc "The supported desktop frontends for `id`: `:macos`, plus `:gtk4` when `id` is platform-dependent."
   @spec desktop_frontends(String.t()) :: [frontend()]
@@ -464,6 +467,7 @@ defmodule Minga.Test.Storyboard.Render do
     :file_tree,
     :git_status,
     :sessions_sidebar,
+    :extension_sidebar,
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,
@@ -482,6 +486,7 @@ defmodule Minga.Test.Storyboard.Render do
     :file_tree,
     :git_status,
     :sessions_sidebar,
+    :extension_sidebar,
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,

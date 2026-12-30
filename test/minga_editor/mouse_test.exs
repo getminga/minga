@@ -1563,10 +1563,9 @@ defmodule MingaEditor.MouseTest do
       {state, buffer} = start_mouse_state("a😀b\nsecond")
       table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
       start_supervised!({MingaEditor.Extension.Sidebar, name: table, notify: false})
-      owner = {:extension, :mouse_sidebar_focus_test}
 
       assert :ok =
-               MingaEditor.Extension.Sidebar.register(table, owner, %{
+               MingaEditor.Extension.Sidebar.register(table, :config, %{
                  id: "ext_git",
                  display_name: "Git Status",
                  priority: 20,
@@ -1579,13 +1578,15 @@ defmodule MingaEditor.MouseTest do
         | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
       }
 
+      state = MingaEditor.Extension.Sidebar.View.capture(state)
       event = text_event(state, :press)
       target = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 5})
 
       updated = Mouse.handle_text_event(state, event, target)
 
-      assert MingaEditor.Extension.Sidebar.get(table, "ext_git").visible?
-      refute MingaEditor.Extension.Sidebar.get(table, "ext_git").focused?
+      assert %{id: "ext_git", visible?: true, focused?: false} =
+               MingaEditor.Extension.Sidebar.active_left(updated)
+
       assert {:passthrough, ^updated} = MingaEditor.Input.Sidebar.handle_key(updated, ?j, 0)
     end
 

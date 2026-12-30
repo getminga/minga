@@ -485,7 +485,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         row_id
       )
     else
-      dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{})
+      Sidebar.Offers.dispatch(state, {:simple, offer, action_id, row_id})
     end
   end
 
@@ -503,10 +503,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         payload
       )
     else
-      dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{
-        aux_id: aux_id,
-        payload: payload
-      })
+      Sidebar.Offers.dispatch(state, {:payload, offer, action_id, row_id, aux_id, payload})
     end
   end
 
@@ -2145,53 +2142,4 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp handle_edit_timeline_surface_action(state, _timeline, _action_id, _row_id), do: state
-
-  @spec dispatch_extension_sidebar_action(
-          state(),
-          pos_integer(),
-          binary(),
-          non_neg_integer(),
-          map()
-        ) :: state()
-  defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra),
-    do: Sidebar.close_presented(state, offer)
-
-  defp dispatch_extension_sidebar_action(state, offer, action_id, row_id, extra) do
-    table = Sidebar.table_for(state)
-
-    case Sidebar.find_by_offer(table, offer) do
-      nil ->
-        state
-
-      %{action_handler: nil} when action_id == "act_menu" ->
-        state
-
-      entry ->
-        context =
-          extra
-          |> Map.merge(%{row_id: row_id, offer: offer, origin: :surface})
-          |> put_extension_sidebar_row_context(entry, action_id, row_id)
-
-        Sidebar.dispatch_action_for_entry(state, entry, action_id, context)
-    end
-  end
-
-  @spec put_extension_sidebar_row_context(map(), Sidebar.entry(), String.t(), non_neg_integer()) ::
-          map()
-  defp put_extension_sidebar_row_context(context, entry, action_id, row_id) when row_id > 0 do
-    case Enum.at(entry.snapshot.rows, row_id - 1) do
-      %{id: key} = row ->
-        context = Map.put(context, :item_id, key)
-
-        case Enum.find(Map.get(row, :actions, []), &(&1.action_id == action_id)) do
-          %{value: value} -> Map.put(context, :control_value, value)
-          nil -> context
-        end
-
-      _missing ->
-        context
-    end
-  end
-
-  defp put_extension_sidebar_row_context(context, _entry, _action, _row_id), do: context
 end

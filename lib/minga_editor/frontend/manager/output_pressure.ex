@@ -49,7 +49,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
           last_applied_generation: non_neg_integer(),
           last_applied_frame_seq: non_neg_integer(),
           last_rejected_generation: non_neg_integer(),
-          displayed_panel_version: Minga.Extension.Publication.version() | nil
+          displayed_panel_version: PanelOffers.binding_version()
         }
 
   @type stats :: %{

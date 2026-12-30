@@ -1283,10 +1283,11 @@ defmodule MingaEditor.Input.ActMenuTest do
     end
 
     table = Module.concat(__MODULE__, "DisplayOnlySidebar#{System.unique_integer([:positive])}")
-    start_supervised!({MingaEditor.Extension.Sidebar, name: table})
+    owner = start_supervised!({MingaEditor.Extension.Sidebar, name: table})
+    {:ok, host} = Minga.Extension.Publication.host(owner)
 
     assert :ok =
-             MingaEditor.Extension.Sidebar.register(table, {:extension, :display_only}, %{
+             MingaEditor.Extension.Sidebar.register(host, :config, %{
                id: "display_only",
                display_name: "Display Only",
                visible?: true,
@@ -1296,12 +1297,17 @@ defmodule MingaEditor.Input.ActMenuTest do
                  )
              })
 
-    entry = MingaEditor.Extension.Sidebar.get(table, "display_only")
-
     ext_state = %{
       state
-      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(panel_publication: host)
     }
+
+    alias MingaEditor.Extension.PanelOffers
+    alias MingaEditor.Extension.Sidebar.View
+
+    ext_state = View.capture(ext_state)
+    {entry, target} = View.frame(ext_state)
+    ext_state = PanelOffers.frame_applied(ext_state, PanelOffers.frame_binding(ext_state, target))
 
     after_ext =
       MingaEditor.Handlers.GuiActionHandler.dispatch(

@@ -61,6 +61,7 @@ defmodule Minga.Config.Loader do
   @reload_lock {__MODULE__, :reload}
   @generation_table_key {__MODULE__, :command_generations}
   @semantic_ui_key {__MODULE__, :semantic_ui_declarations}
+  @sidebar_key {__MODULE__, :sidebar_declarations}
 
   @extracted_extensions [
     {:minga_adversarial, "minga-adversarial",
@@ -115,7 +116,12 @@ defmodule Minga.Config.Loader do
 
   @typep config_source :: :config | :config_managed | :project | :gui_settings | :after
   @type semantic_ui_declarations :: %{{Publication.semantic_surface(), String.t()} => term()}
+  @type sidebar_declarations :: %{
+          entries: %{String.t() => term()},
+          replacements: %{String.t() => String.t()}
+        }
   @typep semantic_ui_batch :: %{
+           sidebar: sidebar_declarations(),
            declarations: semantic_ui_declarations(),
            commands: Publication.command_bindings()
          }
@@ -505,6 +511,27 @@ defmodule Minga.Config.Loader do
       :unchanged -> :ok
       nil -> {:error, :publication_context_unavailable}
       error -> error
+    end
+  end
+
+  @doc "Stages a sidebar declaration as part of the calling config evaluation."
+  @spec stage_sidebar((sidebar_declarations() ->
+                         {:ok, sidebar_declarations()} | {:error, term()})) ::
+          Publication.result() | :not_collecting
+  def stage_sidebar(update) do
+    case Process.get(@sidebar_key) do
+      nil ->
+        :not_collecting
+
+      previous ->
+        case update.(previous) do
+          {:ok, declarations} ->
+            Process.put(@sidebar_key, declarations)
+            :ok
+
+          {:error, _reason} = error ->
+            record_semantic_ui_result(error)
+        end
     end
   end
 
@@ -1256,8 +1283,12 @@ defmodule Minga.Config.Loader do
   defp publish_semantic_ui(nil, _batch), do: nil
   defp publish_semantic_ui(_host, nil), do: nil
 
-  defp publish_semantic_ui(host, %{declarations: declarations, commands: commands}) do
-    case Publication.publish_config_semantic(host, Map.to_list(declarations), commands) do
+  defp publish_semantic_ui(host, %{
+         declarations: declarations,
+         commands: commands,
+         sidebar: sidebar
+       }) do
+    case Publication.publish_config_ui(host, Map.to_list(declarations), commands, sidebar) do
       :ok -> nil
       # A replacement generation replays the retained declarations after it takes the reload lock.
       {:error, :publication_host_unavailable} -> nil
@@ -1302,6 +1333,7 @@ defmodule Minga.Config.Loader do
     previous_retired_notes = Process.put(:minga_config_retired_notes, [])
     previous_agent_model_stage = Process.put(:minga_config_agent_model_stage, nil)
     previous_semantic_ui = Process.put(@semantic_ui_key, :cleanup)
+    previous_sidebar = Process.put(@sidebar_key, %{entries: %{}, replacements: %{}})
 
     try do
       config_cleanup_error =
@@ -1464,6 +1496,7 @@ defmodule Minga.Config.Loader do
       restore_pdict(:minga_config_retired_notes, previous_retired_notes)
       restore_pdict(:minga_config_agent_model_stage, previous_agent_model_stage)
       restore_pdict(@semantic_ui_key, previous_semantic_ui)
+      restore_pdict(@sidebar_key, previous_sidebar)
     end
   end
 
@@ -1489,7 +1522,11 @@ defmodule Minga.Config.Loader do
       gui_settings_error: nil,
       after_error: nil,
       agent_model_stage: nil,
-      semantic_ui: %{declarations: %{}, commands: %{}},
+      semantic_ui: %{
+        declarations: %{},
+        commands: %{},
+        sidebar: %{entries: %{}, replacements: %{}}
+      },
       semantic_ui_error: nil,
       lsp_settings: %{},
       pending_installs: []
@@ -1520,6 +1557,7 @@ defmodule Minga.Config.Loader do
 
         %{
           declarations: declarations,
+          sidebar: Process.get(@sidebar_key),
           commands: CommandRegistry.bind_panel_commands(CommandRegistry, names)
         }
       end

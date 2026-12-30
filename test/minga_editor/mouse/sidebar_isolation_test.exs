@@ -12,11 +12,8 @@ defmodule MingaEditor.Mouse.SidebarIsolationTest do
   alias MingaEditor.Mouse
   alias MingaEditor.Startup
 
-  @source {:extension, :mouse_sidebar_isolation_test}
-
   setup do
-    Sidebar.unregister_source(@source)
-    on_exit(fn -> Sidebar.unregister_source(@source) end)
+    start_supervised!({Sidebar, name: Sidebar.default_table(), notify: false})
     :ok
   end
 
@@ -25,7 +22,7 @@ defmodule MingaEditor.Mouse.SidebarIsolationTest do
     {row, col} = buffer_screen_pos(state, 0, 4)
 
     assert :ok =
-             Sidebar.register(@source, %{
+             Sidebar.register(:config, %{
                id: "mouse_isolation_sidebar",
                display_name: "Mouse Isolation",
                placement: :left,

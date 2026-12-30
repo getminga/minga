@@ -195,11 +195,10 @@ defmodule MingaEditor.Input.Interrupt do
   end
 
   defp maybe_clear_sidebar_focus(%EditorState{} = state) do
-    table = state.extension_surfaces.sidebar_registry
-
-    if SidebarWorkflow.active_id(state) != nil or Enum.any?(Sidebar.all(table), & &1.focused?),
-      do: SidebarWorkflow.select(state, nil),
-      else: state
+    if SidebarWorkflow.active_id(state) != nil or
+         match?(%{focused?: true}, Sidebar.active_in_editor(state)),
+       do: SidebarWorkflow.select(state, nil),
+       else: state
   end
 
   defp maybe_reset_mode({%{workspace: %{editing: %{mode: mode}}} = state, resets})

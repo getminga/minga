@@ -140,7 +140,7 @@ defmodule MingaEditor.FocusOwner do
               workspace.keymap_scope in [:editor, :task_review, :result_list] do
     case SessionState.active_window_struct(workspace) do
       %{content: {:buffer, buffer}} when buffer == workspace.buffers.active ->
-        case Sidebar.active_left(state.extension_surfaces.sidebar_registry) do
+        case Sidebar.active_in_editor(state) do
           %{focused?: true} -> :none
           _ -> :document
         end
@@ -377,10 +377,13 @@ defmodule MingaEditor.FocusOwner do
 
   defp yields_to_leader?(_state), do: false
 
-  defp scope_owner(
-         %{workspace: %{keymap_scope: :editor, launchpad: %{}, editing: %{mode: :normal}}} = state
-       ) do
-    surface = if EmptyState.showing_home?(state), do: :empty_state, else: :editor
+  defp scope_owner(%{workspace: %{keymap_scope: :editor}} = state) do
+    surface =
+      case Sidebar.active_in_editor(state) do
+        %{focused?: true, source: source} when source != :builtin -> :sessions_sidebar
+        _other -> if EmptyState.showing_home?(state), do: :empty_state, else: :editor
+      end
+
     {:editor_view, surface, 0}
   end
 

@@ -12,7 +12,7 @@ defmodule Minga.Test.SharedSidebarGuardTest do
 
   test "a table with no sidebar on screen has nothing open", %{table: table} do
     assert :ok =
-             Sidebar.register(table, {:extension, :outline}, %{
+             Sidebar.register(table, :config, %{
                id: "outline",
                display_name: "Outline"
              })
@@ -21,12 +21,11 @@ defmodule Minga.Test.SharedSidebarGuardTest do
   end
 
   test "a sidebar opened and focused during the run and not closed is reported", %{table: table} do
-    source = {:extension, :outline}
+    source = :config
     assert :ok = Sidebar.register(table, source, %{id: "outline", display_name: "Outline"})
     before = SharedSidebarGuard.open_ids(table)
 
-    assert :ok = Sidebar.set_visible(table, source, "outline", true)
-    assert :ok = Sidebar.focus_left(table, "outline")
+    assert :ok = Sidebar.focus(table, source, "outline")
     assert SharedSidebarGuard.left_open(before, SharedSidebarGuard.open_ids(table)) == ["outline"]
 
     assert :ok = Sidebar.set_visible(table, source, "outline", false)
@@ -35,7 +34,7 @@ defmodule Minga.Test.SharedSidebarGuardTest do
 
   test "a sidebar that was already open when the suite started is not a leak", %{table: table} do
     assert :ok =
-             Sidebar.register(table, {:extension, :outline}, %{
+             Sidebar.register(table, :config, %{
                id: "outline",
                display_name: "Outline",
                visible?: true,

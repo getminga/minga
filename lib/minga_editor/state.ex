@@ -1485,6 +1485,19 @@ defmodule MingaEditor.State do
     %{state | extension_surfaces: %{surfaces | displayed_panel_offers: offers}}
   end
 
+  @doc "Installs the Editor’s pinned sidebar selection and publication."
+  @spec install_sidebar_view(t(), MingaEditor.Extension.Sidebar.View.t()) :: t()
+  def install_sidebar_view(%__MODULE__{extension_surfaces: surfaces} = state, view) do
+    %{state | extension_surfaces: %{surfaces | sidebar_view: view}}
+  end
+
+  @doc "Installs the sidebar offer from an acknowledged frontend frame."
+  @spec install_displayed_sidebar_offer(t(), MingaEditor.Extension.Sidebar.Offers.target() | nil) ::
+          t()
+  def install_displayed_sidebar_offer(%__MODULE__{extension_surfaces: surfaces} = state, offer) do
+    %{state | extension_surfaces: %{surfaces | displayed_sidebar_offer: offer}}
+  end
+
   @doc "Advances the semantic render revision and installs it through the Render owner."
   @spec submit_render_intent(t()) :: {t(), pos_integer()}
   def submit_render_intent(%__MODULE__{} = state) do

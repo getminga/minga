@@ -48,7 +48,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   }
 
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
-  alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Buffers, Conversation, Conversations, SessionsSidebar, Windows}
   alias MingaEditor.UI.Prompt.{AgentSessionDeleteConfirm, AgentSessionRename}
@@ -278,7 +277,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     table = Sidebar.table_for(editor)
 
     with %Sidebar.Entry{id: id} <- Sidebar.replacement(table, @slot),
-         %Sidebar.Entry{id: ^id, focused?: true} = active <- Sidebar.active_left(table) do
+         %Sidebar.Entry{id: ^id, focused?: true} = active <- Sidebar.active_in_editor(editor) do
       active
     else
       _inactive -> nil
@@ -561,7 +560,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Checks whether an action still belongs to the presented stock Sessions sidebar."
   @spec accepts_offer?(EditorState.t(), pos_integer(), String.t(), non_neg_integer()) :: boolean()
   def accepts_offer?(editor, offer, action, row) do
-    case editor |> Sidebar.table_for() |> Sidebar.active_left() do
+    case Sidebar.active_in_editor(editor) do
       %{id: id} when id != @slot -> false
       _stock -> matches_surface_offer?(state(editor), offer, action, row)
     end
@@ -678,7 +677,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec close(EditorState.t()) :: EditorState.t()
   def close(%EditorState{} = editor) do
     case active_replacement(editor) do
-      %Sidebar.Entry{offer: offer} -> Sidebar.close_presented(editor, offer)
+      %Sidebar.Entry{id: id} -> Sidebar.Offers.close_active(editor, id)
       nil -> Dispatch.run(editor, @slot, "close", %{}, &do_close/1)
     end
   end
@@ -3316,21 +3315,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   @spec sync_registry_only(EditorState.t()) :: EditorState.t()
-  defp sync_registry_only(%EditorState{} = editor) do
-    case Sidebar.table_for(editor) do
-      nil ->
-        editor
-
-      table ->
-        if :ets.whereis(table) != :undefined do
-          sidebar = state(editor)
-          badge = SessionsSidebarBuilder.needs_you_count(editor)
-          _ = BuiltinSurfaces.sync_sessions(sidebar.visible?, sidebar.focused?, badge, table)
-        end
-
-        editor
-    end
-  end
+  defp sync_registry_only(%EditorState{} = editor), do: editor
 
   # Check the inputs to grouping, not just the relative order of live tasks:
   # even one live row can cross a section or move past a saved row.

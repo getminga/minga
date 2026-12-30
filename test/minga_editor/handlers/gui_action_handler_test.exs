@@ -10,8 +10,9 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias Minga.Events
   alias Minga.Editing.Completion
   alias Minga.Editing.Completion.Item, as: CompletionItem
-  alias Minga.Extension.CodeLease
+  alias Minga.Extension.{CodeLease, InvocationContext, Publication}
   alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+  alias Minga.RenderModel.UI.StructuredList.Control
   alias Minga.Test.FileTreeCopyFixture, as: CopyFixture
   alias MingaEditor.FocusOwner
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
@@ -20,8 +21,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.Commands
   alias MingaEditor.Editing
   alias MingaEditor.Extension.{PanelOffers, Sidebar}
-  alias MingaEditor.FileTree.Feature, as: FileTreeFeature
-  alias MingaEditor.Sidebar.BuiltinSurfaces
+  alias MingaEditor.Extension.Sidebar.{Snapshot, View}
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
@@ -458,10 +458,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
   test "admitted native :focus_window releases extension sidebar focus while keeping it visible and lets j reach the editor",
        %{sidebar_registry: table} do
-    owner = {:extension, :focus_window_sidebar_test}
-
     assert :ok =
-             Sidebar.register(table, owner, %{
+             Sidebar.register(table, :config, %{
                id: "ext_git",
                display_name: "Git Status",
                priority: 20,
@@ -469,7 +467,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                focused?: true
              })
 
-    state = base_state(table)
+    state = table |> base_state() |> View.capture()
     active_id = state.workspace.windows.active
     window = Map.fetch!(state.workspace.windows.map, active_id)
     generation = Window.accessibility_generation(window)
@@ -477,12 +475,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert {:handled, _} = MingaEditor.Input.Sidebar.handle_key(state, ?j, 0)
 
     stale = GuiActionHandler.dispatch(state, {:focus_window, active_id, generation + 1})
-    assert Sidebar.get(table, "ext_git").focused?
+    assert Sidebar.active_left(stale).focused?
     assert stale.workspace.windows.active == active_id
 
     focused = GuiActionHandler.dispatch(state, {:focus_window, active_id, generation})
-    assert Sidebar.get(table, "ext_git").visible?
-    refute Sidebar.get(table, "ext_git").focused?
+    assert %{id: "ext_git", visible?: true, focused?: false} = Sidebar.active_left(focused)
     assert {:passthrough, ^focused} = MingaEditor.Input.Sidebar.handle_key(focused, ?j, 0)
   end
 
@@ -610,32 +607,31 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert closed.shell_runtime.state.install_output_drawer == nil
   end
 
-  # The sidebar picker (`SPC o s`, and the mode pill's Open > Sidebars) activates
-  # sidebars through `Sidebar.dispatch_action/5`, which routes to each owner's handler.
-  test "activating visible sidebars updates focus and keyboard scope", %{sidebar_registry: table} do
-    file_tree_state = FileTreeState.loading(%FileTreeState{})
-    # Startup registers both built-in sidebars, so actions route through their owners.
-    assert :ok = FileTreeFeature.sync_sidebar(file_tree_state, table)
-    assert :ok = BuiltinSurfaces.register_contributions(table)
+  @tag :tmp_dir
+  test "activating visible sidebars updates focus and keyboard scope", %{
+    sidebar_registry: table,
+    tmp_dir: directory
+  } do
+    file_tree_state =
+      %FileTreeState{}
+      |> FileTreeState.open(ProjectFileTree.new(directory), nil)
+      |> FileTreeState.hide()
 
     state = base_state(table)
     state = %{state | workspace: SessionState.set_file_tree(state.workspace, file_tree_state)}
 
-    file_tree_active = Sidebar.dispatch_action(table, state, "file_tree", "activate", %{})
+    assert {:ok, file_tree_active} = Sidebar.select(state, :builtin, "file_tree")
 
     assert file_tree_active.workspace.file_tree.visibility == :focused
     assert file_tree_active.workspace.keymap_scope == :file_tree
     assert SidebarWorkflow.active_id(file_tree_active) == "file_tree"
 
-    observatory_state =
-      state
-      |> SidebarWorkflow.open_observatory(nil)
-      |> then(fn current ->
-        %{current | workspace: SessionState.set_keymap_scope(current.workspace, :file_tree)}
-      end)
+    observatory_state = SidebarWorkflow.open_observatory(state, nil)
+    assert {:ok, with_tree} = Sidebar.select(observatory_state, :builtin, "file_tree")
+    assert with_tree.workspace.keymap_scope == :file_tree
+    assert FileTreeState.focused?(with_tree.workspace.file_tree)
 
-    observatory_active =
-      Sidebar.dispatch_action(table, observatory_state, "observatory", "activate", %{})
+    assert {:ok, observatory_active} = Sidebar.select(with_tree, :builtin, "observatory")
 
     refute FileTreeState.focused?(observatory_active.workspace.file_tree)
     assert observatory_active.workspace.keymap_scope == :editor
@@ -649,7 +645,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     advice_table = Module.concat(__MODULE__, "SessionsAdvice")
     start_supervised!({Advice, name: advice_table})
-    assert :ok = BuiltinSurfaces.register_contributions(table)
 
     state = base_state(table)
     state = %{state | interaction: %{state.interaction | advice_table: advice_table}}
@@ -663,10 +658,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                end)
     end
 
-    assert Sidebar.dispatch_action(table, state, "sessions", "activate", %{}) == state
+    entry = Sidebar.get(state, "sessions")
+    assert {:ok, _state} = Sidebar.select(state, :builtin, "sessions")
     assert_received {:sessions_launch, :agent_session_history}
 
-    assert Sidebar.dispatch_action(table, state, "sessions", "toggle", %{}) == state
+    Sidebar.dispatch_action_for_entry(state, entry, "toggle", %{})
     assert_received {:sessions_launch, :agent_tasks}
   end
 
@@ -675,8 +671,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     sidebar_registry: table,
     tmp_dir: tmp_dir
   } do
-    assert :ok = FileTreeFeature.sync_sidebar(%FileTreeState{}, table)
-
     state = base_state(table)
 
     file_tree =
@@ -686,18 +680,17 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     state = %{state | workspace: SessionState.set_file_tree(state.workspace, file_tree)}
 
-    opened = Sidebar.dispatch_action(table, state, "file_tree", "toggle", %{})
+    assert {:ok, opened} = Sidebar.select(state, :builtin, "file_tree")
 
     assert FileTreeState.tree(opened.workspace.file_tree) != nil
     assert FileTreeState.focused?(opened.workspace.file_tree)
     assert SidebarWorkflow.active_id(opened) == "file_tree"
-    assert %{visible?: true, focused?: true} = Sidebar.get(table, "file_tree")
+    assert %{visible?: true, focused?: true} = Sidebar.get(opened, "file_tree")
 
     focused =
-      Sidebar.dispatch_action(
-        table,
+      Sidebar.dispatch_action_for_entry(
         %{opened | workspace: %{opened.workspace | keymap_scope: :editor}},
-        "file_tree",
+        Sidebar.get(opened, "file_tree"),
         "activate",
         %{}
       )
@@ -706,17 +699,15 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert focused.workspace.keymap_scope == :file_tree
     assert SidebarWorkflow.active_id(focused) == "file_tree"
 
-    hidden = Sidebar.dispatch_action(table, focused, "file_tree", "toggle", %{})
+    assert {:ok, hidden} = Sidebar.select(focused, :builtin, "file_tree")
 
-    # Toggling off now hides the sidebar without tearing down the tree (#2626):
-    # the data stays loaded so re-showing is a pure layout change, but the
-    # sidebar is no longer visible/focused and its contribution is deregistered.
+    # Closing hides the sidebar and keeps the loaded tree ready to reopen (#2626).
     hidden_state = hidden.workspace.file_tree
     assert FileTreeState.tree(hidden_state) != nil
     refute FileTreeState.visible?(hidden_state)
     refute FileTreeState.focused?(hidden_state)
     assert SidebarWorkflow.active_id(hidden) == nil
-    assert %{visible?: false, focused?: false} = Sidebar.get(table, "file_tree")
+    assert %{visible?: false, focused?: false} = Sidebar.get(hidden, "file_tree")
   end
 
   @tag :tmp_dir
@@ -903,20 +894,23 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
   test "sidebar selection routes to extension-owned sidebars", %{sidebar_registry: table} do
     source = {:extension, :gui_action_test}
-    :ok = CodeLease.activate_source(source, [SidebarActionProbe])
+    {:ok, host} = Publication.host(table)
+    lease = start_supervised!({CodeLease, name: nil})
 
-    on_exit(fn ->
-      {:ok, token} = CodeLease.quiesce_source(source)
-      CodeLease.complete_unload(token)
+    {:ok, origin} =
+      CodeLease.prepare_publication(source, [SidebarActionProbe], host, server: lease)
+
+    :ok = CodeLease.activate_source(source, [SidebarActionProbe], server: lease)
+
+    InvocationContext.with_publication(source, origin, fn ->
+      assert :ok =
+               Sidebar.register(host, source, %{
+                 id: "outline",
+                 display_name: "Outline",
+                 semantic_kind: "generic_tree",
+                 action_handler: {SidebarActionProbe, :publish_notice}
+               })
     end)
-
-    assert :ok =
-             Sidebar.register(table, source, %{
-               id: "outline",
-               display_name: "Outline",
-               semantic_kind: "generic_tree",
-               action_handler: {SidebarActionProbe, :publish_notice}
-             })
 
     state = base_state(table)
 
@@ -957,11 +951,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   test "routes extension sidebar toolbar and row actions through Sidebar.dispatch_action", %{
     sidebar_registry: table
   } do
-    alias Minga.RenderModel.UI.StructuredList.Control
-    alias MingaEditor.Extension.Sidebar.Snapshot
-
     test_pid = self()
-    state = base_state(table)
 
     handler = fn editor_state, action, context ->
       send(test_pid, {:ext_sidebar_action, action, context})
@@ -988,7 +978,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                  )
              })
 
-    offer = Sidebar.get(table, "custom_outline").offer
+    {state, offer} = table |> base_state() |> display_sidebar()
 
     assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "refresh", 0}) == state
     assert_receive {:ext_sidebar_action, "refresh", %{row_id: 0}}
@@ -999,10 +989,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
   test "host close action hides an extension sidebar without invoking a custom action handler",
        %{sidebar_registry: table} do
-    alias MingaEditor.Extension.Sidebar.Snapshot
-
     test_pid = self()
-    state = base_state(table)
 
     handler = fn
       editor_state, action, context when action in ["visit", "refresh"] ->
@@ -1019,13 +1006,14 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                action_handler: handler,
                snapshot:
                  Snapshot.new(
+                   controls: [%Control{kind: :toolbar, label: "Refresh", action_id: "refresh"}],
                    rows: [
                      %{id: "item_1", text: "One"}
                    ]
                  )
              })
 
-    offer = Sidebar.get(table, "custom_close_test").offer
+    {state, offer} = table |> base_state() |> display_sidebar()
 
     assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "visit", 1}) == state
     assert_receive {:custom_sidebar_action, "visit", %{row_id: 1, item_id: "item_1"}}
@@ -1035,16 +1023,16 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert_receive {:custom_sidebar_action, "refresh", %{row_id: 0}}
     assert Sidebar.get(table, "custom_close_test").visible?
 
-    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "close", 0}) == state
+    closed = GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "close", 0})
     refute_receive {:custom_sidebar_action, "close", _}
     refute Sidebar.get(table, "custom_close_test").visible?
+    assert Sidebar.active_left(closed) == nil
   end
 
   test "rejects extension sidebar actions for visible sidebars that did not win active_left", %{
     sidebar_registry: table
   } do
     test_pid = self()
-    state = base_state(table)
 
     handler = fn id ->
       fn editor_state, action, context ->
@@ -1053,6 +1041,9 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       end
     end
 
+    snapshot =
+      Snapshot.new(controls: [%Control{kind: :toolbar, label: "Refresh", action_id: "refresh"}])
+
     assert :ok =
              Sidebar.register(table, :config, %{
                id: "ext_loser",
@@ -1060,8 +1051,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                priority: 50,
                visible?: true,
                focused?: false,
-               action_handler: handler.("ext_loser")
+               action_handler: handler.("ext_loser"),
+               snapshot: snapshot
              })
+
+    {previous, loser_offer} = table |> base_state() |> display_sidebar()
 
     assert :ok =
              Sidebar.register(table, :config, %{
@@ -1070,20 +1064,19 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                priority: 10,
                visible?: true,
                focused?: false,
-               action_handler: handler.("ext_winner")
+               action_handler: handler.("ext_winner"),
+               snapshot: snapshot
              })
 
-    loser_offer = Sidebar.get(table, "ext_loser").offer
-    winner_offer = Sidebar.get(table, "ext_winner").offer
+    {state, winner_offer} = display_sidebar(previous)
 
     assert GuiActionHandler.dispatch(state, {:surface_action, 7, loser_offer, "refresh", 0}) ==
              state
 
     refute_receive {:sidebar_action, "ext_loser", _, _}
 
-    assert GuiActionHandler.dispatch(state, {:surface_action, 7, winner_offer, "refresh", 0}) ==
-             state
-
+    updated = GuiActionHandler.dispatch(state, {:surface_action, 7, winner_offer, "refresh", 0})
+    assert %{id: "ext_winner"} = Sidebar.active_left(updated)
     assert_receive {:sidebar_action, "ext_winner", "refresh", %{row_id: 0}}
   end
 
@@ -1925,6 +1918,19 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
   defp base_state(sidebar_registry, opts \\ []) do
     TestHelpers.base_state(Keyword.put(opts, :sidebar_registry, sidebar_registry))
+  end
+
+  defp display_sidebar(state) do
+    {:ok, host} = Publication.host(Sidebar.table_for(state))
+
+    state =
+      View.capture(%{
+        state
+        | extension_surfaces: %{state.extension_surfaces | panel_publication: host}
+      })
+
+    {%{offer: offer}, target} = View.frame(state)
+    {PanelOffers.frame_applied(state, PanelOffers.frame_binding(state, target)), offer}
   end
 
   defp captured_panel(sidebar_registry, host) do

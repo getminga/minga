@@ -12,6 +12,8 @@ defmodule MingaEditor.State.ExtensionSurfaces do
           shell_registry_snapshot: MingaEditor.Shell.Registry.Snapshot.t() | nil,
           panel_publication: Minga.Extension.Publication.t() | nil,
           panel_owner_monitor: reference() | nil,
+          sidebar_view: MingaEditor.Extension.Sidebar.View.t(),
+          displayed_sidebar_offer: MingaEditor.Extension.Sidebar.Offers.target() | nil,
           panel_offers: MingaEditor.Extension.PanelOffers.t(),
           displayed_panel_offers: %{pos_integer() => MingaEditor.Extension.PanelOffers.target()},
           extension_overlay_registry: Minga.Extension.Overlay.table(),
@@ -24,6 +26,8 @@ defmodule MingaEditor.State.ExtensionSurfaces do
             shell_registry_snapshot: nil,
             panel_publication: nil,
             panel_owner_monitor: nil,
+            sidebar_view: %MingaEditor.Extension.Sidebar.View{},
+            displayed_sidebar_offer: nil,
             panel_offers: %MingaEditor.Extension.PanelOffers{},
             displayed_panel_offers: %{},
             extension_overlay_registry: Minga.Extension.Overlay,
@@ -72,6 +76,8 @@ defmodule MingaEditor.State.ExtensionSurfaces do
       surfaces
       | panel_publication: nil,
         panel_owner_monitor: nil,
+        sidebar_view: %MingaEditor.Extension.Sidebar.View{},
+        displayed_sidebar_offer: nil,
         panel_offers: %MingaEditor.Extension.PanelOffers{},
         displayed_panel_offers: %{}
     }

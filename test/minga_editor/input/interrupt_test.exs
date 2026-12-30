@@ -320,7 +320,7 @@ defmodule MingaEditor.Input.InterruptTest do
       start_supervised!({Sidebar, name: table})
 
       assert :ok =
-               Sidebar.register(table, {:extension, :alpha}, %{
+               Sidebar.register(table, :config, %{
                  id: "outline",
                  display_name: "Outline",
                  visible?: true,
@@ -334,8 +334,7 @@ defmodule MingaEditor.Input.InterruptTest do
       assert SidebarWorkflow.active_id(state) == "outline"
 
       assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
-      assert Sidebar.get(table, "outline").visible?
-      refute Sidebar.get(table, "outline").focused?
+      assert %{id: "outline", visible?: true, focused?: false} = Sidebar.active_left(new_state)
       assert SidebarWorkflow.active_id(new_state) == nil
     end
 
