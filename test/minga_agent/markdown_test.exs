@@ -926,6 +926,45 @@ defmodule MingaAgent.MarkdownTest do
              ] = Markdown.parse_blocks("| A | B |\n| --- | --- |\n| 1 | 2 |\n## Next")
     end
 
+    test "keeps issue-number rows starting with # inside a table body" do
+      text = """
+      | Issue | Status |
+      | --- | --- |
+      | #123 | **ready** |
+      #123 | **ready**
+      # Heading ends table
+      """
+
+      assert [
+               %{
+                 kind: :table,
+                 header: ["Issue", "Status"],
+                 rows: [
+                   ["#123", "**ready**"],
+                   ["#123", "**ready**"]
+                 ]
+               },
+               %{kind: :heading, level: 1, text: "Heading ends table"}
+             ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+    end
+
+    test "parses a one-column table whose header has no pipe when delimiter has one" do
+      text = """
+      Header
+      | --- |
+      | value |
+      """
+
+      assert [
+               %{
+                 kind: :table,
+                 alignments: [:none],
+                 header: ["Header"],
+                 rows: [["value"]]
+               }
+             ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
+    end
+
     test "caps total table cells at 1024 and preserves readable text when exceeded" do
       header = "| C1 | C2 | C3 | C4 |"
       delim = "| --- | --- | --- | --- |"

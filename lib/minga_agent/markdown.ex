@@ -353,7 +353,7 @@ defmodule MingaAgent.Markdown do
   @spec parse_table(String.t(), [String.t()]) ::
           {:ok, prose_block(), [String.t()]} | :not_table
   defp parse_table(header_line, [delim_line | rest]) do
-    if has_unescaped_pipe?(header_line) and has_unescaped_pipe?(delim_line) do
+    if has_unescaped_pipe?(delim_line) do
       parse_table_with_delimiter(header_line, delim_line, rest)
     else
       :not_table
@@ -455,11 +455,26 @@ defmodule MingaAgent.Markdown do
   end
 
   # Per GFM Example 202, a table body line does not need a pipe; only a blank line
-  # or a block-level line (fence, indented code, heading, rule, blockquote, list item)
-  # ends the table.
+  # or a block-level line (fence, indented code, ATX heading with space/EOL, rule,
+  # blockquote, list item) ends the table.
   @spec table_body_row?(String.t(), String.t()) :: boolean()
   defp table_body_row?(_line, ""), do: false
-  defp table_body_row?(line, trimmed), do: block_line_kind(line, trimmed, false) == :paragraph
+
+  defp table_body_row?(line, trimmed) do
+    not fence_line?(line) and
+      not indented_block_line?(line, trimmed) and
+      not rule_line?(trimmed) and
+      not atx_heading_line?(trimmed) and
+      not String.starts_with?(trimmed, ">") and
+      not markdown_list_line?(trimmed)
+  end
+
+  @spec rule_line?(String.t()) :: boolean()
+  defp rule_line?(trimmed),
+    do: trimmed in ["---", "***", "___"] or String.match?(trimmed, ~r/^[-*_]{3,}$/)
+
+  @spec atx_heading_line?(String.t()) :: boolean()
+  defp atx_heading_line?(trimmed), do: Regex.match?(~r/^\#{1,6}(?:\s|$)/, trimmed)
 
   @spec parse_table_delimiter(String.t()) :: {:ok, [table_alignment()]} | :error
   defp parse_table_delimiter(line) do
