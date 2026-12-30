@@ -1039,7 +1039,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
          Conversations.fetch(state, handle.session_id) == :error and Process.alive?(viewer) do
       next =
         state
-        |> install_subagent(handle, :ok, Conversation.snapshot_working_folder(snapshot))
+        |> install_subagent(
+          handle,
+          :ok,
+          Conversation.snapshot_working_folder(snapshot),
+          remote_child_session(handle)
+        )
         |> MingaEditor.Agent.TaskWorkflow.hydrate(handle.pid, snapshot)
 
       :ok = Viewer.commit(viewer)
@@ -1055,14 +1060,33 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     install_subagent(state, handle, error)
   end
 
-  defp install_subagent(state, handle, result, working_folder \\ nil)
+  @spec remote_child_session(Subagent.Handle.t()) :: RemoteSession.t()
+  defp remote_child_session(%Subagent.Handle{} = handle) do
+    host =
+      case {handle.host, handle.node} do
+        {host, _node} when is_binary(host) and host != "" ->
+          host
 
-  defp install_subagent(state, handle, :ok, working_folder) do
+        {_host, remote_node} when is_atom(remote_node) and remote_node != nil ->
+          Atom.to_string(remote_node)
+
+        _other ->
+          Atom.to_string(node(handle.pid))
+      end
+
+    RemoteSession.new(host, handle.session_id, :connected, 0)
+    |> RemoteSession.at(Atom.to_string(handle.node || node(handle.pid)))
+  end
+
+  defp install_subagent(state, handle, result, working_folder \\ nil, remote_session \\ nil)
+
+  defp install_subagent(state, handle, :ok, working_folder, remote_session) do
     conversation =
       handle.session_id
       |> Conversation.new(UIState.new())
       |> Conversation.attach(handle.pid)
       |> Conversation.set_working_folder(working_folder)
+      |> Conversation.set_remote_session(remote_session)
 
     state
     |> Conversations.open(conversation)
@@ -1070,7 +1094,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     |> MingaEditor.schedule_render(16)
   end
 
-  defp install_subagent(state, handle, {:error, reason}, _working_folder) do
+  defp install_subagent(state, handle, {:error, reason}, _working_folder, _remote_session) do
     Minga.Log.warning(
       :agent,
       "[Agent] Ignored background sub-agent #{handle.session_id} (#{inspect(handle.pid)}): #{inspect(reason)}"

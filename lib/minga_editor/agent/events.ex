@@ -312,6 +312,24 @@ defmodule MingaEditor.Agent.Events do
           folder
         )
 
+  def dispatch(
+        %EditorState{} = state,
+        session_pid,
+        {:tool_worktree_changed, session_id, folder}
+      )
+      when is_binary(session_id) do
+    if MingaEditor.State.Conversations.id_for_session(state, session_pid) == session_id do
+      state
+      |> MingaEditor.State.Conversations.update(
+        session_id,
+        &MingaEditor.State.Conversation.set_working_folder(&1, folder)
+      )
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
   def dispatch(%EditorState{} = state, _session_pid, _unknown), do: state
 
   @spec reject_model_selection(EditorState.t(), String.t()) :: EditorState.t()

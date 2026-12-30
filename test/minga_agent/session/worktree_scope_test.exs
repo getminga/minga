@@ -408,6 +408,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
 
       assert :ok = Session.respond_to_approval(session, target, :approve)
       await_done(session, "set_worktree")
+      assert Session.editor_snapshot(session).working_folder == {:folder, context.sibling}
 
       session = restart_session(context, session, opts, @restart)
 

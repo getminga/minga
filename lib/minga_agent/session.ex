@@ -4482,6 +4482,12 @@ defmodule MingaAgent.Session do
     with :ok <- live_admitted_invocation(state, invocation, worker),
          {:ok, committed} <-
            persist_session_transition(%{state | tool_worktree: {:selected, path}}) do
+      committed =
+        broadcast(
+          committed,
+          {:tool_worktree_changed, committed.session_id, effective_working_folder(committed)}
+        )
+
       {:reply, :ok, committed}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -4788,8 +4794,17 @@ defmodule MingaAgent.Session do
           {:reply, :ok | {:error, term()}, state()}
   defp commit_reset_tool_worktree(state, path) do
     case persist_session_transition(%{state | tool_worktree: {:reset, path}}) do
-      {:ok, committed} -> {:reply, :ok, committed}
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:ok, committed} ->
+        committed =
+          broadcast(
+            committed,
+            {:tool_worktree_changed, committed.session_id, effective_working_folder(committed)}
+          )
+
+        {:reply, :ok, committed}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -13416,7 +13431,7 @@ defmodule MingaAgent.Session do
     %{
       status: TurnExecution.status(state.turn_execution),
       conversation_title: state.custom_title,
-      working_folder: state.working_folder,
+      working_folder: effective_working_folder(state),
       child_activity: Children.activity(state.children),
       created_at: state.created_at,
       display_status: TurnExecution.display_status(state.turn_execution),
@@ -13436,6 +13451,20 @@ defmodule MingaAgent.Session do
       connection: connection_snapshot(state)
     }
   end
+
+  @spec effective_working_folder(state()) :: WorkingFolder.t() | nil
+  defp effective_working_folder(%{
+         tool_worktree: {:selected, path},
+         working_folder: {:project, root}
+       })
+       when path == root,
+       do: {:project, root}
+
+  defp effective_working_folder(%{tool_worktree: {:selected, path}})
+       when is_binary(path) and path != "",
+       do: {:folder, path}
+
+  defp effective_working_folder(%{working_folder: folder}), do: folder
 
   @spec editor_arrival_transcript(state(), :snapshot | Transcript.Cursor.t()) ::
           editor_arrival_transcript()

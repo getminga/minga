@@ -30,6 +30,8 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
     FrameIntent.from_editor_state(state).conversation_working_folder
   end
 
+  defp defer_render(state), do: %{state | frontend: %{state.frontend | backend: nil}}
+
   test "scratch chat emits Scratch with full path, isolated explanation, and can_move? true regardless of active project" do
     scratch_path = "/Users/me/.local/share/minga/scratch/session-1"
 
@@ -244,5 +246,103 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
     assert unavail_folder.path == ""
     assert unavail_folder.remote_host == "devbox"
     assert unavail_folder.can_move? == false
+  end
+
+  test "tool_worktree_changed updates the badge folder without changing project_root" do
+    session = self()
+
+    conv =
+      "wt-1"
+      |> Conversation.new(UIState.new())
+      |> Conversation.attach(session)
+      |> Conversation.in_project("/Users/me/code/repo")
+      |> Conversation.set_working_folder({:project, "/Users/me/code/repo"})
+
+    state =
+      editor_with_chat(conv, active_project_root: "/Users/me/code/local-other")
+      |> defer_render()
+
+    selected_state =
+      MingaEditor.Agent.Events.dispatch(
+        state,
+        session,
+        {:tool_worktree_changed, "wt-1", {:folder, "/Users/me/code/feature"}}
+      )
+
+    {:ok, selected_conv} = Conversations.fetch(selected_state, "wt-1")
+    assert selected_conv.project_root == "/Users/me/code/repo"
+    selected_folder = captured_folder(selected_state)
+    assert selected_folder.kind == :folder
+    assert selected_folder.label == "Folder · feature"
+    assert selected_folder.path == "/Users/me/code/feature"
+    assert selected_folder.can_move? == true
+
+    reset_state =
+      MingaEditor.Agent.Events.dispatch(
+        selected_state,
+        session,
+        {:tool_worktree_changed, "wt-1", {:project, "/Users/me/code/repo"}}
+      )
+
+    {:ok, reset_conv} = Conversations.fetch(reset_state, "wt-1")
+    assert reset_conv.project_root == "/Users/me/code/repo"
+    reset_folder = captured_folder(reset_state)
+    assert reset_folder.kind == :project
+    assert reset_folder.label == "Project · repo"
+    assert reset_folder.path == "/Users/me/code/repo"
+  end
+
+  test "viewer-backed remote child keeps handle host attribution and disables Move chat to project" do
+    parent = self()
+
+    viewer =
+      spawn(fn ->
+        receive do
+          {:installed, _} -> send(parent, :viewer_committed)
+        end
+      end)
+
+    on_exit(fn -> Process.exit(viewer, :kill) end)
+
+    handle =
+      MingaAgent.Subagent.Handle.new(
+        session_id: "remote-child-1",
+        pid: self(),
+        task: "Check remote tests",
+        host: "devbox",
+        node: :minga@devbox
+      )
+
+    state =
+      ScopedInputHelpers.base_state(agentic_active: true)
+      |> defer_render()
+      |> MingaEditor.Handlers.EventDispatcher.remote_result(
+        {handle, self(), viewer},
+        {:ok, %{working_folder: {:project, "/srv/devbox/minga"}}}
+      )
+
+    assert_receive :viewer_committed
+
+    {:ok, conv} = Conversations.fetch(state, "remote-child-1")
+    assert conv.remote_session.server_name == "devbox"
+    assert conv.remote_session.connection_status == :connected
+    assert conv.working_folder == {:project, "/srv/devbox/minga"}
+
+    chat_win = Window.new_agent_chat(1, "remote-child-1", Viewport.new(24, 80), 0)
+    windows = %{state.workspace.windows | map: %{1 => chat_win}, active: 1}
+
+    mounted = %{
+      state
+      | workspace: %{state.workspace | windows: windows},
+        last_conversation: "remote-child-1"
+    }
+
+    folder = captured_folder(mounted)
+    assert folder.kind == :project
+    assert folder.label == "Project · minga"
+    assert folder.path == "/srv/devbox/minga"
+    assert folder.remote_host == "devbox"
+    assert folder.remote_status == :connected
+    assert folder.can_move? == false
   end
 end
