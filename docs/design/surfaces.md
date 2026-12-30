@@ -306,12 +306,13 @@ The clean Git Status sidebar selects Show log (`L`) and Blame line (`B`) only wh
 
 ## Blame
 
-The grouped column is deferred to [GitExtended #4](https://github.com/getminga/minga-git-extended/issues/4). GitExtended currently uses `SPC g B` to show a notice for the current line. The planned view adds a narrow column on the left of the code, not a new buffer.
+The grouped column is deferred to [GitExtended #4](https://github.com/getminga/minga-git-extended/issues/4) until the real macOS and GTK4 renders match the board. GitExtended currently uses `SPC g B` to show a notice for the current line. The planned view opens with `SPC g B` or **mode pill › Git › Blame** on either frontend.
 
-- **One continuous column** with its own surface tint, from the first visible line to the last.
-- **Grouped by commit.** Consecutive lines from the same commit form a group; the author and relative age show on the group's first line only, with a hairline above each group. Every line belongs to a commit, blank lines included.
-- **Minga as an author.** Lines Minga wrote form their own group in the minga role, labelled "Minga" with its age; `K` shows the task and review state, and `↩` opens that task's conversation. Uncommitted lines of yours read "You · now" in the you role.
-- `SPC g B` again or `q` closes the column.
+- **One continuous column** with its own surface tint, left of the line numbers in the source editor, not in a new buffer. It stays aligned with the real source lines as you scroll, wrap, fold or edit. It leaves diagnostics, Git signs and authorship ribbons in place.
+- **Groups follow the source.** Consecutive lines from the same commit form a group with a hairline at its start. The author and relative age appear only on the group's first line. Real blank lines belong to their groups. Known uncommitted human lines read “You · now” in the you role. Unavailable attribution is marked unavailable, not shown as human authorship.
+- **Inspect or open the exact source.** Hover a group or press `K` for the commit details, or for the task and review state when exact writing evidence identifies Minga. Such a group shows “Minga” and its age in the minga role. Click the group or press `↩` to open its exact commit or writing task. Mixed, missing or stale evidence never opens a substitute commit or task.
+- **One native header rail, outside the scroll.** The 32 pt pane rail (32 logical pixels on GTK4) puts **Blame** and **Close** at its leading end, aligned with the column. Blame shows the rail on a standalone pane and reuses the split header without hiding the existing pane identity. The source body starts below it, so the control never covers a source row.
+- Click **Close** when the rail can show its full 24 by 24 pt target (GTK4: logical pixels), repeat `SPC g B`, or press `q` while blame owns focus. Do not offer a clipped Close target. Closing returns focus to the source without changing its text. In the plain file, `q` still records a macro.
 
 ## Diagnostics
 

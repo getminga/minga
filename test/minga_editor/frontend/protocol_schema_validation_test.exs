@@ -396,27 +396,30 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
   end
 
   describe "gui_gutter section IDs" do
-    test "all schema-declared sections exist in encoder output", %{sections: sections} do
-      schema_section_ids =
-        sections["gui_gutter"]
-        |> Map.new(fn s -> {s["id"], s["name"]} end)
+    test "encoder and schema agree except for the reserved blame sections", %{sections: sections} do
+      schema_section_ids = Map.new(sections["gui_gutter"], &{&1["id"], &1["name"]})
+
+      # See test/support/protocol_golden/blame_column.ex for codec coverage.
+      # Remove this reservation check when WindowEncoder emits blame.
+      reserved = %{0x0E => "blame_column", 0x0F => "blame_chunks"}
+      {reserved_schema, emitted_schema} = Map.split(schema_section_ids, Map.keys(reserved))
+      assert reserved_schema == reserved
 
       actual_ids = gutter_section_ids()
 
-      for {id, name} <- schema_section_ids do
+      for {id, name} <- reserved do
+        refute id in actual_ids, "encoder emits reserved gui_gutter section #{hex(id)} (#{name})"
+      end
+
+      for {id, name} <- emitted_schema do
         assert id in actual_ids,
-               "schema declares gui_gutter section 0x#{Integer.to_string(id, 16)} (#{name}) " <>
+               "schema declares gui_gutter section #{hex(id)} (#{name}) " <>
                  "but encoder did not emit it. Actual IDs: #{inspect(Enum.map(actual_ids, &hex/1))}"
       end
-    end
 
-    test "every encoder-emitted section has a schema entry", %{sections: sections} do
-      schema_ids = sections["gui_gutter"] |> Enum.map(& &1["id"]) |> MapSet.new()
-
-      for id <- gutter_section_ids() do
-        assert MapSet.member?(schema_ids, id),
-               "encoder emits gui_gutter section 0x#{Integer.to_string(id, 16)} " <>
-                 "but the schema has no entry for it"
+      for id <- actual_ids do
+        assert Map.has_key?(schema_section_ids, id),
+               "encoder emits gui_gutter section #{hex(id)} but the schema has no entry for it"
       end
     end
   end

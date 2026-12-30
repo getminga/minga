@@ -221,6 +221,25 @@ pub struct GutterAuthoredLabel {
     pub label: Vec<u8>,
 }
 
+/// The `gutter_blame_group` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GutterBlameGroup {
+    pub group_id: u64,
+    pub line_count: u32,
+    pub role: GutterBlameRole,
+    pub flags: u8,
+    pub label: Vec<u8>,
+}
+
+/// The `gutter_blame_splice_part` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GutterBlameSplicePart {
+    pub start_line: u32,
+    pub delete_line_count: u32,
+    pub part: u16,
+    pub groups: Vec<GutterBlameGroup>,
+}
+
 /// The `act_menu_row` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActMenuRow {
@@ -1296,6 +1315,20 @@ pub struct GuiGutterDiagnosticOverview {
     pub retain: u8,
 }
 
+/// Section 14 (`blame_column`) of `gui_gutter`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiGutterBlameColumn {
+    pub mode: GutterBlameMode,
+    pub content_epoch: u32,
+    pub buffer_sequence: u64,
+    pub source_line_count: u32,
+    pub width_cells: u16,
+    pub base_revision: u64,
+    pub revision: u64,
+    pub offer: u64,
+    pub part_count: u32,
+}
+
 /// Section 1 (`header`) of `gui_window_viewport_delta`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowViewportDeltaHeader {
@@ -1954,6 +1987,8 @@ pub struct GuiGutter {
     pub diagnostic_overview_marks: Option<Vec<GutterDiagnosticMark>>,
     pub review_marks: Option<Vec<GutterReviewMark>>,
     pub authorship_labels: Option<Vec<GutterAuthoredLabel>>,
+    pub blame_column: Option<GuiGutterBlameColumn>,
+    pub blame_chunks: Option<Vec<GutterBlameSplicePart>>,
 }
 
 /// The `gui_surface_layout` command (0xA4). A section the frame did not send is `None`.

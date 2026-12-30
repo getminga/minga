@@ -290,6 +290,21 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_glyph(:debug), do: 23
   def encode_structured_list_glyph(_), do: 0
 
+  @spec encode_gutter_blame_mode(atom()) :: non_neg_integer()
+  def encode_gutter_blame_mode(:snapshot), do: 0
+  def encode_gutter_blame_mode(:retain), do: 1
+  def encode_gutter_blame_mode(:splice), do: 2
+  def encode_gutter_blame_mode(_), do: 0
+
+  @spec encode_gutter_blame_role(atom()) :: non_neg_integer()
+  def encode_gutter_blame_role(:unavailable), do: 0
+  def encode_gutter_blame_role(:commit), do: 1
+  def encode_gutter_blame_role(:uncommitted), do: 2
+  def encode_gutter_blame_role(:minga), do: 3
+  def encode_gutter_blame_role(:stale), do: 4
+  def encode_gutter_blame_role(:mixed), do: 5
+  def encode_gutter_blame_role(_), do: 0
+
   @spec encode_popover_card_surface(atom()) :: non_neg_integer()
   def encode_popover_card_surface(:hover), do: 128
   def encode_popover_card_surface(:signature_help), do: 129
@@ -838,6 +853,33 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> validate_uint!(command, [:unit | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :unit)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
+  @spec encode_gutter_blame_group(map()) :: iodata()
+  def encode_gutter_blame_group(model), do: encode_gutter_blame_group(model, :gutter_blame_group, [])
+
+  @spec encode_gutter_blame_group(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gutter_blame_group(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:group_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :group_id)),
+      (fn value -> validate_uint!(command, [:line_count | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :line_count)),
+      (fn value -> validate_uint!(command, [:role | path], value, 255); <<value::8>> end).(encode_gutter_blame_role(Map.fetch!(model, :role))),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
+  @spec encode_gutter_blame_splice_part(map()) :: iodata()
+  def encode_gutter_blame_splice_part(model), do: encode_gutter_blame_splice_part(model, :gutter_blame_splice_part, [])
+
+  @spec encode_gutter_blame_splice_part(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gutter_blame_splice_part(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:start_line | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :start_line)),
+      (fn value -> validate_uint!(command, [:delete_line_count | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :delete_line_count)),
+      (fn value -> validate_uint!(command, [:part | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :part)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:groups | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_gutter_blame_group(value, command, [index | [:groups | path]]) end)] end).(Map.fetch!(model, :groups)),
     ]
   end
 
@@ -2490,6 +2532,34 @@ defmodule Minga.Protocol.Encode do
     count = Enum.count(items)
     validate_uint!(command, path, count, 65535)
     [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_gutter_authored_label(value, command, [index | path]) end)]
+  end
+
+  @spec encode_gui_gutter_blame_column(map()) :: iodata()
+  def encode_gui_gutter_blame_column(model), do: encode_gui_gutter_blame_column(model, :gui_gutter, [:blame_column])
+
+  @spec encode_gui_gutter_blame_column(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_gutter_blame_column(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:mode | path], value, 255); <<value::8>> end).(encode_gutter_blame_mode(Map.fetch!(model, :mode))),
+      (fn value -> validate_uint!(command, [:content_epoch | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :content_epoch)),
+      (fn value -> validate_uint!(command, [:buffer_sequence | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :buffer_sequence)),
+      (fn value -> validate_uint!(command, [:source_line_count | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :source_line_count)),
+      (fn value -> validate_uint!(command, [:width_cells | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :width_cells)),
+      (fn value -> validate_uint!(command, [:base_revision | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :base_revision)),
+      (fn value -> validate_uint!(command, [:revision | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :revision)),
+      (fn value -> validate_uint!(command, [:offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :offer)),
+      (fn value -> validate_uint!(command, [:part_count | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :part_count)),
+    ]
+  end
+
+  @spec encode_gui_gutter_blame_chunks([term()]) :: iodata()
+  def encode_gui_gutter_blame_chunks(items) when is_list(items), do: encode_gui_gutter_blame_chunks(items, :gui_gutter, [:blame_chunks])
+
+  @spec encode_gui_gutter_blame_chunks([term()], atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_gutter_blame_chunks(items, command, path) when is_list(items) do
+    count = Enum.count(items)
+    validate_uint!(command, path, count, 65535)
+    [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_gutter_blame_splice_part(value, command, [index | path]) end)]
   end
 
   @spec encode_gui_window_viewport_delta_header(map()) :: iodata()

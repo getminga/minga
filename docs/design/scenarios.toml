@@ -970,7 +970,7 @@ exits = [
   { key = "SPC c h", click = "mode pill › Code › Call hierarchy (macOS: also the menu bar)", to = "code.call_hierarchy" },
   { key = "SPC c x", click = "mode pill › Code › List diagnostics (macOS: also the menu bar)", to = "code.diagnostics.none" },
   { key = "SPC g g", click = "modeline git segment", to = "git.status" },
-  { key = "SPC g B", click = "mode pill › Git › Blame for the current line or file (macOS: also the menu bar)", to = "git.blame" },
+  { key = "SPC g B", click = "mode pill › Git › Blame", to = "git.blame" },
   { key = "SPC s u", click = "mode pill › Search › Edit timeline (macOS: also the menu bar)", to = "edit.timeline" },
   { key = "SPC c l i", click = "mode pill › Code › LSP › LSP info (macOS: also the menu bar)", to = "code.lsp_info" },
   { key = "SPC c l I", click = "mode pill › Code › LSP › Manage tools (macOS: also the menu bar)", to = "code.lsp_tools" },
@@ -1976,17 +1976,17 @@ journey = "git"
 title = "Blame for the current line or file"
 surfaces = ["editor", "gutter"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos", "gtk"]
 status = "deferred"
-boards = { macos = "Batch4_git_blame.dc.html", tui = "Batch4_git_blame.dc.html" }
+boards = { macos = "Batch4_git_blame.dc.html", gtk = "Batch4_git_blame.dc.html" }
 exits = [
-  { key = "K", click = "hover", to = "git.blame" },
-  { key = "↩", click = "click a Minga group in the blame column", to = "minga.conversation", note = "on a Minga line: opens that task" },
-  { key = "↩", click = "click a commit group in the blame column", to = "git.log", note = "on a commit line: opens the commit" },
-  { key = "SPC g B", click = "Close blame button in the column header", to = "edit.plain" },
-  { key = "q", click = "close", to = "edit.plain" },
+  { key = "K", click = "hover a group in the blame column", to = "git.blame", note = "Show commit details or the exact Minga task and review state" },
+  { key = "↩", click = "click the Minga group in the blame column", to = "minga.conversation", note = "Only the exact writing task, when known" },
+  { key = "↩", click = "click the commit group in the blame column", to = "git.log", note = "Only the exact commit for that group" },
+  { key = "SPC g B", click = "mode pill › Git › Blame", to = "edit.plain" },
+  { key = "q", click = "Close in the blame column header", to = "edit.plain", note = "q closes only while blame owns focus. In the source, q still records a macro." },
 ]
-notes = "Deferred to getminga/minga-git-extended#4. One continuous column on the left, grouped by commit: author and relative age on each group's first line, a hairline between groups, every line (blank ones included) belongs to a commit. Lines Minga wrote form a group labelled Minga in the minga role, with the task in the K detail; uncommitted lines read You · now in the you role."
+notes = "Deferred to getminga/minga-git-extended#4 until macOS Storyboard and live GTK4 verify open, detail, activation and close against the board. The continuous column follows real source groups, including blank lines, through scrolling, wraps, folds and edits. A hairline starts each group, with author and relative age on the first line only. Exact Minga writing evidence uses the Minga label and role; known uncommitted human lines read You · now. Unavailable attribution never looks human, and mixed, missing or stale evidence never opens a substitute. Close returns to the source without changing its text."
 
 [[scenario]]
 id = "git.log"

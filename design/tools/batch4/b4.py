@@ -290,30 +290,84 @@ write("Batch4_search_command_findings.dc.html",board("Quickfix: command findings
  "The echo area names the check and its revision when it finds zero locations. A failed check explains the failure and keeps the previous drawer and its title. An obsolete row leaves the caret and selection in place and shows why."))
 
 # ===== 6. git.blame
-# One row per code line; every line belongs to a commit. Consecutive lines from the same
-# commit form a group: author and age show on the group's first line only, with a hairline above it.
-BL=[("JS","2 h","",1),("JS","2 h","",0),("JS","3 d","",1),("JS","3 d","",0),("JS","3 d","",0),("Minga","4 m","m",1),("Minga","4 m","m",0),("Minga","4 m","m",0),("Minga","4 m","m",0),("AK","2 w","",1),("AK","2 w","",0),("You","now","y",1),("AK","2 w","",1)]
-def blame_col(i):
-    who,age,kind,first=BL[i]
-    col="#b98cf0" if kind=="m" else ("#6cb8f5" if kind=="y" else "#8f8d88")
-    rule="box-shadow:inset 0 1px 0 rgba(255,255,255,0.07);" if first and i>0 else ""
-    inner=f'<span style="width:48px">{who}</span><span style="color:#7a7c85">{age}</span>' if first else ''
-    return f'<span style="width:128px;box-sizing:border-box;flex:none;align-self:stretch;display:flex;align-items:center;gap:8px;padding:0 8px;font-size:11.5px;color:{col};background:#25262c;{rule}">{inner}</span>'
-lines=code(13,minga="on").split("\n")
-bl="\n".join(l.replace('<div class="ln" style="">','<div class="ln" style="">'+blame_col(i),1) for i,l in enumerate(lines))
-pop='<div style="position:absolute;left:140px;top:200px;width:400px;border-radius:8px;border:1px solid rgba(255,255,255,0.12);background:#2a2b32;box-shadow:0 8px 24px rgba(0,0,0,0.45);padding:9px 12px;font-size:12px;line-height:18px"><div style="color:#b98cf0;font-weight:600">Minga · 4 minutes ago</div><div style="color:#dcdce2">Task: Show the plan limit instead of “rate limited”</div><div style="color:#8f8d88">Unreviewed · change 1 of 2 · <span style="font-family:ui-monospace,monospace">↩</span> open the conversation</div></div>'
-BLS='<span style="color:#8f8d88">blame</span>'
-mac=f'<div style="position:relative">{macwin(editor_area(bl)+modeline(right=None,minga=BLS))}{pop}</div>'
-g=G.Grid(TW,TH)
-for i in range(13):
-    n,t=TC[i]; who,age,kind,first=BL[i]
-    c=G.PURPLE if kind=="m" else (G.BLUE if kind=="y" else G.DIM)
-    g.put(i,0,(f" {who:<6}{age:>4} " if first else " "*12),c,"#24252b")
-    g.put(i,12,f"{n:>4} ",G.DIM); g.put(i,19,t,G.CODE)
-    if 234<=n<=237: g.put(i,17,"╳" if n==234 else "┃",G.PURPLED)
-g.put(14,1,"K on a Minga line:  Minga · 4 minutes ago · Show the plan limit instead of “rate limited” · unreviewed",G.PURPLE)
-tml(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" blame ",G.SUB,"#25262c")]," 240:31 ")
-write("Batch4_git_blame.dc.html",board("Batch 4: blame",("SPC g B","a narrow column, not a new buffer: who and how long ago, with Minga as an author"),mac,"",tterm(g,"TUI","same column; K shows the detail in the echo area"),
- [("K (or hover)","git.blame (detail popover: commit, or Minga's task and review state)"),("↩ on a Minga line","minga.conversation (that task)"),("↩ on a commit line","git.log (that commit)"),("SPC g B / q","edit.plain (closes the column)")],
- "Uncommitted lines by Minga show \"Minga\" in the minga role colour, yours in the you role. Initials keep the column narrow; K shows full names. The column sits left of the line numbers so the twist and your blue strand stay where they always are."))
+# Each entry is one contiguous group of real source lines, including any blanks.
+BLAME_GROUPS = [
+    (2, "JS", "2 h", "#c9c7c2"),
+    (3, "JS", "3 d", "#c9c7c2"),
+    (4, "Minga", "4 m", "#b98cf0"),
+    (2, "AK", "2 w", "#c9c7c2"),
+    (1, "You", "now", "#6cb8f5"),
+    (1, "Unavailable", "", "#a5a39e"),
+]
+BLAME_WIDTH = 128
+BLAME_RAIL_HEIGHT = 32  # chrome_metrics.pane_header.height
+
+def blame_column_row(author, age, color, first, hovered):
+    label = f'<span>{author}</span><span style="color:#a5a39e">{age}</span>' if first else ""
+    rule = "box-shadow:inset 0 1px 0 rgba(255,255,255,0.12);" if first else ""
+    tint = "#30323b" if hovered else "#25262c"
+    return (f'<span style="width:{BLAME_WIDTH}px;box-sizing:border-box;flex:none;align-self:stretch;display:flex;'
+            f'align-items:center;justify-content:space-between;padding:0 10px;font-size:11.5px;color:{color};background:{tint};{rule}">{label}</span>')
+
+def blame_editor(hovered, detail):
+    columns = [
+        blame_column_row(author, age, color, row == 0, group == hovered)
+        for group, (count, author, age, color) in enumerate(BLAME_GROUPS)
+        for row in range(count)
+    ]
+    rows = "\n".join(
+        line.replace('<div class="ln" style="">', '<div class="ln" style="">' + column, 1)
+        for line, column in zip(code(len(columns), minga="on").splitlines(), columns, strict=True)
+    )
+    head = (f'<div class="blame-pane-rail" style="box-sizing:border-box;height:{BLAME_RAIL_HEIGHT}px;flex:none;display:flex;'
+            'background:#25262c;border-bottom:1px solid rgba(255,255,255,0.12);font-size:12px">'
+            f'<div style="box-sizing:border-box;width:{BLAME_WIDTH}px;flex:none;display:flex;align-items:center;'
+            'justify-content:space-between;padding:0 10px">'
+            '<b>Blame</b><button type="button" aria-label="Close blame" style="box-sizing:border-box;flex:none;'
+            'height:24px;min-width:24px;padding:0 8px;border:1px solid rgba(255,255,255,0.12);'
+            'border-radius:6px;background:#30323b;color:inherit;font:inherit">Close</button></div></div>')
+    # Anchor the detail below the group's first source line, clear of that line and the gutter.
+    top = 6 + 18 * (1 + sum(count for count, *_ in BLAME_GROUPS[:hovered]))
+    pop = (f'<div style="position:absolute;left:215px;top:{top}px;width:max-content;max-width:400px;'
+           'border-radius:8px;border:1px solid rgba(255,255,255,0.12);background:#2a2b32;'
+           'box-shadow:0 8px 24px rgba(0,0,0,0.45);padding:9px 12px;font-size:12px;line-height:18px">'
+           f'{detail}</div>')
+    editor = f'<div style="position:relative;flex:1;min-height:0;display:flex;flex-direction:column">{editor_area(rows)}{pop}</div>'
+    return head + editor + modeline(right=None, minga='<span style="color:#8f8d88">blame</span>')
+
+def blame_gtk_window(inner, title, path):
+    # GNOME's header bar, as on Linux_WindowFrame: title, wordmark and only the system Close.
+    header = (
+        '<div style="height:38px;flex:none;display:flex;align-items:center;justify-content:flex-end;padding:0 7px;'
+        'background:#222329;border-bottom:1px solid rgba(255,255,255,0.06);position:relative;font-size:12.5px">'
+        '<span style="position:absolute;left:14px;font-family:\'Instrument Serif\',serif;font-style:italic;'
+        'font-size:15px;color:#8f8d88">minga</span>'
+        f'<div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none"><b>{title}</b> '
+        f'<span style="color:#8f8d88">{path}</span></div>'
+        '<span aria-label="Close window" style="width:24px;height:24px;border-radius:12px;background:rgba(255,255,255,0.10);'
+        'display:flex;align-items:center;justify-content:center">×</span></div>'
+    )
+    return macwin(inner, title=title, path=path, w=944, h=351).replace(B.titlebar(title, path), header, 1)
+
+task_detail = ('<b style="color:#b98cf0">Minga · 4 minutes ago</b>'
+               '<div>Task: Show the plan limit instead of “rate limited”</div>'
+               '<div style="color:#a5a39e">Unreviewed · change 1 of 2 · <kbd>↩</kbd> open the conversation</div>')
+commit_detail = ('<b>Jamie Smith · 2 hours ago</b>'
+                 '<div><code>3e190f2</code> · Show workspace status and usage limit</div>'
+                 '<div style="color:#a5a39e"><kbd>↩</kbd> open this commit</div>')
+mac = macwin(blame_editor(2, task_detail), h=342)
+gtk = blame_gtk_window(blame_editor(0, commit_detail), "chrome_state.ex", "lib/minga_editor/session")
+write("Batch4_git_blame.dc.html", board(
+    "Batch 4: Blame",
+    ("macOS", "Open with SPC g B or mode pill › Git › Blame. Hover a Minga group to see its task and review state."),
+    mac, "", labeled("GTK4", "Same editor with a Linux frame and no menu bar. Hover a commit group to see its details.", gtk),
+    [
+        ("K or hover a group", "git.blame (details for that group)"),
+        ("↩ or click a Minga group", "minga.conversation (its exact writing task)"),
+        ("↩ or click a commit group", "git.log (its exact commit)"),
+        ("SPC g B or mode pill › Git › Blame", "edit.plain (toggle closed)"),
+        ("q with blame focus, or click Close", "edit.plain (same source text)"),
+    ],
+    "The existing 32 pt pane rail holds Blame and Close above the source, with a 24 pt Close target. Real blank lines belong to their groups. The column stays aligned through scrolling, wrapping, folds and edits, leaving the existing gutter marks in place. Known uncommitted human lines read You · now. Unavailable attribution never looks human, and mixed, missing or stale evidence never opens a substitute. In the plain file, q still records a macro."
+))
 

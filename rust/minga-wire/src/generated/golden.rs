@@ -235,6 +235,25 @@ pub fn golden_gutter_authored_label(value: &GutterAuthoredLabel) -> GoldenValue 
     ])
 }
 
+pub fn golden_gutter_blame_group(value: &GutterBlameGroup) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("GroupID", GoldenValue::Int(value.group_id)),
+        ("LineCount", GoldenValue::Int(u64::from(value.line_count))),
+        ("Role", GoldenValue::Int(u64::from(value.role.to_wire()))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
+pub fn golden_gutter_blame_splice_part(value: &GutterBlameSplicePart) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("StartLine", GoldenValue::Int(u64::from(value.start_line))),
+        ("DeleteLineCount", GoldenValue::Int(u64::from(value.delete_line_count))),
+        ("Part", GoldenValue::Int(u64::from(value.part))),
+        ("Groups", GoldenValue::List(value.groups.iter().map(golden_gutter_blame_group).collect())),
+    ])
+}
+
 pub fn golden_act_menu_row(value: &ActMenuRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Int(u64::from(value.id))),
@@ -1310,6 +1329,20 @@ pub fn golden_gui_gutter_diagnostic_overview(value: &GuiGutterDiagnosticOverview
     ])
 }
 
+pub fn golden_gui_gutter_blame_column(value: &GuiGutterBlameColumn) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Mode", GoldenValue::Int(u64::from(value.mode.to_wire()))),
+        ("ContentEpoch", GoldenValue::Int(u64::from(value.content_epoch))),
+        ("BufferSequence", GoldenValue::Int(value.buffer_sequence)),
+        ("SourceLineCount", GoldenValue::Int(u64::from(value.source_line_count))),
+        ("WidthCells", GoldenValue::Int(u64::from(value.width_cells))),
+        ("BaseRevision", GoldenValue::Int(value.base_revision)),
+        ("Revision", GoldenValue::Int(value.revision)),
+        ("Offer", GoldenValue::Int(value.offer)),
+        ("PartCount", GoldenValue::Int(u64::from(value.part_count))),
+    ])
+}
+
 pub fn golden_gui_window_viewport_delta_header(value: &GuiWindowViewportDeltaHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -2019,6 +2052,12 @@ pub fn golden_gui_gutter(value: &GuiGutter) -> GoldenValue {
     if let Some(section) = &value.authorship_labels {
         fields.push(("AuthorshipLabels", GoldenValue::List(section.iter().map(golden_gutter_authored_label).collect())));
     }
+    if let Some(section) = &value.blame_column {
+        fields.push(("BlameColumn", golden_gui_gutter_blame_column(section)));
+    }
+    if let Some(section) = &value.blame_chunks {
+        fields.push(("BlameChunks", GoldenValue::List(section.iter().map(golden_gutter_blame_splice_part).collect())));
+    }
     GoldenValue::Map(fields)
 }
 
@@ -2067,6 +2106,8 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiGutterAuthorshipAdded" => decode_gui_gutter_authorship_added(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_authored_region).collect())),
         "GuiGutterAuthorshipLabels" => decode_gui_gutter_authorship_labels(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_authored_label).collect())),
         "GuiGutterAuthorshipRemoved" => decode_gui_gutter_authorship_removed(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_authored_region).collect())),
+        "GuiGutterBlameChunks" => decode_gui_gutter_blame_chunks(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_blame_splice_part).collect())),
+        "GuiGutterBlameColumn" => decode_gui_gutter_blame_column(&mut cursor).map(|v| golden_gui_gutter_blame_column(&v)),
         "GuiGutterConfig" => decode_gui_gutter_config(&mut cursor).map(|v| golden_gui_gutter_config(&v)),
         "GuiGutterCursorDiagnostic" => decode_gui_gutter_cursor_diagnostic(&mut cursor).map(|v| golden_gui_gutter_cursor_diagnostic(&v)),
         "GuiGutterDiagnosticOverview" => decode_gui_gutter_diagnostic_overview(&mut cursor).map(|v| golden_gui_gutter_diagnostic_overview(&v)),
@@ -2549,6 +2590,30 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_gutter_authorship_removed(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiGutterBlameChunks" => Some(match decode_gui_gutter_blame_chunks(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_gutter_blame_chunks(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_gutter_blame_chunks(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiGutterBlameColumn" => Some(match decode_gui_gutter_blame_column(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_gutter_blame_column(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_gutter_blame_column(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

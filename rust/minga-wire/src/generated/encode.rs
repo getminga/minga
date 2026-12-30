@@ -138,6 +138,38 @@ fn write_array_u16_gutter_authored_region(out: &mut Vec<u8>, items: &[GutterAuth
     Ok(())
 }
 
+fn write_array_u16_gutter_blame_group(out: &mut Vec<u8>, items: &[GutterBlameGroup]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_gutter_blame_group(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u16_gutter_blame_splice_part(out: &mut Vec<u8>, items: &[GutterBlameSplicePart]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_gutter_blame_splice_part(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_gutter_diagnostic_mark(out: &mut Vec<u8>, items: &[GutterDiagnosticMark]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -1287,6 +1319,54 @@ fn write_array_u8_which_key_hint(out: &mut Vec<u8>, items: &[WhichKeyHint]) -> R
     Ok(())
 }
 
+fn remaining_gutter_blame_splice_part(value: &GutterBlameSplicePart, remaining: usize) -> Result<usize, TooLarge> {
+    if 10 > remaining {
+        return Err(TooLarge);
+    }
+    let remaining = remaining - 10;
+    let remaining = match remaining_array_u16_gutter_blame_group(&value.groups, remaining) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    Ok(remaining)
+}
+
+fn remaining_array_u16_gutter_blame_group(value: &[GutterBlameGroup], remaining: usize) -> Result<usize, TooLarge> {
+    if 2 > remaining {
+        return Err(TooLarge);
+    }
+    let remaining = remaining - 2;
+    let mut remaining = remaining;
+    let mut index = 0;
+    while index < value.len() {
+        remaining = match remaining_gutter_blame_group(&value[index], remaining) {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        index += 1;
+    }
+    Ok(remaining)
+}
+
+fn remaining_gutter_blame_group(value: &GutterBlameGroup, remaining: usize) -> Result<usize, TooLarge> {
+    if 14 > remaining {
+        return Err(TooLarge);
+    }
+    let remaining = remaining - 14;
+    let remaining = match remaining_string(remaining, 2, value.label.len()) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    Ok(remaining)
+}
+
+fn remaining_string(remaining: usize, header: usize, size: usize) -> Result<usize, TooLarge> {
+    if header > remaining || size > remaining - header {
+        return Err(TooLarge);
+    }
+    Ok(remaining - header - size)
+}
+
 fn remaining_gutter_entry(value: &GutterEntry, remaining: usize) -> Result<usize, TooLarge> {
     if 10 > remaining {
         return Err(TooLarge);
@@ -1304,13 +1384,6 @@ fn remaining_gutter_entry(value: &GutterEntry, remaining: usize) -> Result<usize
         return Ok(remaining);
     }
     Ok(remaining)
-}
-
-fn remaining_string(remaining: usize, header: usize, size: usize) -> Result<usize, TooLarge> {
-    if header > remaining || size > remaining - header {
-        return Err(TooLarge);
-    }
-    Ok(remaining - header - size)
 }
 
 /// Writes a present array as consecutive sections, even when it is empty.
@@ -1344,6 +1417,54 @@ fn write_array_u16_gutter_authored_region_sectioned_chunk(items: &[GutterAuthore
         Ok(()) => Ok(end),
         Err(e) => Err(e),
     }
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_blame_splice_part_sectioned_chunks(items: &[GutterBlameSplicePart], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_blame_splice_part_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_blame_splice_part_sectioned_chunk(items: &[GutterBlameSplicePart], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let end = measure_array_u16_gutter_blame_splice_part_sectioned(items, start);
+    if end == start && start < items.len() {
+        return Err(TooLarge);
+    }
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_blame_splice_part(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
+fn measure_array_u16_gutter_blame_splice_part_sectioned(items: &[GutterBlameSplicePart], start: usize) -> usize {
+    let mut end = start;
+    let mut remaining = 65533;
+    while end < items.len() && end - start < 65535 {
+        remaining = match remaining_gutter_blame_splice_part(&items[end], remaining) {
+            Ok(n) => n,
+            Err(_) => return end,
+        };
+        end += 1;
+    }
+    end
 }
 
 /// Writes a present array as consecutive sections, even when it is empty.
@@ -1765,6 +1886,31 @@ pub fn encode_gutter_authored_region(value: &GutterAuthoredRegion, out: &mut Vec
 pub fn encode_gutter_authored_label(value: &GutterAuthoredLabel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u64(out, value.unit);
     match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GutterBlameGroup`.
+pub fn encode_gutter_blame_group(value: &GutterBlameGroup, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.group_id);
+    write_u32(out, value.line_count);
+    out.push(value.role.to_wire());
+    out.push(value.flags);
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GutterBlameSplicePart`.
+pub fn encode_gutter_blame_splice_part(value: &GutterBlameSplicePart, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.start_line);
+    write_u32(out, value.delete_line_count);
+    write_u16(out, value.part);
+    match write_array_u16_gutter_blame_group(out, &value.groups) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -3796,6 +3942,25 @@ pub fn encode_gui_gutter_authorship_labels(value: &[GutterAuthoredLabel], out: &
     write_array_u16_gutter_authored_label(out, value)
 }
 
+/// Encodes one `GuiGutterBlameColumn`.
+pub fn encode_gui_gutter_blame_column(value: &GuiGutterBlameColumn, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.mode.to_wire());
+    write_u32(out, value.content_epoch);
+    write_u64(out, value.buffer_sequence);
+    write_u32(out, value.source_line_count);
+    write_u16(out, value.width_cells);
+    write_u64(out, value.base_revision);
+    write_u64(out, value.revision);
+    write_u64(out, value.offer);
+    write_u32(out, value.part_count);
+    Ok(())
+}
+
+/// Section 15 (`blame_chunks`) of `gui_gutter`.
+pub fn encode_gui_gutter_blame_chunks(value: &[GutterBlameSplicePart], out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_array_u16_gutter_blame_splice_part(out, value)
+}
+
 /// Encodes one `GuiWindowViewportDeltaHeader`.
 pub fn encode_gui_window_viewport_delta_header(value: &GuiWindowViewportDeltaHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -5225,6 +5390,15 @@ pub fn encode_gui_gutter(value: &GuiGutter, out: &mut Vec<u8>) -> Result<(), Too
         Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
+    count += match encode_gui_gutter_blame_column_section(&value.blame_column, out) {
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_blame_chunks_section(&value.blame_chunks, out, u8::MAX - count) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
     out[count_at] = count;
     Ok(())
 }
@@ -5425,6 +5599,34 @@ fn encode_gui_gutter_authorship_labels_section(value: &Option<Vec<GutterAuthored
                 Err(e) => Err(e),
             }
         }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 14 (`blame_column`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_blame_column_section(value: &Option<GuiGutterBlameColumn>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(14);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_blame_column(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes the present `blame_chunks` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_blame_chunks_section(value: &Option<Vec<GutterBlameSplicePart>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
+    match value {
+        Some(items) => write_array_u16_gutter_blame_splice_part_sectioned_chunks(items, out, 15, available),
         None => Ok(0),
     }
 }
