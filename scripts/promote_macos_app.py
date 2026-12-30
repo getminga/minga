@@ -75,8 +75,9 @@ def select_artifact(source, run_id, qualified_attempt, jobs, artifacts_for_name)
             "wrong Release app artifact provenance")
     require(artifact.get("expired") is False and timestamp(artifact.get("expires_at")) > datetime.now(timezone.utc),
             "Release app artifact expired")
+    # GitHub can finalize artifact metadata after the upload step ends, while the producer is still running its post steps.
     require(timestamp(uploads[0].get("started_at")) <= timestamp(artifact.get("created_at"))
-            <= timestamp(uploads[0].get("completed_at")), "Release app was not uploaded by the producing Swift job")
+            <= timestamp(producer.get("completed_at")), "Release app was not uploaded by the producing Swift job")
     require(valid_digest(artifact.get("digest")), "missing Release app ZIP digest")
     return {**artifact_ref(artifact), "run_attempt": attempt}
 

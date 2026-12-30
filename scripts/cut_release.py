@@ -22,6 +22,10 @@ WATCH_INTERVAL_SECONDS = 30
 HANDOFF_AT = time.monotonic() + 5 * 3600
 
 
+class ReleaseTitleMismatch(ValueError):
+    """A newly dispatched run can briefly show the workflow name instead of its requested title."""
+
+
 class Continued(Exception):
     """Another Cut Release run owns the same request."""
 
@@ -32,6 +36,7 @@ def watch_run(repo, run_id, *, ci=None, attempt=1):
     url = f"https://github.com/{repo}/actions/runs/{run_id}"
     print(f"Watching {url} from attempt {attempt}")
     stale_polls = 0
+    title_polls = 0
     while True:
         run = coverage.api(endpoint)
         if run["id"] != run_id or (ci is None and not coverage.run_for_source(run, repo, run["head_sha"])):
@@ -43,7 +48,15 @@ def watch_run(repo, run_id, *, ci=None, attempt=1):
         else:
             stale_polls = 0
         if ci is not None:
-            validate_release_run(repo, run, ci)
+            try:
+                validate_release_run(repo, run, ci)
+            except ReleaseTitleMismatch:
+                # Even at the handoff deadline, never act on an unconfirmed title.
+                if run["status"] == "completed" or title_polls >= 4:
+                    raise
+                title_polls += 1
+                time.sleep(WATCH_INTERVAL_SECONDS)
+                continue
         if run["run_attempt"] >= attempt and run["status"] == "completed":
             if run["conclusion"] == "success":
                 return run
@@ -83,8 +96,10 @@ def validate_release_run(repo, run, ci):
     expected = release_titles(ci)
     if (run["path"] != f".github/workflows/{RELEASE_WORKFLOW}" or run["head_branch"] != "main"
             or run["repository"]["full_name"] != repo or run["head_repository"]["full_name"] != repo
-            or run["event"] not in expected or run["display_title"] != expected[run["event"]]):
+            or run["event"] not in expected):
         raise ValueError("release run does not match the qualified main request")
+    if run.get("display_title") != expected[run["event"]]:
+        raise ReleaseTitleMismatch("release title does not match the qualified main request")
 
 
 def dispatch_workflow(repo, workflow_file, **inputs):

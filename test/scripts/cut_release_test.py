@@ -380,6 +380,40 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(cut_release.find_release(REPO, self.ci), 222)
         self.assertIsNone(cut_release.find_release(REPO, dict(self.ci, run_attempt=4)))
 
+    def test_dispatched_release_can_acquire_its_title_after_the_first_poll(self):
+        release = dict(self.release, event="workflow_dispatch", display_title="Publish rolling release from CI 111 attempt 3")
+        queued = dict(release, status="queued", conclusion=None, display_title="Prepare Release Candidate")
+        self.api.side_effect = [queued, release]
+        self.assertEqual(cut_release.watch_run(REPO, 222, ci=self.ci), release)
+        self.rerun.assert_not_called()
+        self.dispatch.assert_not_called()
+
+    def test_handoff_waits_for_the_dispatched_title_before_transferring_the_watch(self):
+        active = dict(self.release, event="workflow_dispatch", status="in_progress", conclusion=None,
+                      display_title="Publish rolling release from CI 111 attempt 3")
+        self.api.side_effect = [dict(active, display_title="Prepare Release Candidate"), active]
+        with patch.object(cut_release, "HANDOFF_AT", 0), self.assertRaises(cut_release.Continued):
+            cut_release.watch_run(REPO, 222, ci=self.ci)
+        self.sleep.assert_called_once_with(cut_release.WATCH_INTERVAL_SECONDS)
+        self.dispatch.assert_called_once_with(REPO, "cut-release.yml", resume="111:3:222:1")
+
+    def test_queued_wrong_workflow_is_not_a_provisional_title(self):
+        self.api.return_value = dict(self.release, status="queued", conclusion=None, path=".github/workflows/ci.yml")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            cut_release.watch_run(REPO, 222, ci=self.ci)
+        self.sleep.assert_not_called()
+        self.dispatch.assert_not_called()
+
+    def test_wrong_final_title_blocks_retry_and_handoff(self):
+        for status in ("completed", "in_progress"):
+            self.api.return_value = dict(self.release, status=status, conclusion="failure" if status == "completed" else None,
+                                         display_title="Prepare Release Candidate from CI 111 attempt 2")
+            with (self.subTest(status=status), patch.object(cut_release, "HANDOFF_AT", 0),
+                  patch.object(cut_release, "next_retry", return_value=71), self.assertRaisesRegex(ValueError, "does not match")):
+                cut_release.watch_run(REPO, 222, ci=self.ci)
+        self.rerun.assert_not_called()
+        self.dispatch.assert_not_called()
+
     def test_unrelated_release_cannot_be_resumed(self):
         self.api.return_value = dict(self.release, display_title="Prepare Release Candidate from CI 111 attempt 2")
         with self.assertRaisesRegex(ValueError, "does not match"):
