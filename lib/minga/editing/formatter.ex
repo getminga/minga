@@ -24,14 +24,20 @@ defmodule Minga.Editing.Formatter do
       :javascript / :typescript / :jsx / :tsx → "prettier --stdin-filepath {file}"
   """
 
-  alias Minga.Config
+  alias Minga.Config.Options
   alias Minga.Editing.Formatter.Failure
   alias Minga.Editing.Formatter.Result
-  alias Minga.Language
+  alias Minga.Language.Registry
 
   @typedoc "A shell command string, optionally containing `{file}`."
   @type formatter_spec :: String.t()
   @type failure :: Failure.t() | {:subprocess, String.t()}
+  @type shell_runner :: (String.t(), keyword() -> {String.t(), non_neg_integer()})
+  @type format_options :: [
+          directory: String.t() | nil,
+          tmp_dir: String.t(),
+          run_shell: shell_runner()
+        ]
 
   @typep cleanup_owner :: {pid(), reference()}
 
@@ -39,8 +45,9 @@ defmodule Minga.Editing.Formatter do
 
   @doc "Returns the default formatter map (filetype atom to command string)."
   @spec default_formatters() :: %{atom() => formatter_spec()}
-  def default_formatters do
-    Language.all()
+  @spec default_formatters(Registry.table()) :: %{atom() => formatter_spec()}
+  def default_formatters(languages \\ Registry.default_table()) do
+    Registry.all(languages)
     |> Enum.filter(fn lang -> lang.formatter != nil end)
     |> Map.new(fn lang -> {lang.name, lang.formatter} end)
   end
@@ -52,22 +59,26 @@ defmodule Minga.Editing.Formatter do
   then falls back to the built-in default. Returns `nil` if no formatter
   is configured for the filetype.
   """
-  @spec resolve_formatter(atom(), String.t() | nil) :: formatter_spec() | nil
-  def resolve_formatter(filetype, file_path \\ nil) do
-    user_formatter = Config.get_for_filetype(:formatter, filetype)
-
-    default =
-      case Language.get(filetype) do
-        %{formatter: fmt} when is_binary(fmt) -> fmt
-        _ -> nil
-      end
-
-    spec = user_formatter || default
+  @spec resolve_formatter(Options.server(), atom(), String.t() | nil) :: formatter_spec() | nil
+  @spec resolve_formatter(Options.server(), atom(), String.t() | nil, Registry.table()) ::
+          formatter_spec() | nil
+  def resolve_formatter(options, filetype, file_path, languages \\ Registry.default_table()) do
+    spec =
+      Options.get_for_filetype(options, :formatter, filetype) ||
+        registered_formatter(filetype, languages)
 
     if spec && file_path do
       String.replace(spec, "{file}", file_path)
     else
       spec
+    end
+  end
+
+  @spec registered_formatter(atom(), Registry.table()) :: formatter_spec() | nil
+  defp registered_formatter(filetype, languages) do
+    case Registry.get(filetype, languages) do
+      %{formatter: formatter} when is_binary(formatter) -> formatter
+      _other -> nil
     end
   end
 
@@ -78,17 +89,19 @@ defmodule Minga.Editing.Formatter do
   shell redirection. Standard output is the formatted document and standard error
   is retained separately as diagnostics. Returns `{:ok, result}` on success
   (exit code 0) or `{:error, reason}` on failure.
+
+  `:directory` sets the shell working directory, and `:tmp_dir` is the parent of the temporary workspace. They default to the current working directory and the system temporary directory, respectively. `:run_shell` defaults to `System.shell/2`.
   """
   @spec format(String.t(), formatter_spec()) :: {:ok, Result.t()} | {:error, failure()}
-  @spec format(String.t(), formatter_spec(), String.t() | nil) ::
+  @spec format(String.t(), formatter_spec(), format_options()) ::
           {:ok, Result.t()} | {:error, failure()}
-  def format(content, command_string, directory \\ nil)
+  def format(content, command_string, opts \\ [])
       when is_binary(content) and is_binary(command_string) do
-    workspace = temp_path()
+    workspace = opts |> Keyword.get_lazy(:tmp_dir, &System.tmp_dir!/0) |> temp_path()
 
     case start_cleanup_owner(workspace) do
       {:ok, cleanup_owner} ->
-        run_in_workspace(content, {command_string, directory}, workspace, cleanup_owner)
+        run_in_workspace(content, command_string, opts, workspace, cleanup_owner)
 
       {:error, reason} ->
         {:error, {:subprocess, "formatter error: #{format_file_error(reason)}"}}
@@ -98,12 +111,15 @@ defmodule Minga.Editing.Formatter do
       {:error, {:subprocess, "formatter error: #{Exception.message(e)}"}}
   end
 
-  # The formatter line, and the directory it runs in: the open project's root, or `nil` for where Minga runs.
-  @typep command :: {command_string :: String.t(), directory :: String.t() | nil}
-
-  @spec run_in_workspace(String.t(), command(), String.t(), cleanup_owner()) ::
+  @spec run_in_workspace(
+          String.t(),
+          formatter_spec(),
+          format_options(),
+          String.t(),
+          cleanup_owner()
+        ) ::
           {:ok, Result.t()} | {:error, failure()}
-  defp run_in_workspace(content, command, workspace, cleanup_owner) do
+  defp run_in_workspace(content, command, opts, workspace, cleanup_owner) do
     input_path = Path.join(workspace, "input")
     stdout_path = Path.join(workspace, "stdout")
     stderr_path = Path.join(workspace, "stderr")
@@ -112,21 +128,23 @@ defmodule Minga.Editing.Formatter do
       File.write!(input_path, content)
       File.write!(stdout_path, "")
       File.write!(stderr_path, "")
-      run_formatter(command, input_path, stdout_path, stderr_path)
+      run_formatter(command, opts, input_path, stdout_path, stderr_path)
     after
       cleanup_workspace(cleanup_owner, workspace)
     end
   end
 
-  @spec run_formatter(command(), String.t(), String.t(), String.t()) ::
+  @spec run_formatter(formatter_spec(), format_options(), String.t(), String.t(), String.t()) ::
           {:ok, Result.t()} | {:error, failure()}
-  defp run_formatter({command_string, directory}, input_path, stdout_path, stderr_path) do
+  defp run_formatter(command_string, opts, input_path, stdout_path, stderr_path) do
     shell_cmd =
       "(#{command_string}\n) < #{escape_path(input_path)} > #{escape_path(stdout_path)} 2> #{escape_path(stderr_path)}"
 
     # A relative path in the line means "in the project", whatever directory Minga itself runs in.
+    directory = Keyword.get(opts, :directory)
     shell_opts = if is_binary(directory), do: [cd: directory], else: []
-    {_shell_output, exit_code} = System.shell(shell_cmd, shell_opts)
+    run_shell = Keyword.get(opts, :run_shell, &System.shell/2)
+    {_shell_output, exit_code} = run_shell.(shell_cmd, shell_opts)
     stdout = File.read!(stdout_path)
     stderr = File.read!(stderr_path)
 
@@ -137,21 +155,6 @@ defmodule Minga.Editing.Formatter do
       status ->
         {:error, Failure.new(status, stdout, stderr)}
     end
-  end
-
-  @doc """
-  Applies whitespace transforms using the filetype to resolve options.
-
-  Reads `trim_trailing_whitespace` and `insert_final_newline` from
-  `Config.Options` for the given filetype. Prefer the 3-arity version
-  with explicit booleans when you already have the option values (e.g.,
-  from buffer-local options).
-  """
-  @spec apply_save_transforms(String.t(), atom()) :: String.t()
-  def apply_save_transforms(content, filetype) when is_atom(filetype) do
-    trim = Config.get_for_filetype(:trim_trailing_whitespace, filetype)
-    final_nl = Config.get_for_filetype(:insert_final_newline, filetype)
-    apply_save_transforms(content, trim, final_nl)
   end
 
   @doc """
@@ -220,10 +223,9 @@ defmodule Minga.Editing.Formatter do
     end
   end
 
-  @spec temp_path() :: String.t()
-  defp temp_path do
-    id = System.unique_integer([:positive])
-    Path.join(System.tmp_dir!(), "minga_fmt_#{id}")
+  @spec temp_path(String.t()) :: String.t()
+  defp temp_path(directory) do
+    Path.join(directory, "minga_fmt_#{System.pid()}-#{System.unique_integer([:positive])}")
   end
 
   @spec start_cleanup_owner(String.t()) :: {:ok, cleanup_owner()} | {:error, File.posix()}

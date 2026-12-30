@@ -43,6 +43,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
   * `:cols` — viewport cols (default: 80)
   * `:content` — buffer content (default: "line one\\nline two\\nline three")
   * `:events_registry`: the events registry the buffer publishes on (default: the global one)
+  * `:options_server`: the options server both the editor and buffer read (default: the global one)
   * `:buffer`: an existing buffer to mount, or `nil` for a window with no buffer
   """
   @spec base_state(keyword()) :: EditorState.t()
@@ -98,7 +99,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
           next_id: win_id + 1
         }
       },
-      interaction: Interaction.new(),
+      interaction: Interaction.new(Keyword.take(opts, [:options_server])),
       shell_runtime: Runtime.new(Runtime.default_entry(), %ShellState{}),
       appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:catppuccin_frappe))
     }
@@ -107,7 +108,11 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
   defp start_buffer(opts) do
     content = Keyword.get(opts, :content, "line one\nline two\nline three")
     filetype = Keyword.get(opts, :filetype, :elixir)
-    buffer_opts = [content: content, filetype: filetype] ++ Keyword.take(opts, [:events_registry])
+
+    buffer_opts =
+      [content: content, filetype: filetype] ++
+        Keyword.take(opts, [:events_registry, :options_server])
+
     {:ok, buffer} = BufferProcess.start_link(buffer_opts)
     buffer
   end

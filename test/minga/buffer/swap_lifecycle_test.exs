@@ -5,6 +5,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
   alias Minga.Buffer.Document
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.UndoHistory
+  alias Minga.Config.Options
   alias Minga.Session
   alias Minga.Session.ControllableSwapBackend
   alias Minga.Session.Swap
@@ -21,18 +22,23 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     :ok = BufferProcess.replace_content(buffer, "older dirty content")
     {older_worker, older_generation} = trigger_swap(buffer, path, "older dirty content")
 
+    assert %{active: {{^older_generation, ^path, _older_capture}, _, _} = older_work} =
+             Call.state(buffer).swap
+
     :ok = BufferProcess.replace_content(buffer, "newest dirty content")
     send(buffer, :write_swap)
-    Call.state(buffer)
 
-    refute_receive {:swap_prepare, _worker, _generation, ^path, "newest dirty content"}, 0
+    assert %{
+             active: ^older_work,
+             pending: {newest_generation, ^path, {"newest dirty content", _, _, _}}
+           } = Call.state(buffer).swap
 
     release_prepare(older_worker, older_generation)
 
     assert_receive {:swap_discarded, ^buffer, ^older_worker, ^older_generation, ^path,
                     "older dirty content", :ok}
 
-    assert_receive {:swap_prepare, newest_worker, newest_generation, ^path,
+    assert_receive {:swap_prepare, newest_worker, ^newest_generation, ^path,
                     "newest dirty content"}
 
     assert newest_generation > older_generation
@@ -207,9 +213,10 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     :ok = BufferProcess.undo(buffer)
     assert_receive {:swap_scheduled, ^buffer, {:write_swap, undo_token}}
 
+    generation = Call.state(buffer).swap.generation
     drive_swap_timer(buffer, middle_token)
     drive_swap_timer(buffer, latest_token)
-    refute_receive {:swap_prepare, _worker, _generation, ^path, _content}, 0
+    assert %{active: nil, pending: nil, generation: ^generation} = Call.state(buffer).swap
 
     drive_swap_timer(buffer, undo_token)
 
@@ -329,6 +336,11 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     path = Path.join(tmp_dir, "buffer.txt")
     File.write!(path, "saved content")
 
+    events = :"swap_lifecycle_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events}, id: events)
+    options = start_supervised!({Options, name: nil, events_registry: events}, id: make_ref())
+    Options.set(options, :auto_save_delay_ms, 0)
+
     backend_options =
       [controller: self(), os_pid: 99_999]
       |> Keyword.merge(Keyword.get(extra_opts, :swap_backend_options, []))
@@ -336,7 +348,10 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     buffer_opts =
       [
         file_path: path,
+        events_registry: events,
+        options_server: options,
         swap_dir: tmp_dir,
+        swap_timer_start: fn _owner, _message, _delay -> make_ref() end,
         swap_backend: ControllableSwapBackend,
         swap_backend_options: backend_options
       ]

@@ -5,6 +5,7 @@ defmodule MingaAgent.SessionRecoveryTest do
   alias Minga.Extension.CodeLease
   alias Minga.Test.Call
   alias Minga.Test.StubProvider
+  alias MingaAgent.ArtifactRuntimeCase
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
   alias MingaAgent.ModelResolver
@@ -24,6 +25,17 @@ defmodule MingaAgent.SessionRecoveryTest do
   # drains the Session mailbox) and give startup-triggering calls a generous
   # ceiling, instead of racing the 5s default.
   @startup_timeout 30_000
+
+  setup context do
+    case context do
+      %{tmp_dir: dir} ->
+        runtime = ArtifactRuntimeCase.start_artifact_runtime(Path.join(dir, "artifacts"))
+        %{artifact_runtime: runtime}
+
+      _ ->
+        :ok
+    end
+  end
 
   # Blocks until the Session has processed every message enqueued before this call,
   # including any `:start_provider` scheduled during `start_link/1` or a preceding
@@ -228,7 +240,10 @@ defmodule MingaAgent.SessionRecoveryTest do
   end
 
   @tag :tmp_dir
-  test "a failed detached restore preserves the original provider retry", %{tmp_dir: dir} do
+  test "a failed detached restore preserves the original provider retry", %{
+    tmp_dir: dir,
+    artifact_runtime: runtime
+  } do
     tracker = start_supervised!({Agent, fn -> %{attempts: 0, failures_remaining: :always} end})
 
     session =
@@ -237,6 +252,7 @@ defmodule MingaAgent.SessionRecoveryTest do
          provider: FlakyStartProvider,
          provider_opts: [test_pid: self(), tracker: tracker],
          session_store_dir: dir,
+         artifact_runtime: runtime,
          persist?: false,
          provider_restart_backoff_base_ms: 30_000,
          provider_restart_backoff_max_ms: 30_000,
@@ -258,7 +274,8 @@ defmodule MingaAgent.SessionRecoveryTest do
                  continuation: MingaAgent.Session.Continuation.new(),
                  usage: %TurnUsage{}
                },
-               dir
+               dir,
+               artifact_runtime: runtime
              )
 
     assert {:error, {:provider_model_restore_failed, _reason}} =
@@ -966,7 +983,10 @@ defmodule MingaAgent.SessionRecoveryTest do
   end
 
   @tag :tmp_dir
-  test "validated remote restore starts a detached native provider", %{tmp_dir: dir} do
+  test "validated remote restore starts a detached native provider", %{
+    tmp_dir: dir,
+    artifact_runtime: runtime
+  } do
     ready_snapshot =
       CredentialSnapshot.new(%{"anthropic" => :env}, nil)
 
@@ -989,7 +1009,8 @@ defmodule MingaAgent.SessionRecoveryTest do
                  continuation: MingaAgent.Session.Continuation.new(),
                  usage: %TurnUsage{}
                },
-               dir
+               dir,
+               artifact_runtime: runtime
              )
 
     snapshot =
@@ -1007,6 +1028,7 @@ defmodule MingaAgent.SessionRecoveryTest do
            model_resolver_opts: recovery_model_opts()
          ],
          session_store_dir: dir,
+         artifact_runtime: runtime,
          persist?: false,
          credentials_snapshot_fn: fn -> Agent.get(snapshot, & &1) end}
       )
@@ -1032,7 +1054,7 @@ defmodule MingaAgent.SessionRecoveryTest do
     [models: models]
   end
 
-  defp save_unresolvable_record(dir, id, model_name) do
+  defp save_unresolvable_record(dir, runtime, id, model_name) do
     assert :ok =
              SessionStore.save(
                %{
@@ -1044,17 +1066,19 @@ defmodule MingaAgent.SessionRecoveryTest do
                  continuation: MingaAgent.Session.Continuation.new(),
                  usage: %TurnUsage{}
                },
-               dir
+               dir,
+               artifact_runtime: runtime
              )
   end
 
   # The editor starts a model-less session with an empty provider name.
-  defp start_model_less_session(dir) do
+  defp start_model_less_session(dir, runtime) do
     start_session(
       [
         provider: Native,
         persist?: true,
         session_store_dir: dir,
+        artifact_runtime: runtime,
         provider_opts: [
           model: AgentConfig.unconfigured_model(),
           provider: "",
@@ -1067,30 +1091,32 @@ defmodule MingaAgent.SessionRecoveryTest do
 
   @tag :tmp_dir
   test "replacing a fresh session without a model saves it validly before restore", %{
-    tmp_dir: dir
+    tmp_dir: dir,
+    artifact_runtime: runtime
   } do
-    {session, _checker} = start_model_less_session(dir)
+    {session, _checker} = start_model_less_session(dir, runtime)
     fresh_id = Session.session_id(session)
-    save_unresolvable_record(dir, "saved-history", "claude-sonnet-4")
+    save_unresolvable_record(dir, runtime, "saved-history", "claude-sonnet-4")
 
     assert :ok = Session.load_session(session, "saved-history")
     assert Session.session_id(session) == "saved-history"
-    assert {:ok, fresh} = SessionStore.load(fresh_id, dir)
+    assert {:ok, fresh} = SessionStore.load(fresh_id, dir, artifact_runtime: runtime)
     assert fresh.model_name == AgentConfig.unconfigured_model()
     assert fresh.provider_name == "unknown"
   end
 
   @tag :tmp_dir
   test "a saved session whose route is ambiguous or lacks a credential opens as unavailable", %{
-    tmp_dir: dir
+    tmp_dir: dir,
+    artifact_runtime: runtime
   } do
     for {model_name, expected} <- [
           {"claude-sonnet-4", "ambiguous"},
           {"anthropic:claude-sonnet-4-20250514", "Credential profile"}
         ] do
-      {session, checker} = start_model_less_session(dir)
+      {session, checker} = start_model_less_session(dir, runtime)
       id = "saved-" <> Base.url_encode64(model_name, padding: false)
-      save_unresolvable_record(dir, id, model_name)
+      save_unresolvable_record(dir, runtime, id, model_name)
 
       assert :ok = Session.load_session(session, id)
       assert Session.session_id(session) == id
@@ -1125,13 +1151,14 @@ defmodule MingaAgent.SessionRecoveryTest do
 
   @tag :tmp_dir
   test "a configured session that opens an ambiguous saved route refuses prompts until a route is chosen",
-       %{tmp_dir: dir} do
+       %{tmp_dir: dir, artifact_runtime: runtime} do
     {session, _checker} =
       start_session(
         [
           provider: Native,
           persist?: true,
           session_store_dir: dir,
+          artifact_runtime: runtime,
           provider_opts: [
             model: "anthropic:claude-sonnet-4-20250514",
             model_resolver_opts: ambiguous_sonnet_catalog()
@@ -1141,7 +1168,7 @@ defmodule MingaAgent.SessionRecoveryTest do
       )
 
     assert %MingaAgent.ModelSelection{} = Session.model_selection(session)
-    save_unresolvable_record(dir, "ambiguous-history", "claude-sonnet-4")
+    save_unresolvable_record(dir, runtime, "ambiguous-history", "claude-sonnet-4")
 
     previous_provider = Session.get_provider(session)
     assert is_pid(previous_provider)
@@ -1162,7 +1189,7 @@ defmodule MingaAgent.SessionRecoveryTest do
 
   @tag :tmp_dir
   test "replacing an unavailable restored session saves its stored route and intent unchanged",
-       %{tmp_dir: dir} do
+       %{tmp_dir: dir, artifact_runtime: runtime} do
     model = %{
       id: "reasoning-model",
       provider: :openai,
@@ -1205,18 +1232,19 @@ defmodule MingaAgent.SessionRecoveryTest do
                  continuation: MingaAgent.Session.Continuation.new(),
                  usage: %TurnUsage{}
                },
-               dir
+               dir,
+               artifact_runtime: runtime
              )
 
-    assert {:ok, original} = SessionStore.load("exact-route", dir)
-    save_unresolvable_record(dir, "next-history", "claude-sonnet-4")
+    assert {:ok, original} = SessionStore.load("exact-route", dir, artifact_runtime: runtime)
+    save_unresolvable_record(dir, runtime, "next-history", "claude-sonnet-4")
 
-    {session, _checker} = start_model_less_session(dir)
+    {session, _checker} = start_model_less_session(dir, runtime)
     assert :ok = Session.load_session(session, "exact-route")
     assert {:resolution, _reason} = Session.editor_snapshot(session).connection.problem
 
     assert :ok = Session.load_session(session, "next-history")
-    assert {:ok, resaved} = SessionStore.load("exact-route", dir)
+    assert {:ok, resaved} = SessionStore.load("exact-route", dir, artifact_runtime: runtime)
     assert resaved.model_selection == original.model_selection
     assert resaved.model_selection.policy.reasoning.effort == effort
     assert resaved.selection_intent == intent

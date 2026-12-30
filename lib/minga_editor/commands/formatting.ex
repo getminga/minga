@@ -308,7 +308,11 @@ defmodule MingaEditor.Commands.Formatting do
   defp start_external_format(state, buf, continuation) do
     filetype = Buffer.filetype(buf)
 
-    case Minga.Editing.resolve_formatter(filetype, Buffer.file_path(buf)) do
+    case Minga.Editing.resolve_formatter(
+           state.interaction.options_server,
+           filetype,
+           Buffer.file_path(buf)
+         ) do
       nil ->
         {:not_configured, filetype}
 

@@ -13,23 +13,22 @@ defmodule Minga.ProjectTest do
   @moduletag :tmp_dir
   @moduletag timeout: 60_000
 
-  setup_all do
-    Options.set(:persist_known_projects, false)
-    Options.set(:persist_recent_files, false)
-    :ok
-  end
-
-  # Start a private Project GenServer for each test to avoid global state.
   defp start_project!(opts \\ []) do
     name = :"project_#{System.unique_integer([:positive])}"
+    events = Keyword.get_lazy(opts, :events_registry, &start_events_registry/0)
+    options = start_supervised!({Options, name: nil, events_registry: events}, id: make_ref())
+    Options.set(options, :persist_known_projects, false)
+    Options.set(options, :persist_recent_files, false)
 
-    {:ok, pid} =
+    opts =
       opts
       |> Keyword.put(:name, name)
+      |> Keyword.put(:events_registry, events)
+      |> Keyword.put(:options_server, options)
       |> Keyword.put_new(:subscribe, false)
-      |> Keyword.put_new(:command_frecency, %{})
-      |> Project.start_link()
+      |> Keyword.put_new(:command_frecency_path, nil)
 
+    pid = start_supervised!({Project, opts}, id: name, restart: :temporary)
     {pid, name}
   end
 
@@ -46,21 +45,13 @@ defmodule Minga.ProjectTest do
     registry
   end
 
-  # Waits for the async rebuild Task to complete.
-  # Subscribes to :project_rebuilt and uses assert_receive if the
-  # GenServer is still rebuilding. Pins root to avoid consuming
-  # events from concurrent tests (async: true).
-  defp await_rebuild(name) do
-    Minga.Events.subscribe(:project_rebuilt)
+  defp subscribe_project(name, topic) do
+    Minga.Events.subscribe(topic, Call.state(name).events_registry)
+  end
 
-    if Project.rebuilding?(name) do
-      root = Project.root(name)
-
-      assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^root}}
-    end
-
-    _ = Call.state(name)
+  defp await_rebuild(root) do
+    assert_receive {:minga_event, :project_rebuilt,
+                    %Minga.Events.ProjectRebuiltEvent{root: ^root}}
   end
 
   describe "resolve_root/0" do
@@ -138,7 +129,7 @@ defmodule Minga.ProjectTest do
       File.mkdir_p!(project)
       {:ok, root} = Root.directory(project)
       {_pid, name} = start_project!(file_find_module: Minga.Project.SlowFileFind)
-      Minga.Events.subscribe(:project_rebuilt)
+      subscribe_project(name, :project_rebuilt)
 
       assert {:ok, %WorkspaceSnapshot{rebuilding?: true} = activated} =
                Project.activate(name, root)
@@ -168,8 +159,8 @@ defmodule Minga.ProjectTest do
       File.mkdir_p!(project)
       {:ok, root} = Root.directory(project)
       {_pid, name} = start_project!(file_find_module: Minga.Project.SlowFileFind)
-      Minga.Events.subscribe(:project_rebuilt)
-      Minga.Events.subscribe(:project_rebuild_failed)
+      subscribe_project(name, :project_rebuilt)
+      subscribe_project(name, :project_rebuild_failed)
 
       assert {:ok, %WorkspaceSnapshot{rebuilding?: true}} = Project.activate(name, root)
       worker = flush(name).rebuild_pid
@@ -217,7 +208,7 @@ defmodule Minga.ProjectTest do
       assert %WorkspaceSnapshot{root: ^second_root, files: [], rebuilding?: true} =
                Project.snapshot(name)
 
-      Minga.Events.subscribe(:project_rebuilt)
+      subscribe_project(name, :project_rebuilt)
       :ok = Minga.Project.SlowFileFind.complete(second_worker, {:ok, ["second.txt"]})
 
       assert_receive {:minga_event, :project_rebuilt,
@@ -257,9 +248,14 @@ defmodule Minga.ProjectTest do
       File.write!(Path.join(project, "lib/app.ex"), "")
       init_git_repo!(project)
 
+      link = Path.join(tmp, "linked_project")
+      File.ln_s!(project, link)
+      {:ok, root} = Root.canonical_path(project)
+
       {_pid, name} = start_project!()
-      Project.switch(name, project)
-      await_rebuild(name)
+      subscribe_project(name, :project_rebuilt)
+      Project.switch(name, link)
+      await_rebuild(root)
 
       files = Project.files(name)
       assert is_list(files)
@@ -368,15 +364,15 @@ defmodule Minga.ProjectTest do
       root = Path.join(tmp, "timeout")
       File.mkdir_p!(root)
 
-      {_project_pid, name} =
-        start_project!(file_find_module: Minga.Project.SlowFileFind, rebuild_timeout_ms: 10)
+      {_project_pid, name} = start_project!(file_find_module: Minga.Project.SlowFileFind)
 
-      Minga.Events.subscribe(:project_rebuild_failed)
-      Minga.Events.subscribe(:project_rebuilt)
+      subscribe_project(name, :project_rebuild_failed)
+      subscribe_project(name, :project_rebuilt)
 
       Project.switch(name, root)
       worker = flush(name).rebuild_pid
       ref = Process.monitor(worker)
+      send(name, {:rebuild_timeout, worker})
 
       assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
       _ = flush(name)
@@ -404,8 +400,8 @@ defmodule Minga.ProjectTest do
       root = Path.join(tmp, "crash")
       File.mkdir_p!(root)
       {_project_pid, name} = start_project!(file_find_module: Minga.Project.SlowFileFind)
-      Minga.Events.subscribe(:project_rebuild_failed)
-      Minga.Events.subscribe(:project_rebuilt)
+      subscribe_project(name, :project_rebuild_failed)
+      subscribe_project(name, :project_rebuilt)
 
       Project.switch(name, root)
       worker = flush(name).rebuild_pid
@@ -426,8 +422,8 @@ defmodule Minga.ProjectTest do
       File.mkdir_p!(project)
       {:ok, root} = Root.directory(project)
       {_pid, name} = start_project!(file_find_module: Minga.Project.SlowFileFind)
-      Minga.Events.subscribe(:project_rebuilt)
-      Minga.Events.subscribe(:project_rebuild_failed)
+      subscribe_project(name, :project_rebuilt)
+      subscribe_project(name, :project_rebuild_failed)
 
       assert {:ok, %WorkspaceSnapshot{rebuilding?: true}} = Project.activate(name, root)
       worker = flush(name).rebuild_pid
@@ -447,8 +443,8 @@ defmodule Minga.ProjectTest do
       File.mkdir_p!(project)
       {:ok, root} = Root.directory(project)
       {_pid, name} = start_project!(file_find_module: Minga.Project.SlowFileFind)
-      Minga.Events.subscribe(:project_rebuilt)
-      Minga.Events.subscribe(:project_rebuild_failed)
+      subscribe_project(name, :project_rebuilt)
+      subscribe_project(name, :project_rebuild_failed)
 
       # First activation fails
       assert {:ok, %WorkspaceSnapshot{rebuilding?: true}} = Project.activate(name, root)
@@ -551,20 +547,20 @@ defmodule Minga.ProjectTest do
       File.write!(Path.join(project, "mix.exs"), "")
       File.write!(Path.join(project, "file.ex"), "")
       init_git_repo!(project)
+      {:ok, root} = Root.canonical_path(project)
 
       {_pid, name} = start_project!()
+      subscribe_project(name, :project_rebuilt)
       Project.switch(name, project)
-      await_rebuild(name)
+      await_rebuild(root)
 
-      # Should have files
-      assert Project.files(name) != []
+      assert "file.ex" in Project.files(name)
 
-      # Invalidate
+      File.write!(Path.join(project, "new.ex"), "")
       Project.invalidate(name)
-      await_rebuild(name)
+      await_rebuild(root)
 
-      # Should have files again after rebuild
-      assert Project.files(name) != []
+      assert "new.ex" in Project.files(name)
     end
   end
 
@@ -877,8 +873,10 @@ defmodule Minga.ProjectTest do
   end
 
   describe "command frecency" do
-    test "record_command/2 scores repeated command executions higher" do
-      {_pid, name} = start_project!()
+    test "record_command/2 scores repeated executions higher and writes to the supplied history file",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "command-frecency")
+      {_pid, name} = start_project!(command_frecency_path: path)
 
       Enum.each(1..3, fn _ ->
         Project.record_command(name, :save)
@@ -890,6 +888,14 @@ defmodule Minga.ProjectTest do
 
       scores = Project.command_frecency_scores(name)
       assert scores.save > scores.quit
+
+      commands =
+        path
+        |> File.read!()
+        |> String.split("\n", trim: true)
+        |> Enum.frequencies_by(fn line -> line |> String.split("\t", parts: 2) |> hd() end)
+
+      assert commands == %{"save" => 3, "quit" => 1}
     end
 
     test "record_command/2 keeps the newest command events within the limit" do

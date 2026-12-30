@@ -2266,7 +2266,7 @@ defmodule MingaAgent.SessionStore do
     do: ensure_artifact_store(session_id, opts)
 
   defp artifact_store_for_reconciliation(session_id, [], opts) do
-    runtime = Keyword.get(opts, :artifact_runtime, ArtifactStores.default_runtime())
+    runtime = Keyword.get_lazy(opts, :artifact_runtime, &ArtifactStores.default_runtime/0)
 
     case Registry.lookup(runtime.registry, session_id) do
       [{store, _value}] ->

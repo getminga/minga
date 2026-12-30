@@ -3,6 +3,7 @@ defmodule MingaEditor.Agent.QueuedInputEditTest do
 
   alias Minga.Test.Call
   alias MingaEditor.Agent.QueuedInputEdit
+  alias MingaEditor.EffectScheduler
 
   test "a second Edit while the exact input loads does not schedule another read" do
     ctx = start_editor("scratch")
@@ -17,12 +18,14 @@ defmodule MingaEditor.Agent.QueuedInputEditTest do
       end
     end
 
-    Call.replace_state(ctx.editor, &QueuedInputEdit.open(&1, origin, {1, 1}, request))
+    %{effect_scheduler: scheduler} =
+      Call.replace_state(ctx.editor, &QueuedInputEdit.open(&1, origin, {1, 1}, request))
+
     assert_receive {:reading, {1, 1}, worker}
 
     Call.replace_state(ctx.editor, &QueuedInputEdit.open(&1, origin, {2, 1}, request))
     assert notice_message(ctx) == "A queued input is already loading."
-    refute_received {:reading, {2, 1}, _worker}
+    assert %{admitted: 1, running: 1} = EffectScheduler.stats(scheduler)
 
     send(worker, :finish_read)
   end
