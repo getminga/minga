@@ -201,11 +201,35 @@ defmodule Minga.Test.Storyboard.Render do
   @doc """
   Drives a session to the scenario for one target, with every packet recorded.
 
+  Standalone Help captures paste the existing query after opening the picker, so each target scores the symbols only once for the query. Journey strips still replay their typed paths.
+
   `keys` are key paths pressed after the scenario is reached; journey strips use them to walk their steps. The caller stops the session.
   """
   @spec drive(String.t() | Entry.t(), target(), [String.t()], String.t() | nil) :: Session.t()
   def drive(id_or_entry, target, keys \\ [], name \\ nil) do
-    drive_target(id_or_entry, target, keys, name, record_packets: true)
+    name = name || scenario_id(id_or_entry)
+
+    press_reach =
+      if keys == [] and name in ["settings.describe_function", "settings.command_reference"],
+        do: &press_help_export_reach/2,
+        else: &Session.press/2
+
+    drive_target(id_or_entry, target, keys, name, record_packets: true, press_reach: press_reach)
+  end
+
+  @help_picker_opener "1 SPC h f"
+  @spec press_help_export_reach(Session.t(), String.t()) :: Session.t()
+  defp press_help_export_reach(session, @help_picker_opener <> " " <> query_and_return) do
+    {query, keys} =
+      case String.split(query_and_return, " ", parts: 2) do
+        [query] -> {query, []}
+        [query, "↩"] -> {query, "↩"}
+      end
+
+    session
+    |> Session.press(@help_picker_opener)
+    |> Session.paste(query)
+    |> Session.press(keys)
   end
 
   @doc "Drives a TUI text-grid check without retaining intermediate frames or typing the fixture draft."

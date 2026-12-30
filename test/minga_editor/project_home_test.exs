@@ -883,11 +883,12 @@ defmodule MingaEditor.ProjectHomeTest do
     }
 
     stale_offer = home.workspace.launchpad.composer_image_offer + 999
+    image_name = "stale-offer.bmp"
 
     request =
       MingaEditor.Effects.HomeImageDrop.request_data(stale_offer, 14, %{
         media_type: "image/bmp",
-        suggested_name: "bad.bmp",
+        suggested_name: image_name,
         source_label: "Firefox",
         data: "BM...."
       })
@@ -905,12 +906,19 @@ defmodule MingaEditor.ProjectHomeTest do
              {14, :refused, "The Home draft changed. Drop the image again."}
            ]
 
-    assert_home_logged(
-      :warning,
-      "Not attached: bad.bmp from Firefox, because the Home draft changed. Drop the image again"
-    )
+    # The effect publishes synchronously, but the global log can also contain unrelated messages.
+    {:messages, mailbox} = Process.info(self(), :messages)
 
-    refute_received {:minga_event, :log_message, %Minga.Events.LogMessageEvent{}}
+    drop_logs =
+      for {:minga_event, :log_message, %Minga.Events.LogMessageEvent{level: level, text: text}} <-
+            mailbox,
+          String.contains?(text, image_name),
+          do: {level, text}
+
+    assert [{:warning, warning}] = drop_logs
+
+    assert warning =~
+             "Not attached: #{image_name} from Firefox, because the Home draft changed. Drop the image again"
 
     # Canceled / timed-out raw-data drop settles with provenance on the active offer.
     active_offer = home.workspace.launchpad.composer_image_offer
