@@ -65,6 +65,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           title: String.t() | nil,
           parent: pid() | nil,
           model: String.t() | nil,
+          connection_model: String.t() | nil,
+          thinking_level: String.t() | nil,
+          thinking_options: [String.t()] | nil,
           host: String.t() | nil,
           remote_token: String.t() | nil,
           status: status(),
@@ -104,6 +107,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     title: nil,
     parent: nil,
     model: nil,
+    connection_model: nil,
+    thinking_level: nil,
+    thinking_options: nil,
     host: nil,
     remote_token: nil,
     status: :idle,
@@ -245,24 +251,47 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def observe(
         %__MODULE__{pid: pid, task_id: previous} = entry,
         {:connection_changed,
-         %MingaAgent.Session.ConnectionSnapshot{target: %{session: pid, session_id: task_id}}},
+         %MingaAgent.Session.ConnectionSnapshot{target: %{session: pid, session_id: task_id}} =
+           snapshot},
         _now
       )
-      when task_id != previous,
-      do: %{
-        entry
-        | task_id: task_id,
-          last_message_at: nil,
-          continue_target: nil,
-          task_calls: %{},
-          child_activity: %{},
-          output_commands: %{},
-          outputs: [],
-          output_omitted?: false,
-          output_refs: nil,
-          failure: nil,
-          jobs: []
-      }
+      when task_id != previous do
+    {connection_model, thinking_level, thinking_options} = connection_model_facts(snapshot)
+
+    %{
+      entry
+      | task_id: task_id,
+        connection_model: connection_model,
+        thinking_level: thinking_level,
+        thinking_options: thinking_options,
+        last_message_at: nil,
+        continue_target: nil,
+        task_calls: %{},
+        child_activity: %{},
+        output_commands: %{},
+        outputs: [],
+        output_omitted?: false,
+        output_refs: nil,
+        failure: nil,
+        jobs: []
+    }
+  end
+
+  def observe(
+        %__MODULE__{pid: pid} = entry,
+        {:connection_changed,
+         %MingaAgent.Session.ConnectionSnapshot{target: %{session: pid}} = snapshot},
+        _now
+      ) do
+    {connection_model, thinking_level, thinking_options} = connection_model_facts(snapshot)
+
+    %{
+      entry
+      | connection_model: connection_model,
+        thinking_level: thinking_level,
+        thinking_options: thinking_options
+    }
+  end
 
   def observe(%__MODULE__{task_id: id} = entry, {:child_activity, id, activity}, _now),
     do: %{entry | child_activity: Map.merge(entry.child_activity, activity)}
@@ -820,4 +849,34 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec first_line(String.t()) :: String.t()
   defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd() |> String.trim()
+
+  @spec connection_model_facts(MingaAgent.Session.ConnectionSnapshot.t()) ::
+          {String.t() | nil, String.t() | nil, [String.t()] | nil}
+  defp connection_model_facts(%MingaAgent.Session.ConnectionSnapshot{
+         model_selection: %MingaAgent.ModelSelection{} = selection
+       }) do
+    {selection.route.display_name, selection.policy.reasoning.effort,
+     selection.policy.reasoning.options}
+  end
+
+  defp connection_model_facts(
+         %MingaAgent.Session.ConnectionSnapshot{
+           provider_id: provider_id,
+           provider_display_name: display_name,
+           provider_model_name: model_name,
+           provider_model_label: model_label,
+           provider_thinking_level: level
+         } = snapshot
+       )
+       when is_binary(provider_id) and provider_id != "native" do
+    model = model_label || model_name || non_empty_string(display_name)
+    options = MingaAgent.Session.ConnectionSnapshot.provider_thinking_options(snapshot)
+    {model, level, options}
+  end
+
+  defp connection_model_facts(%MingaAgent.Session.ConnectionSnapshot{}), do: {nil, nil, nil}
+
+  @spec non_empty_string(String.t() | nil) :: String.t() | nil
+  defp non_empty_string(value) when is_binary(value) and value != "", do: value
+  defp non_empty_string(_value), do: nil
 end

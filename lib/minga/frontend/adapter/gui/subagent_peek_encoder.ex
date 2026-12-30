@@ -17,7 +17,7 @@ defmodule Minga.Frontend.Adapter.GUI.SubagentPeekEncoder do
     do: {nil, caches}
 
   def encode(%SubagentPeek{} = model, %Caches{} = caches) do
-    metadata = %{model | transcript: nil}
+    metadata = %{model | transcript: nil, details: nil}
 
     if metadata == caches.last_subagent_peek do
       {nil, caches}

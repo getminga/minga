@@ -12,7 +12,24 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
     "Technical Change Skeptic"
   ]
   @sources ["index.html", "guide.html", "compare.html"]
-  @brief "Review the site as a skeptical reader. Find unclear jargon and comparisons without evidence."
+  @brief """
+  Review the site as a skeptical reader. Find unclear jargon and comparisons without evidence.
+
+  ### Checklist
+
+  - Verify every headline against **measured** output (`mix test.debug`).
+  - Flag *unproven* claims in `compare.html`.
+
+  | File | Focus | Status |
+  | :--- | :---: | ---: |
+  | `index.html` | Opening claim | Pending |
+  | `compare.html` | Benchmarks | Flagged |
+
+  ```elixir
+  # Keep claims grounded in committed numbers
+  assert startup_ms <= budget_ms
+  ```
+  """
   @scout_task "You are a scout. Read only and report your findings.\n\n## Task\n\nReview the remote-host indicator at a narrow chat width."
   @report "Lead with what the editor does for the reader. Replace unsupported comparisons with measured startup numbers."
 

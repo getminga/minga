@@ -326,6 +326,45 @@ public enum Wire {
             public var hasResult: Bool { flags & 16 != 0 }
         }
 
+        public enum SettingSource: UInt8, Equatable, Sendable {
+            case unavailable = 0
+            case unsupported = 1
+            case inherited = 2
+            case explicit = 3
+        }
+
+        /// Structured details from `gui_subagent_peek_details` (0xC4), matched strictly by `(windowID, token)`.
+        public struct Details: Equatable, Sendable {
+            public let windowID: UInt16
+            public let token: String
+            public let assignment: String
+            public let model: String
+            public let modelSource: SettingSource
+            public let thinkingLevel: String
+            public let thinkingSource: SettingSource
+            public let briefBlocks: [AgentMarkdownBlock]
+
+            public init(
+                windowID: UInt16,
+                token: String,
+                assignment: String,
+                model: String,
+                modelSource: SettingSource,
+                thinkingLevel: String,
+                thinkingSource: SettingSource,
+                briefBlocks: [AgentMarkdownBlock] = []
+            ) {
+                self.windowID = windowID
+                self.token = token
+                self.assignment = assignment
+                self.model = model
+                self.modelSource = modelSource
+                self.thinkingLevel = thinkingLevel
+                self.thinkingSource = thinkingSource
+                self.briefBlocks = briefBlocks
+            }
+        }
+
         public let parentWindowID: UInt16
         public let steps: [Step]
         public let pane: Pane?
@@ -2382,7 +2421,7 @@ public enum Wire {
     // MARK: - Agent chat
 
     /// A styled text run for GUI rendering. Carries pre-computed colors from the BEAM.
-    public struct StyledTextRun: Sendable {
+    public struct StyledTextRun: Sendable, Equatable {
         public let text: String
         public let fgR: UInt8
         public let fgG: UInt8
@@ -2432,7 +2471,7 @@ public enum Wire {
     }
 
     /// Semantic markdown block kind from gui_agent_chat assistant_markdown messages.
-    public enum AgentMarkdownBlockKind: UInt8, Sendable {
+    public enum AgentMarkdownBlockKind: UInt8, Sendable, Equatable {
         case paragraph = 0x01
         case heading = 0x02
         case listItem = 0x03
@@ -2444,7 +2483,7 @@ public enum Wire {
     }
 
     /// BEAM-authored semantic markdown block. Frontends render this structure directly and never infer block semantics from styled-run flags.
-    public struct AgentMarkdownBlock: Sendable, Identifiable {
+    public struct AgentMarkdownBlock: Sendable, Equatable, Identifiable {
         public let id: UInt32
         public let kind: AgentMarkdownBlockKind
         public let flags: UInt8

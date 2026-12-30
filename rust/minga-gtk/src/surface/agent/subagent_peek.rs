@@ -11,7 +11,13 @@ use gtk::{gdk, glib, graphene, pango};
 use gtk4 as gtk;
 use minga_model::conversation::HeldTranscript;
 use minga_model::design_tokens::{ColorRole, SpineState};
-use minga_wire::generated::messages::{GuiSubagentPeek, Rect, SubagentPeekPane};
+use minga_wire::generated::enums::{
+    BriefMarkdownBlockKind, BriefTableAlignment, SubagentSettingSource,
+};
+use minga_wire::generated::messages::{
+    BriefMarkdownBlock, BriefStyledRun, GuiSubagentPeek, GuiSubagentPeekDetails, Rect,
+    SubagentPeekPane,
+};
 use minga_wire::outbound::{GuiAction, SubagentPeekAction};
 
 use super::compute_layout;
@@ -187,7 +193,9 @@ impl SubagentPeekFrame {
 pub struct SubagentPeekSurface {
     frame: SubagentPeekFrame,
     body_box: gtk::Box,
-    header_box: gtk::Box,
+    header_top_box: gtk::Box,
+    disclosure_box: gtk::Box,
+    header_meta_box: gtk::Box,
     brief_box: gtk::Box,
     so_far_btn: gtk::Button,
     transcript: Rc<TranscriptView>,
@@ -198,8 +206,17 @@ pub struct SubagentPeekSurface {
     sink: IntentSink,
     roles: RefCell<RoleColors>,
     last_pane: RefCell<Option<SubagentPeekPane>>,
+    last_details: RefCell<Option<GuiSubagentPeekDetails>>,
     last_token: RefCell<Vec<u8>>,
+    assignment_open: Rc<RefCell<bool>>,
+    full_task_disclosure: RefCell<Option<FullTaskDisclosure>>,
     draft_state: Rc<RefCell<DraftState>>,
+}
+
+struct FullTaskDisclosure {
+    text: String,
+    toggle: gtk::ToggleButton,
+    label: gtk::Label,
 }
 
 #[derive(Default)]
@@ -328,6 +345,25 @@ impl SubagentPeekSurface {
             .hexpand(true)
             .css_classes(["minga-subagent-header"])
             .build();
+        let header_top_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .build();
+        let disclosure_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let header_meta_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .build();
+        header_box.append(&header_top_box);
+        header_box.append(&disclosure_box);
+        header_box.append(&header_meta_box);
         body_box.append(&header_box);
 
         let top_sep = gtk::Separator::builder()
@@ -354,7 +390,7 @@ impl SubagentPeekSurface {
             .build();
         body_box.append(&result_box);
         let so_far_lbl = gtk::Label::builder()
-            .label("So far")
+            .label("Activity")
             .xalign(0.0)
             .css_classes(["minga-text-emphasis", "minga-semibold"])
             .build();
@@ -368,7 +404,8 @@ impl SubagentPeekSurface {
             .css_classes(["minga-subagent-section-btn"])
             .build();
         so_far_btn.set_cursor_from_name(Some("pointer"));
-        so_far_btn.update_property(&[gtk::accessible::Property::Label("So far")]);
+        so_far_btn.set_tooltip_text(Some("Focus activity inspection"));
+        so_far_btn.update_property(&[gtk::accessible::Property::Label("Activity")]);
         body_box.append(&so_far_btn);
 
         let transcript = TranscriptView::new(sink.clone());
@@ -448,7 +485,9 @@ impl SubagentPeekSurface {
         let surface = SubagentPeekSurface {
             frame,
             body_box,
-            header_box,
+            header_top_box,
+            disclosure_box,
+            header_meta_box,
             brief_box,
             so_far_btn,
             transcript,
@@ -459,7 +498,10 @@ impl SubagentPeekSurface {
             sink,
             roles: RefCell::new(RoleColors::default()),
             last_pane: RefCell::new(None),
+            last_details: RefCell::new(None),
             last_token: RefCell::new(Vec::new()),
+            assignment_open: Rc::new(RefCell::new(false)),
+            full_task_disclosure: RefCell::new(None),
             draft_state,
         };
         surface.connect_so_far();
@@ -530,6 +572,16 @@ impl SubagentPeekSurface {
         self.draft_area.queue_draw();
     }
 
+    /// Returns the mounted "Full task" toggle button when visible and sensitive for F6 panel cycling.
+    pub fn full_task_button(&self) -> Option<gtk::ToggleButton> {
+        self.full_task_disclosure
+            .borrow()
+            .as_ref()
+            .map(|d| &d.toggle)
+            .filter(|b| b.is_visible() && b.is_sensitive())
+            .cloned()
+    }
+
     /// Sends `SubagentPeekAction::InsertText` for the currently displayed pane.
     pub fn insert_text(&self, text: &str) -> bool {
         if text.is_empty() {
@@ -554,6 +606,7 @@ impl SubagentPeekSurface {
     pub fn present_peek(
         &self,
         gui_peek: Option<&GuiSubagentPeek>,
+        gui_details: Option<&GuiSubagentPeekDetails>,
         child_transcript: Option<&HeldTranscript>,
     ) {
         let Some(pane) = gui_peek.and_then(|p| p.panes.first()) else {
@@ -561,23 +614,34 @@ impl SubagentPeekSurface {
                 self.frame.set_visible(false);
                 self.frame.set_can_target(false);
                 *self.last_pane.borrow_mut() = None;
+                *self.last_details.borrow_mut() = None;
+                *self.assignment_open.borrow_mut() = false;
+                *self.full_task_disclosure.borrow_mut() = None;
+                clear_box(&self.disclosure_box);
+                self.disclosure_box.set_visible(false);
                 self.last_token.borrow_mut().clear();
                 self.transcript.clear();
             }
             return;
         };
 
+        let matching_details =
+            gui_details.filter(|d| d.window_id == pane.window_id && d.token == pane.token);
+
         let token_changed = *self.last_token.borrow() != pane.token;
         if token_changed {
             *self.last_token.borrow_mut() = pane.token.clone();
+            *self.assignment_open.borrow_mut() = false;
             self.transcript.clear();
             self.transcript.set_kickoff_prompt(&pane.brief);
         }
 
         let pane_changed = self.last_pane.borrow().as_ref() != Some(pane);
-        if pane_changed {
+        let details_changed = self.last_details.borrow().as_ref() != matching_details;
+        if pane_changed || details_changed {
             *self.last_pane.borrow_mut() = Some(pane.clone());
-            self.rebuild_chrome(pane);
+            *self.last_details.borrow_mut() = matching_details.cloned();
+            self.rebuild_chrome(pane, matching_details, !token_changed);
         }
 
         let turn_active = SpineState::from_wire(pane.state) == Some(SpineState::Working);
@@ -591,7 +655,12 @@ impl SubagentPeekSurface {
         self.frame.set_visible(true);
     }
 
-    fn rebuild_chrome(&self, pane: &SubagentPeekPane) {
+    fn rebuild_chrome(
+        &self,
+        pane: &SubagentPeekPane,
+        details: Option<&GuiSubagentPeekDetails>,
+        same_child: bool,
+    ) {
         let flags = PaneFlags::from_wire(pane.flags);
         let inspecting = flags.inspecting();
 
@@ -612,8 +681,8 @@ impl SubagentPeekSurface {
                 "Subagent peek: {title_text}"
             ))]);
 
-        // Header
-        clear_box(&self.header_box);
+        // Header top row and title
+        clear_box(&self.header_top_box);
 
         let top_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -675,8 +744,95 @@ impl SubagentPeekSurface {
             });
         }
         top_row.append(&close_btn);
-        self.header_box.append(&top_row);
-        self.header_box.append(&title_lbl);
+        self.header_top_box.append(&top_row);
+        self.header_top_box.append(&title_lbl);
+
+        // Full assignment disclosure (reachable by keyboard F6/Return/Space/Escape, pointer, and AT-SPI).
+        // Keep visible whenever an assignment exists because a narrow header can clip even titles below 160 chars.
+        // Reuse the mounted widgets across same-child refreshes so focus, scroll offset, and selection survive.
+        let assignment_text = details
+            .map(|d| checked_text(&d.assignment).into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| checked_text(&pane.brief).into_owned());
+        if assignment_text.is_empty() {
+            *self.full_task_disclosure.borrow_mut() = None;
+            clear_box(&self.disclosure_box);
+            self.disclosure_box.set_visible(false);
+        } else {
+            let reused = same_child
+                && self
+                    .full_task_disclosure
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|disclosure| {
+                        if disclosure.text != assignment_text {
+                            disclosure.label.set_label(&assignment_text);
+                            disclosure.text = assignment_text.clone();
+                        }
+                        true
+                    });
+            if !reused {
+                clear_box(&self.disclosure_box);
+                let expanded = *self.assignment_open.borrow();
+                let toggle = gtk::ToggleButton::builder()
+                    .label(if expanded {
+                        "Hide full task"
+                    } else {
+                        "Full task"
+                    })
+                    .active(expanded)
+                    .halign(gtk::Align::Start)
+                    .can_focus(true)
+                    .css_classes(["minga-subagent-section-btn", "minga-text-small"])
+                    .build();
+                toggle.set_cursor_from_name(Some("pointer"));
+                toggle
+                    .set_tooltip_text(Some("Show or hide the full task assignment (F6 to focus)"));
+                toggle.update_property(&[gtk::accessible::Property::Label("Full task assignment")]);
+                toggle.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+                let full_lbl = gtk::Label::builder()
+                    .label(&assignment_text)
+                    .xalign(0.0)
+                    .yalign(0.0)
+                    .hexpand(true)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .css_classes(["minga-text-body", "minga-subagent-secondary"])
+                    .build();
+                let full_scroll = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .vscrollbar_policy(gtk::PolicyType::Automatic)
+                    .propagate_natural_height(true)
+                    .max_content_height(DETAIL_MAX_HEIGHT_PX)
+                    .hexpand(true)
+                    .visible(expanded)
+                    .child(&full_lbl)
+                    .build();
+                let scroll_ref = full_scroll.clone();
+                let state_ref = Rc::clone(&self.assignment_open);
+                toggle.connect_toggled(move |btn| {
+                    let open = btn.is_active();
+                    if let Ok(mut guard) = state_ref.try_borrow_mut() {
+                        *guard = open;
+                    }
+                    scroll_ref.set_visible(open);
+                    btn.set_label(if open { "Hide full task" } else { "Full task" });
+                    btn.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+                });
+                self.disclosure_box.append(&toggle);
+                self.disclosure_box.append(&full_scroll);
+                self.disclosure_box.set_visible(true);
+                *self.full_task_disclosure.borrow_mut() = Some(FullTaskDisclosure {
+                    text: assignment_text,
+                    toggle,
+                    label: full_lbl,
+                });
+            }
+        }
+
+        // Header status, metadata, and siblings
+        clear_box(&self.header_meta_box);
 
         // State and elapsed are separate so a long remote host cannot hide the outcome.
         let status_row = gtk::Box::builder()
@@ -704,15 +860,31 @@ impl SubagentPeekSurface {
                 status_row.append(&elapsed_lbl);
             }
         }
-        self.header_box.append(&status_row);
+        self.header_meta_box.append(&status_row);
+
+        // Child model and resolved thinking level metadata (never parent fallback).
+        if let Some(meta_text) = details.and_then(format_setting_metadata) {
+            let meta_lbl = gtk::Label::builder()
+                .label(&meta_text)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(pango::WrapMode::WordChar)
+                .ellipsize(pango::EllipsizeMode::End)
+                .lines(2)
+                .css_classes(["minga-text-small", "minga-muted"])
+                .build();
+            meta_lbl.set_tooltip_text(Some(&meta_text));
+            self.header_meta_box.append(&meta_lbl);
+        }
 
         // Sibling strip
         if pane.siblings.len() > 1 {
-            self.header_box.append(&self.sibling_row(pane, inspecting));
+            self.header_meta_box
+                .append(&self.sibling_row(pane, inspecting));
         }
 
         // Brief
-        self.rebuild_brief(pane, flags);
+        self.rebuild_brief(pane, details, flags);
 
         // Result
         clear_box(&self.result_box);
@@ -837,7 +1009,12 @@ impl SubagentPeekSurface {
         sibling_row
     }
 
-    fn rebuild_brief(&self, pane: &SubagentPeekPane, flags: PaneFlags) {
+    fn rebuild_brief(
+        &self,
+        pane: &SubagentPeekPane,
+        details: Option<&GuiSubagentPeekDetails>,
+        flags: PaneFlags,
+    ) {
         let inspecting = flags.inspecting();
         clear_box(&self.brief_box);
         let brief_content = gtk::Box::builder()
@@ -895,7 +1072,10 @@ impl SubagentPeekSurface {
         }
         self.brief_box.append(&brief_btn);
         if flags.brief_open {
-            let brief_scroller = build_detail_scroller(&checked_text(&pane.brief), false);
+            let brief_scroller = match details.filter(|d| !d.brief_blocks.is_empty()) {
+                Some(d) => build_brief_markdown_scroller(&d.brief_blocks),
+                None => build_detail_scroller(&checked_text(&pane.brief), false),
+            };
             self.brief_box.append(&brief_scroller);
         }
     }
@@ -1095,7 +1275,7 @@ impl Surface for SubagentPeekSurface {
             self.set_light_theme(is_light);
         }
         if !model.chrome.is_open(SurfaceKind::SubagentPeek) {
-            self.present_peek(None, None);
+            self.present_peek(None, None, None);
             return;
         }
         let child_transcript = model
@@ -1103,7 +1283,11 @@ impl Surface for SubagentPeekSurface {
             .conversation()
             .peek()
             .map(|p| p.transcript());
-        self.present_peek(model.chrome.subagent_peek(), child_transcript);
+        self.present_peek(
+            model.chrome.subagent_peek(),
+            model.chrome.subagent_peek_details(),
+            child_transcript,
+        );
     }
 }
 
@@ -1188,6 +1372,220 @@ fn build_detail_scroller(text: &str, padded: bool) -> gtk::ScrolledWindow {
         .hexpand(true)
         .child(&lbl)
         .build()
+}
+
+fn format_setting_metadata(details: &GuiSubagentPeekDetails) -> Option<String> {
+    let model = checked_text(&details.model);
+    let level = checked_text(&details.thinking_level);
+    if details.model_source == SubagentSettingSource::Inherited
+        && !model.is_empty()
+        && details.thinking_source == SubagentSettingSource::Inherited
+        && !level.is_empty()
+    {
+        return Some(format!("{model} \u{00b7} {level} \u{00b7} inherited"));
+    }
+
+    let mut parts = Vec::new();
+    match details.model_source {
+        SubagentSettingSource::Unavailable => parts.push("Model unavailable".to_string()),
+        SubagentSettingSource::Unsupported => {}
+        SubagentSettingSource::Inherited if !model.is_empty() => {
+            parts.push(format!("{model} (inherited)"));
+        }
+        SubagentSettingSource::Explicit if !model.is_empty() => parts.push(model.into_owned()),
+        _ => {}
+    }
+
+    match details.thinking_source {
+        SubagentSettingSource::Unsupported => {}
+        SubagentSettingSource::Unavailable => parts.push("Thinking unavailable".to_string()),
+        SubagentSettingSource::Inherited if !level.is_empty() => {
+            parts.push(format!("{level} (inherited)"));
+        }
+        SubagentSettingSource::Explicit if !level.is_empty() => {
+            parts.push(level.into_owned());
+        }
+        _ => {}
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" \u{00b7} "))
+    }
+}
+
+fn build_brief_markdown_scroller(blocks: &[BriefMarkdownBlock]) -> gtk::ScrolledWindow {
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(metrics::spacing::SM as i32)
+        .hexpand(true)
+        .build();
+    for block in blocks {
+        match block.kind {
+            BriefMarkdownBlockKind::Spacer => {}
+            BriefMarkdownBlockKind::Rule => {
+                container.append(
+                    &gtk::Separator::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .build(),
+                );
+            }
+            BriefMarkdownBlockKind::Heading => {
+                let text = brief_block_markup(block);
+                let lbl = gtk::Label::builder()
+                    .use_markup(true)
+                    .label(&text)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .accessible_role(gtk::AccessibleRole::Heading)
+                    .css_classes(["minga-text-emphasis", "minga-semibold"])
+                    .build();
+                container.append(&lbl);
+            }
+            BriefMarkdownBlockKind::CodeBlock => {
+                let text = if block.lines.is_empty() {
+                    checked_text(&block.code).into_owned()
+                } else {
+                    block
+                        .lines
+                        .iter()
+                        .map(|line| {
+                            line.runs
+                                .iter()
+                                .map(|r| checked_text(&r.text).into_owned())
+                                .collect::<String>()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let lbl = gtk::Label::builder()
+                    .label(&text)
+                    .xalign(0.0)
+                    .wrap(false)
+                    .selectable(true)
+                    .css_classes(["minga-text-small", "monospace"])
+                    .build();
+                let scroller = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk::PolicyType::Never)
+                    .child(&lbl)
+                    .build();
+                container.append(&scroller);
+            }
+            BriefMarkdownBlockKind::Table => {
+                let grid = gtk::Grid::builder()
+                    .column_spacing(metrics::spacing::MD as i32)
+                    .row_spacing(metrics::spacing::XS as i32)
+                    .build();
+                for (col, cell) in block.header_cells.iter().enumerate() {
+                    let align = match cell.alignment {
+                        BriefTableAlignment::Center => 0.5,
+                        BriefTableAlignment::Right => 1.0,
+                        _ => 0.0,
+                    };
+                    let lbl = gtk::Label::builder()
+                        .use_markup(true)
+                        .label(brief_runs_markup(&cell.runs))
+                        .xalign(align)
+                        .selectable(true)
+                        .css_classes(["minga-text-small", "minga-semibold"])
+                        .build();
+                    grid.attach(&lbl, col as i32, 0, 1, 1);
+                }
+                for (row_idx, row) in block.rows.iter().enumerate() {
+                    for (col, cell) in row.cells.iter().enumerate() {
+                        let align = block
+                            .header_cells
+                            .get(col)
+                            .map(|h| match h.alignment {
+                                BriefTableAlignment::Center => 0.5,
+                                BriefTableAlignment::Right => 1.0,
+                                _ => 0.0,
+                            })
+                            .unwrap_or(0.0);
+                        let lbl = gtk::Label::builder()
+                            .use_markup(true)
+                            .label(brief_runs_markup(&cell.runs))
+                            .xalign(align)
+                            .selectable(true)
+                            .css_classes(["minga-text-small"])
+                            .build();
+                        grid.attach(&lbl, col as i32, (row_idx + 1) as i32, 1, 1);
+                    }
+                }
+                let scroller = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk::PolicyType::Never)
+                    .child(&grid)
+                    .build();
+                container.append(&scroller);
+            }
+            BriefMarkdownBlockKind::Paragraph
+            | BriefMarkdownBlockKind::ListItem
+            | BriefMarkdownBlockKind::Blockquote => {
+                let lbl = gtk::Label::builder()
+                    .use_markup(true)
+                    .label(brief_block_markup(block))
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .css_classes(["minga-text-body", "minga-subagent-secondary"])
+                    .build();
+                if block.kind == BriefMarkdownBlockKind::Blockquote {
+                    lbl.set_margin_start(metrics::spacing::MD as i32);
+                }
+                container.append(&lbl);
+            }
+        }
+    }
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .min_content_height(DETAIL_MIN_HEIGHT_PX)
+        .max_content_height(DETAIL_MAX_HEIGHT_PX)
+        .propagate_natural_height(true)
+        .hexpand(true)
+        .child(&container)
+        .build()
+}
+
+fn brief_block_markup(block: &BriefMarkdownBlock) -> String {
+    if !block.lines.is_empty() {
+        block
+            .lines
+            .iter()
+            .map(|line| brief_runs_markup(&line.runs))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        brief_runs_markup(&block.runs)
+    }
+}
+
+fn brief_runs_markup(runs: &[BriefStyledRun]) -> String {
+    let mut out = String::new();
+    for run in runs {
+        let escaped = glib::markup_escape_text(&checked_text(&run.text));
+        let mut piece = escaped.to_string();
+        if run.flags & 0x10 != 0 {
+            piece = format!("<tt>{piece}</tt>");
+        }
+        if run.flags & 0x01 != 0 {
+            piece = format!("<b>{piece}</b>");
+        }
+        if run.flags & 0x02 != 0 {
+            piece = format!("<i>{piece}</i>");
+        }
+        if run.flags & 0x04 != 0 {
+            piece = format!("<u>{piece}</u>");
+        }
+        out.push_str(&piece);
+    }
+    out
 }
 
 fn draft_font_desc() -> pango::FontDescription {

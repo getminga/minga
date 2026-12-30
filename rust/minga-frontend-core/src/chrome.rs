@@ -17,18 +17,19 @@ use minga_model::{Committed, Frame, FrameEnd};
 pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    AgentQueueAction, FrameRejectionReason, GuiPickerLabelStyle, GuiPickerRowLayout,
-    StructuredListSurface,
+    AgentQueueAction, BriefMarkdownBlockKind, FrameRejectionReason, GuiPickerLabelStyle,
+    GuiPickerRowLayout, StructuredListSurface, SubagentSettingSource,
 };
 use minga_wire::generated::messages::{
     AssetPut, AssetRelease, GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion,
     GuiExtensionOverlay, GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow,
     GuiInlineObjectAssets, GuiInlineObjectPreview, GuiMessageImages, GuiNewProjectModal,
     GuiOnboarding, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
-    GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GuiWindowContentAccessibility, GutterDiagnosticMark, GutterEntry,
-    GutterReviewMark, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity, PaneMingaCursor,
-    PaneReviewSource, PickerGroupNotice, PickerItem, PickerItemColumns, PickerKey, Rect,
+    GuiSearchState, GuiSubagentPeek, GuiSubagentPeekDetails, GuiSurfaceLayout, GuiTaskReview,
+    GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility, GutterDiagnosticMark,
+    GutterEntry, GutterReviewMark, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity,
+    PaneMingaCursor, PaneReviewSource, PickerGroupNotice, PickerItem, PickerItemColumns, PickerKey,
+    Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -223,6 +224,7 @@ pub struct Chrome {
     agent_queue: Option<Arc<GuiAgentQueue>>,
     agent_help: Option<Arc<GuiAgentHelp>>,
     subagent_peek: Option<Arc<GuiSubagentPeek>>,
+    subagent_peek_details: Option<Arc<GuiSubagentPeekDetails>>,
     task_review: Option<Arc<GuiTaskReview>>,
     /// Identifies the `gui_task_review` command that sent `task_review`'s nodes: a metadata update merged onto them keeps it, a command that replaces the nodes replaces it.
     task_review_nodes: Option<Arc<()>>,
@@ -388,6 +390,13 @@ impl Chrome {
     /// Whether `self` and `other` hold the very subagent peek one frame committed: a later frame that sends it again, even unchanged, holds a new one.
     pub fn same_subagent_peek_command(&self, other: &Chrome) -> bool {
         same_arc(self.subagent_peek.as_ref(), other.subagent_peek.as_ref())
+    }
+
+    pub fn same_subagent_peek_details_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.subagent_peek_details.as_ref(),
+            other.subagent_peek_details.as_ref(),
+        )
     }
 
     /// Whether `self` and `other` hold the very task review one frame committed, its metadata included.
@@ -704,6 +713,10 @@ impl Chrome {
 
     pub fn subagent_peek(&self) -> Option<&GuiSubagentPeek> {
         self.subagent_peek.as_deref()
+    }
+
+    pub fn subagent_peek_details(&self) -> Option<&GuiSubagentPeekDetails> {
+        self.subagent_peek_details.as_deref()
     }
 
     pub fn agent_pane_target(&self) -> Option<GuiAgentChatPaneTarget> {
@@ -1055,8 +1068,31 @@ impl Chrome {
                 },
                 Command::GuiSubagentPeek(peek) => {
                     let open = !peek.panes.is_empty() || !peek.steps.is_empty();
+                    let keep_details = peek
+                        .panes
+                        .first()
+                        .zip(chrome.subagent_peek_details.as_deref())
+                        .is_some_and(|(pane, details)| {
+                            details.window_id == pane.window_id && details.token == pane.token
+                        });
+                    if !open || !keep_details {
+                        chrome.subagent_peek_details = None;
+                    }
                     chrome.open.insert(SurfaceKind::SubagentPeek, open);
                     chrome.subagent_peek = open.then(|| Arc::new(peek.clone()));
+                }
+                Command::GuiSubagentPeekDetails(details) => {
+                    check_subagent_peek_details(details)?;
+                    let matches_pane = chrome
+                        .subagent_peek
+                        .as_deref()
+                        .and_then(|peek| peek.panes.first())
+                        .is_some_and(|pane| {
+                            pane.window_id == details.window_id && pane.token == details.token
+                        });
+                    if matches_pane {
+                        chrome.subagent_peek_details = Some(Arc::new(details.clone()));
+                    }
                 }
                 Command::GuiTaskReview(review) => {
                     check_task_review_command(review)?;
@@ -1482,6 +1518,35 @@ fn check_agent_queue(queue: &GuiAgentQueue) -> Result<(), FrameRejectionReason> 
 const NO_TASK_REVIEW_SELECTION: u32 = u32::MAX;
 /// The largest `gui_task_review` field action: `4`, a command that needs the current offer.
 const MAX_TASK_REVIEW_ACTION: u8 = 4;
+
+fn check_subagent_peek_details(
+    details: &GuiSubagentPeekDetails,
+) -> Result<(), FrameRejectionReason> {
+    if details.model_source == SubagentSettingSource::Unavailable && !details.model.is_empty() {
+        return Err(FrameRejectionReason::DecodeFailure);
+    }
+    if matches!(
+        details.thinking_source,
+        SubagentSettingSource::Unavailable | SubagentSettingSource::Unsupported
+    ) && !details.thinking_level.is_empty()
+    {
+        return Err(FrameRejectionReason::DecodeFailure);
+    }
+    for block in &details.brief_blocks {
+        if block.kind == BriefMarkdownBlockKind::Table {
+            let col_count = block.header_cells.len();
+            let row_count = block.rows.len();
+            if !(1..=64).contains(&col_count)
+                || row_count >= 1024
+                || row_count + 1 > 1024 / col_count
+                || block.rows.iter().any(|row| row.cells.len() != col_count)
+            {
+                return Err(FrameRejectionReason::DecodeFailure);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Refuses a `gui_task_review` command the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xB3): `replace_nodes` other than 0 or 1, a close (generation 0) that names a window, an offer, a selection, a fold or a node, an open review on window 0, and a field whose action is above 4 or whose byte range runs backwards.
 fn check_task_review_command(review: &GuiTaskReview) -> Result<(), FrameRejectionReason> {

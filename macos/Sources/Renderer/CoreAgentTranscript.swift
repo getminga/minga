@@ -316,3 +316,74 @@ extension Wire.SubagentPeek {
         self.init(parentWindowID: peek.parentWindowID, steps: steps, pane: pane)
     }
 }
+
+extension Wire.SubagentPeek.Details {
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.SubagentPeek.Details? {
+        chrome.subagentPeekDetails.map(Wire.SubagentPeek.Details.init)
+    }
+
+    init(_ details: MingaSubagentPeekDetails) {
+        func mapRun(_ run: MingaSubagentPeekDetails.Run) -> Wire.StyledTextRun {
+            Wire.StyledTextRun(
+                text: run.text,
+                fgR: UInt8((run.fg >> 16) & 0xFF),
+                fgG: UInt8((run.fg >> 8) & 0xFF),
+                fgB: UInt8(run.fg & 0xFF),
+                bgR: UInt8((run.bg >> 16) & 0xFF),
+                bgG: UInt8((run.bg >> 8) & 0xFF),
+                bgB: UInt8(run.bg & 0xFF),
+                bold: run.flags & 0x01 != 0,
+                italic: run.flags & 0x02 != 0,
+                underline: run.flags & 0x04 != 0,
+                code: run.flags & 0x10 != 0,
+                linkURL: (run.flags & 0x08 != 0 && !run.url.isEmpty) ? run.url : ""
+            )
+        }
+        let blocks: [Wire.AgentMarkdownBlock] = details.briefBlocks.compactMap { block in
+            guard let kind = Wire.AgentMarkdownBlockKind(rawValue: block.kind) else { return nil }
+            let lines: [[Wire.StyledTextRun]]
+            if !block.lines.isEmpty {
+                lines = block.lines.map { $0.map(mapRun) }
+            } else if !block.runs.isEmpty {
+                lines = [block.runs.map(mapRun)]
+            } else if kind == .codeBlock && !block.code.isEmpty {
+                lines = block.code.split(separator: "\n", omittingEmptySubsequences: false).map {
+                    [Wire.StyledTextRun(text: String($0), fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: true, linkURL: "")]
+                }
+            } else {
+                lines = []
+            }
+            let alignments = block.headerCells.map { Wire.AgentMarkdownTableAlignment(rawValue: $0.alignment) ?? .none }
+            let headerCells = block.headerCells.map { $0.runs.map(mapRun) }
+            let rows = block.rows.map { row in row.map { $0.map(mapRun) } }
+            return Wire.AgentMarkdownBlock(
+                id: block.blockID,
+                kind: kind,
+                flags: block.flags,
+                lines: lines,
+                level: kind == .heading ? block.level : 0,
+                indent: kind == .listItem ? block.level : 0,
+                ordered: kind == .listItem && (block.flags & 0x01 != 0),
+                ordinal: kind == .listItem ? block.number : 0,
+                height: kind == .spacer ? block.level : 1,
+                language: block.language,
+                label: block.language.isEmpty ? "Code" : block.language,
+                targetPath: "",
+                capabilityFlags: 0x01,
+                tableAlignments: alignments,
+                tableHeaderCells: headerCells,
+                tableRows: rows
+            )
+        }
+        self.init(
+            windowID: details.windowID,
+            token: details.token,
+            assignment: details.assignment,
+            model: details.model,
+            modelSource: Wire.SubagentPeek.SettingSource(rawValue: details.modelSource) ?? .unavailable,
+            thinkingLevel: details.thinkingLevel,
+            thinkingSource: Wire.SubagentPeek.SettingSource(rawValue: details.thinkingSource) ?? .unavailable,
+            briefBlocks: blocks
+        )
+    }
+}

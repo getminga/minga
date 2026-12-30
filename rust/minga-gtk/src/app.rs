@@ -1311,6 +1311,11 @@ impl Shell {
                     extra_chat_controls.push(badge.upcast());
                 }
             }
+            if let Some(peek) = shell.agent_peek.as_ref().and_then(|s| s.as_subagent_peek())
+                && let Some(toggle) = peek.full_task_button()
+            {
+                extra_chat_controls.push(toggle.upcast());
+            }
             if let Some(propagation) = panels::route_panel_key_press_with_extras(
                 shell.panel_focus_targets(),
                 &extra_chat_controls,
