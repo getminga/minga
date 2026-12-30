@@ -1569,7 +1569,7 @@ After you confirm, Minga stages accepted updates in the background by fast-forwa
 
 **Update a single extension:** Press `SPC h e U` (or run `:ExtUpdate`). A picker opens listing all extensions. Select one to check and update just that extension.
 
-**Hex extensions:** Hex builds are cached in Minga's data directory (see Hex extensions above). Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM.
+**Hex extensions:** Hex builds are cached in Minga's data directory (see Hex extensions above). Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM. Existing installations retain cached Hex builds (for example, `minga_claude_bridge 0.2.0`) across a Minga update until you update `version:` in `config.exs` (for example, `version: "~> 0.2.1"`) or clear the cached build under `$XDG_DATA_HOME/minga/hex_extension_installs/` and restart Minga. Git installations instead update with `SPC h e U` (or `:ExtUpdate`) and restart Minga.
 
 ### Staging failures
 
