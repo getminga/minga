@@ -18,6 +18,8 @@ defmodule Minga.Runtime.Supervisor do
 
   use Supervisor
 
+  alias Minga.Config.Loader
+
   @typedoc "Options for starting the runtime supervisor."
   @type start_opt :: MingaEditor.Supervisor.start_opt()
 
@@ -47,6 +49,7 @@ defmodule Minga.Runtime.Supervisor do
       if resolve_headless_mcp_enabled?(mcp_spec, minimal?, options_server) do
         [headless_editor_supervisor_spec(opts)]
       else
+        :ok = boot_without_editor(opts)
         []
       end
 
@@ -103,6 +106,15 @@ defmodule Minga.Runtime.Supervisor do
 
   defp resolve_headless_mcp_enabled?(_disabled, false, _options_server), do: false
 
+  @spec boot_without_editor(keyword()) :: :ok
+  defp boot_without_editor(opts) do
+    if Keyword.get(opts, :boot_publication, false) do
+      Loader.start_without_publication(Keyword.get(opts, :publication_loader, Loader))
+    else
+      :ok
+    end
+  end
+
   @spec headless_editor_supervisor_spec(keyword()) :: {module(), keyword()}
   defp headless_editor_supervisor_spec(opts) do
     sup_opts =
@@ -113,6 +125,7 @@ defmodule Minga.Runtime.Supervisor do
       ]
       |> maybe_put_opt(opts, :generation_name)
       |> maybe_put_opt(opts, :boot_publication)
+      |> maybe_put_opt(opts, :publication_loader)
       |> maybe_put_opt(opts, :options_server)
       |> maybe_put_opt(opts, :project_root)
       |> maybe_put_opt(opts, :minimal)

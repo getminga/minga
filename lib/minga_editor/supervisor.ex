@@ -40,6 +40,7 @@ defmodule MingaEditor.Supervisor do
           | {:editor_supervisor_name, GenServer.name() | nil}
           | {:generation_name, GenServer.name() | nil}
           | {:boot_publication, boolean()}
+          | {:publication_loader, GenServer.server()}
           | {:options_server, GenServer.server()}
           | {:project_root, String.t() | nil}
           | {:minimal, boolean()}
@@ -93,6 +94,7 @@ defmodule MingaEditor.Supervisor do
       |> maybe_put_opt(opts, :options_server)
       |> maybe_put_opt(opts, :minimal)
       |> maybe_put_opt(opts, :boot_publication)
+      |> maybe_put_opt(opts, :publication_loader)
       |> maybe_put_unnamed_gen_names(gen_name, generation_id)
 
     Supervisor.init([{MingaEditor.GenerationSupervisor, gen_opts}], strategy: :one_for_one)

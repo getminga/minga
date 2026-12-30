@@ -316,10 +316,29 @@ defmodule Minga.Config.Loader do
     }
   end
 
+  @doc "Releases extension startup when the runtime starts without an Editor."
+  @spec start_without_publication(GenServer.server()) :: :ok
+  def start_without_publication(server \\ __MODULE__) do
+    first_boot? =
+      between_reloads(fn ->
+        state = Agent.get(server, & &1)
+        :ok = start_pending_extensions(server, state)
+        Agent.update(server, &put_in(&1.inputs.defer_extension_start?, false))
+        state.startup_pending?
+      end)
+
+    if server == __MODULE__ and first_boot? do
+      Minga.Events.broadcast(:extension_publications_ready, %{epoch: nil})
+      BackgroundInstall.start_pending()
+    end
+
+    :ok
+  end
+
   @doc "Returns the exact live publication host for background activation, or readiness without a host when startup does not use one."
-  @spec background_publication() :: {:ready, Publication.t() | nil} | :pending
-  def background_publication do
-    case Agent.get(__MODULE__, &{&1.inputs.defer_extension_start?, &1.publication_host}) do
+  @spec background_publication(GenServer.server()) :: {:ready, Publication.t() | nil} | :pending
+  def background_publication(server \\ __MODULE__) do
+    case Agent.get(server, &{&1.inputs.defer_extension_start?, &1.publication_host}) do
       {false, _} -> {:ready, nil}
       {true, %{} = host} -> exact_background_publication(host)
       {true, nil} -> :pending
