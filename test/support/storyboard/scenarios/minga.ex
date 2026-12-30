@@ -315,6 +315,41 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp image_queue?(%Model{}), do: false
 
+  @doc "Transcript before and after the editor's published note is withdrawn."
+  @spec transcript_enrichment_entries() :: [Entry.t()]
+  def transcript_enrichment_entries do
+    for {id, variant} <- [
+          {"minga.conversation.enrichment", :published},
+          {"minga.conversation.enrichment_withdrawn", :withdrawn}
+        ] do
+      Entry.built(id,
+        start: [
+          conversation: [
+            messages: [
+              {:user, "Can we ship this package?"},
+              {:assistant, "The package is ready for review."}
+            ],
+            open?: true
+          ],
+          transcript_enrichment: variant
+        ],
+        reach: "",
+        recognize: fn %Model{ui: %{agent_chat: chat}} ->
+          chat.visible? and
+            Enum.any?(
+              chat.resident_messages,
+              &(transcript_body(&1) == {:user, "Can we ship this package?"})
+            ) and
+            Enum.any?(
+              chat.resident_messages,
+              &(transcript_body(&1) == {:system, "Release checks passed", :info})
+            ) ==
+              (variant == :published)
+        end
+      )
+    end
+  end
+
   @spec user_messages(Model.t()) :: [tuple()]
   defp user_messages(%Model{ui: %{agent_chat: %{resident_messages: messages}}}) do
     for message <- messages,

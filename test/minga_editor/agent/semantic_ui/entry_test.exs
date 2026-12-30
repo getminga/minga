@@ -59,6 +59,13 @@ defmodule MingaEditor.Agent.SemanticUI.EntryTest do
     assert new(:panel, %{missing_size | extension: nil}) == {:error, {:invalid_payload, :panel}}
   end
 
+  test "a malformed transcript notice is rejected instead of failing during render" do
+    assert {:ok, note} = new(:transcript_enrichment, {:system, "Last good notice", :info})
+
+    assert {:error, {:invalid_payload, :transcript_enrichment}} =
+             Entry.publish(note, {:system, "Not an admitted level", :other})
+  end
+
   test "accepts bounded transcript views without changing their render data" do
     lines = [[{"line", 0xFF_FFFF, 0, 0xFF, "https://example.com"}]]
     attachment = %{label: "icon", media_type: "image/png", start_byte: 0, end_byte: 2}

@@ -20,6 +20,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   alias Minga.Config.Options
   alias Minga.Editing.Scroll
   alias Minga.Extension.Publication
+  alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+  alias MingaEditor.Extension.PanelOffers
   alias Minga.Frontend.Adapter.GUI.AgentChatEncoder
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
@@ -1962,29 +1964,76 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   end
 
   describe "streamed transcript transfer" do
-    test "admission uses the owning editor's transcript enrichments captured with the intent" do
-      {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
-      source = {:bundle, :test_footer}
-      original = {:system, "Original footer", :info}
-      revised = {:system, "Revised footer", :info}
+    test "equal IDs in two editors retain their own coherent dashboard and transcript revisions" do
+      {:ok, left} = Publication.host(start_supervised!({Publication, name: nil}))
 
-      :ok =
-        SemanticUIRegistry.register(host, source, %{
-          id: "status",
-          surface: :transcript_enrichment,
-          payload: original
-        })
+      {:ok, right} =
+        Publication.host(
+          start_supervised!(Supervisor.child_spec({Publication, name: nil}, id: :right_editor))
+        )
+
+      source = {:bundle, :test_footer}
+
+      declarations = fn status ->
+        [
+          %{id: "status", surface: :transcript_enrichment, payload: {:system, status, :info}},
+          %{id: "status", surface: :dashboard_section, payload: [%Text{text: status}]},
+          %{
+            id: "earlier",
+            surface: :transcript_enrichment,
+            target: :agent_chat,
+            priority: 20,
+            payload: {:system, "Before the status", :info}
+          }
+        ]
+      end
+
+      :ok = SemanticUIRegistry.register_many(left, source, declarations.("Original"))
+      :ok = SemanticUIRegistry.register_many(right, source, declarations.("Independent"))
 
       session = fake_session_pid()
       panel = synced_panel([{:user, "Hello"}])
-      captured = context(session, panel, panel_publication: host).intent
+      capture = fn host -> context(session, panel, panel_publication: host).intent end
+      captured = capture.(left)
 
-      :ok = SemanticUIRegistry.publish(host, source, "status", revised, nil)
+      [note, dashboard, early] = declarations.("Invalid")
 
-      assert {id, ^original} = List.last(seeded_messages(captured, panel.transcript))
+      assert {:error, {:invalid, :target}} =
+               SemanticUIRegistry.register_many(left, source, [
+                 dashboard,
+                 Map.put(note, :target, :subagent_peek),
+                 early
+               ])
 
-      fresh = context(session, panel, panel_publication: host).intent
-      assert {^id, ^revised} = List.last(seeded_messages(fresh, panel.transcript))
+      live = fn intent ->
+        [%{card_id: card_id, panel: %{content: [%Text{text: card_text}]}}] =
+          intent.frame.extension_panels
+
+        assert [
+                 {_, {:user, "Hello"}},
+                 {_, {:system, "Before the status", :info}},
+                 {note_id, {:system, note_text, :info}}
+               ] =
+                 seeded_messages(intent, panel.transcript)
+
+        assert card_text == note_text
+        {card_id, note_id, note_text}
+      end
+
+      assert {card_id, note_id, "Original"} = live.(capture.(left))
+      assert {other_card, other_note, "Independent"} = live.(capture.(right))
+      assert other_card != card_id
+      assert other_note != note_id
+
+      :ok = SemanticUIRegistry.register_many(left, source, declarations.("Revised"))
+      assert {^card_id, ^note_id, "Original"} = live.(captured)
+      assert {^card_id, ^note_id, "Revised"} = live.(capture.(left))
+
+      :ok = SemanticUIRegistry.unregister_source(left, source)
+      withdrawn = capture.(left)
+      assert withdrawn.frame.extension_panels == []
+      assert [{_, {:user, "Hello"}}] = seeded_messages(withdrawn, panel.transcript)
+      assert {^other_card, ^other_note, "Independent"} = live.(capture.(right))
     end
 
     test "carries occurred_at_unix_ms on annotated transcript entries and omits it when absent" do
@@ -2182,7 +2231,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     state = Conversations.open(state, entry)
 
     # Capture live status before attaching the identity-only session for Content and emit.
-    input = state |> Input.from_editor_state() |> Layout.put()
+    input = state |> PanelOffers.capture() |> Input.from_editor_state() |> Layout.put()
     frame = %{input.intent.frame | shell_state: shell}
     intent = admit_seed(%{input.intent | frame: frame}, panel.transcript)
     input = %{input | intent: intent, workspace: intent.workspace}

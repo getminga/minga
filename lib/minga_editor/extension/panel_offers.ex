@@ -3,7 +3,7 @@ defmodule MingaEditor.Extension.PanelOffers do
 
   alias Minga.Command
   alias Minga.Extension.{CallbackInvoker, CodeLease, InvocationContext, Publication}
-  alias Minga.RenderModel.UI.Action
+  alias Minga.RenderModel.UI.{Action, AgentChat}
   alias Minga.RenderModel.UI.ExtensionPanel.Panel, as: PanelModel
   alias Minga.RenderModel.UI.PopoverCard.Action, as: CardAction
   alias MingaEditor.Agent.SemanticUI.Registry
@@ -11,7 +11,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.Sidebar.Offers, as: SidebarOffers
 
-  defstruct version: nil, slots: %{}, by_offer: %{}, cards: []
+  defstruct version: nil, slots: %{}, by_offer: %{}, cards: [], transcript: nil
 
   @typep command ::
            {:registered, atom(), {Command.t(), Command.Registry.registration_id()}}
@@ -31,30 +31,83 @@ defmodule MingaEditor.Extension.PanelOffers do
           panel: PanelModel.t(),
           actions: [CardAction.t()]
         }
+  @typep transcript :: {Publication.version(), [AgentChat.message()]} | nil
   @type t :: %__MODULE__{
           version: Publication.version() | nil,
           slots: %{pos_integer() => {reference(), card()}},
           by_offer: %{pos_integer() => target()},
-          cards: [card()]
+          cards: [card()],
+          transcript: transcript()
         }
 
   @spec capture(State.t()) :: State.t()
   def capture(
         %State{extension_surfaces: %{panel_offers: offers, panel_publication: host}} = state
       ) do
-    registry = state.interaction.command_registry
-
-    case Publication.panel_version(host) do
-      version when version == offers.version ->
-        state
-
-      _ ->
-        State.install_panel_offers(
-          state,
-          rebind(offers, Publication.visible_panels(host), registry)
-        )
+    with {panel_version, transcript_version} <- Publication.semantic_versions(host),
+         {:ok, panels} <- read_panels(host, panel_version, offers.version),
+         {:ok, transcript} <-
+           read_transcript(
+             host,
+             selected_transcript(state, transcript_version),
+             offers.transcript
+           ) do
+      install_capture(state, offers, panels, transcript)
+    else
+      # A writer changed a selected row after the head read. Keep the last
+      # coherent capture; that writer's notification schedules the next one.
+      _ -> state
     end
   end
+
+  @spec install_capture(
+          State.t(),
+          t(),
+          :unchanged | {Publication.version(), [Publication.slot()]},
+          transcript()
+        ) :: State.t()
+  defp install_capture(state, %{transcript: transcript}, :unchanged, transcript), do: state
+
+  defp install_capture(state, offers, :unchanged, transcript),
+    do: State.install_panel_offers(state, %{offers | transcript: transcript})
+
+  defp install_capture(state, offers, visible, transcript) do
+    offers = rebind(offers, visible, state.interaction.command_registry)
+    State.install_panel_offers(state, %{offers | transcript: transcript})
+  end
+
+  @spec read_panels(Publication.t(), Publication.version(), Publication.version() | nil) ::
+          {:ok, :unchanged | {Publication.version(), [Publication.slot()]}} | :stale
+  defp read_panels(_host, version, version), do: {:ok, :unchanged}
+
+  defp read_panels(host, version, _previous) do
+    case Publication.visible_panels(host) do
+      {^version, _} = panels -> {:ok, panels}
+      _ -> :stale
+    end
+  end
+
+  @spec selected_transcript(State.t(), Publication.version()) :: Publication.version() | nil
+  defp selected_transcript(%State{workspace: %{windows: %{map: windows}}}, version) do
+    if Enum.any?(windows, fn {_, window} -> match?({:agent_chat, _}, window.content) end),
+      do: version
+  end
+
+  @spec read_transcript(Publication.t(), Publication.version() | nil, transcript()) ::
+          {:ok, transcript()} | :stale
+  defp read_transcript(_host, nil, _previous), do: {:ok, nil}
+  defp read_transcript(_host, version, {version, _} = previous), do: {:ok, previous}
+
+  defp read_transcript(host, version, _previous) do
+    case Publication.transcript(host) do
+      {^version, _} = transcript -> {:ok, transcript}
+      _ -> :stale
+    end
+  end
+
+  @spec transcript(State.t()) :: {Publication.version() | nil, [AgentChat.message()]}
+  def transcript(%State{extension_surfaces: %{panel_offers: %{transcript: nil}}}), do: {nil, []}
+  def transcript(%State{extension_surfaces: %{panel_offers: offers}}), do: offers.transcript
 
   @spec cards(State.t()) :: [card()]
   def cards(%State{extension_surfaces: surfaces}), do: surfaces.panel_offers.cards
@@ -238,12 +291,10 @@ defmodule MingaEditor.Extension.PanelOffers do
 
   @spec rebind(
           t(),
-          {Publication.version(), [Publication.slot()]} | nil,
+          {Publication.version(), [Publication.slot()]},
           Command.Registry.server()
         ) ::
           t()
-  defp rebind(_offers, nil, _registry), do: %__MODULE__{}
-
   defp rebind(offers, {version, visible}, registry) do
     {slots, by_offer, cards} =
       Enum.reduce(visible, {%{}, %{}, []}, fn slot, {slots, by_offer, cards} ->
@@ -264,7 +315,7 @@ defmodule MingaEditor.Extension.PanelOffers do
         end
       end)
 
-    %__MODULE__{version: version, slots: slots, by_offer: by_offer, cards: Enum.reverse(cards)}
+    %{offers | version: version, slots: slots, by_offer: by_offer, cards: Enum.reverse(cards)}
   end
 
   @spec project(Publication.slot(), Command.Registry.server()) :: {card(), target()}

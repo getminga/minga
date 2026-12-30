@@ -52,6 +52,8 @@ defmodule Minga.Extension.Publication do
            slots: %{key() => slot()},
            editor: {pid(), reference()} | nil,
            sidebar_head: sidebar_head(),
+           panels: {version(), [slot()]},
+           transcript: {version(), [Minga.RenderModel.UI.AgentChat.message()]},
            panel_result: {reference(), origin(), callback_binding()} | nil,
            semantic_initialized: MapSet.t({source(), reference() | :core})
          }
@@ -231,9 +233,9 @@ defmodule Minga.Extension.Publication do
     end
   end
 
-  @doc "Lightweight version query, independent of panel count."
-  @spec panel_version(t() | nil) :: version() | nil
-  def panel_version(host), do: lookup_element(host, :visible_panels, 2)
+  @doc "Versions of the panel and transcript projections in one committed transaction."
+  @spec semantic_versions(t() | nil) :: {version(), version()} | nil
+  def semantic_versions(host), do: lookup_element(host, :semantic_versions, 2)
 
   @doc "Reads the revision and all visible panel snapshots atomically, on a changed version only."
   @spec visible_panels(t() | nil) :: {version(), [slot()]} | nil
@@ -246,6 +248,10 @@ defmodule Minga.Extension.Publication do
 
   @spec has_visible_panels?(t() | nil) :: boolean()
   def has_visible_panels?(host), do: lookup_element(host, :visible_panels, 4) == true
+
+  @doc "Reads only the ordered transcript footer intended for this editor's parent chat."
+  @spec transcript(t() | nil) :: {version(), [Minga.RenderModel.UI.AgentChat.message()]} | nil
+  def transcript(host), do: lookup_element(host, :transcript, 2)
 
   @spec semantic_entries(t() | nil) :: [slot()]
   def semantic_entries(host), do: lookup_element(host, :semantic_entries, 2) || []
@@ -411,12 +417,15 @@ defmodule Minga.Extension.Publication do
         else: :ets.new(__MODULE__, opts)
 
     epoch = make_ref()
+    version = {epoch, 0}
     host = %__MODULE__{owner: self(), table: table, epoch: epoch, primary?: name == __MODULE__}
 
     :ets.insert(table, [
       {:host, host},
-      {:visible_panels, {epoch, 0}, [], false},
-      {:sidebar_head, {{epoch, 0}, nil, nil}}
+      {:visible_panels, version, [], false},
+      {:transcript, {version, []}},
+      {:semantic_versions, {version, version}},
+      {:sidebar_head, {version, nil, nil}}
     ])
 
     {:ok,
@@ -426,7 +435,9 @@ defmodule Minga.Extension.Publication do
        slots: %{},
        editor: nil,
        panel_result: nil,
-       sidebar_head: {{epoch, 0}, nil, nil},
+       sidebar_head: {version, nil, nil},
+       panels: {version, []},
+       transcript: {version, []},
        semantic_initialized: MapSet.new()
      }}
   end
@@ -957,14 +968,20 @@ defmodule Minga.Extension.Publication do
     table = state.host.table
     values = Map.values(slots)
     semantic = Enum.filter(values, &match?({_, _, {:semantic, _}, _}, &1.key))
-    visible = Enum.sort_by(Enum.filter(values, &visible_panel?/1), &panel_order/1)
     revision = state.revision + 1
     by_surface = Enum.group_by(semantic, & &1.value.surface)
 
     {sidebar_head, sidebar_indexes} = sidebar_indexes(state, slots, revision)
 
+    {panels, transcript, projection_indexes} =
+      semantic_projections(
+        state,
+        values,
+        Map.get(by_surface, :transcript_enrichment, []),
+        revision
+      )
+
     listed = [
-      {:visible_panels, {state.host.epoch, revision}, visible, visible != []},
       {:semantic_entries, semantic}
       | for(
           surface <- [:panel, :dashboard_section, :transcript_enrichment],
@@ -1004,7 +1021,8 @@ defmodule Minga.Extension.Publication do
     :ets.insert(
       table,
       Enum.uniq_by(
-        listed ++ revisions ++ Map.to_list(indexes) ++ sidebar_indexes ++ tombstones,
+        projection_indexes ++
+          listed ++ revisions ++ Map.to_list(indexes) ++ sidebar_indexes ++ tombstones,
         &elem(&1, 0)
       )
     )
@@ -1017,7 +1035,50 @@ defmodule Minga.Extension.Publication do
     end
 
     state = invalidate_panel_result(state, slots, mode)
-    %{state | revision: revision, slots: slots, sidebar_head: sidebar_head}
+
+    %{
+      state
+      | revision: revision,
+        slots: slots,
+        sidebar_head: sidebar_head,
+        panels: panels,
+        transcript: transcript
+    }
+  end
+
+  @spec semantic_projections(state(), [slot()], [slot()], non_neg_integer()) ::
+          {{version(), [slot()]}, {version(), [Minga.RenderModel.UI.AgentChat.message()]},
+           [tuple()]}
+  defp semantic_projections(state, values, enrichments, revision) do
+    visible = Enum.sort_by(Enum.filter(values, &visible_panel?/1), &panel_order/1)
+
+    footer =
+      enrichments
+      |> Enum.sort_by(&panel_order/1)
+      |> Enum.map(&{&1.card_id, &1.value.payload})
+
+    version = {state.host.epoch, revision}
+
+    {panels, indexes} =
+      case state.panels do
+        {_, ^visible} = panels -> {panels, []}
+        _ -> {{version, visible}, [{:visible_panels, version, visible, visible != []}]}
+      end
+
+    {transcript, indexes} =
+      case state.transcript do
+        {_, ^footer} = transcript -> {transcript, indexes}
+        _ -> {{version, footer}, [{:transcript, {version, footer}} | indexes]}
+      end
+
+    case indexes do
+      [] ->
+        {panels, transcript, []}
+
+      _ ->
+        {panels, transcript,
+         [{:semantic_versions, {elem(panels, 0), elem(transcript, 0)}} | indexes]}
+    end
   end
 
   @spec sidebar_indexes(state(), map(), non_neg_integer()) :: {sidebar_head(), [tuple()]}

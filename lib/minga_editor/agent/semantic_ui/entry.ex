@@ -60,6 +60,7 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
   def new(source, attrs) when is_map(attrs) do
     with {:ok, id} <- required_string(attrs, :id),
          {:ok, surface} <- surface(Map.get(attrs, :surface)),
+         {:ok, target} <- target(surface, Map.get(attrs, :target, :default)),
          {:ok, payload} <- payload(surface, Map.get(attrs, :payload)),
          {:ok, actions} <- PublicationValidation.actions(Map.get(attrs, :actions, [])),
          {:ok, priority} <- priority(Map.get(attrs, :priority, 100)),
@@ -70,7 +71,7 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
          source: source,
          id: id,
          surface: surface,
-         target: Map.get(attrs, :target, :default),
+         target: target,
          priority: priority,
          payload: payload,
          actions: actions,
@@ -113,7 +114,7 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
          %__MODULE__{
            id: id,
            surface: surface,
-           target: _target,
+           target: target,
            payload: payload,
            actions: actions,
            priority: priority,
@@ -122,6 +123,7 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
        ) do
     with {:ok, _id} <- required_binary_value(id, :id),
          {:ok, surface} <- surface(surface),
+         {:ok, _target} <- target(surface, target),
          {:ok, _payload} <- payload(surface, payload),
          {:ok, normalized} <- PublicationValidation.actions(actions),
          {:ok, _priority} <- priority(priority),
@@ -158,6 +160,12 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
        do: {:ok, surface}
 
   defp surface(other), do: {:error, {:invalid, :surface, other}}
+
+  @spec target(surface(), term()) :: {:ok, term()} | {:error, {:invalid, :target}}
+  defp target(:panel, target), do: {:ok, target}
+  defp target(_surface, :default), do: {:ok, :default}
+  defp target(:transcript_enrichment, :agent_chat), do: {:ok, :agent_chat}
+  defp target(_surface, _target), do: {:error, {:invalid, :target}}
 
   @spec priority(term()) :: {:ok, integer()} | {:error, term()}
   defp priority(value) when is_integer(value), do: {:ok, value}
@@ -218,7 +226,7 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
     do: approval?(approval)
 
   defp valid_transcript_body?({:system, text, level}),
-    do: PublicationValidation.text?(text, @u32) and is_atom(level)
+    do: PublicationValidation.text?(text, @u32) and level in [:info, :error]
 
   defp valid_transcript_body?(
          {:usage,

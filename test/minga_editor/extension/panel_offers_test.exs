@@ -17,6 +17,8 @@ defmodule MingaEditor.Extension.PanelOffersTest do
   alias Minga.Extension.Instance.{Artifact, Contributions}
   alias Minga.Frontend.Adapter.GUI.PopoverCardEncoder
   alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+  alias Minga.RenderModel.UI.PopoverCard
+  alias Minga.Test.CallCounter
   alias Minga.Test.HeadlessPort
   alias Minga.Test.Storyboard.Render, as: StoryboardRender
   alias MingaEditor.Agent.SemanticUI.Registry
@@ -425,7 +427,7 @@ defmodule MingaEditor.Extension.PanelOffersTest do
     refute_received {:panel_called, _, _}
   end
 
-  test "an idle editor presents a publication without another input" do
+  test "an idle editor presents and withdraws cards without another input" do
     {ctx, _host, origin} =
       start_panel_editor("Idle",
         record_packets: true,
@@ -444,6 +446,51 @@ defmodule MingaEditor.Extension.PanelOffersTest do
                captured,
                &(:binary.match(&1, PopoverCardEncoder.encode_command(card)) != :nomatch)
              )
+    end
+
+    ref = HeadlessPort.prepare_await(ctx.port)
+    retire(origin)
+    assert {:ok, _} = HeadlessPort.collect_frame(ref)
+    assert cards(editor_state(ctx)) == []
+
+    packets = HeadlessPort.packets(ctx.port)
+
+    for card <- [build, release] do
+      hide = PopoverCardEncoder.encode_command(PopoverCard.hidden(:extension_panel, card.card_id))
+      assert Enum.any?(packets, &(:binary.match(&1, hide) != :nomatch))
+    end
+  end
+
+  test "a fixed visible card set does not read hidden transcript entries or recopy its cards", %{
+    host: host,
+    origin: origin
+  } do
+    publish_pair(origin, self())
+    captured = TestHelpers.base_state(panel_publication: host) |> PanelOffers.capture()
+    [build, release] = cards(captured)
+
+    notes =
+      for i <- 1..150 do
+        %{
+          id: "note-#{i}",
+          surface: :transcript_enrichment,
+          payload: {:system, "Hidden #{i}", :info}
+        }
+      end
+
+    assert :ok = Registry.register_many(host, {:bundle, :hidden_notes}, notes)
+
+    for {module, function, arity} <- [
+          {Publication, :transcript, 1},
+          {Publication, :semantic_entries, 2},
+          {Publication, :visible_panels, 1}
+        ] do
+      assert {0, recaptured} =
+               CallCounter.count({module, function, arity}, fn ->
+                 PanelOffers.capture(captured)
+               end)
+
+      assert [^build, ^release] = cards(recaptured)
     end
   end
 
