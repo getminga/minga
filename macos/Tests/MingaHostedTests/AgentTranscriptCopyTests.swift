@@ -55,6 +55,10 @@ struct AgentTranscriptCopyTests {
         fixture.window.update()
         #expect(fixture.window.firstResponder === targetView)
 
+        // Clear the selection from the retention check above so every handoff iteration starts from a fresh drag.
+        fixture.policy.pointerReturnedToEditor()
+        #expect(fixture.window.firstResponder === fixture.editor)
+
         // Non-chat surfaces (editor, file tree, drawers) and blocking overlays immediately reclaim focus.
         let handoffOwners: [Wire.FocusOwner] = [
             Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 3),
@@ -65,6 +69,7 @@ struct AgentTranscriptCopyTests {
         ]
         for (index, owner) in handoffOwners.enumerated() {
             fixture.policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: UInt32(10 + index)))
+            #expect(fixture.window.firstResponder === fixture.editor)
             _ = try await selectTranscriptText(in: fixture)
             #expect(fixture.window.firstResponder === targetView, "selection must stay active before handoff to surface \(owner.surface)")
             fixture.policy.focusOwnerDidChange(owner)
@@ -141,6 +146,10 @@ struct AgentTranscriptCopyTests {
             #expect(fixture.window.firstResponder === targetView)
             #expect(fixture.editor.receivedKeys.isEmpty)
         }
+
+        // Clear the selection from the Cmd+C check so every key-release iteration starts from a fresh drag.
+        fixture.policy.pointerReturnedToEditor()
+        #expect(fixture.window.firstResponder === fixture.editor)
 
         // Escape and ordinary keys (i, j, k, space) immediately return focus to the editor and forward the key event.
         let keys: [(String, UInt16)] = [("\u{1b}", 53), ("i", 34), ("j", 38), ("k", 40), (" ", 49)]
