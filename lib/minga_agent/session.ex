@@ -7761,6 +7761,8 @@ defmodule MingaAgent.Session do
         connection: Connection.provider_recovered(state.connection),
         live_request_id: nil,
         stopped_request_id: nil,
+        last_turn_origin: nil,
+        send_error_recovery: nil,
         reply_facts: nil,
         route_rollback_failure: nil,
         checklist: Checklist.new(),
@@ -7786,6 +7788,7 @@ defmodule MingaAgent.Session do
     state =
       state
       |> announce_continue_target_change(previous, state)
+      |> announce_send_error_recovery_change(previous, state)
       |> announce_turn_status(execution)
 
     state = Map.put(state, :turn_execution, execution)
@@ -7838,6 +7841,8 @@ defmodule MingaAgent.Session do
         continuation: Continuation.reset(state.continuation),
         live_request_id: nil,
         stopped_request_id: nil,
+        last_turn_origin: nil,
+        send_error_recovery: nil,
         queued_model_selection: nil,
         route_rollback_failure: nil,
         checklist: Checklist.new(),
@@ -7869,6 +7874,7 @@ defmodule MingaAgent.Session do
     finalized =
       %{next | turn_execution: previous.turn_execution}
       |> announce_continue_target_change(previous, next)
+      |> announce_send_error_recovery_change(previous, next)
       |> announce_turn_status(next.turn_execution)
       |> Map.put(:turn_execution, next.turn_execution)
       |> publish_checklist()
@@ -8755,6 +8761,8 @@ defmodule MingaAgent.Session do
 
     state =
       state
+      |> clear_send_error_recovery()
+      |> Map.put(:last_turn_origin, nil)
       |> cancel_compaction()
       |> interrupt_live_effects(cause)
       |> remember_stopped_request(cause)
@@ -10397,7 +10405,8 @@ defmodule MingaAgent.Session do
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
       # The queue left with this request: an open queue view must hear it, as it hears an edit.
       admitted =
-        admitted
+        %{admitted | last_turn_origin: nil}
+        |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
         |> notify_messages_changed()
         |> broadcast(:queues_recalled)
@@ -11422,7 +11431,8 @@ defmodule MingaAgent.Session do
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
       admitted =
-        admitted
+        %{admitted | last_turn_origin: nil}
+        |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
         |> notify_messages_changed()
         |> broadcast(:queues_recalled)
@@ -11769,7 +11779,7 @@ defmodule MingaAgent.Session do
         |> acknowledge_consumed_draft(draft_revision)
 
       {:error, reason, failed_state} ->
-        reply_to_prompt_admission_failure(failed_state, reason)
+        reply_to_prompt_admission_failure(%{failed_state | last_turn_origin: nil}, reason)
     end
   end
 
@@ -11940,7 +11950,7 @@ defmodule MingaAgent.Session do
 
   @spec handle_provider_event(Event.t(), state()) :: state()
   defp handle_provider_event(%Event.AgentStart{}, state) do
-    state = clear_pending_send_error_recovery(state)
+    state = clear_send_error_recovery(state)
 
     case TurnExecution.provider_started(state.turn_execution) do
       {:ok, execution} ->
@@ -11957,7 +11967,7 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
-    |> clear_pending_send_error_recovery()
+    |> clear_send_error_recovery()
     |> retain_task_delta(delta)
     |> append_reply_delta(:assistant, delta)
     |> broadcast({:text_delta, delta})
@@ -15864,9 +15874,16 @@ defmodule MingaAgent.Session do
            notice
          ) do
       {:ok, request, continuation} ->
-        candidate = %{candidate | overflow_recovery: nil, request_authored_text: nil}
+        candidate = %{
+          candidate
+          | overflow_recovery: nil,
+            request_authored_text: nil,
+            last_turn_origin: nil,
+            send_error_recovery: nil
+        }
 
         previous
+        |> clear_send_error_recovery()
         |> commit_admitted_request(candidate, request, continuation, :preserve)
         |> start_transcript_turn()
 
@@ -17708,7 +17725,11 @@ defmodule MingaAgent.Session do
              origin.messages
            ) do
       retry_origin = %{origin | request_id: request.request_id, tool_activity?: false}
-      candidate = %{prepared | continuation: continuation, last_turn_origin: retry_origin}
+
+      candidate =
+        %{prepared | continuation: continuation, last_turn_origin: retry_origin}
+        |> put_request_authored_text(request.request_id, origin.authored_text)
+
       persist_and_dispatch_retry(state, candidate, request, execution)
     else
       {:pending, _token} ->
@@ -17724,6 +17745,16 @@ defmodule MingaAgent.Session do
   @spec persist_and_dispatch_retry(state(), state(), Request.t(), TurnExecution.t()) ::
           {:reply, term(), state()}
   defp persist_and_dispatch_retry(previous, candidate, request, execution) do
+    if CancellationGate.task_halt_reserved?(candidate.session_id) do
+      {:reply, {:error, :task_rejecting}, clear_send_error_recovery(previous)}
+    else
+      do_persist_and_dispatch_retry(previous, candidate, request, execution)
+    end
+  end
+
+  @spec do_persist_and_dispatch_retry(state(), state(), Request.t(), TurnExecution.t()) ::
+          {:reply, term(), state()}
+  defp do_persist_and_dispatch_retry(previous, candidate, request, execution) do
     {persisted, save_result} =
       if Persistence.enabled?(candidate.persistence) do
         durable = %{candidate | continuation: Continuation.mark_durable(candidate.continuation)}
@@ -17746,7 +17777,13 @@ defmodule MingaAgent.Session do
           files: MapSet.new()
         }
 
-        request_state = %{persisted | reply_facts: facts, live_request_id: request.request_id}
+        request_state = %{
+          persisted
+          | reply_facts: facts,
+            live_request_id: request.request_id,
+            transcript: Transcript.begin_request(persisted.transcript)
+        }
+
         send_retry_request(request_state, request, execution)
 
       {:error, reason} ->
@@ -17839,13 +17876,16 @@ defmodule MingaAgent.Session do
     |> broadcast({:send_error_recovery_changed, nil})
   end
 
-  @spec clear_pending_send_error_recovery(state()) :: state()
-  defp clear_pending_send_error_recovery(
-         %{send_error_recovery: %SendErrorRecovery{pending?: true}} = state
-       ),
-       do: clear_send_error_recovery(state)
+  @spec announce_send_error_recovery_change(state(), state(), state()) :: state()
+  defp announce_send_error_recovery_change(
+         broadcast_state,
+         %{send_error_recovery: previous},
+         %{send_error_recovery: next}
+       )
+       when previous != next,
+       do: broadcast(broadcast_state, {:send_error_recovery_changed, next})
 
-  defp clear_pending_send_error_recovery(state), do: state
+  defp announce_send_error_recovery_change(broadcast_state, _previous, _next), do: broadcast_state
 
   @spec mark_turn_tool_activity(state()) :: state()
   defp mark_turn_tool_activity(%{last_turn_origin: %{} = origin} = state) do
@@ -20393,6 +20433,8 @@ defmodule MingaAgent.Session do
         },
         live_request_id: nil,
         stopped_request_id: nil,
+        last_turn_origin: nil,
+        send_error_recovery: nil,
         queued_model_selection: nil,
         route_rollback_failure: nil,
         reply_facts: nil,

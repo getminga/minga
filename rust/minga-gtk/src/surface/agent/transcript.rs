@@ -3746,13 +3746,13 @@ fn build_system_message(
                 .build();
             inner.append(&spinner);
         }
-        let text_label = gtk::Label::builder().label(&label).build();
+        let text_label = gtk::Label::builder().label(label.as_ref()).build();
         inner.append(&text_label);
         btn.set_child(Some(&inner));
         if actionable {
             btn.set_cursor_from_name(Some("pointer"));
         }
-        btn.update_property(&[gtk::accessible::Property::Label(&label)]);
+        btn.update_property(&[gtk::accessible::Property::Label(label.as_ref())]);
         if let Some(action_bytes) = action_id {
             let sink = sink.clone();
             let offer = recovery.offer;

@@ -202,4 +202,98 @@ defmodule MingaAgent.Session.SendErrorRecoveryTest do
     # unknown action rejected
     assert :error = ProtocolGUI.decode_gui_action(op, <<198, 42::64, 6::8, "delete", 7::64>>)
   end
+
+  test "/new session reset clears send_error_recovery and stale last_turn_origin" do
+    session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "Original prompt")
+    request = await_request()
+
+    emit_error(session, request.request_id, :unreachable, "timeout")
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{kind: :retry, offer: offer, message_id: message_id}}}
+
+    assert :ok = Session.new_session(session)
+
+    assert_receive {:agent_event, ^session, {:send_error_recovery_changed, nil}}
+    assert Session.editor_snapshot(session).send_error_recovery == nil
+    assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
+  end
+
+  test "abort during a pending retry clears Retrying state and last_turn_origin" do
+    session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "Original prompt")
+    request = await_request()
+
+    emit_error(session, request.request_id, :unreachable, "timeout")
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{kind: :retry, offer: offer, message_id: message_id}}}
+
+    assert :ok = Session.retry_send_error(session, offer, message_id)
+    _retry_request = await_request()
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{pending?: true, action_label: "Retrying…"}}}
+
+    assert :ok = Session.abort(session)
+
+    assert_receive {:agent_event, ^session, {:send_error_recovery_changed, nil}}
+    assert Session.editor_snapshot(session).send_error_recovery == nil
+    assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
+  end
+
+  test "Event.AgentStart clears even a non-pending send_error_recovery offer" do
+    session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "Prompt A")
+    request = await_request()
+
+    emit_event(session, request.request_id, %Event.Error{kind: :unreachable, message: "timeout"})
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{kind: :retry, pending?: false}}}
+
+    emit_event(session, request.request_id, %Event.AgentStart{})
+
+    assert_receive {:agent_event, ^session, {:send_error_recovery_changed, nil}}
+    assert Session.editor_snapshot(session).send_error_recovery == nil
+  end
+
+  test "after a zero-tool turn, a queued turn that fails never offers retry for the previous turn" do
+    session = start_subscribed_session(SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "First prompt")
+    first_request = await_request()
+
+    # Queue a follow-up while turn 1 is active; it runs automatically when turn 1 completes.
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Second queued prompt")
+
+    emit_event(session, first_request.request_id, %Event.AgentStart{})
+    emit_event(session, first_request.request_id, %Event.TextDelta{delta: "ok"})
+
+    emit_event(
+      session,
+      first_request.request_id,
+      %Event.AgentEnd{
+        usage: nil,
+        outcome:
+          Outcome.new(
+            first_request,
+            Enum.concat(first_request.messages, [ReqLLM.Context.assistant("ok")])
+          )
+      }
+    )
+
+    queued_request = await_request()
+    assert queued_request.request_id != first_request.request_id
+
+    emit_error(session, queued_request.request_id, :unreachable, "timeout")
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{kind: :open_messages, action_label: "Open Messages"}}}
+  end
 end
