@@ -16,6 +16,8 @@ struct InlineCodePillTextRenderer: TextRenderer {
 
     static let horizontalPad: CGFloat = 5.0
     static let verticalPad: CGFloat = 1.5
+    static let borderWidth: CGFloat = 0.75
+    static let borderOpacity: Double = 0.08
 
     // Keep horizontal displayPadding at zero by default: non-zero leading/trailing insets expand SwiftUI's Text wrapping width past the proposed container width and clip trailing words.
     var displayPadding: EdgeInsets {

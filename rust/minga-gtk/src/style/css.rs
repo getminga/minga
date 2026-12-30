@@ -1658,6 +1658,16 @@ fn agent_conversation() -> String {
 }}
 .minga-agent-tool-verb {{ font-weight: 500; }}
 .minga-agent-tool-target {{ color: @minga_text_muted; }}
+.minga-agent-command-pill,
+.minga-agent-rail .minga-agent-command-pill,
+.minga-agent-rail .minga-agent-tool-target.minga-agent-command-pill {{
+  font-family: monospace;
+  color: @minga_done;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_text, 0.08);
+  border-radius: {radius_sm}px;
+  padding: {pixel}px {off5}px;
+}}
 .minga-agent-tool-preview {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_text_muted; }}
 .minga-agent-tool-preview-add {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_done; }}
 .minga-agent-tool-preview-del {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_failure; }}

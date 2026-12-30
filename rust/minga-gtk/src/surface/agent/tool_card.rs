@@ -230,59 +230,128 @@ const INNER_VERB_PREFIXES: &[&str] = &[
     "start ",
 ];
 
-/// Strips matching enclosing backticks around shell/argument targets.
+/// Parsed verb, literal target, trailing status suffix, and whether the target is a shell command (`AgentToolCallCard.ToolSentenceParts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolSentenceParts {
+    pub verb: String,
+    pub target: String,
+    pub suffix: String,
+    pub is_command: bool,
+}
+
+/// Returns whether a tool name represents a shell/command invocation.
+pub fn is_command_tool(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "shell" | "bash" | "run_command"
+    )
+}
+
+/// Strips matching enclosing backticks around shell/argument targets, keeping any trailing ` · ` suffix intact.
 pub fn strip_enclosing_backticks(text: &str) -> &str {
     let trimmed = text.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('`') && trimmed.ends_with('`') {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
+    if let Some(after_open) = trimmed.strip_prefix('`')
+        && let Some(closing) = after_open.rfind('`')
+    {
+        let suffix = &after_open[closing + 1..];
+        if suffix.is_empty() {
+            return &after_open[..closing];
+        }
+    }
+    trimmed
+}
+
+fn extract_backticked_target(text: &str) -> (String, String, bool) {
+    let trimmed = text.trim();
+    if let Some(after_open) = trimmed.strip_prefix('`')
+        && let Some(closing) = after_open.rfind('`')
+    {
+        let suffix = &after_open[closing + 1..];
+        if suffix.is_empty() || suffix.starts_with(" · ") {
+            return (after_open[..closing].to_string(), suffix.to_string(), true);
+        }
+    }
+    (trimmed.to_string(), String::new(), false)
+}
+
+fn make_sentence_parts(verb: String, raw_target: &str, command_tool: bool) -> ToolSentenceParts {
+    let (target, suffix, was_backticked) = extract_backticked_target(raw_target);
+    if target.trim().is_empty() {
+        return ToolSentenceParts {
+            verb,
+            target: String::new(),
+            suffix,
+            is_command: false,
+        };
+    }
+    ToolSentenceParts {
+        verb,
+        target,
+        suffix,
+        is_command: was_backticked || command_tool,
     }
 }
 
-/// Splits a BEAM-authored tool sentence into `(verb, target)`, stripping enclosing backticks around shell commands (`AgentToolCallCard.splitSentence`).
-pub fn split_sentence(sentence: &str) -> (String, String) {
+/// Splits a BEAM-authored tool sentence into verb, literal target, status suffix, and command flag (`AgentToolCallCard.splitSentenceParts`).
+pub fn split_sentence_parts(sentence: &str, tool_name: &str) -> ToolSentenceParts {
     let trimmed = sentence.trim();
     if trimmed.is_empty() {
-        return (String::new(), String::new());
+        return ToolSentenceParts {
+            verb: String::new(),
+            target: String::new(),
+            suffix: String::new(),
+            is_command: false,
+        };
     }
+    let command_tool = is_command_tool(tool_name);
 
     for &prefix in COMPOUND_CLAUSE_PREFIXES {
         if let Some(after_compound) = trimmed.strip_prefix(prefix) {
             for &inner in INNER_VERB_PREFIXES {
                 if let Some(raw_target) = after_compound.strip_prefix(inner) {
                     let verb = format!("{prefix}{}", inner.trim_end());
-                    let target = strip_enclosing_backticks(raw_target).to_string();
-                    return (verb, target);
+                    return make_sentence_parts(verb, raw_target, command_tool);
                 }
             }
-            return (
-                prefix.trim().to_string(),
-                strip_enclosing_backticks(after_compound).to_string(),
-            );
+            return make_sentence_parts(prefix.trim().to_string(), after_compound, command_tool);
         }
     }
 
     for &prefix in KNOWN_VERB_PREFIXES {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             if let Some(verb) = prefix.strip_suffix(' ') {
-                return (
-                    verb.to_string(),
-                    strip_enclosing_backticks(rest).to_string(),
-                );
+                return make_sentence_parts(verb.to_string(), rest, command_tool);
             }
-            return (prefix.to_string(), String::new());
+            return ToolSentenceParts {
+                verb: prefix.to_string(),
+                target: String::new(),
+                suffix: String::new(),
+                is_command: false,
+            };
         }
     }
 
     if let Some((verb, rest)) = trimmed.split_once(' ') {
-        return (
-            verb.to_string(),
-            strip_enclosing_backticks(rest).to_string(),
-        );
+        return make_sentence_parts(verb.to_string(), rest, command_tool);
     }
 
-    (trimmed.to_string(), String::new())
+    ToolSentenceParts {
+        verb: trimmed.to_string(),
+        target: String::new(),
+        suffix: String::new(),
+        is_command: false,
+    }
+}
+
+/// Splits a BEAM-authored tool sentence into `(verb, target)`, stripping enclosing backticks around shell commands (`AgentToolCallCard.splitSentence`).
+pub fn split_sentence(sentence: &str) -> (String, String) {
+    let parts = split_sentence_parts(sentence, "");
+    let target = if parts.suffix.is_empty() {
+        parts.target
+    } else {
+        format!("{}{}", parts.target, parts.suffix)
+    };
+    (parts.verb, target)
 }
 
 fn tool_sentence(header: &ToolCallHeader) -> String {
@@ -354,10 +423,12 @@ pub fn render_tool_card_in_rail(
         .css_classes(row_classes)
         .build();
 
+    let tool_name = checked_text(&parts.header.name);
     if let Some(source) = parts.source {
         let lead = build_step_lead(
             state,
             &sentence,
+            tool_name.as_ref(),
             inside_rail,
             false,
             parts.header.collapsed,
@@ -430,6 +501,7 @@ pub fn render_tool_card_in_rail(
         let lead = build_step_lead(
             state,
             &sentence,
+            tool_name.as_ref(),
             inside_rail,
             can_toggle,
             parts.header.collapsed,
@@ -636,9 +708,74 @@ fn map_approval_decision(decision: AgentApprovalDecision) -> Option<ApprovalDeci
     }
 }
 
+/// Renders a tool verb, its literal command inside the inline-code pill, and any trailing status suffix (`AgentInlineCodeCommandText`).
+pub fn build_command_sentence_row(
+    parts: &ToolSentenceParts,
+    verb_classes: &[&str],
+    state_class: &str,
+    ellipsize: gtk::pango::EllipsizeMode,
+    wrap_target: bool,
+) -> gtk::Box {
+    let pair = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .build();
+
+    let verb_lbl = gtk::Label::builder()
+        .label(&parts.verb)
+        .xalign(0.0)
+        .valign(gtk::Align::Center)
+        .single_line_mode(true)
+        .css_classes(verb_classes.iter().copied())
+        .build();
+    pair.append(&verb_lbl);
+
+    let target_lbl = gtk::Label::builder()
+        .label(&parts.target)
+        .xalign(0.0)
+        .valign(gtk::Align::Center)
+        .single_line_mode(!wrap_target)
+        .wrap(wrap_target)
+        .ellipsize(if wrap_target {
+            gtk::pango::EllipsizeMode::None
+        } else {
+            ellipsize
+        })
+        .css_classes([
+            "minga-text-body",
+            "monospace",
+            "minga-agent-tool-target",
+            "minga-agent-command-pill",
+            state_class,
+        ])
+        .build();
+    pair.append(&target_lbl);
+
+    let trimmed_suffix = parts.suffix.trim();
+    if !trimmed_suffix.is_empty() {
+        let suffix_lbl = gtk::Label::builder()
+            .label(trimmed_suffix)
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .single_line_mode(true)
+            .ellipsize(if trimmed_suffix == "…" {
+                gtk::pango::EllipsizeMode::None
+            } else {
+                gtk::pango::EllipsizeMode::End
+            })
+            .css_classes(verb_classes.iter().copied())
+            .build();
+        pair.append(&suffix_lbl);
+    }
+
+    pair
+}
+
 fn build_step_lead(
     state: SpineState,
     sentence: &str,
+    tool_name: &str,
     inside_rail: bool,
     show_chevron: bool,
     collapsed: bool,
@@ -668,7 +805,21 @@ fn build_step_lead(
         }
     };
 
-    if wrap_sentence {
+    let parts = split_sentence_parts(sentence, tool_name);
+    if parts.is_command && !parts.target.is_empty() {
+        let verb_classes = [
+            "minga-agent-tool-sentence",
+            "minga-agent-tool-verb",
+            state_class,
+        ];
+        text_box.append(&build_command_sentence_row(
+            &parts,
+            &verb_classes,
+            state_class,
+            gtk::pango::EllipsizeMode::Middle,
+            wrap_sentence,
+        ));
+    } else if wrap_sentence {
         let lbl = gtk::Label::builder()
             .label(sentence)
             .xalign(0.0)
@@ -678,7 +829,6 @@ fn build_step_lead(
             .build();
         text_box.append(&lbl);
     } else {
-        let (verb, target) = split_sentence(sentence);
         let pair = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::XS as i32)
@@ -686,7 +836,7 @@ fn build_step_lead(
             .build();
 
         let verb_lbl = gtk::Label::builder()
-            .label(&verb)
+            .label(&parts.verb)
             .xalign(0.0)
             .valign(gtk::Align::Center)
             .single_line_mode(true)
@@ -698,9 +848,9 @@ fn build_step_lead(
             .build();
         pair.append(&verb_lbl);
 
-        if !target.is_empty() {
+        if !parts.target.is_empty() {
             let target_lbl = gtk::Label::builder()
-                .label(&target)
+                .label(&parts.target)
                 .xalign(0.0)
                 .valign(gtk::Align::Center)
                 .single_line_mode(true)
@@ -1040,6 +1190,56 @@ mod tests {
             split_sentence("Asked you a question"),
             ("Asked you a question".to_string(), String::new())
         );
+    }
+
+    #[test]
+    fn split_sentence_parts_handles_commands_and_empty_pills() {
+        assert_eq!(
+            split_sentence_parts("Running `git status --short`", "shell"),
+            ToolSentenceParts {
+                verb: "Running".to_string(),
+                target: "git status --short".to_string(),
+                suffix: String::new(),
+                is_command: true,
+            }
+        );
+        assert_eq!(
+            split_sentence_parts(
+                "Running `echo `date` | grep \"*a* _b_\" && ls`",
+                "run_command"
+            ),
+            ToolSentenceParts {
+                verb: "Running".to_string(),
+                target: "echo `date` | grep \"*a* _b_\" && ls".to_string(),
+                suffix: String::new(),
+                is_command: true,
+            }
+        );
+        assert_eq!(
+            split_sentence_parts("Ran `mix test` · 1 failure", "shell"),
+            ToolSentenceParts {
+                verb: "Ran".to_string(),
+                target: "mix test".to_string(),
+                suffix: " · 1 failure".to_string(),
+                is_command: true,
+            }
+        );
+        let fallback_cmd = split_sentence_parts("Running git status --short", "shell");
+        assert!(fallback_cmd.is_command);
+        assert_eq!(fallback_cmd.target, "git status --short");
+
+        for empty in ["Working…", "Running", "Running ``", "Running `   `"] {
+            let parts = split_sentence_parts(empty, "shell");
+            assert!(!parts.is_command, "must not mark {empty:?} as command");
+            assert!(
+                parts.target.is_empty(),
+                "must have empty target for {empty:?}"
+            );
+        }
+
+        let read_parts = split_sentence_parts("Reading lib/foo.ex", "read_file");
+        assert!(!read_parts.is_command);
+        assert_eq!(read_parts.target, "lib/foo.ex");
     }
 
     #[test]

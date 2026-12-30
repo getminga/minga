@@ -809,4 +809,124 @@ extension PreviewRegistry {
         ])
         return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
     }
+
+    // MARK: - AgentChatRunningCommands (AstroDark / Frappe / Latte)
+
+    private static func makePreviewStopTarget() -> AgentStopTarget {
+        AgentStopTarget(sessionID: "preview", requestID: "req-1", keyHint: "esc")
+    }
+
+    static func agentChatRunningCommandsPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)]
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .executingTool,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            stopTarget: makePreviewStopTarget()
+        )
+        let startedMs = UInt64(Date().addingTimeInterval(-12).timeIntervalSince1970 * 1_000)
+        let longCmd = #"rg -n "foo|bar" lib/ && echo `date` | sed 's/a/*b*/g' | head -n 5"#
+        state.seed(messages: [
+            .user(id: 1, text: "Check formatting, tests, and git status."),
+            .toolCall(
+                id: 2, name: "read_file", summary: "lib/minga_editor/editor.ex", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok",
+                previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Read lib/minga_editor/editor.ex", state: 6)
+            ),
+            .toolCall(
+                id: 3, name: "shell", summary: "mix format --check-formatted", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 420, result: "ok",
+                previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Ran `mix format --check-formatted`", state: 6)
+            ),
+            .toolCall(
+                id: 4, name: "shell", summary: "mix test", status: 2, isError: true,
+                collapsed: true, autoApprovedScope: 1, durationMs: 1_240, result: "1 failure",
+                previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Ran `mix test` · 1 failure", state: 5)
+            ),
+            .toolCall(
+                id: 5, name: "shell", summary: longCmd, status: 1, isError: false,
+                collapsed: false, autoApprovedScope: 1, durationMs: 310, result: "",
+                previewKind: 0, previewLines: ["$ \(longCmd)"],
+                step: Wire.ToolStep(text: "Ran `\(longCmd)`", state: 6)
+            ),
+            .assistant(id: 6, text: "One test failed. Checking the working tree before patching."),
+            .user(id: 7, text: "Show git status."),
+            .toolCall(
+                id: 8, name: "shell", summary: "git status --short", status: 0, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "",
+                previewKind: 0, previewLines: ["$ git status --short"],
+                step: Wire.ToolStep(text: "Running `git status --short`", state: 1, startedAtUnixMs: startedMs, stopKey: "esc")
+            ),
+        ])
+        return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
+    }
+
+    static func agentChatRunningCommandsNarrowPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)]
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .executingTool,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            stopTarget: makePreviewStopTarget()
+        )
+        let startedMs = UInt64(Date().addingTimeInterval(-12).timeIntervalSince1970 * 1_000)
+        let longCmd = #"rg -n "foo|bar" lib/ && echo `date` | sed 's/a/*b*/g' | head -n 5"#
+        state.seed(messages: [
+            .user(id: 1, text: "Search for matches."),
+            .toolCall(
+                id: 2, name: "shell", summary: longCmd, status: 0, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "",
+                previewKind: 0, previewLines: ["$ \(longCmd)"],
+                step: Wire.ToolStep(text: "Running `\(longCmd)`", state: 1, startedAtUnixMs: startedMs, stopKey: "esc")
+            ),
+        ])
+        return productionAgentChatView(state: state, width: 380, height: 360, themeSlots: themeSlots)
+    }
+
+    static func agentChatWorkingPlaceholderPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)]
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .thinking,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            stopTarget: makePreviewStopTarget()
+        )
+        state.seed(messages: [
+            .user(id: 1, text: "Inspect why the build is slow."),
+        ])
+        return productionAgentChatView(state: state, width: 760, height: 360, themeSlots: themeSlots)
+    }
 }
