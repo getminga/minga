@@ -1898,6 +1898,11 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.config_eval_error(loader) == nil
       assert Loader.after_error(loader) == nil
 
+      assert Loader.load_error(loader) =~
+               ~s(Config semantic UI declaration rejected: {:duplicate_agent_ui_id, "bad", :same_batch})
+
+      assert {_generation, :verified} = Loader.command_generation(loader)
+
       generation = start_config_publication_generation(loader)
       assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
       initial = EditorCase.editor_state(%{editor: editor})
@@ -1976,6 +1981,7 @@ defmodule Minga.Config.LoaderTest do
             File.write!(config_path, bad_batch)
             assert {:error, error} = Loader.reload(loader)
             assert error =~ "{:invalid_payload, :dashboard_section}"
+            assert {_generation, :verified} = Loader.command_generation(loader)
 
           :mixed_error ->
             File.write!(config_path, """
@@ -1991,6 +1997,7 @@ defmodule Minga.Config.LoaderTest do
 
             assert {:error, error} = Loader.reload(loader)
             assert error =~ "{:invalid_payload, :dashboard_section}"
+            assert {_generation, :verified} = Loader.command_generation(loader)
 
           :raised_error ->
             File.write!(config_path, """
@@ -2006,6 +2013,8 @@ defmodule Minga.Config.LoaderTest do
 
             assert {:error, error} = Loader.reload(loader)
             assert error =~ "invalid config"
+            assert error =~ "{:invalid_payload, :dashboard_section}"
+            assert {_generation, :partial} = Loader.command_generation(loader)
         end
 
         state_after_reload = EditorCase.editor_state(%{editor: editor})

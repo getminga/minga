@@ -138,6 +138,7 @@ defmodule Minga.Config.Loader do
            after_error: String.t() | nil,
            agent_model_stage: config_source() | nil,
            semantic_ui: semantic_ui_batch() | nil,
+           semantic_ui_error: String.t() | nil,
            lsp_settings: %{atom() => map()},
            pending_installs: [atom()]
          }
@@ -229,7 +230,7 @@ defmodule Minga.Config.Loader do
             startup_reservations(report.pending_installs, startup_pending?)
           )
 
-        :ets.insert(table, {:commands, make_ref(), settled_status(reload_result(report))})
+        :ets.insert(table, {:commands, make_ref(), settled_status(report)})
 
         %{
           inputs: inputs,
@@ -331,8 +332,16 @@ defmodule Minga.Config.Loader do
   @spec record_config_publication_failure(load_report(), String.t() | nil) :: load_report()
   defp record_config_publication_failure(report, nil), do: report
 
-  defp record_config_publication_failure(report, error),
-    do: record_load_failure(%{report | semantic_ui: nil}, error)
+  defp record_config_publication_failure(report, error) do
+    report_semantic_ui_error(%{report | semantic_ui: nil}, error)
+  end
+
+  @spec report_semantic_ui_error(load_report(), String.t() | nil) :: load_report()
+  defp report_semantic_ui_error(report, nil), do: report
+
+  defp report_semantic_ui_error(report, error) do
+    %{report | semantic_ui_error: merge_error_messages([report.semantic_ui_error, error])}
+  end
 
   @spec record_load_failure(load_report(), String.t() | nil) :: load_report()
   defp record_load_failure(report, nil), do: report
@@ -407,7 +416,7 @@ defmodule Minga.Config.Loader do
   @spec load_error() :: String.t() | nil
   @spec load_error(GenServer.server()) :: String.t() | nil
   def load_error, do: load_error(__MODULE__)
-  def load_error(server), do: Agent.get(server, & &1.report.load_error)
+  def load_error(server), do: Agent.get(server, &reported_load_error(&1.report))
 
   @doc """
   Returns why the global config file did not evaluate in the loaded config, or `nil` when it evaluated (or does not exist).
@@ -690,14 +699,16 @@ defmodule Minga.Config.Loader do
     end)
   end
 
-  @spec settled_status(reload_result()) :: :verified | :partial
-  defp settled_status(:ok), do: :verified
-  defp settled_status({:error, _reason}), do: :partial
+  # Semantic UI rejection governs the panel batch. Command Help can still use the settled command registry.
+  @spec settled_status(load_report()) :: :verified | :partial
+  defp settled_status(report) do
+    if load_errors(report, report.load_error) == [], do: :verified, else: :partial
+  end
 
   @spec finish_generation(GenServer.server(), reload_outcome(), command_generation()) ::
           :verified | :partial
-  defp finish_generation(_server, {:evaluated, result, _failure, _project_message}, _previous),
-    do: settled_status(result)
+  defp finish_generation(server, {:evaluated, _result, _failure, _project_message}, _previous),
+    do: Agent.get(server, &settled_status(&1.report))
 
   defp finish_generation(server, {:rejected, _message}, previous) do
     case :ets.lookup(generation_table(server), :commands) do
@@ -1114,7 +1125,7 @@ defmodule Minga.Config.Loader do
   @spec reject_reload(GenServer.server(), String.t()) :: reload_outcome()
   defp reject_reload(server, message) do
     Agent.update(server, fn %{report: report} = state ->
-      %{state | report: %{report | load_error: message}}
+      %{state | report: %{report | load_error: message, semantic_ui_error: nil}}
     end)
 
     {:rejected, message}
@@ -1204,7 +1215,7 @@ defmodule Minga.Config.Loader do
             new_report.semantic_ui
           end
 
-        new_report = record_load_failure(%{new_report | semantic_ui: batch}, config_error)
+        new_report = report_semantic_ui_error(%{new_report | semantic_ui: batch}, config_error)
         Agent.update(server, &%{&1 | report: new_report, inputs: inputs})
 
         {:evaluated, reload_result(new_report), new_report.config_eval_failure,
@@ -1219,19 +1230,25 @@ defmodule Minga.Config.Loader do
 
   @spec reload_result(load_report()) :: :ok | {:error, String.t()}
   defp reload_result(report) do
-    errors =
-      [
-        report.load_error,
-        report.project_config_error,
-        report.gui_settings_error,
-        report.after_error
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    case report.modules_errors ++ errors do
+    case load_errors(report, reported_load_error(report)) do
       [] -> :ok
       messages -> {:error, Enum.join(messages, "; ")}
     end
+  end
+
+  @spec reported_load_error(load_report()) :: String.t() | nil
+  defp reported_load_error(report),
+    do: merge_error_messages([report.load_error, report.semantic_ui_error])
+
+  @spec load_errors(load_report(), String.t() | nil) :: [String.t()]
+  defp load_errors(report, load_error) do
+    errors =
+      Enum.reject(
+        [load_error, report.project_config_error, report.gui_settings_error, report.after_error],
+        &is_nil/1
+      )
+
+    report.modules_errors ++ errors
   end
 
   @spec publish_semantic_ui(Publication.t() | nil, semantic_ui_batch() | nil) ::
@@ -1396,8 +1413,7 @@ defmodule Minga.Config.Loader do
               load_error,
               project_part_error(project_mcp),
               plugin_error,
-              start_all_error,
-              semantic_ui_error
+              start_all_error
             ],
             &is_nil/1
           )
@@ -1411,7 +1427,8 @@ defmodule Minga.Config.Loader do
           load_error: merge_error_messages(load_errors),
           failures:
             Enum.reject(
-              load_errors ++ [project_config_error, gui_settings_error, after_error],
+              load_errors ++
+                [semantic_ui_error, project_config_error, gui_settings_error, after_error],
               &is_nil/1
             ),
           config_eval_failure: config_eval_failure,
@@ -1434,6 +1451,7 @@ defmodule Minga.Config.Loader do
           after_error: after_error,
           agent_model_stage: Process.get(:minga_config_agent_model_stage),
           semantic_ui: semantic_ui,
+          semantic_ui_error: semantic_ui_error,
           lsp_settings: lsp_settings,
           pending_installs: pending_installs
         }
@@ -1472,6 +1490,7 @@ defmodule Minga.Config.Loader do
       after_error: nil,
       agent_model_stage: nil,
       semantic_ui: %{declarations: %{}, commands: %{}},
+      semantic_ui_error: nil,
       lsp_settings: %{},
       pending_installs: []
     }
