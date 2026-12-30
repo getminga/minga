@@ -5,6 +5,7 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/prune_worktrees [--dry-run | --yes] [--stale-days [N] | --artifacts [N] | --integrated [N]] [--quiet]
 Usage: scripts/prune_worktrees [--dry-run | --yes] --merged-worktree PATH --pr NUMBER --expected-head OID
+                               [--expected-registration MARKER_DEV:MARKER_INO:BACKLINK_DEV:BACKLINK_INO]
 
 Removes finished worktrees. Without --yes it prints a dry run and changes nothing.
 
@@ -33,6 +34,9 @@ Options:
   --pr NUMBER       Exact getminga/minga PR that merged into main (with --merged-worktree only).
   --expected-head OID
                     Full checked-out commit ID, which must equal the PR head (not the merge commit).
+  --expected-registration MARKER_DEV:MARKER_INO:BACKLINK_DEV:BACKLINK_INO
+                    Match pinned device and inode pairs for .git and its registration's gitdir
+                    backlink. With --merged-worktree only. Keep both files pinned until it exits.
 USAGE
 }
 
@@ -45,13 +49,14 @@ action_count=0
 merged_tree=
 pr_number=
 expected_head=
+expected_registration=
 helper="$(cd "$(dirname "$0")" && pwd -P)/prune_worktree_outputs.py"
 while [[ $# -gt 0 ]]; do
   case $1 in
     --dry-run) dry_run=1; action_count=$((action_count + 1)) ;;
     --yes) dry_run=0; action_count=$((action_count + 1)) ;;
     --quiet) quiet=1 ;;
-    --merged-worktree|--pr|--expected-head)
+    --merged-worktree|--pr|--expected-head|--expected-registration)
       if [[ $# -lt 2 || -z $2 || $2 == -* ]]; then
         echo "$1 requires a value." >&2
         exit 64
@@ -69,6 +74,10 @@ while [[ $# -gt 0 ]]; do
         --expected-head)
           if [[ -n $expected_head ]]; then echo "Specify --expected-head only once." >&2; exit 64; fi
           expected_head=$2
+          ;;
+        --expected-registration)
+          if [[ -n $expected_registration ]]; then echo "Specify --expected-registration only once." >&2; exit 64; fi
+          expected_registration=$2
           ;;
       esac
       shift
@@ -112,9 +121,9 @@ if [[ $mode == merged-worktree ]]; then
     echo "verification-failed: --merged-worktree requires Python 3."
     exit 1
   fi
-  PYTHONDONTWRITEBYTECODE=1 exec python3 "$helper" merged-worktree "$merged_tree" "$pr_number" "$expected_head" "$dry_run"
-elif [[ -n $pr_number || -n $expected_head ]]; then
-  echo "--pr and --expected-head require --merged-worktree." >&2
+  PYTHONDONTWRITEBYTECODE=1 exec python3 "$helper" merged-worktree "$merged_tree" "$pr_number" "$expected_head" "$expected_registration" "$dry_run"
+elif [[ -n $pr_number || -n $expected_head || -n $expected_registration ]]; then
+  echo "--pr, --expected-head and --expected-registration require --merged-worktree." >&2
   exit 64
 fi
 

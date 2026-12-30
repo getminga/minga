@@ -99,6 +99,75 @@ exec {real_git} "$@"
         (folder / "object").write_text("build\n")
         return folder / "object"
 
+    def pin_registration(self, name):
+        marker = self.tree / ".git"
+        backlink = Path(self.git(self.tree, "rev-parse", "--absolute-git-dir")) / "gitdir"
+        parts = []
+        for source in (marker, backlink):
+            pin = self.root / f"{name}-{source.name}"
+            os.link(source, pin)
+            info = pin.stat()
+            parts.extend((str(info.st_dev), str(info.st_ino)))
+        return ":".join(parts)
+
+    def test_expected_registration_retires_only_the_pinned_checkout(self):
+        registration = self.pin_registration("original")
+        for index in range(4):
+            parts = registration.split(":")
+            parts[index] = str(int(parts[index]) + 1)
+            with self.subTest(field=index):
+                self.assertIn("registration differs",
+                              self.retire("kept", "--expected-registration", ":".join(parts), "--yes"))
+                self.assertTrue(self.build.is_file())
+        flags = ("--expected-registration", registration)
+        self.retire("would-remove", *flags)
+        self.retire("removed", *flags, "--yes")
+        self.env["PR_RESPONSE"] = "unavailable"
+        self.retire("already-absent", *flags, "--yes")
+
+    def test_expected_registration_keeps_same_path_branch_and_head_replacement(self):
+        original = self.pin_registration("original")
+        self.git(self.main, "worktree", "remove", "--", self.tree)
+        self.git(self.main, "worktree", "add", "--", self.tree, "target")
+        self.output(self.tree)
+        self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(self.git(self.tree, "branch", "--show-current"), "target")
+        self.assertIn("registration differs",
+                      self.retire("kept", "--expected-registration", original, "--yes"))
+        self.assertTrue(self.build.is_file())
+
+    def test_expected_registration_keeps_replacement_during_final_scan(self):
+        checked_status = shlex.quote(str(self.root / "checked-status"))
+        real_git = shlex.quote(shutil.which("git"))
+        self.executable("git", f"""#!/bin/sh
+set -eu
+case " $* " in
+  *' status --porcelain=v1 '*)
+    {real_git} "$@"
+    touch {checked_status}
+    exit ;;
+  *' ls-files -z --others --ignored --exclude-standard '*)
+    if [ -f {checked_status} ]; then
+      rm {checked_status}
+      {real_git} "$@"
+      {real_git} worktree remove -- "$TARGET"
+      {real_git} worktree add -- "$TARGET" target >&2
+      mkdir -p "$TARGET/rust/target"
+      printf 'replacement\\n' > "$TARGET/rust/target/object"
+      exit
+    fi ;;
+esac
+exec {real_git} "$@"
+""")
+        for mode, action in (("preview", "--dry-run"), ("apply", "--yes")):
+            with self.subTest(mode=mode):
+                original = self.pin_registration(mode)
+                self.assertIn("registration differs",
+                              self.retire("kept", "--expected-registration", original, action))
+                self.assertEqual(self.build.read_text(), "replacement\n")
+                self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), self.head)
+                self.assertEqual(self.git(self.tree, "branch", "--show-current"), "target")
+
     def test_squash_merge_retires_only_exact_checkout_and_keeps_refs(self):
         sibling = self.base / "sibling"
         self.git(self.main, "worktree", "add", "-qb", "sibling", sibling, self.head)
@@ -593,7 +662,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             (*valid, "--pr", "7"), (*valid, "--expected-head", self.head),
             (*valid, "--merged-worktree", self.tree), (*valid, "--dry-run"),
             (*valid, "--stale-days"), ("--artifacts", "0", *valid), (*valid, "--integrated", "0"),
+            ("--expected-registration", "0:1:0:1"),
+            ("--artifacts", "0", "--expected-registration", "0:1:0:1"),
+            (*valid, "--expected-registration", "0:1:0:1", "--expected-registration", "0:2:0:2"),
         ]
+        cases += [(*valid, "--expected-registration", value) for value in (
+            "", "0:1:0", "0:1:0:1:0", "0:0:0:1", "0:1:0:00", "0:1:-1:1", "0:1:+1:1",
+            "0:1: 0:1", "0:1:0:١", "0:1:0:1\n")]
         for args in cases:
             with self.subTest(args=args):
                 result = self.invoke("--yes", *args)

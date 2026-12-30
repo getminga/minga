@@ -105,8 +105,8 @@ esac
         Path(self.env["SPACE_READINGS"]).write_text("".join(f"{reading}\n" for reading in readings))
         Path(self.env["SPACE_CALLS"]).unlink(missing_ok=True)
 
-    def run_create(self, *, cwd=None, succeeds=True):
-        result = subprocess.run([self.create, "topic"], cwd=cwd or self.main, env=self.env,
+    def run_create(self, *args, cwd=None, succeeds=True):
+        result = subprocess.run([self.create, *(args or ("topic",))], cwd=cwd or self.main, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
         self.assertEqual(result.returncode == 0, succeeds, result.stdout)
         return result.stdout
@@ -148,6 +148,51 @@ esac
         report = self.run_create()
         self.assertFalse(merged.exists(), report)
         self.assertTrue((self.target / "rust/Cargo.lock").is_file())
+
+    def test_claim_locks_each_new_checkout_during_creation_and_skips_automatic_retirement(self):
+        merged = self.merged_tree()
+        self.git(self.main, "branch", "local-topic")
+        self.git(self.main, "push", "origin", "HEAD:refs/heads/remote-topic")
+        observed_lock = self.root / "lock-at-checkout"
+        self.env["LOCK_AT_CHECKOUT"] = str(observed_lock)
+        hook = self.main / ".git/hooks/post-checkout"
+        hook.write_text('#!/bin/sh\ncat "$(git rev-parse --absolute-git-dir)/locked" > "$LOCK_AT_CHECKOUT"\n')
+        hook.chmod(0o755)
+        nonce = "a0123456789abcdef0123456789abcde"
+        reason = f"minga-managed:{nonce}"
+
+        for branch in ("topic", "local-topic", "remote-topic"):
+            with self.subTest(branch=branch):
+                observed_lock.unlink(missing_ok=True)
+                self.spaces(PRESSURE)
+                base = ("main",) if branch == "topic" else ()
+                self.run_create("--claim", nonce, branch, *base)
+                self.assertEqual(observed_lock.read_text().strip(), reason)
+                self.assertIn(f"locked {reason}", self.git(self.main, "worktree", "list", "--porcelain"))
+                self.assertEqual(self.git(self.siblings / branch, "branch", "--show-current"), branch)
+        self.assertEqual((merged / "rust/target/object").read_text(), "old artifact")
+        self.assertFalse(Path(self.env["GH_CALLS"]).exists())
+
+    def test_claim_refuses_existing_matching_checkout_without_locking_it(self):
+        self.git(self.main, "worktree", "add", "-b", "topic", str(self.target))
+        self.assertIn("Cannot claim an existing worktree path",
+                      self.run_create("--claim", "0" * 32, "topic", succeeds=False))
+        self.assertNotIn("\nlocked", self.git(self.main, "worktree", "list", "--porcelain"))
+        self.assertFalse(Path(self.env["SPACE_CALLS"]).exists())
+
+    def test_claim_requires_a_lowercase_hex_nonce_before_checkout(self):
+        for nonce in ("", "ab" * 15, "A" * 32, "g" * 32, "0" * 33):
+            with self.subTest(nonce=nonce):
+                self.assertIn("32 lowercase hexadecimal digits",
+                              self.run_create("--claim", nonce, "topic", succeeds=False))
+                self.assert_unregistered()
+
+    def test_option_looking_base_ref_does_not_create_a_branch_or_checkout(self):
+        for options in ((), ("--claim", "0" * 32)):
+            with self.subTest(options=options):
+                self.spaces(PRESSURE)
+                self.run_create(*options, "topic", "--force", succeeds=False)
+                self.assert_unregistered()
 
     def test_refuses_before_branch_registration_on_unreadable_or_insufficient_space(self):
         for initial, message in (("error", "Cannot measure"), ("unknown", "Cannot measure"),
