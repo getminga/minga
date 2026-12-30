@@ -1,11 +1,8 @@
 //! `gui_which_key` (0x72, framing `custom`).
 //!
 //! The which-key panel (docs/GUI_PROTOCOL.md, 0x72): `visible(u8)`, and when it is 1, `path(string16)`, `crumb_count(u8)` crumbs of `key(string8) + label(string16) + path(string16)`, the open group's `count(string16) + count_tone(u8)`, `hint_count(u8)` hints of `key(string8) + label(string16)`, and `entry_count(u16)` entries of `kind(u8) + key(string8) + codepoint(u32) + modifiers(u8) + label(string16) + section(string16) + count(string16) + count_tone(u8) + platform_key(string8)`. `visible` is a tag, so the command decodes to `GuiWhichKey::Hidden` or `GuiWhichKey::Visible`.
-//!
-//! Its `command_fields` entry is marked `prefix = true` and describes `visible`, which `generated::decode::decode_gui_which_key_prefix` reads.
 
 use crate::codec::{Cursor, ErrorKind};
-use crate::generated::decode::decode_gui_which_key_prefix;
 use crate::hand::skip;
 
 /// One decoded `gui_which_key` command.
@@ -99,11 +96,11 @@ pub struct Entry {
 /// Decodes the body of one `gui_which_key` command. `cursor` starts after the opcode and its bytes run to the end of the packet; the decoder leaves `cursor.pos` where the command ends.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiWhichKey, ErrorKind> {
     let start = cursor.pos;
-    let prefix = match decode_gui_which_key_prefix(cursor) {
+    let visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match prefix.visible {
+    match visible {
         0 => return Ok(GuiWhichKey::Hidden),
         1 => {}
         _ => {

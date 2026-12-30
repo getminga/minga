@@ -684,7 +684,7 @@ bool minga_authorship_unit_label(const MingaAuthorship *authorship, uint64_t uni
  * BEAM's bytes, unchecked. A header accessor returns false while its surface is hidden.
  */
 
-/** The open which-key panel. From `gui_which_key_panel` (0xB8) when held, otherwise `gui_which_key` (0x72). */
+/** The open which-key panel from `gui_which_key_panel` (0xB8). */
 typedef struct MingaWhichKey {
     MingaBytes path;
     MingaBytes count;
@@ -705,7 +705,7 @@ typedef struct MingaWhichKeyHint {
     MingaBytes label;
 } MingaWhichKeyHint;
 
-/** One which-key row. `icon` is empty when only `gui_which_key` was sent. */
+/** One which-key row. `icon` is the BEAM-authored semantic icon name, or empty. */
 typedef struct MingaWhichKeyEntry {
     uint8_t kind;
     MingaBytes key;

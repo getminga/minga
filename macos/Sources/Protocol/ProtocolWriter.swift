@@ -430,8 +430,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return firstOversizedString(in: [sessionID, requestID, toolCallID], limit: Int(UInt16.max))
         case .actMenuFilterText(_, let text):
             return oversizedString(text, limit: Int(UInt32.max) - 15)
-        case .onboardingToggleAiPlugin(let pluginID, _):
-            return oversizedString(pluginID, limit: Int(UInt8.max))
         case .onboardingApiKeySave(let providerID, let apiKey):
             return oversizedString(providerID, limit: Int(UInt8.max))
                 ?? oversizedString(apiKey, limit: Int(UInt16.max))
@@ -449,9 +447,8 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .applicationQuitRequest, .applicationQuitDecision, .mouse, .editorText, .textPresentationState, .scrollBatch,
              .pickerItemActivate, .tasksDrawerKey,
              .actMenuAction, .actMenuKey, .reviewRibbonAct, .actMenuTarget(.picker), .actMenuTarget(.fold),
-             .onboardingSetAppleIntelligence, .onboardingOAuthStart, .onboardingOAuthCancel, .onboardingOAuthSignOut,
-             .onboardingGatewayToggle, .onboardingGatewayVerify, .onboardingGatewayDiscardDraft, .onboardingAiInputFocus,
-             .onboardingRetryFailed, .onboardingOpenHome,
+             .onboardingOAuthStart, .onboardingOAuthCancel, .onboardingOAuthSignOut,
+             .onboardingGatewayVerify, .onboardingGatewayDiscardDraft, .onboardingAiInputFocus,
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,
@@ -476,16 +473,22 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if ["composer_submit", "composer_insert_newline", "pick_model", "review"].contains(actionID), rowID != 0 {
                 return .invalidPayload("Known Home unit surface actions must carry row id 0")
             }
+            if actionID == "activate_item" {
+                return .invalidPayload("Home activate_item requires an item ID payload")
+            }
         case .newProjectModal:
             if ["submit", "cancel"].contains(actionID), rowID != 0 {
                 return .invalidPayload("Known New project modal surface actions must carry row id 0")
             }
         case .onboarding:
-            if ["next", "back", "finish", "skip", "cancel", "copy_config_preview", "remote_host_add"].contains(actionID), rowID != 0 {
+            if ["next", "back", "finish", "skip", "cancel", "copy_config_preview", "remote_host_add", "retry_failed", "open_home"].contains(actionID), rowID != 0 {
                 return .invalidPayload("Known onboarding unit surface actions must carry row id 0")
             }
-            if ["set_editing_model", "custom_font_focus", "set_font_ligatures", "remote_host_focus"].contains(actionID), rowID > 1 {
+            if ["set_editing_model", "custom_font_focus", "set_font_ligatures", "remote_host_focus", "adjust_font_size", "set_apple_intelligence", "set_gateway_expanded"].contains(actionID), rowID > 1 {
                 return .invalidPayload("Onboarding boolean/model surface actions require row id 0 or 1")
+            }
+            if actionID == "set_ai_plugin_selected" {
+                return .invalidPayload("Onboarding set_ai_plugin_selected requires a catalog ID payload")
             }
             if actionID == "set_mcp_server", rowID > 2 {
                 return .invalidPayload("Onboarding set_mcp_server requires row id in 0..2")
@@ -509,6 +512,14 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if actionID == "composer_change", rowID != 0 || auxID != 0 {
                 return .invalidPayload("Home composer_change must carry row id 0 and aux id 0")
             }
+            if actionID == "activate_item" {
+                let byteCount = payload.utf8.count
+                let hasItemID = (payload.hasPrefix("action-") && byteCount > 7)
+                    || (payload.hasPrefix("task-") && byteCount > 5)
+                if rowID != 0 || auxID != 0 || byteCount > Int(UInt8.max) || !hasItemID {
+                    return .invalidPayload("Home activate_item requires an action or conversation ID of at most 255 bytes")
+                }
+            }
         case .newProjectModal:
             if actionID == "change", rowID != 0 || auxID != 0 {
                 return .invalidPayload("New project modal change must carry row id 0 and aux id 0")
@@ -516,6 +527,12 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
         case .onboarding:
             if actionID == "select_step", rowID != 0 || auxID != 0 || payload.isEmpty || payload.utf8.count > Int(UInt8.max) {
                 return .invalidPayload("Onboarding select_step requires row id 0, aux id 0, and a 1..255 byte payload")
+            }
+            if actionID == "set_ai_plugin_selected", rowID > 1 || auxID != 0 || payload.isEmpty || payload.utf8.count > Int(UInt8.max) {
+                return .invalidPayload("Onboarding set_ai_plugin_selected requires row id 0 or 1, aux id 0, and a 1..255 byte catalog ID")
+            }
+            if ["adjust_font_size", "set_apple_intelligence", "set_gateway_expanded", "retry_failed", "open_home"].contains(actionID) {
+                return .invalidPayload("This onboarding action does not carry a payload")
             }
             if ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts", "toggle_mcp_harness", "remote_host_change", "remote_host_remove"].contains(actionID), rowID != 0 || auxID != 0 {
                 return .invalidPayload("Onboarding payload surface actions must carry row id 0 and aux id 0")

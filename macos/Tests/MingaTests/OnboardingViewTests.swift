@@ -65,13 +65,13 @@ struct OnboardingViewTests {
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontFocus(true)) == .surfaceAction(surface: surface, offer: offer, actionID: "custom_font_focus", rowID: 1))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontChange("Input Mono")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "custom_font_change", rowID: 0, auxID: 0, payload: "Input Mono"))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontSize(14)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_font_size", rowID: 14))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0x01)) == .fontSizeAdjust(direction: 0x01))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0x00)) == .fontSizeAdjust(direction: 0x00))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(1)) == .surfaceAction(surface: surface, offer: offer, actionID: "adjust_font_size", rowID: 1))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0)) == .surfaceAction(surface: surface, offer: offer, actionID: "adjust_font_size", rowID: 0))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontLigatures(false)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_font_ligatures", rowID: 0))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.copyConfigPreview) == .surfaceAction(surface: surface, offer: offer, actionID: "copy_config_preview", rowID: 0))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAvailableFonts("Menlo\nMonaco")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: "Menlo\nMonaco"))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.retryFailed) == .onboardingRetryFailed)
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.openHome) == .onboardingOpenHome)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.retryFailed) == .surfaceAction(surface: surface, offer: offer, actionID: "retry_failed", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.openHome) == .surfaceAction(surface: surface, offer: offer, actionID: "open_home", rowID: 0))
     }
 
     @Test("OnboardingKeyboardController includes Retry and Open Home in focus loop and locks while running")
@@ -525,14 +525,16 @@ struct OnboardingViewTests {
 
     @Test("FrontendActionComposition maps every Step 3 OnboardingView.Action to its OutboundAction")
     func stepThreeActionComposition() {
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.toggleAiPlugin(pluginID: "claude_bridge", selected: true)) == .onboardingToggleAiPlugin(pluginID: "claude_bridge", selected: true))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAppleIntelligence(true)) == .onboardingSetAppleIntelligence(selected: true))
+        let surface: Wire.SurfaceID = .singleton(.onboarding)
+        let offer = Wire.SurfaceID.singletonOffer
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.toggleAiPlugin(pluginID: "claude_bridge", selected: true)) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_ai_plugin_selected", rowID: 1, auxID: 0, payload: "claude_bridge"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAppleIntelligence(true)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_apple_intelligence", rowID: 1))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.oauthStart) == .onboardingOAuthStart)
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.oauthCancel) == .onboardingOAuthCancel)
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.oauthSignOut) == .onboardingOAuthSignOut)
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.apiKeySave(providerID: "anthropic", apiKey: "secret")) == .onboardingApiKeySave(providerID: "anthropic", apiKey: "secret"))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.apiKeyDelete(providerID: "anthropic")) == .onboardingApiKeyDelete(providerID: "anthropic"))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayToggle(expanded: true)) == .onboardingGatewayToggle(expanded: true))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayToggle(expanded: true)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_gateway_expanded", rowID: 1))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.setName("acme"))) == .onboardingGatewayUpdate(.setName("acme")))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.setBaseURL("https://acme.internal/v1"))) == .onboardingGatewayUpdate(.setBaseURL("https://acme.internal/v1")))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.setToken("tok"))) == .onboardingGatewayUpdate(.setToken("tok")))

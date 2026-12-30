@@ -24,6 +24,16 @@ pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[];
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 pub(crate) const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
+    // Neither client can send these dedicated onboarding actions after #6453.
+    // Remove these entries along with the fixtures and schema slots in #6454.
+    "gui_action.onboarding_toggle_ai_plugin.add",
+    "gui_action.onboarding_toggle_ai_plugin.remove",
+    "gui_action.onboarding_set_apple_intelligence.off",
+    "gui_action.onboarding_set_apple_intelligence.on",
+    "gui_action.onboarding_gateway_toggle.collapse",
+    "gui_action.onboarding_gateway_toggle.expand",
+    "gui_action.onboarding_retry_failed.empty",
+    "gui_action.onboarding_open_home.empty",
     // END NOT_ENCODED_YET
 ];
 

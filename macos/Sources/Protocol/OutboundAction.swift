@@ -203,20 +203,15 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case textCommit(String, origin: TextCommitOrigin)
     case log(level: UInt8, message: String)
     case emptyStateActivate(id: String)
-    case onboardingToggleAiPlugin(pluginID: String, selected: Bool)
-    case onboardingSetAppleIntelligence(selected: Bool)
     case onboardingOAuthStart
     case onboardingOAuthCancel
     case onboardingOAuthSignOut
     case onboardingApiKeySave(providerID: String, apiKey: String)
     case onboardingApiKeyDelete(providerID: String)
-    case onboardingGatewayToggle(expanded: Bool)
     case onboardingGatewayUpdate(OnboardingGatewayUpdate)
     case onboardingGatewayVerify
     case onboardingGatewayDiscardDraft
     case onboardingAiInputFocus(focused: Bool)
-    case onboardingRetryFailed
-    case onboardingOpenHome
     /// A pointer interaction with the committed row and its approval offer, if any.
     case tasksDrawerAction(rowID: String, action: String, offer: UInt64, targetVisible: Bool = false)
     /// A raw key in the committed Tasks drawer. The BEAM resolves the binding.

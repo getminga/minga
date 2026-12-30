@@ -1010,8 +1010,7 @@ impl Shell {
     fn committed_owner_blocks_panel_focus(&self) -> bool {
         let chrome = self.chrome.borrow();
         let act_menu_visible = chrome.act_menu().is_some_and(|m| m.visible != 0);
-        let which_key_open = chrome.which_key().is_some()
-            || chrome.which_key_panel().is_some_and(|p| p.visible != 0);
+        let which_key_open = chrome.which_key_panel().is_some();
         let minibuffer_open = chrome.minibuffer().is_some();
         focus_owner_blocks_panel_focus(
             chrome.focus(),

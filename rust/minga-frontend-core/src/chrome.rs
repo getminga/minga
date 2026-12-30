@@ -50,7 +50,6 @@ use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_request::GuiRequest;
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
-use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::presentation_operation::PresentationOperation;
 use minga_wire::hand::presentation_target::PresentationTarget;
 use minga_wire::hand::rich_lines::{self, Line, SegmentStyle};
@@ -210,7 +209,6 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
-    which_key: Option<Arc<WhichKeyPanel>>,
     which_key_panel: Option<Arc<GuiWhichKeyPanel>>,
     minibuffer: Option<Arc<MinibufferPanel>>,
     picker: Option<Arc<PickerChrome>>,
@@ -326,13 +324,12 @@ impl Chrome {
         same_arc(self.search_state.as_ref(), other.search_state.as_ref())
     }
 
-    /// Whether `self` and `other` hold the very which-key panel one frame committed (either encoding), so no frame between them sent it again or hid it.
+    /// Whether `self` and `other` hold the very which-key panel one frame committed, so no frame between them sent it again or hid it.
     pub fn same_which_key_command(&self, other: &Chrome) -> bool {
-        same_arc(self.which_key.as_ref(), other.which_key.as_ref())
-            && same_arc(
-                self.which_key_panel.as_ref(),
-                other.which_key_panel.as_ref(),
-            )
+        same_arc(
+            self.which_key_panel.as_ref(),
+            other.which_key_panel.as_ref(),
+        )
     }
 
     /// Whether `self` and `other` hold the very minibuffer one frame committed.
@@ -636,10 +633,6 @@ impl Chrome {
         self.open.get(&kind).copied().unwrap_or(false)
     }
 
-    pub fn which_key(&self) -> Option<&WhichKeyPanel> {
-        self.which_key.as_deref()
-    }
-
     pub fn which_key_panel(&self) -> Option<&GuiWhichKeyPanel> {
         self.which_key_panel.as_deref()
     }
@@ -915,17 +908,6 @@ impl Chrome {
                     }
                     chrome.search_state = Some(Arc::new(search.clone()));
                 }
-                Command::GuiWhichKey(which_key) => match which_key {
-                    GuiWhichKey::Hidden => {
-                        chrome.open.insert(SurfaceKind::WhichKey, false);
-                        chrome.which_key = None;
-                        chrome.which_key_panel = None;
-                    }
-                    GuiWhichKey::Visible(panel) => {
-                        chrome.open.insert(SurfaceKind::WhichKey, true);
-                        chrome.which_key = Some(Arc::new(panel.clone()));
-                    }
-                },
                 Command::GuiWhichKeyPanel(panel) => {
                     if panel.visible > 1 {
                         return Err(FrameRejectionReason::DecodeFailure.into());
@@ -933,7 +915,6 @@ impl Chrome {
                     if panel.visible == 0 {
                         chrome.open.insert(SurfaceKind::WhichKey, false);
                         chrome.which_key_panel = None;
-                        chrome.which_key = None;
                     } else {
                         chrome.open.insert(SurfaceKind::WhichKey, true);
                         chrome.which_key_panel = Some(Arc::new(panel.clone()));

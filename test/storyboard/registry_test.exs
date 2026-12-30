@@ -370,7 +370,7 @@ defmodule Minga.Storyboard.RegistryTest do
     Explorer.with_session(
       fn -> Registry.drive("start.onboarding.extras.failed") end,
       fn session ->
-        Session.click(session, {:gui_action, :onboarding_retry_failed})
+        Session.click(session, {:gui_action, {:surface_action, 194, 1, "retry_failed", 0}})
 
         Minga.Test.EditorCase.wait_until(session.ctx, fn state ->
           not match?(
@@ -384,6 +384,9 @@ defmodule Minga.Storyboard.RegistryTest do
         assert finish.recovery_text =~ "Could not read saved"
         refute finish.can_retry?
         assert finish.can_continue_to_home?
+
+        session = Session.press(session, "↩")
+        assert Explorer.resting_in_home_window?(session, Session.model(session))
       end
     )
   end
@@ -766,7 +769,10 @@ defmodule Minga.Storyboard.RegistryTest do
          ui: %{onboarding: %{visible?: true, finish: finish}}
        })
        when finish.can_open_home? or finish.can_continue_to_home? do
-    model = session |> Session.click({:gui_action, :onboarding_open_home}) |> Session.model()
+    model =
+      session
+      |> Session.click({:gui_action, {:surface_action, 194, 1, "open_home", 0}})
+      |> Session.model()
 
     assert Explorer.resting_in_home_window?(session, model),
            "#{entry.id} does not return Home through its finish action"

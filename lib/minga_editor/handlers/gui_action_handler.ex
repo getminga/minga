@@ -59,6 +59,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.Launchpad
+  alias MingaEditor.State.Onboarding
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Windows
 
@@ -633,6 +635,14 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:surface_action_payload, 192, 1, "activate_item", 0, 0, item_id}) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      activate_offered_home_item(state, item_id)
+    else
+      state
+    end
+  end
+
   defp dispatch_action(state, {:surface_action, 193, 1, action_id, row_id}) do
     case {action_id, row_id} do
       {"submit", 0} -> Commands.Launchpad.new_project_modal_submit(state)
@@ -661,6 +671,16 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     else
       Commands.Onboarding.set_font_family(state, payload, aux_id)
     end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 194, 1, "set_ai_plugin_selected", selected, 0, plugin_id}
+       )
+       when selected in 0..1 do
+    with_onboarding_step(state, :ai, fn _onboarding ->
+      Commands.Onboarding.toggle_ai_plugin(state, plugin_id, selected == 1)
+    end)
   end
 
   defp dispatch_action(
@@ -930,15 +950,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
-  defp dispatch_action(state, {:empty_state_activate, item_id}) do
-    Commands.Launchpad.activate(state, item_id)
-  end
+  defp dispatch_action(state, {:empty_state_activate, "recent-" <> _ = item_id}),
+    do: Commands.Launchpad.activate(state, item_id)
 
-  defp dispatch_action(state, {:onboarding_toggle_ai_plugin, plugin_id, selected?}),
-    do: Commands.Onboarding.toggle_ai_plugin(state, plugin_id, selected?)
+  defp dispatch_action(state, {:empty_state_activate, "project-" <> _ = item_id}),
+    do: Commands.Launchpad.activate(state, item_id)
 
-  defp dispatch_action(state, {:onboarding_set_apple_intelligence, selected?}),
-    do: Commands.Onboarding.set_apple_intelligence(state, selected?)
+  defp dispatch_action(state, {:empty_state_activate, _item_id}), do: state
 
   defp dispatch_action(state, :onboarding_oauth_start),
     do: Commands.Onboarding.oauth_start(state)
@@ -955,9 +973,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:onboarding_api_key_delete, provider_id}),
     do: Commands.Onboarding.api_key_delete(state, provider_id)
 
-  defp dispatch_action(state, {:onboarding_gateway_toggle, expanded?}),
-    do: Commands.Onboarding.gateway_toggle(state, expanded?)
-
   defp dispatch_action(state, {:onboarding_gateway_update, update}),
     do: Commands.Onboarding.gateway_update(state, update)
 
@@ -969,12 +984,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:onboarding_ai_input_focus, focused?}),
     do: Commands.Onboarding.set_ai_input_focus(state, focused?)
-
-  defp dispatch_action(state, :onboarding_retry_failed),
-    do: Commands.Onboarding.retry_failed(state, async?: true)
-
-  defp dispatch_action(state, :onboarding_open_home),
-    do: Commands.Onboarding.open_home(state)
 
   defp dispatch_action(state, %Target{intent: intent} = target) do
     with_target(state, target, fn resolved ->
@@ -2060,6 +2069,38 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_onboarding_surface_action(state, "custom_font_focus", 1),
     do: Commands.Onboarding.set_custom_font_focus(state, true)
 
+  defp dispatch_onboarding_surface_action(state, "adjust_font_size", direction)
+       when direction in 0..1 do
+    with_onboarding_step(state, :appearance, fn onboarding ->
+      delta = if direction == 0, do: -1, else: 1
+      Commands.Onboarding.set_font_size(state, onboarding.font_size + delta)
+    end)
+  end
+
+  defp dispatch_onboarding_surface_action(state, "set_apple_intelligence", selected)
+       when selected in 0..1 do
+    with_onboarding_step(state, :ai, fn onboarding ->
+      if Onboarding.apple_can_toggle?(onboarding) do
+        Commands.Onboarding.set_apple_intelligence(state, selected == 1)
+      else
+        state
+      end
+    end)
+  end
+
+  defp dispatch_onboarding_surface_action(state, "set_gateway_expanded", expanded)
+       when expanded in 0..1 do
+    with_onboarding_step(state, :ai, fn _onboarding ->
+      Commands.Onboarding.gateway_toggle(state, expanded == 1)
+    end)
+  end
+
+  defp dispatch_onboarding_surface_action(state, "retry_failed", 0),
+    do: Commands.Onboarding.retry_failed(state, async?: true)
+
+  defp dispatch_onboarding_surface_action(state, "open_home", 0),
+    do: Commands.Onboarding.open_home(state)
+
   defp dispatch_onboarding_surface_action(state, "set_font_size", size) when size in 0..255,
     do: Commands.Onboarding.set_font_size(state, size)
 
@@ -2101,6 +2142,42 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        do: Commands.Onboarding.set_extension_source(state, source)
 
   defp dispatch_onboarding_surface_action(state, _action_id, _row_id), do: state
+
+  @spec with_onboarding_step(state(), Onboarding.step_id(), (Onboarding.t() -> state())) ::
+          state()
+  defp with_onboarding_step(state, step, action) do
+    case state.shell_runtime.state.modal do
+      {:onboarding, %Onboarding{active_step: ^step} = onboarding} ->
+        if Onboarding.saving?(onboarding), do: state, else: action.(onboarding)
+
+      _other ->
+        state
+    end
+  end
+
+  @spec activate_offered_home_item(state(), String.t()) :: state()
+  defp activate_offered_home_item(state, "action-agent_session_history" = item_id),
+    do: Commands.Launchpad.activate(state, item_id)
+
+  defp activate_offered_home_item(state, "action-" <> _ = item_id) do
+    home =
+      Launchpad.put_git_status_available(
+        state.workspace.launchpad,
+        Launchpad.git_status_available?(state)
+      )
+
+    if Enum.any?(Launchpad.actions(home), &(Launchpad.action_id(&1) == item_id)) do
+      Commands.Launchpad.activate(state, item_id)
+    else
+      state
+    end
+  end
+
+  # Launchpad.activate already rejects task IDs absent from the retained Home rows.
+  defp activate_offered_home_item(state, "task-" <> _ = item_id),
+    do: Commands.Launchpad.activate(state, item_id)
+
+  defp activate_offered_home_item(state, _item_id), do: state
 
   defp output_surface_action(action_id, 0), do: Map.get(@output_unit_actions, action_id)
   defp output_surface_action("visit", row) when row > 0, do: {:visit, row}

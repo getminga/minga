@@ -7,10 +7,9 @@ use std::ptr;
 
 use minga_frontend_core::Chrome;
 use minga_wire::generated::messages::{
-    ActMenuRow, GuiActMenu, KeyHint, PickerGroupNotice, PickerItem, PickerItemColumns,
-    WhichKeyCrumb, WhichKeyHint, WhichKeyPanelEntry,
+    ActMenuRow, GuiActMenu, GuiWhichKeyPanel, KeyHint, PickerGroupNotice, PickerItem,
+    PickerItemColumns, WhichKeyCrumb, WhichKeyHint, WhichKeyPanelEntry,
 };
-use minga_wire::hand::gui_which_key::{Crumb, Entry, Hint, WhichKeyPanel};
 
 use super::{MingaBytes, MingaChromeSnapshot, snapshot_chrome};
 
@@ -82,20 +81,6 @@ pub(super) unsafe fn same(
 
 // --- Which-key ---
 
-/// The open which-key panel. The BEAM sends it twice, as `gui_which_key` (0x72) and as `gui_which_key_panel` (0xB8), which adds each entry's icon; the panel wins when both are held.
-enum WhichKeyView<'a> {
-    Panel(&'a minga_wire::generated::messages::GuiWhichKeyPanel),
-    Legacy(&'a WhichKeyPanel),
-}
-
-fn which_key(chrome: &Chrome) -> Option<WhichKeyView<'_>> {
-    match (chrome.which_key_panel(), chrome.which_key()) {
-        (Some(panel), _) => Some(WhichKeyView::Panel(panel)),
-        (None, Some(legacy)) => Some(WhichKeyView::Legacy(legacy)),
-        (None, None) => None,
-    }
-}
-
 /// The open which-key panel's header.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -157,7 +142,7 @@ impl Default for MingaWhichKeyHint {
     }
 }
 
-/// One which-key row. `icon` is empty when only `gui_which_key` was sent.
+/// One which-key row. `icon` is the BEAM-authored semantic icon name, or empty.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MingaWhichKeyEntry {
@@ -190,24 +175,14 @@ impl Default for MingaWhichKeyEntry {
     }
 }
 
-fn which_key_header(view: WhichKeyView<'_>) -> MingaWhichKey {
-    match view {
-        WhichKeyView::Panel(p) => MingaWhichKey {
-            path: bytes(&p.path),
-            count: bytes(&p.count),
-            count_tone: p.count_tone,
-            crumb_count: p.crumbs.len(),
-            hint_count: p.hints.len(),
-            entry_count: p.entries.len(),
-        },
-        WhichKeyView::Legacy(p) => MingaWhichKey {
-            path: bytes(&p.path),
-            count: bytes(&p.count),
-            count_tone: p.count_tone,
-            crumb_count: p.crumbs.len(),
-            hint_count: p.hints.len(),
-            entry_count: p.entries.len(),
-        },
+fn which_key_header(p: &GuiWhichKeyPanel) -> MingaWhichKey {
+    MingaWhichKey {
+        path: bytes(&p.path),
+        count: bytes(&p.count),
+        count_tone: p.count_tone,
+        crumb_count: p.crumbs.len(),
+        hint_count: p.hints.len(),
+        entry_count: p.entries.len(),
     }
 }
 
@@ -219,22 +194,7 @@ fn panel_crumb(c: &WhichKeyCrumb) -> MingaWhichKeyCrumb {
     }
 }
 
-fn legacy_crumb(c: &Crumb) -> MingaWhichKeyCrumb {
-    MingaWhichKeyCrumb {
-        key: bytes(&c.key),
-        label: bytes(&c.label),
-        path: bytes(&c.path),
-    }
-}
-
 fn panel_hint(h: &WhichKeyHint) -> MingaWhichKeyHint {
-    MingaWhichKeyHint {
-        key: bytes(&h.key),
-        label: bytes(&h.label),
-    }
-}
-
-fn legacy_hint(h: &Hint) -> MingaWhichKeyHint {
     MingaWhichKeyHint {
         key: bytes(&h.key),
         label: bytes(&h.label),
@@ -256,21 +216,6 @@ fn panel_entry(e: &WhichKeyPanelEntry) -> MingaWhichKeyEntry {
     }
 }
 
-fn legacy_entry(e: &Entry) -> MingaWhichKeyEntry {
-    MingaWhichKeyEntry {
-        kind: e.kind.to_wire(),
-        key: bytes(&e.key),
-        codepoint: e.codepoint,
-        modifiers: e.modifiers,
-        label: bytes(&e.label),
-        section: bytes(&e.section),
-        count: bytes(&e.count),
-        count_tone: e.count_tone,
-        platform_key: bytes(&e.platform_key),
-        icon: NO_BYTES,
-    }
-}
-
 /// Writes the open which-key panel's header. Returns false when it is hidden.
 ///
 /// # Safety
@@ -281,7 +226,7 @@ pub unsafe extern "C" fn minga_chrome_snapshot_which_key(
     out: *mut MingaWhichKey,
 ) -> bool {
     // SAFETY: forwarded from the caller.
-    unsafe { read_into(snapshot, out, |c| which_key(c).map(which_key_header)) }
+    unsafe { read_into(snapshot, out, |c| c.which_key_panel().map(which_key_header)) }
 }
 
 /// Writes breadcrumb part `index`. Returns false when the panel is hidden or has no such part.
@@ -296,9 +241,8 @@ pub unsafe extern "C" fn minga_chrome_snapshot_which_key_crumb(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe {
-        read_into(snapshot, out, |c| match which_key(c)? {
-            WhichKeyView::Panel(p) => p.crumbs.get(index).map(panel_crumb),
-            WhichKeyView::Legacy(p) => p.crumbs.get(index).map(legacy_crumb),
+        read_into(snapshot, out, |c| {
+            c.which_key_panel()?.crumbs.get(index).map(panel_crumb)
         })
     }
 }
@@ -315,9 +259,8 @@ pub unsafe extern "C" fn minga_chrome_snapshot_which_key_hint(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe {
-        read_into(snapshot, out, |c| match which_key(c)? {
-            WhichKeyView::Panel(p) => p.hints.get(index).map(panel_hint),
-            WhichKeyView::Legacy(p) => p.hints.get(index).map(legacy_hint),
+        read_into(snapshot, out, |c| {
+            c.which_key_panel()?.hints.get(index).map(panel_hint)
         })
     }
 }
@@ -334,9 +277,8 @@ pub unsafe extern "C" fn minga_chrome_snapshot_which_key_entry(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe {
-        read_into(snapshot, out, |c| match which_key(c)? {
-            WhichKeyView::Panel(p) => p.entries.get(index).map(panel_entry),
-            WhichKeyView::Legacy(p) => p.entries.get(index).map(legacy_entry),
+        read_into(snapshot, out, |c| {
+            c.which_key_panel()?.entries.get(index).map(panel_entry)
         })
     }
 }

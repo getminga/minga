@@ -370,10 +370,20 @@ pub fn is_footer_focused(home: &EmptyStateHome, footer_id: &[u8]) -> bool {
         && home.focused_id.as_slice() == footer_id
 }
 
-/// Returns the outbound `GuiAction` for activating an item row or button.
-pub fn activate_action(item_id: impl Into<Vec<u8>>) -> GuiAction {
-    GuiAction::EmptyStateActivate {
-        item_id: item_id.into(),
+/// Activates a positional recent file or project via its existing wire route.
+fn activate_position_action(item_id: Vec<u8>) -> GuiAction {
+    GuiAction::EmptyStateActivate { item_id }
+}
+
+/// Activates a Next action, the All sessions footer, or an exact conversation row.
+fn activate_item_action(item_id: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_EMPTY_STATE,
+        offer: SINGLETON_OFFER,
+        action_id: b"activate_item".to_vec(),
+        row_id: 0,
+        aux_id: 0,
+        payload: item_id.into(),
     }
 }
 
@@ -1428,7 +1438,7 @@ impl HomeInner {
             );
             let sink = self.sink.clone();
             btn.connect_clicked(move |_| {
-                sink.action(activate_action(ADD_PROJECT_ITEM_ID.as_bytes()));
+                sink.action(activate_item_action(ADD_PROJECT_ITEM_ID.as_bytes()));
             });
             self.header_box.append(&btn);
         }
@@ -1685,7 +1695,7 @@ impl HomeInner {
             let id = item.id.clone();
             let sink = self.sink.clone();
             btn.connect_clicked(move |_| {
-                sink.action(activate_action(id.clone()));
+                sink.action(activate_item_action(id.clone()));
             });
             if home.composer_focused == 0
                 && !home.focused_id.is_empty()
@@ -1887,7 +1897,7 @@ impl HomeInner {
         let id = item.id.clone();
         let sink = self.sink.clone();
         btn.connect_clicked(move |_| {
-            sink.action(activate_action(id.clone()));
+            sink.action(activate_position_action(id.clone()));
         });
         self.wrap_actionable_row(btn, item.id.clone())
     }
@@ -2115,7 +2125,7 @@ impl HomeInner {
         let id = item.id.clone();
         let sink = self.sink.clone();
         btn.connect_clicked(move |_| {
-            sink.action(activate_action(id.clone()));
+            sink.action(activate_position_action(id.clone()));
         });
         self.wrap_actionable_row(btn, item.id.clone())
     }
@@ -2250,7 +2260,7 @@ impl HomeInner {
         footer_btn.set_child(Some(&footer_row));
         let sink = self.sink.clone();
         footer_btn.connect_clicked(move |_| {
-            sink.action(activate_action(footer_id.clone()));
+            sink.action(activate_item_action(footer_id.clone()));
         });
         if footer_focused {
             *self.focused_outer_target.borrow_mut() = Some(footer_btn.clone().upcast());
@@ -2369,7 +2379,7 @@ impl HomeInner {
         let id = item.id.clone();
         let sink = self.sink.clone();
         btn.connect_clicked(move |_| {
-            sink.action(activate_action(id.clone()));
+            sink.action(activate_item_action(id.clone()));
         });
         self.wrap_actionable_row(btn, item.id.clone())
     }
@@ -3117,9 +3127,14 @@ mod tests {
     #[test]
     fn outbound_action_builders_match_wire_variants() {
         assert_eq!(
-            activate_action(ALL_SESSIONS_ITEM_ID.as_bytes()),
-            GuiAction::EmptyStateActivate {
-                item_id: ALL_SESSIONS_ITEM_ID.as_bytes().to_vec(),
+            activate_item_action(ALL_SESSIONS_ITEM_ID.as_bytes()),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"activate_item".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: ALL_SESSIONS_ITEM_ID.as_bytes().to_vec(),
             }
         );
         assert_eq!(

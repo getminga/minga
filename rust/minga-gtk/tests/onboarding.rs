@@ -43,6 +43,7 @@ use minga_wire::generated::messages::{
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     GuiAction, OnboardingGatewayUpdate, Outbound, SINGLETON_OFFER, SURFACE_ONBOARDING,
+    encode_outbound,
 };
 
 const CHILD: &str = "MINGA_ONBOARDING_TEST_CHILD";
@@ -448,6 +449,22 @@ fn wait_for_action(sent_actions: &Rc<RefCell<Vec<GuiAction>>>, expected: &GuiAct
     });
 }
 
+fn click_checked_button(
+    button: &gtk::Button,
+    packets: &RefCell<Option<Vec<Vec<u8>>>>,
+    expected: &[u8],
+) {
+    assert!(button.is_mapped() && button.is_sensitive());
+    packets.replace(Some(Vec::new()));
+    button.emit_clicked();
+    flush_events();
+    assert_eq!(
+        packets.take().expect("captured click packets"),
+        [expected],
+        "the clicked onboarding control must send one checked packet"
+    );
+}
+
 fn surface_action(action_id: &[u8], row_id: u64) -> GuiAction {
     GuiAction::SurfaceAction {
         surface_id: SURFACE_ONBOARDING,
@@ -772,9 +789,16 @@ fn child() {
     let _sheet = Stylesheet::install(&display, &frappe.roles);
 
     let sent_actions: Rc<RefCell<Vec<GuiAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let click_packets = Rc::new(RefCell::new(None::<Vec<Vec<u8>>>));
     let sink = {
         let sent_actions = Rc::clone(&sent_actions);
+        let click_packets = Rc::clone(&click_packets);
         IntentSink::new(move |msg| {
+            if let Some(packets) = click_packets.borrow_mut().as_mut() {
+                let mut bytes = Vec::new();
+                encode_outbound(msg, &mut bytes).expect("encode GTK sink message");
+                packets.push(bytes);
+            }
             if let Outbound::GuiAction(action) = msg {
                 sent_actions.borrow_mut().push(action.clone());
             }
@@ -2474,6 +2498,18 @@ fn child() {
         Some(glib::Propagation::Proceed)
     );
 
+    let gateway_disclosure = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-ai-gateway-toggle",
+        "Add a company gateway",
+    );
+    // Checked gui_action.surface_action.onboarding_gateway_expand.
+    click_checked_button(
+        &gateway_disclosure,
+        &click_packets,
+        b"\x07\x89\xc2\0\0\0\0\0\0\0\x01\x14set_gateway_expanded\0\0\0\0\0\0\0\x01",
+    );
+
     // OAuth action button preserves keyboard focus across Sign in -> Waiting (Cancel) -> Failed (Retry sign-in).
     let mut ai_oauth_idle = sample_ai_section();
     ai_oauth_idle.oauth = OnboardingOauthState {
@@ -2714,13 +2750,27 @@ fn child() {
         "manual gateway model must render"
     );
 
-    // Focus preservation on plugin toggle (Space -> BEAM confirms frame update -> focus stays -> Tab proceeds).
+    // The expanded card emits the checked onboarding_gateway_collapse, not an update or Verify.
+    click_checked_button(
+        &gateway_disclosure,
+        &click_packets,
+        b"\x07\x89\xc2\0\0\0\0\0\0\0\x01\x14set_gateway_expanded\0\0\0\0\0\0\0\0",
+    );
+
+    // A native activation emits the deselection before the committed update that preserves focus.
     let claude_btn = find_button_by_label(&root, "Added");
     claude_btn.grab_focus();
     flush_events();
     assert_eq!(
         surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
         Some(glib::Propagation::Proceed)
+    );
+    // Checked gui_action.surface_action_payload.onboarding_ai_plugin_deselect.
+    click_checked_button(
+        &claude_btn,
+        &click_packets,
+        b"\x07\x8a\xc2\0\0\0\0\0\0\0\x01\x16set_ai_plugin_selected\
+          \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x0dclaude_bridge",
     );
     let mut ai_plugin_toggled = ai_verified.clone();
     ai_plugin_toggled.plugins[0].selected = 0;
@@ -2737,6 +2787,13 @@ fn child() {
     assert!(
         claude_btn_after.has_focus() || claude_btn_after.is_focus(),
         "focus must remain on plugin toggle button after BEAM confirms update"
+    );
+    // Checked gui_action.surface_action_payload.onboarding_ai_plugin_select.
+    click_checked_button(
+        &claude_btn_after,
+        &click_packets,
+        b"\x07\x8a\xc2\0\0\0\0\0\0\0\x01\x16set_ai_plugin_selected\
+          \0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\x0dclaude_bridge",
     );
     assert_eq!(
         surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
@@ -2864,8 +2921,8 @@ fn child() {
     assert!(
         sent_actions
             .borrow()
-            .contains(&GuiAction::OnboardingRetryFailed),
-        "Retry failed button emits 0xAF"
+            .contains(&surface_action(b"retry_failed", 0)),
+        "Retry failed button emits the checked onboarding action"
     );
     assert!(
         !find_button_by_label(&root, "Open Home").is_visible(),
@@ -3476,10 +3533,12 @@ fn child() {
         "failed harness detail must render"
     );
     let retry_step4_btn = find_button_by_label(&root, "Retry failed");
-    assert!(retry_step4_btn.is_visible());
-    sent_actions.borrow_mut().clear();
-    retry_step4_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+    // Checked gui_action.surface_action.onboarding_retry_failed, offered off Extras.
+    click_checked_button(
+        &retry_step4_btn,
+        &click_packets,
+        b"\x07\x89\xc2\0\0\0\0\0\0\0\x01\x0cretry_failed\0\0\0\0\0\0\0\0",
+    );
 
     let continue_home_btn = find_button_by_label(&root, "Continue to Home");
     assert!(continue_home_btn.is_visible());
@@ -3495,9 +3554,12 @@ fn child() {
     ) {
         assert!(!btn.is_sensitive());
     }
-    sent_actions.borrow_mut().clear();
-    continue_home_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    // Checked gui_action.surface_action.onboarding_open_home, also used for Continue to Home.
+    click_checked_button(
+        &continue_home_btn,
+        &click_packets,
+        b"\x07\x89\xc2\0\0\0\0\0\0\0\x01\x09open_home\0\0\0\0\0\0\0\0",
+    );
 
     // ── Step 5: Extras & live ON FINISH checklist (#6180) ──────────────────
     let base_extensions = vec![
@@ -4066,7 +4128,7 @@ fn child() {
     assert!(widget_tree_visible(retry_step5_btn.upcast_ref()));
     sent_actions.borrow_mut().clear();
     retry_step5_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+    wait_for_action(&sent_actions, &surface_action(b"retry_failed", 0));
 
     // Failed state with `can_continue_to_home == 1` shows BOTH `Retry failed` and `Continue to Home`.
     let finish_failed_with_home = OnboardingFinishResult {
@@ -4093,7 +4155,7 @@ fn child() {
         "minga-onboarding-btn-secondary",
         "Retry failed",
     );
-    // Unfocused Return / KP_Enter follows the footer Home action (0xB0) on partial failure.
+    // Unfocused Return / KP_Enter follows the footer Home action on partial failure.
     root.grab_focus();
     flush_events();
     sent_actions.borrow_mut().clear();
@@ -4101,15 +4163,15 @@ fn child() {
         surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
         Some(glib::Propagation::Stop)
     );
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
     sent_actions.borrow_mut().clear();
     assert_eq!(
         surface.route_key_press(gdk::Key::KP_Enter, gdk::ModifierType::empty()),
         Some(glib::Propagation::Stop)
     );
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
 
-    // Focused Retry failed button still activates Retry (0xAF).
+    // A focused Retry failed button still activates Retry instead.
     retry_partial_btn.grab_focus();
     flush_events();
     assert_eq!(
@@ -4118,7 +4180,7 @@ fn child() {
     );
     sent_actions.borrow_mut().clear();
     assert!(retry_partial_btn.activate());
-    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+    wait_for_action(&sent_actions, &surface_action(b"retry_failed", 0));
 
     let continue_step5_btn = find_visible_button_by_class_and_text(
         &root,
@@ -4132,7 +4194,7 @@ fn child() {
     }
     sent_actions.borrow_mut().clear();
     continue_step5_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
 
     // Completed state with `restart_required` (`SavedForNextLaunch`) shows BEAM status text,
     // `restart_summary` banner, and `Open Home`.
@@ -4189,7 +4251,7 @@ fn child() {
     assert!(widget_tree_visible(open_home_btn.upcast_ref()));
     sent_actions.borrow_mut().clear();
     open_home_btn.emit_clicked();
-    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    wait_for_action(&sent_actions, &surface_action(b"open_home", 0));
 
     // Completed state with `after.exs` config override renders BOTH status_text and recovery_text.
     let mut extras_override = extras_installable;
