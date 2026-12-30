@@ -3,11 +3,16 @@ defmodule Minga.Config.CompletionTest do
 
   alias Minga.Config.Completion, as: ConfigCompletion
   alias Minga.Config.Options
+  alias Minga.Config.ThemeRegistry
+  alias Minga.Extensions.LanguagePacks
+  alias Minga.Extensions.ThemePacks
 
   describe "option value documentation" do
     test "every value of every option explains itself" do
+      registry = start_themes()
+
       for {name, _type, _default, _description} <- Options.option_specs(),
-          item <- ConfigCompletion.option_value_items(name) do
+          item <- ConfigCompletion.option_value_items(name, registry) do
         assert item.documentation != "", "no documentation for #{inspect(name)} #{item.label}"
       end
     end
@@ -118,10 +123,13 @@ defmodule Minga.Config.CompletionTest do
     end
 
     test "returns theme names for theme option" do
-      items = ConfigCompletion.option_value_items(:theme)
+      registry = start_themes()
+      assert :ok = ThemeRegistry.register_themes(%{my_custom_theme: :data}, :config, registry)
+      items = ConfigCompletion.option_value_items(:theme, registry)
 
       labels = Enum.map(items, & &1.label)
       assert ":catppuccin_frappe" in labels
+      assert ":my_custom_theme" in labels
       assert items != []
     end
 
@@ -148,10 +156,15 @@ defmodule Minga.Config.CompletionTest do
     end
   end
 
-  describe "filetype_items/0" do
-    test "returns known filetypes" do
-      items = ConfigCompletion.filetype_items()
+  describe "filetype_items/1" do
+    setup do
+      languages =
+        for pack <- LanguagePacks.packs(), mod <- pack.language_modules(), do: mod.definition()
 
+      %{items: ConfigCompletion.filetype_items(languages)}
+    end
+
+    test "returns known filetypes", %{items: items} do
       labels = Enum.map(items, & &1.label)
       assert ":elixir" in labels
       assert ":go" in labels
@@ -159,8 +172,7 @@ defmodule Minga.Config.CompletionTest do
       assert ":javascript" in labels
     end
 
-    test "items have correct structure" do
-      items = ConfigCompletion.filetype_items()
+    test "items have correct structure", %{items: items} do
       item = Enum.find(items, fn i -> i.label == ":elixir" end)
 
       assert item != nil
@@ -170,16 +182,25 @@ defmodule Minga.Config.CompletionTest do
       assert item.detail =~ ".ex"
     end
 
-    test "items are sorted" do
-      items = ConfigCompletion.filetype_items()
+    test "items are sorted", %{items: items} do
       names = Enum.map(items, & &1.sort_text)
       assert names == Enum.sort(names)
     end
 
-    test "filetype items are unique" do
-      items = ConfigCompletion.filetype_items()
+    test "filetype items are unique", %{items: items} do
       labels = Enum.map(items, & &1.label)
       assert Enum.count(labels) == Enum.count(Enum.uniq(labels))
     end
+  end
+
+  defp start_themes do
+    registry = ThemeRegistry.new(__MODULE__, fn :themes, _callback -> :ok end)
+    start_supervised!({ThemeRegistry, registry: registry})
+
+    for pack <- ThemePacks.packs() do
+      :ok = ThemePacks.register_pack(pack, registry)
+    end
+
+    registry
   end
 end

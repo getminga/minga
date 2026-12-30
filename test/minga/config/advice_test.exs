@@ -3,18 +3,9 @@ defmodule Minga.Config.AdviceTest do
 
   alias Minga.Config.Advice
 
-  @table_prefix :advice_test
-
-  setup context do
-    table = :"#{@table_prefix}_#{context.test}"
-
-    :ets.new(table, [
-      :named_table,
-      :set,
-      :public,
-      read_concurrency: true
-    ])
-
+  setup do
+    table = __MODULE__
+    start_supervised!({Advice, name: table})
     %{table: table}
   end
 

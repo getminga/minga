@@ -98,18 +98,27 @@ defmodule Minga.Command do
     Minga.Command.Registry.all(Minga.Command.Registry)
   end
 
-  @doc "Registers a config-owned command with name, description, and execute function."
-  @spec register(atom(), String.t(), (term() -> term())) ::
-          :ok | {:error, Minga.Command.Registry.register_error()}
-  def register(name, description, execute) do
-    Minga.Command.Registry.register(Minga.Command.Registry, name, description, execute)
-  end
-
   @doc "Registers a config command with its loader-proven Help attribution."
   @spec register(t(), Minga.Command.Registry.visibility()) ::
           :ok | {:error, Minga.Command.Registry.register_error()}
-  def register(%__MODULE__{} = command, visibility) do
-    Minga.Command.Registry.register_command(Minga.Command.Registry, :config, command, visibility)
+  def register(%__MODULE__{} = command, visibility),
+    do: register(command, visibility, Minga.Command.Registry)
+
+  @doc """
+  Registers a config-owned command from a name, description, and execute
+  function, or registers a declared command with its Help attribution in
+  the supplied registry.
+  """
+  @spec register(atom(), String.t(), (term() -> term())) ::
+          :ok | {:error, Minga.Command.Registry.register_error()}
+  @spec register(t(), Minga.Command.Registry.visibility(), Minga.Command.Registry.server()) ::
+          :ok | {:error, Minga.Command.Registry.register_error()}
+  def register(%__MODULE__{} = command, visibility, registry) do
+    Minga.Command.Registry.register_command(registry, :config, command, visibility)
+  end
+
+  def register(name, description, execute) when is_atom(name) do
+    Minga.Command.Registry.register(Minga.Command.Registry, name, description, execute)
   end
 
   @doc "Resets the registry to built-in commands (discards user/extension commands)."

@@ -40,22 +40,23 @@ defmodule Minga.Extensions.ThemePacks do
   def packs, do: @packs
 
   @doc "Registers all themes owned by a pack, replacing stale entries from an earlier load."
-  @spec register_pack(pack_module()) :: :ok | {:error, term()}
-  def register_pack(pack_module) when is_atom(pack_module) do
+  @spec register_pack(pack_module(), ThemeRegistry.registry()) :: :ok | {:error, term()}
+  def register_pack(pack_module, registry \\ ThemeRegistry) when is_atom(pack_module) do
     source = PackLoader.source_for(pack_module)
     themes = collect_pack_themes(pack_module)
-    ThemeRegistry.register_themes(themes, source)
+    ThemeRegistry.register_themes(themes, source, registry)
   end
 
   @doc "Unregisters all themes owned by a pack."
-  @spec unregister_pack(pack_module()) :: :ok
-  def unregister_pack(pack_module) when is_atom(pack_module) do
-    ThemeRegistry.unregister_source(PackLoader.source_for(pack_module))
+  @spec unregister_pack(pack_module(), ThemeRegistry.registry()) :: :ok
+  def unregister_pack(pack_module, registry \\ ThemeRegistry) when is_atom(pack_module) do
+    ThemeRegistry.unregister_source(PackLoader.source_for(pack_module), registry)
   end
 
   @doc "Reloads a pack by removing its previous source-owned entries, then registering its current modules."
-  @spec reload_pack(pack_module()) :: :ok | {:error, term()}
-  def reload_pack(pack_module) when is_atom(pack_module), do: register_pack(pack_module)
+  @spec reload_pack(pack_module(), ThemeRegistry.registry()) :: :ok | {:error, term()}
+  def reload_pack(pack_module, registry \\ ThemeRegistry) when is_atom(pack_module),
+    do: register_pack(pack_module, registry)
 
   @doc "Returns the contribution source used for a pack."
   @spec source_for(pack_module()) :: {:extension, atom()}

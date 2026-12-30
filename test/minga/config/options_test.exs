@@ -2,6 +2,7 @@ defmodule Minga.Config.OptionsTest do
   use ExUnit.Case, async: true
 
   alias Minga.Config.Options
+  alias Minga.Events
 
   @schema [
     {:conceal, :boolean, true, "Hide markup delimiters"},
@@ -10,8 +11,10 @@ defmodule Minga.Config.OptionsTest do
   ]
 
   setup do
-    {:ok, pid} = Options.start_link(name: :"options_#{System.unique_integer([:positive])}")
-    %{server: pid}
+    registry = Module.concat(__MODULE__, Events)
+    start_supervised!({Events, name: registry})
+    server = start_supervised!({Options, name: nil, events_registry: registry})
+    %{server: server, registry: registry}
   end
 
   defp defaults_from_specs do
@@ -145,11 +148,9 @@ defmodule Minga.Config.OptionsTest do
       assert Options.get_extension_option(s, :minga_org, :conceal) == nil
     end
 
-    test "reset restores the default after opting into language server auto-start" do
-      registry = :"#{__MODULE__}.lsp_reset.#{System.unique_integer([:positive])}"
-      start_supervised!(Minga.Events.child_spec(name: registry))
-      server = start_supervised!({Options, name: nil, events_registry: registry})
-
+    test "reset restores the default after opting into language server auto-start", %{
+      server: server
+    } do
       refute Options.get(server, :lsp_auto_start)
       assert {:ok, true} = Options.set(server, :lsp_auto_start, true)
       assert Options.get(server, :lsp_auto_start)
@@ -159,17 +160,17 @@ defmodule Minga.Config.OptionsTest do
       refute Options.get(server, :lsp_auto_start)
     end
 
-    test "publishes cursor animation default when reset re-enables it" do
-      registry = :"#{__MODULE__}.reset_events.#{System.unique_integer([:positive])}"
-      start_supervised!({Registry, keys: :duplicate, name: registry})
-      server = start_supervised!({Options, name: nil, events_registry: registry})
-      Minga.Events.subscribe(:option_changed, registry)
+    test "publishes cursor animation default when reset re-enables it", %{
+      server: server,
+      registry: registry
+    } do
+      Events.subscribe(:option_changed, registry)
 
       assert {:ok, false} = Options.set(server, :cursor_animate, false)
       Options.reset(server)
 
       assert_receive {:minga_event, :option_changed,
-                      %Minga.Events.OptionChangedEvent{
+                      %Events.OptionChangedEvent{
                         source: ^server,
                         name: :cursor_animate,
                         value: true
@@ -178,19 +179,12 @@ defmodule Minga.Config.OptionsTest do
   end
 
   describe "reset_for_reload/1 and publish_reload_changes/2" do
-    setup do
-      registry = :"#{__MODULE__}.reload_events.#{System.unique_integer([:positive])}"
-      start_supervised!({Registry, keys: :duplicate, name: registry})
-      server = start_supervised!({Options, name: nil, events_registry: registry})
-      %{reload_server: server, registry: registry}
-    end
-
     test "announces only options left at a default that differs from their value before the reset",
-         %{reload_server: server, registry: registry} do
+         %{server: server, registry: registry} do
       assert {:ok, :sessions} = Options.set(server, :mcp_server, :sessions)
       assert {:ok, 4} = Options.set(server, :tab_width, 4)
       assert {:ok, false} = Options.set(server, :cursor_animate, false)
-      Minga.Events.subscribe(:option_changed, registry)
+      Events.subscribe(:option_changed, registry)
 
       baseline = Options.reset_for_reload(server)
 
@@ -206,7 +200,7 @@ defmodule Minga.Config.OptionsTest do
       assert :ok = Options.publish_reload_changes(server, baseline)
 
       assert_received {:minga_event, :option_changed,
-                       %Minga.Events.OptionChangedEvent{
+                       %Events.OptionChangedEvent{
                          source: ^server,
                          name: :mcp_server,
                          value: :off
@@ -216,9 +210,9 @@ defmodule Minga.Config.OptionsTest do
     end
 
     test "announces nothing when every option ends where it was",
-         %{reload_server: server, registry: registry} do
+         %{server: server, registry: registry} do
       assert {:ok, :read_only} = Options.set(server, :mcp_server, :read_only)
-      Minga.Events.subscribe(:option_changed, registry)
+      Events.subscribe(:option_changed, registry)
 
       baseline = Options.reset_for_reload(server)
       assert {:ok, :read_only} = Options.set(server, :mcp_server, :read_only)

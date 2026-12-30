@@ -2,9 +2,9 @@ defmodule Minga.Config.Completion do
   @moduledoc """
   Generates completion items for the Minga config DSL.
 
-  Pure calculation module with no state. Produces `Completion.item()` maps
-  from the `Config.Options` registry for use in the completion popup when
-  editing `config.exs` or `.minga.exs`.
+  Produces `Completion.item()` maps from the config schema and registered
+  themes and languages for use in the completion popup when editing
+  `config.exs` or `.minga.exs`.
 
   Three categories of completions:
 
@@ -14,6 +14,7 @@ defmodule Minga.Config.Completion do
   """
 
   alias Minga.Config.Options
+  alias Minga.Config.ThemeRegistry
   alias Minga.Language
 
   @typedoc "A completion item compatible with `Minga.Editing.Completion.item()`."
@@ -137,8 +138,10 @@ defmodule Minga.Config.Completion do
 
   Enum, boolean and theme options list their choices. Any other option (strings, numbers, lists) offers its default, so the value position always shows what the option does. Returns `[]` for an unknown option.
   """
-  @spec option_value_items(Options.option_name()) :: [item()]
-  def option_value_items(option_name) when is_atom(option_name) do
+  @spec option_value_items(Options.option_name(), ThemeRegistry.registry()) :: [item()]
+  def option_value_items(option_name, theme_registry \\ ThemeRegistry)
+
+  def option_value_items(option_name, theme_registry) when is_atom(option_name) do
     case Options.type_for(option_name) do
       {:enum, values} ->
         Enum.map(values, fn val ->
@@ -182,7 +185,7 @@ defmodule Minga.Config.Completion do
       :theme_atom ->
         default = Options.default(option_name)
 
-        Minga.Config.ThemeRegistry.available()
+        ThemeRegistry.available(theme_registry)
         |> Enum.map(fn theme ->
           theme_str = Atom.to_string(theme)
           is_default = theme == default
@@ -208,7 +211,7 @@ defmodule Minga.Config.Completion do
     end
   end
 
-  def option_value_items(_unknown), do: []
+  def option_value_items(_unknown, _theme_registry), do: []
 
   @doc """
   Returns completion items for known filetype atoms.
@@ -216,23 +219,19 @@ defmodule Minga.Config.Completion do
   Used when the cursor is after `for_filetype :` to suggest available
   filetypes like `:elixir`, `:go`, `:python`, etc.
   """
-  @spec filetype_items() :: [item()]
-  def filetype_items do
-    filetypes =
-      Language.all()
-      |> Enum.map(& &1.name)
-      |> Enum.sort()
-
-    Enum.map(filetypes, fn ft ->
-      ft_str = Atom.to_string(ft)
-      extensions = extensions_for_filetype(ft)
+  @spec filetype_items([Language.t()]) :: [item()]
+  def filetype_items(languages \\ Language.all()) do
+    languages
+    |> Enum.sort_by(& &1.name)
+    |> Enum.map(fn %Language{name: name, extensions: extensions} ->
+      ft_str = Atom.to_string(name)
 
       %{
         label: ":#{ft_str}",
         kind: :enum_member,
         insert_text: ":#{ft_str}",
         filter_text: ft_str,
-        detail: extensions,
+        detail: format_extensions(extensions),
         documentation: "",
         sort_text: ft_str,
         text_edit: nil,
@@ -295,18 +294,11 @@ defmodule Minga.Config.Completion do
     Enum.join(lines, "\n")
   end
 
-  @spec extensions_for_filetype(atom()) :: String.t()
-  defp extensions_for_filetype(filetype) do
-    case Language.get(filetype) do
-      nil ->
-        ""
-
-      lang ->
-        lang.extensions
-        |> Enum.map(&".#{&1}")
-        |> Enum.sort()
-        |> Enum.take(4)
-        |> Enum.join(", ")
-    end
+  @spec format_extensions([String.t()]) :: String.t()
+  defp format_extensions(extensions) do
+    extensions
+    |> Enum.sort()
+    |> Enum.take(4)
+    |> Enum.map_join(", ", &".#{&1}")
   end
 end

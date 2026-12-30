@@ -37,6 +37,7 @@ defmodule Minga.Config do
   alias Minga.Command
   alias Minga.Config.Advice
   alias Minga.Config.Completion
+  alias Minga.Config.Hooks
   alias Minga.Config.Loader
   alias Minga.Config.ModelineSegments
   alias Minga.Config.Options
@@ -61,6 +62,11 @@ defmodule Minga.Config do
       server -> Options.validate_server!(server)
     end
   end
+
+  # Config evaluation carries its targets in the evaluating process. Resolve
+  # them before scheduling work in another process.
+  @spec target(atom(), term()) :: term()
+  defp target(name, default), do: Map.get(Process.get(:minga_config_targets, %{}), name, default)
 
   # ── Read options ───────────────────────────────────────────────────
   #
@@ -661,7 +667,9 @@ defmodule Minga.Config do
       agent_help: opts[:agent_help] and labels == {name, description}
     }
 
-    case Command.register(command, Loader.command_visibility()) do
+    registry = target(:commands, Minga.Command.Registry)
+
+    case Command.register(command, Loader.command_visibility(), registry) do
       :ok ->
         :ok
 
@@ -674,8 +682,11 @@ defmodule Minga.Config do
 
   @spec command_executor(atom(), function()) :: (term() -> term())
   defp command_executor(name, fun) when is_function(fun, 0) do
+    supervisor = target(:command_task_supervisor, Minga.Eval.TaskSupervisor)
+    report_error = target(:command_error_reporter, &report_command_error/1)
+
     fn state ->
-      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn -> run_command(name, fun, []) end)
+      Task.Supervisor.start_child(supervisor, fn -> run_command(name, fun, report_error) end)
       state
     end
   end
@@ -684,19 +695,22 @@ defmodule Minga.Config do
     fn state -> {:config_input_command, state, fun} end
   end
 
-  @spec run_command(atom(), function(), [term()]) :: term()
-  defp run_command(name, fun, arguments) do
-    apply(fun, arguments)
+  @spec run_command(atom(), (-> term()), (String.t() -> term())) :: term()
+  defp run_command(name, fun, report_error) do
+    fun.()
   rescue
-    e ->
-      msg = "Command #{name} failed: #{Exception.message(e)}"
-      Minga.Log.warning(:config, msg)
+    e -> report_error.("Command #{name} failed: #{Exception.message(e)}")
+  end
 
-      try do
-        Minga.API.message(msg)
-      catch
-        :exit, _ -> :ok
-      end
+  @spec report_command_error(String.t()) :: :ok
+  defp report_command_error(message) do
+    Minga.Log.warning(:config, message)
+
+    try do
+      Minga.API.message(message)
+    catch
+      :exit, _ -> :ok
+    end
   end
 
   @doc """
@@ -718,11 +732,9 @@ defmodule Minga.Config do
       end
   """
   @doc minga_help: :config
-  alias Minga.Config.Hooks
-
   @spec on(Hooks.event(), function()) :: :ok
   def on(event, fun) when is_atom(event) and is_function(fun) do
-    case Hooks.register(event, fun) do
+    case Hooks.register(target(:hooks, Hooks), event, fun) do
       :ok -> :ok
       {:error, reason} -> raise ArgumentError, reason
     end
@@ -847,8 +859,9 @@ defmodule Minga.Config do
   @spec popup(Regex.t() | String.t(), keyword()) :: :ok
   def popup(pattern, opts \\ []) when is_binary(pattern) or is_struct(pattern, Regex) do
     rule = PopupRule.new(pattern, opts)
-    PopupRegistry.unregister(pattern)
-    PopupRegistry.register(rule)
+    table = target(:popups, PopupRegistry)
+    PopupRegistry.unregister(pattern, table)
+    PopupRegistry.register(rule, table)
   end
 
   @doc """
@@ -944,7 +957,7 @@ defmodule Minga.Config do
 
   defp register_module_extension(module, opts) when is_atom(module) and is_list(opts) do
     if Code.ensure_loaded?(module) and function_exported?(module, :name, 0) do
-      ExtRegistry.register_module(module.name(), module, opts)
+      ExtRegistry.register_module(target(:extensions, ExtRegistry), module.name(), module, opts)
     else
       raise ArgumentError,
             "extension #{inspect(module)}: one of :path, :git, or :hex is required unless the argument is a loaded Minga.Extension module"
@@ -1023,7 +1036,7 @@ defmodule Minga.Config do
 
     case own_extension_sources(expanded, Process.get(:minga_config_owner)) do
       {:ok, checked} ->
-        ExtRegistry.register(name, checked, config)
+        ExtRegistry.register(target(:extensions, ExtRegistry), name, checked, config)
 
       {:error, reason} ->
         # A project's config may only point at code that is the user's own. The rest of the file still applies.
@@ -1043,7 +1056,7 @@ defmodule Minga.Config do
       raise ArgumentError, "extension #{name}: :git value must be a non-empty URL string"
     end
 
-    ExtRegistry.register_git(name, url, rest)
+    ExtRegistry.register_git(target(:extensions, ExtRegistry), name, url, rest)
   end
 
   defp register_extension_source(name, opts, {false, false, true}) do
@@ -1053,7 +1066,7 @@ defmodule Minga.Config do
       raise ArgumentError, "extension #{name}: :hex value must be a non-empty package name"
     end
 
-    case ExtRegistry.register_hex(name, package, rest) do
+    case ExtRegistry.register_hex(target(:extensions, ExtRegistry), name, package, rest) do
       :ok ->
         :ok
 
