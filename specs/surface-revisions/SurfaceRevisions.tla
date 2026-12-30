@@ -1031,6 +1031,7 @@ ShortcutFairness == WF_AllVars(ShortcutNext)
 ShortcutFocus == ShortcutInit("focus") /\ [][ShortcutNext]_AllVars /\ ShortcutFairness
 ShortcutAck == ShortcutInit("ack") /\ [][ShortcutNext]_AllVars /\ ShortcutFairness
 ShortcutOwners == ShortcutInit("owners") /\ [][ShortcutNext]_AllVars /\ ShortcutFairness
+ShortcutCards == ShortcutInit("cards") /\ [][ShortcutNext]_AllVars /\ ShortcutFairness
 
 ShortcutFirstExact == Shortcut!FirstExact
 ShortcutOwnerExclusive == Shortcut!OwnerExclusive

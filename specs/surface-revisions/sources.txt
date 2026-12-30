@@ -80,12 +80,16 @@ lib/minga_editor/shell/traditional/sidebars.ex
 macos/Sources/Protocol/ProtocolWriter.swift
 rust/minga-gtk/src/app.rs
 
-# Focused shortcuts share the surface-7 resolver and retain a keyboard-only witness.
+# Focused shortcuts retain a keyboard-only witness and share the surface-7 and surface-131 resolvers.
 lib/minga/editing.ex
+lib/minga/editing/model/vim.ex
 lib/minga/mode/normal.ex
 lib/minga/extension/publication.ex
+lib/minga_editor/extension/panel_offers.ex
+lib/minga_editor/input/mode_fsm.ex
 lib/minga_editor/input/ordered.ex
 lib/minga_editor/input/router.ex
+lib/minga_editor/input/scoped.ex
 lib/minga_editor/input/sidebar.ex
 lib/minga_editor/input/target.ex
 lib/minga_editor/input/which_key.ex
