@@ -47,6 +47,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   @spec turn_scene(:working | :stopped) :: keyword()
+  @long_mix_test_command "cd \"/Users/example/minga\" && mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"
+
   defp turn_scene(turn) do
     alias MingaAgent.Event.{ToolEnd, ToolStart}
 
@@ -501,6 +503,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       {:done, "Read lib/native.ex"},
       {:done, "Searched for 429"},
       {:done, "Edited lib/retry.ex"},
+      {:done,
+       Minga.RenderModel.UI.AgentChat.ToolStep.sentence(
+         "shell",
+         %{"command" => @long_mix_test_command},
+         :complete
+       )},
       {:working, "Finding lib/other.ex"}
     ]
   end
@@ -1774,14 +1782,34 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.conversation",
         start: [
           conversation:
-            Keyword.update!(
-              turn_scene(:working),
+            turn_scene(:working)
+            |> Keyword.update!(
               :notices,
               &[
                 {MingaAgent.WorkingFolder.notice({:scratch, "/storyboard-scratch"}), :info}
                 | &1
               ]
             )
+            |> Keyword.update!(:turn_events, fn events ->
+              alias MingaAgent.Event.{ToolEnd, ToolStart}
+              {leading, [last]} = Enum.split(events, -1)
+
+              leading ++
+                [
+                  %ToolStart{
+                    tool_call_id: "t3",
+                    name: "shell",
+                    args: %{"command" => @long_mix_test_command}
+                  },
+                  %ToolEnd{
+                    tool_call_id: "t3",
+                    name: "shell",
+                    outcome: :complete,
+                    result: "8 tests, 0 failures"
+                  },
+                  last
+                ]
+            end)
         ],
         reach: "esc i",
         recognize: &conversation?(&1, :working),
@@ -1792,7 +1820,46 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             {"⌃X ⌃S", "send now"},
             {"⌥↩", "new line"},
             {"esc", "normal"}
-          ])
+          ]) ++
+            [
+              Check.new(
+                "a shell command above the preview cap keeps its full text in summary",
+                fn model ->
+                  assert String.length(@long_mix_test_command) > 300
+
+                  preview =
+                    MingaAgent.ToolApproval.build_transcript_preview("shell", %{
+                      "command" => @long_mix_test_command
+                    })
+
+                  assert [preview_line] = preview.lines
+                  assert String.length(preview_line) == 300
+
+                  step =
+                    Minga.RenderModel.UI.AgentChat.ToolStep.sentence(
+                      "shell",
+                      %{"command" => @long_mix_test_command},
+                      :complete
+                    )
+
+                  assert String.ends_with?(step, "…`")
+                  assert String.contains?(step, "~/minga")
+
+                  assert Minga.RenderModel.UI.AgentChat.ToolArgSummary.raw_command("shell", %{
+                           "command" => @long_mix_test_command
+                         }) == @long_mix_test_command
+
+                  assert String.contains?(
+                           Minga.RenderModel.UI.AgentChat.ToolArgSummary.raw_command("shell", %{
+                             "command" => @long_mix_test_command
+                           }),
+                           "/Users/example/minga"
+                         )
+
+                  model
+                end
+              )
+            ]
       ),
       Entry.built("minga.conversation.stopped",
         start: [conversation: turn_scene(:stopped)],

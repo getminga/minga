@@ -173,13 +173,29 @@ struct AgentActivityRailView: View {
                 let isQuietFoldedDone = folded && info.state == .done
                 HStack(spacing: isQuietFoldedDone ? Spacing.sm : ConversationMetrics.stepMarkGap) {
                     headerMark(state: info.state)
-                    Text(info.title)
-                        .font(Typography.font(isQuietFoldedDone ? .small : .body, weight: isFocused ? .medium : (info.state == .done ? .regular : .medium)))
-                        .foregroundStyle(isFocused ? theme.agentTextFg : (isQuietFoldedDone ? theme.agentTextFg.opacity(0.50) : headerTitleColor(state: info.state)))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if let commandParts = info.commandParts {
+                        let baseStep: Typography.Step = isQuietFoldedDone ? .small : .body
+                        let verbWeight: Font.Weight = isFocused ? .medium : (info.state == .done ? .regular : .medium)
+                        let verbColor = isFocused ? theme.agentTextFg : (isQuietFoldedDone ? theme.agentTextFg.opacity(0.50) : headerTitleColor(state: info.state))
+                        AgentInlineCodeCommandText(
+                            parts: commandParts,
+                            verbFont: Typography.font(baseStep, weight: verbWeight),
+                            verbColor: verbColor,
+                            codeFont: Typography.relative(to: baseStep.rawValue, scale: ConversationMetrics.inlineCodeScale, design: .monospaced),
+                            theme: theme,
+                            truncationMode: .middle
+                        )
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil }
+                    } else {
+                        Text(info.title)
+                            .font(Typography.font(isQuietFoldedDone ? .small : .body, weight: isFocused ? .medium : (info.state == .done ? .regular : .medium)))
+                            .foregroundStyle(isFocused ? theme.agentTextFg : (isQuietFoldedDone ? theme.agentTextFg.opacity(0.50) : headerTitleColor(state: info.state)))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
+                    }
                     if folded && !isWorking && !info.trailing.isEmpty {
                         Text("·")
                             .font(Typography.font(.small))
@@ -196,6 +212,7 @@ struct AgentActivityRailView: View {
                         Image(systemName: folded ? "chevron.right" : "chevron.down")
                             .font(Typography.font(.caption, weight: .medium))
                             .foregroundStyle(info.state == .working ? theme.roleColor(.minga) : theme.agentTextFg.opacity(isFocused ? 0.60 : 0.40))
+                            .fixedSize()
                     }
                     Spacer(minLength: 0)
                 }
@@ -455,6 +472,14 @@ enum AgentActivityRailSummary {
         let title: String
         let trailing: String
         let state: SpineState
+        let commandParts: AgentToolCallCard.ToolSentenceParts?
+
+        init(title: String, trailing: String, state: SpineState, commandParts: AgentToolCallCard.ToolSentenceParts? = nil) {
+            self.title = title
+            self.trailing = trailing
+            self.state = state
+            self.commandParts = commandParts
+        }
     }
 
     static func compute(
@@ -484,8 +509,8 @@ enum AgentActivityRailSummary {
                 return Header(title: "Thinking…", trailing: countLabel, state: .working)
             }
             if let runningTool {
-                let sentence = activePhrase(for: runningTool)
-                return Header(title: sentence, trailing: countLabel, state: .working)
+                let (sentence, commandParts) = activePhrase(for: runningTool)
+                return Header(title: sentence, trailing: countLabel, state: .working, commandParts: commandParts)
             }
             return Header(title: "\(SpineState.working.word)…", trailing: countLabel, state: .working)
         }
@@ -580,12 +605,28 @@ enum AgentActivityRailSummary {
         "\(first ? cap : low) \(count) \(count == 1 ? singular : plural)"
     }
 
-    private static func activePhrase(for entry: ChatMessageEntry) -> String {
+    private static func activePhrase(for entry: ChatMessageEntry) -> (title: String, commandParts: AgentToolCallCard.ToolSentenceParts?) {
         let (name, sentence, _) = toolMetadata(entry)
         let raw = sentence.isEmpty ? name : sentence
-        let (verb, target) = AgentToolCallCard.splitSentence(raw)
-        let combined = target.isEmpty ? verb : "\(verb) \(target)"
-        return combined.hasSuffix("…") ? combined : "\(combined)…"
+        let parts = AgentToolCallCard.splitSentenceParts(raw, toolName: name)
+        let combined = parts.target.isEmpty ? parts.verb : "\(parts.verb) \(parts.target)\(parts.suffix)"
+        let title = combined.hasSuffix("…") ? combined : "\(combined)…"
+        guard parts.isCommand && !parts.target.isEmpty else {
+            return (title, nil)
+        }
+        let suffix: String
+        if !parts.suffix.isEmpty {
+            suffix = parts.suffix.hasSuffix("…") ? parts.suffix : "\(parts.suffix)…"
+        } else {
+            suffix = parts.target.hasSuffix("…") ? "" : "…"
+        }
+        let commandParts = AgentToolCallCard.ToolSentenceParts(
+            verb: parts.verb,
+            target: parts.target,
+            suffix: suffix,
+            isCommand: true
+        )
+        return (title, commandParts)
     }
 
     private static func toolMetadata(_ entry: ChatMessageEntry) -> (name: String, sentence: String, durationMs: UInt32) {

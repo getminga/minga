@@ -115,6 +115,12 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummaryTest do
                "WaitMsBeforeAsync" => 5000
              }) == "rg -n defmodule ~/code/minga/lib"
 
+      assert ToolArgSummary.raw_command("shell", %{
+               "command" => ~s(cd "/Users/example/minga" && mix test)
+             }) == ~s(cd "/Users/example/minga" && mix test)
+
+      assert ToolArgSummary.raw_command("shell", %{"command" => 123}) == ""
+
       assert ToolArgSummary.summarize("read_file", %{
                "Path" => "/Users/alice/code/minga/lib/app.ex",
                "StartLine" => 10,

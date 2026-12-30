@@ -18,8 +18,9 @@ use minga_wire::hand::agent_conversation::{MessageBody, TranscriptMessage};
 
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
-    build_chevron, build_rail_check_mark, duration_label, extract_tool_parts,
-    render_tool_card_in_rail, resolved_state, split_sentence,
+    ToolSentenceParts, build_chevron, build_command_sentence_row, build_rail_check_mark,
+    duration_label, extract_tool_parts, render_tool_card_in_rail, resolved_state,
+    split_sentence_parts,
 };
 use super::transcript::{LIVE_THINKING_LINES, build_brain_icon, last_lines};
 use crate::editor::columns::checked_text;
@@ -96,6 +97,7 @@ pub struct RailHeaderSummary {
     pub title: String,
     pub trailing: String,
     pub state: SpineState,
+    pub command_parts: Option<ToolSentenceParts>,
 }
 
 /// Metadata distilled from one rail's entries so both `TranscriptView` and `render_activity_rail` agree on fold & working state.
@@ -222,6 +224,7 @@ impl<'a> RailAnalysis<'a> {
                 title: format!("{}\u{2026}", SpineState::Working.token().word),
                 trailing: String::new(),
                 state: SpineState::Working,
+                command_parts: None,
             };
         }
 
@@ -246,6 +249,7 @@ impl<'a> RailAnalysis<'a> {
                     title,
                     trailing: String::new(),
                     state: SpineState::Working,
+                    command_parts: None,
                 };
             }
             if self.live_thinking.is_some() {
@@ -253,19 +257,23 @@ impl<'a> RailAnalysis<'a> {
                     title: "Thinking\u{2026}".to_string(),
                     trailing: count_label,
                     state: SpineState::Working,
+                    command_parts: None,
                 };
             }
             if let Some(running) = self.running_tool {
+                let (title, command_parts) = active_phrase(running);
                 return RailHeaderSummary {
-                    title: active_phrase(running),
+                    title,
                     trailing: count_label,
                     state: SpineState::Working,
+                    command_parts,
                 };
             }
             return RailHeaderSummary {
                 title: format!("{}\u{2026}", SpineState::Working.token().word),
                 trailing: count_label,
                 state: SpineState::Working,
+                command_parts: None,
             };
         }
 
@@ -274,6 +282,7 @@ impl<'a> RailAnalysis<'a> {
                 title: "Thought".to_string(),
                 trailing: String::new(),
                 state: SpineState::Done,
+                command_parts: None,
             };
         }
 
@@ -393,6 +402,7 @@ impl<'a> RailAnalysis<'a> {
             title,
             trailing,
             state,
+            command_parts: None,
         }
     }
 }
@@ -427,19 +437,43 @@ fn tool_sentence_text(entry: &TranscriptMessage) -> String {
     }
 }
 
-fn active_phrase(entry: &TranscriptMessage) -> String {
+fn active_phrase(entry: &TranscriptMessage) -> (String, Option<ToolSentenceParts>) {
+    let tool_name = extract_tool_parts(&entry.body)
+        .map(|parts| checked_text(&parts.header.name).into_owned())
+        .unwrap_or_default();
     let raw = tool_sentence_text(entry);
-    let (verb, target) = split_sentence(&raw);
-    let combined = if target.is_empty() {
-        verb
+    let parts = split_sentence_parts(&raw, &tool_name);
+    let combined = if parts.target.is_empty() {
+        parts.verb.clone()
     } else {
-        format!("{verb} {target}")
+        format!("{} {}{}", parts.verb, parts.target, parts.suffix)
     };
-    if combined.ends_with('\u{2026}') {
+    let title = if combined.ends_with('\u{2026}') {
         combined
     } else {
         format!("{combined}\u{2026}")
+    };
+    if !parts.is_command || parts.target.is_empty() {
+        return (title, None);
     }
+    let suffix = if !parts.suffix.is_empty() {
+        if parts.suffix.ends_with('\u{2026}') {
+            parts.suffix
+        } else {
+            format!("{}\u{2026}", parts.suffix)
+        }
+    } else if parts.target.ends_with('\u{2026}') {
+        String::new()
+    } else {
+        "\u{2026}".to_string()
+    };
+    let command_parts = ToolSentenceParts {
+        verb: parts.verb,
+        target: parts.target,
+        suffix,
+        is_command: true,
+    };
+    (title, Some(command_parts))
 }
 
 fn classify_category(name: &str, sentence: &str) -> ToolCategory {
@@ -558,15 +592,25 @@ fn build_header_bar(
         title_classes.push("minga-medium");
     }
     title_classes.push(title_class);
-    let title_lbl = gtk::Label::builder()
-        .label(&info.title)
-        .xalign(0.0)
-        .valign(gtk::Align::Center)
-        .single_line_mode(true)
-        .ellipsize(pango::EllipsizeMode::End)
-        .css_classes(title_classes)
-        .build();
-    lead.append(&title_lbl);
+    if let Some(parts) = &info.command_parts {
+        lead.append(&build_command_sentence_row(
+            parts,
+            &title_classes,
+            title_class,
+            pango::EllipsizeMode::Middle,
+            false,
+        ));
+    } else {
+        let title_lbl = gtk::Label::builder()
+            .label(&info.title)
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(title_classes)
+            .build();
+        lead.append(&title_lbl);
+    }
 
     if !entries.is_empty() {
         lead.append(&build_chevron(folded));
@@ -1007,10 +1051,40 @@ mod tests {
         let running_folded = running_analysis.summary(&running_entries, true);
         assert_eq!(running_folded.title, "Running cargo test\u{2026}");
         assert_eq!(running_folded.trailing, "2 steps");
+        assert_eq!(
+            running_folded.command_parts,
+            Some(ToolSentenceParts {
+                verb: "Running".to_string(),
+                target: "cargo test".to_string(),
+                suffix: "\u{2026}".to_string(),
+                is_command: true,
+            })
+        );
 
         let running_expanded = running_analysis.summary(&running_entries, false);
         assert_eq!(running_expanded.title, "Working \u{00b7} 2 steps");
         assert_eq!(running_expanded.trailing, "");
+        assert_eq!(running_expanded.command_parts, None);
+
+        let clipped_entries = vec![tool(3, b"shell", "Running `cd lib && \u{2026}`", 1, 0)];
+        let clipped_analysis = RailAnalysis::inspect(&clipped_entries, true, false);
+        let clipped_folded = clipped_analysis.summary(&clipped_entries, true);
+        assert_eq!(
+            clipped_folded.command_parts,
+            Some(ToolSentenceParts {
+                verb: "Running".to_string(),
+                target: "cd lib && \u{2026}".to_string(),
+                suffix: String::new(),
+                is_command: true,
+            })
+        );
+
+        let read_entries = vec![tool(4, b"read_file", "Reading lib/a.ex", 1, 0)];
+        let read_analysis = RailAnalysis::inspect(&read_entries, true, false);
+        assert_eq!(
+            read_analysis.summary(&read_entries, true).command_parts,
+            None
+        );
     }
 
     #[test]

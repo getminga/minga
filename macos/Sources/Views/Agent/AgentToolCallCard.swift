@@ -76,8 +76,35 @@ public struct AgentToolCallCard: View {
         return summary.isEmpty ? name : "\(name) \(summary)"
     }
 
+    private var fullCommandDetail: String? {
+        guard Self.isCommandTool(name) else { return nil }
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let expectedLine = "$ \(trimmed)"
+        if previewLines.isEmpty {
+            let parts = Self.splitSentenceParts(sentence, toolName: name)
+            if trimmed.contains("\n") || trimmed != parts.target {
+                return expectedLine
+            }
+            return nil
+        }
+        // Only replace a preview line clipped at ToolApproval's 300-char cap; keep complete literal previews intact.
+        if let first = previewLines.first, first.hasPrefix("$ "), first.hasSuffix("..."), first.count == 300 {
+            return expectedLine
+        }
+        return nil
+    }
+
+    private var expandedPreviewLines: [String] {
+        guard let fullLine = fullCommandDetail else { return previewLines }
+        if previewLines.first?.hasPrefix("$ ") == true {
+            return [fullLine] + Array(previewLines.dropFirst())
+        }
+        return [fullLine] + previewLines
+    }
+
     private var hasResult: Bool { result?.isEmpty == false || resultLines?.isEmpty == false }
-    private var hasExpandableDetail: Bool { hasResult || !previewLines.isEmpty }
+    private var hasExpandableDetail: Bool { hasResult || !expandedPreviewLines.isEmpty }
 
     /// The mark is a shape, which takes all the room it is offered, so the step gives it the modeline mark's size.
     static let markSize: CGFloat = Typography.Step.caption.rawValue
@@ -172,42 +199,124 @@ public struct AgentToolCallCard: View {
     }
 
     private var stepText: some View {
-        Text(Self.styledSentence(sentence, state: state, theme: theme, insideRail: insideRail))
-            .contentTransition(.identity)
-            .transaction { $0.animation = nil }
-            .lineLimit(step.folderRecovery == nil ? 1 : nil)
-            .truncationMode(.middle)
-            .fixedSize(horizontal: false, vertical: step.folderRecovery != nil)
-            .layoutPriority(1)
+        let parts = Self.splitSentenceParts(sentence, toolName: name)
+        return Group {
+            if parts.isCommand && !parts.target.isEmpty {
+                let verbWeight: Font.Weight = (insideRail || state == .working || state == .failed) ? .medium : .regular
+                let baseStep: Typography.Step = insideRail ? .body : .emphasis
+                let verbColor = Self.verbColor(for: state, theme: theme, insideRail: insideRail)
+                if step.folderRecovery == nil {
+                    AgentInlineCodeCommandText(
+                        parts: parts,
+                        verbFont: Typography.font(baseStep, weight: verbWeight),
+                        verbColor: verbColor,
+                        codeFont: Typography.relative(to: baseStep.rawValue, scale: ConversationMetrics.inlineCodeScale, design: .monospaced),
+                        theme: theme,
+                        truncationMode: .middle
+                    )
+                } else {
+                    Self.wrappingCommandText(parts: parts, baseStep: baseStep, verbWeight: verbWeight, verbColor: verbColor, theme: theme)
+                        .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(InlineCodePillTextRenderer.borderOpacity)))
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text(Self.styledSentence(sentence, state: state, theme: theme, insideRail: insideRail, toolName: name))
+                    .lineLimit(step.folderRecovery == nil ? 1 : nil)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: step.folderRecovery != nil)
+            }
+        }
+        .contentTransition(.identity)
+        .transaction { $0.animation = nil }
+        .layoutPriority(1)
     }
 
-    static func styledSentence(_ sentence: String, state: SpineState, theme: ThemeColors, insideRail: Bool = false) -> AttributedString {
-        let (verb, target) = Self.splitSentence(sentence)
-        let verbWeight: Font.Weight = (insideRail || state == .working || state == .failed) ? .medium : .regular
-        let verbColor: Color
-        let targetColor: Color
+    struct ToolSentenceParts: Equatable, Sendable {
+        let verb: String
+        let target: String
+        let suffix: String
+        let isCommand: Bool
+    }
 
+    static func isCommandTool(_ name: String) -> Bool {
+        switch name.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "shell", "bash", "run_command": true
+        default: false
+        }
+    }
+
+    private static func verbColor(for state: SpineState, theme: ThemeColors, insideRail: Bool) -> Color {
         switch state {
-        case .working:
-            verbColor = theme.roleColor(.minga)
-            targetColor = verbColor
-        case .failed:
-            verbColor = theme.roleColor(.failure)
-            targetColor = verbColor
+        case .working: theme.roleColor(.minga)
+        case .failed: theme.roleColor(.failure)
         case .done, .stopped, .needsYou, .waiting:
-            verbColor = insideRail ? theme.agentTextFg : theme.agentSecondaryFg
-            targetColor = insideRail ? theme.agentTextFg.opacity(0.48) : theme.agentMutedFg
+            insideRail ? theme.agentTextFg : theme.agentSecondaryFg
+        }
+    }
+
+    private static func wrappingCommandText(parts: ToolSentenceParts, baseStep: Typography.Step, verbWeight: Font.Weight, verbColor: Color, theme: ThemeColors) -> Text {
+        var verbAttr = AttributedString(parts.verb + " ")
+        verbAttr.font = Typography.font(baseStep, weight: verbWeight)
+        verbAttr.foregroundColor = verbColor
+        InlineCodeSpacing.applyingKern(&verbAttr, beforeCode: true)
+
+        let tightFollow = !parts.suffix.isEmpty && InlineCodeSpacing.startsWithNonWhitespace(parts.suffix)
+        let extraGap: CGFloat = tightFollow ? 1.5 : 0
+        var targetAttr = AttributedString(parts.target)
+        targetAttr.font = Typography.relative(to: baseStep.rawValue, scale: ConversationMetrics.inlineCodeScale, design: .monospaced)
+        targetAttr.foregroundColor = theme.roleColor(.done)
+        InlineCodeSpacing.applyingKern(&targetAttr, trailingKern: InlineCodePillTextRenderer.horizontalPad + extraGap)
+
+        let combined = Text("\(Text(verbAttr))\(Text(targetAttr).customAttribute(InlineCodePillAttribute(bgColor: nil, extraTrailingGap: extraGap)))")
+        guard !parts.suffix.isEmpty else { return combined }
+        var suffixAttr = AttributedString(parts.suffix)
+        suffixAttr.font = Typography.font(baseStep, weight: verbWeight)
+        suffixAttr.foregroundColor = verbColor
+        return Text("\(combined)\(Text(suffixAttr))")
+    }
+
+    static func styledSentence(_ sentence: String, state: SpineState, theme: ThemeColors, insideRail: Bool = false, toolName: String = "") -> AttributedString {
+        let parts = Self.splitSentenceParts(sentence, toolName: toolName)
+        let verbWeight: Font.Weight = (insideRail || state == .working || state == .failed) ? .medium : .regular
+        let baseStep: Typography.Step = insideRail ? .body : .emphasis
+        let verbColor = Self.verbColor(for: state, theme: theme, insideRail: insideRail)
+        let targetColor: Color = switch state {
+        case .working: verbColor
+        case .failed: verbColor
+        case .done, .stopped, .needsYou, .waiting:
+            insideRail ? theme.agentTextFg.opacity(0.48) : theme.agentMutedFg
         }
 
-        var result = AttributedString(verb)
-        result.font = Typography.font(insideRail ? .body : .emphasis, weight: verbWeight)
+        var result = AttributedString(parts.verb)
+        result.font = Typography.font(baseStep, weight: verbWeight)
         result.foregroundColor = verbColor
 
-        if !target.isEmpty {
-            var targetAttr = AttributedString(" " + target)
-            targetAttr.font = Typography.font(insideRail ? .small : .body, design: .monospaced)
-            targetAttr.foregroundColor = targetColor
-            result += targetAttr
+        if !parts.target.isEmpty {
+            if parts.isCommand {
+                var spaceAttr = AttributedString(" ")
+                spaceAttr.font = Typography.font(baseStep, weight: verbWeight)
+                spaceAttr.foregroundColor = verbColor
+                result += spaceAttr
+
+                var targetAttr = AttributedString(parts.target)
+                targetAttr.font = Typography.relative(to: baseStep.rawValue, scale: ConversationMetrics.inlineCodeScale, design: .monospaced)
+                targetAttr.foregroundColor = theme.roleColor(.done)
+                targetAttr.backgroundColor = theme.agentCodeBg
+                result += targetAttr
+            } else {
+                var targetAttr = AttributedString(" " + parts.target)
+                targetAttr.font = Typography.font(insideRail ? .small : .body, design: .monospaced)
+                targetAttr.foregroundColor = targetColor
+                result += targetAttr
+            }
+        }
+
+        if !parts.suffix.isEmpty {
+            var suffixAttr = AttributedString(parts.suffix)
+            suffixAttr.font = Typography.font(baseStep, weight: verbWeight)
+            suffixAttr.foregroundColor = verbColor
+            result += suffixAttr
         }
 
         return result
@@ -253,7 +362,9 @@ public struct AgentToolCallCard: View {
 
     private static let compoundClausePrefixes: [String] = [
         "Approval expired for ",
+        "Stopped before ",
         "Stopped while ",
+        "Waiting to ",
         "You denied ",
         "Couldn’t ",
         "Could not "
@@ -292,45 +403,85 @@ public struct AgentToolCallCard: View {
 
     /// Splits a BEAM-authored tool sentence into its verb phrase and target, stripping enclosing backticks around shell commands.
     static func splitSentence(_ sentence: String) -> (verb: String, target: String) {
+        let parts = splitSentenceParts(sentence)
+        let extracted = extractBacktickedTarget(parts.target)
+        return (parts.verb, extracted.target + extracted.suffix + parts.suffix)
+    }
+
+    /// Splits a BEAM-authored tool sentence into verb, literal target, trailing status suffix, and whether the target is a shell command.
+    static func splitSentenceParts(_ sentence: String, toolName: String = "") -> ToolSentenceParts {
         let trimmed = sentence.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return ("", "") }
+        guard !trimmed.isEmpty else {
+            return ToolSentenceParts(verb: "", target: "", suffix: "", isCommand: false)
+        }
+
+        let commandTool = isCommandTool(toolName)
 
         for prefix in compoundClausePrefixes where trimmed.hasPrefix(prefix) {
             let afterCompound = String(trimmed.dropFirst(prefix.count))
-            for inner in innerVerbPrefixes where afterCompound.hasPrefix(inner) {
-                let verb = prefix + String(inner.dropLast())
-                let rawTarget = String(afterCompound.dropFirst(inner.count))
-                return (verb, stripEnclosingBackticks(rawTarget))
+            for inner in innerVerbPrefixes {
+                let bareInner = inner.trimmingCharacters(in: .whitespaces)
+                if afterCompound == bareInner {
+                    return ToolSentenceParts(verb: trimmed, target: "", suffix: "", isCommand: false)
+                }
+                if afterCompound.hasPrefix(inner) {
+                    let verb = prefix + bareInner
+                    let rawTarget = String(afterCompound.dropFirst(inner.count))
+                    return makeSentenceParts(verb: verb, rawTarget: rawTarget, commandTool: commandTool)
+                }
             }
-            return (prefix.trimmingCharacters(in: .whitespaces), stripEnclosingBackticks(afterCompound))
+            return makeSentenceParts(
+                verb: prefix.trimmingCharacters(in: .whitespaces),
+                rawTarget: afterCompound,
+                commandTool: commandTool
+            )
         }
 
         for prefix in knownVerbPrefixes where trimmed.hasPrefix(prefix) {
             if prefix.hasSuffix(" ") {
                 let verb = String(prefix.dropLast())
                 let rawTarget = String(trimmed.dropFirst(prefix.count))
-                return (verb, stripEnclosingBackticks(rawTarget))
+                return makeSentenceParts(verb: verb, rawTarget: rawTarget, commandTool: commandTool)
             }
-            return (prefix, "")
+            return ToolSentenceParts(verb: prefix, target: "", suffix: "", isCommand: false)
         }
 
         if let space = trimmed.firstIndex(of: " ") {
             let verb = String(trimmed[..<space])
             let rawTarget = String(trimmed[trimmed.index(after: space)...]).trimmingCharacters(in: .whitespaces)
-            return (verb, stripEnclosingBackticks(rawTarget))
+            return makeSentenceParts(verb: verb, rawTarget: rawTarget, commandTool: commandTool)
         }
 
-        return (trimmed, "")
+        return ToolSentenceParts(verb: trimmed, target: "", suffix: "", isCommand: false)
     }
 
-    private static func stripEnclosingBackticks(_ text: String) -> String {
+    private static func makeSentenceParts(verb: String, rawTarget: String, commandTool: Bool) -> ToolSentenceParts {
+        if !commandTool {
+            let target = rawTarget.trimmingCharacters(in: .whitespaces)
+            return ToolSentenceParts(verb: verb, target: target, suffix: "", isCommand: false)
+        }
+        let extracted = extractBacktickedTarget(rawTarget)
+        let isEmptyTarget = extracted.target.trimmingCharacters(in: .whitespaces).isEmpty
+        if isEmptyTarget {
+            return ToolSentenceParts(verb: verb, target: "", suffix: extracted.suffix, isCommand: false)
+        }
+        return ToolSentenceParts(
+            verb: verb,
+            target: extracted.target,
+            suffix: extracted.suffix,
+            isCommand: true
+        )
+    }
+
+    private static func extractBacktickedTarget(_ text: String) -> (target: String, suffix: String, wasBackticked: Bool) {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("`") else { return trimmed }
+        guard trimmed.hasPrefix("`") else { return (trimmed, "", false) }
         let start = trimmed.index(after: trimmed.startIndex)
-        guard let closing = trimmed[start...].lastIndex(of: "`") else { return trimmed }
-        let suffix = trimmed[trimmed.index(after: closing)...]
-        guard suffix.isEmpty || suffix.hasPrefix(" · ") else { return trimmed }
-        return "\(trimmed[start..<closing])\(suffix)"
+        guard let closing = trimmed[start...].lastIndex(of: "`") else { return (trimmed, "", false) }
+        let suffix = String(trimmed[trimmed.index(after: closing)...])
+        guard suffix.isEmpty || suffix.hasPrefix(" · ") else { return (trimmed, "", false) }
+        let inner = String(trimmed[start..<closing])
+        return (inner, suffix, true)
     }
 
     private var resultChevron: some View {
@@ -458,7 +609,8 @@ public struct AgentToolCallCard: View {
 
     @ViewBuilder
     private var expandedDetail: some View {
-        let visiblePreviewLines = Array(previewLines.prefix(8))
+        let allPreviewLines = expandedPreviewLines
+        let visiblePreviewLines = fullCommandDetail != nil ? allPreviewLines : Array(allPreviewLines.prefix(8))
 
         if !visiblePreviewLines.isEmpty || hasResult {
             VStack(alignment: .leading, spacing: Spacing.xs) {
@@ -466,10 +618,11 @@ public struct AgentToolCallCard: View {
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(visiblePreviewLines.enumerated()), id: \.offset) { _, line in
-                                Text(line)
+                                Text(verbatim: line)
                                     .font(Typography.font(.body, design: .monospaced))
                                     .foregroundStyle(previewLineColor(line))
                                     .lineSpacing(ConversationMetrics.monoOutputLineSpacing)
+                                    .textSelection(.enabled)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         }
@@ -532,6 +685,56 @@ public struct AgentToolCallCard: View {
         if line.hasPrefix("+") { return theme.roleColor(.done) }
         if line.hasPrefix("-") { return theme.roleColor(.failure) }
         return theme.agentSecondaryFg
+    }
+}
+
+/// Renders a tool verb, its literal command inside the chat inline-code pill, and any trailing status suffix.
+/// Keeps the verb, suffix, and surrounding affordances readable at narrow widths by truncating only the command pill.
+struct AgentInlineCodeCommandText: View {
+    let parts: AgentToolCallCard.ToolSentenceParts
+    let verbFont: Font
+    let verbColor: Color
+    let codeFont: Font
+    let theme: ThemeColors
+    var truncationMode: Text.TruncationMode = .middle
+
+    var body: some View {
+        let pillShape = RoundedRectangle(cornerRadius: Radius.sm)
+        let trimmedSuffix = parts.suffix.trimmingCharacters(in: .whitespaces)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(verbatim: parts.verb)
+                .font(verbFont)
+                .foregroundStyle(verbColor)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Text(verbatim: parts.target)
+                .font(codeFont)
+                .foregroundStyle(theme.roleColor(.done))
+                .lineLimit(1)
+                .truncationMode(truncationMode)
+                .padding(.horizontal, InlineCodePillTextRenderer.horizontalPad)
+                .padding(.vertical, InlineCodePillTextRenderer.verticalPad)
+                .background(pillShape.fill(theme.agentCodeBg))
+                .overlay(
+                    pillShape.strokeBorder(
+                        theme.agentTextFg.opacity(InlineCodePillTextRenderer.borderOpacity),
+                        lineWidth: InlineCodePillTextRenderer.borderWidth
+                    )
+                )
+                .padding(.leading, Spacing.xs)
+                .layoutPriority(0)
+
+            if !trimmedSuffix.isEmpty {
+                Text(verbatim: trimmedSuffix)
+                    .font(verbFont)
+                    .foregroundStyle(verbColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.leading, trimmedSuffix == "…" ? Spacing.hairline : Spacing.xs)
+            }
+        }
     }
 }
 

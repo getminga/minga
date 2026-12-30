@@ -60,7 +60,8 @@ enum PreviewRegistry {
             prompt: state.prompt, promptLineCount: state.promptLineCount,
             promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol,
             promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows,
-            promptCompletion: state.promptCompletion, promptFocused: state.promptFocused
+            promptCompletion: state.promptCompletion, stopTarget: state.stopTarget,
+            promptFocused: state.promptFocused
         )
         guard let editor = previewEditorNSView(appState: appState, encoder: encoder, themeSlots: resolvedSlots) else {
             return AnyView(previewFailureView(message: "Canonical agent prompt renderer is unavailable."))
@@ -167,6 +168,20 @@ enum PreviewRegistry {
             agentChatMarkdownTableFrappePreview()
         case "AgentChatMarkdownTableLatte":
             agentChatMarkdownTableLattePreview()
+        case "AgentChatRunningCommandsAstroDark":
+            agentChatRunningCommandsPreview(themeSlots: astroDarkSlots())
+        case "AgentChatRunningCommandsFrappe":
+            agentChatRunningCommandsPreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatRunningCommandsLatte":
+            agentChatRunningCommandsPreview(themeSlots: catppuccinLatteSlots())
+        case "AgentChatRunningCommandsNarrowAstroDark":
+            agentChatRunningCommandsNarrowPreview(themeSlots: astroDarkSlots())
+        case "AgentChatRunningCommandsNarrowFrappe":
+            agentChatRunningCommandsNarrowPreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatRunningCommandsNarrowLatte":
+            agentChatRunningCommandsNarrowPreview(themeSlots: catppuccinLatteSlots())
+        case "AgentChatWorkingPlaceholderAstroDark":
+            agentChatWorkingPlaceholderPreview(themeSlots: astroDarkSlots())
         case "PickerOverlay":
             pickerPreview()
         case "PickerCommands":
@@ -554,7 +569,8 @@ enum PreviewRegistry {
             visible: true, status: state.status, model: state.model, thinkingLevel: state.thinkingLevel,
             prompt: state.prompt, promptLineCount: 1, promptCursorLine: 0,
             promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: 1,
-            promptCompletion: state.promptCompletion, promptFocused: state.promptFocused
+            promptCompletion: state.promptCompletion, stopTarget: state.stopTarget,
+            promptFocused: state.promptFocused
         )
         state.setTitle("")
         state.setContextUsage(nil)

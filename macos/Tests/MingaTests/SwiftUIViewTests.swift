@@ -2080,7 +2080,9 @@ struct AgentChatViewTests {
 
         let foldedBody = try renderedRail()
         let foldedTexts = foldedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(foldedTexts.contains("Running mix test…"))
+        #expect(foldedTexts.contains("Running"))
+        #expect(foldedTexts.contains("mix test"))
+        #expect(foldedTexts.contains("…"))
         #expect(foldedTexts.contains("⌘.") == (target?.keyHint != nil))
         #expect(foldedTexts.contains("stop") == (target?.keyHint != nil))
 
@@ -2090,7 +2092,8 @@ struct AgentChatViewTests {
         let expandedBody = try renderedRail()
         let texts = expandedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(texts.contains("Working · 1 step"))
-        #expect(texts.contains("Running mix test"))
+        #expect(texts.contains("Running"))
+        #expect(texts.contains("mix test"))
         #expect(texts.contains("⌘.") == (target?.keyHint != nil))
         #expect(texts.contains("stop") == (target?.keyHint != nil))
     }
@@ -2109,22 +2112,145 @@ struct AgentChatViewTests {
         #expect(elapsed(125) == "2 min 5 s")
     }
 
-    @Test("The verb, command and failure details share their status ink and use compact rail typography")
+    @Test("Commands use inline-code styling while verb and failure details keep status ink and non-command rows stay plain")
     @MainActor func toolSentenceStatusInk() {
         let theme = ThemeColors()
-        let running = AgentToolCallCard.styledSentence("Running `mix test`", state: .working, theme: theme)
-        let failed = AgentToolCallCard.styledSentence("Ran `mix test` · 1 failure", state: .failed, theme: theme)
+        let running = AgentToolCallCard.styledSentence("Running `mix test`", state: .working, theme: theme, toolName: "shell")
+        let failed = AgentToolCallCard.styledSentence("Ran `mix test` · 1 failure", state: .failed, theme: theme, toolName: "shell")
         #expect(String(running.characters) == "Running mix test")
         #expect(String(failed.characters) == "Ran mix test · 1 failure")
-        #expect(running.runs.allSatisfy { $0.foregroundColor == theme.roleColor(.minga) })
-        #expect(failed.runs.allSatisfy { $0.foregroundColor == theme.roleColor(.failure) })
 
-        let railStyled = AgentToolCallCard.styledSentence("Read `retry.ex`", state: .done, theme: theme, insideRail: true)
+        let runningRuns = Array(running.runs)
+        #expect(runningRuns.count == 2)
+        #expect(runningRuns[0].foregroundColor == theme.roleColor(.minga))
+        #expect(runningRuns[1].foregroundColor == theme.roleColor(.done))
+        #expect(runningRuns[1].backgroundColor == theme.agentCodeBg)
+        #expect(runningRuns[1].font == Typography.relative(to: Typography.Step.emphasis.rawValue, scale: ConversationMetrics.inlineCodeScale, design: .monospaced))
+
+        let failedRuns = Array(failed.runs)
+        #expect(failedRuns.count == 3)
+        #expect(failedRuns[0].foregroundColor == theme.roleColor(.failure))
+        #expect(failedRuns[1].foregroundColor == theme.roleColor(.done))
+        #expect(failedRuns[1].backgroundColor == theme.agentCodeBg)
+        #expect(failedRuns[2].foregroundColor == theme.roleColor(.failure))
+
+        let railStyled = AgentToolCallCard.styledSentence("Read retry.ex", state: .done, theme: theme, insideRail: true, toolName: "read_file")
         let railRuns = Array(railStyled.runs)
         #expect(railRuns.count == 2)
         #expect(railRuns[0].font == Typography.font(.body, weight: .medium))
         #expect(railRuns[1].font == Typography.font(.small, design: .monospaced))
+        #expect(railRuns[1].backgroundColor == nil)
         #expect(ConversationMetrics.railRowMinHeight == 24)
+    }
+
+    @Test("Command sentence parsing treats shell syntax literally and never emits empty command pills")
+    @MainActor func commandSentencePartsAndRailSummary() throws {
+        let short = AgentToolCallCard.splitSentenceParts("Running `git status --short`", toolName: "shell")
+        #expect(short == .init(verb: "Running", target: "git status --short", suffix: "", isCommand: true))
+
+        let punct = AgentToolCallCard.splitSentenceParts("Running `echo `date` | grep \"*a* _b_\" && ls`", toolName: "run_command")
+        #expect(punct == .init(verb: "Running", target: "echo `date` | grep \"*a* _b_\" && ls", suffix: "", isCommand: true))
+
+        let failed = AgentToolCallCard.splitSentenceParts("Ran `mix test` · 1 failure", toolName: "shell")
+        #expect(failed == .init(verb: "Ran", target: "mix test", suffix: " · 1 failure", isCommand: true))
+
+        let waiting = AgentToolCallCard.splitSentenceParts("Waiting to run `mix test`", toolName: "shell")
+        #expect(waiting == .init(verb: "Waiting to run", target: "mix test", suffix: "", isCommand: true))
+
+        let stoppedBefore = AgentToolCallCard.splitSentenceParts("Stopped before running `cargo check`", toolName: "shell")
+        #expect(stoppedBefore == .init(verb: "Stopped before running", target: "cargo check", suffix: "", isCommand: true))
+
+        for bareCompound in ["Waiting to run", "Stopped before running", "Stopped while running", "Could not run", "You denied running", "Approval expired for running"] {
+            let parts = AgentToolCallCard.splitSentenceParts(bareCompound, toolName: "shell")
+            #expect(parts == .init(verb: bareCompound, target: "", suffix: "", isCommand: false))
+        }
+
+        let grepBackticks = AgentToolCallCard.splitSentenceParts("Searching for `mix test`", toolName: "grep")
+        #expect(grepBackticks == .init(verb: "Searching for", target: "`mix test`", suffix: "", isCommand: false))
+
+        let grepInDir = AgentToolCallCard.splitSentenceParts("Searched for `mix test` in lib/", toolName: "grep")
+        #expect(grepInDir == .init(verb: "Searched for", target: "`mix test` in lib/", suffix: "", isCommand: false))
+
+        // Complete literal preview must stay intact even if summary has home path compacted to ~.
+        let quotedCmd = #"cd "/Users/example/minga" && mix test"#
+        let quotedCard = AgentToolCallCard(
+            messageID: 98, name: "shell", summary: #"cd "~/minga" && mix test"#, status: 1, isError: false,
+            step: Wire.ToolStep(text: #"Ran `cd "~/minga" && mix test`"#, state: 6),
+            collapsed: false, autoApprovedScope: 1, result: "", previewLines: ["$ \(quotedCmd)"],
+            sendAction: nil
+        ).environment(\.themeColors, ThemeColors())
+        let quotedStrings = try quotedCard.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(quotedStrings.contains("$ \(quotedCmd)"))
+        #expect(!quotedStrings.contains(#"$ cd "~/minga" && mix test"#))
+
+        // Clipped 300-char preview must expand to the full uncompacted literal command.
+        let longCmd = #"cd "/Users/example/minga" && mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"#
+        let truncatedPreview = String(("$ " + longCmd).prefix(297)) + "..."
+        #expect(truncatedPreview.count == 300)
+        let longCard = AgentToolCallCard(
+            messageID: 99, name: "shell", summary: longCmd, status: 1, isError: false,
+            step: Wire.ToolStep(text: "Ran `\(String(longCmd.prefix(239)))…`", state: 6),
+            collapsed: false, autoApprovedScope: 1, result: "", previewLines: [truncatedPreview],
+            sendAction: nil
+        ).environment(\.themeColors, ThemeColors())
+        let longStrings = try longCard.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(longStrings.contains("$ \(longCmd)"))
+        #expect(!longStrings.contains(truncatedPreview))
+
+        let fallbackCmd = AgentToolCallCard.splitSentenceParts("Running git status --short", toolName: "shell")
+        #expect(fallbackCmd == .init(verb: "Running", target: "git status --short", suffix: "", isCommand: true))
+
+        let bareWorking = AgentToolCallCard.splitSentenceParts("Working…", toolName: "")
+        #expect(!bareWorking.isCommand && bareWorking.target.isEmpty)
+
+        let bareRunning = AgentToolCallCard.splitSentenceParts("Running", toolName: "shell")
+        #expect(!bareRunning.isCommand && bareRunning.target.isEmpty)
+
+        let emptyBackticks = AgentToolCallCard.splitSentenceParts("Running ``", toolName: "shell")
+        #expect(!emptyBackticks.isCommand && emptyBackticks.target.isEmpty)
+
+        let whitespaceBackticks = AgentToolCallCard.splitSentenceParts("Running `   `", toolName: "shell")
+        #expect(!whitespaceBackticks.isCommand && whitespaceBackticks.target.isEmpty)
+
+        let readFile = AgentToolCallCard.splitSentenceParts("Reading lib/foo.ex", toolName: "read_file")
+        #expect(readFile == .init(verb: "Reading", target: "lib/foo.ex", suffix: "", isCommand: false))
+
+        let workingEmpty = AgentActivityRailSummary.compute(
+            entries: [], toolEntries: [], isWorking: true, liveThinking: false,
+            runningTool: nil, hasFailure: false, hasStopped: false, folded: true
+        )
+        #expect(workingEmpty.title == "Working…")
+        #expect(workingEmpty.commandParts == nil)
+
+        let runningEntry = ChatMessageEntry.toolCall(
+            id: 1, name: "shell", summary: "git status --short", status: 0, isError: false,
+            collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0,
+            previewLines: [], step: Wire.ToolStep(text: "Running `git status --short`", state: 1)
+        )
+        let foldedLive = AgentActivityRailSummary.compute(
+            entries: [runningEntry], toolEntries: [runningEntry], isWorking: true, liveThinking: false,
+            runningTool: runningEntry, hasFailure: false, hasStopped: false, folded: true
+        )
+        #expect(foldedLive.title == "Running git status --short…")
+        #expect(foldedLive.commandParts == .init(verb: "Running", target: "git status --short", suffix: "…", isCommand: true))
+
+        let expandedLive = AgentActivityRailSummary.compute(
+            entries: [runningEntry], toolEntries: [runningEntry], isWorking: true, liveThinking: false,
+            runningTool: runningEntry, hasFailure: false, hasStopped: false, folded: false
+        )
+        #expect(expandedLive.title == "Working · 1 step")
+        #expect(expandedLive.commandParts == nil)
+
+        let clippedEntry = ChatMessageEntry.toolCall(
+            id: 2, name: "shell", summary: "cd lib &&\n  mix test", status: 0, isError: false,
+            collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0,
+            previewLines: [], step: Wire.ToolStep(text: "Running `cd lib && …`", state: 1)
+        )
+        let foldedClipped = AgentActivityRailSummary.compute(
+            entries: [clippedEntry], toolEntries: [clippedEntry], isWorking: true, liveThinking: false,
+            runningTool: clippedEntry, hasFailure: false, hasStopped: false, folded: true
+        )
+        #expect(foldedClipped.commandParts == .init(verb: "Running", target: "cd lib && …", suffix: "", isCommand: true))
     }
 
     @Test("A finished tool call shows how long it took on its own row")
@@ -2829,7 +2955,9 @@ struct AgentChatViewTests {
         // Default folded active rail displays the running status, clock, and Stop hint on the single header line.
         let foldedRail = try rail.inspect()
         let folded = try inspectRunningRail(foldedRail)
-        #expect(folded.text.contains("Running command \(runningIndex)…"))
+        #expect(folded.text.contains("Running"))
+        #expect(folded.text.contains("command \(runningIndex)"))
+        #expect(folded.text.contains("…"))
         #expect(!folded.text.contains("Show all 6"))
         #expect(folded.toolCards == 0)
         #expect(folded.clockStarts == [start])
@@ -2844,8 +2972,9 @@ struct AgentChatViewTests {
         #expect(!expanded.text.contains("Show all 6"))
         #expect(expanded.toolCards == 6)
         #expect(expanded.text.contains("Working · 6 steps"))
-        #expect(!expanded.text.contains("Running command \(runningIndex)…"))
-        #expect(expanded.text.contains("Running command \(runningIndex)"))
+        #expect(!expanded.text.contains("…"))
+        #expect(expanded.text.contains("Running"))
+        #expect(expanded.text.contains("command \(runningIndex)"))
         #expect(expanded.clockStarts == [start])
         #expect(expanded.text.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
         #expect(expanded.text.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
@@ -2928,7 +3057,9 @@ struct AgentChatViewTests {
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(strings.contains("Failed 1 step"))
-        #expect(strings.contains("Ran mix test · 1 failure"))
+        #expect(strings.contains("Ran"))
+        #expect(strings.contains("mix test"))
+        #expect(strings.contains("· 1 failure"))
         #expect(strings.contains("exit status 1"))
 
         let rail = try body.find(AgentActivityRailView.self)
@@ -3926,8 +4057,9 @@ struct AgentToolOutcomeViewTests {
         ).environment(\.themeColors, ThemeColors())
         let body = try card.inspect()
         let strings = body.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        let expectedDisplay = sentence.replacingOccurrences(of: "`", with: "")
-        #expect(strings.contains(expectedDisplay))
+        let parts = AgentToolCallCard.splitSentenceParts(sentence, toolName: "shell")
+        #expect(strings.contains(parts.verb))
+        #expect(strings.contains(parts.target))
         #expect(!strings.contains { $0.contains("`") })
         #expect(strings.contains(output))
         // The sentence carries the state; no status word or raw tool name is added beside it.
