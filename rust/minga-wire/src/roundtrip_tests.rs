@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::generated::opcodes::{self, framing_of};
-use crate::golden_tests::{NOT_ENCODED_YET, encode_outbound, hand_golden};
+use crate::golden_tests::{NOT_DECODED_YET, NOT_ENCODED_YET, encode_outbound, hand_golden};
 use crate::test_support::{Json, matches, opcode_of, parse_json, payload_of};
 use crate::{
     Command, Cursor, EncodeErrorKind, ErrorKind, Framing, MAX_PACKET_BYTES, decode_command,
@@ -57,6 +57,10 @@ fn name(case: &Json) -> &str {
 }
 
 fn check_beam_stream(stream: &[u8], cases: &[Json], plan: &[Json]) {
+    check_beam_stream_with(stream, cases, plan, NOT_DECODED_YET);
+}
+
+fn check_beam_stream_with(stream: &[u8], cases: &[Json], plan: &[Json], not_decoded_yet: &[&str]) {
     let packets = split_packets(stream).expect("BEAM packet4 stream must split");
     assert_eq!(packets.len(), plan.len());
     let payloads: Vec<_> = cases.iter().map(|case| payload_of(case).unwrap()).collect();
@@ -86,6 +90,17 @@ fn check_beam_stream(stream: &[u8], cases: &[Json], plan: &[Json]) {
                 payload,
                 "{name}: command boundary"
             );
+            if not_decoded_yet.contains(&name) {
+                // Keep checking framing while the approved wire format has no Rust decoder.
+                assert!(
+                    decode_command(packet, span.start).is_err(),
+                    "{name} now decodes: remove it from NOT_DECODED_YET"
+                );
+                if seen.insert(index) {
+                    println!("{name}: skipping decode checks while the Rust decoder is pending");
+                }
+                continue;
+            }
             let (command, end) = decode_command(packet, span.start)
                 .unwrap_or_else(|e| panic!("{name} at {}: {e}", span.start));
             assert_eq!(end, span.end, "{name}: decode boundary");
@@ -311,5 +326,117 @@ fn check_malformed_stream(stream: &[u8]) {
     assert_eq!(
         decode_command(&launchpad_v1, 0).unwrap_err().kind,
         ErrorKind::UnknownEnumValue
+    );
+}
+
+fn packet4(payload: &[u8]) -> Vec<u8> {
+    let mut stream = Vec::with_capacity(4 + payload.len());
+    stream.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+    stream.extend_from_slice(payload);
+    stream
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn fixture(name: &str, opcode: u8, payload: &[u8]) -> Json {
+    Json::Object(vec![
+        ("name".into(), Json::String(name.into())),
+        ("opcode".into(), Json::Number(opcode.to_string())),
+        ("payload".into(), Json::String(encode_base64(payload))),
+    ])
+}
+
+#[test]
+fn check_beam_stream_honors_not_decoded_yet() {
+    let plan = parse_json("[[0]]").unwrap();
+    let plan = plan.as_array().unwrap();
+
+    // A pending fixture that fails decoding is accepted once its boundary matches.
+    let pending_payload = [opcodes::GUI_EMPTY_STATE, 0, 1, 1];
+    let pending_case = fixture(
+        "gui_empty_state.pending",
+        opcodes::GUI_EMPTY_STATE,
+        &pending_payload,
+    );
+    let pending_stream = packet4(&pending_payload);
+    check_beam_stream_with(
+        &pending_stream,
+        &[pending_case],
+        plan,
+        &["gui_empty_state.pending"],
+    );
+
+    // The boundary assertion still runs for pending fixtures.
+    let wrong_payload_case = fixture(
+        "gui_empty_state.pending",
+        opcodes::GUI_EMPTY_STATE,
+        &[opcodes::GUI_EMPTY_STATE, 0, 1, 2],
+    );
+    let boundary_err = std::panic::catch_unwind(|| {
+        check_beam_stream_with(
+            &pending_stream,
+            &[wrong_payload_case],
+            plan,
+            &["gui_empty_state.pending"],
+        );
+    })
+    .expect_err("mismatched pending boundary must panic");
+    let boundary_msg = boundary_err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| boundary_err.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        boundary_msg.contains("command boundary"),
+        "unexpected panic: {boundary_msg}"
+    );
+
+    // A fixture that already decodes must be removed from NOT_DECODED_YET.
+    let decoding_payload = [opcodes::RENDERER_SHUTDOWN];
+    let decoding_case = fixture(
+        "renderer_shutdown.stale",
+        opcodes::RENDERER_SHUTDOWN,
+        &decoding_payload,
+    );
+    let decoding_stream = packet4(&decoding_payload);
+    let stale_err = std::panic::catch_unwind(|| {
+        check_beam_stream_with(
+            &decoding_stream,
+            &[decoding_case],
+            plan,
+            &["renderer_shutdown.stale"],
+        );
+    })
+    .expect_err("stale NOT_DECODED_YET entry must panic");
+    let stale_msg = stale_err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| stale_err.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        stale_msg.contains("remove it from NOT_DECODED_YET"),
+        "unexpected panic: {stale_msg}"
     );
 }
