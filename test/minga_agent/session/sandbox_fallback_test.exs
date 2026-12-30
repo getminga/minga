@@ -4,7 +4,6 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
   alias Minga.Config.Options
   alias Minga.Test.PassthroughSandboxBackend
-  alias Minga.Test.RealGit
   alias MingaAgent.Session
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.ToolApproval.Public
@@ -66,6 +65,9 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
           {"git_status", %{}},
           {"git_log", %{}}
         ] do
+      provider_opts =
+        if String.starts_with?(name, "git_"), do: [git_backend: Minga.Git.System], else: []
+
       test "#{name} asks too, so a read-only command tool cannot skip approval", context do
         name = unquote(name)
         assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
@@ -73,7 +75,10 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
         register_builtin(context, name)
 
         session =
-          start_session(context, tool_calls: [{name, unquote(Macro.escape(args)), "prefix-call"}])
+          start_session(context,
+            tool_calls: [{name, unquote(Macro.escape(args)), "prefix-call"}],
+            provider_opts: unquote(provider_opts)
+          )
 
         assert :ok = Session.send_prompt(session, "use #{name}")
 
@@ -188,7 +193,13 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       fail_if_unavailable!(context)
 
       register_builtin(context, "git_status")
-      session = start_session(context, tool_calls: [{"git_status", %{}, "prefix-call"}])
+
+      session =
+        start_session(context,
+          tool_calls: [{"git_status", %{}, "prefix-call"}],
+          provider_opts: [git_backend: Minga.Git.System]
+        )
+
       assert :ok = Session.send_prompt(session, "status")
       await_done(session, "git_status")
 
@@ -271,12 +282,21 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
 
       register_builtin(context, "git_status")
-      session = start_session(context, tool_calls: [{"git_status", %{}, "prefix-call"}])
+      File.write!(Path.join(context.project, "untracked.txt"), "Git status fixture")
+
+      session =
+        start_session(context,
+          tool_calls: [{"git_status", %{}, "prefix-call"}],
+          provider_opts: [git_backend: Minga.Git.System]
+        )
+
       assert :ok = Session.send_prompt(session, "status")
       await_done(session, "git_status")
 
       refute_received {:agent_event, ^session, {:approval_pending, _}}
-      refute saved_tool_result(context, session).metadata.is_error
+      result = saved_tool_result(context, session)
+      refute result.metadata.is_error
+      assert Enum.map_join(result.content, "", & &1.text) =~ "untracked.txt"
       refute_received {:agent_event, ^session, {:warning, _}}
       refute_received {:minga_event, :log_message, %{text: "Agent commands are running" <> _}}
     end
@@ -286,9 +306,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
   @spec register_builtin(map(), String.t()) :: :ok
   defp register_builtin(context, name) do
     if String.starts_with?(name, "git_") and not File.dir?(Path.join(context.project, ".git")) do
-      # Sessions declare the git tools only inside a repository, and the test environment stubs repository lookup.
-      RealGit.use!()
-
+      # Sessions declare the git tools only inside a repository.
       {_, 0} =
         System.cmd("git", ["init", "-q"],
           cd: context.project,

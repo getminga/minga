@@ -1,5 +1,5 @@
 defmodule MingaAgent.Tools.GitSandboxTest do
-  # Starts real Git and sandbox processes, and swaps the global Git backend to the real one.
+  # Starts real Git and sandbox processes and changes shared sandbox options.
   use ExUnit.Case, async: false
 
   alias Minga.Test.SandboxProbe
@@ -15,8 +15,6 @@ defmodule MingaAgent.Tools.GitSandboxTest do
   end
 
   setup do
-    Minga.Test.RealGit.use!()
-
     # An empty home keeps the host's own Git configuration (and its signing setup) out of these tests.
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()
     root = Minga.Test.TempDir.create!()
@@ -29,7 +27,12 @@ defmodule MingaAgent.Tools.GitSandboxTest do
     %{
       root: root,
       outside: outside,
-      opts: [sandbox_backend: SandboxProbe.backend(), home: home, xdg_config_home: nil]
+      opts: [
+        git_backend: Minga.Git.System,
+        sandbox_backend: SandboxProbe.backend(),
+        home: home,
+        xdg_config_home: nil
+      ]
     }
   end
 
@@ -156,9 +159,18 @@ defmodule MingaAgent.Tools.GitSandboxTest do
   describe "refusal and scope" do
     test "an unavailable sandbox refuses the commit and runs no hook", ctx do
       install_hook(ctx.root, "pre-commit", "echo ran > hook-ran.txt\n")
-      {:ok, _} = GitTools.stage(ctx.root, ["file.txt"], sandbox_backend: SandboxProbe.backend())
 
-      assert {:error, message} = GitTools.commit(ctx.root, "nope", sandbox_backend: String)
+      {:ok, _} =
+        GitTools.stage(ctx.root, ["file.txt"],
+          git_backend: Minga.Git.System,
+          sandbox_backend: SandboxProbe.backend()
+        )
+
+      assert {:error, message} =
+               GitTools.commit(ctx.root, "nope",
+                 git_backend: Minga.Git.System,
+                 sandbox_backend: String
+               )
 
       assert message =~ "Command not run"
       refute File.exists?(Path.join(ctx.root, "hook-ran.txt"))

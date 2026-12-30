@@ -1710,7 +1710,8 @@ defmodule MingaAgent.Tools do
       build: fn context ->
         fn _args ->
           with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.status(cwd || context.project_root) |> retained_process_result(context)
+            GitTools.status(cwd || context.project_root, git_backend: context.git_backend)
+            |> retained_process_result(context)
           end
         end
       end
@@ -1747,7 +1748,7 @@ defmodule MingaAgent.Tools do
         fn args ->
           {context, path} = git_file_scope!(context, args["path"])
 
-          opts = []
+          opts = [git_backend: context.git_backend]
           opts = if path, do: [{:path, path} | opts], else: opts
           opts = if args["staged"], do: [{:staged, args["staged"]} | opts], else: opts
 
@@ -1788,7 +1789,7 @@ defmodule MingaAgent.Tools do
       build: fn context ->
         fn args ->
           {context, path} = git_file_scope!(context, args["path"])
-          opts = []
+          opts = [git_backend: context.git_backend]
           opts = if args["count"], do: [{:count, args["count"]} | opts], else: opts
           opts = if path, do: [{:path, path} | opts], else: opts
 
@@ -1828,7 +1829,7 @@ defmodule MingaAgent.Tools do
           paths = args["paths"] || []
 
           with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.stage(cwd || context.project_root, paths)
+            GitTools.stage(cwd || context.project_root, paths, git_backend: context.git_backend)
           end
         end
       end
@@ -1861,7 +1862,9 @@ defmodule MingaAgent.Tools do
       build: fn context ->
         fn args ->
           with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.commit(cwd || context.project_root, args["message"])
+            GitTools.commit(cwd || context.project_root, args["message"],
+              git_backend: context.git_backend
+            )
           end
         end
       end

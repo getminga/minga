@@ -3,63 +3,97 @@ defmodule MingaAgent.SessionStartOffPathTest do
   Session start work that must stay off every Editor-facing path (#3934 AC 3, 6, 7).
   """
 
-  # Serial: the hook test sets the global `:agent_hooks` option, and the trace
-  # tests install global Erlang call-trace patterns.
+  # Serial: the trace tests install global Erlang call-trace patterns.
   use ExUnit.Case, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
+  alias Minga.Test.StubProvider
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Credentials.Snapshot
+  alias MingaAgent.EventLog
+  alias MingaAgent.Hooks.Registry, as: HookRegistry
   alias MingaAgent.ModelResolver
-  alias MingaAgent.SessionManager
+  alias MingaAgent.Session
+  alias MingaAgent.Test.NullEventLogBackend
 
   # The hook and its gate outlast the test's metadata call, so a session that blocked on the hook fails that call
   # instead of answering once the hook gives up.
   @hook_guard_ms 60_000
 
-  defmodule BlockingHook do
+  defmodule TestHooks do
     @moduledoc false
 
-    @hook_guard_ms 60_000
-
-    @spec run(map()) :: :allow
-    def run(_payload) do
-      send(:session_start_off_path_test, {:hook_started, self()})
+    @spec block_start(map()) :: :allow
+    def block_start(%{"session_id" => receiver}) do
+      # The test's session ID carries the reply address, so no other test can receive this signal.
+      owner = receiver |> String.to_charlist() |> :erlang.list_to_pid()
+      ref = Process.monitor(owner)
+      send(owner, {:hook_started, self()})
 
       receive do
         :release -> :allow
-      after
-        @hook_guard_ms -> :allow
+        {:DOWN, ^ref, :process, ^owner, _reason} -> :allow
       end
     end
+
+    @spec veto_prompt(map()) :: {:veto, String.t()}
+    def veto_prompt(_payload), do: {:veto, "Rejected by the session's Options hook"}
   end
 
   describe "session start" do
-    setup do
-      Process.register(self(), :session_start_off_path_test)
-      previous = Options.get(:agent_hooks)
-
-      {:ok, _hooks} =
-        Options.set(:agent_hooks, [
-          %{
-            event: "SessionStart",
-            module: BlockingHook,
-            function: :run,
-            timeout_ms: @hook_guard_ms
-          }
-        ])
-
-      on_exit(fn -> Options.set(:agent_hooks, previous) end)
-      :ok
-    end
-
-    test "initial subscribers attach in init and a slow SessionStart hook holds nothing" do
+    @tag :tmp_dir
+    test "private hooks run without holding initial subscribers or the session mailbox", %{
+      tmp_dir: dir
+    } do
       token = make_ref()
+      options = start_supervised!({Options, name: nil, events_registry: nil})
+      registry = start_supervised!({HookRegistry, name: nil})
+      hook_tasks = start_supervised!(Task.Supervisor)
 
-      {:ok, _id, session} =
-        SessionManager.start_session(subscribers: [{self(), []}], start_token: token)
+      journal =
+        start_supervised!(
+          {EventLog,
+           name: nil,
+           db_dir: dir,
+           health_check: :none,
+           retention_sweep?: false,
+           store_backend: NullEventLogBackend}
+        )
 
-      on_exit(fn -> SessionManager.stop_session_by_pid(session) end)
+      assert :ok =
+               HookRegistry.register_many(
+                 :config,
+                 [
+                   {:session_start,
+                    [module: TestHooks, function: :block_start, timeout_ms: @hook_guard_ms]}
+                 ],
+                 server: registry
+               )
+
+      assert {:ok, _hooks} =
+               Options.set(options, :agent_hooks, [
+                 %{event: :user_prompt_submit, module: TestHooks, function: :veto_prompt}
+               ])
+
+      session =
+        start_supervised!(
+          {Session,
+           provider: StubProvider,
+           options_server: options,
+           hook_registry: registry,
+           hook_task_supervisor: hook_tasks,
+           event_log_server: journal,
+           events_registry: nil,
+           credentials_snapshot_fn: fn -> Snapshot.new(%{}, nil) end,
+           idle_gc_timeout_ms: 0,
+           persist?: false,
+           recover_interrupted_work?: false,
+           start_job_owner?: false,
+           session_id: self() |> :erlang.pid_to_list() |> List.to_string(),
+           subscribers: [{self(), []}],
+           start_token: token}
+        )
 
       # The attach acknowledgement is the first event in the session's order.
       assert_receive {:agent_event, ^session, first}
@@ -69,15 +103,13 @@ defmodule MingaAgent.SessionStartOffPathTest do
 
       # While the hook is still running, the session answers calls and has
       # already broadcast that its provider is ready.
-      assert %MingaAgent.SessionMetadata{} =
-               GenServer.call(
-                 session,
-                 :metadata,
-                 Application.fetch_env!(:ex_unit, :assert_receive_timeout)
-               )
-
+      assert %MingaAgent.SessionMetadata{} = GenServer.call(session, :metadata, Call.timeout())
       assert_receive {:agent_event, ^session, {:connection_changed, %{provider_phase: :running}}}
 
+      assert {:error, {:hook_veto, reason}} =
+               Session.send_prompt(session, "Do not send this", Call.timeout())
+
+      assert reason =~ "Rejected by the session's Options hook"
       send(hook, :release)
     end
   end
@@ -93,8 +125,14 @@ defmodule MingaAgent.SessionStartOffPathTest do
     end
 
     test "hook dispatch reads the hook list without resolving a model" do
-      {hooks, calls} = trace_local({ModelResolver, :_, :_}, &AgentConfig.agent_hooks/0)
-      assert is_list(hooks)
+      options = start_supervised!({Options, name: nil, events_registry: nil})
+      registry = start_supervised!({HookRegistry, name: nil})
+
+      {_hooks, calls} =
+        trace_local({ModelResolver, :_, :_}, fn ->
+          AgentConfig.agent_hooks(options, registry)
+        end)
+
       assert calls == []
     end
   end
