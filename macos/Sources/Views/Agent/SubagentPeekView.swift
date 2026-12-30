@@ -242,8 +242,7 @@ struct SubagentPeekView: View {
     }
 
     private var hasLongAssignment: Bool {
-        let trimmed = fullAssignment.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && trimmed != pane.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        !fullAssignment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var modelMetadataLabel: String? {

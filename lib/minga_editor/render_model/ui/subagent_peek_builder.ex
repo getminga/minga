@@ -181,7 +181,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
   defp build_details(window_id, token, selected, parent_entry, full_brief, syntax) do
     {model, model_source} = model_provenance(selected, parent_entry)
     {thinking_level, thinking_source} = thinking_provenance(selected, parent_entry)
-    ordered_brief = SubagentPeek.order_brief_assignment_first(full_brief)
+    ordered_brief = SubagentPeek.order_brief_assignment_first(full_brief, selected.brief)
     blocks = MarkdownHighlight.render_blocks(ordered_brief, syntax, 0)
 
     %{

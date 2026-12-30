@@ -207,6 +207,7 @@ pub struct SubagentPeekSurface {
     last_details: RefCell<Option<GuiSubagentPeekDetails>>,
     last_token: RefCell<Vec<u8>>,
     assignment_open: Rc<RefCell<bool>>,
+    full_task_toggle: RefCell<Option<gtk::ToggleButton>>,
     draft_state: Rc<RefCell<DraftState>>,
 }
 
@@ -471,6 +472,7 @@ impl SubagentPeekSurface {
             last_details: RefCell::new(None),
             last_token: RefCell::new(Vec::new()),
             assignment_open: Rc::new(RefCell::new(false)),
+            full_task_toggle: RefCell::new(None),
             draft_state,
         };
         surface.connect_so_far();
@@ -542,6 +544,15 @@ impl SubagentPeekSurface {
     }
 
     /// Sends `SubagentPeekAction::InsertText` for the currently displayed pane.
+    /// Returns the mounted "Full task" toggle button when visible and sensitive for F6 panel cycling.
+    pub fn full_task_button(&self) -> Option<gtk::ToggleButton> {
+        self.full_task_toggle
+            .borrow()
+            .as_ref()
+            .filter(|b| b.is_visible() && b.is_sensitive())
+            .cloned()
+    }
+
     pub fn insert_text(&self, text: &str) -> bool {
         if text.is_empty() {
             return false;
@@ -575,6 +586,7 @@ impl SubagentPeekSurface {
                 *self.last_pane.borrow_mut() = None;
                 *self.last_details.borrow_mut() = None;
                 *self.assignment_open.borrow_mut() = false;
+                *self.full_task_toggle.borrow_mut() = None;
                 self.last_token.borrow_mut().clear();
                 self.transcript.clear();
             }
@@ -698,12 +710,13 @@ impl SubagentPeekSurface {
         self.header_box.append(&top_row);
         self.header_box.append(&title_lbl);
 
-        // Full assignment disclosure (reachable by keyboard, pointer, and AT-SPI)
+        // Full assignment disclosure (reachable by keyboard F6/Return/Space/Escape, pointer, and AT-SPI).
+        // Keep visible whenever an assignment exists because a narrow header can clip even titles below 160 chars.
         let assignment_text = details
             .map(|d| checked_text(&d.assignment).into_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| checked_text(&pane.brief).into_owned());
-        if !assignment_text.is_empty() && assignment_text != title_text.as_ref() {
+        if !assignment_text.is_empty() {
             let expanded = *self.assignment_open.borrow();
             let toggle = gtk::ToggleButton::builder()
                 .label(if expanded {
@@ -713,9 +726,11 @@ impl SubagentPeekSurface {
                 })
                 .active(expanded)
                 .halign(gtk::Align::Start)
+                .can_focus(true)
                 .css_classes(["minga-subagent-section-btn", "minga-text-small"])
                 .build();
             toggle.set_cursor_from_name(Some("pointer"));
+            toggle.set_tooltip_text(Some("Show or hide the full task assignment (F6 to focus)"));
             toggle.update_property(&[gtk::accessible::Property::Label("Full task assignment")]);
             toggle.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
             let full_lbl = gtk::Label::builder()
@@ -739,8 +754,11 @@ impl SubagentPeekSurface {
                 toggle_ref.set_label(if open { "Hide full task" } else { "Full task" });
                 toggle_ref.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
             });
+            *self.full_task_toggle.borrow_mut() = Some(toggle.clone());
             self.header_box.append(&toggle);
             self.header_box.append(&full_lbl);
+        } else {
+            *self.full_task_toggle.borrow_mut() = None;
         }
 
         // State and elapsed are separate so a long remote host cannot hide the outcome.

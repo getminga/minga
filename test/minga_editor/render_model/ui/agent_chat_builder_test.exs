@@ -2406,6 +2406,21 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert view.result =~ "Narrow"
     assert view.result =~ "foo.ex:10:needle"
     refute view.result =~ "Search capture incomplete (capture_byte_limit)"
+
+    styled = MingaEditor.AgentLifecycle.style_message({:tool_call, tc}, 1, %{})
+    panel_styled = synced_panel([{:tool_call, tc}], styled_messages: [styled])
+    model_styled = context(session, panel_styled) |> AgentChatBuilder.build()
+
+    assert {1, {:styled_tool_call, %ToolCallView{} = styled_view, styled_lines}} =
+             List.first(model_styled.resident_messages)
+
+    wire =
+      AgentChatMessageCodec.encode_message_body({:styled_tool_call, styled_view, styled_lines})
+
+    assert wire =~ "Partial results · output limit reached"
+    assert wire =~ "Narrow"
+    assert wire =~ "foo.ex:10:needle"
+    refute wire =~ "Search capture incomplete (capture_byte_limit)"
   end
 
   test "zero-match incomplete grep with Output stays failed instead of partial results" do

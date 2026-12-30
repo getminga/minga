@@ -94,6 +94,25 @@ struct SubagentPeekViewTests {
         )
         state.publish(details: stale)
         #expect(state.matchingDetails == details)
+
+        // Short single-sentence assignments equal to title must still expose "Full task" for narrow headers.
+        let shortTitle = "Audit the remote-host badge width at narrow split sizes."
+        let shortPane = Wire.SubagentPeek.Pane(
+            windowID: 8, parentRect: rect, peekRect: rect, token: "child-short",
+            parent: "Parent", title: shortTitle, state: 1, elapsed: "1s",
+            index: 1, siblings: [], brief: shortTitle, result: "", prompt: "",
+            cursorRow: 0, cursorColumn: 0, flags: 1, notice: ""
+        )
+        let shortDetails = Wire.SubagentPeek.Details(
+            windowID: 8, token: "child-short", assignment: shortTitle,
+            model: "claude-sonnet-4-5", modelSource: .explicit,
+            thinkingLevel: "", thinkingSource: .unsupported
+        )
+        let shortView = SubagentPeekView(pane: shortPane, details: shortDetails, transcript: AgentChatState(), sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .frame(width: 220)
+        let shortButtons = try shortView.inspect().findAll(ViewType.Button.self)
+        #expect(shortButtons.contains { (try? $0.accessibilityLabel().string()) == "Full task assignment" })
     }
 
     @Test("Tab can reach a child that attaches while the activity row stays visible")

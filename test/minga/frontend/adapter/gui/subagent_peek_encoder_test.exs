@@ -265,6 +265,34 @@ defmodule Minga.Frontend.Adapter.GUI.SubagentPeekEncoderTest do
     assert reordered_empty =~ "## Notes"
   end
 
+  test "SubagentPeek orders real AgentType.prompt/3 output with inner ## Objective ahead of role and context" do
+    task = """
+    ## Objective
+
+    Audit the remote-host indicator in narrow splits.
+
+    ## Details
+
+    Check macOS and GTK.
+    """
+
+    kickoff =
+      MingaAgent.Subagent.AgentType.prompt(:scout, "Shared context across siblings.", task)
+
+    ordered = SubagentPeek.order_brief_assignment_first(kickoff, task)
+
+    assert String.starts_with?(
+             ordered,
+             "## Task\n\n## Objective\n\nAudit the remote-host indicator in narrow splits."
+           )
+
+    {objective_pos, _} = :binary.match(ordered, "## Objective")
+    {role_pos, _} = :binary.match(ordered, "You are a scout child agent")
+    {context_pos, _} = :binary.match(ordered, "## Context")
+    assert objective_pos < role_pos
+    assert objective_pos < context_pos
+  end
+
   defp model(token, messages) do
     %SubagentPeek{pane: %{token: token}, transcript: {9, messages, false}}
   end

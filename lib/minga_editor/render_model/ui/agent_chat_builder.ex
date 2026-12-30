@@ -1281,6 +1281,16 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @partial_grep_prefix "Search capture incomplete (capture_byte_limit). Retained prefix:\n"
   @partial_grep_notice "Partial results · output limit reached. Narrow the pattern, path, or glob to see all matches."
 
+  @doc "Formats a tool call's result text for display, rewriting partial grep output limits with narrowing guidance."
+  @spec display_tool_result(ToolCall.t()) :: String.t() | nil
+  def display_tool_result(%ToolCall{result: result} = tc) do
+    if partial_grep_with_matches?(tc) and is_binary(result) do
+      partial_grep_result(result)
+    else
+      result
+    end
+  end
+
   @spec partial_grep_with_matches?(ToolCall.t()) :: boolean()
   defp partial_grep_with_matches?(%ToolCall{
          name: "grep",

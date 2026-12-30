@@ -62,7 +62,7 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
             peek_rect: nil,
             transcript: nil
 
-  @assignment_heading ~r/^[ \t]*([#]{1,6})[ \t]+(?:task|objective|goal)(?:[ \t]*:[ \t]*|[ \t]*$)/i
+  @assignment_heading ~r/^[ \t]*([#]{1,6})[ \t]+(?:task|objective|goal)(?:[ \t]*:[ \t]*(.*)|[ \t]*$)/i
   @any_heading ~r/^[ \t]*([#]{1,6})[ \t]+\S/
   @fence_open ~r/^[ \t]*(`{3,}|~{3,})/
 
@@ -98,8 +98,9 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
 
   @doc "Reorders a brief so its Task/Objective/Goal section appears before role setup or shared context while preserving all content and the original heading."
   @spec order_brief_assignment_first(String.t()) :: String.t()
-  def order_brief_assignment_first(brief) when is_binary(brief) do
-    case split_assignment_section(brief) do
+  @spec order_brief_assignment_first(String.t(), String.t() | nil) :: String.t()
+  def order_brief_assignment_first(brief, known_task \\ nil) when is_binary(brief) do
+    case split_known_task(brief, known_task) || split_assignment_section(brief) do
       {before_text, heading_line, task_body, after_text} ->
         reorder_brief_sections(brief, before_text, heading_line, task_body, after_text)
 
@@ -107,6 +108,28 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
         String.trim(brief)
     end
   end
+
+  @spec split_known_task(String.t(), String.t() | nil) ::
+          {String.t(), String.t(), String.t(), String.t()} | nil
+  defp split_known_task(brief, known_task) when is_binary(known_task) do
+    trimmed_task = String.trim(known_task)
+    marker = "## Task\n\n" <> trimmed_task
+
+    if trimmed_task != "" do
+      case :binary.match(brief, marker) do
+        {start, len} ->
+          before_text = binary_part(brief, 0, start)
+          after_start = start + len
+          after_text = binary_part(brief, after_start, byte_size(brief) - after_start)
+          {before_text, "## Task", trimmed_task, after_text}
+
+        :nomatch ->
+          nil
+      end
+    end
+  end
+
+  defp split_known_task(_brief, _known_task), do: nil
 
   @spec reorder_brief_sections(String.t(), String.t(), String.t(), String.t(), String.t()) ::
           String.t()
@@ -140,16 +163,17 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
       nil ->
         nil
 
-      {before_lines, heading_line, level, rest_lines} ->
+      {before_lines, heading_line, inline_task, level, rest_lines} ->
         {task_lines, after_lines} = take_until_next_heading(rest_lines, level, nil, [])
+        body_lines = if inline_task == "", do: task_lines, else: [inline_task | task_lines]
 
-        {Enum.join(before_lines, "\n"), heading_line, Enum.join(task_lines, "\n"),
+        {Enum.join(before_lines, "\n"), heading_line, Enum.join(body_lines, "\n"),
          Enum.join(after_lines, "\n")}
     end
   end
 
   @spec find_assignment_heading([String.t()], {String.t(), pos_integer()} | nil, [String.t()]) ::
-          {[String.t()], String.t(), pos_integer(), [String.t()]} | nil
+          {[String.t()], String.t(), String.t(), pos_integer(), [String.t()]} | nil
   defp find_assignment_heading([], _fence, _before), do: nil
 
   defp find_assignment_heading([line | rest], fence, before) do
@@ -162,8 +186,11 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
 
       :unchanged ->
         case Regex.run(@assignment_heading, line) do
+          [_whole, hashes, inline] ->
+            {Enum.reverse(before), line, String.trim(inline), byte_size(hashes), rest}
+
           [_whole, hashes] ->
-            {Enum.reverse(before), line, byte_size(hashes), rest}
+            {Enum.reverse(before), line, "", byte_size(hashes), rest}
 
           nil ->
             find_assignment_heading(rest, nil, [line | before])
