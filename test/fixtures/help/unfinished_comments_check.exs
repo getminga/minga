@@ -52,6 +52,7 @@ original = "one\ntwo\n雪 TODO\nfour\nfive\n雪 TODO\n"
 File.write!(file, original)
 :ok = API.open(file)
 {:ok, buffer} = GenServer.call(editor, :api_active_buffer)
+{:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
 :ok = API.move_to(0, 0)
 :ok = Buffer.insert_text(buffer, "unsaved\n")
 

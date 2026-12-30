@@ -94,6 +94,7 @@ run_example.()
 expect_message.("Nonblank lines: 2")
 
 {:ok, buffer_a} = GenServer.call(MingaEditor, :api_active_buffer)
+{:ok, 0} = Buffer.set_option(buffer_a, :auto_save_delay_ms, 0)
 :ok = API.move_to(4, 0)
 :ok = Buffer.insert_text(buffer_a, "gamma\n")
 captured_text = original <> "gamma\n"
