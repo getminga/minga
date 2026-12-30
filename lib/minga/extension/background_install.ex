@@ -25,6 +25,7 @@ defmodule Minga.Extension.BackgroundInstall do
   alias Minga.Extension.InstallJob
   alias Minga.Extension.InstallOutputEvent
   alias Minga.Extension.InstallProgress
+  alias Minga.Extension.Publication
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Log
@@ -116,7 +117,7 @@ defmodule Minga.Extension.BackgroundInstall do
     ArgumentError -> nil
   end
 
-  @doc false
+  @doc "Queues the loader's pending installs after the primary publication is ready."
   @spec start_pending() :: :ok
   def start_pending, do: GenServer.cast(__MODULE__, :install_loader_pending)
 
@@ -675,11 +676,10 @@ defmodule Minga.Extension.BackgroundInstall do
 
   defp bind_runner(runner, _registry, _supervisor) when is_function(runner, 2), do: runner
 
-  # Mix builds the whole Hex list as one unit, and the next start looks for that build, so even a retry of one extension
-  # installs the whole list. Only the batch's own extensions are reported and started; the others already run.
-  @doc false
+  @doc "Installs one batch, reports its progress, and activates its extensions when their publication is ready."
   @spec run_batch(batch(), (report() -> :ok), run_context()) :: :ok
   def run_batch({:hex, names}, report, %{registry: registry} = ctx) do
+    # Mix always builds the full Hex list. Report and start only the members of this batch.
     report.({:stage, names, :resolving})
     on_output = fn chunk -> report.({:output, names, chunk}) end
     opts = Keyword.put(Map.get(ctx, :hex_opts, []), :on_output, on_output)
@@ -758,16 +758,13 @@ defmodule Minga.Extension.BackgroundInstall do
   defp activate_when_ready(name, report, registry, supervisor, deadline) do
     result =
       Minga.Config.Loader.between_reloads(fn ->
-        case Minga.Config.Loader.background_publication() do
-          {:ready, host} ->
-            opts = if host, do: [publication_owner: host], else: []
-
-            {:done,
-             report.({:done, name, ExtSupervisor.activate(supervisor, registry, name, opts)})}
-
-          :pending ->
-            :pending
-        end
+        activate_with_publication(
+          Minga.Config.Loader.background_publication(),
+          name,
+          report,
+          registry,
+          supervisor
+        )
       end)
 
     case result do
@@ -783,5 +780,19 @@ defmodule Minga.Extension.BackgroundInstall do
             report.({:done, name, {:error, :publication_host_unavailable}})
         end
     end
+  end
+
+  @spec activate_with_publication(
+          {:ready, Publication.t() | nil} | :pending,
+          atom(),
+          (report() -> :ok),
+          GenServer.server(),
+          GenServer.server()
+        ) :: {:done, :ok} | :pending
+  defp activate_with_publication(:pending, _name, _report, _registry, _supervisor), do: :pending
+
+  defp activate_with_publication({:ready, host}, name, report, registry, supervisor) do
+    opts = if host, do: [publication_owner: host], else: []
+    {:done, report.({:done, name, ExtSupervisor.activate(supervisor, registry, name, opts)})}
   end
 end

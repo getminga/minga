@@ -9,7 +9,9 @@ defmodule MingaEditor.GenerationSupervisor do
 
   use Supervisor
 
+  alias Minga.Config.Loader
   alias Minga.Extension.Publication
+  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
 
   @typedoc "Options for the generation-owned process names and Editor child."
   @type start_opt ::
@@ -195,7 +197,7 @@ defmodule MingaEditor.GenerationSupervisor do
   defp maybe_boot_publications(_host, nil), do: :ok
 
   defp maybe_boot_publications(host, loader),
-    do: Minga.Config.Loader.start_publications(host, loader)
+    do: Loader.start_publications(host, &SemanticUIRegistry.publish_manifest/2, loader)
 
   @spec editor_child_spec(module(), keyword(), GenServer.server() | nil) ::
           Supervisor.child_spec()

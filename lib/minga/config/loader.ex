@@ -45,6 +45,8 @@ defmodule Minga.Config.Loader do
   alias Minga.Extension.BackgroundInstall
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InstallPlan
+  alias Minga.Extension.Manifest
+  alias Minga.Extension.Publication
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap
@@ -84,6 +86,7 @@ defmodule Minga.Config.Loader do
            config_home: String.t() | nil,
            gateway_registry: GenServer.server() | nil,
            project_root: String.t() | nil,
+           load_extensions?: boolean() | nil,
            defer_extension_start?: boolean()
          }
 
@@ -139,6 +142,8 @@ defmodule Minga.Config.Loader do
   @type state :: %{
           inputs: inputs(),
           report: load_report(),
+          startup_pending?: boolean(),
+          publication_host: Publication.t() | nil,
           startup_project: %{root: String.t() | nil, declarations: binary()}
         }
 
@@ -153,6 +158,7 @@ defmodule Minga.Config.Loader do
   resolves to `Keymap.default_server/0`. To target a non-default server at
   boot, pass `:keymap_server` explicitly. The chosen keymap and options
   servers, cleanup callbacks, and configured home are retained across reloads.
+  Pass `:load_extensions` to override the application's extension loading setting for this loader.
   """
   @spec start_link(keyword()) :: Agent.on_start()
   def start_link(opts \\ []) do
@@ -180,6 +186,7 @@ defmodule Minga.Config.Loader do
       config_home: Keyword.get(opts, :config_home),
       gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
       project_root: Keyword.get(opts, :project_root),
+      load_extensions?: Keyword.get(opts, :load_extensions),
       defer_extension_start?: Keyword.get(opts, :defer_extension_start, false)
     }
 
@@ -193,7 +200,9 @@ defmodule Minga.Config.Loader do
         project = trusted_project(inputs.project_root)
 
         safe_mode? = Minga.SafeMode.active?()
-        startup_pending? = inputs.defer_extension_start? and not safe_mode? and extensions_load?()
+
+        startup_pending? =
+          inputs.defer_extension_start? and not safe_mode? and extensions_load?(inputs)
 
         report =
           StartupProgress.during_config_load(fn ->
@@ -248,7 +257,7 @@ defmodule Minga.Config.Loader do
   @spec pending_installs(GenServer.server()) :: [atom()]
   def pending_installs(server \\ __MODULE__), do: Agent.get(server, & &1.report.pending_installs)
 
-  @doc false
+  @doc "Returns pending installs once the startup extensions have been started."
   @spec background_pending() :: [atom()]
   def background_pending do
     Agent.get(__MODULE__, fn state ->
@@ -256,39 +265,20 @@ defmodule Minga.Config.Loader do
     end)
   end
 
-  @doc "Binds startup extensions to the exact primary publication before its first Editor frame."
-  @spec start_publications(Minga.Extension.Publication.t(), GenServer.server()) :: :ok
-  def start_publications(%{primary?: true} = host, server \\ __MODULE__) do
+  @doc "Binds startup extensions to the exact primary publication and republishes their manifests before its first Editor frame."
+  @spec start_publications(
+          Publication.t(),
+          (Publication.origin(), Manifest.t() -> :ok),
+          GenServer.server()
+        ) :: :ok
+  def start_publications(%{primary?: true} = host, publish_manifest, server \\ __MODULE__) do
     first_boot? =
       between_reloads(fn ->
         state = Agent.get(server, & &1)
-
-        if state.startup_pending? do
-          error =
-            start_all_extensions(state.inputs.cleanup_callbacks, state.report.pending_installs)
-
-          if error, do: Log.warning(:config, error)
-
-          Agent.update(server, fn current ->
-            report = current.report
-
-            report =
-              if error do
-                %{
-                  report
-                  | load_error: merge_error_messages([report.load_error, error]),
-                    failures: report.failures ++ [error]
-                }
-              else
-                report
-              end
-
-            %{current | startup_pending?: false, report: report}
-          end)
-        end
+        start_pending_extensions(server, state)
 
         Enum.each(ExtSupervisor.publications_for_generation(host), fn {origin, manifest} ->
-          MingaEditor.Agent.SemanticUI.Registry.publish_manifest(origin, manifest)
+          publish_manifest.(origin, manifest)
         end)
 
         Agent.update(server, &%{&1 | publication_host: host})
@@ -303,9 +293,31 @@ defmodule Minga.Config.Loader do
     :ok
   end
 
-  @doc false
-  @spec background_publication() ::
-          {:ready, Minga.Extension.Publication.t() | nil} | :pending
+  @spec start_pending_extensions(GenServer.server(), state()) :: :ok
+  defp start_pending_extensions(server, %{startup_pending?: true} = state) do
+    error = start_all_extensions(state.inputs.cleanup_callbacks, state.report.pending_installs)
+    if error, do: Log.warning(:config, error)
+
+    Agent.update(server, fn current ->
+      %{current | startup_pending?: false, report: record_startup_failure(current.report, error)}
+    end)
+  end
+
+  defp start_pending_extensions(_server, %{startup_pending?: false}), do: :ok
+
+  @spec record_startup_failure(load_report(), String.t() | nil) :: load_report()
+  defp record_startup_failure(report, nil), do: report
+
+  defp record_startup_failure(report, error) do
+    %{
+      report
+      | load_error: merge_error_messages([report.load_error, error]),
+        failures: List.insert_at(report.failures, -1, error)
+    }
+  end
+
+  @doc "Returns the exact live publication host for background activation, or readiness without a host when startup does not use one."
+  @spec background_publication() :: {:ready, Publication.t() | nil} | :pending
   def background_publication do
     case Agent.get(__MODULE__, &{&1.inputs.defer_extension_start?, &1.publication_host}) do
       {false, _} -> {:ready, nil}
@@ -314,10 +326,9 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec exact_background_publication(Minga.Extension.Publication.t()) ::
-          {:ready, Minga.Extension.Publication.t()} | :pending
+  @spec exact_background_publication(Publication.t()) :: {:ready, Publication.t()} | :pending
   defp exact_background_publication(host) do
-    case Minga.Extension.Publication.host() do
+    case Publication.host() do
       {:ok, ^host} -> {:ready, host}
       _ -> :pending
     end
@@ -1089,8 +1100,7 @@ defmodule Minga.Config.Loader do
          project_config_message(new_report.project_config)}
 
       {:error, message} ->
-        restart_error =
-          maybe_start_all_extensions(inputs.cleanup_callbacks, [], pending_installs_now())
+        restart_error = maybe_start_all_extensions(inputs, [], pending_installs_now(inputs))
 
         reject_reload(server, merge_error_messages([message, restart_error]))
     end
@@ -1234,11 +1244,11 @@ defmodule Minga.Config.Loader do
         # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
         # declaration: a missing one would terminate its tree mid-stream.
         restore_busy_declarations(busy)
-        pending_installs = pending_installs_now()
+        pending_installs = pending_installs_now(inputs)
 
         start_all_error =
           unless user_module_mode == :compile and inputs.defer_extension_start? do
-            maybe_start_all_extensions(inputs.cleanup_callbacks, busy, pending_installs)
+            maybe_start_all_extensions(inputs, busy, pending_installs)
           end
 
         StartupTimer.mark(:config_extensions_started)
@@ -1547,38 +1557,37 @@ defmodule Minga.Config.Loader do
 
   # Starts the declared extensions, then gives each busy one, which kept running through the reload, back the
   # contributions the reload reset, and says why it was not reloaded.
-  @spec maybe_start_all_extensions(
-          %{atom() => ContributionCleanup.cleanup_fun()} | nil,
-          [busy_extension()],
-          [atom()]
-        ) :: String.t() | nil
-  defp maybe_start_all_extensions(cleanup_callbacks, busy, pending_installs) do
+  @spec maybe_start_all_extensions(inputs(), [busy_extension()], [atom()]) :: String.t() | nil
+  defp maybe_start_all_extensions(inputs, busy, pending_installs) do
     start_error =
-      if extensions_load?() do
-        start_all_extensions(cleanup_callbacks, pending_installs)
+      if extensions_load?(inputs) do
+        start_all_extensions(inputs.cleanup_callbacks, pending_installs)
       end
 
     merge_error_messages([
       start_error,
-      restore_busy_extensions(busy, cleanup_callbacks),
+      restore_busy_extensions(busy, inputs.cleanup_callbacks),
       busy_extensions_message(busy)
     ])
   end
 
-  @spec extensions_load?() :: boolean()
-  defp extensions_load? do
-    Process.whereis(Minga.Extension.RootSupervisor) != nil and
-      Application.get_env(:minga, :load_extensions, true)
+  @spec extensions_load?(inputs()) :: boolean()
+  defp extensions_load?(%{load_extensions?: override}) do
+    enabled? =
+      if is_nil(override), do: Application.get_env(:minga, :load_extensions, true), else: override
+
+    Process.whereis(Minga.Extension.RootSupervisor) != nil and enabled?
   end
 
   # The split at startup: an extension that is not installed yet does not hold up the first frame. It is left
   # declared but not started, and the background install picks it up once the editor is open. On a reload, what the
   # background install owns decides it (`InstallPlan.reload_pending/2`).
-  @spec pending_installs_now() :: [atom()]
-  defp pending_installs_now do
-    if extensions_load?() and Application.get_env(:minga, :background_extension_installs, true),
-      do: InstallPlan.reload_pending(InstallPlan.missing(ExtRegistry), background_ownership()),
-      else: []
+  @spec pending_installs_now(inputs()) :: [atom()]
+  defp pending_installs_now(inputs) do
+    if extensions_load?(inputs) and
+         Application.get_env(:minga, :background_extension_installs, true),
+       do: InstallPlan.reload_pending(InstallPlan.missing(ExtRegistry), background_ownership()),
+       else: []
   end
 
   # Not running at startup, before the editor opens; nothing is installing in the background then.

@@ -60,9 +60,6 @@ defmodule Minga.Config.LoaderTest do
   describe "loading valid config" do
     test "declares first and gives a replacement editor only fresh manifest publications" do
       ensure_extension_runtime()
-      previous = Application.get_env(:minga, :load_extensions)
-      Application.put_env(:minga, :load_extensions, true)
-      on_exit(fn -> restore_application_env(:load_extensions, previous) end)
 
       counter = start_supervised!({Agent, fn -> 0 end})
       suffix = System.unique_integer([:positive])
@@ -113,6 +110,7 @@ defmodule Minga.Config.LoaderTest do
         start_supervised_loader(
           name: :"generation_publication_loader_#{suffix}",
           config_home: config_home,
+          load_extensions: true,
           defer_extension_start: true
         )
 

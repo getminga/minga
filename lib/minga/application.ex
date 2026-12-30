@@ -191,7 +191,7 @@ defmodule Minga.Application do
           [
             {Minga.Services.Supervisor,
              startup_directory: startup_workspace_directory(),
-             defer_extension_start: start_editor?() or cli_boot?() or headless_mcp_boot?()},
+             defer_extension_start: defer_extension_start?()},
             MingaAgent.Tools.SandboxPlaceholders,
             MingaAgent.Supervisor,
             {DynamicSupervisor,
@@ -367,6 +367,9 @@ defmodule Minga.Application do
         []
     end
   end
+
+  @spec defer_extension_start?() :: boolean()
+  defp defer_extension_start?, do: start_editor?() or cli_boot?() or headless_mcp_boot?()
 
   @spec headless_mcp_boot?() :: boolean()
   defp headless_mcp_boot? do

@@ -139,12 +139,13 @@ defmodule Minga.Extension.Instance do
     server = Keyword.get(state.collaborators, :code_lease, CodeLease)
 
     reply =
-      with true <- Process.alive?(runtime),
-           {:ok, origin} <-
-             CodeLease.rebind_publication(server, artifact.source, artifact.module, host) do
-        {:ok, origin, artifact.manifest}
+      if Process.alive?(runtime) do
+        case CodeLease.rebind_publication(server, artifact.source, artifact.module, host) do
+          {:ok, origin} -> {:ok, origin, artifact.manifest}
+          :unavailable -> :unavailable
+        end
       else
-        _ -> :unavailable
+        :unavailable
       end
 
     {:reply, reply, state}
