@@ -843,16 +843,14 @@ fn verify_extension_panel_payload_actions() {
         .default_height(600)
         .child(&overlay)
         .build();
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed({
+    let route_panel_key = {
         let ext = Rc::clone(&ext);
         let editor = editor.clone();
         let controls = [
             scratch_move.clone().upcast::<gtk::Widget>(),
             working_folder.clone().upcast::<gtk::Widget>(),
         ];
-        move |_, keyval, _, state| {
+        move |keyval, state| {
             panels::route_panel_key_press_with_extras(
                 [None, None, Some(&ext)],
                 &controls,
@@ -863,8 +861,13 @@ fn verify_extension_panel_payload_actions() {
                 state,
                 true,
             )
-            .unwrap_or(glib::Propagation::Stop)
         }
+    };
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let route_panel_key = route_panel_key.clone();
+        move |_, keyval, _, state| route_panel_key(keyval, state).unwrap_or(glib::Propagation::Stop)
     });
     window.add_controller(keys);
 
@@ -994,21 +997,31 @@ fn verify_extension_panel_payload_actions() {
         .surface()
         .and_downcast::<gdk_x11::X11Surface>()
         .unwrap();
-    xdotool(&["windowfocus", &native_window.xid().to_string(), "key", "F6"]);
+    xdotool(&["windowfocus", "--sync", &native_window.xid().to_string()]);
     paint(&window);
+    assert!(window.is_active(), "X11 must activate the test window");
+    assert!(editor.grab_focus());
+    assert_eq!(
+        GtkWindowExt::focus(&window).as_ref(),
+        Some(editor.upcast_ref())
+    );
+    // Some X11 keymaps make xdotool add Alt to F6. Give the router the exact modifier for this test.
+    let cycle = |state| {
+        assert_eq!(
+            route_panel_key(gdk::Key::F6, state),
+            Some(glib::Propagation::Stop)
+        );
+    };
+    cycle(gdk::ModifierType::empty());
     assert!(plain.has_focus(), "F6 reaches the enabled extension footer");
-    xdotool(&["key", "F6"]);
-    paint(&window);
+    cycle(gdk::ModifierType::empty());
     assert!(scratch_move.has_focus());
-    xdotool(&["key", "F6"]);
-    paint(&window);
+    cycle(gdk::ModifierType::empty());
     let focused = GtkWindowExt::focus(&window).expect("focused folder control");
     assert!(focused.is_ancestor(&working_folder));
-    xdotool(&["key", "shift+F6"]);
-    paint(&window);
+    cycle(gdk::ModifierType::SHIFT_MASK);
     assert!(scratch_move.has_focus());
-    xdotool(&["key", "shift+F6"]);
-    paint(&window);
+    cycle(gdk::ModifierType::SHIFT_MASK);
     assert!(plain.has_focus());
     xdotool(&["key", "Tab"]);
     paint(&window);
