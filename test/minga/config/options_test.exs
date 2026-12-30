@@ -3,6 +3,7 @@ defmodule Minga.Config.OptionsTest do
 
   alias Minga.Config.Options
   alias Minga.Events
+  alias Minga.Test.ThemeRegistryFixture
 
   @schema [
     {:conceal, :boolean, true, "Hide markup delimiters"},
@@ -13,7 +14,11 @@ defmodule Minga.Config.OptionsTest do
   setup do
     registry = Module.concat(__MODULE__, Events)
     start_supervised!({Events, name: registry})
-    server = start_supervised!({Options, name: nil, events_registry: registry})
+    themes = ThemeRegistryFixture.start!([:options_test_theme])
+
+    server =
+      start_supervised!({Options, name: nil, events_registry: registry, theme_registry: themes})
+
     %{server: server, registry: registry}
   end
 
@@ -41,6 +46,18 @@ defmodule Minga.Config.OptionsTest do
   end
 
   describe "set/3 and get/2" do
+    test "accepts themes from its own registry before and after a config reset", %{server: s} do
+      assert {:ok, :options_test_theme} = Options.set(s, :theme, :options_test_theme)
+      assert {:error, _reason} = Options.set(s, :theme, :astrodark)
+
+      Options.reset_for_reload(s)
+
+      assert {:ok, :options_test_theme} =
+               Options.set_for_filetype(s, :elixir, :theme, :options_test_theme)
+
+      assert Options.get_for_filetype(s, :theme, :elixir) == :options_test_theme
+    end
+
     test "sets and gets representative built-in options", %{server: s} do
       cases = [
         {:tab_width, 4},

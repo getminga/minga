@@ -10,12 +10,18 @@ defmodule Minga.Config.OnboardingWriterTest do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Events
+  alias Minga.Test.ThemeRegistryFixture
 
   @option_events Module.concat(__MODULE__, Events)
 
   defp assert_config_options(source, expected) do
+    themes = ThemeRegistryFixture.start!([:astrodark, :catppuccin_frappe, :catppuccin_latte])
+
     options =
-      start_supervised!({Options, name: nil, events_registry: @option_events}, id: make_ref())
+      start_supervised!(
+        {Options, name: nil, events_registry: @option_events, theme_registry: themes},
+        id: make_ref()
+      )
 
     previous = Process.put(:minga_config_options, options)
 
