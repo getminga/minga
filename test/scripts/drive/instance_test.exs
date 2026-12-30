@@ -191,6 +191,31 @@ defmodule Drive.InstanceTest do
     assert negative["reply"] == %{"ok" => false, "error" => "unknown action"}
   end
 
+  test "invalid action deadlines leave the session usable and quit still reaps the app", ctx do
+    direct_launcher!(ctx)
+    instance = instance(ctx)
+    assert %{"ok" => true} = Instance.start(instance, %{})
+    {watch, _pid} = await_app(ctx)
+
+    for timeout <- [-30_001, 0, 1.5, "1000", nil, 0xFFFF_FFFF, Integer.pow(2, 100)] do
+      assert_raise ArgumentError, ~r/timeoutMs/, fn ->
+        Instance.request(instance, %{"action" => "waitFrame", "timeoutMs" => timeout})
+      end
+    end
+
+    assert %{"ok" => true, "quietMs" => 1} =
+             Instance.request(instance, %{
+               "action" => "waitFrame",
+               "timeoutMs" => 1000,
+               "quietMs" => 1
+             })
+
+    assert :ok = Instance.stop(instance)
+    assert {:ok, "quit\n"} = :gen_tcp.recv(watch, 0, @wait)
+    assert {:error, :closed} = :gen_tcp.recv(watch, 0, @wait)
+    refute File.exists?(ctx.workspace)
+  end
+
   test "graceful teardown finds a detached socket peer after the launcher exits", ctx do
     detached_launcher!(ctx, "driver", "strip")
     instance = instance(ctx)

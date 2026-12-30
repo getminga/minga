@@ -1,6 +1,6 @@
 defmodule Drive.CLI do
   @moduledoc false
-  alias Drive.{MCP, Profile, Runner, Runtime}
+  alias Drive.{Instance, MCP, Profile, Runner, Runtime}
 
   @root Path.expand("../..", __DIR__)
   @common [out: :string, timeout: :float, build: :boolean, help: :boolean]
@@ -59,6 +59,7 @@ defmodule Drive.CLI do
   defp execute(cmd, flags, files) do
     timeout = round(Keyword.get(flags, :timeout, 120) * 1_000)
     if timeout < 1, do: raise(ArgumentError, "--timeout must be positive")
+    Instance.validate_timeout!(timeout)
     opts = %{root: @root, build: Keyword.get(flags, :build, true), timeout: timeout}
     out = Path.expand(flags[:out] || Path.join(@root, "tmp/drive"))
 
@@ -74,10 +75,12 @@ defmodule Drive.CLI do
             else: Path.join(out, Calendar.strftime(NaiveDateTime.local_now(), "%Y%m%d-%H%M%S"))
 
         scripts = Enum.map(files, &{&1, Runner.parse!(&1)})
-        if opts.build, do: Profile.build!(@root)
-        Profile.check_built!(@root)
 
-        with_runtime(nil, fn _runtime ->
+        with_runtime(nil, fn runtime ->
+          if opts.build,
+            do: Runtime.ensure_built!(runtime, @root),
+            else: Profile.check_built!(@root)
+
           ok =
             Enum.reduce(scripts, true, fn {file, actions}, passed ->
               Runner.run(file, actions, instances, path, timeout, @root) and passed

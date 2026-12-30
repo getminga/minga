@@ -6,6 +6,8 @@ defmodule Drive.Instance do
   # continues to accept stop. Only the owner can start an OS process or send on
   # the socket, so a cancelled launch cannot leave an unowned process behind.
   @poll_ms 100
+  @reply_grace_ms 30_000
+  @max_timeout_ms 0xFFFF_FFFF - @reply_grace_ms
   @quit_grace_ms 20_000
   @term_grace_ms 5_000
   @stopped "the instance was stopped while it launched"
@@ -18,7 +20,7 @@ defmodule Drive.Instance do
   @typep destination :: from() | :quit
   @typep phase :: :quit | :grace | :term | :kill | :done
 
-  @spec new(String.t(), String.t(), String.t(), pos_integer(), keyword()) :: pid()
+  @spec new(String.t(), String.t(), String.t(), timeout(), keyword()) :: pid()
   def new(root, workspace, out, timeout_ms, opts \\ []) do
     {:ok, pid} = GenServer.start(__MODULE__, {root, workspace, out, timeout_ms, opts})
     pid
@@ -29,8 +31,17 @@ defmodule Drive.Instance do
 
   @spec request(pid(), map()) :: map()
   def request(pid, request) do
-    timeout = Map.get(request, "timeoutMs", 15_000) + 30_000
-    pid |> call({:request, request, timeout}) |> unwrap!()
+    timeout = Map.get(request, "timeoutMs", 15_000)
+    validate_timeout!(timeout)
+    pid |> call({:request, request, timeout + @reply_grace_ms}) |> unwrap!()
+  end
+
+  @spec validate_timeout!(term()) :: :ok
+  def validate_timeout!(timeout) when is_integer(timeout) and timeout in 1..@max_timeout_ms,
+    do: :ok
+
+  def validate_timeout!(_timeout) do
+    raise ArgumentError, "timeoutMs must be an integer between 1 and #{@max_timeout_ms}"
   end
 
   @spec note(pid(), map()) :: :ok
@@ -57,6 +68,17 @@ defmodule Drive.Instance do
         ) :: integer()
   def run_external!(root, workspace, out, env, executable, argv, timeout_ms) do
     pid = new(root, workspace, out, timeout_ms)
+
+    try do
+      await_external!(pid, env, executable, argv, timeout_ms)
+    after
+      stop(pid, true)
+    end
+  end
+
+  @doc "Runs a command in a registered instance. The caller owns teardown, including when interrupted."
+  @spec await_external!(pid(), map(), String.t(), [String.t()], timeout()) :: integer()
+  def await_external!(pid, env, executable, argv, timeout_ms) do
     monitor = Process.monitor(pid)
     ref = make_ref()
 
@@ -82,7 +104,6 @@ defmodule Drive.Instance do
           end
       end
     after
-      stop(pid, true)
       Process.demonitor(monitor, [:flush])
 
       # The owner may have sent the exit status while cancellation won the receive.
@@ -268,6 +289,11 @@ defmodule Drive.Instance do
         send(owner, {ref, error})
         {:noreply, state}
     end
+  end
+
+  def handle_cast({:external, owner, ref, _env, _executable, _argv}, state) do
+    send(owner, {ref, {:error, @stopped}})
+    {:noreply, state}
   end
 
   @impl true
@@ -677,7 +703,8 @@ defmodule Drive.Instance do
   defp launcher_finished(state, status, result) do
     if state.external do
       {owner, ref, _monitor} = state.external
-      send(owner, {ref, result})
+      # A build tool can exit successfully on TERM. Never start another step during teardown.
+      send(owner, {ref, if(state.stop, do: {:error, @stopped}, else: result)})
     end
 
     state |> reply_to_exits(exit_problem(status)) |> put_in([:launcher, :status], status)

@@ -77,12 +77,38 @@ defmodule Drive.InterruptTest do
 
     env = [
       {"TMPDIR", base},
-      {"PATH", "#{elixir_bin}:#{erl_bin}:/usr/bin:/bin"},
+      {"PATH", "#{base}:#{elixir_bin}:#{erl_bin}:/usr/bin:/bin"},
       {"ERL_FLAGS", "+S 2:2 +SDcpu 1 +SDio 1"}
     ]
 
     port_env = for {name, value} <- env, do: {String.to_charlist(name), String.to_charlist(value)}
-    {:ok, %{base: base, launcher: launcher, watch: watch, env: port_env}}
+    {:ok, %{base: base, launcher: launcher, watch: watch, watch_port: watch_port, env: port_env}}
+  end
+
+  for mode <- ["run", "mcp"] do
+    @mode mode
+    test "terminal SIGINT waits for the active #{@mode} build to exit", ctx do
+      fixture = Path.join(ctx.base, "build.exs")
+
+      File.write!(fixture, """
+      {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, #{ctx.watch_port}, [:binary, active: false])
+      :ok = :gen_tcp.send(socket, [System.argv(), "\\n"])
+      {:error, :closed} = :gen_tcp.recv(socket, 0)
+      """)
+
+      mix = Path.join(ctx.base, "mix")
+      File.write!(mix, "#!/bin/sh\nexec elixir #{quote_arg(fixture)} \"$@\"\n")
+      File.chmod!(mix, 0o700)
+      args = if @mode == "run", do: ["run", "run.jsonl"], else: ["mcp"]
+      port = open_driver(ctx, args ++ ["--out", "build-out"])
+      if @mode == "mcp", do: send_request(port, "tools/call", %{"name" => "launch"})
+      {build, "protocol.gen"} = await_app(ctx)
+
+      signal!(port, "INT", :group)
+      assert_stopped(port, 130)
+      assert {:error, :closed} = :gen_tcp.recv(build, 0, 1_000)
+      assert Path.wildcard(Path.join(ctx.base, "md-build-*")) == []
+    end
   end
 
   test "terminal SIGINT waits for the run app and driver to tear down", ctx do

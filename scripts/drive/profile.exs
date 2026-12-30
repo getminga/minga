@@ -127,16 +127,19 @@ defmodule Drive.Profile do
     Enum.map_join(trees, "\n", fn {path, branch} -> "  #{path} (#{branch || "detached HEAD"})" end)
   end
 
-  @spec build!(Path.t()) :: :ok
-  def build!(root) do
+  @spec build!(Path.t(), (String.t(), [String.t()] -> :ok | {:error, binary()})) :: :ok
+  def build!(root, run_step) do
     Enum.each(build_steps(), fn [command | args] = step ->
       description = Enum.map_join(step, " ", &shell_quote/1)
       IO.puts(:stderr, "minga-drive: (#{root}) #{description}")
-      {output, status} = System.cmd(command, args, cd: root, stderr_to_stdout: true)
 
-      if status != 0 do
-        IO.binwrite(:stderr, tail(output, 4_000))
-        raise ArgumentError, "build step failed in #{root}: #{description}"
+      case run_step.(command, args) do
+        :ok ->
+          :ok
+
+        {:error, output} ->
+          IO.binwrite(:stderr, output)
+          raise ArgumentError, "build step failed in #{root}: #{description}"
       end
     end)
   end

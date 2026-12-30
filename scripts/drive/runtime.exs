@@ -29,7 +29,7 @@ defmodule Drive.Runtime do
     end
   end
 
-  @spec new_instance(String.t(), String.t(), String.t(), pos_integer(), server()) :: pid()
+  @spec new_instance(String.t(), String.t(), String.t(), timeout(), server()) :: pid()
   def new_instance(root, workspace, out, timeout, runtime \\ __MODULE__) do
     Agent.get_and_update(runtime, fn
       %{closing: true} = state ->
@@ -75,6 +75,45 @@ defmodule Drive.Runtime do
     Agent.stop(runtime)
   end
 
+  @spec ensure_built!(server(), String.t()) :: :ok
+  def ensure_built!(runtime, root) do
+    ensure_built!(runtime, root, fn checkout ->
+      Profile.build!(checkout, &build_step(runtime, checkout, &1, &2))
+    end)
+  end
+
+  defp build_step(runtime, root, command, args) do
+    env = Map.delete(System.get_env(), "MINGA_DRIVER_SOCKET")
+    workspace = temp_dir!("md-build-")
+
+    try do
+      owner = new_instance(root, workspace, workspace, :infinity, runtime)
+
+      try do
+        case Instance.await_external!(owner, env, command, args, :infinity) do
+          0 -> :ok
+          _status -> {:error, build_error(Path.join(workspace, "launcher.log"))}
+        end
+      after
+        stop_instance(owner, true, runtime)
+      end
+    after
+      # If shutdown prevented registration, the empty directory has no owner to remove it.
+      File.rmdir(workspace)
+    end
+  end
+
+  defp build_error(path) do
+    File.open!(path, [:read, :binary, :raw], fn log ->
+      {:ok, size} = :file.position(log, :eof)
+
+      case :file.pread(log, max(0, size - 4_000), 4_000) do
+        {:ok, output} -> output
+        :eof -> ""
+      end
+    end)
+  end
+
   @spec ensure_built!(server(), String.t(), (String.t() -> term())) :: :ok
   def ensure_built!(runtime, root, build) do
     :global.trans(
@@ -94,7 +133,7 @@ defmodule Drive.Runtime do
     Profile.check_launch!(launch)
 
     if opts.build,
-      do: ensure_built!(opts.runtime, root, &Profile.build!/1),
+      do: ensure_built!(opts.runtime, root),
       else: Profile.check_built!(root)
 
     {id, counter} =
