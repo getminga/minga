@@ -707,12 +707,14 @@ enum StoryboardCapture {
     }
 
     /// The surface and the inks under each Act menu part that shows text, so the audit can tell that the menu drew its
-    /// words. A key is one ink; a label can hold an icon and words.
+    /// words. Decision keys and row shortcuts are one ink; a label can hold an icon and words.
     private static func samples(_ parts: [AnatomyPartFrame], pixels: StoryboardPixels?) -> [[String: Any]] {
         guard let pixels else { return [] }
         return parts.compactMap { part in
-            guard part.name.hasPrefix("actMenu."), let text = part.text, !text.trimmingCharacters(in: .whitespaces).isEmpty,
-                  let sample = pixels.sample(part.frame, singleInk: part.name == "actMenu.key") else { return nil }
+            guard part.name.hasPrefix("actMenu."), let text = part.text,
+                  !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            let isKeycap = part.name == "actMenu.key" || part.name == "actMenu.shortcut"
+            guard let sample = pixels.sample(part.frame, singleInk: isKeycap) else { return nil }
             return ["part": part.name, "text": text, "inks": sample.inks, "bg": sample.bg]
         }
     }
