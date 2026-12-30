@@ -76,8 +76,34 @@ public struct AgentToolCallCard: View {
         return summary.isEmpty ? name : "\(name) \(summary)"
     }
 
+    private var fullCommandDetail: String? {
+        guard Self.isCommandTool(name) else { return nil }
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let expectedLine = "$ \(trimmed)"
+        if previewLines.isEmpty {
+            let parts = Self.splitSentenceParts(sentence, toolName: name)
+            if trimmed.contains("\n") || trimmed != parts.target {
+                return expectedLine
+            }
+            return nil
+        }
+        if let first = previewLines.first, first.hasPrefix("$ "), first != expectedLine {
+            return expectedLine
+        }
+        return nil
+    }
+
+    private var expandedPreviewLines: [String] {
+        guard let fullLine = fullCommandDetail else { return previewLines }
+        if previewLines.first?.hasPrefix("$ ") == true {
+            return [fullLine] + Array(previewLines.dropFirst())
+        }
+        return [fullLine] + previewLines
+    }
+
     private var hasResult: Bool { result?.isEmpty == false || resultLines?.isEmpty == false }
-    private var hasExpandableDetail: Bool { hasResult || !previewLines.isEmpty }
+    private var hasExpandableDetail: Bool { hasResult || !expandedPreviewLines.isEmpty }
 
     /// The mark is a shape, which takes all the room it is offered, so the step gives it the modeline mark's size.
     static let markSize: CGFloat = Typography.Step.caption.rawValue
@@ -377,7 +403,8 @@ public struct AgentToolCallCard: View {
     /// Splits a BEAM-authored tool sentence into its verb phrase and target, stripping enclosing backticks around shell commands.
     static func splitSentence(_ sentence: String) -> (verb: String, target: String) {
         let parts = splitSentenceParts(sentence)
-        return (parts.verb, parts.target + parts.suffix)
+        let extracted = extractBacktickedTarget(parts.target)
+        return (parts.verb, extracted.target + extracted.suffix + parts.suffix)
     }
 
     /// Splits a BEAM-authored tool sentence into verb, literal target, trailing status suffix, and whether the target is a shell command.
@@ -391,10 +418,16 @@ public struct AgentToolCallCard: View {
 
         for prefix in compoundClausePrefixes where trimmed.hasPrefix(prefix) {
             let afterCompound = String(trimmed.dropFirst(prefix.count))
-            for inner in innerVerbPrefixes where afterCompound.hasPrefix(inner) {
-                let verb = prefix + String(inner.dropLast())
-                let rawTarget = String(afterCompound.dropFirst(inner.count))
-                return makeSentenceParts(verb: verb, rawTarget: rawTarget, commandTool: commandTool)
+            for inner in innerVerbPrefixes {
+                let bareInner = inner.trimmingCharacters(in: .whitespaces)
+                if afterCompound == bareInner {
+                    return ToolSentenceParts(verb: trimmed, target: "", suffix: "", isCommand: false)
+                }
+                if afterCompound.hasPrefix(inner) {
+                    let verb = prefix + bareInner
+                    let rawTarget = String(afterCompound.dropFirst(inner.count))
+                    return makeSentenceParts(verb: verb, rawTarget: rawTarget, commandTool: commandTool)
+                }
             }
             return makeSentenceParts(
                 verb: prefix.trimmingCharacters(in: .whitespaces),
@@ -422,6 +455,10 @@ public struct AgentToolCallCard: View {
     }
 
     private static func makeSentenceParts(verb: String, rawTarget: String, commandTool: Bool) -> ToolSentenceParts {
+        if !commandTool {
+            let target = rawTarget.trimmingCharacters(in: .whitespaces)
+            return ToolSentenceParts(verb: verb, target: target, suffix: "", isCommand: false)
+        }
         let extracted = extractBacktickedTarget(rawTarget)
         let isEmptyTarget = extracted.target.trimmingCharacters(in: .whitespaces).isEmpty
         if isEmptyTarget {
@@ -431,7 +468,7 @@ public struct AgentToolCallCard: View {
             verb: verb,
             target: extracted.target,
             suffix: extracted.suffix,
-            isCommand: extracted.wasBackticked || commandTool
+            isCommand: true
         )
     }
 
@@ -571,7 +608,8 @@ public struct AgentToolCallCard: View {
 
     @ViewBuilder
     private var expandedDetail: some View {
-        let visiblePreviewLines = Array(previewLines.prefix(8))
+        let allPreviewLines = expandedPreviewLines
+        let visiblePreviewLines = fullCommandDetail != nil ? allPreviewLines : Array(allPreviewLines.prefix(8))
 
         if !visiblePreviewLines.isEmpty || hasResult {
             VStack(alignment: .leading, spacing: Spacing.xs) {
@@ -579,10 +617,11 @@ public struct AgentToolCallCard: View {
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(visiblePreviewLines.enumerated()), id: \.offset) { _, line in
-                                Text(line)
+                                Text(verbatim: line)
                                     .font(Typography.font(.body, design: .monospaced))
                                     .foregroundStyle(previewLineColor(line))
                                     .lineSpacing(ConversationMetrics.monoOutputLineSpacing)
+                                    .textSelection(.enabled)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         }

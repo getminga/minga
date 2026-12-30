@@ -277,7 +277,15 @@ fn extract_backticked_target(text: &str) -> (String, String, bool) {
 }
 
 fn make_sentence_parts(verb: String, raw_target: &str, command_tool: bool) -> ToolSentenceParts {
-    let (target, suffix, was_backticked) = extract_backticked_target(raw_target);
+    if !command_tool {
+        return ToolSentenceParts {
+            verb,
+            target: raw_target.trim().to_string(),
+            suffix: String::new(),
+            is_command: false,
+        };
+    }
+    let (target, suffix, _was_backticked) = extract_backticked_target(raw_target);
     if target.trim().is_empty() {
         return ToolSentenceParts {
             verb,
@@ -290,7 +298,7 @@ fn make_sentence_parts(verb: String, raw_target: &str, command_tool: bool) -> To
         verb,
         target,
         suffix,
-        is_command: was_backticked || command_tool,
+        is_command: true,
     }
 }
 
@@ -310,8 +318,17 @@ pub fn split_sentence_parts(sentence: &str, tool_name: &str) -> ToolSentencePart
     for &prefix in COMPOUND_CLAUSE_PREFIXES {
         if let Some(after_compound) = trimmed.strip_prefix(prefix) {
             for &inner in INNER_VERB_PREFIXES {
+                let bare_inner = inner.trim_end();
+                if after_compound == bare_inner {
+                    return ToolSentenceParts {
+                        verb: trimmed.to_string(),
+                        target: String::new(),
+                        suffix: String::new(),
+                        is_command: false,
+                    };
+                }
                 if let Some(raw_target) = after_compound.strip_prefix(inner) {
-                    let verb = format!("{prefix}{}", inner.trim_end());
+                    let verb = format!("{prefix}{bare_inner}");
                     return make_sentence_parts(verb, raw_target, command_tool);
                 }
             }
@@ -348,11 +365,8 @@ pub fn split_sentence_parts(sentence: &str, tool_name: &str) -> ToolSentencePart
 /// Splits a BEAM-authored tool sentence into `(verb, target)`, stripping enclosing backticks around shell commands (`AgentToolCallCard.splitSentence`).
 pub fn split_sentence(sentence: &str) -> (String, String) {
     let parts = split_sentence_parts(sentence, "");
-    let target = if parts.suffix.is_empty() {
-        parts.target
-    } else {
-        format!("{}{}", parts.target, parts.suffix)
-    };
+    let (inner, inner_suffix, _) = extract_backticked_target(&parts.target);
+    let target = format!("{inner}{inner_suffix}{}", parts.suffix);
     (parts.verb, target)
 }
 
@@ -370,10 +384,63 @@ fn tool_sentence(header: &ToolCallHeader) -> String {
     }
 }
 
+fn full_command_detail(parts: &ToolParts<'_>) -> Option<String> {
+    let tool_name = checked_text(&parts.header.name);
+    if !is_command_tool(tool_name.as_ref()) {
+        return None;
+    }
+    let summary = checked_text(&parts.header.summary);
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expected_line = format!("$ {trimmed}");
+    if parts.footer.preview_lines.is_empty() {
+        let sentence = tool_sentence(parts.header);
+        let sentence_parts = split_sentence_parts(&sentence, tool_name.as_ref());
+        if trimmed.contains('\n') || trimmed != sentence_parts.target {
+            return Some(expected_line);
+        }
+        return None;
+    }
+    if let Some(first_bytes) = parts.footer.preview_lines.first() {
+        let first = checked_text(first_bytes);
+        if first.starts_with("$ ") && first.as_ref() != expected_line {
+            return Some(expected_line);
+        }
+    }
+    None
+}
+
+fn expanded_preview_lines(parts: &ToolParts<'_>) -> (Vec<String>, bool) {
+    if let Some(full_line) = full_command_detail(parts) {
+        let mut lines = vec![full_line];
+        let skip = parts
+            .footer
+            .preview_lines
+            .first()
+            .is_some_and(|b| checked_text(b).starts_with("$ "));
+        let start = usize::from(skip);
+        for bytes in parts.footer.preview_lines.iter().skip(start) {
+            lines.push(checked_text(bytes).into_owned());
+        }
+        return (lines, true);
+    }
+    let lines = parts
+        .footer
+        .preview_lines
+        .iter()
+        .take(MAX_PREVIEW_LINES)
+        .map(|b| checked_text(b).into_owned())
+        .collect();
+    (lines, false)
+}
+
 fn parts_has_detail(parts: &ToolParts<'_>) -> bool {
     let has_result = parts.result.is_some_and(|r| !r.is_empty())
         || parts.result_lines.is_some_and(|l| !l.is_empty());
-    let has_preview = !parts.footer.preview_lines.is_empty();
+    let has_preview =
+        !parts.footer.preview_lines.is_empty() || full_command_detail(parts).is_some();
     has_result || has_preview
 }
 
@@ -950,16 +1017,16 @@ fn build_expanded_detail(parts: &ToolParts<'_>, is_failed: bool) -> gtk::Box {
         .css_classes(classes)
         .build();
 
-    if !parts.footer.preview_lines.is_empty() {
+    let (preview_lines, _has_full_command) = expanded_preview_lines(parts);
+    if !preview_lines.is_empty() {
         let preview_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::HAIRLINE as i32)
             .build();
-        for line_bytes in parts.footer.preview_lines.iter().take(MAX_PREVIEW_LINES) {
-            let line = checked_text(line_bytes);
-            let cls = preview_line_class(line.as_ref());
+        for line in &preview_lines {
+            let cls = preview_line_class(line);
             let lbl = gtk::Label::builder()
-                .label(line.as_ref())
+                .label(line)
                 .xalign(0.0)
                 .selectable(true)
                 .css_classes([cls])
@@ -1277,6 +1344,70 @@ mod tests {
         let read_parts = split_sentence_parts("Reading lib/foo.ex", "read_file");
         assert!(!read_parts.is_command);
         assert_eq!(read_parts.target, "lib/foo.ex");
+
+        for bare_compound in [
+            "Waiting to run",
+            "Stopped before running",
+            "Stopped while running",
+            "Could not run",
+            "You denied running",
+            "Approval expired for running",
+        ] {
+            let parts = split_sentence_parts(bare_compound, "shell");
+            assert_eq!(parts.verb, bare_compound);
+            assert!(
+                parts.target.is_empty(),
+                "target must be empty for {bare_compound:?}"
+            );
+            assert!(!parts.is_command, "must not pill {bare_compound:?}");
+        }
+
+        let grep_backticks = split_sentence_parts("Searching for `mix test`", "grep");
+        assert_eq!(grep_backticks.verb, "Searching for");
+        assert_eq!(grep_backticks.target, "`mix test`");
+        assert!(!grep_backticks.is_command);
+
+        let grep_in_dir = split_sentence_parts("Searched for `mix test` in lib/", "grep");
+        assert_eq!(grep_in_dir.verb, "Searched for");
+        assert_eq!(grep_in_dir.target, "`mix test` in lib/");
+        assert!(!grep_in_dir.is_command);
+    }
+
+    #[test]
+    fn expanded_preview_uses_full_command_when_beam_preview_is_truncated() {
+        let long_cmd = "mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs";
+        let truncated_preview: String = format!("$ {long_cmd}")
+            .chars()
+            .take(297)
+            .collect::<String>()
+            + "...";
+        let header = ToolCallHeader {
+            status: ToolStatus::Complete,
+            error: false,
+            collapsed: false,
+            duration_ms: 400,
+            name: b"shell".to_vec(),
+            summary: long_cmd.as_bytes().to_vec(),
+            state: 6,
+            step: b"Ran `mix test ...`".to_vec(),
+        };
+        let footer = ToolCallFooter {
+            auto_approved: minga_wire::hand::agent_conversation::AutoApproval::No,
+            preview_kind: minga_wire::hand::agent_conversation::PreviewKind::Command,
+            preview_lines: vec![truncated_preview.into_bytes()],
+        };
+        let parts = ToolParts {
+            header: &header,
+            result: None,
+            result_lines: None,
+            footer: &footer,
+            retained_output_offer: None,
+            folder_recovery: None,
+            source: None,
+        };
+        let (lines, full) = expanded_preview_lines(&parts);
+        assert!(full);
+        assert_eq!(lines, vec![format!("$ {long_cmd}")]);
     }
 
     #[test]

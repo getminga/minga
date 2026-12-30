@@ -2115,8 +2115,8 @@ struct AgentChatViewTests {
     @Test("Commands use inline-code styling while verb and failure details keep status ink and non-command rows stay plain")
     @MainActor func toolSentenceStatusInk() {
         let theme = ThemeColors()
-        let running = AgentToolCallCard.styledSentence("Running `mix test`", state: .working, theme: theme)
-        let failed = AgentToolCallCard.styledSentence("Ran `mix test` · 1 failure", state: .failed, theme: theme)
+        let running = AgentToolCallCard.styledSentence("Running `mix test`", state: .working, theme: theme, toolName: "shell")
+        let failed = AgentToolCallCard.styledSentence("Ran `mix test` · 1 failure", state: .failed, theme: theme, toolName: "shell")
         #expect(String(running.characters) == "Running mix test")
         #expect(String(failed.characters) == "Ran mix test · 1 failure")
 
@@ -2144,7 +2144,7 @@ struct AgentChatViewTests {
     }
 
     @Test("Command sentence parsing treats shell syntax literally and never emits empty command pills")
-    @MainActor func commandSentencePartsAndRailSummary() {
+    @MainActor func commandSentencePartsAndRailSummary() throws {
         let short = AgentToolCallCard.splitSentenceParts("Running `git status --short`", toolName: "shell")
         #expect(short == .init(verb: "Running", target: "git status --short", suffix: "", isCommand: true))
 
@@ -2159,6 +2159,29 @@ struct AgentChatViewTests {
 
         let stoppedBefore = AgentToolCallCard.splitSentenceParts("Stopped before running `cargo check`", toolName: "shell")
         #expect(stoppedBefore == .init(verb: "Stopped before running", target: "cargo check", suffix: "", isCommand: true))
+
+        for bareCompound in ["Waiting to run", "Stopped before running", "Stopped while running", "Could not run", "You denied running", "Approval expired for running"] {
+            let parts = AgentToolCallCard.splitSentenceParts(bareCompound, toolName: "shell")
+            #expect(parts == .init(verb: bareCompound, target: "", suffix: "", isCommand: false))
+        }
+
+        let grepBackticks = AgentToolCallCard.splitSentenceParts("Searching for `mix test`", toolName: "grep")
+        #expect(grepBackticks == .init(verb: "Searching for", target: "`mix test`", suffix: "", isCommand: false))
+
+        let grepInDir = AgentToolCallCard.splitSentenceParts("Searched for `mix test` in lib/", toolName: "grep")
+        #expect(grepInDir == .init(verb: "Searched for", target: "`mix test` in lib/", suffix: "", isCommand: false))
+
+        let longCmd = "mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"
+        let truncatedPreview = String(("$ " + longCmd).prefix(297)) + "..."
+        let longCard = AgentToolCallCard(
+            messageID: 99, name: "shell", summary: longCmd, status: 1, isError: false,
+            step: Wire.ToolStep(text: "Ran `\(String(longCmd.prefix(239)))…`", state: 6),
+            collapsed: false, autoApprovedScope: 1, result: "", previewLines: [truncatedPreview],
+            sendAction: nil
+        ).environment(\.themeColors, ThemeColors())
+        let longStrings = try longCard.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(longStrings.contains("$ \(longCmd)"))
+        #expect(!longStrings.contains(truncatedPreview))
 
         let fallbackCmd = AgentToolCallCard.splitSentenceParts("Running git status --short", toolName: "shell")
         #expect(fallbackCmd == .init(verb: "Running", target: "git status --short", suffix: "", isCommand: true))
