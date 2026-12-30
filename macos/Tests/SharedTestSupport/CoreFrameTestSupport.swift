@@ -1351,6 +1351,7 @@ final class CoreFrameHarness {
 
     /// `gui_popover_card` (`0xBC`) as the BEAM encodes it.
     static func popoverCard(_ card: Wire.PopoverCard) -> Data {
+        let declarations = card.actions.enumerated().compactMap { index, action in action.payload.map { (index, $0) } }
         var body = Data()
         body.append(card.surface.rawValue)
         appendU64(card.cardID, to: &body)
@@ -1362,7 +1363,7 @@ final class CoreFrameHarness {
         appendU16(card.anchorRow, to: &body)
         appendU16(card.anchorCol, to: &body)
         body.append(card.focused ? 1 : 0)
-        body.append(card.flags.rawValue)
+        body.append(card.flags.rawValue | (declarations.isEmpty ? 0 : 0x80))
         appendU16(card.scrollOffset, to: &body)
         appendString16(card.title, to: &body)
         appendString16(card.subtitle, to: &body)
@@ -1395,6 +1396,16 @@ final class CoreFrameHarness {
             body.append(UInt8(block.cells.count))
             for cell in block.cells {
                 appendString16(cell, to: &body)
+            }
+        }
+        if !declarations.isEmpty {
+            body.append(UInt8(declarations.count))
+            for (index, declaration) in declarations {
+                body.append(UInt8(index))
+                appendU64(declaration.rowID, to: &body)
+                appendU64(declaration.auxID, to: &body)
+                appendU16(UInt16(declaration.bytes.count), to: &body)
+                body.append(declaration.bytes)
             }
         }
         return length32(OP_GUI_POPOVER_CARD, body)

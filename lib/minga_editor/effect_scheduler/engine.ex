@@ -59,6 +59,18 @@ defmodule MingaEditor.EffectScheduler.Engine do
     {:ok, cancel_matching(state, &(&1.source == source), :source_canceled, false)}
   end
 
+  @doc "Cancels an exact activation's requests, or specifically the untagged legacy requests."
+  @spec cancel_source(
+          State.t(),
+          Minga.Extension.ContributionCleanup.contribution_source(),
+          Request.source_activation() | :legacy
+        ) :: {:ok, State.t()}
+  def cancel_source(%State{} = state, source, scope) do
+    activation = if scope != :legacy, do: scope
+    matches = &(&1.source == source and &1.source_activation == activation)
+    {:ok, cancel_matching(state, matches, :source_canceled, false)}
+  end
+
   @doc "Retires a revoked grant's exact request, including a result already waiting for delivery."
   @spec revoke(State.t(), Request.id()) :: {:ok, State.t()}
   def revoke(state, id),

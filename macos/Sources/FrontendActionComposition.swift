@@ -118,6 +118,11 @@ nonisolated public enum FrontendActionComposition {
         switch action {
         case .trigger(let surface, let offer, let actionID, let rowID):
             .surfaceAction(surface: .popoverCard(surface), offer: offer, actionID: actionID, rowID: rowID)
+        case .triggerPayload(let surface, let offer, let actionID, let payload):
+            .surfaceActionPayload(
+                surface: .popoverCard(surface), offer: offer, actionID: actionID,
+                rowID: payload.rowID, auxID: payload.auxID, payload: String(decoding: payload.bytes, as: UTF8.self)
+            )
         }
     }
 

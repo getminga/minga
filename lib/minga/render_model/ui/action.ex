@@ -11,6 +11,12 @@ defmodule Minga.RenderModel.UI.Action do
   @typedoc "Editor action dispatched through `MingaEditor.Commands.execute/2`."
   @type editor_action :: atom() | tuple() | nil
 
+  @typedoc "Input a native control sends when activated."
+  @type native_input :: :simple | {:payload, non_neg_integer(), non_neg_integer(), String.t()}
+
+  @max_native_id 0xFFFF_FFFF_FFFF_FFFF
+  @max_native_payload 65_535
+
   @type t :: %__MODULE__{
           id: String.t(),
           label: String.t(),
@@ -19,6 +25,7 @@ defmodule Minga.RenderModel.UI.Action do
           enabled?: boolean(),
           confirm: String.t() | nil,
           payload: map(),
+          native_input: native_input(),
           editor_action: editor_action()
         }
 
@@ -30,6 +37,7 @@ defmodule Minga.RenderModel.UI.Action do
             enabled?: true,
             confirm: nil,
             payload: %{},
+            native_input: :simple,
             editor_action: nil
 
   @doc "Builds an action from a struct, map, or keyword list."
@@ -45,6 +53,7 @@ defmodule Minga.RenderModel.UI.Action do
          {:ok, enabled?} <- boolean(Map.get(attrs, :enabled?, true), :enabled?),
          {:ok, confirm} <- optional_string(Map.get(attrs, :confirm), :confirm),
          {:ok, payload} <- payload(Map.get(attrs, :payload, %{})),
+         {:ok, native_input} <- native_input(Map.get(attrs, :native_input, :simple)),
          {:ok, editor_action} <- editor_action(Map.get(attrs, :editor_action)) do
       validate(%__MODULE__{
         id: id,
@@ -54,6 +63,7 @@ defmodule Minga.RenderModel.UI.Action do
         enabled?: enabled?,
         confirm: confirm,
         payload: payload,
+        native_input: native_input,
         editor_action: editor_action
       })
     end
@@ -83,6 +93,7 @@ defmodule Minga.RenderModel.UI.Action do
            enabled?: enabled?,
            confirm: confirm,
            payload: payload,
+           native_input: native_input,
            editor_action: editor_action
          } = action
        ) do
@@ -93,6 +104,7 @@ defmodule Minga.RenderModel.UI.Action do
          {:ok, _enabled?} <- boolean(enabled?, :enabled?),
          {:ok, _confirm} <- optional_string(confirm, :confirm),
          {:ok, _payload} <- payload(payload),
+         {:ok, _native_input} <- native_input(native_input),
          {:ok, _editor_action} <- editor_action(editor_action) do
       {:ok, action}
     end
@@ -128,6 +140,18 @@ defmodule Minga.RenderModel.UI.Action do
   @spec payload(term()) :: {:ok, map()} | {:error, term()}
   defp payload(payload) when is_map(payload), do: {:ok, payload}
   defp payload(_payload), do: {:error, {:invalid, :payload}}
+
+  @spec native_input(term()) :: {:ok, native_input()} | {:error, term()}
+  defp native_input(:simple), do: {:ok, :simple}
+
+  defp native_input({:payload, row, aux, bytes} = input)
+       when is_integer(row) and row in 0..@max_native_id and is_integer(aux) and
+              aux in 0..@max_native_id and is_binary(bytes) and
+              byte_size(bytes) <= @max_native_payload do
+    if String.valid?(bytes), do: {:ok, input}, else: {:error, {:invalid, :native_input}}
+  end
+
+  defp native_input(_input), do: {:error, {:invalid, :native_input}}
 
   @spec editor_action(term()) :: {:ok, editor_action()} | {:error, term()}
   defp editor_action(nil), do: {:ok, nil}

@@ -587,21 +587,36 @@ public enum Wire {
 
     /// One footer or header action offered by a popover card.
     public struct PopoverAction: Equatable, Sendable {
+        /// The declared input of this footer control, including an empty payload.
+        public struct Payload: Equatable, Sendable {
+            public let rowID: UInt64
+            public let auxID: UInt64
+            public let bytes: Data
+
+            public init(rowID: UInt64, auxID: UInt64, bytes: Data) {
+                self.rowID = rowID
+                self.auxID = auxID
+                self.bytes = bytes
+            }
+        }
+
         public let actionID: String
         public let label: String
         public let key: String
         public let accessibilityLabel: String
         public let tone: PopoverTone
+        public let payload: Payload?
 
         public init(
             actionID: String, label: String, key: String = "",
-            accessibilityLabel: String = "", tone: PopoverTone = .none
+            accessibilityLabel: String = "", tone: PopoverTone = .none, payload: Payload? = nil
         ) {
             self.actionID = actionID
             self.label = label
             self.key = key
             self.accessibilityLabel = accessibilityLabel
             self.tone = tone
+            self.payload = payload
         }
     }
 

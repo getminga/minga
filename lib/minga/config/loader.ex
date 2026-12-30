@@ -35,6 +35,7 @@ defmodule Minga.Config.Loader do
   use Agent
 
   alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Advice
   alias Minga.Config.Hooks
   alias Minga.Config.LoadFailure
@@ -45,6 +46,8 @@ defmodule Minga.Config.Loader do
   alias Minga.Extension.BackgroundInstall
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InstallPlan
+  alias Minga.Extension.Manifest
+  alias Minga.Extension.Publication
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap
@@ -57,6 +60,7 @@ defmodule Minga.Config.Loader do
   # Reloads and background activations take this lock, so neither runs in the middle of a reload.
   @reload_lock {__MODULE__, :reload}
   @generation_table_key {__MODULE__, :command_generations}
+  @semantic_ui_key {__MODULE__, :semantic_ui_declarations}
 
   @extracted_extensions [
     {:minga_adversarial, "minga-adversarial",
@@ -83,7 +87,9 @@ defmodule Minga.Config.Loader do
            cleanup_callbacks: %{atom() => ContributionCleanup.cleanup_fun()} | nil,
            config_home: String.t() | nil,
            gateway_registry: GenServer.server() | nil,
-           project_root: String.t() | nil
+           project_root: String.t() | nil,
+           load_extensions?: boolean() | nil,
+           extension_start: :immediate | :deferred | :editorless
          }
 
   @typedoc """
@@ -108,6 +114,11 @@ defmodule Minga.Config.Loader do
   @type project_refusal :: Trust.config_refusal() | :extensions_need_restart
 
   @typep config_source :: :config | :config_managed | :project | :gui_settings | :after
+  @type semantic_ui_declarations :: %{{Publication.semantic_surface(), String.t()} => term()}
+  @typep semantic_ui_batch :: %{
+           declarations: semantic_ui_declarations(),
+           commands: Publication.command_bindings()
+         }
 
   @typep load_report :: %{
            config_path: String.t(),
@@ -126,6 +137,8 @@ defmodule Minga.Config.Loader do
            gui_settings_error: String.t() | nil,
            after_error: String.t() | nil,
            agent_model_stage: config_source() | nil,
+           semantic_ui: semantic_ui_batch() | nil,
+           semantic_ui_error: String.t() | nil,
            lsp_settings: %{atom() => map()},
            pending_installs: [atom()]
          }
@@ -138,6 +151,8 @@ defmodule Minga.Config.Loader do
   @type state :: %{
           inputs: inputs(),
           report: load_report(),
+          startup_pending?: boolean(),
+          publication_host: Publication.t() | nil,
           startup_project: %{root: String.t() | nil, declarations: binary()}
         }
 
@@ -152,6 +167,7 @@ defmodule Minga.Config.Loader do
   resolves to `Keymap.default_server/0`. To target a non-default server at
   boot, pass `:keymap_server` explicitly. The chosen keymap and options
   servers, cleanup callbacks, and configured home are retained across reloads.
+  Pass `:load_extensions` to override the application's extension loading setting for this loader.
   """
   @spec start_link(keyword()) :: Agent.on_start()
   def start_link(opts \\ []) do
@@ -178,7 +194,10 @@ defmodule Minga.Config.Loader do
       cleanup_callbacks: Keyword.get(opts, :cleanup_callbacks),
       config_home: Keyword.get(opts, :config_home),
       gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
-      project_root: Keyword.get(opts, :project_root)
+      project_root: Keyword.get(opts, :project_root),
+      load_extensions?: Keyword.get(opts, :load_extensions),
+      extension_start:
+        if(Keyword.get(opts, :defer_extension_start, false), do: :deferred, else: :immediate)
     }
 
     artifact_admission = Keyword.get(opts, :artifact_admission, ArtifactAdmission)
@@ -190,9 +209,14 @@ defmodule Minga.Config.Loader do
         :ets.insert(table, {:commands, make_ref(), {:reloading, self()}})
         project = trusted_project(inputs.project_root)
 
+        safe_mode? = Minga.SafeMode.active?()
+
+        startup_pending? =
+          inputs.extension_start == :deferred and not safe_mode? and extensions_load?(inputs)
+
         report =
           StartupProgress.during_config_load(fn ->
-            load_all(inputs, Minga.SafeMode.active?(), :compile, project)
+            load_all(inputs, safe_mode?, :compile, project)
           end)
 
         # The load only collects what failed; startup reports each failure once here, and a reload reports its
@@ -203,14 +227,16 @@ defmodule Minga.Config.Loader do
           maybe_seal_artifact_generation(
             artifact_admission,
             Application.get_env(:minga, :seal_extension_artifact_generation, true),
-            report.pending_installs
+            startup_reservations(report.pending_installs, startup_pending?)
           )
 
-        :ets.insert(table, {:commands, make_ref(), settled_status(reload_result(report))})
+        :ets.insert(table, {:commands, make_ref(), settled_status(report)})
 
         %{
           inputs: inputs,
           report: report,
+          startup_pending?: startup_pending?,
+          publication_host: nil,
           startup_project: %{
             root: project_identity(project, inputs.project_root),
             declarations: declarations_fingerprint(project_declarations(project))
@@ -241,6 +267,138 @@ defmodule Minga.Config.Loader do
   @spec pending_installs(GenServer.server()) :: [atom()]
   def pending_installs(server \\ __MODULE__), do: Agent.get(server, & &1.report.pending_installs)
 
+  @doc "Returns pending installs once the startup extensions have been started."
+  @spec background_pending() :: [atom()]
+  def background_pending do
+    Agent.get(__MODULE__, fn state ->
+      if state.startup_pending?, do: [], else: state.report.pending_installs
+    end)
+  end
+
+  @doc "Publishes config declarations and extension manifests to the exact primary owner before its first Editor frame."
+  @spec start_publications(
+          Publication.t(),
+          (Publication.origin(), Manifest.t() -> :ok),
+          GenServer.server()
+        ) :: :ok
+  def start_publications(%{primary?: true} = host, publish_manifest, server \\ __MODULE__) do
+    first_boot? =
+      between_reloads(fn ->
+        state = Agent.get(server, & &1)
+
+        config_error =
+          if host != state.publication_host,
+            do: publish_semantic_ui(host, state.report.semantic_ui)
+
+        if config_error, do: Log.warning(:config, config_error)
+
+        start_pending_extensions(server, state)
+
+        Enum.each(ExtSupervisor.publications_for_generation(host), fn {origin, manifest} ->
+          publish_manifest.(origin, manifest)
+        end)
+
+        Agent.update(server, fn current ->
+          %{
+            current
+            | publication_host: host,
+              report: record_config_publication_failure(current.report, config_error)
+          }
+        end)
+
+        state.startup_pending?
+      end)
+
+    if server == __MODULE__ do
+      Minga.Events.broadcast(:extension_publications_ready, %{epoch: host.epoch})
+      if first_boot?, do: BackgroundInstall.start_pending()
+    end
+
+    :ok
+  end
+
+  @spec start_pending_extensions(GenServer.server(), state()) :: :ok
+  defp start_pending_extensions(server, %{startup_pending?: true} = state) do
+    error = start_all_extensions(state.inputs, state.report.pending_installs)
+    if error, do: Log.warning(:config, error)
+
+    Agent.update(server, fn current ->
+      %{current | startup_pending?: false, report: record_load_failure(current.report, error)}
+    end)
+  end
+
+  defp start_pending_extensions(_server, %{startup_pending?: false}), do: :ok
+
+  @spec record_config_publication_failure(load_report(), String.t() | nil) :: load_report()
+  defp record_config_publication_failure(report, nil), do: report
+
+  defp record_config_publication_failure(report, error) do
+    report_semantic_ui_error(%{report | semantic_ui: nil}, error)
+  end
+
+  @spec report_semantic_ui_error(load_report(), String.t() | nil) :: load_report()
+  defp report_semantic_ui_error(report, nil), do: report
+
+  defp report_semantic_ui_error(report, error) do
+    %{report | semantic_ui_error: merge_error_messages([report.semantic_ui_error, error])}
+  end
+
+  @spec record_load_failure(load_report(), String.t() | nil) :: load_report()
+  defp record_load_failure(report, nil), do: report
+
+  defp record_load_failure(report, error) do
+    %{
+      report
+      | load_error: merge_error_messages([report.load_error, error]),
+        failures: List.insert_at(report.failures, -1, error)
+    }
+  end
+
+  @doc "Releases extension startup when the runtime starts without an Editor."
+  @spec start_without_publication(GenServer.server()) :: :ok
+  def start_without_publication(server \\ __MODULE__) do
+    first_boot? =
+      between_reloads(fn ->
+        state = Agent.get(server, & &1)
+        :ok = start_pending_extensions(server, put_in(state.inputs.extension_start, :editorless))
+        Agent.update(server, &put_in(&1.inputs.extension_start, :editorless))
+        state.startup_pending?
+      end)
+
+    if server == __MODULE__ and first_boot? do
+      Minga.Events.broadcast(:extension_publications_ready, %{epoch: nil})
+      BackgroundInstall.start_pending()
+    end
+
+    :ok
+  end
+
+  @doc "Returns the publication owner for background activation once extension startup is ready."
+  @spec background_publication(GenServer.server()) ::
+          {:ready, Publication.t() | :editorless | nil} | :pending
+  def background_publication(server \\ __MODULE__) do
+    case Agent.get(server, &{&1.inputs.extension_start, &1.publication_host}) do
+      {:immediate, _} -> {:ready, nil}
+      {:editorless, _} -> {:ready, :editorless}
+      {:deferred, %{} = host} -> exact_background_publication(host)
+      {:deferred, nil} -> :pending
+    end
+  end
+
+  @spec exact_background_publication(Publication.t()) :: {:ready, Publication.t()} | :pending
+  defp exact_background_publication(host) do
+    case Publication.host() do
+      {:ok, ^host} -> {:ready, host}
+      _ -> :pending
+    end
+  end
+
+  @spec startup_reservations([atom()], boolean()) :: [atom()]
+  defp startup_reservations(pending, false), do: pending
+
+  defp startup_reservations(_pending, true),
+    do: ExtRegistry |> ExtRegistry.all() |> Enum.map(&elem(&1, 0))
+
   @doc """
   Returns the resolved global config file path.
 
@@ -258,7 +416,7 @@ defmodule Minga.Config.Loader do
   @spec load_error() :: String.t() | nil
   @spec load_error(GenServer.server()) :: String.t() | nil
   def load_error, do: load_error(__MODULE__)
-  def load_error(server), do: Agent.get(server, & &1.report.load_error)
+  def load_error(server), do: Agent.get(server, &reported_load_error(&1.report))
 
   @doc """
   Returns why the global config file did not evaluate in the loaded config, or `nil` when it evaluated (or does not exist).
@@ -309,6 +467,45 @@ defmodule Minga.Config.Loader do
     end
 
     :ok
+  end
+
+  @doc "Runs a semantic UI write in the calling config evaluation, recording a rejected declaration."
+  @spec with_semantic_ui_declarations((-> Publication.result())) ::
+          Publication.result() | :not_collecting
+  def with_semantic_ui_declarations(write) do
+    case Process.get(@semantic_ui_key) do
+      nil -> :not_collecting
+      _ -> write.() |> record_semantic_ui_result()
+    end
+  end
+
+  @spec record_semantic_ui_result(Publication.result()) :: Publication.result()
+  defp record_semantic_ui_result(:ok), do: :ok
+
+  defp record_semantic_ui_result({:error, _reason} = error) do
+    case Process.get(@semantic_ui_key) do
+      {:ok, declarations} -> Process.put(@semantic_ui_key, {error, declarations})
+      _ -> :ok
+    end
+
+    error
+  end
+
+  @doc "Applies a validated semantic UI declaration change to the calling config evaluation."
+  @spec stage_semantic_ui((semantic_ui_declarations() ->
+                             {:ok, semantic_ui_declarations()} | :unchanged | {:error, term()})) ::
+          Publication.result()
+  def stage_semantic_ui(update) do
+    with {result, current} <- Process.get(@semantic_ui_key),
+         {:ok, declarations} <- update.(current) do
+      Process.put(@semantic_ui_key, {result, declarations})
+      :ok
+    else
+      :cleanup -> :ok
+      :unchanged -> :ok
+      nil -> {:error, :publication_context_unavailable}
+      error -> error
+    end
   end
 
   @doc "Records the active config evaluation stage that just assigned `:agent_model`."
@@ -502,14 +699,16 @@ defmodule Minga.Config.Loader do
     end)
   end
 
-  @spec settled_status(reload_result()) :: :verified | :partial
-  defp settled_status(:ok), do: :verified
-  defp settled_status({:error, _reason}), do: :partial
+  # Semantic UI rejection governs the panel batch. Command Help can still use the settled command registry.
+  @spec settled_status(load_report()) :: :verified | :partial
+  defp settled_status(report) do
+    if load_errors(report, report.load_error) == [], do: :verified, else: :partial
+  end
 
   @spec finish_generation(GenServer.server(), reload_outcome(), command_generation()) ::
           :verified | :partial
-  defp finish_generation(_server, {:evaluated, result, _failure, _project_message}, _previous),
-    do: settled_status(result)
+  defp finish_generation(server, {:evaluated, _result, _failure, _project_message}, _previous),
+    do: Agent.get(server, &settled_status(&1.report))
 
   defp finish_generation(server, {:rejected, _message}, previous) do
     case :ets.lookup(generation_table(server), :commands) do
@@ -729,7 +928,7 @@ defmodule Minga.Config.Loader do
   defp reload_current_extension_generation(server, state, project, verified_config) do
     case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
       [] ->
-        reload_with_verified_config(server, state.inputs, state.report, project, verified_config)
+        reload_with_verified_config(server, state, project, verified_config)
 
       changed ->
         names = Enum.map_join(changed, ", ", &Atom.to_string/1)
@@ -926,7 +1125,7 @@ defmodule Minga.Config.Loader do
   @spec reject_reload(GenServer.server(), String.t()) :: reload_outcome()
   defp reject_reload(server, message) do
     Agent.update(server, fn %{report: report} = state ->
-      %{state | report: %{report | load_error: message}}
+      %{state | report: %{report | load_error: message, semantic_ui_error: nil}}
     end)
 
     {:rejected, message}
@@ -955,12 +1154,12 @@ defmodule Minga.Config.Loader do
 
   @spec reload_with_verified_config(
           GenServer.server(),
-          inputs(),
-          load_report(),
+          state(),
           trusted_project(),
           {String.t(), binary()} | nil
         ) :: reload_outcome()
-  defp reload_with_verified_config(server, inputs, report, project, verified_config) do
+  defp reload_with_verified_config(server, state, project, verified_config) do
+    %{inputs: inputs, report: report, publication_host: host} = state
     {generation, :reloading} = command_generation(server)
     publish_generation(server, generation, {:rebuilding, self()})
 
@@ -969,6 +1168,11 @@ defmodule Minga.Config.Loader do
     # partially live and a reset would orphan it. Start again the extensions that did stop, so none is left stopped.
     case stop_extensions_for_reload(inputs.cleanup_callbacks) do
       {:ok, busy} ->
+        previous_bindings = get_in(report, [:semantic_ui, :commands]) || %{}
+
+        action_commands =
+          CommandRegistry.snapshot_panel_commands(CommandRegistry, previous_bindings)
+
         # Reset all registries to defaults while preserving this VM's admitted user modules.
         options_baseline = maybe_reset_options(inputs.options_server)
         Hooks.reset()
@@ -987,7 +1191,7 @@ defmodule Minga.Config.Loader do
               false,
               {:reuse, report.loaded_modules, report.modules_errors},
               project,
-              report.config_eval_failure,
+              report,
               busy,
               verified_config
             )
@@ -995,14 +1199,30 @@ defmodule Minga.Config.Loader do
             maybe_publish_option_changes(inputs.options_server, options_baseline)
           end
 
+        config_error = publish_semantic_ui(host, new_report.semantic_ui)
+
+        batch =
+          if is_nil(new_report.semantic_ui) or config_error do
+            :ok =
+              CommandRegistry.finish_panel_commands(
+                action_commands,
+                {:restore, admitted_command_project(project)}
+              )
+
+            report.semantic_ui
+          else
+            :ok = CommandRegistry.finish_panel_commands(action_commands, :discard)
+            new_report.semantic_ui
+          end
+
+        new_report = report_semantic_ui_error(%{new_report | semantic_ui: batch}, config_error)
         Agent.update(server, &%{&1 | report: new_report, inputs: inputs})
 
         {:evaluated, reload_result(new_report), new_report.config_eval_failure,
          project_config_message(new_report.project_config)}
 
       {:error, message} ->
-        restart_error =
-          maybe_start_all_extensions(inputs.cleanup_callbacks, [], pending_installs_now())
+        restart_error = maybe_start_all_extensions(inputs, [], pending_installs_now(inputs))
 
         reject_reload(server, merge_error_messages([message, restart_error]))
     end
@@ -1010,18 +1230,38 @@ defmodule Minga.Config.Loader do
 
   @spec reload_result(load_report()) :: :ok | {:error, String.t()}
   defp reload_result(report) do
-    errors =
-      [
-        report.load_error,
-        report.project_config_error,
-        report.gui_settings_error,
-        report.after_error
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    case report.modules_errors ++ errors do
+    case load_errors(report, reported_load_error(report)) do
       [] -> :ok
       messages -> {:error, Enum.join(messages, "; ")}
+    end
+  end
+
+  @spec reported_load_error(load_report()) :: String.t() | nil
+  defp reported_load_error(report),
+    do: merge_error_messages([report.load_error, report.semantic_ui_error])
+
+  @spec load_errors(load_report(), String.t() | nil) :: [String.t()]
+  defp load_errors(report, load_error) do
+    errors =
+      Enum.reject(
+        [load_error, report.project_config_error, report.gui_settings_error, report.after_error],
+        &is_nil/1
+      )
+
+    report.modules_errors ++ errors
+  end
+
+  @spec publish_semantic_ui(Publication.t() | nil, semantic_ui_batch() | nil) ::
+          String.t() | nil
+  defp publish_semantic_ui(nil, _batch), do: nil
+  defp publish_semantic_ui(_host, nil), do: nil
+
+  defp publish_semantic_ui(host, %{declarations: declarations, commands: commands}) do
+    case Publication.publish_config_semantic(host, Map.to_list(declarations), commands) do
+      :ok -> nil
+      # A replacement generation replays the retained declarations after it takes the reload lock.
+      {:error, :publication_host_unavailable} -> nil
+      {:error, reason} -> "Config semantic UI publication failed: #{inspect(reason)}"
     end
   end
 
@@ -1038,7 +1278,7 @@ defmodule Minga.Config.Loader do
           boolean(),
           user_module_mode(),
           trusted_project(),
-          LoadFailure.t() | nil,
+          load_report() | nil,
           [busy_extension()],
           {String.t(), binary()} | nil
         ) ::
@@ -1048,22 +1288,26 @@ defmodule Minga.Config.Loader do
          safe_mode?,
          user_module_mode,
          project,
-         previous_failure \\ nil,
+         previous_report \\ nil,
          busy \\ [],
          verified_config \\ nil
        )
        when is_boolean(safe_mode?) do
     %{keymap_server: keymap_server, options_server: options_server} = inputs
+    previous_failure = if previous_report, do: previous_report.config_eval_failure
     previous_keymap_server = Process.put(:minga_config_keymap, keymap_server)
     previous_options_server = Process.put(:minga_config_options, options_server)
     previous_lsp_settings = Process.put(:minga_config_lsp_settings, %{})
     previous_bound_commands = Process.put(:minga_config_bound_commands, MapSet.new())
     previous_retired_notes = Process.put(:minga_config_retired_notes, [])
     previous_agent_model_stage = Process.put(:minga_config_agent_model_stage, nil)
+    previous_semantic_ui = Process.put(@semantic_ui_key, :cleanup)
 
     try do
       config_cleanup_error =
         cleanup_source_owned_config_contributions(keymap_server, inputs.cleanup_callbacks)
+
+      Process.put(@semantic_ui_key, {:ok, %{}})
 
       config_path = resolve_config_path(inputs.config_home)
       config_dir = Path.dirname(config_path)
@@ -1146,12 +1390,21 @@ defmodule Minga.Config.Loader do
         # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
         # declaration: a missing one would terminate its tree mid-stream.
         restore_busy_declarations(busy)
-        pending_installs = pending_installs_now()
+        pending_installs = pending_installs_now(inputs)
 
         start_all_error =
-          maybe_start_all_extensions(inputs.cleanup_callbacks, busy, pending_installs)
+          unless user_module_mode == :compile and inputs.extension_start == :deferred do
+            maybe_start_all_extensions(inputs, busy, pending_installs)
+          end
 
         StartupTimer.mark(:config_extensions_started)
+
+        {semantic_ui, semantic_ui_error} =
+          verified_semantic_ui(
+            config_eval_failure || project_part_error(project_file) || gui_settings_error ||
+              after_error,
+            previous_report
+          )
 
         load_errors =
           Enum.reject(
@@ -1174,7 +1427,8 @@ defmodule Minga.Config.Loader do
           load_error: merge_error_messages(load_errors),
           failures:
             Enum.reject(
-              load_errors ++ [project_config_error, gui_settings_error, after_error],
+              load_errors ++
+                [semantic_ui_error, project_config_error, gui_settings_error, after_error],
               &is_nil/1
             ),
           config_eval_failure: config_eval_failure,
@@ -1196,6 +1450,8 @@ defmodule Minga.Config.Loader do
           gui_settings_error: gui_settings_error,
           after_error: after_error,
           agent_model_stage: Process.get(:minga_config_agent_model_stage),
+          semantic_ui: semantic_ui,
+          semantic_ui_error: semantic_ui_error,
           lsp_settings: lsp_settings,
           pending_installs: pending_installs
         }
@@ -1207,6 +1463,7 @@ defmodule Minga.Config.Loader do
       restore_pdict(:minga_config_bound_commands, previous_bound_commands)
       restore_pdict(:minga_config_retired_notes, previous_retired_notes)
       restore_pdict(:minga_config_agent_model_stage, previous_agent_model_stage)
+      restore_pdict(@semantic_ui_key, previous_semantic_ui)
     end
   end
 
@@ -1232,9 +1489,42 @@ defmodule Minga.Config.Loader do
       gui_settings_error: nil,
       after_error: nil,
       agent_model_stage: nil,
+      semantic_ui: %{declarations: %{}, commands: %{}},
+      semantic_ui_error: nil,
       lsp_settings: %{},
       pending_installs: []
     }
+  end
+
+  @spec verified_semantic_ui(term(), load_report() | nil) ::
+          {semantic_ui_batch() | nil, String.t() | nil}
+  defp verified_semantic_ui(eval_failure, previous_report) do
+    {result, declarations} = Process.get(@semantic_ui_key)
+
+    declaration_error =
+      case result do
+        :ok -> nil
+        {:error, reason} -> "Config semantic UI declaration rejected: #{inspect(reason)}"
+      end
+
+    retained? = declaration_error != nil and match?(%{semantic_ui: %{}}, previous_report)
+
+    accepted =
+      if is_nil(eval_failure) and not retained? do
+        names =
+          for {_, entry} <- declarations,
+              %{editor_action: name} <- entry.actions,
+              is_atom(name) and not is_nil(name),
+              into: MapSet.new(),
+              do: name
+
+        %{
+          declarations: declarations,
+          commands: CommandRegistry.bind_panel_commands(CommandRegistry, names)
+        }
+      end
+
+    {accepted, declaration_error}
   end
 
   # The extension notice, then each retired option in the order the config set it.
@@ -1339,6 +1629,10 @@ defmodule Minga.Config.Loader do
   defp trusted_project(nil), do: :none
   defp trusted_project(root) when is_binary(root), do: Sources.admit(root)
 
+  @spec admitted_command_project(trusted_project()) :: String.t() | nil
+  defp admitted_command_project({:ok, %Sources{root: root, config: {:ok, _}}}), do: root
+  defp admitted_command_project(_no_project_config), do: nil
+
   @spec project_config(String.t() | nil, trusted_project(), [project_part()]) :: project_config()
   defp project_config(_root, :none, _parts), do: :none
   defp project_config(root, {:error, reason}, _parts), do: {:refused, root, reason}
@@ -1419,7 +1713,7 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec restore_pdict(atom(), term() | nil) :: term() | nil
+  @spec restore_pdict(term(), term() | nil) :: term() | nil
   defp restore_pdict(key, nil), do: Process.delete(key)
   defp restore_pdict(key, value), do: Process.put(key, value)
 
@@ -1457,38 +1751,37 @@ defmodule Minga.Config.Loader do
 
   # Starts the declared extensions, then gives each busy one, which kept running through the reload, back the
   # contributions the reload reset, and says why it was not reloaded.
-  @spec maybe_start_all_extensions(
-          %{atom() => ContributionCleanup.cleanup_fun()} | nil,
-          [busy_extension()],
-          [atom()]
-        ) :: String.t() | nil
-  defp maybe_start_all_extensions(cleanup_callbacks, busy, pending_installs) do
+  @spec maybe_start_all_extensions(inputs(), [busy_extension()], [atom()]) :: String.t() | nil
+  defp maybe_start_all_extensions(inputs, busy, pending_installs) do
     start_error =
-      if extensions_load?() do
-        start_all_extensions(cleanup_callbacks, pending_installs)
+      if extensions_load?(inputs) do
+        start_all_extensions(inputs, pending_installs)
       end
 
     merge_error_messages([
       start_error,
-      restore_busy_extensions(busy, cleanup_callbacks),
+      restore_busy_extensions(busy, inputs.cleanup_callbacks),
       busy_extensions_message(busy)
     ])
   end
 
-  @spec extensions_load?() :: boolean()
-  defp extensions_load? do
-    Process.whereis(Minga.Extension.RootSupervisor) != nil and
-      Application.get_env(:minga, :load_extensions, true)
+  @spec extensions_load?(inputs()) :: boolean()
+  defp extensions_load?(%{load_extensions?: override}) do
+    enabled? =
+      if is_nil(override), do: Application.get_env(:minga, :load_extensions, true), else: override
+
+    Process.whereis(Minga.Extension.RootSupervisor) != nil and enabled?
   end
 
   # The split at startup: an extension that is not installed yet does not hold up the first frame. It is left
   # declared but not started, and the background install picks it up once the editor is open. On a reload, what the
   # background install owns decides it (`InstallPlan.reload_pending/2`).
-  @spec pending_installs_now() :: [atom()]
-  defp pending_installs_now do
-    if extensions_load?() and Application.get_env(:minga, :background_extension_installs, true),
-      do: InstallPlan.reload_pending(InstallPlan.missing(ExtRegistry), background_ownership()),
-      else: []
+  @spec pending_installs_now(inputs()) :: [atom()]
+  defp pending_installs_now(inputs) do
+    if extensions_load?(inputs) and
+         Application.get_env(:minga, :background_extension_installs, true),
+       do: InstallPlan.reload_pending(InstallPlan.missing(ExtRegistry), background_ownership()),
+       else: []
   end
 
   # Not running at startup, before the editor opens; nothing is installing in the background then.
@@ -1499,13 +1792,16 @@ defmodule Minga.Config.Loader do
     :exit, _not_running -> %{installing: [], installed: []}
   end
 
-  @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil, [atom()]) ::
-          String.t() | nil
-  defp start_all_extensions(cleanup_callbacks, pending_installs) do
+  @spec start_all_extensions(inputs(), [atom()]) :: String.t() | nil
+  defp start_all_extensions(inputs, pending_installs) do
+    publication_opts =
+      if inputs.extension_start == :editorless, do: [publication_owner: :editorless], else: []
+
     case ExtSupervisor.start_all(
            Minga.Extension.Supervisor,
            Minga.Extension.Registry,
-           [pending_installs: pending_installs] ++ cleanup_opts(cleanup_callbacks)
+           [pending_installs: pending_installs] ++
+             publication_opts ++ cleanup_opts(inputs.cleanup_callbacks)
          ) do
       :ok ->
         nil

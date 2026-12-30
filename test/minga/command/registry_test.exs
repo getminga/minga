@@ -14,6 +14,134 @@ defmodule Minga.Command.RegistryTest do
   end
 
   describe "built-in commands" do
+    test "restores only selected panel commands whose names still belong to their source", %{
+      registry: registry
+    } do
+      assert :ok =
+               Registry.register_command(
+                 registry,
+                 :config,
+                 %Command{
+                   name: :missing,
+                   description: "Missing",
+                   execute: &Function.identity/1
+                 },
+                 :user
+               )
+
+      assert :ok =
+               Registry.register_command(
+                 registry,
+                 :config,
+                 %Command{
+                   name: :claimed,
+                   description: "Claimed",
+                   execute: &Function.identity/1
+                 },
+                 :user
+               )
+
+      assert {:ok, missing, missing_id} = Registry.lookup_registered(registry, :missing)
+      assert {:ok, builtin, builtin_id} = Registry.lookup_registered(registry, :save)
+      assert {:ok, unrelated, unrelated_id} = Registry.lookup_registered(registry, :quit)
+
+      bindings = Registry.bind_panel_commands(registry, MapSet.new([:missing, :claimed, :save]))
+      snapshot = Registry.snapshot_panel_commands(registry, bindings)
+
+      assert :ok = Registry.reset(registry)
+
+      source = {:extension, :other}
+
+      assert :ok =
+               Registry.register(registry, source, :claimed, "New owner", &Function.identity/1)
+
+      assert {:ok, ^source, claimed, claimed_id} = Registry.lookup_owned(registry, :claimed)
+
+      assert :ok = Registry.finish_panel_commands(snapshot, {:restore, nil})
+      assert {:ok, ^missing, ^missing_id} = Registry.lookup_registered(registry, :missing)
+      assert {:ok, ^builtin, ^builtin_id} = Registry.lookup_registered(registry, :save)
+      assert {:ok, ^source, ^claimed, ^claimed_id} = Registry.lookup_owned(registry, :claimed)
+      assert {:ok, ^unrelated, new_id} = Registry.lookup_registered(registry, :quit)
+      assert new_id != unrelated_id
+    end
+
+    test "panel restore requires the original project and respects a different visibility", %{
+      registry: registry
+    } do
+      register = fn name, root ->
+        command = %Command{name: name, description: root, execute: &Function.identity/1}
+        Registry.register_command(registry, :config, command, {:project, root})
+      end
+
+      assert :ok = register.(:leaving, "/project-a")
+      assert :ok = register.(:shared, "/project-a")
+      assert :ok = register.(:retained, "/project-b")
+      assert {:ok, retained, retained_id} = Registry.lookup_registered(registry, :retained)
+
+      bindings =
+        Registry.bind_panel_commands(registry, MapSet.new([:leaving, :shared, :retained]))
+
+      snapshot = Registry.snapshot_panel_commands(registry, bindings)
+
+      assert :ok = Registry.reset(registry)
+      assert :ok = register.(:shared, "/project-b")
+      assert {:ok, shared, shared_id} = Registry.lookup_registered(registry, :shared)
+
+      assert :ok = Registry.finish_panel_commands(snapshot, {:restore, "/project-b"})
+      assert :error = Registry.lookup_registered(registry, :leaving)
+      assert {:ok, ^shared, ^shared_id} = Registry.lookup_registered(registry, :shared)
+      assert {:ok, ^retained, ^retained_id} = Registry.lookup_registered(registry, :retained)
+
+      snapshot =
+        Registry.snapshot_panel_commands(registry, %{shared: shared_id, retained: retained_id})
+
+      assert :ok = Registry.reset(registry)
+
+      replacement = %Command{
+        name: :shared,
+        description: "User command",
+        execute: &Function.identity/1
+      }
+
+      assert :ok = Registry.register_command(registry, :config, replacement, :user)
+      assert {:ok, ^replacement, user_id} = Registry.lookup_registered(registry, :shared)
+
+      assert :ok = Registry.finish_panel_commands(snapshot, {:restore, "/project-b"})
+      assert {:ok, ^replacement, ^user_id} = Registry.lookup_registered(registry, :shared)
+      assert {:ok, ^retained, ^retained_id} = Registry.lookup_registered(registry, :retained)
+    end
+
+    test "only the original caller can consume a captured registration", %{registry: registry} do
+      assert :ok =
+               Registry.register_command(
+                 registry,
+                 :config,
+                 %Command{
+                   name: :saved,
+                   description: "Saved",
+                   execute: &Function.identity/1
+                 },
+                 :user
+               )
+
+      assert {:ok, saved, saved_id} = Registry.lookup_registered(registry, :saved)
+      snapshot = Registry.snapshot_panel_commands(registry, %{saved: saved_id})
+      assert :ok = Registry.reset(registry)
+
+      assert :ok =
+               Task.await(
+                 Task.async(fn -> Registry.finish_panel_commands(snapshot, {:restore, nil}) end)
+               )
+
+      assert :error = Registry.lookup_registered(registry, :saved)
+
+      assert :ok = Registry.finish_panel_commands(snapshot, {:restore, nil})
+      assert {:ok, ^saved, ^saved_id} = Registry.lookup_registered(registry, :saved)
+      assert :ok = Registry.reset(registry)
+      assert :ok = Registry.finish_panel_commands(snapshot, {:restore, nil})
+      assert :error = Registry.lookup_registered(registry, :saved)
+    end
+
     test "each insertion gets a fresh identity without changing execution lookup", %{registry: r} do
       {:ok, builtin, builtin_id} = Registry.lookup_registered(r, :save)
       assert Registry.lookup(r, :save) == {:ok, builtin}

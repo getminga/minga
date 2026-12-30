@@ -310,7 +310,7 @@ defmodule Minga.Extension.Instance.StartTransition do
           {:noreply, State.t()}
   def complete_started_workflow(state, context, running, pid) do
     emit_restart_count(state.name, state.restart_count)
-    broadcast_started(running)
+    broadcast_started(running, not context.replacement?)
     Enum.each(context.waiters, &GenServer.reply(&1, {:ok, pid}))
     continue_after_queued_stop(context.stop_waiters, running)
   end

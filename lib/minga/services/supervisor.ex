@@ -118,7 +118,9 @@ defmodule Minga.Services.Supervisor do
       # Project-local configuration is read from the project that was launched, never from the VM's directory.
       StartupTimer.timed_child_spec(
         :svc_config_loader,
-        {Minga.Config.Loader, project_root: Minga.CLI.startup_project_root()}
+        {Minga.Config.Loader,
+         project_root: Minga.CLI.startup_project_root(),
+         defer_extension_start: Keyword.get(opts, :defer_extension_start, false)}
       ),
       StartupTimer.timed_child_spec(
         :svc_model_discovery,

@@ -1,26 +1,24 @@
 defmodule Minga.Extension.Panel do
-  @moduledoc """
-  ETS-backed registry for extension-owned panels in the editor.
+  @moduledoc "Publishes structured panels to the Editor host assigned to this extension activation."
 
-  Extensions register panels with structured content blocks (tables,
-  key-value pairs, text, trees, progress bars). The Layer 2 emit
-  pipeline reads this registry and encodes the content for the
-  frontend, which renders it with native widgets.
-  """
+  alias Minga.Extension.{InvocationContext, Publication, PublicationValidation}
+  alias Minga.RenderModel.UI.ExtensionPanel.Content
+  alias Minga.RenderModel.UI.ExtensionPanel.Panel, as: PanelModel
 
-  use GenServer
+  alias Content.{
+    KeyValue,
+    Progress,
+    Separator,
+    StyledRun,
+    StyledText,
+    Table,
+    Text,
+    Tree,
+    TreeNode
+  }
 
-  alias Minga.Extension.ContributionCleanup
-
-  @table __MODULE__
-
-  @typedoc "Panel position in the editor layout."
   @type position :: :bottom | :right | :float
-
-  @typedoc "Panel size specification."
-  @type size :: {:percent, 1..100} | {:lines, pos_integer()}
-
-  @typedoc "A content block in a panel."
+  @type size :: {:percent, 1..100} | {:lines, 1..65_535}
   @type content_block ::
           {:text, String.t()}
           | {:styled_text, [{String.t(), non_neg_integer(), keyword()}]}
@@ -29,162 +27,167 @@ defmodule Minga.Extension.Panel do
           | {:separator}
           | {:progress, map()}
           | {:tree, map()}
+  @type id :: atom() | integer() | String.t()
+  @type result :: :ok | {:error, term()}
+  @typep destination :: Publication.origin() | {:editorless, [module()]}
 
-  @typedoc "A registered panel entry."
-  @type entry :: %{
-          extension: atom(),
-          panel_id: term(),
-          title: String.t(),
-          position: position(),
-          size: size(),
-          visible: boolean(),
-          content: [content_block()]
-        }
+  @doc """
+  Publishes a panel from extension setup or a Minga-invoked callback.
 
-  @type table :: atom()
-
-  @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []) do
-    name = Keyword.get(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, opts, name: name)
+  During intentional editorless startup, setup validates the declaration and discards it.
+  """
+  @spec set(atom(), id(), map()) :: result()
+  def set(extension, id, opts) do
+    case InvocationContext.editorless_setup_modules({:extension, extension}) do
+      {:ok, modules} -> publish({:editorless, modules}, extension, id, opts)
+      :none -> in_context(extension, &publish(&1, extension, id, opts))
+    end
   end
 
-  @doc false
-  @spec child_spec(keyword()) :: Supervisor.child_spec()
-  def child_spec(opts) do
-    %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, type: :worker}
+  @spec publish(destination(), atom(), term(), term()) :: result()
+  defp publish(destination, extension, id, opts) when is_map(opts) do
+    handler = Map.get(opts, :action_handler)
+
+    with :ok <- PublicationValidation.data({id, opts}),
+         {:ok, model_id} <- model_id(id),
+         {:ok, content} <- convert_list(Map.get(opts, :content, []), &block/1),
+         {:ok, actions} <- PublicationValidation.actions(Map.get(opts, :actions, [])),
+         :ok <- PublicationValidation.recipients(actions, handler, :panel) do
+      panel = %PanelModel{
+        extension: Atom.to_string(extension),
+        panel_id: model_id,
+        title: Map.get(opts, :title, ""),
+        position: Map.get(opts, :position, :bottom),
+        size: Map.get(opts, :size, {:percent, 30}),
+        visible?: Map.get(opts, :visible, true),
+        content: content
+      }
+
+      with :ok <- PublicationValidation.panel(panel) do
+        publish_validated(destination, id, %{
+          panel: panel,
+          actions: actions,
+          action_handler: handler
+        })
+      end
+    end
   end
 
-  @spec set(atom(), term(), map()) :: :ok
-  @spec set(table(), atom(), term(), map()) :: :ok
-  def set(extension_name, panel_id, opts), do: set(@table, extension_name, panel_id, opts)
+  defp publish(_destination, _extension, _id, _opts), do: {:error, :invalid_panel_options}
 
-  def set(table, extension_name, panel_id, opts)
-      when is_atom(extension_name) and is_map(opts) do
-    entry = %{
-      extension: extension_name,
-      panel_id: panel_id,
-      title: Map.get(opts, :title, ""),
-      position: Map.get(opts, :position, :bottom),
-      size: Map.get(opts, :size, {:percent, 30}),
-      visible: Map.get(opts, :visible, true),
-      content: Map.get(opts, :content, [])
-    }
-
-    :ets.insert(table, {{extension_name, panel_id}, entry})
-    :ok
+  @spec publish_validated(destination(), id(), map()) :: result()
+  defp publish_validated({:editorless, modules}, _id, %{action_handler: handler})
+       when is_tuple(handler) do
+    module = elem(handler, 0)
+    if module in modules, do: :ok, else: {:error, {:action_handler_not_owned, module}}
   end
 
-  @spec remove(atom(), term()) :: :ok
-  @spec remove(table(), atom(), term()) :: :ok
-  # Panel and overlay registries expose parallel typed APIs over different entry contracts.
-  # ex_dna:disable-for-next-line
-  def remove(extension_name, panel_id), do: remove(@table, extension_name, panel_id)
+  defp publish_validated({:editorless, _modules}, _id, %{action_handler: nil}), do: :ok
 
-  def remove(table, extension_name, panel_id) when is_atom(extension_name) do
-    :ets.delete(table, {extension_name, panel_id})
-    :ok
+  defp publish_validated(origin, id, entry),
+    do: Publication.publish(origin, :panel, [{id, entry}])
+
+  @spec model_id(term()) :: {:ok, String.t()} | {:error, term()}
+  defp model_id(id) when is_atom(id) and not is_nil(id), do: {:ok, Atom.to_string(id)}
+  defp model_id(id) when is_integer(id), do: {:ok, Integer.to_string(id)}
+  defp model_id(id) when is_binary(id), do: {:ok, id}
+  defp model_id(_), do: {:error, {:invalid, :panel_id}}
+
+  @spec remove(atom(), id()) :: result()
+  def remove(extension, id), do: in_context(extension, &Publication.remove(&1, :panel, id))
+
+  @spec remove_all(atom()) :: result()
+  def remove_all(extension), do: in_context(extension, &Publication.remove_all(&1, :panel))
+
+  @spec hide(atom(), id()) :: result()
+  def hide(extension, id), do: in_context(extension, &visibility(&1, id, false))
+
+  @spec show(atom(), id()) :: result()
+  def show(extension, id), do: in_context(extension, &visibility(&1, id, true))
+
+  @spec visibility(Publication.origin(), id(), boolean()) :: result()
+  defp visibility(origin, id, visible),
+    do: Publication.update(origin, :panel, id, &{:ok, put_in(&1.panel.visible?, visible)}, :ok)
+
+  @spec in_context(atom(), (Publication.origin() -> Publication.result())) :: Publication.result()
+  defp in_context(extension, fun) do
+    with {:ok, origin} <- Publication.current_origin({:extension, extension}), do: fun.(origin)
   end
 
-  @spec remove_all(atom()) :: :ok
-  @spec remove_all(table(), atom()) :: :ok
-  def remove_all(extension_name), do: remove_all(@table, extension_name)
+  @spec block(term()) :: {:ok, Content.t()} | {:error, term()}
+  defp block({:text, text}), do: {:ok, %Text{text: text}}
+  defp block({:separator}), do: {:ok, %Separator{}}
+  defp block({:key_value, pairs}), do: {:ok, %KeyValue{pairs: pairs}}
 
-  def remove_all(table, extension_name) when is_atom(extension_name) do
-    :ets.match_delete(table, {{extension_name, :_}, :_})
-    :ok
+  defp block({:progress, attrs}) when is_map(attrs),
+    do: {:ok, %Progress{label: Map.get(attrs, :label, ""), percent: Map.get(attrs, :percent, 0)}}
+
+  defp block({:table, attrs}) when is_map(attrs),
+    do:
+      {:ok,
+       %Table{
+         columns: Map.get(attrs, :columns, []),
+         rows: Map.get(attrs, :rows, []),
+         selected: Map.get(attrs, :selected)
+       }}
+
+  defp block({:tree, attrs}) when is_map(attrs) do
+    with {:ok, nodes} <- convert_list(Map.get(attrs, :nodes, []), &tree_node/1),
+         do: {:ok, %Tree{nodes: nodes}}
   end
 
-  @spec visible() :: [entry()]
-  @spec visible(table()) :: [entry()]
-  def visible, do: visible(@table)
+  defp block({:styled_text, runs}) do
+    with {:ok, runs} <- convert_list(runs, &style_run/1), do: {:ok, %StyledText{runs: runs}}
+  end
 
-  def visible(table) do
-    if table_ready?(table) do
-      :ets.tab2list(table)
-      |> Enum.map(fn {_key, entry} -> entry end)
-      |> Enum.filter(& &1.visible)
+  defp block(_), do: {:error, {:invalid, :content}}
+
+  @spec style_run(term()) :: {:ok, StyledRun.t()} | {:error, term()}
+  defp style_run({text, fg, attrs}) do
+    if Keyword.keyword?(attrs) and Keyword.keys(attrs) -- [:bold, :italic] == [] do
+      {:ok,
+       %StyledRun{
+         text: text,
+         fg: fg,
+         attrs: %{
+           bold?: Keyword.get(attrs, :bold, false),
+           italic?: Keyword.get(attrs, :italic, false)
+         }
+       }}
     else
-      []
+      {:error, {:invalid, :content}}
     end
   end
 
-  @spec all() :: [entry()]
-  @spec all(table()) :: [entry()]
-  # Panel enumeration preserves panel-specific visibility and entry semantics.
-  # ex_dna:disable-for-next-line
-  def all, do: all(@table)
+  defp style_run(_), do: {:error, {:invalid, :content}}
 
-  def all(table) do
-    if table_ready?(table) do
-      :ets.tab2list(table) |> Enum.map(fn {_key, entry} -> entry end)
-    else
-      []
+  @spec tree_node(term()) :: {:ok, TreeNode.t()} | {:error, term()}
+  defp tree_node(attrs) when is_map(attrs) do
+    with {:ok, children} <- convert_list(Map.get(attrs, :children, []), &tree_node/1) do
+      {:ok,
+       %TreeNode{
+         label: Map.get(attrs, :label, ""),
+         expanded?: Map.get(attrs, :expanded, false),
+         children: children
+       }}
     end
   end
 
-  @spec empty?() :: boolean()
-  @spec empty?(table()) :: boolean()
-  # This typed panel query intentionally mirrors the overlay registry surface.
-  # ex_dna:disable-for-next-line
-  def empty?, do: empty?(@table)
-  def empty?(table), do: !table_ready?(table) or :ets.info(table, :size) == 0
+  defp tree_node(_), do: {:error, {:invalid, :content}}
 
-  @spec hide(atom(), term()) :: :ok
-  @spec hide(table(), atom(), term()) :: :ok
-  def hide(extension_name, panel_id), do: hide(@table, extension_name, panel_id)
+  @spec convert_list(term(), (term() -> {:ok, value} | {:error, term()})) ::
+          {:ok, [value]} | {:error, term()}
+        when value: var
+  defp convert_list(items, cast), do: convert_list(items, cast, [])
 
-  def hide(table, extension_name, panel_id) when is_atom(extension_name) do
-    update_visibility(table, extension_name, panel_id, false)
+  @spec convert_list(term(), (term() -> {:ok, value} | {:error, term()}), [value]) ::
+          {:ok, [value]} | {:error, term()}
+        when value: var
+  defp convert_list([], _cast, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp convert_list([item | rest], cast, acc) do
+    with {:ok, value} <- cast.(item), do: convert_list(rest, cast, [value | acc])
   end
 
-  @spec show(atom(), term()) :: :ok
-  @spec show(table(), atom(), term()) :: :ok
-  def show(extension_name, panel_id), do: show(@table, extension_name, panel_id)
-
-  def show(table, extension_name, panel_id) when is_atom(extension_name) do
-    update_visibility(table, extension_name, panel_id, true)
-  end
-
-  @spec unregister_source(ContributionCleanup.contribution_source()) :: :ok
-  @spec unregister_source(table(), ContributionCleanup.contribution_source()) :: :ok
-  def unregister_source(source), do: unregister_source(@table, source)
-
-  def unregister_source(table, source),
-    do: ContributionCleanup.remove_extension_entries(source, &remove_all(table, &1))
-
-  @impl true
-  @spec init(keyword()) :: {:ok, table()}
-  def init(opts) do
-    table = Keyword.get(opts, :name, @table)
-    create_owned_table(table)
-
-    # Only the application's table answers extension shutdown. A private table belongs to whoever started it.
-    if table == @table do
-      ContributionCleanup.register(:extension_panels, fn source ->
-        unregister_source(source)
-      end)
-    end
-
-    {:ok, table}
-  end
-
-  @spec update_visibility(table(), atom(), term(), boolean()) :: :ok
-  defp update_visibility(table, extension_name, panel_id, visible) do
-    case :ets.lookup(table, {extension_name, panel_id}) do
-      [{key, entry}] -> :ets.insert(table, {key, %{entry | visible: visible}})
-      [] -> :ok
-    end
-
-    :ok
-  end
-
-  @spec table_ready?(table()) :: boolean()
-  defp table_ready?(table), do: :ets.whereis(table) != :undefined
-
-  @spec create_owned_table(table()) :: :ok
-  defp create_owned_table(table) do
-    :ets.new(table, [:named_table, :set, :public, read_concurrency: true])
-    :ok
-  end
+  defp convert_list(_other, _cast, _acc), do: {:error, {:invalid, :content}}
 end

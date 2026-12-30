@@ -1,6 +1,7 @@
 defmodule MingaEditor.Frontend.Manager.OutputPressure do
   @moduledoc "Bounded frontend output retention and acknowledgement correlation state."
 
+  alias MingaEditor.Extension.PanelOffers
   alias MingaEditor.Frontend.Manager.PendingFrame
 
   defstruct current: nil,
@@ -15,14 +16,16 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
             last_admitted_frame_seq: 0,
             last_applied_generation: 0,
             last_applied_frame_seq: 0,
-            last_rejected_generation: 0
+            last_rejected_generation: 0,
+            displayed_panel_version: nil
 
   @type control_key :: non_neg_integer() | {non_neg_integer(), non_neg_integer()}
   @type frame_unwritable :: {non_neg_integer(), non_neg_integer(), integer()}
   @type in_flight :: %{
           generation: non_neg_integer(),
           frame_seq: non_neg_integer(),
-          base_frame_seq: non_neg_integer()
+          base_frame_seq: non_neg_integer(),
+          panel_binding: PanelOffers.frame_binding()
         }
   @type recovery_context ::
           {generation :: pos_integer(), next_frame_seq :: pos_integer()}
@@ -45,13 +48,20 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
           last_admitted_frame_seq: non_neg_integer(),
           last_applied_generation: non_neg_integer(),
           last_applied_frame_seq: non_neg_integer(),
-          last_rejected_generation: non_neg_integer()
+          last_rejected_generation: non_neg_integer(),
+          displayed_panel_version: Minga.Extension.Publication.version() | nil
         }
 
   @type stats :: %{
           current_frame_seq: non_neg_integer() | nil,
           replacement_frame_seq: non_neg_integer() | nil,
-          in_flight: in_flight() | nil,
+          in_flight:
+            %{
+              generation: non_neg_integer(),
+              frame_seq: non_neg_integer(),
+              base_frame_seq: non_neg_integer()
+            }
+            | nil,
           current_bytes: non_neg_integer(),
           replacement_bytes: non_neg_integer(),
           retained_bytes: non_neg_integer(),
@@ -265,7 +275,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
     in_flight = %{
       generation: current.generation,
       frame_seq: current.frame_seq,
-      base_frame_seq: current.base_frame_seq
+      base_frame_seq: current.base_frame_seq,
+      panel_binding: current.panel_binding
     }
 
     {current,
@@ -301,7 +312,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
   @doc "Accepts an acknowledgement only when it matches the exact Port-admitted in-flight frame."
   @spec acknowledge(t(), non_neg_integer(), non_neg_integer()) :: {:accepted, t()} | :stale
   def acknowledge(
-        %__MODULE__{in_flight: %{generation: generation, frame_seq: frame_seq}} = pressure,
+        %__MODULE__{in_flight: %{generation: generation, frame_seq: frame_seq} = frame} = pressure,
         generation,
         frame_seq
       )
@@ -313,7 +324,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
          in_flight_timeout_token: nil,
          last_applied_generation: generation,
          last_applied_frame_seq: frame_seq,
-         last_rejected_generation: 0
+         last_rejected_generation: 0,
+         displayed_panel_version: PanelOffers.binding_version(frame.panel_binding)
      }}
   end
 
@@ -441,8 +453,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
   def settle_in_flight_blocked(%__MODULE__{} = pressure), do: pressure
 
   @doc "Resets live frontend in-flight and publication tracking after a Ready handshake while keeping admission floors."
-  @spec reset_connection_state(t()) :: t()
-  def reset_connection_state(%__MODULE__{} = pressure) do
+  @spec reset_connection_state(t(), MingaEditor.Frontend.Adapter.ready_origin()) :: t()
+  def reset_connection_state(%__MODULE__{} = pressure, origin) do
     %{
       pressure
       | in_flight: nil,
@@ -450,7 +462,9 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
         frame_unwritable: nil,
         last_applied_generation: 0,
         last_applied_frame_seq: 0,
-        last_rejected_generation: 0
+        last_rejected_generation: 0,
+        displayed_panel_version:
+          if(origin == :in_place_reset, do: pressure.displayed_panel_version)
     }
   end
 
@@ -468,7 +482,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
     %{
       current_frame_seq: frame_seq(pressure.current),
       replacement_frame_seq: frame_seq(pressure.replacement),
-      in_flight: pressure.in_flight,
+      in_flight: pressure.in_flight && Map.delete(pressure.in_flight, :panel_binding),
       current_bytes: current_bytes,
       replacement_bytes: replacement_bytes,
       retained_bytes: current_bytes + replacement_bytes,

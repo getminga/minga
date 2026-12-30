@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Extension panels: build health and release checklist</title></head>
+<body><x-dc><helmet><style>
+body{margin:0}
+.board{box-sizing:border-box;width:1440px;height:900px;padding:24px;background:#232634;color:#c6d0f5;font:14px system-ui,sans-serif}
+.window{height:750px;display:grid;grid-template:32px 1fr 212px 24px / 1fr 28%;border:1px solid #414559;border-radius:12px;overflow:hidden}
+.titlebar,.mode{grid-column:1 / -1;background:#292c3c;display:flex;align-items:center;padding:0 16px}
+.editor{padding:24px;font:14px/1.7 ui-monospace,monospace;color:#a5adce}
+.panel{background:#292c3c;padding:16px;display:flex;flex-direction:column;gap:10px;border:1px solid #414559}
+.release{grid-column:2;grid-row:2;align-self:start}
+.build{grid-column:1 / -1;grid-row:3}
+.heading{font-size:16px;font-weight:650}
+.sub,.disabled,.caption{color:#a5adce}
+.row,.actions{display:flex;gap:24px;justify-content:space-between}
+.actions{justify-content:flex-end;margin-top:6px}
+.action{color:#8caaee;font-weight:600}
+.disabled{opacity:.72}
+.track{height:5px;background:#414559;border-radius:3px}
+.fill{width:80%;height:5px;background:#8caaee;border-radius:3px}
+</style></helmet>
+<div class="board">
+<h1>Build and release panels</h1>
+<div class="window">
+<div class="titlebar">main.ex</div>
+<div class="editor">1&nbsp;&nbsp; defmodule Minga.Example do<br>2&nbsp;&nbsp;&nbsp;&nbsp; def ready?, do: true<br>3&nbsp;&nbsp; end</div>
+<div class="panel release">
+<div><div class="heading">Release checklist</div><div class="sub">Build Health</div></div>
+<div>Release candidate</div><div class="row"><span>Review</span><span>Complete</span></div><div class="row"><span>Artifacts</span><span>Ready</span></div>
+<div>Readiness</div><div class="track"><div class="fill"></div></div>
+<div class="actions"><span class="action">Check release</span><span class="disabled">Deploy</span></div>
+</div>
+<div class="panel build">
+<div><div class="heading">Build health</div><div class="sub">build_health_storyboard</div></div>
+<div>Workspace checks</div><div class="row"><strong>Check</strong><strong>Status</strong></div><div class="row"><span>Unit tests</span><span>Passing</span></div><div class="row"><span>Package</span><span>Ready</span></div>
+<div class="actions"><span class="action">Refresh build</span><span class="disabled">Run tests</span></div>
+</div>
+<div class="mode">NORMAL &nbsp; main.ex</div>
+</div>
+<p class="caption">Refresh build reopens only the bottom panel and changes Package to Refreshed. The right panel remains in place. Unavailable controls remain visible but muted.</p>
+</div>
+</x-dc><script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>class Component extends DCLogic { renderVals() { return {}; } }</script></body></html>

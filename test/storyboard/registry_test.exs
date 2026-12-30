@@ -7,6 +7,8 @@ defmodule Minga.Storyboard.RegistryTest do
 
   import Minga.Test.Storyboard.Assertions, only: [assert_errors_name_next_step: 1]
 
+  alias Minga.Buffer
+  alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Explorer
@@ -628,6 +630,40 @@ defmodule Minga.Storyboard.RegistryTest do
 
     for key <- ["esc", "n"] do
       assert %{to: "minga.conversation", way_out: :ok} = Explorer.edge(entry, {key, nil})
+    end
+  end
+
+  for id <- ["settings.extension_panels", "settings.extension_panels.refreshed"] do
+    @panel_scene id
+    @tag scenario: id
+    test "#{id} is a resting view only while the file editor is ready for normal editing" do
+      replay = fn -> Registry.drive(@panel_scene) end
+
+      Explorer.with_session(replay, fn session ->
+        home = session.home_window
+        model = Session.model(session)
+        assert %{mode: :normal, focus: %{surface: :editor, window_id: ^home}} = model
+        assert Registry.classify(model) == @panel_scene
+        assert Explorer.way_out(session, replay, model) == :ok
+
+        buffer = EditorCase.active_window_buffer(session.ctx)
+        assert is_pid(buffer)
+        assert Buffer.file_path(buffer) == session.file
+        {before, {row, column}} = Buffer.content_and_cursor(buffer)
+        lines = String.split(before, "\n")
+        <<prefix::binary-size(^column), suffix::binary>> = Enum.fetch!(lines, row)
+        expected = lines |> List.replace_at(row, prefix <> "Z" <> suffix) |> Enum.join("\n")
+
+        inserting = session |> Session.press("i") |> Session.model()
+        assert %{mode: :insert, focus: %{surface: :editor, window_id: ^home}} = inserting
+        refute Registry.classify(inserting) == @panel_scene
+
+        edited = session |> Session.press("Z esc") |> Session.model()
+        assert EditorCase.active_window_buffer(session.ctx) == buffer
+        assert Buffer.content(buffer) == expected
+        assert %{mode: :normal, focus: %{surface: :editor, window_id: ^home}} = edited
+        assert Registry.classify(edited) == @panel_scene
+      end)
     end
   end
 

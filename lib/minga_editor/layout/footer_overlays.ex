@@ -112,16 +112,11 @@ defmodule MingaEditor.Layout.FooterOverlays do
 
   defp float_window_visible?(_state), do: false
 
-  # Extension panel: any visible extension or semantic panel.
-  # Mirrors MingaEditor.RenderModel.UI.ExtensionPanelBuilder.
-  # The panels come from the registries this editor state names.
-  # Another editor in the same VM (a concurrent test, for one) must not put a panel into this one's layout.
   @spec extension_panel_visible?(map()) :: boolean()
-  defp extension_panel_visible?(state) do
-    surfaces = ExtensionSurfaces.of(state)
+  defp extension_panel_visible?(%{intent: %{frame: frame}}), do: frame.extension_panels != []
 
-    Minga.Extension.Panel.visible(surfaces.extension_panel_registry) != [] or
-      MingaEditor.Agent.SemanticUI.Registry.panels(surfaces.agent_semantic_ui_registry) != []
+  defp extension_panel_visible?(state) do
+    Minga.Extension.Publication.has_visible_panels?(ExtensionSurfaces.of(state).panel_publication)
   end
 
   # Observatory: the BEAM observatory panel is toggled on in shell_state.

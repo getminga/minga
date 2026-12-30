@@ -66,7 +66,7 @@ fn widget_has_focus(root: &gtk::Widget) -> bool {
 }
 
 fn find_first_focusable_control(root: &gtk::Widget) -> Option<gtk::Widget> {
-    if !root.is_visible() || !root.is_sensitive() {
+    if !root.is_visible() || !root.is_sensitive() || !root.can_focus() {
         return None;
     }
     if root.is::<gtk::Button>() && root.is_focusable() {
@@ -82,7 +82,7 @@ fn find_first_focusable_control(root: &gtk::Widget) -> Option<gtk::Widget> {
     None
 }
 
-/// Routes `F6`/`Shift+F6` panel cycling, `Escape` return to editor, and native navigation/activation keys for focused Sidebar or Edit Timeline controls.
+/// Routes `F6`/`Shift+F6` panel cycling, `Escape` return to editor, and native navigation/activation keys for focused panel controls.
 pub fn route_panel_key_press(
     sidebar: Option<&Panel>,
     edit_timeline: Option<&Panel>,
@@ -91,35 +91,9 @@ pub fn route_panel_key_press(
     state: gdk::ModifierType,
     panel_focus_allowed: bool,
 ) -> Option<glib::Propagation> {
-    route_panel_key_press_with_extra(
-        sidebar,
-        edit_timeline,
-        None,
-        restore_editor_focus,
-        keyval,
-        state,
-        panel_focus_allowed,
-    )
-}
-
-/// Same as [`route_panel_key_press`], with an optional extra focusable button stop (such as the scratch chat's `Move to Project…` button).
-pub fn route_panel_key_press_with_extra(
-    sidebar: Option<&Panel>,
-    edit_timeline: Option<&Panel>,
-    extra_control: Option<&gtk::Button>,
-    restore_editor_focus: impl FnOnce(),
-    keyval: gdk::Key,
-    state: gdk::ModifierType,
-    panel_focus_allowed: bool,
-) -> Option<glib::Propagation> {
-    let extras: Vec<gtk::Widget> = extra_control
-        .map(|b| b.clone().upcast::<gtk::Widget>())
-        .into_iter()
-        .collect();
     route_panel_key_press_with_extras(
-        sidebar,
-        edit_timeline,
-        &extras,
+        [sidebar, edit_timeline, None],
+        &[],
         restore_editor_focus,
         keyval,
         state,
@@ -127,10 +101,9 @@ pub fn route_panel_key_press_with_extra(
     )
 }
 
-/// Same as [`route_panel_key_press`], with zero or more extra focusable widget stops (such as the scratch notice's `Move to Project…` button and the composer's working-folder badge).
+/// Routes panel keys for the sidebar, edit timeline, extension panels and any extra focusable chat controls.
 pub fn route_panel_key_press_with_extras(
-    sidebar: Option<&Panel>,
-    edit_timeline: Option<&Panel>,
+    [sidebar, edit_timeline, extension_panels]: [Option<&Panel>; 3],
     extra_controls: &[gtk::Widget],
     restore_editor_focus: impl FnOnce(),
     keyval: gdk::Key,
@@ -158,74 +131,64 @@ pub fn route_panel_key_press_with_extras(
     }
     let sidebar_focused = sidebar.is_some_and(Panel::focus_inside);
     let timeline_focused = edit_timeline.is_some_and(Panel::focus_inside);
-    let ready_extras: Vec<&gtk::Widget> = extra_controls
+    let extension_focused = extension_panels.is_some_and(Panel::focus_inside);
+    let extra_ready = |widget: &&gtk::Widget| widget.is_visible() && widget.is_sensitive();
+    let extra_focused = extra_controls
         .iter()
-        .filter(|w| w.is_visible() && w.is_sensitive())
-        .collect();
-    let focused_extra_idx = ready_extras.iter().position(|w| widget_has_focus(w));
-    let any_panel_focused = sidebar_focused || timeline_focused || focused_extra_idx.is_some();
+        .filter(extra_ready)
+        .any(widget_has_focus);
+    let any_panel_focused =
+        sidebar_focused || timeline_focused || extension_focused || extra_focused;
 
     if keyval == gdk::Key::F6 {
-        let sidebar_ready = sidebar.filter(|p| p.has_focusable_control());
-        let timeline_ready = edit_timeline.filter(|p| p.has_focusable_control());
-        if sidebar_ready.is_none() && timeline_ready.is_none() && ready_extras.is_empty() {
+        enum Stop<'a> {
+            Editor,
+            Panel(&'a Panel),
+            Extra(&'a gtk::Widget),
+        }
+        let mut stops = vec![Stop::Editor];
+        for panel in [sidebar, edit_timeline, extension_panels]
+            .into_iter()
+            .flatten()
+        {
+            if panel.has_focusable_control() {
+                stops.push(Stop::Panel(panel));
+            }
+        }
+        stops.extend(extra_controls.iter().filter(extra_ready).map(Stop::Extra));
+        if stops.len() == 1 {
             return None;
         }
-        let mut stops: Vec<(u8, usize)> = vec![(0, 0)];
-        if sidebar_ready.is_some() {
-            stops.push((1, 0));
-        }
-        if timeline_ready.is_some() {
-            stops.push((2, 0));
-        }
-        for idx in 0..ready_extras.len() {
-            stops.push((3, idx));
-        }
-        let current = if sidebar_focused {
-            (1, 0)
-        } else if timeline_focused {
-            (2, 0)
-        } else if let Some(idx) = focused_extra_idx {
-            (3, idx)
-        } else {
-            (0, 0)
-        };
-        let pos = stops.iter().position(|&s| s == current).unwrap_or(0);
+        let pos = stops
+            .iter()
+            .position(|stop| match stop {
+                Stop::Editor => false,
+                Stop::Panel(panel) => panel.focus_inside(),
+                Stop::Extra(widget) => widget_has_focus(widget),
+            })
+            .unwrap_or(0);
         let next_pos = if state.contains(gdk::ModifierType::SHIFT_MASK) {
             (pos + stops.len() - 1) % stops.len()
         } else {
             (pos + 1) % stops.len()
         };
-        match stops[next_pos] {
-            (1, _) => {
-                if let Some(p) = sidebar_ready {
-                    let _ = p.focus_first_control();
-                }
+        let next = &stops[next_pos];
+        if let Some(sidebar) = sidebar
+            && !matches!(next, Stop::Panel(panel) if std::ptr::eq(sidebar, *panel))
+        {
+            sidebar.clear_pending_focus();
+        }
+        match next {
+            Stop::Editor => restore_editor_focus(),
+            Stop::Panel(panel) => {
+                let _ = panel.focus_first_control();
             }
-            (2, _) => {
-                if let Some(p) = sidebar {
-                    p.clear_pending_focus();
-                }
-                if let Some(p) = timeline_ready {
-                    let _ = p.focus_first_control();
-                }
-            }
-            (3, idx) => {
-                if let Some(p) = sidebar {
-                    p.clear_pending_focus();
-                }
-                let widget = ready_extras[idx];
+            Stop::Extra(widget) => {
                 if !widget.grab_focus()
                     && let Some(inner) = find_first_focusable_control(widget)
                 {
                     let _ = inner.grab_focus();
                 }
-            }
-            _ => {
-                if let Some(p) = sidebar {
-                    p.clear_pending_focus();
-                }
-                restore_editor_focus();
             }
         }
         return Some(glib::Propagation::Stop);
@@ -997,15 +960,23 @@ impl Panel {
 
     /// Returns true while this panel is visible and holds a focusable interactive control.
     pub fn has_focusable_control(&self) -> bool {
-        self.is_visible() && find_first_focusable_control(&self.widget()).is_some()
+        self.first_focusable_control().is_some()
     }
 
     /// Moves GTK focus to the first enabled interactive control inside this panel.
     pub fn focus_first_control(&self) -> bool {
-        if !self.is_visible() {
-            return false;
+        self.first_focusable_control()
+            .is_some_and(|w| w.grab_focus())
+    }
+
+    fn first_focusable_control(&self) -> Option<gtk::Widget> {
+        match &self.inner {
+            PanelInner::ExtensionCards(view) => view
+                .overlay_widgets()
+                .iter()
+                .find_map(find_first_focusable_control),
+            _ => find_first_focusable_control(&self.widget()),
         }
-        find_first_focusable_control(&self.widget()).is_some_and(|w| w.grab_focus())
     }
 
     /// Returns true while this panel is visible and waiting for an async row bind to restore keyboard focus.
@@ -1096,9 +1067,8 @@ impl Panel {
         match &self.inner {
             PanelInner::Sidebar(view) => view.focus_inside(),
             PanelInner::EditTimeline(view) => view.focus_inside(),
-            PanelInner::Home(_) | PanelInner::ExtensionCards(_) | PanelInner::Placeholder(_) => {
-                false
-            }
+            PanelInner::ExtensionCards(view) => view.overlay_widgets().iter().any(widget_has_focus),
+            PanelInner::Home(_) | PanelInner::Placeholder(_) => false,
         }
     }
 

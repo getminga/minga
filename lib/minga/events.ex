@@ -650,6 +650,7 @@ defmodule Minga.Events do
           | :extension_badges_changed
           | :extension_install_changed
           | :extension_install_output
+          | :extension_publications_ready
           | :git_tracker_changed
           | :tool_manager_changed
           | :model_catalog_changed

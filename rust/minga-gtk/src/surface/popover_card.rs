@@ -13,7 +13,9 @@ use minga_wire::generated::enums::{
     PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
     PopoverTone,
 };
-use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverBlock};
+use minga_wire::generated::messages::{
+    GuiPopoverCard, PopoverAction, PopoverBlock, PopoverPayloadAction,
+};
 use minga_wire::outbound::GuiAction;
 
 use crate::style::RoleColors;
@@ -446,12 +448,37 @@ impl ExtensionPanelCardsView {
         }
     }
 
-    /// Mounts each dock/floating/fallback container as its own overlay child so empty space stays click-through to the editor.
+    /// Mounts separate overlay children so empty space stays click-through to the editor.
     pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
         overlay.add_overlay(&self.dock_bottom);
         overlay.add_overlay(&self.dock_right);
         overlay.add_overlay(&self.floating);
         overlay.add_overlay(&self.fallback.widget());
+
+        let bottom = self.dock_bottom.downgrade();
+        let right = self.dock_right.downgrade();
+        overlay.connect_get_child_position(move |overlay, child| {
+            let right = right.upgrade()?;
+            let bottom = bottom.upgrade()?;
+            if child != right.upcast_ref::<gtk::Widget>() || !bottom.is_visible() {
+                return None;
+            }
+
+            // The bottom dock spans the pane. End the right dock above it so the
+            // wider footer stays visible and its controls remain pointer targets.
+            let width = overlay.width();
+            let height = overlay.height();
+            let (_, bottom_height, _, _) = bottom.measure(gtk::Orientation::Vertical, width);
+            let right_height = (height - bottom_height).max(0);
+            let (_, right_width, _, _) = right.measure(gtk::Orientation::Horizontal, right_height);
+            let right_width = right_width.min(width);
+            Some(gtk::gdk::Rectangle::new(
+                width - right_width,
+                0,
+                right_width,
+                right_height,
+            ))
+        });
     }
 
     /// Returns the separate overlay widgets managed by this surface.
@@ -726,13 +753,12 @@ fn build_card_parts(
             .halign(gtk::Align::End)
             .build();
         footer.add_css_class("minga-popover-footer");
-        for action in &card.actions {
-            footer.append(&build_action_button(
-                action,
-                card.surface_id.to_wire(),
-                card.offer,
-                sink,
-            ));
+        for (index, action) in card.actions.iter().enumerate() {
+            let declaration = card
+                .payload_actions
+                .iter()
+                .find(|entry| usize::from(entry.action_index) == index);
+            footer.append(&build_action_button(action, declaration, card, sink));
         }
         container.append(&footer);
     }
@@ -841,8 +867,8 @@ fn resolved_max_height(kind: PopoverExtentKind, value: u16, available_height: i3
 
 fn build_action_button(
     action: &PopoverAction,
-    surface_id: u8,
-    offer: u64,
+    declaration: Option<&PopoverPayloadAction>,
+    card: &GuiPopoverCard,
     sink: &IntentSink,
 ) -> gtk::Button {
     let content = gtk::Box::builder()
@@ -862,13 +888,14 @@ fn build_action_button(
         content.append(&key);
     }
 
+    let enabled = !action.action_id.is_empty();
     let button = gtk::Button::builder()
         .child(&content)
         .focus_on_click(false)
-        .can_focus(false)
+        .can_focus(card.surface_id == PopoverCardSurface::ExtensionPanel)
+        .sensitive(enabled)
         .css_classes(["minga-popover-action", tone_class(action.tone)])
         .build();
-    button.set_cursor_from_name(Some("pointer"));
     let accessible = display_bytes(&action.accessibility_label);
     let a11y_label = if accessible.is_empty() {
         label_text
@@ -876,16 +903,32 @@ fn build_action_button(
         accessible
     };
     button.update_property(&[gtk::accessible::Property::Label(&a11y_label)]);
-    let sink = sink.clone();
-    let action_id = action.action_id.clone();
-    button.connect_clicked(move |_| {
-        sink.action(GuiAction::SurfaceAction {
-            surface_id,
-            offer,
-            action_id: action_id.clone(),
-            row_id: 0,
+    if enabled {
+        button.set_cursor_from_name(Some("pointer"));
+        let sink = sink.clone();
+        let surface_id = card.surface_id.to_wire();
+        let offer = card.offer;
+        let action_id = action.action_id.clone();
+        let captured = match declaration {
+            Some(entry) => GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id: entry.row_id,
+                aux_id: entry.aux_id,
+                payload: entry.payload.clone(),
+            },
+            None => GuiAction::SurfaceAction {
+                surface_id,
+                offer,
+                action_id,
+                row_id: 0,
+            },
+        };
+        button.connect_clicked(move |_| {
+            sink.action(captured.clone());
         });
-    });
+    }
     button
 }
 

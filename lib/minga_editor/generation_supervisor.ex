@@ -1,14 +1,17 @@
 defmodule MingaEditor.GenerationSupervisor do
   @moduledoc """
-  Couples one Editor authority to its effect scheduler and worker supervisor.
+  Couples one Editor authority to its effect workers and panel publication.
 
-  The `:one_for_all` generation boundary starts the task supervisor and
-  scheduler before the Editor. If any member fails, all three are torn down
-  before a replacement Editor can acquire authority, so an old worker cannot
-  mutate resources after an Editor restart.
+  The `:one_for_all` generation boundary starts tasks, scheduler, and
+  publication before the Editor. If any member fails, the generation tears
+  down before a replacement Editor acquires authority.
   """
 
   use Supervisor
+
+  alias Minga.Config.Loader
+  alias Minga.Extension.Publication
+  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
 
   @typedoc "Options for the generation-owned process names and Editor child."
   @type start_opt ::
@@ -21,6 +24,8 @@ defmodule MingaEditor.GenerationSupervisor do
           | {:options_server, GenServer.server()}
           | {:minimal, boolean()}
           | {:observer, pid()}
+          | {:boot_publication, boolean()}
+          | {:publication_loader, GenServer.server()}
 
   @spec start_link([start_opt()]) :: Supervisor.on_start()
   def start_link(opts) do
@@ -60,7 +65,19 @@ defmodule MingaEditor.GenerationSupervisor do
       ]
       |> maybe_put_observer(opts)
 
-    owner_opts = Keyword.put(editor_opts, :effect_scheduler, scheduler_name)
+    publication_loader =
+      if Keyword.get(opts, :boot_publication, false),
+        do: Keyword.get(opts, :publication_loader, Minga.Config.Loader)
+
+    publication =
+      if Keyword.get(opts, :name, __MODULE__) == __MODULE__,
+        do: Publication,
+        else: {:global, {__MODULE__, make_ref(), :publication}}
+
+    owner_opts =
+      editor_opts
+      |> Keyword.put(:effect_scheduler, scheduler_name)
+      |> Keyword.put(:panel_publication, publication)
 
     mcp_children = mcp_server_children(opts)
 
@@ -70,7 +87,8 @@ defmodule MingaEditor.GenerationSupervisor do
         Supervisor.child_spec({MingaEditor.EffectScheduler, scheduler_opts},
           id: :effect_scheduler
         ),
-        editor_child_spec(editor_module, owner_opts)
+        {Publication, name: publication},
+        editor_child_spec(editor_module, owner_opts, publication_loader)
       ] ++ mcp_children
 
     Supervisor.init(children, strategy: :one_for_all)
@@ -166,11 +184,27 @@ defmodule MingaEditor.GenerationSupervisor do
     end
   end
 
-  @spec editor_child_spec(module(), keyword()) :: Supervisor.child_spec()
-  defp editor_child_spec(MingaEditor, owner_opts) do
+  @doc false
+  @spec start_editor_owner(keyword(), GenServer.server() | nil) :: GenServer.on_start()
+  def start_editor_owner(opts, publication_loader) do
+    with {:ok, host} <- Publication.host(Keyword.fetch!(opts, :panel_publication)),
+         :ok <- maybe_boot_publications(host, publication_loader) do
+      MingaEditor.start_owner_link(Keyword.put(opts, :panel_publication, host))
+    end
+  end
+
+  @spec maybe_boot_publications(Publication.t(), GenServer.server() | nil) :: :ok
+  defp maybe_boot_publications(_host, nil), do: :ok
+
+  defp maybe_boot_publications(host, loader),
+    do: Loader.start_publications(host, &SemanticUIRegistry.publish_manifest/2, loader)
+
+  @spec editor_child_spec(module(), keyword(), GenServer.server() | nil) ::
+          Supervisor.child_spec()
+  defp editor_child_spec(MingaEditor, owner_opts, publication_loader) do
     %{
       id: :editor_owner,
-      start: {MingaEditor, :start_owner_link, [owner_opts]},
+      start: {__MODULE__, :start_editor_owner, [owner_opts, publication_loader]},
       restart: :permanent,
       shutdown: 5_000,
       type: :worker,
@@ -178,7 +212,7 @@ defmodule MingaEditor.GenerationSupervisor do
     }
   end
 
-  defp editor_child_spec(editor_module, owner_opts) do
+  defp editor_child_spec(editor_module, owner_opts, nil) do
     Supervisor.child_spec({editor_module, owner_opts}, id: :editor_owner)
   end
 

@@ -17,6 +17,7 @@ import AppKit
 import UniformTypeIdentifiers
 import ViewInspector
 import MingaProtocol
+import MingaRustCore
 
 // MARK: - CompletionOverlay
 
@@ -269,6 +270,198 @@ struct SemanticPopupViewTests {
             .trigger(surface: .hover, offer: 45, actionID: "focus", rowID: 0),
             .trigger(surface: .hover, offer: 45, actionID: "actions", rowID: 0),
         ])
+    }
+
+    @Test("An unavailable panel control is labeled but never triggers an action")
+    @MainActor func disabledPanelControlNeverTriggers() throws {
+        let card = Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 71, offer: 84, placement: .dockBottom,
+            actions: [
+                Wire.PopoverAction(actionID: "refresh", label: "Refresh build"),
+                Wire.PopoverAction(actionID: "", label: "Run tests")
+            ],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "Current build")]
+        )
+        var actions: [PopoverCardView.Action] = []
+        let view = PopoverCardView(card: card, sendAction: { actions.append($0) })
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try view.inspect().findAll(ViewType.Button.self)
+        #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Refresh build", "Run tests"])
+        #expect(try !buttons[0].isDisabled())
+        #expect(try buttons[1].isDisabled())
+        try buttons[0].tap()
+        #expect(throws: (any Error).self) { try buttons[1].tap() }
+        #expect(actions == [.trigger(surface: .extensionPanel, offer: 84, actionID: "refresh", rowID: 0)])
+    }
+
+    @Test("Committed panel buttons send the exact plain, Unicode and empty input they captured")
+    @MainActor func panelFooterCapturesDeclaredInput() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let unicodeID = "\u{FEFF}details"
+        let unicode = Data("\u{FEFF}Cafe\u{301}\u{0} 🧪".utf8)
+        let unicodeRow: UInt64 = 0x1020_3040_5060_7080
+        let unicodeAux: UInt64 = 0xFEDC_BA98_7654_3210
+        let plain = Wire.PopoverAction(actionID: "run", label: "Run", accessibilityLabel: "Run")
+        let details = Wire.PopoverAction(
+            actionID: unicodeID, label: "Run", accessibilityLabel: "Run",
+            payload: .init(rowID: unicodeRow, auxID: unicodeAux, bytes: unicode)
+        )
+        let empty = Wire.PopoverAction(
+            actionID: "empty", label: "Run", accessibilityLabel: "Run",
+            payload: .init(rowID: 7, auxID: 8, bytes: Data())
+        )
+        let disabled = Wire.PopoverAction(actionID: "", label: "Run", accessibilityLabel: "Run")
+        let card = Wire.PopoverCard(surface: .extensionPanel, cardID: 71, offer: 84, actions: [plain, details, empty, disabled])
+        let sibling = Wire.PopoverCard(surface: .extensionPanel, cardID: 72, offer: 85, actions: [plain])
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.popoverCard(card) + CoreFrameHarness.popoverCard(sibling)
+        )
+
+        var packets: [Data] = []
+        func view(_ card: Wire.PopoverCard) -> some View {
+            PopoverCardView(card: card, sendAction: { action in
+                let outbound = FrontendActionComposition.outbound(action)
+                guard let packet = MingaOutboundEncoder.encode(outbound.wireMessage) else {
+                    Issue.record("The native encoder refused the committed button input")
+                    return
+                }
+                packets.append(packet)
+            })
+            .environment(\.themeColors, ThemeColors())
+        }
+
+        let committed = try #require(gui.extensionPanelsState.cards.first)
+        let buttons = try view(committed).inspect().findAll(ViewType.Button.self)
+        try #require(buttons.count == 4)
+        #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Run", "Run", "Run", "Run"])
+        #expect(buttons.map { $0.isDisabled() } == [false, false, false, true])
+        for button in buttons.prefix(3) { try button.tap() }
+        #expect(throws: (any Error).self) { try buttons[3].tap() }
+
+        let replacementBytes = Data("updated".utf8)
+        let replacementDetails = Wire.PopoverAction(
+            actionID: unicodeID, label: "Run", accessibilityLabel: "Run",
+            payload: .init(rowID: 90, auxID: 91, bytes: replacementBytes)
+        )
+        let replacement = Wire.PopoverCard(surface: .extensionPanel, cardID: 71, offer: 86, actions: [empty, plain, replacementDetails])
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.popoverCard(replacement))
+
+        try buttons[1].tap()
+        let current = try #require(gui.extensionPanelsState.cards.first)
+        let newButtons = try view(current).inspect().findAll(ViewType.Button.self)
+        try #require(newButtons.count == 3)
+        try newButtons[2].tap()
+        let currentSibling = try #require(gui.extensionPanelsState.cards.last)
+        try view(currentSibling).inspect().find(ViewType.Button.self).tap()
+
+        let originalDetailsPacket = panelPacket(offer: 84, actionID: unicodeID, rowID: unicodeRow, auxID: unicodeAux, payload: unicode)
+        #expect(packets == [
+            panelPacket(offer: 84, actionID: "run"),
+            originalDetailsPacket,
+            panelPacket(offer: 84, actionID: "empty", rowID: 7, auxID: 8, payload: Data()),
+            originalDetailsPacket,
+            panelPacket(offer: 86, actionID: unicodeID, rowID: 90, auxID: 91, payload: replacementBytes),
+            panelPacket(offer: 85, actionID: "run"),
+        ])
+    }
+
+    @MainActor private func panelPacket(offer: UInt64, actionID: String, rowID: UInt64 = 0, auxID: UInt64 = 0, payload: Data? = nil) -> Data {
+        var body = Data([0x07, payload == nil ? 0x89 : 0x8A, 131])
+        CoreFrameHarness.appendU64(offer, to: &body)
+        body.append(UInt8(actionID.utf8.count))
+        body.append(contentsOf: actionID.utf8)
+        CoreFrameHarness.appendU64(rowID, to: &body)
+        if let payload {
+            CoreFrameHarness.appendU64(auxID, to: &body)
+            CoreFrameHarness.appendU16(UInt16(payload.count), to: &body)
+            body.append(payload)
+        }
+        var packet = Data()
+        CoreFrameHarness.appendU32(UInt32(body.count), to: &packet)
+        packet.append(body)
+        return packet
+    }
+
+    @Test("The mounted extension panel activates its committed controls with F6, Tab, Return and Space")
+    @MainActor func mountedPanelFooterKeyboardActivation() throws {
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let surface = Wire.PopoverCardSurface.extensionPanel
+        let unicode = Wire.PopoverAction.Payload(rowID: 4, auxID: 5, bytes: Data("Cafe\u{301} 🧪".utf8))
+        let empty = Wire.PopoverAction.Payload(rowID: 6, auxID: 7, bytes: Data())
+        let card = Wire.PopoverCard(surface: surface, cardID: 71, offer: 84, actions: [
+            Wire.PopoverAction(actionID: "run", label: "Run"),
+            Wire.PopoverAction(actionID: "", label: "Disabled"),
+            Wire.PopoverAction(actionID: "details", label: "Run", payload: unicode),
+            Wire.PopoverAction(actionID: "empty", label: "Run", payload: empty),
+        ])
+        let sibling = Wire.PopoverCard(surface: surface, cardID: 72, offer: 85, actions: [Wire.PopoverAction(actionID: "run", label: "Run sibling")])
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.popoverCard(card) + CoreFrameHarness.popoverCard(sibling))
+
+        let spy = SpyEncoder()
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: font))
+        let editor = EditorNSView(encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: font)
+        let policy = editor.focusPolicy
+        var actions: [PopoverCardView.Action] = []
+        let host = NSHostingView(rootView: VStack {
+            ForEach(gui.extensionPanelsState.cards) { panel in
+                PopoverCardView(card: panel, sendAction: { actions.append($0) })
+            }
+        }
+        .environment(\.editorFocusPolicy, policy)
+        .environment(\.themeColors, ThemeColors()))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        host.frame = NSRect(x: 400, y: 0, width: 400, height: 600)
+        editor.frame = NSRect(x: 0, y: 0, width: 400, height: 600)
+        container.addSubview(editor)
+        container.addSubview(host)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        defer { policy.detach(); window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        func press(_ keyCode: UInt16, _ characters: String = "", mods: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+            ))
+            window.sendEvent(event)
+        }
+
+        #expect(window.firstResponder === editor)
+        try press(97) // F6
+        #expect(window.firstResponder is PopoverFooterKeyboardResponder)
+        try press(36, "\r")
+        try press(48, "\t")
+        try press(36, "\r")
+        try press(48, "\t")
+        try press(49, " ")
+        try press(97)
+        try press(36, "\r")
+        try press(53, "\u{1B}")
+        #expect(window.firstResponder === editor)
+
+        try press(97, mods: .shift)
+        #expect(window.firstResponder is PopoverFooterKeyboardResponder)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: Wire.FocusOwner.pickerSurface, windowID: 1, generation: 2))
+        #expect(!policy.cycleNativePanelFocus(reverse: false))
+        #expect(window.firstResponder === editor)
+
+        let expected: [PopoverCardView.Action] = [
+            .trigger(surface: surface, offer: 84, actionID: "run", rowID: 0),
+            .triggerPayload(surface: surface, offer: 84, actionID: "details", payload: unicode),
+            .triggerPayload(surface: surface, offer: 84, actionID: "empty", payload: empty),
+            .trigger(surface: surface, offer: 85, actionID: "run", rowID: 0),
+        ]
+        #expect(actions == expected)
     }
 
     @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")

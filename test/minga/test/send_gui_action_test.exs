@@ -33,7 +33,10 @@ defmodule Minga.Test.SendGuiActionTest do
   defp kind({:"$gen_cast", :render}), do: :render
   defp kind({:minga_input, {:gui_action, _action}}), do: :action
   defp kind({:"$gen_call", _from, {:wait_for_frame, _pid, _ref, _seq}}), do: :waiter
-  defp kind({:"$gen_call", _from, {:send_render_commands, _commands, _sent_at}}), do: :frame
+
+  defp kind({:"$gen_call", _from, {:send_render_commands, _commands, _sent_at, _panel_binding}}),
+    do: :frame
+
   defp kind(_other), do: nil
 
   # Runs the helper in a task, because it blocks while the editor is suspended.

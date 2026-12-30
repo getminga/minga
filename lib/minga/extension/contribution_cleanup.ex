@@ -151,7 +151,11 @@ defmodule Minga.Extension.ContributionCleanup do
 
   @impl true
   @spec init(:ok) :: {:ok, %{atom() => registered_cleanup_fun()}}
-  def init(:ok), do: {:ok, callbacks()}
+  def init(:ok) do
+    previous = callbacks()
+    active = Map.put(previous, :panel_publication, &Minga.Extension.Publication.retire_source/2)
+    {:ok, publish_changed(previous, active)}
+  end
 
   @impl true
   @spec handle_call(

@@ -83,10 +83,13 @@ defmodule MingaEditor.Frontend do
   frontend emits a `[:minga, :render, :hop_latency]` (`hop: :send_commands`)
   sample for the Renderer.Server → Port.Manager scheduling delay.
   """
-  @spec send_render_commands(GenServer.server() | nil, [binary()]) ::
-          MingaEditor.Frontend.Adapter.frame_admission()
-  def send_render_commands(server \\ MingaEditor.Frontend.Manager, commands),
-    do: MingaEditor.Frontend.Manager.send_render_commands(server, commands)
+  @spec send_render_commands(
+          GenServer.server() | nil,
+          [binary()],
+          MingaEditor.Extension.PanelOffers.frame_binding()
+        ) :: MingaEditor.Frontend.Adapter.frame_admission()
+  def send_render_commands(server, commands, panel_binding),
+    do: MingaEditor.Frontend.Manager.send_render_commands(server, commands, panel_binding)
 
   @doc "Subscribes the calling process to frontend events."
   @spec subscribe(GenServer.server()) :: :ok

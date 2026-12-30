@@ -1,14 +1,18 @@
 //! The shared popover card surfaces a frame leaves (`gui_popover_card`, 0xBC): hover, signature help, float popup, and extension panels.
 //!
-//! Singleton surfaces (`Hover`, `SignatureHelp`, `FloatPopup`) use `card_id == 0`; `ExtensionPanel` uses a non-zero `card_id` per panel so hiding one panel (`offer == 0`) never hides another panel with a different `card_id`. For `offer == 0`, the command hides only the exact `(surface_id, card_id)` key regardless of trailing fields. Non-zero `focused` is treated as set, and unknown flag bits are ignored.
+//! Singleton surfaces (`Hover`, `SignatureHelp`, `FloatPopup`) use `card_id == 0`; `ExtensionPanel` uses a non-zero `card_id` per panel so hiding one panel (`offer == 0`) never hides another panel with a different `card_id`. The payload declaration flag is valid only on visible extension panels. Non-zero `focused` is treated as set, and unknown flag bits are ignored.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use minga_wire::generated::enums::PopoverCardSurface;
+use minga_wire::generated::enums::{FrameRejectionReason, PopoverCardSurface};
 use minga_wire::generated::messages::GuiPopoverCard;
 
 use super::{Chrome, same_arc};
 use crate::surface::SurfaceKind;
+
+const PAYLOAD_ACTIONS_FLAG: u8 = 0x80;
+const REFUSED: FrameRejectionReason = FrameRejectionReason::DecodeFailure;
 
 /// One committed popover card surface.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -88,7 +92,58 @@ impl Chrome {
     }
 }
 
-pub(super) fn stage_popover_card(chrome: &mut Chrome, card: &GuiPopoverCard) {
+fn check_payload_actions(card: &GuiPopoverCard) -> Result<(), FrameRejectionReason> {
+    let has_declarations = !card.payload_actions.is_empty();
+    if (card.flags & PAYLOAD_ACTIONS_FLAG != 0) != has_declarations {
+        return Err(REFUSED);
+    }
+    if !has_declarations {
+        return Ok(());
+    }
+    if card.surface_id != PopoverCardSurface::ExtensionPanel
+        || card.card_id == 0
+        || card.offer == 0
+        || card.payload_actions.len() > card.actions.len()
+        || card.actions.len() > usize::from(u8::MAX)
+    {
+        return Err(REFUSED);
+    }
+
+    let mut seen = HashSet::with_capacity(card.payload_actions.len());
+    for declaration in &card.payload_actions {
+        let index = usize::from(declaration.action_index);
+        let target = card.actions.get(index).ok_or(REFUSED)?;
+        if !seen.insert(index)
+            || target.action_id.is_empty()
+            || target.action_id.len() > usize::from(u8::MAX)
+            || std::str::from_utf8(&target.action_id).is_err()
+            || card.actions.iter().enumerate().any(|(other_index, other)| {
+                other_index != index && other.action_id == target.action_id
+            })
+            || declaration.payload.len() > usize::from(u16::MAX)
+            || std::str::from_utf8(&declaration.payload).is_err()
+        {
+            return Err(REFUSED);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_extension_panel_offers(chrome: &Chrome) -> Result<(), FrameRejectionReason> {
+    let mut offers = HashSet::new();
+    for card in chrome.popover_cards_for(PopoverCardSurface::ExtensionPanel) {
+        if !offers.insert(card.card.offer) {
+            return Err(REFUSED);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn stage_popover_card(
+    chrome: &mut Chrome,
+    card: &GuiPopoverCard,
+) -> Result<(), FrameRejectionReason> {
+    check_payload_actions(card)?;
     let key = card_key(card.surface_id, card.card_id);
     if card.offer == 0 {
         chrome.popover_cards.remove(&key);
@@ -116,4 +171,5 @@ pub(super) fn stage_popover_card(chrome: &mut Chrome, card: &GuiPopoverCard) {
             chrome.open.insert(SurfaceKind::Extension, open);
         }
     }
+    Ok(())
 }

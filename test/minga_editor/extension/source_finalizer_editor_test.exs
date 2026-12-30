@@ -4,7 +4,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   # Serial because source admission is projected by the global extension registry.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
-  alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.{CodeLease, ContributionCleanup}
   alias Minga.Extension.Registry, as: ExtensionRegistry
   alias Minga.Extension.Supervisor, as: ExtensionSupervisor
   alias Minga.Test.Call
@@ -16,6 +16,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   alias MingaEditor.Extension.SourceFinalizer
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
   alias MingaEditor.State.Picker, as: PickerState
   alias MingaEditor.UI.Picker
@@ -191,21 +192,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     :ok
   end
 
-  setup do
-    :ok =
-      Minga.Extension.CodeLease.activate_source(
-        {:extension, :finalized_picker},
-        callback_modules()
-      )
-
-    :ok = ExtensionRegistry.register_module(:finalized_picker, BlockingSource, [])
-    :ok = ExtensionRegistry.update(:finalized_picker, status: :running)
-    on_exit(fn -> ExtensionRegistry.unregister(:finalized_picker) end)
-    :ok
-  end
-
   test "root extension callback attributes a differently nested picker and unload quiesces it" do
-    :ok = ExtensionRegistry.unregister(:finalized_picker)
     :ok = ExtensionRegistry.register_module(:finalized_picker, RootPickerExtension, [])
     {:ok, entry} = ExtensionRegistry.get(:finalized_picker)
 
@@ -219,6 +206,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
              )
 
     runtime_monitor = Process.monitor(runtime)
+
     ctx = start_editor("scratch", name: MingaEditor)
 
     Call.replace_state(ctx.editor, fn state ->
@@ -284,7 +272,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     assert Minga.Extension.CallbackRegistry.callbacks_for_source(:source_unload, source) == []
 
     assert {:error, {:source_inactive, ^source}} =
-             Minga.Extension.CodeLease.admit_callback(source, RootPickerExtension, :editor_event)
+             CodeLease.admit_callback(source, RootPickerExtension, :editor_event)
 
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert :ok = EffectScheduler.cancel_source(scheduler, unrelated_source)
@@ -295,9 +283,9 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   test "Editor unload callback failure reaches Instance and preserves retry semantics" do
     {:ok, attempts} = Agent.start_link(fn -> 0 end, name: :source_finalizer_unload_attempts)
     on_exit(fn -> if Process.alive?(attempts), do: Agent.stop(attempts) end)
-    :ok = ExtensionRegistry.unregister(:finalized_picker)
     :ok = ExtensionRegistry.register_module(:finalized_picker, RootPickerExtension, [])
     {:ok, entry} = ExtensionRegistry.get(:finalized_picker)
+
     ctx = start_editor("scratch", name: MingaEditor)
 
     assert {:ok, runtime} =
@@ -353,7 +341,9 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
   test "sidebar callback attributes nested picker work and unload cancels it" do
     {runtime, runtime_monitor} = start_picker_extension()
+
     ctx = start_editor("scratch", name: MingaEditor)
+
     source = {:extension, :finalized_picker}
     table = ctx.sidebar_registry
 
@@ -390,7 +380,9 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
   test "input-event callback preserves its source for nested picker work and unload cancels it" do
     {runtime, runtime_monitor} = start_picker_extension()
+
     ctx = start_editor("scratch", name: MingaEditor)
+
     source = {:extension, :finalized_picker}
 
     assert :ok = Input.register_handler(source, InputEventCallback, priority: -100)
@@ -408,9 +400,9 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   end
 
   test "quiescing source denies picker admission before callback entry" do
-    source = {:extension, :finalized_picker}
-    {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
-    on_exit(fn -> Minga.Extension.CodeLease.complete_unload(token) end)
+    source = admit_picker_fixture()
+    {:ok, token} = CodeLease.quiesce_source(source)
+    on_exit(fn -> CodeLease.complete_unload(token) end)
     state = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
 
     effect = %FetchEffect{
@@ -438,7 +430,6 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
   @spec start_picker_extension() :: {pid(), reference()}
   defp start_picker_extension do
-    :ok = ExtensionRegistry.unregister(:finalized_picker)
     :ok = ExtensionRegistry.register_module(:finalized_picker, RootPickerExtension, [])
     {:ok, entry} = ExtensionRegistry.get(:finalized_picker)
 
@@ -515,7 +506,6 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
   test "config reload command finalizes extension picker work through the real loader boundary" do
     test_pid = self()
-    :ok = ExtensionRegistry.unregister(:finalized_picker)
     :ok = ExtensionRegistry.register_module(:finalized_picker, RootPickerExtension, [])
     {:ok, entry} = ExtensionRegistry.get(:finalized_picker)
 
@@ -544,6 +534,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
       end)
 
     ctx = start_editor("scratch", name: MingaEditor)
+
     source = {:extension, :finalized_picker}
     other_source = {:extension, :unrelated_effect}
 
@@ -594,7 +585,22 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
     assert_receive {:effect_started, :unrelated_reload, unrelated_worker, [:unrelated_reload]}
 
+    config_request =
+      EffectProbe.source_request(
+        self(),
+        :config_reload,
+        :config_reload_resource,
+        Policy.fifo(0),
+        :config
+      )
+
+    assert {:ok, _, :running} = EffectScheduler.schedule(scheduler, config_request)
+    assert_receive {:effect_started, :config_reload, config_worker, [:config_reload]}
+    config_monitor = Process.monitor(config_worker)
+
     assert :ok = Call.call(ctx.editor, {:api_execute_command, :reload_config})
+    assert_receive {:DOWN, ^config_monitor, :process, ^config_worker, _reason}
+    refute EffectScheduler.active_source?(scheduler, :config)
 
     assert_receive {:cleanup_reached, ^source}
     assert_receive {:DOWN, ^picker_monitor, :process, ^picker_worker, _reason}
@@ -608,7 +614,10 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     assert :ok = EffectScheduler.cancel_source(scheduler, other_source)
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert_receive {:DOWN, ^unrelated_monitor, :process, ^unrelated_worker, _reason}
-    _barrier = Call.state(ctx.editor)
+    # The cleanup callback fires while the loader is still rebuilding shared registries.
+    wait_until(ctx, &(NoticeWorkflow.message(&1) == "Config reloaded"),
+      message: "config did not finish reloading before editor teardown"
+    )
   end
 
   test "source quiescence prevents pending and claimed spy candidates from applying" do
@@ -653,7 +662,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
   test "unload waits for blocked picker cancellation and preserves unrelated work" do
     ctx = start_editor("scratch")
-    source = {:extension, :finalized_picker}
+    source = admit_picker_fixture()
     other_source = {:extension, :unrelated_effect}
     test_pid = self()
 
@@ -715,6 +724,21 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert_receive {:DOWN, ^unrelated_monitor, :process, ^unrelated_worker, _reason}
     _barrier = Call.state(ctx.editor)
+  end
+
+  @spec admit_picker_fixture() :: {:extension, :finalized_picker}
+  defp admit_picker_fixture do
+    source = {:extension, :finalized_picker}
+    :ok = CodeLease.activate_source(source, callback_modules())
+
+    on_exit(fn ->
+      case CodeLease.quiesce_source(source) do
+        {:ok, token} -> :ok = CodeLease.complete_unload(token)
+        {:error, {:source_inactive, ^source}} -> :ok
+      end
+    end)
+
+    source
   end
 
   # Waits on the scheduler's handled messages until the request's outcome is pending.

@@ -340,6 +340,7 @@ graph TD
     EDSUP --> GEN["Editor.GenerationSupervisor<br/><i>one_for_all</i>"]
     GEN --> TASKS["EffectTaskSupervisor"]
     GEN --> EFFECTS["EffectScheduler"]
+    GEN --> PUB["Extension.Publication"]
     GEN --> ED["Editor"]
     GEN -. "optional (:mcp_server)" .-> MCPSUP["MCP.Supervisor<br/><i>one_for_all (Tasks + Server)</i>"]
 
@@ -1283,6 +1284,12 @@ The lifecycle order is explicit and owned rather than inferred from registry sna
 `Minga.Extension.ContributionCleanup` is the only upward-dependency seam for source cleanup. It removes core registries directly and invokes registered higher-layer cleanup callbacks without enumerating extension manifests a second time. `MingaEditor.Extension.SourceFinalizer` is retained only as that layer-safe Editor endpoint adapter. It owns no lifecycle state: the Instance owns correlation and ordering, while the adapter casts a request to the Editor, waits outside the Instance mailbox, and returns the acknowledgement to the Instance-owned bounded transition worker.
 
 Source resolution, artifact identity, and runtime admission are separate boundaries. Module, Hex/application, and bundled trusted-application declarations adopt verified resident application inventories. Resolved Git and path declarations compile from bounded immutable snapshots, and deterministic JSON is the fallback only when a path contains no Elixir source. All paths converge on one immutable current-generation artifact containing the module, manifest, owned modules, normalized child spec, and declared restart policy. Artifact admission owns code provenance for the BEAM generation; the Instance owns whether that admitted artifact has a stub, is starting, running, stopping, failed, or stopped.
+
+Panel and semantic agent UI writes share one `Minga.Extension.Publication` owner per Editor. Setup and ordinary callbacks carry the exact Editor host and activation established by the Instance and callback admission. One commit changes the semantic batch (including transcript entries), panel projection and revision index together before waking the Editor. Source cleanup withdraws the exact retired activation, and replacing only a supervised runtime child does not republish its manifest over live values. Sidebars and overlays keep their separate owners.
+
+The Editor pins the visible projection and assigns each card an offer separate from its presentation ID. The frontend manager retains that frame's action map alongside its bounded frame output; only the accepted frame acknowledgement installs it in the Editor, before the manager forwards later input. The action must still belong to its exact current source and contribution when it is invoked. The same authority fences background job start and result delivery.
+
+The publication owner starts inside the Editor's one-for-all generation, after the effect workers and before the Editor. Configuration declares sources first. The primary generation hands installed extensions their exact publication scope before the first frame and lets pending installs activate afterward. If a generation member dies, the new owner starts with empty indexes. Eligible running instances can publish their trusted manifests under the new scope without replaying their setup or cached contents. Old messages, ETS handles, offers and jobs cannot affect the replacement or a sibling Editor.
 
 Lazy command races and deferred work call the same Instance mailbox as eager startup. A lazy stub captures the admitted artifact, concurrent triggers join one start, and deferred work verifies the captured declaration identity before activation. Stop joins concurrent callers, queues a start that arrives during finalization, and retains explicit retry state if safe cleanup cannot complete. Editor-owned effect cancellation, unload callbacks, and presentation cleanup are requested by cast and acknowledged asynchronously, so the Editor never blocks its mailbox waiting for an Instance that is itself waiting for Editor finalization.
 

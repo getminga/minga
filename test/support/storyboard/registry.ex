@@ -42,7 +42,9 @@ defmodule Minga.Test.Storyboard.Registry do
   @spec entries() :: [Entry.t()]
   def entries do
     Scenarios.Edit.modeline_entries() ++
-      Scenarios.Search.findings_entries() ++ Enum.flat_map(@journeys, & &1.entries())
+      Scenarios.Search.findings_entries() ++
+      Scenarios.Settings.panel_entries() ++
+      Enum.flat_map(@journeys, & &1.entries())
   end
 
   @doc "Looks up one entry by scenario id."

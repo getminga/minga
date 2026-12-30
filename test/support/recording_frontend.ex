@@ -115,7 +115,7 @@ defmodule Minga.Test.RecordingFrontend do
     {:reply, :accepted, record_commands(state, commands)}
   end
 
-  def handle_call({:send_render_commands, commands, sent_at}, _from, state) do
+  def handle_call({:send_render_commands, commands, sent_at, _panel_binding}, _from, state) do
     Minga.Telemetry.hop_latency(:send_commands, sent_at)
     {:reply, :accepted, record_commands(state, commands)}
   end

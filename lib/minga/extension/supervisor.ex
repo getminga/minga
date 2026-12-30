@@ -21,12 +21,13 @@ defmodule Minga.Extension.Supervisor do
   @type start_failure :: %{extension: atom(), reason: term()}
   @type stop_failure :: %{extension: atom(), reason: term()}
 
-  @typedoc "Injected lifecycle collaborators."
+  @typedoc "Injected lifecycle collaborators. Use `:editorless` as the publication owner when the runtime deliberately starts without an Editor."
   @type start_opts :: [
           command_registry: GenServer.server(),
           keymap: GenServer.server(),
           callbacks: %{atom() => function()},
           code_lease: GenServer.server(),
+          publication_owner: Minga.Extension.Publication.t() | GenServer.server(),
           callback_registry: atom(),
           artifact_admission: GenServer.server(),
           runtime_application: atom(),
@@ -128,6 +129,24 @@ defmodule Minga.Extension.Supervisor do
       [] -> :ok
       failures -> {:error, failures}
     end
+  end
+
+  @doc false
+  @spec publications_for_generation(Minga.Extension.Publication.t()) ::
+          [{Minga.Extension.Publication.origin(), Minga.Extension.Manifest.t()}]
+  def publications_for_generation(host) do
+    ExtRegistry.all(ExtRegistry)
+    |> Enum.flat_map(fn {name, _entry} ->
+      case call_existing_instance(
+             __MODULE__,
+             name,
+             [],
+             &Instance.publication_for_generation(&1, host)
+           ) do
+        {:ok, origin, manifest} -> [{origin, manifest}]
+        _ -> []
+      end
+    end)
   end
 
   @doc """

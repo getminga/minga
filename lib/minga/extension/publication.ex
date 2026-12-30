@@ -1,0 +1,690 @@
+defmodule Minga.Extension.Publication do
+  @moduledoc """
+  Serialized panel and semantic UI publications for one Editor host. The host
+  descriptor names one process and table lifetime, not a registered name that
+  can resolve to its replacement. Readers copy only the projection they need.
+  """
+
+  use GenServer
+
+  alias Minga.Extension.{CodeLease, ContributionCleanup, InvocationContext}
+
+  @result_timeout 5_000
+
+  @enforce_keys [:owner, :table, :epoch]
+  defstruct [:owner, :table, :epoch, primary?: false]
+  @type t :: %__MODULE__{owner: pid(), table: :ets.tid(), epoch: reference(), primary?: boolean()}
+  @type source :: ContributionCleanup.contribution_source()
+  @type origin :: %{
+          host: t(),
+          source: source(),
+          activation: reference() | :core,
+          admission: GenServer.server(),
+          module: module() | nil
+        }
+  @type kind :: :panel | :semantic
+  @type semantic_surface :: :panel | :dashboard_section | :transcript_enrichment
+  @type key :: {source(), reference() | :core, :panel | {:semantic, semantic_surface()}, term()}
+  @type binding :: {key(), reference()}
+  @type command_bindings :: %{atom() => Minga.Command.Registry.registration_id()}
+  @type slot :: %{
+          key: key(),
+          origin: origin(),
+          card_id: pos_integer(),
+          revision: reference(),
+          command_bindings: command_bindings() | nil,
+          value: term()
+        }
+  @type version :: {reference(), non_neg_integer()}
+  @type result :: :ok | {:error, term()}
+  @typep state :: %{
+           host: t(),
+           revision: non_neg_integer(),
+           slots: %{key() => slot()},
+           editor: {pid(), reference()} | nil,
+           panel_result: {reference(), origin(), key()} | nil,
+           semantic_initialized: MapSet.t({source(), reference() | :core})
+         }
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []) do
+    case Keyword.get(opts, :name, __MODULE__) do
+      nil -> GenServer.start_link(__MODULE__, nil)
+      name -> GenServer.start_link(__MODULE__, name, name: name)
+    end
+  end
+
+  @doc "Resolves a configured host at startup, never on the render or action path."
+  @spec host(t() | GenServer.server() | nil) ::
+          {:ok, t()} | {:error, :publication_host_unavailable}
+  def host(server \\ __MODULE__)
+  def host(%__MODULE__{} = host), do: {:ok, host}
+
+  def host(server) when is_atom(server) do
+    case :ets.lookup_element(server, :host, 2, nil) do
+      %__MODULE__{} = host -> {:ok, host}
+      _ -> {:error, :publication_host_unavailable}
+    end
+  rescue
+    ArgumentError -> {:error, :publication_host_unavailable}
+  end
+
+  def host(server) do
+    case GenServer.whereis(server) do
+      pid when is_pid(pid) -> call(pid, :host)
+      nil -> {:error, :publication_host_unavailable}
+    end
+  end
+
+  @doc "Claims this host for one Editor until that Editor exits."
+  @spec attach(t(), pid()) :: result()
+  def attach(%__MODULE__{owner: pid}, editor), do: call(pid, {:attach, editor})
+
+  @doc "Reads the editor attached to this exact host; a replacement host cannot answer."
+  @spec attached_editor(t()) :: pid() | nil
+  def attached_editor(host), do: lookup_element(host, :editor, 2)
+
+  @doc "Obtains authority only from the active host invocation, never from the extension name."
+  @spec current_origin(source()) :: {:ok, origin()} | {:error, term()}
+  def current_origin(source) do
+    with {:ok, ^source} <- InvocationContext.current_source(),
+         %{source: ^source} = origin <- InvocationContext.current_publication() do
+      {:ok, origin}
+    else
+      _ -> {:error, :publication_context_unavailable}
+    end
+  end
+
+  @doc "Provides the origin for built-in, config and bundled declarations in an explicit host."
+  @spec origin(t(), source()) :: {:ok, origin()} | {:error, term()}
+  def origin(%__MODULE__{} = host, source)
+      when source == :config or source == :builtin or
+             (tuple_size(source) == 2 and elem(source, 0) == :bundle and is_atom(elem(source, 1))) do
+    {:ok, %{host: host, source: source, activation: :core, admission: CodeLease, module: nil}}
+  end
+
+  def origin(_host, _source), do: {:error, :publication_context_unavailable}
+
+  @doc "Publishes one already validated contribution or replaces one family's complete source batch."
+  @spec publish(origin(), kind(), [{term(), term()}], :merge | :replace | :initialize) :: result()
+  def publish(origin, kind, entries, mode \\ :merge),
+    do: mutate(origin, {:publish, kind, entries, mode})
+
+  @doc "Replaces the accepted config batch with the registrations captured when it was evaluated."
+  @spec publish_config_semantic(
+          t(),
+          [{{semantic_surface(), String.t()}, term()}],
+          command_bindings()
+        ) ::
+          result()
+  def publish_config_semantic(host, entries, commands) do
+    {:ok, origin} = origin(host, :config)
+    mutate(origin, {:publish, :semantic, entries, {:replace_config, commands}})
+  end
+
+  @doc "Invalidates this activation's offers for newly registered commands."
+  @spec refresh_commands(origin(), MapSet.t(atom())) :: result()
+  def refresh_commands(origin, commands), do: mutate(origin, {:refresh_commands, commands})
+
+  @doc "Updates only the exact slot observed when the request started."
+  @spec update(origin(), kind(), term(), (term() -> {:ok, term()} | {:error, term()}), result()) ::
+          result()
+  def update(origin, kind, id, transform, missing \\ {:error, :not_found}) do
+    case slot_revision(origin, kind, id) do
+      {:ok, key, revision} -> mutate(origin, {:update, key, revision, transform})
+      {:error, :not_found} when missing == :ok -> mutate(origin, :check_origin)
+      error -> error
+    end
+  end
+
+  @doc "Removes only the exact slot observed when the request started."
+  @spec remove(origin(), kind(), term()) :: result()
+  def remove(origin, kind, id) do
+    case slot_revision(origin, kind, id) do
+      {:ok, key, revision} -> mutate(origin, {:remove, key, revision})
+      {:error, :not_found} -> mutate(origin, {:check_origin, kind})
+      error -> error
+    end
+  end
+
+  @doc "Withdraws one source's family from its invocation's activation."
+  @spec remove_all(origin(), kind()) :: result()
+  def remove_all(origin, kind), do: publish(origin, kind, [], :replace)
+
+  @doc "Finalizes the exact retired activation, without reading a replacement by name."
+  @spec retire(origin()) :: result()
+  def retire(origin) do
+    case call(origin.host.owner, {:retire, origin}) do
+      {:error, :publication_host_unavailable} -> :ok
+      result -> result
+    end
+  end
+
+  @doc "Lightweight version query, independent of panel count."
+  @spec panel_version(t() | nil) :: version() | nil
+  def panel_version(host), do: lookup_element(host, :visible_panels, 2)
+
+  @doc "Reads the revision and all visible panel snapshots atomically, on a changed version only."
+  @spec visible_panels(t() | nil) :: {version(), [slot()]} | nil
+  def visible_panels(host) do
+    case lookup(host, :visible_panels) do
+      [{:visible_panels, version, slots, _}] -> {version, slots}
+      [] -> nil
+    end
+  end
+
+  @spec has_visible_panels?(t() | nil) :: boolean()
+  def has_visible_panels?(host), do: lookup_element(host, :visible_panels, 4) == true
+
+  @spec semantic_entries(t() | nil) :: [slot()]
+  def semantic_entries(host), do: lookup_element(host, :semantic_entries, 2) || []
+
+  @spec semantic_entries(t() | nil, semantic_surface()) :: [slot()]
+  def semantic_entries(host, surface),
+    do: lookup_element(host, {:semantic_entries, surface}, 2) || []
+
+  @spec semantic_entry(t() | nil, String.t()) :: slot() | nil
+  def semantic_entry(host, id) do
+    case lookup_element(host, {:semantic, id}, 2) do
+      %{} = slot -> slot
+      _ -> nil
+    end
+  end
+
+  @doc "Checks whether an offered contribution is still exactly current in the same host."
+  @spec current?(t() | nil, key(), reference()) :: boolean()
+  def current?(host, key, revision), do: lookup_element(host, {:revision, key}, 2) == revision
+
+  @doc "Allocates a positive VM-wide wire identity without wrapping and reviving old input."
+  @spec next_wire_id() :: pos_integer()
+  def next_wire_id do
+    case System.unique_integer([:positive, :monotonic]) do
+      id when id in 1..0xFFFF_FFFF_FFFF_FFFF -> id
+      _overflow -> raise "extension panel wire identities exhausted"
+    end
+  end
+
+  @doc "Admits and accepts one leased panel result on the exact attached editor."
+  @spec with_panel_result(origin(), binding(), (-> value)) :: {:ok, value} | {:error, term()}
+        when value: var
+  def with_panel_result(origin, binding, fun) do
+    owner = origin.host.owner
+    ref = make_ref()
+
+    try do
+      with :ok <- result_call(owner, {:begin_panel_result, ref, origin, binding}) do
+        returned = fun.()
+
+        with :ok <- result_call(owner, {:finish_panel_result, ref, origin}) do
+          {:ok, returned}
+        end
+      end
+    after
+      # A timed-out begin can still reach the mailbox. Release only this
+      # invocation, after its begin/finish messages and without awaiting a reply.
+      send(owner, {:release_panel_result, self(), ref})
+    end
+  end
+
+  @spec result_call(pid(), tuple()) :: result()
+  defp result_call(owner, request) do
+    request_id = :gen_server.send_request(owner, request)
+
+    case :gen_server.receive_response(request_id, @result_timeout) do
+      {:reply, result} -> result
+      {:error, _owner_exit} -> {:error, :publication_host_unavailable}
+      :timeout -> {:error, :panel_result_timeout}
+    end
+  end
+
+  @doc false
+  @spec retire_source(source(), term()) :: result()
+  def retire_source(source, %{source: source} = origin), do: retire(origin)
+  def retire_source(_source, _context), do: :ok
+
+  @spec mutate(origin(), term()) :: result()
+  defp mutate(origin, operation) do
+    case InvocationContext.current_panel() do
+      {:result, {^origin, _binding}} ->
+        call(origin.host.owner, {:mutate, origin, operation, :panel_result})
+
+      {:result, _} ->
+        {:error, :stale_contribution}
+
+      _ ->
+        call(origin.host.owner, {:mutate, origin, operation, nil})
+    end
+  end
+
+  @spec call(pid(), term()) :: term()
+  defp call(pid, message) do
+    GenServer.call(pid, message)
+  catch
+    :exit, {reason, {GenServer, :call, _}}
+    when reason in [:noproc, :normal, :shutdown, :killed] ->
+      {:error, :publication_host_unavailable}
+
+    :exit, {{:shutdown, _}, {GenServer, :call, _}} ->
+      {:error, :publication_host_unavailable}
+  end
+
+  @spec slot_revision(origin(), kind(), term()) :: {:ok, key(), reference()} | {:error, term()}
+  defp slot_revision(origin, :semantic, id) when is_binary(id) do
+    case lookup_element(origin.host, {:semantic_source, origin.source, origin.activation, id}, 2) do
+      :ambiguous ->
+        {:error, {:ambiguous_agent_ui_id, id}}
+
+      %{key: key, revision: revision} ->
+        {:ok, key, revision}
+
+      nil ->
+        case semantic_entry(origin.host, id) do
+          %{origin: %{source: other}} when other != origin.source -> {:error, {:owned_by, other}}
+          _ -> {:error, :not_found}
+        end
+    end
+  end
+
+  defp slot_revision(origin, :semantic, {surface, id})
+       when surface in [:panel, :dashboard_section, :transcript_enrichment] and is_binary(id) do
+    exact_revision(origin.host, {origin.source, origin.activation, {:semantic, surface}, id})
+  end
+
+  defp slot_revision(_origin, :semantic, _invalid), do: {:error, :invalid_agent_ui_id}
+
+  defp slot_revision(origin, :panel, id),
+    do: exact_revision(origin.host, {origin.source, origin.activation, :panel, id})
+
+  @spec exact_revision(t(), key()) :: {:ok, key(), reference()} | {:error, :not_found}
+  defp exact_revision(host, key) do
+    case lookup_element(host, {:revision, key}, 2) do
+      nil -> {:error, :not_found}
+      revision -> {:ok, key, revision}
+    end
+  end
+
+  @impl true
+  @spec init(GenServer.name() | nil) :: {:ok, state()}
+  def init(name) do
+    opts = [:set, :protected, read_concurrency: true]
+
+    table =
+      if is_atom(name) and name != nil,
+        do: :ets.whereis(:ets.new(name, [:named_table | opts])),
+        else: :ets.new(__MODULE__, opts)
+
+    epoch = make_ref()
+    host = %__MODULE__{owner: self(), table: table, epoch: epoch, primary?: name == __MODULE__}
+    :ets.insert(table, [{:host, host}, {:visible_panels, {epoch, 0}, [], false}])
+
+    {:ok,
+     %{
+       host: host,
+       revision: 0,
+       slots: %{},
+       editor: nil,
+       panel_result: nil,
+       semantic_initialized: MapSet.new()
+     }}
+  end
+
+  @impl true
+  @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
+  def handle_call(:host, _from, state), do: {:reply, {:ok, state.host}, state}
+
+  def handle_call({:attach, editor}, _from, %{editor: nil} = state) do
+    :ets.insert(state.host.table, {:editor, editor})
+    {:reply, :ok, %{state | editor: {editor, Process.monitor(editor)}}}
+  end
+
+  def handle_call({:attach, editor}, _from, %{editor: {editor, _}} = state),
+    do: {:reply, :ok, state}
+
+  def handle_call({:attach, _editor}, _from, state),
+    do: {:reply, {:error, :publication_host_claimed}, state}
+
+  def handle_call({:begin_panel_result, ref, origin, {key, revision}}, {editor, _}, state) do
+    with %{editor: {^editor, _}, panel_result: nil} <- state,
+         %{revision: ^revision, origin: ^origin} <- Map.get(state.slots, key),
+         :ok <- admit(state.host, origin, []) do
+      {:reply, :ok, %{state | panel_result: {ref, origin, key}}}
+    else
+      _ -> {:reply, {:error, :stale_contribution}, state}
+    end
+  end
+
+  def handle_call({:finish_panel_result, ref, origin}, {editor, _}, state) do
+    case state do
+      %{editor: {^editor, _}, panel_result: {^ref, ^origin, _key}} ->
+        {:reply, admit(state.host, origin, []), %{state | panel_result: nil}}
+
+      _ ->
+        {:reply, {:error, :stale_contribution}, state}
+    end
+  end
+
+  def handle_call({:mutate, origin, operation, mode}, {caller, _}, state) do
+    with :ok <- admit_result_write(state, origin, caller, mode),
+         :ok <- admit(state.host, origin, handler_modules(operation)),
+         {:ok, slots} <- apply_operation(state, origin, operation) do
+      {:reply, :ok, state |> mark_initialized(origin, operation) |> commit(slots, mode)}
+    else
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call(
+        {:retire, %{host: host, source: source, activation: activation}},
+        _from,
+        %{host: host} = state
+      ) do
+    slots =
+      Map.reject(state.slots, fn {{owner, generation, _, _}, _} ->
+        owner == source and generation == activation
+      end)
+
+    state = %{
+      state
+      | semantic_initialized: MapSet.delete(state.semantic_initialized, {source, activation})
+    }
+
+    {:reply, :ok, commit(state, slots)}
+  end
+
+  @impl true
+  @spec handle_info(term(), state()) :: {:noreply, state()}
+  def handle_info({:DOWN, ref, :process, editor, _}, %{editor: {editor, ref}} = state) do
+    :ets.delete(state.host.table, :editor)
+    {:noreply, %{state | editor: nil, panel_result: nil}}
+  end
+
+  def handle_info(
+        {:release_panel_result, editor, ref},
+        %{editor: {editor, _}, panel_result: {ref, _, _}} = state
+      ),
+      do: {:noreply, %{state | panel_result: nil}}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @spec handler_modules(term()) :: [module()]
+  defp handler_modules({:publish, _, entries, _}) do
+    for {_, %{action_handler: handler}} <- entries, is_tuple(handler), do: elem(handler, 0)
+  end
+
+  defp handler_modules(_), do: []
+
+  @spec admit(t(), origin(), [module()]) :: result()
+  defp admit(host, %{host: host, activation: :core}, []), do: :ok
+
+  defp admit(host, %{host: host, activation: :core}, [mod | _]),
+    do: {:error, {:action_handler_not_owned, mod}}
+
+  defp admit(host, %{host: host} = origin, handlers) do
+    case CodeLease.publication_origin(origin.source, host,
+           server: origin.admission,
+           handlers: handlers
+         ) do
+      {:ok, ^origin} -> :ok
+      {:error, {:action_handler_not_owned, _}} = error -> error
+      _ -> {:error, :stale_activation}
+    end
+  end
+
+  defp admit(_host, _origin, _handlers), do: {:error, :publication_host_unavailable}
+
+  @spec admit_result_write(state(), origin(), pid(), :panel_result | nil) :: result()
+  defp admit_result_write(_state, _origin, _caller, nil), do: :ok
+
+  defp admit_result_write(
+         %{editor: {editor, _}, panel_result: {_, origin, _}},
+         origin,
+         editor,
+         :panel_result
+       ),
+       do: :ok
+
+  defp admit_result_write(_state, _origin, _caller, :panel_result),
+    do: {:error, :stale_contribution}
+
+  @spec apply_operation(state(), origin(), term()) :: {:ok, map()} | {:error, term()}
+  defp apply_operation(state, origin, {:publish, :semantic, entries, :initialize}) do
+    if MapSet.member?(state.semantic_initialized, {origin.source, origin.activation}),
+      do: {:ok, state.slots},
+      else: transition(state.slots, origin, {:publish, :semantic, entries, :replace})
+  end
+
+  defp apply_operation(state, origin, operation), do: transition(state.slots, origin, operation)
+
+  @spec mark_initialized(state(), origin(), term()) :: state()
+  defp mark_initialized(state, origin, operation) do
+    case operation do
+      {:publish, :semantic, _, _} -> mark_semantic(state, origin)
+      {:update, {_, _, {:semantic, _}, _}, _, _} -> mark_semantic(state, origin)
+      {:remove, {_, _, {:semantic, _}, _}, _} -> mark_semantic(state, origin)
+      {:check_origin, :semantic} -> mark_semantic(state, origin)
+      _ -> state
+    end
+  end
+
+  @spec mark_semantic(state(), origin()) :: state()
+  defp mark_semantic(state, origin) do
+    key = {origin.source, origin.activation}
+    %{state | semantic_initialized: MapSet.put(state.semantic_initialized, key)}
+  end
+
+  @spec transition(map(), origin(), term()) :: {:ok, map()} | {:error, term()}
+  defp transition(slots, origin, {:publish, :semantic, entries, {:replace_config, commands}}) do
+    transition(slots, origin, {:publish, :semantic, entries, :replace, commands})
+  end
+
+  defp transition(slots, origin, {:publish, kind, entries, mode}) do
+    transition(slots, origin, {:publish, kind, entries, mode, nil})
+  end
+
+  defp transition(slots, origin, {:publish, kind, entries, mode, commands}) do
+    retained =
+      Map.reject(slots, fn {{source, activation, family, id}, _} ->
+        source == origin.source and family_group(family) == kind and
+          (activation != origin.activation or
+             (mode == :replace and not List.keymember?(entries, local_selector(family, id), 0)))
+      end)
+
+    updated =
+      Enum.reduce(entries, retained, fn {selector, value}, acc ->
+        bindings =
+          if commands, do: Map.take(commands, Enum.map(value.actions, & &1.editor_action))
+
+        publish_slot(acc, slots, origin, kind, {selector, value, bindings})
+      end)
+
+    {:ok, updated}
+  end
+
+  defp transition(slots, origin, {:refresh_commands, commands}) do
+    updated =
+      Enum.reduce(slots, slots, fn
+        {key, %{origin: ^origin, value: %{actions: actions}} = slot}, acc ->
+          if Enum.any?(actions, &MapSet.member?(commands, &1.editor_action)),
+            do: Map.put(acc, key, %{slot | revision: make_ref()}),
+            else: acc
+
+        _entry, acc ->
+          acc
+      end)
+
+    {:ok, updated}
+  end
+
+  defp transition(slots, _origin, :check_origin), do: {:ok, slots}
+  defp transition(slots, _origin, {:check_origin, _kind}), do: {:ok, slots}
+
+  defp transition(slots, _origin, {:update, key, revision, transform}) do
+    case Map.get(slots, key) do
+      %{revision: ^revision, value: previous} = slot ->
+        case transform.(previous) do
+          {:ok, ^previous} -> {:ok, slots}
+          {:ok, value} -> {:ok, Map.put(slots, key, %{slot | value: value, revision: make_ref()})}
+          error -> error
+        end
+
+      _ ->
+        {:error, :stale_contribution}
+    end
+  end
+
+  defp transition(slots, _origin, {:remove, key, revision}) do
+    case Map.get(slots, key) do
+      %{revision: ^revision} -> {:ok, Map.delete(slots, key)}
+      _ -> {:error, :stale_contribution}
+    end
+  end
+
+  @spec publish_slot(map(), map(), origin(), kind(), {term(), term(), command_bindings() | nil}) ::
+          map()
+  defp publish_slot(retained, previous, origin, kind, {selector, value, bindings}) do
+    {family, id} =
+      case {kind, selector} do
+        {:panel, id} -> {:panel, id}
+        {:semantic, {surface, id}} -> {{:semantic, surface}, id}
+      end
+
+    key = {origin.source, origin.activation, family, id}
+
+    slot =
+      case Map.get(previous, key) do
+        %{value: ^value, command_bindings: ^bindings} = unchanged ->
+          unchanged
+
+        %{card_id: _} = prior ->
+          %{prior | value: value, command_bindings: bindings, revision: make_ref()}
+
+        nil ->
+          %{
+            key: key,
+            origin: origin,
+            card_id: next_wire_id(),
+            revision: make_ref(),
+            command_bindings: bindings,
+            value: value
+          }
+      end
+
+    Map.put(retained, key, slot)
+  end
+
+  @spec family_group(:panel | {:semantic, semantic_surface()}) :: kind()
+  defp family_group(:panel), do: :panel
+  defp family_group({:semantic, _surface}), do: :semantic
+
+  @spec local_selector(:panel | {:semantic, semantic_surface()}, term()) :: term()
+  defp local_selector(:panel, id), do: id
+  defp local_selector({:semantic, surface}, id), do: {surface, id}
+
+  @spec commit(state(), map(), :panel_result | nil) :: state()
+  defp commit(state, slots, mode \\ nil)
+  defp commit(%{slots: slots} = state, slots, _mode), do: state
+
+  defp commit(state, slots, mode) do
+    table = state.host.table
+    values = Map.values(slots)
+    semantic = Enum.filter(values, &match?({_, _, {:semantic, _}, _}, &1.key))
+    visible = Enum.sort_by(Enum.filter(values, &visible_panel?/1), &panel_order/1)
+    revision = state.revision + 1
+    by_surface = Enum.group_by(semantic, & &1.value.surface)
+
+    listed = [
+      {:visible_panels, {state.host.epoch, revision}, visible, visible != []},
+      {:semantic_entries, semantic}
+      | for(
+          surface <- [:panel, :dashboard_section, :transcript_enrichment],
+          do: {{:semantic_entries, surface}, Map.get(by_surface, surface, [])}
+        )
+    ]
+
+    indexes =
+      Enum.reduce(semantic, %{}, fn %{key: {source, activation, _, id}} = slot, index ->
+        index
+        |> Map.update({:semantic, id}, slot, fn _ -> :ambiguous end)
+        |> Map.update({:semantic_source, source, activation, id}, slot, fn _ -> :ambiguous end)
+      end)
+
+    tombstones =
+      for {key, _slot} <- state.slots, not Map.has_key?(slots, key), reduce: [] do
+        acc ->
+          case key do
+            {source, activation, {:semantic, _}, id} ->
+              [
+                {{:revision, key}, nil},
+                {{:semantic, id}, nil},
+                {{:semantic_source, source, activation, id}, nil}
+                | acc
+              ]
+
+            _ ->
+              [{{:revision, key}, nil} | acc]
+          end
+      end
+
+    revisions =
+      for {key, slot} <- slots,
+          Map.get(state.slots, key) != slot,
+          do: {{:revision, key}, slot.revision}
+
+    :ets.insert(
+      table,
+      Enum.uniq_by(listed ++ revisions ++ Map.to_list(indexes) ++ tombstones, &elem(&1, 0))
+    )
+
+    Enum.each(tombstones, &:ets.delete_object(table, &1))
+
+    case state.editor do
+      {editor, _} -> send(editor, {:extension_publication_changed, state.host.epoch})
+      nil -> :ok
+    end
+
+    state = invalidate_panel_result(state, slots, mode)
+    %{state | revision: revision, slots: slots}
+  end
+
+  # A change made by the admitted result itself does not supersede that result.
+  # Any other change to its slot invalidates the guard, even if later undone.
+  @spec invalidate_panel_result(state(), map(), :panel_result | nil) :: state()
+  defp invalidate_panel_result(%{panel_result: {_, _, key}} = state, slots, nil) do
+    if Map.get(state.slots, key) == Map.get(slots, key),
+      do: state,
+      else: %{state | panel_result: nil}
+  end
+
+  defp invalidate_panel_result(state, _slots, _mode), do: state
+
+  @spec panel_order(slot()) :: tuple()
+  defp panel_order(%{key: {_, _, :panel, _}, card_id: id}), do: {0, 0, id}
+
+  defp panel_order(%{key: {_, _, {:semantic, _}, id}, value: value, card_id: card_id}),
+    do: {1, value.priority, id, card_id}
+
+  @spec visible_panel?(slot()) :: boolean()
+  defp visible_panel?(%{key: {_, _, :panel, _}, value: %{panel: %{visible?: visible}}}),
+    do: visible
+
+  defp visible_panel?(%{value: %{surface: :panel, payload: %{visible?: visible}}}), do: visible
+  defp visible_panel?(%{value: %{surface: surface}}), do: surface == :dashboard_section
+
+  @spec lookup(t() | nil, term()) :: [tuple()]
+  defp lookup(nil, _key), do: []
+
+  defp lookup(%__MODULE__{table: table}, key) do
+    :ets.lookup(table, key)
+  rescue
+    ArgumentError -> []
+  end
+
+  @spec lookup_element(t() | nil, term(), pos_integer()) :: term()
+  defp lookup_element(nil, _, _), do: nil
+
+  defp lookup_element(%__MODULE__{table: table}, key, pos) do
+    :ets.lookup_element(table, key, pos, nil)
+  rescue
+    ArgumentError -> nil
+  end
+end

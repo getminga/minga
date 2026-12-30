@@ -2272,12 +2272,12 @@ fn child() {
         let btn = chat_impl
             .scratch_move_button()
             .expect("scratch notice exposes a live, visible, sensitive Move to Project button");
+        let scratch_controls = [btn.clone().upcast::<gtk::Widget>()];
         let restored = std::cell::Cell::new(false);
         assert_eq!(
-            minga_gtk::surface::panels::route_panel_key_press_with_extra(
-                None,
-                None,
-                Some(&btn),
+            minga_gtk::surface::panels::route_panel_key_press_with_extras(
+                [None, None, None],
+                &scratch_controls,
                 || restored.set(true),
                 gdk::Key::F6,
                 gdk::ModifierType::empty(),
@@ -2292,10 +2292,9 @@ fn child() {
             "scratch Move to Project button must hold GTK focus after F6"
         );
         assert_eq!(
-            minga_gtk::surface::panels::route_panel_key_press_with_extra(
-                None,
-                None,
-                Some(&btn),
+            minga_gtk::surface::panels::route_panel_key_press_with_extras(
+                [None, None, None],
+                &scratch_controls,
                 || restored.set(true),
                 gdk::Key::Return,
                 gdk::ModifierType::empty(),
@@ -2305,10 +2304,9 @@ fn child() {
             "Return must reach the focused scratch Move to Project button instead of the editor"
         );
         assert_eq!(
-            minga_gtk::surface::panels::route_panel_key_press_with_extra(
-                None,
-                None,
-                Some(&btn),
+            minga_gtk::surface::panels::route_panel_key_press_with_extras(
+                [None, None, None],
+                &scratch_controls,
                 || restored.set(true),
                 gdk::Key::space,
                 gdk::ModifierType::empty(),
@@ -2336,10 +2334,9 @@ fn child() {
         );
         let composer_restored = std::cell::Cell::new(false);
         assert_eq!(
-            minga_gtk::surface::panels::route_panel_key_press_with_extra(
-                None,
-                None,
-                Some(&btn),
+            minga_gtk::surface::panels::route_panel_key_press_with_extras(
+                [None, None, None],
+                &scratch_controls,
                 || {
                     composer_restored.set(true);
                     chat_impl.composer().editor_view().grab_focus();
@@ -2354,10 +2351,9 @@ fn child() {
         settle(&window);
         assert!(btn.has_focus());
         assert_eq!(
-            minga_gtk::surface::panels::route_panel_key_press_with_extra(
-                None,
-                None,
-                Some(&btn),
+            minga_gtk::surface::panels::route_panel_key_press_with_extras(
+                [None, None, None],
+                &scratch_controls,
                 || {
                     composer_restored.set(true);
                     chat_impl.composer().editor_view().grab_focus();

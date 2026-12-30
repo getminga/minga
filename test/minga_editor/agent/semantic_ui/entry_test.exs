@@ -1,6 +1,8 @@
 defmodule MingaEditor.Agent.SemanticUI.EntryTest do
   use ExUnit.Case, async: true
 
+  alias Minga.RenderModel.UI.AgentChat.{ApprovalView, ToolCallView, Usage}
+
   alias Minga.RenderModel.UI.ExtensionPanel.Content.{
     Separator,
     StyledRun,
@@ -41,9 +43,8 @@ defmodule MingaEditor.Agent.SemanticUI.EntryTest do
       assert {:error, {:invalid_payload, ^surface}} =
                new(surface, payload(surface, [:bad_block | :improper_tail]))
 
-      assert_raise FunctionClauseError, fn ->
-        new(surface, payload(surface, [%Unknown{} | :improper_tail]))
-      end
+      assert {:error, {:invalid_payload, ^surface}} =
+               new(surface, payload(surface, [%Unknown{} | :improper_tail]))
     end
   end
 
@@ -53,9 +54,46 @@ defmodule MingaEditor.Agent.SemanticUI.EntryTest do
     assert new(:panel, invalid_size) == {:error, {:invalid_payload, :panel}}
 
     missing_size = Map.delete(panel, :size)
-    assert_raise KeyError, fn -> new(:panel, missing_size) end
+    assert new(:panel, missing_size) == {:error, {:invalid_payload, :panel}}
 
     assert new(:panel, %{missing_size | extension: nil}) == {:error, {:invalid_payload, :panel}}
+  end
+
+  test "accepts bounded transcript views without changing their render data" do
+    lines = [[{"line", 0xFF_FFFF, 0, 0xFF, "https://example.com"}]]
+    attachment = %{label: "icon", media_type: "image/png", start_byte: 0, end_byte: 2}
+
+    tool = %ToolCallView{
+      name: "Read",
+      state: :done,
+      status: :complete,
+      duration_ms: 0xFFFF_FFFF,
+      diff_counts: {2, 3},
+      preview_kind: :target,
+      preview_lines: ["file"]
+    }
+
+    approval = %ApprovalView{
+      tool_call_id: "tool",
+      session_id: "session",
+      request_id: "request",
+      actions: [%{key: "y", label: "Approve", decision: :approve}],
+      key_hint: {"esc esc", "answer with keys"}
+    }
+
+    for payload <- [
+          {:user, "é", [attachment], :sent_now},
+          {:assistant, "Ready"},
+          {:styled_assistant, lines},
+          {:thinking, "Thinking", true, 0xFFFF_FFFF},
+          {:tool_call, tool},
+          {:styled_tool_call, tool, lines},
+          {:approval_tool_call, approval},
+          {:system, "Finished", :info},
+          {:usage, %Usage{input: 0xFFFF_FFFF, cost: 4294.967295}}
+        ] do
+      assert {:ok, %Entry{payload: ^payload}} = new(:transcript_enrichment, payload)
+    end
   end
 
   defp new(surface, payload),

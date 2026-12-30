@@ -255,6 +255,8 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :dirty_paths_rev,
                :disconnected_chat,
                :editing_model,
+               :extension_panel_binding,
+               :extension_panels,
                :extension_surfaces,
                :face_override_registries,
                :focus_owner,
@@ -305,6 +307,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :terminal_viewport,
                :text_inset,
                :theme,
+               :transcript_enrichments,
                :transcript_source_scope
              ]
 

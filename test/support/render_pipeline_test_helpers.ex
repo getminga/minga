@@ -82,14 +82,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
       extension_surfaces:
         ExtensionSurfaces.new(
           sidebar_registry: sidebar_registry,
-          agent_semantic_ui_registry:
-            Keyword.get_lazy(opts, :agent_semantic_ui_registry, fn ->
-              unstarted_registry("SemanticUI")
-            end),
-          extension_panel_registry:
-            Keyword.get_lazy(opts, :extension_panel_registry, fn ->
-              unstarted_registry("Panel")
-            end),
+          panel_publication: Keyword.get(opts, :panel_publication),
           extension_overlay_registry:
             Keyword.get_lazy(opts, :extension_overlay_registry, fn ->
               unstarted_registry("Overlay")

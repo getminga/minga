@@ -20,7 +20,6 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.Agent.RetainedOutputTarget
-  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Agent.StartFailure
   alias MingaEditor.Agent.WorkspaceStatus
   alias MingaEditor.Agent.TranscriptSourceTarget
@@ -505,7 +504,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     %{
       scope: {scope, source_scope},
       approval: approval_target(approval, approval_key_hint(intent, agent_ui.panel)),
-      footer: resident_footer(identity, session),
+      footer: resident_footer(identity, session, intent.frame.transcript_enrichments),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
       derive: fn item, decoration ->
         derive_message(item, decoration, {scope, source_scope, stop_key})
@@ -587,11 +586,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp overlay_over_composer?(_focus_owner), do: false
 
   # Without a presentation or a Session there is no transcript, so no footer.
-  @spec resident_footer(TranscriptUpdate.identity(), pid() | nil) :: [AgentChat.message()]
-  defp resident_footer(nil, nil), do: []
-
-  defp resident_footer(_identity, _session),
-    do: SemanticUIRegistry.transcript_enrichments(SemanticUIRegistry.default_table())
+  @spec resident_footer(TranscriptUpdate.identity(), pid() | nil, [AgentChat.message()]) ::
+          [AgentChat.message()]
+  defp resident_footer(nil, nil, _enrichments), do: []
+  defp resident_footer(_identity, _session, enrichments), do: enrichments
 
   @spec item_tool_id(TranscriptProjection.Index.display_item()) :: String.t() | nil
   defp item_tool_id({:annotated, item, _details}), do: item_tool_id(item)

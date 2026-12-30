@@ -327,6 +327,36 @@ Feature state is not daemon-global runtime state. If your extension needs a long
 
 Disable and cleanup are source-owned. When an extension stops, fails, or is disabled, Minga removes only feature state owned by `{:extension, extension_name}` from the live workspace and saved workspace snapshots. State owned by other extensions, config, or built-in features remains intact. Config reload removes config-owned presentation when replacing config declarations; extension presentation follows the owning extension lifecycle rather than a competing reload path.
 
+### Panel contributions
+
+Publish a panel from `init/1` or a callback Minga invokes for your extension. The call selects the Editor and activation from that invocation, not from the focused window or the name alone. A process your extension starts does not inherit the invocation. Use `AsyncJob` for slow work and publish updates from its Editor result callback.
+
+```elixir
+:ok = Minga.Extension.Panel.set(:build_health, "status", %{
+  title: "Build health",
+  position: :right,
+  size: {:percent, 28},
+  content: [{:key_value, [{"Unit tests", "Passing"}]}],
+  actions: [
+    %{id: "refresh", label: "Refresh build", kind: :primary},
+    %{id: "rerun", label: "Run tests", enabled?: false}
+  ],
+  action_handler: {BuildHealth, :handle_panel_action}
+})
+```
+
+A handler receives `(state, action_id, context)` plus any declared extra arguments. A plain footer action receives `context.contribution_id`, `context.row_id` set to `0`, and the action's private metadata in `context.payload`. For an enabled footer button that needs to send a payload, declare `native_input: {:payload, row_id, aux_id, bytes}`. Use unsigned 64-bit IDs and 0 to 65,535 bytes of valid UTF-8. The handler receives that exact tuple in `context.native_input` and its row ID in `context.row_id`. An empty string still uses the declared payload input. The original `context.payload` map stays in the Editor for both forms.
+
+Return the updated Editor state or an `AsyncJob.propose/4` result. An action with `editor_action` may use a registered Editor command instead. An extension command must belong to the panel's activation in the same Editor. A displayed action cannot invoke a replacement command registration, so publish a new panel revision after changing the command. Two panels can both declare `"refresh"` and still invoke their own handlers. Disabled controls remain visible but cannot invoke a handler. Hiding a panel invalidates its displayed actions, even if you immediately show it again.
+
+`set/3`, `show/2`, `hide/2`, `remove/2` and `remove_all/1` return `:ok` on success or `{:error, reason}`. A missing or different invocation returns `:publication_context_unavailable`; a retired activation returns `:stale_activation`; an ended Editor host returns `:publication_host_unavailable`. A concurrent replacement may return `:stale_contribution` instead of editing the replacement. A malformed publication returns a validation error and leaves the last good contents and actions intact.
+
+Use UTF-8 strings without NULs for IDs and presentation text. Sizes are `{:lines, 1..65_535}` or `{:percent, 1..100}`. Titles, action labels and table cells use at most 65,535 bytes each. Action IDs use 1–255 bytes, must be unique within the card and cannot be `"link"` for a footer action. Each card accepts up to 255 actions, 255 cells per table row, and 4,096 projected content blocks. Minga also bounds nested data and the total publication to 1 MiB. Positions are `:bottom`, `:right` and `:float`.
+
+`agent_ui` declares semantic panels, dashboard sections and transcript enrichments. Minga replaces that source's semantic declarations as a batch; a rejected batch leaves the previous batch untouched. Local IDs may repeat across contribution families and sources. In `MingaEditor.Agent.SemanticUI.Registry.publish` and `unregister`, use `{surface, id}` if your source uses an ID on multiple semantic surfaces. A bare ambiguous ID returns `{:error, {:ambiguous_agent_ui_id, id}}`. An unscoped `get` returns `nil` when several entries share its ID.
+
+Restarting the extension's supervised child keeps the same activation and current publications. Disabling or reactivating the extension withdraws its old panels and actions. If the Editor generation restarts, its old offers and publications are retired; the live extension can publish under the replacement scope from a fresh Minga callback.
+
 ### Sidebar contributions
 
 Use sidebar contributions for persistent left-side UI such as file trees, symbol outlines, bookmarks, search results, and source-control lists. A sidebar contribution has two parts: stable metadata registered once, and cached snapshots published whenever the extension state changes.
@@ -662,6 +692,8 @@ Keys are scoped to the calling extension source. Calling `VirtualBuffer.open/2` 
 ## Async jobs
 
 Use `MingaEditor.Extension.AsyncJob` for general background work that should run outside the editor mailbox. Implement `MingaEditor.Extension.AsyncJob.Handler` (`run/1` and `on_result/3`, plus optional `on_start/2` and `on_stale/3`), then call `AsyncJob.propose/4` and return `{:schedule, state, job}` from an extension command, `:editor_action`, or `:buffer_saved` callback.
+
+`run/1` cannot publish panels or semantic UI. Publish from the Editor callbacks instead. A job launched from a panel action, including a command-backed action, can start and deliver its result only while its originating panel revision is current. If another publisher replaces or hides that card during the result callback, further publication and the returned Editor state are discarded. The callback can refresh its own panel before returning; other side effects it has already performed are not rolled back.
 
 ```elixir
 alias MingaEditor.Extension.AsyncJob

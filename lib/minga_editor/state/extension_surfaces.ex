@@ -10,8 +10,10 @@ defmodule MingaEditor.State.ExtensionSurfaces do
           events_registry: Minga.Events.registry(),
           sidebar_registry: MingaEditor.Extension.Sidebar.table(),
           shell_registry_snapshot: MingaEditor.Shell.Registry.Snapshot.t() | nil,
-          agent_semantic_ui_registry: MingaEditor.Agent.SemanticUI.Registry.table(),
-          extension_panel_registry: Minga.Extension.Panel.table(),
+          panel_publication: Minga.Extension.Publication.t() | nil,
+          panel_owner_monitor: reference() | nil,
+          panel_offers: MingaEditor.Extension.PanelOffers.t(),
+          displayed_panel_offers: %{pos_integer() => MingaEditor.Extension.PanelOffers.target()},
           extension_overlay_registry: Minga.Extension.Overlay.table(),
           extension_registry: GenServer.server(),
           extension_installer: GenServer.server()
@@ -20,8 +22,10 @@ defmodule MingaEditor.State.ExtensionSurfaces do
   defstruct events_registry: Minga.EventBus,
             sidebar_registry: nil,
             shell_registry_snapshot: nil,
-            agent_semantic_ui_registry: MingaEditor.Agent.SemanticUI.Registry,
-            extension_panel_registry: Minga.Extension.Panel,
+            panel_publication: nil,
+            panel_owner_monitor: nil,
+            panel_offers: %MingaEditor.Extension.PanelOffers{},
+            displayed_panel_offers: %{},
             extension_overlay_registry: Minga.Extension.Overlay,
             extension_registry: Minga.Extension.Registry,
             extension_installer: Minga.Extension.BackgroundInstall
@@ -37,10 +41,8 @@ defmodule MingaEditor.State.ExtensionSurfaces do
       events_registry: Keyword.get(opts, :events_registry, Minga.EventBus),
       sidebar_registry: Keyword.get(opts, :sidebar_registry),
       shell_registry_snapshot: Keyword.get(opts, :shell_registry_snapshot),
-      agent_semantic_ui_registry:
-        Keyword.get(opts, :agent_semantic_ui_registry, MingaEditor.Agent.SemanticUI.Registry),
-      extension_panel_registry:
-        Keyword.get(opts, :extension_panel_registry, Minga.Extension.Panel),
+      panel_publication: Keyword.get(opts, :panel_publication),
+      panel_owner_monitor: Keyword.get(opts, :panel_owner_monitor),
       extension_overlay_registry:
         Keyword.get(opts, :extension_overlay_registry, Minga.Extension.Overlay),
       extension_registry: Keyword.get(opts, :extension_registry, Minga.Extension.Registry),
@@ -63,11 +65,14 @@ defmodule MingaEditor.State.ExtensionSurfaces do
   def install_events_registry(%__MODULE__{} = surfaces, registry),
     do: %{surfaces | events_registry: registry}
 
-  @doc "Installs the semantic agent UI registry selected for this editor."
-  @spec install_agent_semantic_ui_registry(
-          t(),
-          MingaEditor.Agent.SemanticUI.Registry.table()
-        ) :: t()
-  def install_agent_semantic_ui_registry(%__MODULE__{} = surfaces, table) when is_atom(table),
-    do: %{surfaces | agent_semantic_ui_registry: table}
+  @doc "Drops Editor-only panel state before handing a frame to the renderer."
+  @spec for_render(t()) :: t()
+  def for_render(%__MODULE__{} = surfaces),
+    do: %{
+      surfaces
+      | panel_publication: nil,
+        panel_owner_monitor: nil,
+        panel_offers: %MingaEditor.Extension.PanelOffers{},
+        displayed_panel_offers: %{}
+    }
 end

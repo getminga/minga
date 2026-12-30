@@ -12,10 +12,15 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Extension.ArtifactAdmission
+  alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CodeLease
   alias Minga.Extension.CompileCache
   alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.Instance
   alias Minga.Extension.InstanceRegistry
+  alias Minga.Extension.InvocationContext
+  alias Minga.Extension.Panel
+  alias Minga.Extension.Publication
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.RootSupervisor
   alias Minga.Extension.RuntimeSupervisor
@@ -24,10 +29,13 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Language
   alias Minga.Language.Registry, as: LanguageRegistry
   alias Minga.LSP.ServerConfig
+  alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
   alias Minga.Test.EditorCase
   alias Minga.Test.ExtensionFixture
   alias Minga.Tool.Recipe
   alias Minga.Tool.Recipe.Registry, as: RecipeRegistry
+  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
+  alias MingaEditor.GenerationSupervisor
   alias MingaEditor.UI.Theme
 
   setup do
@@ -58,6 +66,148 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "loading valid config" do
+    test "declares first and gives a replacement editor only fresh manifest publications" do
+      ensure_extension_runtime()
+
+      counter = start_supervised!({Agent, fn -> 0 end})
+      suffix = System.unique_integer([:positive])
+      name = :"generation_publication_#{suffix}"
+
+      module =
+        ExtensionFixture.resident!("""
+        defmodule Minga.TestExtensions.GenerationPublication#{suffix} do
+          use Minga.Extension.Agent
+
+          agent_ui id: "manifest", surface: :dashboard_section,
+                   payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Manifest"}]
+
+          @impl true
+          def name, do: #{inspect(name)}
+          @impl true
+          def description, do: "Generation publication fixture"
+          @impl true
+          def version, do: "1.0.0"
+
+          @impl true
+          def init(_opts) do
+            counter = :erlang.list_to_pid(~c"#{:erlang.pid_to_list(counter)}")
+            Agent.update(counter, &(&1 + 1))
+            :ok = Minga.Extension.Panel.set(name(), "dynamic", %{title: "Dynamic"})
+            {:ok, %{}}
+          end
+        end
+        """)
+
+      loader = start_publication_loader(name, module)
+
+      assert {:ok, %{pid: nil}} = ExtRegistry.get(name)
+      assert Agent.get(counter, & &1) == 0
+
+      generation = start_publication_generation(loader)
+
+      assert Loader.load_error(loader) == nil
+      assert {:ok, %{pid: runtime}} = ExtRegistry.get(name)
+      assert is_pid(runtime)
+      assert Agent.get(counter, & &1) == 1
+
+      assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+      initial = :sys.get_state(editor)
+      old_host = initial.extension_surfaces.panel_publication
+      assert {:ok, old_origin} = CodeLease.publication_origin({:extension, name}, old_host)
+
+      assert Enum.map(MingaEditor.Extension.PanelOffers.cards(initial), & &1.panel.title) ==
+               ["Dynamic", "Agent Dashboard"]
+
+      host_ref = Process.monitor(old_host.owner)
+      Process.exit(GenServer.whereis(initial.effect_scheduler), :kill)
+      assert_receive {:DOWN, ^host_ref, :process, _, _}
+
+      assert {:ok, replacement} = GenerationSupervisor.editor_owner(generation)
+      current = :sys.get_state(replacement)
+      new_host = current.extension_surfaces.panel_publication
+      assert new_host.epoch != old_host.epoch
+
+      assert Enum.map(MingaEditor.Extension.PanelOffers.cards(current), & &1.panel.title) ==
+               ["Agent Dashboard"]
+
+      assert {:ok, %{pid: ^runtime}} = ExtRegistry.get(name)
+      assert {:ok, new_origin} = CodeLease.publication_origin({:extension, name}, new_host)
+      assert new_origin.activation == old_origin.activation
+      assert Agent.get(counter, & &1) == 1
+
+      assert {:error, :publication_host_unavailable} =
+               Minga.Extension.InvocationContext.with_publication(
+                 {:extension, name},
+                 old_origin,
+                 fn ->
+                   Minga.Extension.Panel.set(name, "old", %{title: "Old"})
+                 end
+               )
+    end
+
+    test "a child restarting across Editor generations binds to the fresh publication" do
+      ensure_extension_runtime()
+      suffix = System.unique_integer([:positive])
+      name = :"generation_restart_#{suffix}"
+      source = {:extension, name}
+      module = generation_restart_extension(name, suffix)
+      generation = name |> start_publication_loader(module) |> start_publication_generation()
+
+      assert {:ok, old_host} = Publication.host()
+      assert {:ok, old_origin} = CodeLease.publication_origin(source, old_host)
+      assert %{payload: [%Text{text: "Manifest"}]} = SemanticUIRegistry.get(old_host, "manifest")
+      assert {:ok, %{pid: runtime}} = ExtRegistry.get(name)
+      assert {:ok, :ok} = CallbackInvoker.invoke(source, module, :publish_panel, ["Live"], :panel)
+      original_panels = Publication.visible_panels(old_host)
+      assert :ok = Minga.Events.subscribe(:extension_agent_contributions_started)
+
+      Process.exit(runtime, :kill)
+      assert_receive {:runtime_starting, same_host_runtime}
+      send(same_host_runtime, :finish_start)
+
+      assert_receive {:minga_event, :extension_agent_contributions_started,
+                      %{source: ^source} = same_host_started}
+
+      refute Map.has_key?(same_host_started, :publication)
+      assert {:ok, ^old_origin} = CodeLease.publication_origin(source, old_host)
+      assert Publication.visible_panels(old_host) == original_panels
+
+      Process.exit(same_host_runtime, :kill)
+      assert_receive {:runtime_starting, cross_host_runtime}
+      host_ref = Process.monitor(old_host.owner)
+      Process.exit(GenServer.whereis(MingaEditor.EffectScheduler), :kill)
+      assert_receive {:DOWN, ^host_ref, :process, _, _}
+      assert {:ok, _new_editor} = GenerationSupervisor.editor_owner(generation)
+      assert {:ok, new_host} = Publication.host()
+      assert new_host.epoch != old_host.epoch
+      assert SemanticUIRegistry.get(new_host, "manifest") == nil
+
+      send(cross_host_runtime, :finish_start)
+
+      assert_receive {:minga_event, :extension_agent_contributions_started,
+                      %{source: ^source} = cross_host_started}
+
+      assert {:ok, new_origin} = CodeLease.publication_origin(source, new_host)
+      assert new_origin.activation == old_origin.activation
+      assert cross_host_started.publication == new_origin
+
+      instance = InstanceRegistry.whereis(InstanceRegistry, :instance, name)
+      assert {:running, %{pid: ^cross_host_runtime}} = Instance.phase(instance)
+      :sys.get_state(SemanticUIRegistry)
+      assert %{payload: [%Text{text: "Manifest"}]} = SemanticUIRegistry.get(new_host, "manifest")
+
+      assert {:ok, :ok} =
+               CallbackInvoker.invoke(source, module, :publish_panel, ["Fresh"], :panel)
+
+      assert {:error, :publication_host_unavailable} =
+               InvocationContext.with_publication(source, old_origin, fn ->
+                 Panel.set(name, "live", %{title: "Stale"})
+               end)
+
+      assert {_, panels} = Publication.visible_panels(new_host)
+      assert Enum.any?(panels, &match?(%{value: %{panel: %{title: "Fresh"}}}, &1))
+    end
+
     test "loaded command advice applies to an editor using the application table" do
       {_, config_home, cleanup} =
         make_config_dir("""
@@ -1691,9 +1841,370 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.after_error(pid) == nil
       assert Options.get(test_options_server(), :tab_width) == 6
     end
+
+    test "publishes config and after declarations in the editor's initial projection" do
+      alias MingaEditor.Extension.PanelOffers
+      alias MingaEditor.GenerationSupervisor
+
+      {dir, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+        alias MingaEditor.Agent.SemanticUI.Registry
+        alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+        command :config_panel_action, "Run the config panel action" do
+          :ok
+        end
+
+        :ok = Registry.register_many(:config, [
+          %{id: "global", surface: :dashboard_section, payload: [%Text{text: "From config"}],
+            actions: [%{id: "run", label: "Run", editor_action: :config_panel_action}]}
+        ])
+        """)
+
+      on_exit(cleanup)
+
+      after_declarations = """
+      alias MingaEditor.Agent.SemanticUI.Registry
+      alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+      :ok = Registry.register(:config,
+        %{id: "after", surface: :dashboard_section, payload: [%Text{text: "Initial"}]})
+
+      :ok = Registry.publish(:config, "after", [%Text{text: "From after"}])
+
+      :ok = Registry.register(:config,
+        %{id: "temporary", surface: :dashboard_section, payload: [%Text{text: "Temporary"}]})
+      :ok = Registry.unregister(:config, {:dashboard_section, "temporary"})
+
+      """
+
+      rejected = """
+      alias MingaEditor.Agent.SemanticUI.Registry
+      alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+      {:error, {:duplicate_agent_ui_id, "bad", :same_batch}} = Registry.register_many(:config, [
+        %{id: "bad", surface: :dashboard_section, payload: [%Text{text: "First duplicate"}]},
+        %{id: "bad", surface: :dashboard_section, payload: [%Text{text: "Second duplicate"}]}
+      ])
+      """
+
+      after_path = Path.join(dir, "after.exs")
+      File.write!(after_path, rejected <> after_declarations)
+
+      loader =
+        start_supervised_loader(name: nil, config_home: config_home, cleanup_callbacks: %{})
+
+      assert Loader.config_eval_error(loader) == nil
+      assert Loader.after_error(loader) == nil
+
+      assert Loader.load_error(loader) =~
+               ~s(Config semantic UI declaration rejected: {:duplicate_agent_ui_id, "bad", :same_batch})
+
+      assert {_generation, :verified} = Loader.command_generation(loader)
+
+      generation = start_config_publication_generation(loader)
+      assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+      initial = EditorCase.editor_state(%{editor: editor})
+
+      assert [after_card, config_card] = projected_config_cards(initial)
+      assert [%{text: "From after"}] = after_card.blocks
+      assert [%{text: "From config"}] = config_card.blocks
+      assert [%{action_id: "run"}] = config_card.actions
+
+      File.write!(after_path, after_declarations)
+      assert :ok = Loader.reload(loader)
+      assert [^after_card, rebound] = initial |> PanelOffers.capture() |> projected_config_cards()
+      assert rebound.card_id == config_card.card_id
+      assert rebound.offer != config_card.offer
+      assert [%{action_id: "run"}] = rebound.actions
+    end
   end
 
   describe "reload/1" do
+    for rejection <- [:returned_error, :mixed_error, :raised_error] do
+      test "preserves a displayed config action after #{rejection}" do
+        alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
+        alias MingaEditor.Extension.PanelOffers
+        alias MingaEditor.GenerationSupervisor
+
+        caller = inspect(:erlang.pid_to_list(self()))
+
+        {dir, config_home, cleanup} =
+          make_config_dir("""
+          use Minga.Config
+          alias MingaEditor.Agent.SemanticUI.Registry
+          alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+          command :retained_panel_action, "Run the original config panel action" do
+            send(:erlang.list_to_pid(#{caller}), :original_config_action)
+          end
+
+          :ok = Registry.register_many(:config, [
+            %{id: "retained", surface: :dashboard_section, payload: [%Text{text: "Last good"}],
+              actions: [%{id: "run", label: "Run", editor_action: :retained_panel_action}]}
+          ])
+          """)
+
+        on_exit(cleanup)
+
+        loader =
+          start_supervised_loader(
+            name: nil,
+            config_home: config_home,
+            cleanup_callbacks: %{
+              agent_semantic_ui_registry: &SemanticUIRegistry.unregister_source/1
+            }
+          )
+
+        generation = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+        state = EditorCase.editor_state(%{editor: editor})
+        assert [%{actions: [%{action_id: "run"}]} = card] = projected_config_cards(state)
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+        click = {:minga_input, {:gui_action, {:surface_action, 131, card.offer, "run", 0}}}
+
+        send(editor, click)
+        assert_receive :original_config_action
+
+        bad_batch = """
+        {:error, {:invalid_payload, :dashboard_section}} =
+          MingaEditor.Agent.SemanticUI.Registry.register_many(:config, [
+            %{id: "bad", surface: :dashboard_section, payload: nil}
+          ])
+        """
+
+        config_path = Path.join(dir, "config.exs")
+
+        case unquote(rejection) do
+          :returned_error ->
+            File.write!(config_path, bad_batch)
+            assert {:error, error} = Loader.reload(loader)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
+            assert {_generation, :verified} = Loader.command_generation(loader)
+
+          :mixed_error ->
+            File.write!(config_path, """
+            :ok = MingaEditor.Agent.SemanticUI.Registry.register(:config,
+              %{id: "before", surface: :dashboard_section, payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Before"}]})
+            #{bad_batch}
+            """)
+
+            File.write!(Path.join(dir, "after.exs"), """
+            :ok = MingaEditor.Agent.SemanticUI.Registry.register(:config,
+              %{id: "after", surface: :dashboard_section, payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "After"}]})
+            """)
+
+            assert {:error, error} = Loader.reload(loader)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
+            assert {_generation, :verified} = Loader.command_generation(loader)
+
+          :raised_error ->
+            File.write!(config_path, """
+            use Minga.Config
+
+            command :retained_panel_action, "Wrong callback" do
+              send(:erlang.list_to_pid(#{caller}), :wrong_config_action)
+            end
+
+            #{bad_batch}
+            raise "invalid config"
+            """)
+
+            assert {:error, error} = Loader.reload(loader)
+            assert error =~ "invalid config"
+            assert error =~ "{:invalid_payload, :dashboard_section}"
+            assert {_generation, :partial} = Loader.command_generation(loader)
+        end
+
+        state_after_reload = EditorCase.editor_state(%{editor: editor})
+        host = state_after_reload.extension_surfaces.panel_publication
+        assert %{id: "retained"} = SemanticUIRegistry.get(host, "retained")
+        assert [^card] = projected_config_cards(PanelOffers.capture(state_after_reload))
+
+        send(editor, click)
+        assert_receive :original_config_action
+        refute_received :wrong_config_action
+
+        assert :ok = stop_supervised(GenerationSupervisor)
+        replacement = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(replacement)
+        state = EditorCase.editor_state(%{editor: editor})
+        host = state.extension_surfaces.panel_publication
+        assert [%{actions: [%{action_id: "run"}]} = replayed] = projected_config_cards(state)
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+        click = {:minga_input, {:gui_action, {:surface_action, 131, replayed.offer, "run", 0}}}
+        send(editor, click)
+        assert_receive :original_config_action
+        refute_received :wrong_config_action
+
+        if unquote(rejection) == :mixed_error, do: File.rm!(Path.join(dir, "after.exs"))
+        File.write!(config_path, "")
+        assert :ok = Loader.reload(loader)
+        assert [] = SemanticUIRegistry.all(host)
+        send(editor, click)
+        EditorCase.editor_state(%{editor: editor})
+        refute_received :original_config_action
+      end
+    end
+
+    for project_change <- [:switch, :refused_file] do
+      test "a rejected config reload confines panel command restoration after #{project_change}" do
+        alias MingaEditor.Extension.PanelOffers
+        alias MingaEditor.GenerationSupervisor
+
+        caller = inspect(:erlang.pid_to_list(self()))
+
+        {dir, config_home, cleanup} =
+          make_config_dir("""
+          alias MingaEditor.Agent.SemanticUI.Registry
+          alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+          :ok = Registry.register(:config,
+            %{id: "project-panel", surface: :dashboard_section, payload: [%Text{text: "Project panel"}],
+              actions: [%{id: "run", label: "Run", editor_action: :project_panel_command}]})
+          """)
+
+        on_exit(cleanup)
+        project_a = Path.join(config_home, "project-a")
+        project_b = Path.join(config_home, "project-b")
+        File.mkdir_p!(project_a)
+        File.mkdir_p!(project_b)
+        source_a = Path.join(project_a, ".minga.exs")
+
+        File.write!(source_a, """
+        use Minga.Config
+
+        command :project_panel_command, "Project A action" do
+          send(:erlang.list_to_pid(#{caller}), :project_a_action)
+        end
+        """)
+
+        File.write!(Path.join(project_b, ".minga.exs"), """
+        use Minga.Config
+
+        command :project_panel_command, "Project B action" do
+          send(:erlang.list_to_pid(#{caller}), :project_b_action)
+        end
+        """)
+
+        loader =
+          start_supervised_loader(
+            name: nil,
+            config_home: config_home,
+            project_root: project_a,
+            cleanup_callbacks: %{}
+          )
+
+        generation = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+        state = EditorCase.editor_state(%{editor: editor})
+        assert [%{actions: [%{action_id: "run"}]} = card] = projected_config_cards(state)
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+        send(editor, {:minga_input, {:gui_action, {:surface_action, 131, card.offer, "run", 0}}})
+        assert_receive :project_a_action
+
+        assert {:ok, %{description: "Project A action"}, old_id} =
+                 CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
+
+        File.write!(Path.join(dir, "config.exs"), """
+        {:error, {:invalid_payload, :dashboard_section}} =
+          MingaEditor.Agent.SemanticUI.Registry.register_many(:config, [
+            %{id: "project-panel", surface: :dashboard_section, payload: nil}
+          ])
+        """)
+
+        case unquote(project_change) do
+          :switch ->
+            assert {:error, error} = Loader.reload(loader, project_b)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
+
+            assert {:ok, %{description: "Project B action"}, new_id} =
+                     CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
+
+            refute new_id == old_id
+
+          :refused_file ->
+            File.chmod!(source_a, 0o666)
+            assert {:error, error} = Loader.reload(loader, project_a)
+            assert error =~ "{:invalid_payload, :dashboard_section}"
+
+            assert :error =
+                     CommandRegistry.lookup_registered(CommandRegistry, :project_panel_command)
+        end
+
+        assert :ok = stop_supervised(GenerationSupervisor)
+        replacement = start_config_publication_generation(loader)
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(replacement)
+        state = EditorCase.editor_state(%{editor: editor})
+
+        assert [%{actions: [%{action_id: "", label: "Run"}]} = retained] =
+                 projected_config_cards(state)
+
+        send(editor, {:extension_panel_frame_applied, PanelOffers.frame_binding(state)})
+
+        send(
+          editor,
+          {:minga_input, {:gui_action, {:surface_action, 131, retained.offer, "run", 0}}}
+        )
+
+        EditorCase.editor_state(%{editor: editor})
+        refute_received :project_a_action
+        refute_received :project_b_action
+      end
+    end
+
+    test "preserves the last good semantic batch on failed eval and replays it to a new owner" do
+      alias Minga.Extension.Publication
+      alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
+      alias MingaEditor.GenerationSupervisor
+
+      declaration = fn id ->
+        """
+        :ok = MingaEditor.Agent.SemanticUI.Registry.register(:config,
+          %{id: #{inspect(id)}, surface: :transcript_enrichment, payload: {:assistant, "Body"}})
+        """
+      end
+
+      {dir, config_home, cleanup} = make_config_dir(declaration.("last-good"))
+      on_exit(cleanup)
+
+      loader =
+        start_supervised_loader(
+          name: nil,
+          config_home: config_home,
+          cleanup_callbacks: %{
+            agent_semantic_ui_registry: &SemanticUIRegistry.unregister_source/1
+          }
+        )
+
+      start_config_publication_generation(loader)
+      {:ok, old_host} = Publication.host()
+
+      assert %{id: "last-good"} = SemanticUIRegistry.get(old_host, "last-good")
+
+      config_path = Path.join(dir, "config.exs")
+      File.write!(config_path, declaration.("partial") <> ~S(raise "invalid config"))
+      assert {:error, error} = Loader.reload(loader)
+      assert error =~ "invalid config"
+      assert [%{id: "last-good"}] = SemanticUIRegistry.all(old_host)
+
+      assert :ok = stop_supervised(GenerationSupervisor)
+      start_config_publication_generation(loader)
+      {:ok, new_host} = Publication.host()
+
+      assert new_host.epoch != old_host.epoch
+      assert [%{id: "last-good"}] = SemanticUIRegistry.all(new_host)
+
+      File.write!(config_path, declaration.("replacement"))
+      assert :ok = Loader.reload(loader)
+      assert [%{id: "replacement"}] = SemanticUIRegistry.all(new_host)
+
+      File.write!(config_path, "")
+      assert :ok = Loader.reload(loader)
+      assert [] = SemanticUIRegistry.all(new_host)
+    end
+
     test "loads modeline_segment declarations from config" do
       {_dir, config_home, cleanup} =
         make_config_dir("""
@@ -3545,6 +4056,25 @@ defmodule Minga.Config.LoaderTest do
     {minga_dir, base, cleanup}
   end
 
+  @spec start_config_publication_generation(GenServer.server()) :: pid()
+  defp start_config_publication_generation(loader) do
+    start_supervised!(
+      {MingaEditor.GenerationSupervisor,
+       boot_publication: true,
+       publication_loader: loader,
+       mcp_server: :off,
+       editor: {MingaEditor, [backend: :headless, rendering: :disabled]}}
+    )
+  end
+
+  @spec projected_config_cards(MingaEditor.State.t()) :: [Minga.RenderModel.UI.PopoverCard.t()]
+  defp projected_config_cards(state) do
+    state
+    |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+    |> MingaEditor.RenderModel.UI.PopoverCardBuilder.build()
+    |> Enum.filter(&(&1.surface_id == :extension_panel))
+  end
+
   @spec restore_application_env(atom(), term()) :: :ok
   # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
   defp restore_application_env(key, nil), do: Application.delete_env(:minga, key)
@@ -3661,6 +4191,87 @@ defmodule Minga.Config.LoaderTest do
     Minga.Events.subscribe(:option_changed, registry)
     Process.put(:minga_config_options, options)
     options
+  end
+
+  @spec start_publication_loader(atom(), module()) :: pid()
+  defp start_publication_loader(name, module) do
+    {_dir, config_home, cleanup} =
+      make_config_dir("use Minga.Config\nextension #{inspect(module)}\n")
+
+    on_exit(fn ->
+      case ExtRegistry.get(name) do
+        {:ok, entry} -> ExtSupervisor.stop_extension(ExtSupervisor, ExtRegistry, name, entry)
+        :error -> :ok
+      end
+
+      ExtRegistry.unregister(ExtRegistry, name)
+      cleanup.()
+    end)
+
+    start_supervised_loader(
+      name: :"#{name}_loader",
+      config_home: config_home,
+      load_extensions: true,
+      defer_extension_start: true
+    )
+  end
+
+  @spec start_publication_generation(pid()) :: pid()
+  defp start_publication_generation(loader) do
+    start_supervised!(
+      {GenerationSupervisor,
+       boot_publication: true,
+       publication_loader: loader,
+       mcp_server: :off,
+       editor: {MingaEditor, [backend: :headless, rendering: :disabled]}}
+    )
+  end
+
+  @spec generation_restart_extension(atom(), pos_integer()) :: module()
+  defp generation_restart_extension(name, suffix) do
+    observer = :erlang.pid_to_list(self())
+    started = start_supervised!({Agent, fn -> false end}) |> :erlang.pid_to_list()
+
+    ExtensionFixture.resident!("""
+    defmodule Minga.TestExtensions.GenerationRestart#{suffix} do
+      use Minga.Extension.Agent
+
+      agent_ui id: "manifest", surface: :dashboard_section,
+               payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Manifest"}]
+
+      @impl true
+      def name, do: #{inspect(name)}
+      @impl true
+      def description, do: "Generation restart fixture"
+      @impl true
+      def version, do: "1.0.0"
+      @impl true
+      def init(_opts), do: {:ok, %{}}
+      @impl true
+      def child_spec(opts), do: %{super(opts) | start: {__MODULE__, :start_child, []}}
+
+      def start_child do
+        Agent.start_link(fn ->
+          started = :erlang.list_to_pid(~c"#{started}")
+
+          if Agent.get_and_update(started, &{&1, true}) do
+            observer = :erlang.list_to_pid(~c"#{observer}")
+            monitor = Process.monitor(observer)
+            send(observer, {:runtime_starting, self()})
+
+            receive do
+              :finish_start -> Process.demonitor(monitor, [:flush])
+              {:DOWN, ^monitor, :process, ^observer, _} -> exit(:shutdown)
+            end
+          end
+
+          :ok
+        end)
+      end
+
+      def publish_panel(title), do: Minga.Extension.Panel.set(name(), "live", %{title: title})
+    end
+    """)
   end
 
   @spec ensure_extension_runtime() :: :ok

@@ -198,6 +198,9 @@ defmodule Minga.Extension.Agent do
 
   The payload must be an existing render-model value accepted by `MingaEditor.Agent.SemanticUI.Entry`, such as an agent chat message body, extension-panel content, or an extension-panel panel.
 
+  Minga publishes the whole declaration batch to the Editor hosting the extension's activation. A malformed declaration leaves the previous batch intact. Local IDs belong to a source and a surface, so a panel and dashboard section may use the same ID. Use `{surface, id}` for an unambiguous semantic update or removal if your source shares that ID across surfaces. Disable removes the batch. Restarting a child within the same activation preserves live data. A card action may name an editor action or use a contribution-level `:action_handler` as in `Minga.Extension.Panel`.
+  Panel and dashboard footer actions also accept `:native_input` as documented by `Minga.Extension.Panel`.
+
   ## Examples
 
       agent_ui id: "status", surface: :panel, payload: %Minga.RenderModel.UI.ExtensionPanel.Panel{...}

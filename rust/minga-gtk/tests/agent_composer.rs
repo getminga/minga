@@ -1520,8 +1520,7 @@ fn child() {
     let restored = std::cell::Cell::new(false);
     assert_eq!(
         minga_gtk::surface::panels::route_panel_key_press_with_extras(
-            None,
-            None,
+            [None, None, None],
             &badge_controls,
             || restored.set(true),
             gdk::Key::F6,
@@ -1540,8 +1539,7 @@ fn child() {
     );
     assert_eq!(
         minga_gtk::surface::panels::route_panel_key_press_with_extras(
-            None,
-            None,
+            [None, None, None],
             &badge_controls,
             || restored.set(true),
             gdk::Key::Return,
@@ -1553,8 +1551,7 @@ fn child() {
     );
     assert_eq!(
         minga_gtk::surface::panels::route_panel_key_press_with_extras(
-            None,
-            None,
+            [None, None, None],
             &badge_controls,
             || restored.set(true),
             gdk::Key::space,
@@ -1580,8 +1577,7 @@ fn child() {
     settle(&integ_win);
     assert_eq!(
         minga_gtk::surface::panels::route_panel_key_press_with_extras(
-            None,
-            None,
+            [None, None, None],
             &badge_controls,
             || {
                 restored.set(true);

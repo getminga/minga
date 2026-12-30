@@ -36,12 +36,14 @@ extension MingaChromeSnapshot {
         let actions: [MingaPopoverAction] = (0..<raw.action_count).compactMap { index in
             var act = CMingaMacosCore.MingaPopoverAction()
             guard minga_chrome_snapshot_popover_card_action(handle, surfaceID, cardID, index, &act) else { return nil }
+            let actionIDBytes = UnsafeBufferPointer(start: act.action_id.ptr, count: act.action_id.len)
             return MingaPopoverAction(
-                actionID: MingaText.string(act.action_id),
+                actionID: String(validating: actionIDBytes, as: UTF8.self) ?? "",
                 label: MingaText.display(act.label),
                 key: MingaText.display(act.key),
                 accessibilityLabel: MingaText.display(act.accessibility_label),
-                tone: act.tone
+                tone: act.tone,
+                payload: MingaPopoverAction.Payload(act)
             )
         }
         let blocks: [MingaPopoverBlock] = (0..<raw.block_count).compactMap { blockIndex in
@@ -106,11 +108,26 @@ public struct MingaPopoverCard: Sendable, Equatable {
 
 /// One footer or header action on a popover card.
 public struct MingaPopoverAction: Sendable, Equatable {
+    /// The captured input of a declared footer action, including an empty payload.
+    public struct Payload: Sendable, Equatable {
+        public let rowID: UInt64
+        public let auxID: UInt64
+        public let bytes: Data
+
+        fileprivate init?(_ raw: CMingaMacosCore.MingaPopoverAction) {
+            guard raw.has_payload else { return nil }
+            rowID = raw.payload_row_id
+            auxID = raw.payload_aux_id
+            bytes = Data(UnsafeBufferPointer(start: raw.payload.ptr, count: raw.payload.len))
+        }
+    }
+
     public let actionID: String
     public let label: String
     public let key: String
     public let accessibilityLabel: String
     public let tone: UInt8
+    public let payload: Payload?
 }
 
 /// One content block inside a popover card body.

@@ -4,6 +4,7 @@ defmodule Minga.Extension.LifecycleContractTest do
   alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.ArtifactGenerationState
+  alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CallbackRegistry
   alias Minga.Extension.CodeLease
   alias Minga.Extension.DeferredBatchCompleteEvent
@@ -11,12 +12,18 @@ defmodule Minga.Extension.LifecycleContractTest do
   alias Minga.Extension.Instance.Worker
   alias Minga.Extension.InstanceRegistry
   alias Minga.Extension.Lazy
+  alias Minga.Extension.Panel
+  alias Minga.Extension.Publication
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.RuntimeSupervisor
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap.Active, as: KeymapActive
   alias Minga.Test.Call
+  alias Minga.Test.EditorCase
   alias Minga.Test.HandledObserver
+  alias MingaEditor.Editing
+  alias MingaEditor.Extension.PanelOffers
+  alias MingaEditor.RenderPipeline.TestHelpers
 
   defmodule Runtime do
     use Minga.Extension
@@ -66,6 +73,13 @@ defmodule Minga.Extension.LifecycleContractTest do
       if is_pid(test_pid), do: send(test_pid, {:runtime_child_started, elem(result, 1)})
       result
     end
+
+    @spec publish_test_panel(atom(), String.t()) :: :ok | {:error, term()}
+    def publish_test_panel(name, title), do: Panel.set(name, "status", %{title: title})
+
+    @spec failed_panel_action(MingaEditor.State.t(), String.t(), map()) :: MingaEditor.State.t()
+    def failed_panel_action(state, "run", _context),
+      do: MingaEditor.Editing.set_active_register(state, "f")
   end
 
   defmodule RuntimeTwo do
@@ -118,12 +132,30 @@ defmodule Minga.Extension.LifecycleContractTest do
 
     @impl true
     def name, do: :blocked_then_starts
+
+    command(:start_ready_panel, "Run after the child starts",
+      execute: {__MODULE__, :run_panel_command}
+    )
+
     @impl true
     def description, do: "Blocks its first child start MFA"
     @impl true
     def version, do: "1.0.0"
     @impl true
-    def init(_config), do: {:ok, %{}}
+    def init(config) do
+      if name = Keyword.get(config, :panel_owner_name) do
+        :ok =
+          Panel.set(name, "status", %{
+            title: "Starting",
+            actions: [%{id: "run", label: "Run", editor_action: :start_ready_panel}]
+          })
+      end
+
+      {:ok, %{}}
+    end
+
+    @spec run_panel_command(MingaEditor.State.t()) :: MingaEditor.State.t()
+    def run_panel_command(state), do: MingaEditor.Editing.set_active_register(state, "p")
 
     @impl true
     def child_spec(config) do
@@ -142,7 +174,10 @@ defmodule Minga.Extension.LifecycleContractTest do
       case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
         0 ->
           send(test_pid, {:blocked_child_start_mfa, self()})
-          receive do: (:never -> {:error, :unexpected_release})
+
+          receive do
+            :release_first_child_start -> Runtime.start_runtime(test_pid)
+          end
 
         _attempt ->
           send(test_pid, {:retry_child_start_mfa, self()})
@@ -1332,6 +1367,60 @@ defmodule Minga.Extension.LifecycleContractTest do
     end
   end
 
+  test "child replacement preserves panel publications; disable retires their exact activation",
+       ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    name = unique_name(:panel_lifecycle)
+    source = {:extension, name}
+    entry = register_module(ctx, name, runtime_test_pid: self())
+    opts = Keyword.put(ctx.opts, :publication_owner, host)
+
+    assert {:ok, first} = start_extension(ctx, name, entry, opts)
+    assert_receive {:runtime_child_started, ^first}
+
+    assert {:ok, :ok} =
+             CallbackInvoker.invoke(
+               source,
+               Runtime,
+               :publish_test_panel,
+               [name, "Published"],
+               :test,
+               ctx.code_lease
+             )
+
+    assert {_, [slot]} = Publication.visible_panels(host)
+    authority = instance(ctx, name)
+    assert {:running, %{monitor: ref}} = Instance.phase(authority)
+
+    Process.exit(first, :kill)
+    assert_receive {:runtime_child_started, second}
+    assert first != second
+    assert {:ok, ^second} = Instance.start(authority)
+
+    send(instance_pid(ctx, name), {:DOWN, ref, :process, first, :killed})
+    assert {:running, %{pid: ^second}} = Instance.phase(authority)
+    assert {_, [^slot]} = Publication.visible_panels(host)
+
+    assert :ok = stop_extension(ctx, name, opts)
+    assert {_, []} = Publication.visible_panels(host)
+    assert {:ok, third} = start_extension(ctx, name, entry, opts)
+    assert_receive {:runtime_child_started, ^third}
+
+    assert {:ok, :ok} =
+             CallbackInvoker.invoke(
+               source,
+               Runtime,
+               :publish_test_panel,
+               [name, "Replacement"],
+               :test,
+               ctx.code_lease
+             )
+
+    assert :ok = Publication.retire(slot.origin)
+    assert {_, [%{value: %{panel: %{title: "Replacement"}}}]} = Publication.visible_panels(host)
+    assert :ok = stop_extension(ctx, name, opts)
+  end
+
   test "Instance and RuntimeSupervisor crashes resume a blocked stop without leaks", ctx do
     for crash_target <- [:instance, :runtime_supervisor] do
       name = unique_name(crash_target)
@@ -1441,7 +1530,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert CallbackRegistry.callbacks_for_source(:buffer_saved, source, ctx.callback_registry) ==
              []
 
-    assert CodeLease.source_status(source, server: ctx.code_lease) == :unknown
+    assert {:error, _} =
+             CodeLease.activation(source, CrashContributionRuntime, server: ctx.code_lease)
+
     assert CodeLease.active_leases(source: source, server: ctx.code_lease) == []
     assert {:load_error, %{reason: :killed}} = Instance.phase(authority)
 
@@ -1494,6 +1585,100 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert {:ok, _command} = CommandRegistry.lookup(ctx.commands, :crash_contribution_command)
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == {:ok, replacement}
     assert :ok = stop_extension(ctx, name, ctx.opts)
+  end
+
+  test "a real blocked child start turns its disabled panel command into a fresh offer", ctx do
+    name = unique_name(:panel_command_startup)
+
+    endpoint =
+      EditorCase.start_editor("Starting", command_registry: ctx.commands, rendering: :disabled)
+
+    host = EditorCase.editor_state(endpoint).extension_surfaces.panel_publication
+    attempts = start_supervised!({Agent, fn -> 0 end})
+
+    entry =
+      register_module(
+        ctx,
+        name,
+        [attempts: attempts, runtime_test_pid: self(), panel_owner_name: name],
+        BlockedThenStarts
+      )
+
+    opts = Keyword.put(ctx.opts, :publication_owner, host)
+    start = Task.async(fn -> start_extension(ctx, name, entry, opts) end)
+    assert_receive {:blocked_child_start_mfa, child_start}
+
+    state = editor_with_action(endpoint, "")
+    assert [%{actions: [%{action_id: ""}]} = disabled] = PanelOffers.cards(state)
+
+    send(child_start, :release_first_child_start)
+    assert {:ok, _runtime} = Task.await(start, wait_timeout())
+
+    ready = editor_with_action(endpoint, "run")
+    assert [%{actions: [%{action_id: "run"}]} = available] = PanelOffers.cards(ready)
+    assert available.offer != disabled.offer
+    ready = PanelOffers.frame_applied(ready, PanelOffers.frame_binding(ready))
+    assert PanelOffers.dispatch(ready, {:simple, disabled.offer, "run", 0}) == ready
+
+    assert ready
+           |> PanelOffers.dispatch({:simple, available.offer, "run", 0})
+           |> Editing.active_register() == "p"
+
+    assert :ok = stop_extension(ctx, name, opts)
+  end
+
+  test "failed start rollback cannot activate a panel published by init", ctx do
+    name = unique_name(:failed_start_panel)
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+
+    init = fn ->
+      :ok =
+        Panel.set(name, "status", %{
+          title: "Preparing",
+          actions: [%{id: "run", label: "Run"}],
+          action_handler: {Runtime, :failed_panel_action}
+        })
+
+      {:error, :start_failed}
+    end
+
+    entry = register_module(ctx, name, init_gate: {self(), init})
+
+    opts =
+      ctx.opts
+      |> Keyword.put(:publication_owner, host)
+      |> Keyword.put(:callbacks, %{editor_effects: fn _ -> {:error, :rollback_failed} end})
+
+    start = Task.async(fn -> start_extension(ctx, name, entry, opts) end)
+    assert_receive {:init_entered, worker}
+    send(worker, :continue_init)
+
+    assert {:error, {:cleanup_failed, "init failed: :start_failed", _failure}} =
+             Task.await(start, wait_timeout())
+
+    assert :preparing = CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+    state = panel_state(ctx, host)
+    [panel] = PanelOffers.cards(state)
+    state = PanelOffers.frame_applied(state, PanelOffers.frame_binding(state))
+    assert PanelOffers.dispatch(state, {:simple, panel.offer, "run", 0}) == state
+  end
+
+  @spec editor_with_action(map(), String.t()) :: MingaEditor.State.t()
+  defp editor_with_action(endpoint, id) do
+    HandledObserver.await(endpoint.editor, fn state ->
+      case PanelOffers.cards(state) do
+        [%{actions: [%{action_id: ^id}]}] -> state
+        _ -> nil
+      end
+    end)
+  end
+
+  @spec panel_state(map(), Publication.t()) :: MingaEditor.State.t()
+  defp panel_state(ctx, host) do
+    state = TestHelpers.base_state(panel_publication: host)
+
+    %{state | interaction: %{state.interaction | command_registry: ctx.commands}}
+    |> PanelOffers.capture()
   end
 
   test "blocked child start MFA replaces the wedged runtime branch within the authority deadline",

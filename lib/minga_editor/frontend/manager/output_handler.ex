@@ -30,18 +30,21 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
   A frame batch sent while the frontend cannot receive it, before its `ready` handshake or after the transport disconnected, returns `{:refused, :not_ready}`: it is discarded, never retained, and will never be acknowledged. `:unwritable` is reserved for output the transport could not take now, which is retained or coalesced under output pressure, and for non-frame commands without a port.
   """
-  @spec admit_commands(State.t(), [binary()]) :: output_result()
-  def admit_commands(%{port: nil} = state, commands) do
+  @spec admit_commands(State.t(), [binary()], MingaEditor.Extension.PanelOffers.frame_binding()) ::
+          output_result()
+  def admit_commands(state, commands, panel_binding \\ nil)
+
+  def admit_commands(%{port: nil} = state, commands, _panel_binding) do
     case PendingFrame.from_commands(commands) do
       {:ok, _frame} -> {{:refused, :not_ready}, state}
       {:error, _reason} -> {:unwritable, state}
     end
   end
 
-  def admit_commands(state, commands) do
+  def admit_commands(state, commands, panel_binding) do
     log_frame_transaction_violation(commands)
 
-    case PendingFrame.from_commands(commands) do
+    case PendingFrame.from_commands(commands, panel_binding) do
       {:ok, _frame} when not state.ready -> {{:refused, :not_ready}, state}
       {:ok, frame} -> admit_frame(state, frame)
       {:error, _reason} -> admit_control(state, commands)
@@ -94,8 +97,17 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
           non_neg_integer()
         ) :: State.t()
   def frame_applied(state, event, generation, frame_seq) do
-    case OutputPressure.acknowledge(state.output_pressure, generation, frame_seq) do
+    previous = state.output_pressure
+
+    case OutputPressure.acknowledge(previous, generation, frame_seq) do
       {:accepted, output_pressure} ->
+        if output_pressure.displayed_panel_version != previous.displayed_panel_version do
+          broadcast(
+            state.subscribers,
+            {:extension_panel_frame_applied, previous.in_flight.panel_binding}
+          )
+        end
+
         broadcast(state.subscribers, {:minga_input, event})
 
         state

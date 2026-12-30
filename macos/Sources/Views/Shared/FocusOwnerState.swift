@@ -28,6 +28,7 @@ public final class FocusOwnerState {
 public enum NativePanelFocusKind: Equatable, Sendable {
     case sidebar
     case editTimeline
+    case extensionPanel(cardID: UInt64)
     case agentChat
     case agentWorkingFolder
 }

@@ -1471,6 +1471,20 @@ defmodule MingaEditor.State do
     end
   end
 
+  @doc "Installs the Editor's matching offers and presentation for a captured panel revision."
+  @spec install_panel_offers(t(), MingaEditor.Extension.PanelOffers.t()) :: t()
+  def install_panel_offers(%__MODULE__{extension_surfaces: surfaces} = state, offers) do
+    %{state | extension_surfaces: %{surfaces | panel_offers: offers}}
+  end
+
+  @doc "Installs the panel action bindings from an acknowledged frontend frame."
+  @spec install_displayed_panel_offers(t(), %{
+          pos_integer() => MingaEditor.Extension.PanelOffers.target()
+        }) :: t()
+  def install_displayed_panel_offers(%__MODULE__{extension_surfaces: surfaces} = state, offers) do
+    %{state | extension_surfaces: %{surfaces | displayed_panel_offers: offers}}
+  end
+
   @doc "Advances the semantic render revision and installs it through the Render owner."
   @spec submit_render_intent(t()) :: {t(), pos_integer()}
   def submit_render_intent(%__MODULE__{} = state) do

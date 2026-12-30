@@ -792,6 +792,18 @@ defmodule MingaEditor.Commands do
   # Unknown / unimplemented commands are silently ignored.
   def execute(state, _cmd), do: state
 
+  @doc "Runs the exact registration offered by a panel, without resolving replacements by name."
+  @spec execute_offered(state(), atom(), registered_command()) :: state() | {state(), action()}
+  def execute_offered(state, name, {_command, registration} = offered) do
+    if Command.Registry.current_registration?(
+         state.interaction.command_registry,
+         name,
+         registration
+       ),
+       do: execute_checked(state, name, offered),
+       else: state
+  end
+
   @doc "Executes a command with an explicit leaving mode state when a transition already cleaned `mode_state`."
   @spec execute(state(), Mode.command(), Mode.state() | nil) :: state() | {state(), action()}
   def execute(state, cmd, nil), do: execute(state, cmd)

@@ -469,6 +469,7 @@ defmodule Minga.Test.Storyboard.Render do
     :quickfix_drawer,
     :install_output_drawer,
     :extensions_drawer,
+    :extension_panel,
     :output_drawer,
     :minibuffer,
     :agent_chat,
@@ -486,6 +487,7 @@ defmodule Minga.Test.Storyboard.Render do
     :quickfix_drawer,
     :install_output_drawer,
     :extensions_drawer,
+    :extension_panel,
     :switcher_drawer,
     :output_drawer,
     :minibuffer,
@@ -573,6 +575,18 @@ defmodule Minga.Test.Storyboard.Render do
   # A conversation that fills the window has a composer as wide as the window, so it measures its own fit.
   defp macos_chrome_key(:agent_chat, %Model{ui: %{split_separators: %{verticals: []}}}),
     do: "agent_chat:whole"
+
+  defp macos_chrome_key(:extension_panel, %Model{ui: %{popover_cards: cards}}) do
+    extents =
+      cards
+      |> Enum.filter(
+        &(&1.surface_id == :extension_panel and &1.placement in [:dock_bottom, :dock_right])
+      )
+      |> Enum.map(&"#{&1.placement}-#{&1.extent_kind}-#{&1.extent_value}")
+      |> Enum.sort()
+
+    Enum.join(["extension_panel" | extents], ":")
+  end
 
   defp macos_chrome_key(surface, _model), do: Atom.to_string(surface)
 

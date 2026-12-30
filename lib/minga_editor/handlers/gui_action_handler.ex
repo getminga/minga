@@ -33,7 +33,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.FileWatcher
   alias Minga.LSP.SyncServer, as: LspSyncServer
 
-  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
+  alias MingaEditor.Extension.PanelOffers
   alias MingaEditor.Agent.UIState
   alias MingaEditor.CompletionHandling
   alias MingaEditor.GuiSearchWorkflow
@@ -568,15 +568,14 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:surface_action, 130, _offer, _action_id, _row_id}), do: state
 
-  defp dispatch_action(state, {:surface_action, 131, offer, action_id, row_id}) do
-    case find_extension_panel_by_offer(state, offer) do
-      nil ->
-        state
+  defp dispatch_action(state, {:surface_action, 131, offer, action_id, row_id}),
+    do: PanelOffers.dispatch(state, {:simple, offer, action_id, row_id})
 
-      ext_name ->
-        route_panel_action_to_extension(state, ext_name, action_id, %{row_id: row_id})
-    end
-  end
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 131, offer, action_id, row_id, aux_id, payload}
+       ),
+       do: PanelOffers.dispatch(state, {:payload, offer, action_id, row_id, aux_id, payload})
 
   defp dispatch_action(state, {:surface_action, 192, 1, "composer_remove_image", id}),
     do: Commands.Launchpad.remove_composer_image(state, id)
@@ -1921,23 +1920,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp find_float_popup_window_meta(_state), do: nil
 
-  @spec find_extension_panel_by_offer(state(), pos_integer()) :: String.t() | nil
-  defp find_extension_panel_by_offer(state, offer) do
-    surfaces = MingaEditor.State.ExtensionSurfaces.of(state)
-
-    MingaEditor.RenderModel.UI.ExtensionPanelBuilder.build(
-      surfaces.extension_panel_registry,
-      surfaces.agent_semantic_ui_registry
-    )
-    |> Map.fetch!(:panels)
-    |> Enum.find_value(fn panel ->
-      card_id =
-        Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
-
-      if panel.visible? and card_id == offer, do: panel.extension
-    end)
-  end
-
   @spec dismiss_float_popup(state()) :: state()
   defp dismiss_float_popup(state) do
     case SidebarWorkflow.observatory(state) do
@@ -1990,52 +1972,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp task_review_modeline_command("task_review_next"), do: :task_review_next
   defp task_review_modeline_command("diagnostics_list"), do: :diagnostics_list
   defp task_review_modeline_command(_unknown), do: nil
-
-  @spec route_panel_action_to_extension(state(), String.t(), atom() | String.t(), map()) ::
-          state()
-  defp route_panel_action_to_extension(state, ext_name, action_name, context) do
-    case SemanticUIRegistry.dispatch_panel_action(state, ext_name, action_name, context) do
-      {:ok, state} -> state
-      :error -> route_legacy_panel_action_to_extension(state, ext_name, action_name, context)
-    end
-  end
-
-  @spec route_legacy_panel_action_to_extension(state(), String.t(), atom() | String.t(), map()) ::
-          state()
-  defp route_legacy_panel_action_to_extension(state, ext_name, action_name, context) do
-    ext_atom = String.to_existing_atom(ext_name)
-    action_atom = legacy_panel_action_name(action_name)
-
-    case Minga.Extension.Registry.get(Minga.Extension.Registry, ext_atom) do
-      {:ok, %{pid: pid}} when is_pid(pid) ->
-        send(pid, {:panel_action, action_atom, context})
-        state
-
-      _ ->
-        extension_panel_action_unavailable(state, ext_name, action_name)
-    end
-  rescue
-    ArgumentError -> extension_panel_action_unavailable(state, ext_name, action_name)
-  end
-
-  @spec legacy_panel_action_name(atom() | String.t()) :: atom()
-  defp legacy_panel_action_name(action_name) when is_atom(action_name), do: action_name
-
-  defp legacy_panel_action_name(action_name) when is_binary(action_name),
-    do: String.to_existing_atom(action_name)
-
-  @spec extension_panel_action_unavailable(state(), String.t(), atom() | String.t()) :: state()
-  defp extension_panel_action_unavailable(state, ext_name, action_name) do
-    Minga.Log.warning(
-      :editor,
-      "Extension panel action ignored: #{ext_name}/#{action_name} unavailable"
-    )
-
-    NoticeWorkflow.publish(
-      state,
-      "Extension panel action unavailable"
-    )
-  end
 
   @output_unit_actions %{
     "close" => :close,

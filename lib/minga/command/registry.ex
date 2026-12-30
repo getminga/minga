@@ -41,6 +41,14 @@ defmodule Minga.Command.Registry do
 
   @typedoc "Identifies one insertion, even when the same command is registered again."
   @type registration_id :: reference()
+  @typep registration_row ::
+           {atom(), contribution_source(), Command.t(), registration_id(), visibility(),
+            boolean()}
+
+  @typedoc "The exact command registrations an already published config panel may still use."
+  @opaque panel_commands :: :none | {pid(), reference()}
+
+  @typep state :: {atom(), {pid(), reference(), [registration_row()]} | nil}
 
   @typedoc "Command registration failure reason."
   @type register_error ::
@@ -172,8 +180,18 @@ defmodule Minga.Command.Registry do
   @doc "Looks up the command and the identity of that exact registration in one read."
   @spec lookup_registered(server(), atom()) :: {:ok, Command.t(), registration_id()} | :error
   def lookup_registered(server, name) when is_atom(name) do
+    case lookup_owned(server, name) do
+      {:ok, _source, command, id} -> {:ok, command, id}
+      :error -> :error
+    end
+  end
+
+  @doc "Reads an exact registration together with its contribution source."
+  @spec lookup_owned(server(), atom()) ::
+          {:ok, contribution_source(), Command.t(), registration_id()} | :error
+  def lookup_owned(server, name) when is_atom(name) do
     case :ets.lookup(ets_table_name(server), name) do
-      [{^name, _source, command, id, _visibility, _approved}] -> {:ok, command, id}
+      [{^name, source, command, id, _visibility, _approved}] -> {:ok, source, command, id}
       [] -> :error
     end
   rescue
@@ -294,43 +312,113 @@ defmodule Minga.Command.Registry do
     GenServer.call(server, :reset)
   end
 
+  @doc "Binds declared config panel actions to their current built-in or config command registrations."
+  @spec bind_panel_commands(server(), MapSet.t(atom())) :: %{atom() => registration_id()}
+  def bind_panel_commands(server, names) do
+    for name <- names,
+        {:ok, source, _command, id} <- [lookup_owned(server, name)],
+        source in [:builtin, :config],
+        into: %{},
+        do: {name, id}
+  end
+
+  @doc "Captures the exact command registrations that an accepted config panel batch can use."
+  @spec snapshot_panel_commands(server(), %{atom() => registration_id()}) :: panel_commands()
+  def snapshot_panel_commands(server, bindings) do
+    if map_size(bindings) == 0,
+      do: :none,
+      else: GenServer.call(server, {:snapshot_panel_commands, bindings})
+  end
+
+  @doc "Settles the captured registrations after a config reload. Rejection restores them."
+  @spec finish_panel_commands(panel_commands(), {:restore, String.t() | nil} | :discard) :: :ok
+  def finish_panel_commands(:none, _result), do: :ok
+
+  def finish_panel_commands({owner, token}, result) do
+    GenServer.call(owner, {:finish_panel_commands, token, result})
+  catch
+    :exit, {reason, {GenServer, :call, _}}
+    when reason in [:noproc, :normal, :shutdown, :killed] ->
+      :ok
+  end
+
   # ── GenServer callbacks ──────────────────────────────────────────────────
 
   @impl true
-  @spec init(atom()) :: {:ok, atom(), {:continue, :populate}}
+  @spec init(atom()) :: {:ok, state(), {:continue, :populate}}
   def init(name) do
     table = ets_table_name(name)
     :ets.new(table, [:named_table, :set, :protected, read_concurrency: true])
-    {:ok, table, {:continue, :populate}}
+    {:ok, {table, nil}, {:continue, :populate}}
   end
 
   @impl true
-  def handle_continue(:populate, table) do
+  def handle_continue(:populate, {table, _snapshot} = state) do
     :ets.insert(table, [{@ready_key, true} | builtin_rows()])
-    {:noreply, table}
+    {:noreply, state}
   end
 
   @impl true
-  def handle_call({:register_commands, source, commands, visibility}, _from, table) do
+  def handle_call(
+        {:register_commands, source, commands, visibility},
+        _from,
+        {table, _snapshot} = state
+      ) do
     reply = insert_commands(table, source, commands, visibility)
-    {:reply, reply, table}
+    {:reply, reply, state}
   end
 
   @impl true
-  def handle_call({:unregister, name}, _from, table) do
+  def handle_call({:unregister, name}, _from, {table, _snapshot} = state) do
     :ets.delete(table, name)
-    {:reply, :ok, table}
+    {:reply, :ok, state}
   end
 
-  def handle_call({:unregister_source, source}, _from, table) do
+  def handle_call({:unregister_source, source}, _from, {table, _snapshot} = state) do
     :ets.select_delete(table, [
       {{:_, :"$1", :_, :_, :_, :_}, [{:"=:=", :"$1", {:const, source}}], [true]}
     ])
 
-    {:reply, :ok, table}
+    {:reply, :ok, state}
   end
 
-  def handle_call(:reset, _from, table) do
+  def handle_call({:snapshot_panel_commands, bindings}, {caller, _tag}, {table, _snapshot}) do
+    rows =
+      for {name, id} <- bindings,
+          {^name, source, _, ^id, _, _} = row <- :ets.lookup(table, name),
+          source in [:builtin, :config],
+          do: row
+
+    token = make_ref()
+    {:reply, {self(), token}, {table, {caller, token, rows}}}
+  end
+
+  def handle_call(
+        {:finish_panel_commands, token, {:restore, project_root}},
+        {caller, _tag},
+        {table, {caller, token, rows}}
+      ) do
+    matching =
+      Enum.filter(rows, fn {name, source, _, _, visibility, _} ->
+        panel_command_admitted?(visibility, project_root) and
+          restorable_panel_slot?(table, name, source, visibility)
+      end)
+
+    :ets.insert(table, matching)
+    {:reply, :ok, {table, nil}}
+  end
+
+  def handle_call(
+        {:finish_panel_commands, token, :discard},
+        {caller, _tag},
+        {table, {caller, token, _rows}}
+      ),
+      do: {:reply, :ok, {table, nil}}
+
+  def handle_call({:finish_panel_commands, _token, _result}, _from, state),
+    do: {:reply, :ok, state}
+
+  def handle_call(:reset, _from, {table, _snapshot} = state) do
     rows = builtin_rows()
 
     builtin_names =
@@ -344,10 +432,23 @@ defmodule Minga.Command.Registry do
        [true]}
     ])
 
-    {:reply, :ok, table}
+    {:reply, :ok, state}
   end
 
   # ── Private helpers ──────────────────────────────────────────────────────
+
+  @spec panel_command_admitted?(visibility(), String.t() | nil) :: boolean()
+  defp panel_command_admitted?({:project, root}, root) when is_binary(root), do: true
+  defp panel_command_admitted?(visibility, _root), do: visibility in [:builtin, :user]
+
+  @spec restorable_panel_slot?(atom(), atom(), contribution_source(), visibility()) :: boolean()
+  defp restorable_panel_slot?(table, name, source, visibility) do
+    case :ets.lookup(table, name) do
+      [] -> true
+      [{^name, ^source, _, _, ^visibility, _}] -> true
+      _ -> false
+    end
+  end
 
   @spec ets_table_name(server()) :: atom()
   defp ets_table_name(name) when is_atom(name), do: :"#{name}_ets"
@@ -359,7 +460,7 @@ defmodule Minga.Command.Registry do
     end
   end
 
-  @spec builtin_rows() :: [{atom(), :builtin, Command.t(), registration_id(), :builtin, true}]
+  @spec builtin_rows() :: [registration_row()]
   defp builtin_rows do
     commands = Enum.flat_map(@command_modules, & &1.__commands__())
 
@@ -388,8 +489,7 @@ defmodule Minga.Command.Registry do
     end
   end
 
-  @spec registration_row(contribution_source(), Command.t(), visibility()) ::
-          {atom(), contribution_source(), Command.t(), registration_id(), visibility(), boolean()}
+  @spec registration_row(contribution_source(), Command.t(), visibility()) :: registration_row()
   defp registration_row(:builtin, command, _visibility),
     do: {command.name, :builtin, command, make_ref(), :builtin, true}
 
@@ -416,11 +516,18 @@ defmodule Minga.Command.Registry do
           :ok | {:error, register_error()}
   defp validate_no_foreign_duplicates(table, source, commands) do
     Enum.reduce_while(commands, :ok, fn %Command{name: name}, :ok ->
-      case :ets.lookup_element(table, name, 2, nil) do
+      case conflicting_source(table, name, source) do
         nil -> {:cont, :ok}
-        ^source -> {:cont, :ok}
         existing_source -> {:halt, {:error, {:duplicate_name, name, existing_source, source}}}
       end
     end)
+  end
+
+  @spec conflicting_source(atom(), atom(), contribution_source()) :: contribution_source() | nil
+  defp conflicting_source(table, name, source) do
+    case :ets.lookup_element(table, name, 2, nil) do
+      ^source -> nil
+      existing_source -> existing_source
+    end
   end
 end

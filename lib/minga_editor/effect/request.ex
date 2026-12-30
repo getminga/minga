@@ -19,6 +19,7 @@ defmodule MingaEditor.Effect.Request do
     :handler,
     :effect,
     :source,
+    :source_activation,
     :timeout_ms,
     :peer,
     :destination,
@@ -33,6 +34,8 @@ defmodule MingaEditor.Effect.Request do
   @typedoc "Stable identity for the mutated or calculated resource."
   @type resource :: term()
 
+  @type source_activation :: {pid(), reference()}
+
   @type t :: %__MODULE__{
           id: id(),
           operation_id: Operation.id() | nil,
@@ -41,6 +44,7 @@ defmodule MingaEditor.Effect.Request do
           handler: module(),
           effect: struct(),
           source: ContributionCleanup.contribution_source() | nil,
+          source_activation: source_activation() | nil,
           timeout_ms: pos_integer() | nil,
           peer: node() | nil,
           destination: Minga.Distribution.ConnectionManager.destination() | nil,
@@ -53,6 +57,7 @@ defmodule MingaEditor.Effect.Request do
   @type option ::
           {:operation_id, Operation.id()}
           | {:source, ContributionCleanup.contribution_source() | nil}
+          | {:source_activation, source_activation() | nil}
           | {:timeout_ms, pos_integer()}
           | {:activity, atom()}
 
@@ -61,46 +66,23 @@ defmodule MingaEditor.Effect.Request do
   def new(effect, resource, policy, opts \\ [])
 
   def new(%module{} = effect, resource, %Policy{} = policy, opts) when is_list(opts) do
-    build(
-      module,
-      effect,
-      resource,
-      policy,
-      Keyword.get(opts, :operation_id),
-      Keyword.get(opts, :source),
-      Keyword.get(opts, :timeout_ms),
-      Keyword.get(opts, :activity)
-    )
-  end
-
-  def new(%module{} = effect, resource, %Policy{} = policy, operation_id)
-      when is_integer(operation_id) and operation_id > 0 do
-    build(module, effect, resource, policy, operation_id, nil, nil, nil)
-  end
-
-  @spec build(
-          module(),
-          struct(),
-          resource(),
-          Policy.t(),
-          Operation.id() | nil,
-          ContributionCleanup.contribution_source() | nil,
-          pos_integer() | nil,
-          atom() | nil
-        ) :: t()
-  defp build(module, effect, resource, policy, operation_id, source, timeout_ms, activity) do
     %__MODULE__{
       id: make_ref(),
-      operation_id: operation_id,
+      operation_id: Keyword.get(opts, :operation_id),
       resource: resource,
       policy: policy,
       handler: module,
       effect: effect,
-      source: source,
-      timeout_ms: validate_timeout(timeout_ms),
-      activity: validate_activity(activity)
+      source: Keyword.get(opts, :source),
+      source_activation: Keyword.get(opts, :source_activation),
+      timeout_ms: validate_timeout(Keyword.get(opts, :timeout_ms)),
+      activity: validate_activity(Keyword.get(opts, :activity))
     }
   end
+
+  def new(%_{} = effect, resource, %Policy{} = policy, operation_id)
+      when is_integer(operation_id) and operation_id > 0,
+      do: new(effect, resource, policy, operation_id: operation_id)
 
   @spec validate_timeout(pos_integer() | nil) :: pos_integer() | nil
   defp validate_timeout(nil), do: nil

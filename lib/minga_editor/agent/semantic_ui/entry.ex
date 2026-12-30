@@ -6,20 +6,19 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
   """
 
   alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.PublicationValidation
   alias Minga.RenderModel.UI.Action
   alias Minga.RenderModel.UI.AgentChat
+  alias Minga.RenderModel.UI.AgentChat.{ApprovalView, ToolCallView, Usage}
   alias Minga.RenderModel.UI.ExtensionPanel
   alias Minga.RenderModel.UI.ExtensionPanel.Content
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.KeyValue
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Progress
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Separator
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.StyledRun
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.StyledText
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Table
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Tree
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.TreeNode
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Unknown
+
+  @u8 0xFF
+  @u16 0xFFFF
+  @u32 0xFFFF_FFFF
+  @u64 0xFFFF_FFFF_FFFF_FFFF
+  @preview_kinds [:diff, :command, :target, :args]
+  @approval_shape struct(ApprovalView)
 
   @typedoc "Source that owns the contribution."
   @type source :: ContributionCleanup.contribution_source()
@@ -37,7 +36,8 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
           target: term(),
           priority: integer(),
           payload: payload(),
-          actions: [Action.t()]
+          actions: [Action.t()],
+          action_handler: tuple() | nil
         }
 
   @enforce_keys [:source, :id, :surface, :payload]
@@ -47,19 +47,24 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
             target: :default,
             priority: 100,
             payload: nil,
-            actions: []
+            actions: [],
+            action_handler: nil
 
   @doc "Builds an entry owned by `source`."
   @spec new(source(), t() | map() | keyword()) :: {:ok, t()} | {:error, term()}
-  def new(source, %__MODULE__{source: source} = entry), do: validate(entry)
-  def new(source, %__MODULE__{} = entry), do: validate(%{entry | source: source})
+  def new(source, %{__struct__: __MODULE__, source: _source} = entry),
+    do: validate(%{entry | source: source})
+
+  def new(_source, %{__struct__: __MODULE__} = entry), do: {:error, {:invalid, :entry, entry}}
 
   def new(source, attrs) when is_map(attrs) do
     with {:ok, id} <- required_string(attrs, :id),
          {:ok, surface} <- surface(Map.get(attrs, :surface)),
          {:ok, payload} <- payload(surface, Map.get(attrs, :payload)),
-         {:ok, actions} <- actions(Map.get(attrs, :actions, [])),
-         {:ok, priority} <- priority(Map.get(attrs, :priority, 100)) do
+         {:ok, actions} <- PublicationValidation.actions(Map.get(attrs, :actions, [])),
+         {:ok, priority} <- priority(Map.get(attrs, :priority, 100)),
+         handler = Map.get(attrs, :action_handler),
+         :ok <- PublicationValidation.recipients(actions, handler, action_surface(surface)) do
       {:ok,
        %__MODULE__{
          source: source,
@@ -68,7 +73,8 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
          target: Map.get(attrs, :target, :default),
          priority: priority,
          payload: payload,
-         actions: actions
+         actions: actions,
+         action_handler: handler
        }}
     end
   end
@@ -89,8 +95,16 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
           {:ok, t()} | {:error, term()}
   def publish(%__MODULE__{} = entry, new_payload, actions \\ nil) do
     with {:ok, payload} <- payload(entry.surface, new_payload),
-         {:ok, new_actions} <- publish_actions(actions, entry.actions) do
-      {:ok, %{entry | payload: payload, actions: new_actions}}
+         {:ok, new_actions} <- publish_actions(actions, entry.actions),
+         updated = %{entry | payload: payload, actions: new_actions},
+         :ok <- PublicationValidation.data(updated),
+         :ok <-
+           PublicationValidation.recipients(
+             new_actions,
+             entry.action_handler,
+             action_surface(entry.surface)
+           ) do
+      {:ok, updated}
     end
   end
 
@@ -99,24 +113,34 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
          %__MODULE__{
            id: id,
            surface: surface,
+           target: _target,
            payload: payload,
            actions: actions,
-           priority: priority
+           priority: priority,
+           action_handler: handler
          } = entry
        ) do
     with {:ok, _id} <- required_binary_value(id, :id),
          {:ok, surface} <- surface(surface),
          {:ok, _payload} <- payload(surface, payload),
-         {:ok, _actions} <- actions(actions),
-         {:ok, _priority} <- priority(priority) do
-      {:ok, entry}
+         {:ok, normalized} <- PublicationValidation.actions(actions),
+         {:ok, _priority} <- priority(priority),
+         :ok <-
+           PublicationValidation.recipients(
+             normalized,
+             handler,
+             action_surface(surface)
+           ) do
+      {:ok, %{entry | actions: normalized}}
     end
   end
+
+  defp validate(entry), do: {:error, {:invalid, :entry, entry}}
 
   @spec publish_actions([Action.t()] | nil, [Action.t()]) ::
           {:ok, [Action.t()]} | {:error, term()}
   defp publish_actions(nil, existing), do: {:ok, existing}
-  defp publish_actions(actions, _existing), do: actions(actions)
+  defp publish_actions(actions, _existing), do: PublicationValidation.actions(actions)
 
   @spec required_string(map(), atom()) :: {:ok, String.t()} | {:error, term()}
   # This boundary validates its own entry type and error vocabulary.
@@ -124,8 +148,9 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
   defp required_string(attrs, key), do: required_binary_value(Map.get(attrs, key), key)
 
   @spec required_binary_value(term(), atom()) :: {:ok, String.t()} | {:error, term()}
-  defp required_binary_value(value, _key) when is_binary(value) and value != "", do: {:ok, value}
-  defp required_binary_value(_value, key), do: {:error, {:invalid, key}}
+  defp required_binary_value(value, key) do
+    if PublicationValidation.id?(value), do: {:ok, value}, else: {:error, {:invalid, key}}
+  end
 
   @spec surface(term()) :: {:ok, surface()} | {:error, term()}
   defp surface(surface)
@@ -138,162 +163,226 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
   defp priority(value) when is_integer(value), do: {:ok, value}
   defp priority(_value), do: {:error, {:invalid, :priority}}
 
-  @spec actions(term()) :: {:ok, [Action.t()]} | {:error, term()}
-  defp actions(actions) when is_list(actions), do: normalize_actions(actions, [])
-  defp actions(_actions), do: {:error, {:invalid, :actions}}
+  @spec action_surface(surface()) :: :panel | :transcript_enrichment
+  defp action_surface(:transcript_enrichment), do: :transcript_enrichment
+  defp action_surface(_), do: :panel
 
-  @spec normalize_actions([term()], [Action.t()]) :: {:ok, [Action.t()]} | {:error, term()}
-  defp normalize_actions([], acc), do: {:ok, Enum.reverse(acc)}
-
-  defp normalize_actions([action | rest], acc) do
-    case Action.new(action) do
-      {:ok, normalized} -> normalize_actions(rest, [normalized | acc])
-      {:error, reason} -> {:error, reason}
+  @spec payload(surface(), term()) :: {:ok, payload()} | {:error, term()}
+  defp payload(:panel, %ExtensionPanel.Panel{} = panel) do
+    case PublicationValidation.panel(panel) do
+      :ok -> {:ok, panel}
+      {:error, _} -> {:error, {:invalid_payload, :panel}}
     end
   end
 
-  @spec payload(surface(), term()) :: {:ok, payload()} | {:error, term()}
-  defp payload(:panel, %ExtensionPanel.Panel{} = panel), do: panel(panel)
-
   defp payload(:dashboard_section, blocks) do
-    if content_blocks_valid?(blocks),
-      do: {:ok, blocks},
-      else: {:error, {:invalid_payload, :dashboard_section}}
+    case PublicationValidation.content(blocks) do
+      :ok -> {:ok, blocks}
+      {:error, _} -> {:error, {:invalid_payload, :dashboard_section}}
+    end
   end
 
   defp payload(:transcript_enrichment, body), do: transcript_body(body)
   defp payload(surface, _payload), do: {:error, {:invalid_payload, surface}}
 
-  @spec panel(ExtensionPanel.Panel.t()) :: {:ok, ExtensionPanel.Panel.t()} | {:error, term()}
-  defp panel(%ExtensionPanel.Panel{} = panel) do
-    if is_binary(panel.extension) and is_binary(panel.panel_id) and
-         is_binary(panel.title) and panel.position in [:bottom, :right, :float] and
-         valid_panel_size?(panel.size) and is_boolean(panel.visible?) and
-         content_blocks_valid?(panel.content) do
-      {:ok, panel}
-    else
-      {:error, {:invalid_payload, :panel}}
-    end
-  end
-
-  @spec content_blocks_valid?(term()) :: boolean()
-  defp content_blocks_valid?(blocks),
-    do: is_list(blocks) and Enum.all?(blocks, &content_block_valid?/1)
-
-  @spec valid_panel_size?(term()) :: boolean()
-  defp valid_panel_size?({:percent, value}) when is_integer(value),
-    do: value >= 1 and value <= 100
-
-  defp valid_panel_size?({:lines, value}) when is_integer(value), do: value > 0
-  defp valid_panel_size?(_size), do: false
-
-  @spec content_block_valid?(term()) :: boolean()
-  defp content_block_valid?(%Text{text: text}), do: is_binary(text)
-
-  defp content_block_valid?(%StyledText{runs: runs}),
-    do: is_list(runs) and Enum.all?(runs, &styled_run_valid?/1)
-
-  defp content_block_valid?(%Table{columns: columns, rows: rows, selected: selected}) do
-    string_list?(columns) and is_list(rows) and Enum.all?(rows, &string_list?/1) and
-      (is_nil(selected) or (is_integer(selected) and selected >= 0))
-  end
-
-  defp content_block_valid?(%KeyValue{pairs: pairs}) do
-    is_list(pairs) and Enum.all?(pairs, &string_pair?/1)
-  end
-
-  defp content_block_valid?(%Separator{}), do: true
-
-  defp content_block_valid?(%Progress{label: label, percent: percent}),
-    do: is_binary(label) and is_number(percent)
-
-  defp content_block_valid?(%Tree{nodes: nodes}),
-    do: is_list(nodes) and Enum.all?(nodes, &tree_node_valid?/1)
-
-  defp content_block_valid?(%Unknown{}), do: true
-  defp content_block_valid?(_block), do: false
-
-  @spec styled_run_valid?(term()) :: boolean()
-  defp styled_run_valid?(%StyledRun{text: text, fg: fg, attrs: attrs}) do
-    is_binary(text) and is_integer(fg) and fg >= 0 and is_map(attrs) and
-      Enum.all?(attrs, fn
-        {key, value} when key in [:bold?, :italic?] -> is_boolean(value)
-        _other -> false
-      end)
-  end
-
-  defp styled_run_valid?(_run), do: false
-
-  @spec tree_node_valid?(term()) :: boolean()
-  defp tree_node_valid?(%TreeNode{label: label, expanded?: expanded?, children: children}) do
-    is_binary(label) and is_boolean(expanded?) and is_list(children) and
-      Enum.all?(children, &tree_node_valid?/1)
-  end
-
-  defp tree_node_valid?(_node), do: false
-
-  @spec string_list?(term()) :: boolean()
-  defp string_list?(values), do: is_list(values) and Enum.all?(values, &is_binary/1)
-
-  @spec string_pair?(term()) :: boolean()
-  defp string_pair?({key, value}), do: is_binary(key) and is_binary(value)
-  defp string_pair?(_pair), do: false
-
   @spec transcript_body(term()) :: {:ok, AgentChat.message_body()} | {:error, term()}
-  defp transcript_body({:user, text} = body) when is_binary(text), do: {:ok, body}
-  defp transcript_body({:user, text, _attachments} = body) when is_binary(text), do: {:ok, body}
+  defp transcript_body(body) do
+    if valid_transcript_body?(body),
+      do: {:ok, body},
+      else: {:error, {:invalid_payload, :transcript_enrichment}}
+  end
 
-  defp transcript_body({:user, text, _attachments, :sent_now} = body) when is_binary(text),
-    do: {:ok, body}
+  @spec valid_transcript_body?(term()) :: boolean()
+  defp valid_transcript_body?({kind, text}) when kind in [:user, :assistant],
+    do: PublicationValidation.text?(text, @u32)
 
-  defp transcript_body({:assistant, text} = body) when is_binary(text), do: {:ok, body}
-  defp transcript_body({:styled_assistant, lines} = body), do: styled_transcript_body(body, lines)
+  defp valid_transcript_body?({:user, text, attachments}) do
+    PublicationValidation.text?(text, @u32) and
+      bounded_all?(attachments, @u8, &attachment?(&1, text))
+  end
 
-  defp transcript_body({:thinking, text, collapsed?, duration_ms} = body)
-       when is_binary(text) and is_boolean(collapsed?) and
-              (is_nil(duration_ms) or (is_integer(duration_ms) and duration_ms >= 0)),
-       do: {:ok, body}
+  defp valid_transcript_body?({:user, text, attachments, :sent_now}),
+    do: valid_transcript_body?({:user, text, attachments})
 
-  defp transcript_body({:tool_call, %AgentChat.ToolCallView{}} = body), do: {:ok, body}
+  defp valid_transcript_body?({:styled_assistant, lines}), do: styled_lines?(lines)
 
-  defp transcript_body({:styled_tool_call, %AgentChat.ToolCallView{}, lines} = body),
-    do: styled_transcript_body(body, lines)
+  defp valid_transcript_body?({:thinking, text, collapsed?, duration}),
+    do: PublicationValidation.text?(text, @u32) and is_boolean(collapsed?) and duration?(duration)
 
-  defp transcript_body({:approval_tool_call, %AgentChat.ApprovalView{}} = body), do: {:ok, body}
+  defp valid_transcript_body?({:tool_call, %ToolCallView{} = tool}), do: tool?(tool)
 
-  defp transcript_body({:system, text, level} = body) when is_binary(text) and is_atom(level),
-    do: {:ok, body}
+  defp valid_transcript_body?({:styled_tool_call, %ToolCallView{} = tool, lines}),
+    do: tool?(tool) and styled_lines?(lines)
 
-  defp transcript_body({:usage, %AgentChat.Usage{}} = body), do: {:ok, body}
-  defp transcript_body(_body), do: {:error, {:invalid_payload, :transcript_enrichment}}
+  defp valid_transcript_body?({:approval_tool_call, %ApprovalView{} = approval}),
+    do: approval?(approval)
 
-  @spec styled_transcript_body(AgentChat.message_body(), term()) ::
-          {:ok, AgentChat.message_body()} | {:error, term()}
-  defp styled_transcript_body(body, lines) when is_list(lines) do
-    if Enum.all?(lines, &styled_line?/1) do
-      {:ok, body}
-    else
-      {:error, {:invalid_payload, :transcript_enrichment}}
+  defp valid_transcript_body?({:system, text, level}),
+    do: PublicationValidation.text?(text, @u32) and is_atom(level)
+
+  defp valid_transcript_body?(
+         {:usage,
+          %Usage{input: input, output: output, cache_read: read, cache_write: written, cost: cost}}
+       ) do
+    Enum.all?([input, output, read, written], &uint?(&1, @u32)) and
+      (is_nil(cost) or (is_number(cost) and cost >= 0 and cost < (@u32 + 0.5) / 1_000_000))
+  end
+
+  defp valid_transcript_body?(_body), do: false
+
+  @spec attachment?(term(), String.t()) :: boolean()
+  defp attachment?(%{label: label, media_type: media_type} = attachment, text) do
+    start = Map.get(attachment, :start_byte, 0)
+    finish = Map.get(attachment, :end_byte, 0)
+    size_kb = Map.get(attachment, :size_kb, 0)
+
+    text_boundary?(text, start) and text_boundary?(text, finish) and start <= finish and
+      uint?(size_kb, @u32) and uint?(Map.get(attachment, :byte_size, size_kb * 1024), @u32) and
+      Enum.all?(
+        [
+          label,
+          media_type,
+          Map.get(attachment, :filename, "image"),
+          Map.get(attachment, :sha256, "")
+        ],
+        &PublicationValidation.text?/1
+      ) and is_boolean(Map.get(attachment, :available?, true))
+  end
+
+  defp attachment?(_attachment, _text), do: false
+
+  @spec text_boundary?(String.t(), term()) :: boolean()
+  defp text_boundary?(text, offset) do
+    size = byte_size(text)
+    uint?(offset, size) and (offset == size or :binary.at(text, offset) not in 128..191)
+  end
+
+  @spec tool?(ToolCallView.t()) :: boolean()
+  defp tool?(tool) do
+    PublicationValidation.complete?(tool, %ToolCallView{}) and
+      tool_status?(tool) and diff_counts?(tool.diff_counts) and
+      Enum.all?(
+        [tool.name, tool.step, tool.summary, tool.stop_key || ""],
+        &PublicationValidation.text?/1
+      ) and
+      PublicationValidation.text?(tool.result, @u32) and
+      preview?(tool.preview_kind, tool.preview_lines) and tool_links?(tool)
+  end
+
+  @spec tool_status?(ToolCallView.t()) :: boolean()
+  defp tool_status?(tool) do
+    tool.status in [:waiting, :running, :complete, :error, :denied, :cancelled, :approval_expired] and
+      tool.state in [:waiting, :working, :done, :failed, :stopped] and
+      tool.auto_approved_scope in [nil, :session, :turn] and is_boolean(tool.is_error) and
+      is_boolean(tool.collapsed) and duration?(tool.duration_ms) and
+      (is_nil(tool.started_at_unix_ms) or uint?(tool.started_at_unix_ms, @u64))
+  end
+
+  @spec tool_links?(ToolCallView.t()) :: boolean()
+  defp tool_links?(tool) do
+    case {tool.retained_output_offer, tool.source_link, tool.folder_recovery} do
+      {retained, nil, nil} ->
+        is_nil(retained) or offer?(retained)
+
+      {retained, {offer, label}, nil} ->
+        offer?(offer) and PublicationValidation.id?(label) and
+          (is_nil(retained) or offer?(retained))
+
+      {nil, nil, {offer, label, hint}} ->
+        offer?(offer) and PublicationValidation.text?(label) and PublicationValidation.text?(hint)
+
+      _ ->
+        false
     end
   end
 
-  defp styled_transcript_body(_body, _lines),
-    do: {:error, {:invalid_payload, :transcript_enrichment}}
+  @spec approval?(ApprovalView.t()) :: boolean()
+  defp approval?(approval) do
+    PublicationValidation.complete?(approval, @approval_shape) and
+      Enum.all?(
+        [
+          approval.name,
+          approval.summary || "",
+          approval.tool_call_id,
+          approval.session_id,
+          approval.request_id,
+          approval.rule_text,
+          approval.filename || ""
+        ],
+        &PublicationValidation.text?/1
+      ) and diff_counts?(approval.diff_counts) and
+      preview?(approval.preview_kind, approval.preview_lines) and
+      text_lines?(approval.access_lines) and
+      bounded_all?(approval.actions, @u8, &approval_action?/1) and
+      key_hint?(approval.key_hint)
+  end
+
+  @spec approval_action?(term()) :: boolean()
+  defp approval_action?(%{key: key, label: label, decision: decision}) do
+    decision in [
+      :approve,
+      :approve_session,
+      :approve_turn,
+      :approve_rule_session,
+      :approve_rule_project,
+      :reject
+    ] and
+      PublicationValidation.text?(key, @u8) and PublicationValidation.text?(label)
+  end
+
+  defp approval_action?(_action), do: false
+
+  @spec key_hint?(term()) :: boolean()
+  defp key_hint?(nil), do: true
+
+  defp key_hint?({keys, action}),
+    do: PublicationValidation.text?(keys) and PublicationValidation.text?(action)
+
+  defp key_hint?(_hint), do: false
+
+  @spec diff_counts?(term()) :: boolean()
+  defp diff_counts?(nil), do: true
+  defp diff_counts?({added, removed}), do: uint?(added, @u32) and uint?(removed, @u32)
+  defp diff_counts?(_counts), do: false
+
+  @spec offer?(term()) :: boolean()
+  defp offer?(<<_::128>> = offer), do: offer != <<0::128>>
+  defp offer?(_offer), do: false
+
+  @spec preview?(term(), term()) :: boolean()
+  defp preview?(kind, lines), do: kind in @preview_kinds and text_lines?(lines)
+
+  @spec text_lines?(term()) :: boolean()
+  defp text_lines?(lines), do: bounded_all?(lines, @u16, &PublicationValidation.text?/1)
+
+  @spec styled_lines?(term()) :: boolean()
+  defp styled_lines?(lines), do: bounded_all?(lines, @u16, &styled_line?/1)
 
   @spec styled_line?(term()) :: boolean()
-  defp styled_line?(line) when is_list(line), do: Enum.all?(line, &styled_run?/1)
-  defp styled_line?(_line), do: false
+  defp styled_line?(line), do: bounded_all?(line, @u16, &styled_run?/1)
 
   @spec styled_run?(term()) :: boolean()
-  defp styled_run?({text, fg, bg, flags})
-       when is_binary(text) and is_integer(fg) and fg >= 0 and is_integer(bg) and bg >= 0 and
-              is_integer(flags) and flags >= 0,
-       do: true
+  defp styled_run?({text, fg, bg, flags}) do
+    PublicationValidation.text?(text) and uint?(fg, 0xFF_FFFF) and uint?(bg, 0xFF_FFFF) and
+      uint?(flags, @u8)
+  end
 
-  defp styled_run?({text, fg, bg, flags, url})
-       when is_binary(text) and is_integer(fg) and fg >= 0 and is_integer(bg) and bg >= 0 and
-              is_integer(flags) and flags >= 0 and is_binary(url),
-       do: true
+  defp styled_run?({text, fg, bg, flags, url}),
+    do: styled_run?({text, fg, bg, flags}) and PublicationValidation.text?(url)
 
   defp styled_run?(_run), do: false
+
+  @spec bounded_all?(term(), non_neg_integer(), (term() -> boolean())) :: boolean()
+  defp bounded_all?([], _remaining, _valid?), do: true
+
+  defp bounded_all?([item | rest], remaining, valid?) when remaining > 0,
+    do: valid?.(item) and bounded_all?(rest, remaining - 1, valid?)
+
+  defp bounded_all?(_term, _remaining, _valid?), do: false
+
+  @spec duration?(term()) :: boolean()
+  defp duration?(value), do: is_nil(value) or uint?(value, @u32)
+
+  @spec uint?(term(), non_neg_integer()) :: boolean()
+  defp uint?(value, limit), do: is_integer(value) and value >= 0 and value <= limit
 end
