@@ -1,5 +1,5 @@
 defmodule MingaAgent.Tools.GitSigningSandboxTest do
-  # Starts real Git, ssh-keygen and sandbox processes, and swaps the global Git backend to the real one.
+  # Starts real Git, ssh-keygen and sandbox processes and changes shared sandbox options.
   use ExUnit.Case, async: false
 
   alias Minga.Test.SandboxProbe
@@ -15,8 +15,6 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
   end
 
   setup do
-    Minga.Test.RealGit.use!()
-
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()
     root = Minga.Test.TempDir.create!()
     File.mkdir_p!(Path.join(home, ".ssh"))
@@ -56,7 +54,12 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
       home: home,
       root: root,
       key: key,
-      opts: [sandbox_backend: SandboxProbe.backend(), home: home, xdg_config_home: nil]
+      opts: [
+        git_backend: Minga.Git.System,
+        sandbox_backend: SandboxProbe.backend(),
+        home: home,
+        xdg_config_home: nil
+      ]
     }
   end
 

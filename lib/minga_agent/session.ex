@@ -43,6 +43,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Hooks.Dispatcher, as: HookDispatcher
   alias MingaAgent.Hooks.PreBranchSwitchPayload
   alias MingaAgent.Hooks.PreCompactPayload
+  alias MingaAgent.Hooks.Registry, as: HookRegistry
   alias MingaAgent.Hooks.SessionEndPayload
   alias MingaAgent.Hooks.SessionStartPayload
   alias MingaAgent.Hooks.NotificationPayload
@@ -314,6 +315,7 @@ defmodule MingaAgent.Session do
           background_subagent: boolean(),
           hooks_enabled?: boolean(),
           session_start_hook_enabled?: boolean(),
+          hook_registry: GenServer.server(),
           hook_task_supervisor: GenServer.server(),
           compaction: compaction_run() | nil,
           compaction_skip_revision: non_neg_integer() | nil,
@@ -375,6 +377,8 @@ defmodule MingaAgent.Session do
   Starts a new agent session.
 
   `:subscribers` is a list of `{pid, subscribe_opts}` attached inside `init/1`, before provider start is queued, so no subscriber waits behind provider start or SessionStart hooks. With `:start_token`, each initial subscriber first receives `{:agent_event, session, {:session_start_attached, token}}`, which orders the start acknowledgement ahead of every other event from this session.
+
+  `:options_server` and `:hook_registry` select the owners of configured and contributed hooks for this session and its Native provider.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -2587,6 +2591,14 @@ defmodule MingaAgent.Session do
     session_id = Keyword.get(opts, :session_id, generate_session_id())
     :ok = CancellationGate.register_task_session(session_id)
     options_server = Keyword.get(opts, :options_server, Options)
+    hook_registry = Keyword.get(opts, :hook_registry, HookRegistry)
+    hook_owners = [options_server: options_server, hook_registry: hook_registry]
+
+    provider_opts =
+      if resolved_provider_resolution.module == MingaAgent.Providers.Native,
+        do: Keyword.merge(provider_opts, hook_owners),
+        else: provider_opts
+
     raw_model_name = session_model_name(opts, provider_opts, resolved_provider_resolution.module)
 
     initial_reasoning =
@@ -2657,7 +2669,11 @@ defmodule MingaAgent.Session do
           raw_model_name: raw_model_name,
           session_id: session_id,
           timestamp: timestamp,
-          provider_registry: provider_registry
+          provider_registry: provider_registry,
+          options_server: options_server,
+          hook_registry: hook_registry,
+          native_provider_opts:
+            initial_native_provider_opts(provider_module, provider_opts, opts, hook_owners)
         })
 
       {:error, reason} ->
@@ -2681,7 +2697,10 @@ defmodule MingaAgent.Session do
          raw_model_name: raw_model_name,
          session_id: session_id,
          timestamp: timestamp,
-         provider_registry: provider_registry
+         provider_registry: provider_registry,
+         options_server: options_server,
+         hook_registry: hook_registry,
+         native_provider_opts: native_provider_opts
        }) do
     provider =
       ProviderLifecycle.new(
@@ -2722,7 +2741,7 @@ defmodule MingaAgent.Session do
       event_log_failure: nil,
       provider: provider,
       provider_registry: provider_registry,
-      native_provider_opts: initial_native_provider_opts(provider_module, provider_opts, opts),
+      native_provider_opts: native_provider_opts,
       prefix_preview_timeout: 5_000,
       # A synchronous prompt can refuse while a slow count keeps running for the next attempt.
       prefix_count_wait: Keyword.get(opts, :prefix_count_wait, 3_000),
@@ -2764,7 +2783,7 @@ defmodule MingaAgent.Session do
         permitted?: provider_help_in_tool_set?(provider_opts)
       },
       tool_authority: %{
-        options: Keyword.get(opts, :options_server, Options),
+        options: options_server,
         registry: Keyword.get(provider_opts, :tool_registry, ToolRegistry),
         read_only?: Keyword.get(provider_opts, :read_only?, false),
         revision: make_ref(),
@@ -2789,6 +2808,7 @@ defmodule MingaAgent.Session do
       hooks_enabled?: Keyword.get(opts, :hooks_enabled?, true),
       session_start_hook_enabled?:
         Keyword.get(opts, :session_start_hook_enabled?, Keyword.get(opts, :hooks_enabled?, true)),
+      hook_registry: hook_registry,
       hook_task_supervisor: Keyword.get(opts, :hook_task_supervisor, Minga.Eval.TaskSupervisor),
       compaction: nil,
       compaction_skip_revision: nil,
@@ -7149,12 +7169,9 @@ defmodule MingaAgent.Session do
   @spec branch_switch_hooks(state()) :: [MingaAgent.Hooks.Hook.t()]
   defp branch_switch_hooks(%{hooks_enabled?: false}), do: []
 
-  defp branch_switch_hooks(_state),
-    do:
-      Enum.filter(
-        AgentConfig.agent_hooks(),
-        &MingaAgent.Hooks.Hook.matches?(&1, :pre_branch_switch)
-      )
+  defp branch_switch_hooks(state) do
+    Enum.filter(lifecycle_hooks(state), &MingaAgent.Hooks.Hook.matches?(&1, :pre_branch_switch))
+  end
 
   # The model messages of the branch being left: those after the longest prefix the current
   # history shares with the target's, without any provider compaction's opaque payload.
@@ -14657,12 +14674,17 @@ defmodule MingaAgent.Session do
 
   defp external_model_name(_intent, fallback), do: fallback
 
-  @spec initial_native_provider_opts(module(), keyword(), keyword()) :: keyword()
-  defp initial_native_provider_opts(MingaAgent.Providers.Native, provider_opts, _opts),
-    do: provider_opts
+  @spec initial_native_provider_opts(module(), keyword(), keyword(), keyword()) :: keyword()
+  defp initial_native_provider_opts(
+         MingaAgent.Providers.Native,
+         provider_opts,
+         _opts,
+         _hook_owners
+       ),
+       do: provider_opts
 
-  defp initial_native_provider_opts(_provider_module, _provider_opts, opts),
-    do: Keyword.get(opts, :provider_opts, [])
+  defp initial_native_provider_opts(_provider_module, _provider_opts, opts, hook_owners),
+    do: Keyword.merge(Keyword.get(opts, :provider_opts, []), hook_owners)
 
   @spec handle_external_provider_unloaded(state()) :: state()
   defp handle_external_provider_unloaded(state) do
@@ -16643,7 +16665,7 @@ defmodule MingaAgent.Session do
          thinking_level,
          preserved_selection
        ) do
-    config = Keyword.get_lazy(provider_opts, :config, &AgentConfig.resolve/0)
+    config = native_agent_config(provider_opts)
 
     resolver_opts =
       [
@@ -16833,10 +16855,18 @@ defmodule MingaAgent.Session do
     base_opts
     |> Keyword.get(:model_resolver_opts, [])
     |> Keyword.merge(extra)
-    |> Keyword.put_new_lazy(:config, fn ->
-      Keyword.get_lazy(base_opts, :config, &AgentConfig.resolve/0)
-    end)
+    |> Keyword.put_new_lazy(:config, fn -> native_agent_config(base_opts) end)
     |> Keyword.put_new_lazy(:credential_snapshot, state.credentials_snapshot_fn)
+  end
+
+  @spec native_agent_config(keyword()) :: AgentConfig.t()
+  defp native_agent_config(opts) do
+    Keyword.get_lazy(opts, :config, fn ->
+      AgentConfig.resolve(
+        Keyword.fetch!(opts, :options_server),
+        Keyword.fetch!(opts, :hook_registry)
+      )
+    end)
   end
 
   @spec blocked_effect_state?(state()) :: boolean()
@@ -21723,6 +21753,11 @@ defmodule MingaAgent.Session do
 
   # ── Hook dispatching ──────────────────────────────────────────────────────
 
+  @spec lifecycle_hooks(state()) :: [MingaAgent.Hooks.Hook.t()]
+  defp lifecycle_hooks(state) do
+    AgentConfig.agent_hooks(state.tool_authority.options, state.hook_registry)
+  end
+
   @spec dispatch_session_start(state()) :: :ok
   defp dispatch_session_start(%{hooks_enabled?: false}), do: :ok
   defp dispatch_session_start(%{session_start_hook_enabled?: false}), do: :ok
@@ -21760,6 +21795,7 @@ defmodule MingaAgent.Session do
   defp start_session_hook(state, payload) do
     session = self()
     options = state.tool_authority.options
+    hook_registry = state.hook_registry
 
     Task.Supervisor.start_child(state.hook_task_supervisor, fn ->
       ref = Process.monitor(session)
@@ -21767,7 +21803,7 @@ defmodule MingaAgent.Session do
       receive do
         :run_session_start_hook ->
           Process.demonitor(ref, [:flush])
-          run_session_start_hooks(payload, options)
+          run_session_start_hooks(payload, options, hook_registry)
 
         {:DOWN, ^ref, :process, ^session, _reason} ->
           :ok
@@ -21775,12 +21811,12 @@ defmodule MingaAgent.Session do
     end)
   end
 
-  @spec run_session_start_hooks(map(), Options.server()) :: :ok
-  defp run_session_start_hooks(payload, options) do
+  @spec run_session_start_hooks(map(), Options.server(), GenServer.server()) :: :ok
+  defp run_session_start_hooks(payload, options, hook_registry) do
     Minga.Telemetry.span([:minga, :agent, :session_start_hooks], %{}, fn ->
       hooks =
         Minga.Telemetry.span([:minga, :agent, :session_start_hook_config], %{}, fn ->
-          AgentConfig.agent_hooks(options)
+          AgentConfig.agent_hooks(options, hook_registry)
         end)
 
       HookDispatcher.session_start(hooks, payload)
@@ -21804,7 +21840,7 @@ defmodule MingaAgent.Session do
       SessionEndPayload.new(state.session_id, reason, TurnExecution.status(state.turn_execution))
 
     HookDispatcher.session_end(
-      AgentConfig.agent_hooks(),
+      lifecycle_hooks(state),
       SessionEndPayload.to_map(payload)
     )
   rescue
@@ -21820,7 +21856,7 @@ defmodule MingaAgent.Session do
   defp dispatch_stop(state) do
     last_message = extract_last_assistant_text(Transcript.messages(state.transcript))
     payload = StopPayload.new(state.session_id, :end_turn, last_message)
-    HookDispatcher.stop(AgentConfig.agent_hooks(), StopPayload.to_map(payload))
+    HookDispatcher.stop(lifecycle_hooks(state), StopPayload.to_map(payload))
     state
   rescue
     e ->
@@ -22084,7 +22120,7 @@ defmodule MingaAgent.Session do
     with {:ok, preparation} <- prepare_compaction(messages, compaction_settings(state)),
          {:ok, admit} <- compaction_summarizer(state) do
       server = server_compaction(state, focus)
-      hooks = if state.hooks_enabled?, do: AgentConfig.agent_hooks(), else: []
+      hooks = if state.hooks_enabled?, do: lifecycle_hooks(state), else: []
 
       payload =
         messages
@@ -22899,7 +22935,7 @@ defmodule MingaAgent.Session do
 
   defp dispatch_compact_failed(state, trigger, message) do
     payload = CompactFailedPayload.new(state.session_id, Atom.to_string(trigger), message)
-    HookDispatcher.compact_failed(AgentConfig.agent_hooks(), CompactFailedPayload.to_map(payload))
+    HookDispatcher.compact_failed(lifecycle_hooks(state), CompactFailedPayload.to_map(payload))
   rescue
     e -> Minga.Log.warning(:agent, "CompactFailed hook dispatch failed: #{Exception.message(e)}")
   catch
@@ -22914,7 +22950,7 @@ defmodule MingaAgent.Session do
     payload = NotificationPayload.new(state.session_id, trigger, message)
 
     HookDispatcher.notification(
-      AgentConfig.agent_hooks(),
+      lifecycle_hooks(state),
       NotificationPayload.to_map(payload)
     )
   rescue
@@ -22932,7 +22968,7 @@ defmodule MingaAgent.Session do
     payload = UserPromptSubmitPayload.new(state.session_id, content)
 
     HookDispatcher.user_prompt_submit(
-      AgentConfig.agent_hooks(),
+      lifecycle_hooks(state),
       UserPromptSubmitPayload.to_map(payload)
     )
   rescue

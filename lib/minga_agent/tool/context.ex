@@ -8,6 +8,7 @@ defmodule MingaAgent.Tool.Context do
   """
 
   alias Minga.Buffer.EditSource
+  alias Minga.Git
 
   alias MingaAgent.ToolRouter
   alias MingaAgent.ProjectView.PathResolver
@@ -21,6 +22,7 @@ defmodule MingaAgent.Tool.Context do
   @typedoc "Opaque-ish runtime context passed to source-owned tool builders."
   @type t :: %__MODULE__{
           project_root: String.t(),
+          git_backend: module(),
           working_folder: MingaAgent.WorkingFolder.t() | nil,
           router_context: RouterContext.t(),
           artifact_store: GenServer.server() | nil,
@@ -35,6 +37,7 @@ defmodule MingaAgent.Tool.Context do
   @enforce_keys [:project_root, :router_context]
   defstruct [
     :project_root,
+    :git_backend,
     :working_folder,
     :router_context,
     :artifact_store,
@@ -58,6 +61,7 @@ defmodule MingaAgent.Tool.Context do
 
     %__MODULE__{
       project_root: project_root,
+      git_backend: Keyword.get_lazy(attrs, :git_backend, &Git.configured_backend/0),
       router_context: router_context,
       artifact_store: Keyword.get(attrs, :artifact_store),
       capture_key: Keyword.get(attrs, :capture_key),

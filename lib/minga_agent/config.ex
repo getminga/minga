@@ -6,18 +6,20 @@ defmodule MingaAgent.Config do
   sensible defaults for internal tunables. No other agent module should
   define `@default_*` constants or call `Config.get(:agent_*)` directly.
 
-  Call `resolve/0` once at session or provider init, then thread the
-  resulting `%Config{}` through state and function arguments.
+  Resolve once at session or provider init, then thread the resulting
+  `%Config{}` through state and function arguments. Use `resolve/2` when
+  the caller has selected its own Options and hook registry.
 
   ## Adding a new setting
 
   1. Add the field to the struct and `@type t`
   2. Add the default value in `defstruct`
   3. If user-configurable, register it in `Minga.Config.Options` and
-     read it in `resolve/0`
+     read it when building the config
   4. If internal-only, the struct default is sufficient
   """
 
+  alias Minga.Config.Options
   alias MingaAgent.Hooks.Hook
   alias MingaAgent.Hooks.Registry, as: HookRegistry
 
@@ -145,34 +147,47 @@ defmodule MingaAgent.Config do
   struct defaults.
   """
   @spec resolve() :: t()
-  def resolve do
+  def resolve, do: build_config(&get/2, HookRegistry)
+
+  @doc "Builds a `%Config{}` using the selected Options and hook registry servers."
+  @spec resolve(Options.server(), GenServer.server()) :: t()
+  def resolve(options_server, hook_registry) do
+    build_config(&get(options_server, &1, &2), hook_registry)
+  end
+
+  @spec build_config((atom(), term() -> term()), GenServer.server()) :: t()
+  defp build_config(read_option, hook_registry) do
+    configured_model = normalize_configured_model(read_option.(:agent_model, nil))
+    model_favorites = read_option.(:agent_model_favorites, [])
+    max_tokens = read_option.(:agent_max_tokens, 16_384)
+
     %__MODULE__{
-      provider: get(:agent_provider, :auto),
-      model: resolve_model(),
-      selection_intent: configured_selection_intent(),
-      model_favorites: get(:agent_model_favorites, []),
-      models: get(:agent_models, []),
-      max_tokens: get(:agent_max_tokens, 16_384),
-      prompt_cache: get(:agent_prompt_cache, true),
-      max_turns: get(:agent_max_turns, 100),
-      max_retries: get(:agent_max_retries, 3),
-      max_cost: get(:agent_max_cost, nil),
-      tool_approval: get(:agent_tool_approval, :none),
-      destructive_tools: get(:agent_destructive_tools, @default_destructive_tools),
-      tool_permissions: get(:agent_tool_permissions, nil),
-      agent_hooks: agent_hooks(),
-      system_prompt: get(:agent_system_prompt, ""),
-      append_system_prompt: get(:agent_append_system_prompt, ""),
-      mcp_servers: get(:agent_mcp_servers, []),
-      approval_timeout_ms: get(:agent_approval_timeout, 300_000),
-      subagent_timeout_ms: get(:agent_subagent_timeout, 300_000),
-      max_file_size: get(:agent_mention_max_file_size, 256 * 1024),
-      notifications: get(:agent_notifications, true),
-      notify_terminal: get(:agent_notify_terminal, :off),
-      panel_split: get(:agent_panel_split, 65),
-      diff_size_threshold: get(:agent_diff_size_threshold, 1_048_576),
-      session_retention_days: get(:agent_session_retention_days, 30),
-      auto_context: get(:agent_auto_context, true)
+      provider: read_option.(:agent_provider, :auto),
+      model: configured_model || available_model(model_favorites, max_tokens),
+      selection_intent: selection_intent(configured_model),
+      model_favorites: model_favorites,
+      models: read_option.(:agent_models, []),
+      max_tokens: max_tokens,
+      prompt_cache: read_option.(:agent_prompt_cache, true),
+      max_turns: read_option.(:agent_max_turns, 100),
+      max_retries: read_option.(:agent_max_retries, 3),
+      max_cost: read_option.(:agent_max_cost, nil),
+      tool_approval: read_option.(:agent_tool_approval, :none),
+      destructive_tools: read_option.(:agent_destructive_tools, @default_destructive_tools),
+      tool_permissions: read_option.(:agent_tool_permissions, nil),
+      agent_hooks: merged_agent_hooks(read_option.(:agent_hooks, []), hook_registry),
+      system_prompt: read_option.(:agent_system_prompt, ""),
+      append_system_prompt: read_option.(:agent_append_system_prompt, ""),
+      mcp_servers: read_option.(:agent_mcp_servers, []),
+      approval_timeout_ms: read_option.(:agent_approval_timeout, 300_000),
+      subagent_timeout_ms: read_option.(:agent_subagent_timeout, 300_000),
+      max_file_size: read_option.(:agent_mention_max_file_size, 256 * 1024),
+      notifications: read_option.(:agent_notifications, true),
+      notify_terminal: read_option.(:agent_notify_terminal, :off),
+      panel_split: read_option.(:agent_panel_split, 65),
+      diff_size_threshold: read_option.(:agent_diff_size_threshold, 1_048_576),
+      session_retention_days: read_option.(:agent_session_retention_days, 30),
+      auto_context: read_option.(:agent_auto_context, true)
     }
   end
 
@@ -209,21 +224,16 @@ defmodule MingaAgent.Config do
 
   @doc "Returns the raw, unresolved model-selection intent stored in user config."
   @spec configured_selection_intent() :: map() | nil
-  def configured_selection_intent do
-    case configured_model() do
-      nil -> nil
-      model -> %{"model" => model}
-    end
-  end
+  def configured_selection_intent, do: selection_intent(configured_model())
 
   @doc "Returns raw model-selection intent from a specific options server."
-  @spec configured_selection_intent(Minga.Config.Options.server()) :: map() | nil
-  def configured_selection_intent(options_server) do
-    case configured_model(options_server) do
-      nil -> nil
-      model -> %{"model" => model}
-    end
-  end
+  @spec configured_selection_intent(Options.server()) :: map() | nil
+  def configured_selection_intent(options_server),
+    do: selection_intent(configured_model(options_server))
+
+  @spec selection_intent(String.t() | nil) :: map() | nil
+  defp selection_intent(nil), do: nil
+  defp selection_intent(model), do: %{"model" => model}
 
   @doc """
   Returns the merged lifecycle hook list without resolving the rest of the config.
@@ -231,21 +241,27 @@ defmodule MingaAgent.Config do
   Hook dispatch runs on every lifecycle event, so it must not pay for model resolution, which walks the model catalog.
   """
   @spec agent_hooks() :: [Hook.t()]
-  def agent_hooks, do: merged_agent_hooks(get(:agent_hooks, []))
+  def agent_hooks, do: merged_agent_hooks(get(:agent_hooks, []), HookRegistry)
 
-  @doc "Returns the merged lifecycle hooks for a Session's configured options server."
-  @spec agent_hooks(Minga.Config.Options.server()) :: [Hook.t()]
-  def agent_hooks(options_server), do: merged_agent_hooks(get(options_server, :agent_hooks, []))
+  @doc "Returns lifecycle hooks from the selected Options and default hook registry."
+  @spec agent_hooks(Options.server()) :: [Hook.t()]
+  def agent_hooks(options_server), do: agent_hooks(options_server, HookRegistry)
+
+  @doc "Returns lifecycle hooks from the selected Options and hook registry servers."
+  @spec agent_hooks(Options.server(), GenServer.server()) :: [Hook.t()]
+  def agent_hooks(options_server, hook_registry) do
+    merged_agent_hooks(get(options_server, :agent_hooks, []), hook_registry)
+  end
 
   @doc "Returns a config with agent hooks disabled."
   @spec without_hooks(t()) :: t()
   def without_hooks(%__MODULE__{} = config), do: %{config | agent_hooks: []}
 
-  @spec merged_agent_hooks(term()) :: [Hook.t()]
-  defp merged_agent_hooks(raw_hooks) do
+  @spec merged_agent_hooks(term(), GenServer.server()) :: [Hook.t()]
+  defp merged_agent_hooks(raw_hooks, hook_registry) do
     raw_hooks
     |> normalize_hooks()
-    |> Kernel.++(HookRegistry.all())
+    |> Kernel.++(HookRegistry.all(hook_registry))
     |> Enum.uniq_by(&hook_key/1)
   end
 
@@ -277,7 +293,8 @@ defmodule MingaAgent.Config do
   """
   @spec resolve_model() :: String.t()
   def resolve_model do
-    configured_model() || first_available_model() || @unconfigured_model
+    configured_model() ||
+      available_model(get(:agent_model_favorites, []), get(:agent_max_tokens, 16_384))
   end
 
   @doc """
@@ -285,30 +302,29 @@ defmodule MingaAgent.Config do
 
   This keeps per-editor tests and embedded editors from depending on the global options server.
   """
-  @spec resolve_model(Minga.Config.Options.server()) :: String.t()
+  @spec resolve_model(Options.server()) :: String.t()
   def resolve_model(options_server) do
-    configured_model(options_server) || first_available_model() || @unconfigured_model
+    configured_model(options_server) ||
+      available_model(
+        get(options_server, :agent_model_favorites, []),
+        get(options_server, :agent_max_tokens, 16_384)
+      )
   end
 
   @doc "Returns the explicitly configured model, or nil when the user has not chosen one."
   @spec configured_model() :: String.t() | nil
-  def configured_model do
-    case get(:agent_model, nil) do
-      model when is_binary(model) and model != "" -> model
-      model when model != nil -> to_string(model)
-      _other -> nil
-    end
-  end
+  def configured_model, do: normalize_configured_model(get(:agent_model, nil))
 
   @doc "Returns the explicitly configured model from a specific options server, or nil when unset."
-  @spec configured_model(Minga.Config.Options.server()) :: String.t() | nil
+  @spec configured_model(Options.server()) :: String.t() | nil
   def configured_model(options_server) do
-    case get(options_server, :agent_model, nil) do
-      model when is_binary(model) and model != "" -> model
-      model when model != nil -> to_string(model)
-      _other -> nil
-    end
+    normalize_configured_model(get(options_server, :agent_model, nil))
   end
+
+  @spec normalize_configured_model(term()) :: String.t() | nil
+  defp normalize_configured_model(nil), do: nil
+  defp normalize_configured_model(model) when is_binary(model), do: model
+  defp normalize_configured_model(model), do: to_string(model)
 
   @doc "Returns the remembered thinking level from a specific options server."
   @spec configured_thinking_level(Minga.Config.Options.server()) :: String.t() | nil
@@ -442,26 +458,21 @@ defmodule MingaAgent.Config do
     end
   end
 
-  @spec first_available_model() :: String.t() | nil
-  defp first_available_model do
-    config = %__MODULE__{
-      model: @unconfigured_model,
-      selection_intent: nil,
-      model_favorites: get(:agent_model_favorites, []),
-      max_tokens: get(:agent_max_tokens, 16_384)
-    }
+  @spec available_model([String.t()], pos_integer()) :: String.t()
+  defp available_model(model_favorites, max_tokens) do
+    config = %__MODULE__{model_favorites: model_favorites, max_tokens: max_tokens}
 
     case MingaAgent.ModelResolver.candidates(config: config, codex_models: {:error, :not_loaded}) do
       [%MingaAgent.ModelCandidate{selection: selection} | _rest] ->
         MingaAgent.ModelSelection.id(selection)
 
       _other ->
-        nil
+        @unconfigured_model
     end
   rescue
-    _ -> nil
+    _ -> @unconfigured_model
   catch
-    :exit, _ -> nil
+    :exit, _ -> @unconfigured_model
   end
 
   # Reads a single option from the Options ETS table, falling back to the

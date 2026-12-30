@@ -1,6 +1,7 @@
 defmodule Minga.Git.Metadata do
   @moduledoc "Resolves the physical file and metadata paths used by Git."
 
+  alias Minga.Git
   alias Minga.Project.Root
 
   @doc "Resolves a worktree's `.git` directory or its `gitdir` pointer file."
@@ -27,11 +28,11 @@ defmodule Minga.Git.Metadata do
 
   @doc "Lists canonical registered checkouts whose metadata belongs to this repository."
   @spec registered_worktrees(String.t(), module()) :: {:ok, String.t(), [String.t()]} | :error
-  def registered_worktrees(root, backend \\ Minga.Git) do
+  def registered_worktrees(root, backend \\ Git.configured_backend()) do
     with {:ok, origin} <- Root.canonical_path(root),
          {:ok, common} <- common_directory(origin),
          :ok <- if(worktree_member?(origin, common), do: :ok, else: :error),
-         paths <- backend.worktrees(root),
+         paths <- Git.worktrees(root, backend),
          :ok <- if(origin in paths, do: :ok, else: :error) do
       verified =
         for path <- paths,
