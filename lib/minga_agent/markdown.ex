@@ -460,11 +460,18 @@ defmodule MingaAgent.Markdown do
   end
 
   # Per GFM Example 202, a table body line does not need a pipe; only a blank line
-  # or a block-level line (fence, indented code, ATX heading, rule, blockquote, list item)
-  # ends the table.
+  # or a block-level line (backtick/tilde fence, indented code, ATX heading, rule,
+  # blockquote, or bullet/ordered list marker) ends the table.
   @spec table_body_row?(String.t(), String.t()) :: boolean()
   defp table_body_row?(_line, ""), do: false
-  defp table_body_row?(line, trimmed), do: block_line_kind(line, trimmed, false) == :paragraph
+
+  defp table_body_row?(line, trimmed) do
+    block_line_kind(line, trimmed, false) == :paragraph and
+      not String.match?(trimmed, ~r/^~{3,}/) and
+      not String.match?(trimmed, ~r/^([-*_])(?:\s*\1){2,}\s*$/) and
+      not String.match?(trimmed, ~r/^[+]\s/) and
+      not String.match?(trimmed, ~r/^\d+\)\s/)
+  end
 
   @spec parse_table_delimiter(String.t()) :: {:ok, [table_alignment()]} | :error
   defp parse_table_delimiter(line) do

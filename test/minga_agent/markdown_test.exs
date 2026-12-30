@@ -991,6 +991,46 @@ defmodule MingaAgent.MarkdownTest do
              ] = Markdown.parse_blocks(String.trim_trailing(text, "\n"))
     end
 
+    test "stops tables before paren-numbered lists, plus bullets, and tilde fences without dropping piped commands" do
+      paren_list = """
+      | Status |
+      | --- |
+      | Ready |
+      1) Run `cat report | sort | uniq`
+      """
+
+      assert [
+               %{kind: :table, header: ["Status"], rows: [["Ready"]]},
+               %{kind: :paragraph, lines: ["1) Run `cat report | sort | uniq`"]}
+             ] = Markdown.parse_blocks(String.trim_trailing(paren_list, "\n"))
+
+      plus_bullet = """
+      | Status |
+      | --- |
+      | Ready |
+      + Run `cat report | sort | uniq`
+      """
+
+      assert [
+               %{kind: :table, header: ["Status"], rows: [["Ready"]]},
+               %{kind: :paragraph, lines: ["+ Run `cat report | sort | uniq`"]}
+             ] = Markdown.parse_blocks(String.trim_trailing(plus_bullet, "\n"))
+
+      tilde_fence = """
+      | Status |
+      | --- |
+      | Ready |
+      ~~~sh
+      cat report | sort | uniq
+      ~~~
+      """
+
+      assert [
+               %{kind: :table, header: ["Status"], rows: [["Ready"]]},
+               %{kind: :paragraph, lines: ["~~~sh", "cat report | sort | uniq", "~~~"]}
+             ] = Markdown.parse_blocks(String.trim_trailing(tilde_fence, "\n"))
+    end
+
     test "caps total table cells at 1024 and preserves readable text when exceeded" do
       header = "| C1 | C2 | C3 | C4 |"
       delim = "| --- | --- | --- | --- |"
