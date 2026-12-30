@@ -1,4 +1,4 @@
-/// Observable which-key state driven by BEAM gui_which_key messages.
+/// Observable which-key state driven by BEAM `gui_which_key_panel` messages.
 
 import SwiftUI
 import MingaProtocol

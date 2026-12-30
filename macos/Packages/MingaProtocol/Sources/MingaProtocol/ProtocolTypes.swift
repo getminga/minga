@@ -1602,7 +1602,7 @@ public enum Wire {
         public init(byte: UInt8) { self = WhichKeyCountTone(rawValue: byte) ?? .muted }
     }
 
-    /// One which-key row from gui_which_key (docs/GUI_PROTOCOL.md). `key` is the formatted key and
+    /// One row from `gui_which_key_panel` (docs/GUI_PROTOCOL.md). `key` is the formatted key and
     /// `codepoint` with `modifiers` the raw key a click presses; `count`, `platformKey`, and `icon`
     /// are final display or semantic values, empty when there is none. `countTone` names the count's colour role.
     public struct WhichKeyEntry: Sendable, Equatable {

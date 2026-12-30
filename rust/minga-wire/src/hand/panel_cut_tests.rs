@@ -1,4 +1,4 @@
-//! Truncated input for the panel and popup decoders (#5509): every golden fixture of these four opcodes is cut at every length, and each cut must come back as a `DecodeError`, never a panic.
+//! Truncated input for the panel and popup decoders: every golden fixture of the listed opcodes is cut at every length, and each cut must come back as a `DecodeError`, never a panic.
 //!
 //! As in `chrome_cut_tests`, two layers are checked. A whole command cut short is refused by `decode_command`, which for a length-prefixed opcode is the framing's doing, so each cut body is also fed straight to the decoder through a cursor that ends at the cut, which is what the decoder would see if the length prefix had been rewritten to match. None of these opcodes has an optional tail, so no cut may decode. `gui_notifications` and `gui_extension_overlay` are generated, so their generated decoders are the ones cut.
 
@@ -23,14 +23,6 @@ fn unit<T>(result: Result<T, ErrorKind>) -> Result<(), ErrorKind> {
     result.map(|_| ())
 }
 
-// #6449 removes this case and the hand decoder after #6454 retires the opcode.
-const LEGACY_WHICH_KEY: Case = Case {
-    message: "gui_which_key",
-    header: 1,
-    custom: true,
-    decode: |c| unit(hand::gui_which_key::decode(c)),
-};
-
 const CASES: &[Case] = &[
     Case {
         message: "gui_minibuffer",
@@ -51,13 +43,6 @@ const CASES: &[Case] = &[
         decode: |c| unit(decode::decode_gui_extension_overlay(c)),
     },
 ];
-
-fn cases() -> impl Iterator<Item = &'static Case> {
-    let legacy = crate::generated::opcodes::BEAM_TO_FRONTEND
-        .contains(&0x72)
-        .then_some(&LEGACY_WHICH_KEY);
-    CASES.iter().chain(legacy)
-}
 
 fn fixtures() -> Vec<(String, String, Vec<u8>)> {
     let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
@@ -84,7 +69,7 @@ fn fixtures() -> Vec<(String, String, Vec<u8>)> {
 fn every_cut_of_every_panel_fixture_is_a_decode_error() {
     let fixtures = fixtures();
     let mut problems = Vec::new();
-    for case in cases() {
+    for case in CASES {
         let mine: Vec<_> = fixtures.iter().filter(|f| f.0 == case.message).collect();
         assert!(!mine.is_empty(), "no fixtures for {}", case.message);
         for (_, name, payload) in mine {
@@ -119,7 +104,7 @@ fn every_cut_of_every_panel_fixture_is_a_decode_error() {
 #[test]
 fn every_panel_fixture_body_decodes_to_its_end_and_splits_as_one_command() {
     let fixtures = fixtures();
-    for case in cases() {
+    for case in CASES {
         for (_, name, payload) in fixtures.iter().filter(|f| f.0 == case.message) {
             let mut cursor = Cursor {
                 bytes: payload,

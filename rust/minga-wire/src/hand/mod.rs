@@ -33,7 +33,6 @@ pub mod gui_status_bar;
 pub mod gui_subagent_peek_transcript;
 pub mod gui_text_presentation;
 pub mod gui_theme;
-pub mod gui_which_key;
 pub mod gui_window_content;
 pub mod gui_window_overlay_delta;
 pub mod gui_window_rows_delta;
