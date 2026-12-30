@@ -4,7 +4,7 @@ defmodule Minga.Test.ProtocolGolden.Messages do
 
   `Minga.Test.ProtocolGolden` covers the payload units the schema generates decoders for. This module covers every message a frontend decodes or encodes by hand:
 
-    * `beam_to_frontend/0`: every `beam_to_frontend` opcode the BEAM sends, whether a frontend decodes it by hand or with a decoder generated from `docs/protocol_schema.toml` (#5508), each in its populated form. The payload is the whole command, opcode and framing included, exactly as the production encoder in `lib/` wrote it, and the expected value is what a decoder must read from it. `gui_cursorline` has none because the BEAM never sends it.
+    * `beam_to_frontend/0`: every `beam_to_frontend` opcode, whether a frontend decodes it by hand or with a decoder generated from `docs/protocol_schema.toml` (#5508), each in its populated form. The payload is the whole command, opcode and framing included, exactly as the production encoder in `lib/` wrote it, and the expected value is what a decoder must read from it.
     * `frontend_to_beam/0`: each `frontend_to_beam` opcode and each `gui_action` kind. The payload is built from the protocol docs, and the production decoder in `lib/` must read the term the fixture states from it, so the bytes are bytes the BEAM accepts. The expected value is what an encoder is given to produce those bytes.
 
   Each fixture describes its bytes with `Minga.Test.ProtocolGolden.Wire`, and building it checks that description against the real bytes, so an expected value that disagrees with the BEAM fails here rather than in a decoder's test. See `Minga.Test.ProtocolGolden.Wire` for the expected-value format.

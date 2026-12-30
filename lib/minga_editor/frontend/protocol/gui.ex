@@ -15,20 +15,19 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   |--------|-----------------|--------------------------------|
   | 0x93   | gui_file_tree   | Semantic file tree state       |
   | 0x94   | gui_file_tree_selection | File tree selection-only update |
-  | 0x72   | gui_which_key   | Which-key popup bindings       |
   | 0x73   | gui_completion  | Completion popup items         |
   | 0x74   | gui_theme       | Theme color slots              |
   | 0x76   | gui_status_bar  | Status bar data                |
   | 0x77   | gui_picker      | Fuzzy picker items + mode prefix |
   | 0x78   | gui_agent_chat  | Agent conversation view        |
   | 0x79   | gui_gutter_sep  | Gutter separator col + color   |
-  | 0x7A   | gui_cursorline  | Cursorline row + bg color      |
   | 0x7B   | gui_gutter      | Structured gutter data         |
   | 0x7D   | gui_picker_preview | Picker preview content      |
   | 0x7F   | gui_minibuffer  | Native minibuffer + candidates|
   | 0x84   | gui_split_separators | Split pane separator lines |
   | 0x85   | gui_git_status       | Git status panel data      |
   | 0x97   | gui_config_state    | Settings panel state       |
+  | 0xB8   | gui_which_key_panel | Which-key panel bindings   |
   | 0xAD   | gui_menu_bar        | Leader menu bar mirror     |
   | 0x9E   | gui_search_state    | Search toolbar state       |
   | 0x9F   | gui_sidebars        | Semantic sidebar metadata  |
@@ -111,20 +110,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @op_gui_extension_runtime Opcodes.gui_extension_runtime()
 
   @gui_action_empty_state_activate Opcodes.gui_action_empty_state_activate()
-  @gui_action_onboarding_toggle_ai_plugin Opcodes.gui_action_onboarding_toggle_ai_plugin()
-  @gui_action_onboarding_set_apple_intelligence Opcodes.gui_action_onboarding_set_apple_intelligence()
   @gui_action_onboarding_oauth_start Opcodes.gui_action_onboarding_oauth_start()
   @gui_action_onboarding_oauth_cancel Opcodes.gui_action_onboarding_oauth_cancel()
   @gui_action_onboarding_oauth_sign_out Opcodes.gui_action_onboarding_oauth_sign_out()
   @gui_action_onboarding_api_key_save Opcodes.gui_action_onboarding_api_key_save()
   @gui_action_onboarding_api_key_delete Opcodes.gui_action_onboarding_api_key_delete()
-  @gui_action_onboarding_gateway_toggle Opcodes.gui_action_onboarding_gateway_toggle()
   @gui_action_onboarding_gateway_update Opcodes.gui_action_onboarding_gateway_update()
   @gui_action_onboarding_gateway_verify Opcodes.gui_action_onboarding_gateway_verify()
   @gui_action_onboarding_gateway_discard_draft Opcodes.gui_action_onboarding_gateway_discard_draft()
   @gui_action_onboarding_ai_input_focus Opcodes.gui_action_onboarding_ai_input_focus()
-  @gui_action_onboarding_retry_failed Opcodes.gui_action_onboarding_retry_failed()
-  @gui_action_onboarding_open_home Opcodes.gui_action_onboarding_open_home()
   @gui_action_toggle_panel Opcodes.gui_action_toggle_panel()
   @gui_action_open_file Opcodes.gui_action_open_file()
   @gui_action_file_tree_collapse_all Opcodes.gui_action_file_tree_collapse_all()
@@ -262,20 +256,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @typedoc "A semantic GUI action from the frontend."
   @type gui_action ::
           {:empty_state_activate, item_id :: String.t()}
-          | {:onboarding_toggle_ai_plugin, String.t(), boolean()}
-          | {:onboarding_set_apple_intelligence, boolean()}
           | :onboarding_oauth_start
           | :onboarding_oauth_cancel
           | :onboarding_oauth_sign_out
           | {:onboarding_api_key_save, String.t(), String.t()}
           | {:onboarding_api_key_delete, String.t()}
-          | {:onboarding_gateway_toggle, boolean()}
           | {:onboarding_gateway_update, onboarding_gateway_update()}
           | :onboarding_gateway_verify
           | :onboarding_gateway_discard_draft
           | {:onboarding_ai_input_focus, boolean()}
-          | :onboarding_retry_failed
-          | :onboarding_open_home
           | {:toggle_panel, panel :: non_neg_integer()}
           | {:open_file, path :: String.t()}
           | {:file_tree_edit_confirm, token :: non_neg_integer(), text :: String.t()}
@@ -768,15 +757,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_empty_state_activate, <<len::8, id::binary-size(len)>>),
     do: {:ok, {:empty_state_activate, id}}
 
-  def decode_gui_action(
-        @gui_action_onboarding_toggle_ai_plugin,
-        <<len::8, plugin_id::binary-size(len), selected::8>>
-      ),
-      do: {:ok, {:onboarding_toggle_ai_plugin, plugin_id, selected != 0}}
-
-  def decode_gui_action(@gui_action_onboarding_set_apple_intelligence, <<selected::8>>),
-    do: {:ok, {:onboarding_set_apple_intelligence, selected != 0}}
-
   def decode_gui_action(@gui_action_onboarding_oauth_start, <<>>),
     do: {:ok, :onboarding_oauth_start}
 
@@ -798,9 +778,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<len::8, provider_id::binary-size(len)>>
       ),
       do: {:ok, {:onboarding_api_key_delete, provider_id}}
-
-  def decode_gui_action(@gui_action_onboarding_gateway_toggle, <<expanded::8>>),
-    do: {:ok, {:onboarding_gateway_toggle, expanded != 0}}
 
   def decode_gui_action(
         @gui_action_onboarding_gateway_update,
@@ -848,12 +825,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_onboarding_ai_input_focus, <<focused::8>>),
     do: {:ok, {:onboarding_ai_input_focus, focused != 0}}
-
-  def decode_gui_action(@gui_action_onboarding_retry_failed, <<>>),
-    do: {:ok, :onboarding_retry_failed}
-
-  def decode_gui_action(@gui_action_onboarding_open_home, <<>>),
-    do: {:ok, :onboarding_open_home}
 
   def decode_gui_action(@gui_action_toggle_panel, <<panel::8>>),
     do: {:ok, {:toggle_panel, panel}}

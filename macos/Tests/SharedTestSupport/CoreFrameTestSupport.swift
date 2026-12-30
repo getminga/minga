@@ -24,7 +24,6 @@ enum FrameCommand {
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
     case guiGutterSeparator(col: UInt16, r: UInt8, g: UInt8, b: UInt8)
-    case guiCursorline(row: UInt16, r: UInt8, g: UInt8, b: UInt8)
     case guiGutter(data: Wire.WindowGutterUpdate)
     case guiTextPresentation(windowID: UInt16, presentationID: UInt64)
     case guiWindowContent(data: GUIWindowContent)
@@ -273,10 +272,6 @@ final class CoreFrameHarness {
         case .guiGutterSeparator(let col, let r, let g, let b):
             data.append(OP_GUI_GUTTER_SEP)
             appendU16(col, to: &data)
-            data.append(contentsOf: [r, g, b])
-        case .guiCursorline(let row, let r, let g, let b):
-            data.append(OP_GUI_CURSORLINE)
-            appendU16(row, to: &data)
             data.append(contentsOf: [r, g, b])
         case .guiTextPresentation(let windowID, let presentationID):
             data.append(OP_GUI_TEXT_PRESENTATION)

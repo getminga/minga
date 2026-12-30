@@ -149,14 +149,12 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
 
   test "GUI chrome opcodes match schema", %{schema: schema} do
     assert_opcodes(schema, "gui_chrome",
-      gui_which_key: 0x72,
       gui_completion: 0x73,
       gui_theme: 0x74,
       gui_status_bar: 0x76,
       gui_picker: 0x77,
       gui_agent_chat: 0x78,
       gui_gutter_sep: 0x79,
-      gui_cursorline: 0x7A,
       gui_gutter: 0x7B,
       gui_picker_preview: 0x7D,
       gui_minibuffer: 0x7F,
@@ -290,20 +288,15 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       chat_visible_anchor: 0x88,
       surface_action: 0x89,
       surface_action_payload: 0x8A,
-      onboarding_toggle_ai_plugin: 0xA3,
-      onboarding_set_apple_intelligence: 0xA4,
       onboarding_oauth_start: 0xA5,
       onboarding_oauth_cancel: 0xA6,
       onboarding_oauth_sign_out: 0xA7,
       onboarding_api_key_save: 0xA8,
       onboarding_api_key_delete: 0xA9,
-      onboarding_gateway_toggle: 0xAA,
       onboarding_gateway_update: 0xAB,
       onboarding_gateway_verify: 0xAC,
       onboarding_gateway_discard_draft: 0xAD,
       onboarding_ai_input_focus: 0xAE,
-      onboarding_retry_failed: 0xAF,
-      onboarding_open_home: 0xB0,
       drop_image_data: 0xB1
     )
   end
@@ -311,10 +304,12 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
   test "retired GUI opcode slots stay unassigned", %{schema: schema} do
     refute Enum.any?(schema["opcodes"], fn opcode ->
              opcode["direction"] == "beam_to_frontend" and
-               opcode["value"] in [0x75, 0x88, 0xB3, 0xB5]
+               opcode["value"] in [0x72, 0x75, 0x7A, 0x88, 0xB3, 0xB5]
            end)
 
-    refute Enum.any?(schema["gui_actions"], &(&1["value"] in [0x29, 0x2A, 0x2B, 0x7B, 0x7D]))
+    refute Enum.any?(schema["gui_actions"], fn action ->
+             action["value"] in [0x29, 0x2A, 0x2B, 0x7B, 0x7D, 0xA3, 0xA4, 0xAA, 0xAF, 0xB0]
+           end)
   end
 
   test "every enum has a repr, a resolvable default, and unique in-range values", %{

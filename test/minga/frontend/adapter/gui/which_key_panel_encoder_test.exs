@@ -1,8 +1,10 @@
 defmodule Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoderTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Frontend.Adapter.GUI
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder
+  alias Minga.RenderModel.UI
   alias Minga.RenderModel.UI.WhichKey
 
   @opcode Minga.Protocol.Opcodes.gui_which_key_panel()
@@ -44,9 +46,20 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoderTest do
     }
   end
 
-  test "a hidden panel is a len32 payload with visible 0" do
-    assert {<<@opcode, 1::32, 0::8>>, _caches} =
-             WhichKeyPanelEncoder.encode(%WhichKey{visible: false}, Caches.new())
+  test "the GUI sends only the panel when which-key opens, changes or hides" do
+    model = visible_model()
+    ui = %UI{which_key: model}
+    assert {[<<@opcode, _::32, 1, _::binary>>], caches} = GUI.encode_ui(ui, Caches.new())
+    assert {[], ^caches} = GUI.encode_ui(ui, caches)
+
+    changed = %{model | count: %{text: "· 2 needs you", tone: :needs_you}}
+
+    assert {[<<@opcode, _::32, 1, _::binary>>], caches} =
+             GUI.encode_ui(%{ui | which_key: changed}, caches)
+
+    hidden = %UI{which_key: %WhichKey{visible: false}}
+    assert {[<<@opcode, 1::32, 0>>], caches} = GUI.encode_ui(hidden, caches)
+    assert {[], ^caches} = GUI.encode_ui(hidden, caches)
   end
 
   test "a visible panel encodes len32 payload with path, breadcrumb, count, hints, and entry icons" do
@@ -68,15 +81,5 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoderTest do
                cmd_dot::binary, 4::8, "stop", 1::8, 1::8, "q", ?q::32, 0::8,
                byte_size("Queue ›")::16, "Queue ›", 0::16, byte_size(two)::16, two::binary, 2::8,
                0::8, 5::8, "queue">>
-  end
-
-  test "an unchanged model is not re-sent; a changed icon or count is" do
-    {first, caches} = WhichKeyPanelEncoder.encode(visible_model(), Caches.new())
-    assert first != nil
-    assert {nil, caches} = WhichKeyPanelEncoder.encode(visible_model(), caches)
-
-    changed = %{visible_model() | count: %{text: "· 2 needs you", tone: :needs_you}}
-    assert {resent, _caches} = WhichKeyPanelEncoder.encode(changed, caches)
-    assert resent != nil
   end
 end

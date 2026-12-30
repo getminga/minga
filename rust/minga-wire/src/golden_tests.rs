@@ -24,16 +24,6 @@ pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[];
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 pub(crate) const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
-    // Neither client can send these dedicated onboarding actions after #6453.
-    // Remove these entries along with the fixtures and schema slots in #6454.
-    "gui_action.onboarding_toggle_ai_plugin.add",
-    "gui_action.onboarding_toggle_ai_plugin.remove",
-    "gui_action.onboarding_set_apple_intelligence.off",
-    "gui_action.onboarding_set_apple_intelligence.on",
-    "gui_action.onboarding_gateway_toggle.collapse",
-    "gui_action.onboarding_gateway_toggle.expand",
-    "gui_action.onboarding_retry_failed.empty",
-    "gui_action.onboarding_open_home.empty",
     // END NOT_ENCODED_YET
 ];
 
@@ -94,10 +84,8 @@ pub(crate) fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiSplitSeparators(v) => Some(crate::hand::gui_split_separators::golden(v)),
         Command::GuiStatusBar(v) => Some(crate::hand::gui_status_bar::golden(v)),
         Command::GuiWindowOverlayDelta(v) => Some(crate::hand::gui_window_overlay_delta::golden(v)),
-        Command::GuiWhichKey(v) => Some(crate::hand::gui_which_key::golden(v)),
         Command::GuiCompletion(m) => Some(golden::golden_gui_completion(m)),
         Command::GuiGutterSep(m) => Some(golden::golden_gui_gutter_sep(m)),
-        Command::GuiCursorline(m) => Some(golden::golden_gui_cursorline(m)),
         Command::GuiMinibuffer(v) => Some(crate::hand::gui_minibuffer::golden(v)),
         Command::GuiNotifications(m) => Some(golden::golden_gui_notifications(m)),
         Command::GuiExtensionOverlay(m) => Some(golden::golden_gui_extension_overlay(m)),
@@ -159,9 +147,6 @@ fn without_listed(fixtures: Vec<Json>, listed: &[&str]) -> Vec<Json> {
         .collect()
 }
 
-/// `beam_to_frontend` opcodes the BEAM never sends, so they have no fixture by design: `gui_cursorline` (0x7A), as in `@never_sent` in `test/minga/protocol/golden_messages_test.exs`.
-const NEVER_SENT: &[u8] = &[crate::generated::opcodes::GUI_CURSORLINE];
-
 /// Opcodes whose every fixture is still in `NOT_DECODED_YET`, which is none now that #5509 decodes the last of them. The test below fails if an opcode listed here already has a compared fixture, so a ticket cannot leave this list behind.
 const NO_COMPARED_FIXTURE_YET: &[u8] = &[];
 
@@ -170,7 +155,6 @@ fn opcodes_without_a_compared_fixture(fixtures: &[Json], not_decoded_yet: &[&str
     crate::generated::opcodes::BEAM_TO_FRONTEND
         .iter()
         .copied()
-        .filter(|op| !NEVER_SENT.contains(op))
         .filter(|op| {
             !fixtures.iter().any(|f| {
                 f.get("opcode").and_then(Json::as_u64) == Some(u64::from(*op))
@@ -182,7 +166,7 @@ fn opcodes_without_a_compared_fixture(fixtures: &[Json], not_decoded_yet: &[&str
         .collect()
 }
 
-/// Every `beam_to_frontend` opcode the crate decodes, except the ones the BEAM never sends, has a fixture that is compared with its decoded value.
+/// Every `beam_to_frontend` opcode the crate decodes has a fixture that is compared with its decoded value.
 #[test]
 fn every_beam_to_frontend_opcode_has_a_compared_fixture() {
     let fixtures = inbound_fixtures();

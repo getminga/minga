@@ -2324,35 +2324,6 @@ pub fn encode_menu_bar_item(value: &MenuBarItem, out: &mut Vec<u8>) -> Result<()
     Ok(())
 }
 
-/// Encodes one `WhichKeyEntry`.
-pub fn encode_which_key_entry(value: &WhichKeyEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.kind);
-    match write_string8(out, &value.key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    write_u32(out, value.codepoint);
-    out.push(value.modifiers);
-    match write_string16(out, &value.label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.section) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.count) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.count_tone);
-    match write_string8(out, &value.platform_key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
 /// Encodes one `WhichKeyPanelEntry`.
 pub fn encode_which_key_panel_entry(value: &WhichKeyPanelEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.kind);
@@ -4673,12 +4644,6 @@ pub fn encode_gui_completion(value: &GuiCompletion, out: &mut Vec<u8>) -> Result
     Ok(())
 }
 
-/// Encodes one `GuiWhichKeyPrefix`.
-pub fn encode_gui_which_key_prefix(value: &GuiWhichKeyPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    Ok(())
-}
-
 /// Encodes one `GuiWhichKeyPanel`.
 pub fn encode_gui_which_key_panel(value: &GuiWhichKeyPanel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
@@ -4745,16 +4710,6 @@ pub fn encode_gui_split_separators_prefix(value: &GuiSplitSeparatorsPrefix, out:
 
 /// Encodes one `GuiGutterSep`.
 pub fn encode_gui_gutter_sep(value: &GuiGutterSep, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u16(out, value.col);
-    match write_u24(out, value.bg) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-/// Encodes one `GuiCursorline`.
-pub fn encode_gui_cursorline(value: &GuiCursorline, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.col);
     match write_u24(out, value.bg) {
         Ok(()) => {}

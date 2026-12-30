@@ -75,7 +75,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xB2 | gui_file_location_action | macOS-only effect, outside frame transactions. Reveals a path in Finder or opens a directory in Terminal after validating the exact file-tree offer. |
 | 0xB6 | gui_task_review | The Review pane's structured task, file tree, actions and stable logical row mappings. |
 | 0xB7 | gui_drop_result | The BEAM's answer to one `drop_files` or `drop_image_data` action: what happened to the drop and the sentence a screen reader speaks. |
-| 0xB8 | gui_which_key_panel | Schema-described which-key panel (`len32`) with BEAM-authored semantic icon names per entry, emitted alongside legacy `gui_which_key` (`0x72`). |
+| 0xB8 | gui_which_key_panel | Shows or hides the native which-key panel (`len32`), with BEAM-authored semantic icon names per entry. |
 | 0xBB | gui_structured_list | Shared resident structured list surface for drawers, sidebars and strips (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars), with controls, banner, header hints, optional empty state, keep/replace/append retention and hierarchical rows. |
 | 0xBC | gui_popover_card | Shared popover card surface for hover, signature help, float popups and extension panels, with placement, sizing hints, actions and rich inline/block content. |
 | 0xBD | gui_new_project_modal | Window-level New project modal (`ModalOverlay`) rendered over any surface, with live path preview, existing-git notice, submitting state, inline error guardrail, and creation steps. |
@@ -181,49 +181,13 @@ Flag bits:
 
 Frontends should apply this only when `generation` matches the current file-tree model. If no full `gui_file_tree` payload has been received yet, or the generation is stale, the update is safe to ignore.
 
-### 0x72 — gui_which_key
+### 0x72 — retired BEAM-to-frontend command
 
-The which-key panel: where the leader sequence is, and what each next key does. The BEAM decides the words, the order and the sections; the frontend decides how many columns a section takes to fit its window (`docs/design/surfaces.md`, `docs/design/anatomy.md`).
-
-```
-When visible:
-  opcode(1) + 1(1)
-  + path_len(2) + path(path_len)
-  + crumb_count(1) + crumbs...
-  + count_len(2) + count(count_len) + count_tone(1)
-  + hint_count(1) + hints...
-  + entry_count(2) + entries...
-
-Per crumb:
-  key_len(1) + key(key_len) + label_len(2) + label(label_len) + path_len(2) + path(path_len)
-
-Per hint:
-  key_len(1) + key(key_len) + label_len(2) + label(label_len)
-
-Per entry:
-  kind(1) + key_len(1) + key(key_len) + codepoint(4) + modifiers(1)
-  + label_len(2) + label(label_len) + section_len(2) + section(section_len)
-  + count_len(2) + count(count_len) + count_tone(1)
-  + platform_key_len(1) + platform_key(platform_key_len)
-
-Kind: 0 = command, 1 = group (prefix for more keys)
-Count tone: 0 = muted, 1 = needs you, 2 = error
-
-When hidden:
-  opcode(1) + 0(1)
-```
-
-- `path` is the formatted prefix (`SPC a`) and the panel's identity. Each crumb carries the key, the group label it opened (empty for `SPC`) and the `path` a click on it returns to.
-- `count` is the open group's live count, drawn after the breadcrumb. An entry's `count` is drawn after its label (`· 1 needs you`, `· 3`). Both are final display text. `count_tone` names the colour role: a needs-you count draws in the `needs_you` role and an error count in the `failure` role, as the modeline draws the same facts; a muted count draws in the secondary colour. A frontend reads an unknown tone as muted.
-- `hints` are the panel's own keys (`⌫ back`, `esc close`).
-- Entries arrive in display order. Consecutive entries with the same `section` form one section, headed by its name in the secondary colour; an empty `section` has no heading. A frontend may split a long section into several columns, filling each column top to bottom.
-- `kind` alone says whether a row is a group; frontends never infer it from the text. A group's `label` is final display text: a Title Case label with a trailing chevron, such as `Session ›`, never a `+label`. Frontends render labels verbatim and draw group rows in the `group` colour role (`docs/design/keys.md`, "Groups read like leaves").
-- `codepoint` and `modifiers` are the raw key the row stands for, in the `key_press` encoding.
-- `platform_key` is the macOS ⌘ equivalent (`⌘S`), sent only to native GUI frontends; empty when there is none.
+Protocol version 156 retires `gui_which_key`. This slot is unavailable for reuse. An inbound `0x72` now stops the packet under the unknown-command rule; the `gui_action` sub-opcode `0x72` still opens notifications.
 
 ### 0xB8 — gui_which_key_panel
 
-Schema-described `len32` which-key panel and the only command that shows or hides the native tray. Carries the breadcrumb, counts, hints and entries, including `icon(string8)` at the end of each `which_key_panel_entry`:
+This is the only command that shows or hides the native which-key panel. The BEAM decides the words, order, and sections; the frontend decides how many columns a section takes to fit its window (`docs/design/surfaces.md`, `docs/design/anatomy.md`).
 
 ```
 opcode(1) + payload_len(4) + visible(1)
@@ -231,7 +195,16 @@ opcode(1) + payload_len(4) + visible(1)
    + hints(u8 array of which_key_hint) + entries(u16 array of which_key_panel_entry)]
 ```
 
-- `icon` is the BEAM-authored semantic icon name (such as `agent`, `search`, `file`), or empty when there is none; native GUI frontends map it to a platform symbol and never guess icons from labels. Until legacy inbound `0x72` is retired, it is still sent and framed, but it has no effect on native presentation.
+A hidden panel has `visible = 0` and no fields after it. A visible panel has `visible = 1` and all the fields above. Each entry ends in `icon(string8)`.
+
+- `path` is the formatted prefix (`SPC a`) and the panel's identity. Each crumb carries the key, the group label it opened (empty for `SPC`) and the `path` a click on it returns to.
+- `count` is the open group's live count, drawn after the breadcrumb. An entry's `count` is drawn after its label (`· 1 needs you`, `· 3`). Both are final display text. `count_tone` is `0` muted (secondary colour), `1` needs you (`needs_you` role), or `2` error (`failure` role). A frontend reads an unknown tone as muted.
+- `hints` are the panel's own keys (`⌫ back`, `esc close`).
+- Entries arrive in display order. Consecutive entries with the same `section` form one section, headed by its name in the secondary colour; an empty `section` has no heading. A frontend may split a long section into several columns, filling each column top to bottom.
+- `kind` alone says whether a row is a command (`0`) or group (`1`); frontends never infer it from the text. A group's `label` is final display text: a Title Case label with a trailing chevron, such as `Session ›`, never a `+label`. Frontends render labels verbatim and draw group rows in the `group` colour role (`docs/design/keys.md`, "Groups read like leaves").
+- `codepoint` and `modifiers` are the raw key the row stands for, in the `key_press` encoding.
+- `platform_key` is the macOS ⌘ equivalent (`⌘S`), sent only to native GUI frontends; empty when there is none.
+- `icon` is the BEAM-authored semantic icon name (such as `agent`, `search`, `file`), or empty when there is none. Native GUI frontends map it to a platform symbol and never guess icons from labels.
 
 ### 0x73 — gui_completion
 
@@ -792,7 +765,11 @@ The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, generated
 
 **Step 5 (`extras`) details (#6183).** Step 5 is strictly appended after `integrations` and carries `Install minga CLI` state (`install_cli`, `cli_already_installed`, and BEAM-owned `cli_status_note` so Homebrew or distro package-managed launchers report as already installed), `Agent safety` state (`approval_mode` as `onboarding_approval_mode`: `0` none, `1` destructive, `2` all_preserved, preserving `:all` from existing configs without forcing a silent downgrade; `sandbox_enabled`; `sandbox_available`; and BEAM-owned `sandbox_status_note` and `sandbox_tooltip` explaining Seatbelt/bwrap rules and effective unconfined fallback behavior when unavailable), optional editor extension controls (`extension_source` as `onboarding_extension_source`: `0` hex, `1` git; and `extensions`, a `u8`-counted array of `onboarding_extension_option` entries carrying `id`, `label`, `recommended`, `selected`, `supports_hex`, and `supported_sources_note`), and ordered `finish_tasks` (`u8`-counted array of `onboarding_finish_task` entries carrying stable `id`, `label`, `status` as `onboarding_finish_task_status`: `0` pending, `1` running, `2` done, `3` background, `4` saved_for_next_launch, `5` blocked, `6` failed, and inline `detail`). The overall Finish phase, `apply_outcome`, message copy, restart summary, retry availability, and Home permissions remain on the shared top-level `finish` struct from #6181.
 
-**Emitted actions.** Steps 4 and 5 allocate zero new `gui_action` sub-opcodes and route their outbound actions through `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`) on singleton surface `194` (`SURFACE_ONBOARDING`, `offer = 1`). Step 4 emits `set_mcp_server` (`0x89`, `row_id` = `onboarding_mcp_mode` in `0..2`), `remote_host_focus` (`0x89`, `row_id` = `focused ? 1 : 0`), `remote_host_add` (`0x89`, `row_id = 0`), `toggle_mcp_harness` (`0x8A`, `row_id = 0`, `aux_id = 0`, `payload` = `harness_id`), `remote_host_change` (`0x8A`, `row_id = 0`, `aux_id = 0`, `payload` = draft host text), and `remote_host_remove` (`0x8A`, `row_id = 0`, `aux_id = 0`, `payload` = `host_id`). Step 5 emits `set_install_cli` (`0x89`, `row_id` = `enabled ? 1 : 0`), `set_agent_approval` (`0x89`, `row_id` = `onboarding_approval_mode` in `0..2`), `set_sandbox_enabled` (`0x89`, `row_id` = `enabled ? 1 : 0`), `set_extension_source` (`0x89`, `row_id` = `onboarding_extension_source` in `0..1`), and `toggle_extension` (`0x8A`, `row_id = 0`, `aux_id = 0`, `payload` = `extension_id`), and reuses `onboarding_retry_failed` (`0xAF`) and `onboarding_open_home` (`0xB0`) from #6181. Onboarding navigation, editing model, theme, font, preview copy, and available-font actions travel over `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`) on singleton surface `194` with `offer = 1` (since `protocol_version = 130`; legacy `0x94..0xA2` were retired in `protocol_version = 135`). Step 3 AI and finish-result actions remain on `onboarding_toggle_ai_plugin` (`0xA3`), `onboarding_set_apple_intelligence` (`0xA4`), `onboarding_oauth_start` (`0xA5`), `onboarding_oauth_cancel` (`0xA6`), `onboarding_oauth_sign_out` (`0xA7`), `onboarding_api_key_save` (`0xA8`), `onboarding_api_key_delete` (`0xA9`), `onboarding_gateway_toggle` (`0xAA`), `onboarding_gateway_update` (`0xAB`), `onboarding_gateway_verify` (`0xAC`), `onboarding_gateway_discard_draft` (`0xAD`), `onboarding_ai_input_focus` (`0xAE`), `onboarding_retry_failed` (`0xAF`), and `onboarding_open_home` (`0xB0`). Raw secrets cross the wire ONLY on explicitly submitted write-only actions (`onboarding_api_key_save` and `onboarding_gateway_update` kind `2`). Frontends keep the raw gateway bearer token strictly local until an explicit user action (never per keystroke and never on blur): when the user clicks `Verify /models` with a newly entered nonempty local token (either the first token for a new gateway draft or a replacement token), send `onboarding_gateway_update` kind `2` (`set_token`) with that token immediately before `onboarding_gateway_verify` (`0xAC`); when `gateway.has_token == 1` and no new token was entered locally (for example, retrying with an untouched or empty field after submission), send `onboarding_gateway_verify` (`0xAC`) alone without `set_token("")`; send `set_token("")` ONLY for an explicit user action clearing the saved draft token (such as a clear button or explicit clear action), never from an untouched field or post-submit reset. Frontends report detected monospace families via `surface_action_payload` (`"set_available_fonts"`) so the BEAM populates `font_options` and computes `custom_font_status` (`empty`, `found`, `not_found`) case-insensitively. Inline font-size text entry stays local to the frontend control until `↩` or blur commits `surface_action` (`"set_font_size"`). There is no Go TUI placement because the Go TUI was removed in #5639.
+**Emitted actions.** Onboarding navigation, editing model, theme, preview copy, available fonts, and the [checked onboarding clicks](#checked-onboarding-clicks) use `surface_action` (`0x89`) or `surface_action_payload` (`0x8A`) on singleton surface `194` (`SURFACE_ONBOARDING`, `offer = 1`). Frontends report detected monospace families using `set_available_fonts` so the BEAM populates `font_options` and computes `custom_font_status` (`empty`, `found`, `not_found`) case-insensitively. Inline font-size text entry stays local until `↩` or blur commits `set_font_size`. Native zoom and the Swift View menu keep their dedicated action.
+
+Step 4 sends `set_mcp_server` (`0x89`, `row_id` = `onboarding_mcp_mode` in `0..2`), `remote_host_focus` (`0x89`, `row_id` = `focused ? 1 : 0`), and `remote_host_add` (`0x89`, `row_id = 0`). It sends `toggle_mcp_harness`, `remote_host_change`, and `remote_host_remove` on `0x8A` with `row_id = 0` and `aux_id = 0`; their payloads are the harness ID, draft host text, and host ID respectively. Step 5 sends `set_install_cli` and `set_sandbox_enabled` on `0x89` with `row_id = enabled ? 1 : 0`, `set_agent_approval` with `row_id` = `onboarding_approval_mode` in `0..2`, and `set_extension_source` with `row_id` = `onboarding_extension_source` in `0..1`. `toggle_extension` uses `0x8A` with `row_id = 0`, `aux_id = 0`, and the extension ID as `payload`. The shared Finish result uses `retry_failed` and `open_home` from the same checked clicks table.
+
+Step 3 keeps its dedicated OAuth, API key, gateway update, verify and discard, and AI input focus actions. Raw secrets cross the wire only on the explicitly submitted write-only API key save and gateway `set_token` actions. The `0xAB` entry in the GUI action table specifies when to send or omit a token.
 
 ### 0xAC: gui_tasks_drawer
 
@@ -862,17 +839,9 @@ opcode(1) + col(2) + r(1) + g(1) + b(1)
 
 `col` is the cell column at the right edge of the gutter (0 = no separator visible). Color is 24-bit RGB.
 
-### 0x7A — gui_cursorline
+### 0x7A — retired BEAM-to-frontend command
 
-Cursorline highlight row and background color for native rendering.
-
-```
-opcode(1) + row(2) + r(1) + g(1) + b(1)
-```
-
-`row` is the 0-indexed screen row where the cursorline should be drawn. `row = 0xFFFF` means no cursorline (disabled or inactive window). Color is 24-bit RGB.
-
-The GUI frontend draws the cursorline as a full-width colored rectangle behind the text on this row. This replaces the TUI approach of prepending a full-width space fill draw to paint the background.
+Protocol version 156 retires standalone `gui_cursorline`. This slot is unavailable for reuse. An inbound `0x7A` now stops the packet under the unknown-command rule; the `gui_action` sub-opcode `0x7A` still targets Act menu items. The cursorline still travels in window content and overlay delta sections.
 
 ### 0x7B — gui_gutter (sectioned format)
 
@@ -1695,38 +1664,33 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x88 | chat_visible_anchor | epoch(u32) + entry_id(u32) + block_index(u32) | Report the navigable transcript item (prompt card, activity rail, assistant reply prose, or individual fenced code block) intersecting the vertical center of the transcript viewport, falling back to the nearest navigable item if the center lands on a gap or divider. `epoch` is the `0x86 gui_agent_transcript` presentation epoch displayed by the frontend. `entry_id == 0` clears the anchor without moving scroll; nonzero stores `{entry_id, block_index}`, unpins auto-follow, and syncs the BEAM scroll offset when that entry has a start line. `block_index` is encoded as a two's-complement 32-bit signed integer inside `u32` (`0xFFFFFFFF` = `-1` whole entry or rail, `0..0x7FFFFFFF` = 0-based fenced code block). Frontends send it whenever scrolling leaves the bottom and once scrolling settles while unpinned, including after executing `page_down` (`1`) or `page_up` (`2`), and must cancel any pending debounced anchor report when switching conversations (epoch change) or returning to bottom. The BEAM rejects any anchor whose `epoch` does not match the active `TranscriptProjection.presentation_epoch/1`. |
 | 0x89 | surface_action | surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) | Semantic intent from a shared or singleton UI surface (`gui_structured_list`, `0xBB`, `gui_popover_card`, `0xBC`, or singleton surfaces `192..194` since `protocol_version = 130`). `surface_id` is disjoint across archetypes: `0..127` belong to `structured_list_surface` (`0` diagnostics, `1` quickfix, `2` output, `3` install_output, `4` observatory, `5` edit_timeline, `7` extension_sidebar, `8` [snapshot_drawer](#snapshot-drawers); `6` git_status retired in v138), `128..191` belong to `popover_card_surface` (`128` hover, `129` signature_help, `130` float_popup, `131` extension_panel), and `192..255` belong to dedicated singleton surfaces (`192` empty_state, `193` new_project_modal, `194` onboarding, each sent with singleton `offer = 1`). For structured lists, `offer(u64)` uniquely identifies the displayed list instance among all concurrently displayed instances sharing `surface_id` (because `surface_action` omits `instance_id`); Diagnostics and Quickfix reserve `"close"`, `"lsp_restart"`, `"lsp_info"` and `"tool_manage"` for `row_id == 0`, and `"visit"` for `row_id > 0`. Output uses `"resize"` with `row_id` in `10..60`, carrying the clamped integer height percentage. For popover cards, `offer(u64)` uniquely identifies the displayed card instance among all concurrently displayed cards sharing `surface_id` (because `surface_action` omits `card_id`); well-known `action_id` values `"open"`, `"actions"`, `"focus"`, `"copy"` and `"close"` require `row_id == 0`, `"link"` requires `row_id > 0`, and extension panels may send custom non-empty `action_id` values with optional `row_id`. For singleton surfaces, Home Hub unit actions (`"composer_submit"`, `"composer_insert_newline"`, `"pick_model"`, `"review"`) require `row_id == 0` and `"composer_focus"` requires `row_id` in `0..1`; New project modal actions (`"submit"`, `"cancel"`) require `row_id == 0`; onboarding unit actions (`"next"`, `"back"`, `"finish"`, `"skip"`, `"cancel"`, `"copy_config_preview"`, `"remote_host_add"`) require `row_id == 0`, boolean/model actions (`"set_editing_model"`, `"custom_font_focus"`, `"set_font_ligatures"`, `"remote_host_focus"`, `"set_install_cli"`, `"set_sandbox_enabled"`, `"set_extension_source"`) require `row_id` in `0..1` (where `"set_extension_source"` maps to `onboarding_extension_source`: `0` hex, `1` git), `"set_mcp_server"` requires `row_id` in `0..2` (`onboarding_mcp_mode`: `0` off, `1` read_only, `2` sessions), `"set_agent_approval"` requires `row_id` in `0..2` (`onboarding_approval_mode`: `0` none, `1` destructive, `2` all_preserved), and `"set_font_size"` requires `row_id` in `0..255`. Payloads with `offer == 0`, an empty `action_id`, or a mismatched `row_id` on a known action are malformed. Unknown non-empty `action_id` values (including invalid UTF-8) decode and are dropped by the BEAM handler unless handled by the target surface (such as extension panels). The BEAM validates `surface_id` and `offer` against the displayed surface. The [snapshot drawer rules](#snapshot-drawers) define the exceptions to a current offer: exact filter offers, eligible Hosts Cancel and Disconnect receipts (live on surface `3`, reserved on surface `8` in v149 until #6446), and Install Output's stale close. Singleton surfaces (`192..194`) use the constant `offer = 1`, so `offer` checks only that the sender matches the singleton contract and does not distinguish a reopened display (Home Hub and New project modal reconcile text edits with `generation` and `edit_seq`, and onboarding font selection with `font_selection_seq`). |
 | 0x8A | surface_action_payload | surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) + aux_id(u64) + payload(string16) | Payload-bearing semantic intent from a shared or singleton UI surface (`gui_structured_list`, `0xBB`, `gui_popover_card`, `0xBC`, or singleton surfaces `192..194` since `protocol_version = 130`). Carries `aux_id(u64)` and `payload(string16)` in addition to the `surface_action` (`0x89`) identity fields. Because `surface_action_payload` also omits `instance_id` (and `card_id`), `(surface_id, offer)` uniquely identifies the target instance across all concurrently displayed instances sharing `surface_id`. Payloads with `offer == 0` or an empty `action_id` are malformed. Used by Output (`set_query` with query in `payload`, `scroll_away` with `row_id` = first visible row and `aux_id` = scroll sequence, `observe_viewport` with `row_id` = first visible row and `aux_id` = resume generation), Git Status (`commit` and `amend` with commit message in `payload`), custom extension sidebars, Home Hub (`composer_change` with `row_id == 0` and `aux_id` = edit sequence in `0..0xFFFF_FFFF`, `0` = unsequenced default; `act_menu` with `row_id == 0`, `aux_id == 0`, and `payload` = non-empty Home item ID such as `project-1`, `recent-1`, or `task-<id>` to focus that actionable row and open its shared Act Menu), New project modal (`change` with `row_id == 0` and `aux_id` = edit sequence in `0..0xFFFF_FFFF`, `0` = unsequenced default), and onboarding (`select_step` with a 1..255 byte payload, `set_theme`, `custom_font_change`, `set_available_fonts`, `toggle_mcp_harness` with `harness_id` in `payload`, `remote_host_change` with draft host text in `payload`, `remote_host_remove` with `host_id` in `payload`, and `toggle_extension` with `extension_id` in `payload` require `row_id == 0` and `aux_id == 0`; `set_font_family` requires `row_id == 0` and carries `font_selection_seq` in `aux_id` `0..0xFFFF_FFFF`, where `0` preserves the current sequence and `1..0xFFFF_FFFF` updates `gui_onboarding.font_selection_seq`). |
-| 0xA3 | onboarding_toggle_ai_plugin | plugin_id(string8) + selected(u8) | Select or deselect a curated official AI plugin extension on Step 3 (`0` deselect, non-zero select) (#6181). |
-| 0xA4 | onboarding_set_apple_intelligence | selected(u8) | Set whether Apple Intelligence (`apple:system`) is drafted as the default model for new conversations on macOS (`0` clear/restore prior preference, non-zero select) (#6181). |
 | 0xA5 | onboarding_oauth_start | (none) | Start or retry a fresh ChatGPT OAuth browser sign-in flow (#6181). |
 | 0xA6 | onboarding_oauth_cancel | (none) | Cancel an in-flight waiting ChatGPT OAuth attempt via the serialized commit owner (#6181). |
 | 0xA7 | onboarding_oauth_sign_out | (none) | Sign out of ChatGPT OAuth and revoke the stored `oauth.json` credential (#6181). |
 | 0xA8 | onboarding_api_key_save | provider_id(string8) + api_key(string16) | Write-only explicit save of a Direct API key directly to `credentials.json` (#6181). Survives wizard cancel; never echoed in `gui_onboarding`. |
 | 0xA9 | onboarding_api_key_delete | provider_id(string8) | Immediately revoke a Direct API key from `credentials.json` (#6181). |
-| 0xAA | onboarding_gateway_toggle | expanded(u8) | Expand or collapse the company gateway card (`0` collapse, non-zero expand) (#6181). Visibility only. |
 | 0xAB | onboarding_gateway_update | kind(u8) + payload | Update one new-gateway draft field or model entry (`0` set_name: `name(string16)`, `1` set_base_url: `base_url(string16)`, `2` set_token: `token(string16)` write-only and never echoed, never sent per keystroke or on blur: send immediately before `onboarding_gateway_verify` when clicking `Verify /models` with a newly entered nonempty local token (first token or replacement), omit when `gateway.has_token == 1` and no new token was entered locally, and send `""` only for an explicit user action clearing the saved draft token, `3` toggle_model: `model_id(string16) + selected(u8)`, `4` upsert_manual_model: `model_id(string16) + tools(u8) + context_window(u32) + max_output(u32)`, `5` remove_manual_model: `model_id(string16)`) (#6181). |
 | 0xAC | onboarding_gateway_verify | (none) | Verify the current new-gateway draft against `/models` off the Editor GenServer without storing credentials (#6181). |
 | 0xAD | onboarding_gateway_discard_draft | (none) | Discard the unsaved new-gateway draft without touching any existing saved gateway (#6181). |
 | 0xAE | onboarding_ai_input_focus | focused(u8) | Focus or blur a Step 3 text or password input field so wizard shortcuts pause while typing (`0` blur, non-zero focus) (#6181). |
-| 0xAF | onboarding_retry_failed | (none) | Retry the failed shared Finish save or apply operation when `finish.can_retry` is non-zero (#6181). |
-| 0xB0 | onboarding_open_home | (none) | Open `*home*` from the shared Finish result when `finish.can_open_home` or `finish.can_continue_to_home` is non-zero (#6181). |
 | 0xB1 | drop_image_data | drop_id(4) + target(1) + target fields + media_type(string16) + suggested_name(string16) + source_label(string16) + data(string32) | Raw image bytes dropped on the frontend without a backing file on disk (protocol version 145, #5300). `gui_drop_result` (`0xB7`) echoes `drop_id`. Target encoding matches `drop_files` (`0x84`): `0` is a text position (`window_id(2) + presentation_id(8) + row_index(4) + row_id(8) + utf16_offset(4)`), `1` is the agent transcript (attaches at the composer's cursor), and `2` is the Home composer (`offer(8)`, nonzero). `media_type` is an advisory UTF-8 MIME type (may be empty); the BEAM validates the raw bytes by magic-byte sniffing (PNG, JPEG, GIF, WebP) and ignores the advisory type when choosing the attachment format. `suggested_name` is an optional UTF-8 filename (may be empty; the BEAM falls back to `"image.png"`, `"image.jpg"`, `"image.gif"`, `"image.webp"`, or `"image"`). `source_label` is an optional UTF-8 dragging app name (may be empty; `*Messages*` logs `<name> from <source_label>` when present and `<name> (dropped image data)` when absent). `data` is `u32` byte count followed by raw bytes. Frontends and the BEAM both cap accepted images at 5 MB (`5,242,880` bytes); the wire decoder rejects empty `data` (`0` bytes), trailing bytes, non-UTF-8 string fields, and payloads over 16 MiB (`16,777,216` bytes) as malformed, while letting `5..16` MiB payloads reach the BEAM refusal path so the user receives the size-limit notice, `*Messages*` warning, and `gui_drop_result` refusal. Non-composer editor panes refuse raw image data because there is no file on disk to open. |
 
 See [Snapshot drawers](#snapshot-drawers) for surface `8` on both `0x89` and `0x8A`.
 
 <a id="checked-onboarding-clicks"></a>
 
-**Checked onboarding click replacements**
+**Checked onboarding clicks**
 
-Swift and GTK send the shared actions described here. They use `gui_action` (`0x07`), singleton `surface_id = 194` and `offer = 1`. A dash means the field is absent, not an encoded zero or empty string.
+Swift and GTK send the shared actions described here. They use `gui_action` (`0x07`), singleton `surface_id = 194` and `offer = 1`. A dash means the field is absent, not an encoded zero or empty string. Version 156 retires sub-opcodes `0xA3`, `0xA4`, `0xAA`, `0xAF`, and `0xB0` from `gui_action`; the BEAM rejects them and they are unavailable for reuse.
 
-| Current sub-opcode | Replacement | `action_id` | `row_id` | `aux_id` | `payload` | Existing operation (`Commands.Onboarding`) |
-|---|---|---|---|---|---|---|
-| `0x4E` `font_size_adjust` (Swift wizard stepper only) | `0x89` | `adjust_font_size` | `0` decrease, `1` increase | — | — | `set_font_size(state, current_draft_size ± 1)` |
-| `0xA3` `onboarding_toggle_ai_plugin` | `0x8A` | `set_ai_plugin_selected` | `0` deselect, `1` select | `0` | Exact offered catalog plugin ID, 1–255 UTF-8 bytes | `toggle_ai_plugin(state, plugin_id, selected?)` |
-| `0xA4` `onboarding_set_apple_intelligence` | `0x89` | `set_apple_intelligence` | `0` clear, `1` select | — | — | `set_apple_intelligence(state, selected?)` |
-| `0xAA` `onboarding_gateway_toggle` | `0x89` | `set_gateway_expanded` | `0` collapse, `1` expand | — | — | `gateway_toggle(state, expanded?)` |
-| `0xAF` `onboarding_retry_failed` | `0x89` | `retry_failed` | `0` | — | — | `retry_failed(state, async?: true)` |
-| `0xB0` `onboarding_open_home` | `0x89` | `open_home` | `0` | — | — | `open_home(state)` |
+| Sub-opcode | `action_id` | `row_id` | `aux_id` | `payload` | Existing operation (`Commands.Onboarding`) |
+|---|---|---|---|---|---|
+| `0x89` | `adjust_font_size` | `0` decrease, `1` increase | — | — | `set_font_size(state, current_draft_size ± 1)` |
+| `0x8A` | `set_ai_plugin_selected` | `0` deselect, `1` select | `0` | Exact offered catalog plugin ID, 1–255 UTF-8 bytes | `toggle_ai_plugin(state, plugin_id, selected?)` |
+| `0x89` | `set_apple_intelligence` | `0` clear, `1` select | — | — | `set_apple_intelligence(state, selected?)` |
+| `0x89` | `set_gateway_expanded` | `0` collapse, `1` expand | — | — | `gateway_toggle(state, expanded?)` |
+| `0x89` | `retry_failed` | `0` | — | — | `retry_failed(state, async?: true)` |
+| `0x89` | `open_home` | `0` | — | — | `open_home(state)` |
 
 - **Malformed bytes:** The decoder rejects a non-`1` onboarding offer, the wrong sub-opcode for a name in the table, out-of-range flags, nonzero reserved fields, and malformed framing (including trailing bytes). For plugin selection it also rejects empty, oversized or non-UTF-8 IDs. The catalog lookup is a separate domain check: a syntactically valid ID does not grant permission to select an unknown or Extras-only extension.
 - **Admission and stale controls:** The new routes belong to `GuiActionHandler` under `Admission`'s onboarding scope, not global or service scope. A different exclusive modal rejects them; with no active onboarding modal there is no wizard to act on. A different `surface_id` cannot dispatch to onboarding. `offer = 1` identifies the singleton, not a frame or a reopened wizard. Senders use the committed control, and the receiver checks current eligibility rather than treating a well-formed packet as evidence that the control is still offered.
@@ -1745,7 +1709,7 @@ The receiving route belongs to `GuiActionHandler` with ordinary surface admissio
 
 Keep `0x5B` for `project-N` and `recent-N`: that index can name a different path after a list changes, and this singleton does not publish an offer identifying the list snapshot. This does not move the Home actions already sent through `0x89` or `0x8A`, and does not change New Project's modal actions.
 
-The `gui_action` sub-opcodes `0x72` (`agent_notification_open`) and `0x7A` (`act_menu_target`) remain live. They are independent of the BEAM-to-frontend `gui_which_key` and `gui_cursorline` commands with the same numeric values. Both uses of `0x73` remain live: BEAM-to-frontend `gui_completion` and the `which_key_press` action in the opposite direction.
+The `gui_action` sub-opcodes `0x72` (`agent_notification_open`) and `0x7A` (`act_menu_target`) remain live despite retirement of the inbound commands with the same numeric values. Both uses of `0x73` remain live: BEAM-to-frontend `gui_completion` and the `which_key_press` action in the opposite direction.
 
 Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
 
@@ -2099,7 +2063,7 @@ Every local presentation quantity in a resident store counts visible rows, never
 
 `gui_resident_semantics` publishes renderer-owned semantics beside a resident row store. It uses a u32 length envelope. All row coordinates are absolute u32 store indices in the retained store (see [Resident source lines](#resident-source-lines)); a semantic that lands on a hidden row is not drawn. Clients clip and rebase the committed model for the locally displayed slice; they do not recompute indentation, diagnostics, annotations, selection, or cursor policy.
 
-Resident `gui_window_content` commands omit the viewport selection, search, diagnostics, document highlight, annotation, and cursorline sections, and resident frame metadata omits legacy `gui_cursorline` and `gui_indent_guides`. Their legacy cursor and accessibility cursor fields are absent or hidden; the client projects cursor and selection accessibility from the committed resident semantics and local text slice. Search and document highlight colors remain part of each retained row's composed spans. Windowed frames keep the legacy viewport sections and metadata.
+Resident `gui_window_content` commands omit the viewport selection, search, diagnostics, document highlight, annotation, and cursorline sections, and resident frame metadata omits standalone `gui_indent_guides`. Their legacy cursor and accessibility cursor fields are absent or hidden; the client projects cursor and selection accessibility from the committed resident semantics and local text slice. Search and document highlight colors remain part of each retained row's composed spans. Windowed frames keep the viewport sections and metadata.
 
 Search span coverage uses the source-owned current search-index generation for GUI Find and line-local matching for classic Vim search. Initial residence, changed resident rows, and query-generation replacement therefore compose the correct search spans before any viewport acknowledgement. Document highlights were already retained correctly because their ranges are part of the source decoration snapshot used for resident composition.
 
@@ -2163,7 +2127,7 @@ A GUI frontend must satisfy these requirements:
 Within a single render cycle (one `{:packet, 4}` framed batch):
 
 1. Cell-grid commands: `clear`, `define_region`, `draw_text` (multiple), `set_cursor`, `set_cursor_shape`, `batch_end`
-2. GUI chrome commands: `gui_theme` (if changed), `gui_file_tree`, `gui_which_key`, `gui_completion`, `gui_status_bar`, `gui_picker`, `gui_agent_chat`, `gui_structured_list`, `gui_popover_card`
+2. GUI chrome commands: `gui_theme` (if changed), `gui_file_tree`, `gui_which_key_panel`, `gui_completion`, `gui_status_bar`, `gui_picker`, `gui_agent_chat`, `gui_structured_list`, `gui_popover_card`
 
 Note: GUI chrome commands are sent after `batch_end`. They are separate from the cell-grid frame because they update native UI state, not the pixel surface. The frontend should process them after committing the cell-grid frame to the GPU.
 

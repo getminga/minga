@@ -35,7 +35,6 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.SplitSeparatorsEncoder
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Frontend.Adapter.GUI.ThemeEncoder
-  alias Minga.Frontend.Adapter.GUI.WhichKeyEncoder
   alias Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.RenderModel
@@ -45,7 +44,6 @@ defmodule Minga.Frontend.Adapter.GUI do
   # Each encoder exposes encode/2 that returns {binary(), Caches.t()}.
   @component_encoders [
     {:theme, ThemeEncoder},
-    {:which_key, WhichKeyEncoder},
     {:which_key, WhichKeyPanelEncoder},
     {:focus_owner, FocusOwnerEncoder},
     {:notifications, NotificationsEncoder},
