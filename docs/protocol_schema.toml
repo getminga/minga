@@ -191,7 +191,9 @@ version = "2.0.0"
 # protocol_version 147 (#6467) adds disconnected conversation lifecycle kind 4. Its action is
 # surface_action (196, displayed presentation, "activate_remote", 0), not agent_start_remedy.
 # protocol_version 148 (#6474, #6526) adds optional gui_picker (0x77) sections 0x0C (item_columns) for per-row comparable detail slots indexed by item_index and 0x0D (group_notices) for semantic group-level status chips and instructions.
-protocol_version = 148
+# protocol_version 149 (#6507) reserves exact Remote Hosts withdrawal receipts on plain
+# surface_action (0x89) for snapshot drawer 8. No wire layout changes; #6446 owns activation.
+protocol_version = 149
 description = "Minga port protocol opcode registry"
 
 # Directions:
