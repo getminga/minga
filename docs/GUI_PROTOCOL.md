@@ -185,6 +185,8 @@ Frontends should apply this only when `generation` matches the current file-tree
 
 Protocol version 156 retires `gui_which_key`. This slot is unavailable for reuse. An inbound `0x72` now stops the packet under the unknown-command rule; the `gui_action` sub-opcode `0x72` still opens notifications.
 
+<a id="gui-which-key-panel"></a>
+
 ### 0xB8 — gui_which_key_panel
 
 This is the only command that shows or hides the native which-key panel. The BEAM decides the words, order, and sections; the frontend decides how many columns a section takes to fit its window (`docs/design/surfaces.md`, `docs/design/anatomy.md`).
@@ -1041,6 +1043,8 @@ Mode values:
 Command candidates use their complete candidate text as `id`. The owning command-completion overlay advances `generation` when input changes and when the overlay reopens. Activate a candidate with `semantic_item_activate` surface 4, intent 1, and the observed generation and ID. Do not derive a target from `selected_index`.
 
 Review confirmations draw `prompt` followed by the read-only `input` value, if any, before Yes and No. The string8 prompt contains the scope and consequences; the existing string16 input can carry the full title when it exceeds the label's byte budget. The value is not editable. Affirmative answers require the complete presented question and its generation.
+
+<a id="gui-window-content"></a>
 
 ### 0x80 — gui_window_content (len32 sectioned format)
 
