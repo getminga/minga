@@ -1298,15 +1298,19 @@ impl Shell {
             {
                 return propagation;
             }
-            let extra_chat_control = shell
-                .agent_chat
-                .as_ref()
-                .and_then(|s| s.as_chat())
-                .and_then(|c| c.scratch_move_button());
-            if let Some(propagation) = panels::route_panel_key_press_with_extra(
+            let mut extra_chat_controls: Vec<gtk::Widget> = Vec::new();
+            if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                if let Some(btn) = chat.scratch_move_button() {
+                    extra_chat_controls.push(btn.upcast());
+                }
+                if let Some(badge) = chat.working_folder_button() {
+                    extra_chat_controls.push(badge.upcast());
+                }
+            }
+            if let Some(propagation) = panels::route_panel_key_press_with_extras(
                 shell.sidebar_panel.as_deref(),
                 shell.edit_timeline_panel.as_deref(),
-                extra_chat_control.as_ref(),
+                &extra_chat_controls,
                 || shell.restore_primary_focus(),
                 keyval,
                 state,

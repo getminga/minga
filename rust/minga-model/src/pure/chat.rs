@@ -4,7 +4,8 @@
 
 use minga_wire::generated::messages::{
     ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
-    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, ThinkingOption,
+    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, GuiAgentChatWorkingFolder,
+    ThinkingOption,
 };
 use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, ChatPrompt, CompletionList, GuiAgentChat, PromptCompletion,
@@ -76,6 +77,8 @@ pub struct Chat {
     pub scroll_cmd: u8,
     /// Section 0x1B: monotonically increasing generation for the one-shot transcript scroll command (0 for none).
     pub scroll_gen: u32,
+    /// Section 0x1C: persistent working-folder and remote-host attribution for the open chat's composer badge. Absent: `None`.
+    pub working_folder: Option<GuiAgentChatWorkingFolder>,
 }
 
 impl Default for Chat {
@@ -118,6 +121,7 @@ impl Default for Chat {
             rail_toggle_gen: 0,
             scroll_cmd: 0,
             scroll_gen: 0,
+            working_folder: None,
         }
     }
 }
@@ -194,6 +198,9 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
             chat.rail_toggle_gen = focus.rail_toggle_gen;
             chat.scroll_cmd = focus.scroll_cmd;
             chat.scroll_gen = focus.scroll_gen;
+        }
+        AgentChatSection::WorkingFolder(folder) => {
+            chat.working_folder = Some(folder.clone());
         }
     }
 }

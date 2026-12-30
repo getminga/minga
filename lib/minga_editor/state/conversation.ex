@@ -22,6 +22,7 @@ defmodule MingaEditor.State.Conversation do
           pending_home_draft_session: pid() | nil,
           restored_home_draft_error: String.t() | nil,
           project_root: String.t() | nil,
+          working_folder: WorkingFolder.t() | nil,
           read_only_peek: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()],
@@ -43,6 +44,7 @@ defmodule MingaEditor.State.Conversation do
     :pending_home_draft_session,
     :restored_home_draft_error,
     :project_root,
+    :working_folder,
     :read_only_peek,
     :command_help_origin,
     :command_help_grant,
@@ -72,11 +74,33 @@ defmodule MingaEditor.State.Conversation do
 
   @doc "Retains the launch selection, including its captured canonical source root, for a local start or retry."
   @spec pin_launch_folder(t(), WorkingFolder.launch_selection()) :: t()
-  def pin_launch_folder(%__MODULE__{} = conversation, {{_, _}, {:ok, root, _}} = selection),
-    do: %{conversation | launch_folder: selection, project_root: root}
+  def pin_launch_folder(
+        %__MODULE__{} = conversation,
+        {{_, _} = folder, {:ok, root, _}} = selection
+      ),
+      do: %{conversation | launch_folder: selection, project_root: root, working_folder: folder}
 
-  def pin_launch_folder(%__MODULE__{} = conversation, selection),
-    do: %{conversation | launch_folder: selection, project_root: nil}
+  def pin_launch_folder(%__MODULE__{} = conversation, {folder, _identity} = selection),
+    do: %{conversation | launch_folder: selection, project_root: nil, working_folder: folder}
+
+  @doc "Records the chat's confirmed working folder without changing it while a move is pending or failed."
+  @spec set_working_folder(t(), WorkingFolder.t() | nil) :: t()
+  def set_working_folder(%__MODULE__{working_folder: folder} = conversation, folder),
+    do: conversation
+
+  def set_working_folder(%__MODULE__{} = conversation, folder),
+    do: %{conversation | working_folder: folder}
+
+  @doc "Extracts a validated working folder from an editor snapshot, or nil when absent."
+  @spec snapshot_working_folder(term()) :: WorkingFolder.t() | nil
+  def snapshot_working_folder(%{working_folder: {kind, root} = folder})
+      when kind in [:project, :folder, :scratch] and is_binary(root) and root != "",
+      do: folder
+
+  def snapshot_working_folder(%{working_folder: {:unavailable, _reason} = unavailable}),
+    do: unavailable
+
+  def snapshot_working_folder(_snapshot), do: nil
 
   @spec in_project(t(), String.t() | nil) :: t()
   def in_project(%__MODULE__{project_root: root} = conversation, root), do: conversation

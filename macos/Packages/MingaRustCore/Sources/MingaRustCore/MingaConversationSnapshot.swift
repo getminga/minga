@@ -59,7 +59,8 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             railToggleEntryID: raw.rail_toggle_entry_id,
             railToggleGen: raw.rail_toggle_gen,
             scrollCmd: raw.scroll_cmd,
-            scrollGen: raw.scroll_gen
+            scrollGen: raw.scroll_gen,
+            workingFolder: workingFolder
         )
     }
 
@@ -108,6 +109,20 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             multiSelect: raw.multi_select, options: options, highlight: raw.highlight, typed: MingaText.string(raw.typed),
             editing: raw.editing, cursor: raw.cursor, submitLabel: MingaText.string(raw.submit_label),
             queueNote: MingaText.string(raw.queue_note)
+        )
+    }
+
+    private var workingFolder: MingaAgentWorkingFolder? {
+        var raw = CMingaMacosCore.MingaAgentWorkingFolder()
+        guard minga_conversation_snapshot_chat_working_folder(handle, &raw) else { return nil }
+        return MingaAgentWorkingFolder(
+            kind: raw.kind,
+            label: MingaText.display(raw.label),
+            path: MingaText.display(raw.path),
+            detail: MingaText.display(raw.detail),
+            canMove: raw.can_move,
+            remoteHost: MingaText.display(raw.remote_host),
+            remoteStatus: raw.remote_status
         )
     }
 
@@ -182,6 +197,8 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let scrollCmd: UInt8
     /// Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B).
     public let scrollGen: UInt32
+    /// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
+    public let workingFolder: MingaAgentWorkingFolder?
 
     /// The chat a fresh session starts with.
     static let hidden = MingaAgentChat(
@@ -191,8 +208,30 @@ public struct MingaAgentChat: Sendable, Equatable {
         queueTarget: nil, lifecycle: nil, composerHints: [], continueTarget: nil, title: "", contextUsage: nil,
         pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: "",
         sessionStartedAtUnixMs: 0, replyReviewKey: "",
-        focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0
+        focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0,
+        workingFolder: nil
     )
+}
+
+/// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
+public struct MingaAgentWorkingFolder: Sendable, Equatable {
+    public let kind: UInt8
+    public let label: String
+    public let path: String
+    public let detail: String
+    public let canMove: Bool
+    public let remoteHost: String
+    public let remoteStatus: UInt8
+
+    public init(kind: UInt8, label: String, path: String, detail: String, canMove: Bool, remoteHost: String, remoteStatus: UInt8) {
+        self.kind = kind
+        self.label = label
+        self.path = path
+        self.detail = detail
+        self.canMove = canMove
+        self.remoteHost = remoteHost
+        self.remoteStatus = remoteStatus
+    }
 }
 
 /// The prompt's completion popup. `kind` is the wire byte: 0 an `@` mention, 1 a slash command.

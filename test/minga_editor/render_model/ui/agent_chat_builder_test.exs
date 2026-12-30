@@ -2331,6 +2331,26 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
              |> AgentChatBuilder.build()
              |> Map.fetch!(:transcript_focus) == nil
     end
+
+    test "working_folder propagates from frame intent and omits during ephemeral preview" do
+      session = fake_session_pid()
+
+      folder = %{
+        kind: :project,
+        label: "Project · minga",
+        path: "/Users/me/code/minga",
+        detail: "",
+        can_move?: true,
+        remote_host: "",
+        remote_status: :local
+      }
+
+      base_ctx = context(session, %Panel{})
+      frame = %{base_ctx.intent.frame | conversation_working_folder: folder}
+      ctx = %{base_ctx | intent: %{base_ctx.intent | frame: frame}}
+
+      assert AgentChatBuilder.build(ctx).working_folder == folder
+    end
   end
 
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))

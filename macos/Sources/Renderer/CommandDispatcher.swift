@@ -1635,6 +1635,7 @@ extension CommandDispatcher {
                 continueTarget: chat.continueTarget, promptFocused: chat.promptFocused
             )
             state.setTitle(chat.title)
+            state.setWorkingFolder(chat.workingFolder)
             state.setContextUsage(chat.contextUsage)
             state.setPendingModelChange(chat.pendingModelChange)
             state.setThinkingOptions(chat.thinkingOptions)
@@ -1690,6 +1691,7 @@ struct AgentChatProjection: Sendable {
     let paneTarget: AgentPaneTarget?
     let replyChrome: AgentChatReplyChrome
     let modelPill: String
+    let workingFolder: AgentWorkingFolder?
     let focusedEntryID: UInt32
     let focusedBlockIndex: Int32
     let railToggleEntryID: UInt32
@@ -1728,6 +1730,17 @@ struct AgentChatProjection: Sendable {
                 reviewKey: chat.replyReviewKey.isEmpty ? nil : chat.replyReviewKey
             ),
             modelPill: chat.modelPill,
+            workingFolder: chat.workingFolder.map { folder in
+                AgentWorkingFolder(
+                    kind: AgentWorkingFolder.Kind(wire: folder.kind),
+                    label: folder.label,
+                    path: folder.path,
+                    detail: folder.detail,
+                    canMove: folder.canMove,
+                    remoteHost: folder.remoteHost,
+                    remoteStatus: AgentWorkingFolder.RemoteStatus(wire: folder.remoteStatus)
+                )
+            },
             focusedEntryID: chat.focusedEntryID,
             focusedBlockIndex: chat.focusedBlockIndex,
             railToggleEntryID: chat.railToggleEntryID,

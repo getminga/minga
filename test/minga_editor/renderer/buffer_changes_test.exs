@@ -248,6 +248,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :capabilities,
                :chat_enter_sends,
                :conversation_title,
+               :conversation_working_folder,
                :ctrl_enter,
                :cursor_animate,
                :dirty_paths,

@@ -2613,6 +2613,194 @@ struct AgentChatViewTests {
         #expect(buttons.isEmpty)
     }
 
+    @Test("Working folder badge renders before the model selector and exposes full path and Move chat to project")
+    @MainActor func workingFolderBadgePlacementAndAccessibility() throws {
+        let recorder = LocalActionRecorder<AgentChatControls.Action>()
+        let state = AgentChatState()
+        state.visible = true
+        state.setModelPill("Sonnet 4 · Medium")
+        state.setWorkingFolder(AgentWorkingFolder(
+            kind: .scratch,
+            label: "Scratch",
+            path: "/Users/me/.local/share/minga/scratch/s1",
+            detail: "File and shell tools run in this chat's isolated scratch folder. Move it to a project anytime with SPC m p.",
+            canMove: true
+        ))
+
+        let sut = AgentChatControls(state: state, sendAction: recorder.handler)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let labels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+
+        #expect(Array(labels.prefix(2)) == ["Working folder", "Agent model"])
+
+        let folderButton = buttons[0]
+        let value = try folderButton.accessibilityValue().string()
+        #expect(value.contains("Scratch"))
+        #expect(value.contains("/Users/me/.local/share/minga/scratch/s1"))
+        #expect(value.contains("isolated scratch folder"))
+
+        // Verify narrow-width kind prefix and remote attribution helpers stay legible.
+        let project = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga-very-long-name",
+            path: "/srv/devbox/minga-very-long-name",
+            canMove: false,
+            remoteHost: "devbox",
+            remoteStatus: .reconnecting
+        )
+        #expect(project.kindPrefix == "Project")
+        #expect(project.nameSuffix == "minga-very-long-name")
+        #expect(project.remoteSummary == "devbox (reconnecting)")
+        #expect(project.accessibilityValue.contains("Remote devbox (reconnecting)"))
+        #expect(project.accessibilityValue.contains("/srv/devbox/minga-very-long-name"))
+    }
+
+    @Test("Working folder popover emits agent_move_to_project when movable and omits button when not")
+    @MainActor func workingFolderPopoverMoveAction() throws {
+        var moved = 0
+        let scratch = AgentWorkingFolder(
+            kind: .scratch,
+            label: "Scratch",
+            path: "/Users/me/.local/share/minga/scratch/s1",
+            detail: "Isolated scratch folder.",
+            canMove: true
+        )
+        let movableView = AgentWorkingFolderPopover(folder: scratch, onMoveToProject: { moved += 1 })
+            .environment(\.themeColors, ThemeColors())
+        let moveButton = try movableView.inspect().find(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Move chat to project"
+        }
+        try moveButton.tap()
+        #expect(moved == 1)
+
+        let remote = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga",
+            path: "/srv/devbox/minga",
+            canMove: false,
+            remoteHost: "devbox",
+            remoteStatus: .disconnected
+        )
+        let remoteView = AgentWorkingFolderPopover(folder: remote, onMoveToProject: { moved += 1 })
+            .environment(\.themeColors, ThemeColors())
+        let remoteButtons = try remoteView.inspect().findAll(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Move chat to project"
+        }
+        #expect(remoteButtons.isEmpty)
+    }
+
+    @Test("Working folder badge responder cycles via F6, opens popover on Return, moves on second Return, and closes on Escape")
+    @MainActor func workingFolderKeyboardResponderLifecycle() throws {
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(encoder: spy, dispatcher: disp, coreTextRenderer: renderer, fontManager: fm)
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let policy = editor.focusPolicy
+        policy.agentOverlayVisibilityDidChange(true)
+
+        var focused = false
+        var opened = 0
+        var closed = 0
+        var moved = 0
+
+        let responder = AgentWorkingFolderKeyboardResponder()
+        responder.configure(
+            enabled: true,
+            popoverOpen: false,
+            canMove: true,
+            focusPolicy: policy,
+            onOpenPopover: { opened += 1 },
+            onClosePopover: { closed += 1 },
+            onMoveToProject: { moved += 1 },
+            onFocusChange: { focused = $0 }
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        container.addSubview(editor)
+        container.addSubview(responder)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        #expect(window.firstResponder === responder)
+        #expect(focused)
+
+        let returnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36
+        ))
+        let escapeEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53
+        ))
+
+        responder.keyDown(with: returnEvent)
+        #expect(opened == 1)
+        #expect(moved == 0)
+
+        responder.keyDown(with: escapeEvent)
+        #expect(closed == 1)
+        #expect(window.firstResponder === responder)
+
+        responder.keyDown(with: returnEvent)
+        #expect(opened == 2)
+        responder.keyDown(with: returnEvent)
+        #expect(moved == 1)
+        #expect(!focused)
+        #expect(window.firstResponder === editor)
+    }
+
+    @Test("Disconnected remote chat keeps working-folder badge visible without rendering the prompt composer")
+    @MainActor func disconnectedChatKeepsWorkingFolderBadgeVisible() throws {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "",
+            thinkingLevel: "",
+            prompt: "",
+            promptLineCount: 0,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 0,
+            promptCompletion: nil,
+            lifecycle: .disconnected(
+                reason: "devbox offline",
+                label: "Connect",
+                key: "c",
+                notice: AgentLifecycleNotice(headline: "Remote conversation disconnected", note: "")
+            )
+        )
+        state.setWorkingFolder(AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga",
+            path: "/srv/devbox/minga",
+            canMove: false,
+            remoteHost: "devbox",
+            remoteStatus: .disconnected
+        ))
+
+        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let folderButtons = try sut.inspect().findAll(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Working folder, remote"
+        }
+        #expect(folderButtons.count == 1)
+        let value = try folderButtons[0].accessibilityValue().string()
+        #expect(value.contains("Remote devbox (offline)"))
+        #expect(value.contains("/srv/devbox/minga"))
+        #expect(try sut.inspect().findAll(AgentPromptView.self).isEmpty)
+    }
+
     @Test("F6 focuses scratch Move to Project responder and Return activates it without routing to editor")
     @MainActor func scratchNoticeKeyboardNavigationActivatesMoveToProject() throws {
         let spy = SpyEncoder()

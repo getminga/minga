@@ -1014,6 +1014,14 @@ impl AgentChatSurface {
         self.transcript.scratch_move_button()
     }
 
+    /// Returns the live, visible, sensitive composer working-folder badge when present (including in disconnected chats).
+    pub fn working_folder_button(&self) -> Option<gtk::MenuButton> {
+        if !self.body_box.is_visible() {
+            return None;
+        }
+        self.composer.working_folder_button()
+    }
+
     /// Emits `GuiAction::ExecuteCommand` with `name`.
     pub fn execute_command(&self, name: &str) -> bool {
         self.sink.action(GuiAction::ExecuteCommand {
@@ -1063,7 +1071,8 @@ impl AgentChatSurface {
             self.queue_slot.set_visible(false);
         }
 
-        let composer_visible = is_composer_visible(conv.chat());
+        let composer_visible = is_composer_visible(conv.chat())
+            || (conv.chat().visible && conv.chat().working_folder.is_some());
         self.composer_slot.set_visible(composer_visible);
         self.composer.present(model);
 

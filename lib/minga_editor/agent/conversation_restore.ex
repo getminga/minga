@@ -466,11 +466,15 @@ defmodule MingaEditor.Agent.ConversationRestore do
       root = canonical_source_root(Session.source_project_root(session))
 
       # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
+      folder = Session.working_folder(session)
+
+      # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
       title = Session.metadata(session).title
 
       {:ok,
-       {Conversation.in_project(entry(id, session), root),
-        local_receipt(title, durability_warning)}}
+       {entry(id, session)
+        |> Conversation.in_project(root)
+        |> Conversation.set_working_folder(folder), local_receipt(title, durability_warning)}}
     end
   catch
     :exit, reason -> {:error, reason}
@@ -556,8 +560,14 @@ defmodule MingaEditor.Agent.ConversationRestore do
       RemoteSession.new(server, id, :connected, applied)
       |> RemoteSession.at(Atom.to_string(node(session)))
 
-    {Conversation.set_remote_session(entry(id, session), remote),
-     Map.take(result, [:transcript, :snapshot, :events, :latest_event_id])}
+    folder = Conversation.snapshot_working_folder(Map.get(result, :snapshot))
+
+    attached =
+      entry(id, session)
+      |> Conversation.set_remote_session(remote)
+      |> Conversation.set_working_folder(folder)
+
+    {attached, Map.take(result, [:transcript, :snapshot, :events, :latest_event_id])}
   end
 
   @spec entry(String.t(), pid()) :: Conversation.t()
@@ -1065,9 +1075,8 @@ defmodule MingaEditor.Agent.ConversationRestore do
     |> Conversations.open(Conversation.in_project(entry, root))
     |> MingaEditor.Agent.CommandHelp.detach(id)
     |> Conversations.update(id, fn current ->
-      current = if is_nil(remote), do: Conversation.in_project(current, root), else: current
-
       current
+      |> restore_conversation_folder(remote, root, entry.working_folder)
       |> Conversation.attach(session)
       |> update_applied_remote(remote)
       |> Conversation.set_remote_driver(driver)
@@ -1079,6 +1088,23 @@ defmodule MingaEditor.Agent.ConversationRestore do
       title: title(result)
     )
   end
+
+  @spec restore_conversation_folder(
+          Conversation.t(),
+          RemoteSession.t() | nil,
+          String.t() | nil,
+          WorkingFolder.t() | nil
+        ) :: Conversation.t()
+  defp restore_conversation_folder(current, nil, root, folder) do
+    current
+    |> Conversation.in_project(root)
+    |> Conversation.set_working_folder(folder)
+  end
+
+  defp restore_conversation_folder(current, _remote, _root, nil), do: current
+
+  defp restore_conversation_folder(current, _remote, _root, folder),
+    do: Conversation.set_working_folder(current, folder)
 
   @spec remember_remote_replay(
           Conversation.t(),

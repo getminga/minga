@@ -63,6 +63,8 @@ enum PreviewRegistry {
             promptCompletion: state.promptCompletion, stopTarget: state.stopTarget,
             promptFocused: state.promptFocused
         )
+        chat.setModelPill(state.modelPill)
+        chat.setWorkingFolder(state.workingFolder)
         guard let editor = previewEditorNSView(appState: appState, encoder: encoder, themeSlots: resolvedSlots) else {
             return AnyView(previewFailureView(message: "Canonical agent prompt renderer is unavailable."))
         }
@@ -162,6 +164,24 @@ enum PreviewRegistry {
             agentChatScratchPreview(themeSlots: catppuccinFrappeSlots())
         case "AgentChatScratchLatte":
             agentChatScratchPreview(themeSlots: catppuccinLatteSlots())
+        case "AgentChatFolderProjectAstroDark":
+            agentChatFolderProjectPreview(themeSlots: astroDarkSlots())
+        case "AgentChatFolderProjectFrappe":
+            agentChatFolderProjectPreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatFolderProjectLatte":
+            agentChatFolderProjectPreview(themeSlots: catppuccinLatteSlots())
+        case "AgentChatFolderNarrowAstroDark":
+            agentChatFolderProjectPreview(themeSlots: astroDarkSlots(), narrow: true)
+        case "AgentChatFolderNarrowFrappe":
+            agentChatFolderProjectPreview(themeSlots: catppuccinFrappeSlots(), narrow: true)
+        case "AgentChatFolderNarrowLatte":
+            agentChatFolderProjectPreview(themeSlots: catppuccinLatteSlots(), narrow: true)
+        case "AgentChatFolderRemoteAstroDark":
+            agentChatFolderProjectPreview(themeSlots: astroDarkSlots(), remote: true)
+        case "AgentChatFolderRemoteFrappe":
+            agentChatFolderProjectPreview(themeSlots: catppuccinFrappeSlots(), remote: true)
+        case "AgentChatFolderRemoteLatte":
+            agentChatFolderProjectPreview(themeSlots: catppuccinLatteSlots(), remote: true)
         case "AgentChatMarkdownTableAstroDark":
             agentChatMarkdownTableAstroDarkPreview()
         case "AgentChatMarkdownTableFrappe":

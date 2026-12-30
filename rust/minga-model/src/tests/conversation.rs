@@ -642,6 +642,45 @@ fn transcript_focus_defaults_decodes_signed_block_index_and_clears_when_omitted(
     assert_eq!(held(&model), (0, -1, 0, 0, 0, 0));
 }
 
+#[test]
+fn working_folder_stores_section_0x1c_and_clears_when_omitted() {
+    use minga_wire::generated::enums::{AgentRemoteConnectionStatus, AgentWorkingFolderKind};
+    use minga_wire::generated::messages::GuiAgentChatWorkingFolder;
+
+    let mut model = model_with_transcript();
+    assert_eq!(model.committed().conversation().chat().working_folder, None);
+
+    let scratch = GuiAgentChatWorkingFolder {
+        kind: AgentWorkingFolderKind::Scratch,
+        label: b"Scratch".to_vec(),
+        path: b"/tmp/scratch/s1".to_vec(),
+        detail: b"Isolated scratch folder.".to_vec(),
+        can_move: 1,
+        remote_host: Vec::new(),
+        remote_status: AgentRemoteConnectionStatus::Local,
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::WorkingFolder(scratch.clone()),
+            ])],
+        ),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().working_folder,
+        Some(scratch)
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(3, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert_eq!(model.committed().conversation().chat().working_folder, None);
+}
+
 fn detail(id: u32, filename: &[u8], stop_key: &[u8]) -> AgentTranscriptEntryDetails {
     AgentTranscriptEntryDetails {
         id,

@@ -11,6 +11,9 @@ enum PreviewSnapshotPolicy {
         "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt",
         "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte",
         "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte",
+        "AgentChatFolderProjectAstroDark", "AgentChatFolderProjectFrappe", "AgentChatFolderProjectLatte",
+        "AgentChatFolderNarrowAstroDark", "AgentChatFolderNarrowFrappe", "AgentChatFolderNarrowLatte",
+        "AgentChatFolderRemoteAstroDark", "AgentChatFolderRemoteFrappe", "AgentChatFolderRemoteLatte",
         "AgentChatMarkdownTableAstroDark", "AgentChatMarkdownTableFrappe", "AgentChatMarkdownTableLatte",
         "AgentChatRunningCommandsAstroDark", "AgentChatRunningCommandsFrappe", "AgentChatRunningCommandsLatte",
         "AgentChatRunningCommandsNarrowAstroDark", "AgentChatRunningCommandsNarrowFrappe", "AgentChatRunningCommandsNarrowLatte",
@@ -57,7 +60,8 @@ enum PreviewSnapshotPolicy {
         case "OutputDrawerNarrow": CGSize(width: 180, height: 250)
         case "SettingsView": CGSize(width: 600, height: 480)
         case "ObservatoryView": CGSize(width: 320, height: 640)
-        case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt", "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte", "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte", "AgentChatMarkdownTableAstroDark", "AgentChatMarkdownTableFrappe", "AgentChatMarkdownTableLatte", "AgentChatRunningCommandsAstroDark", "AgentChatRunningCommandsFrappe", "AgentChatRunningCommandsLatte": CGSize(width: 760, height: 600)
+        case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt", "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte", "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte", "AgentChatFolderProjectAstroDark", "AgentChatFolderProjectFrappe", "AgentChatFolderProjectLatte", "AgentChatFolderRemoteAstroDark", "AgentChatFolderRemoteFrappe", "AgentChatFolderRemoteLatte", "AgentChatMarkdownTableAstroDark", "AgentChatMarkdownTableFrappe", "AgentChatMarkdownTableLatte", "AgentChatRunningCommandsAstroDark", "AgentChatRunningCommandsFrappe", "AgentChatRunningCommandsLatte": CGSize(width: 760, height: 600)
+        case "AgentChatFolderNarrowAstroDark", "AgentChatFolderNarrowFrappe", "AgentChatFolderNarrowLatte": CGSize(width: 320, height: 600)
         case "AgentChatRunningCommandsNarrowAstroDark", "AgentChatRunningCommandsNarrowFrappe", "AgentChatRunningCommandsNarrowLatte": CGSize(width: 380, height: 360)
         case "AgentChatWorkingPlaceholderAstroDark": CGSize(width: 760, height: 360)
         case "PickerOverlay": CGSize(width: 780, height: 400)

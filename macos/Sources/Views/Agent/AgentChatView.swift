@@ -331,6 +331,21 @@ public struct AgentChatView: View {
                 .layoutPriority(state.question != nil ? 3 : (queue == nil ? 0 : 2))
                 .background { Color.clear.anatomyPart("conversation.composer").accessibilityHidden(true).allowsHitTesting(false) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+            } else if let folder = state.workingFolder {
+                HStack(spacing: Spacing.sm) {
+                    AgentWorkingFolderBadge(
+                        state: state,
+                        folder: folder,
+                        onMoveToProject: sendAction.map { send in
+                            { send(.executeCommand(name: "agent_move_to_project")) }
+                        }
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Spacing.lg)
+                .padding(.vertical, Spacing.sm)
+                .frame(maxWidth: ConversationMetrics.readingMaxWidth, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -4098,6 +4098,48 @@ textview.minga-home-composer-view:backdrop text {{
   border: 1px dashed alpha(@minga_border, 0.60);
   color: @minga_text;
 }}
+menubutton.minga-chat-folder-badge {{
+  padding: 0;
+}}
+.minga-chat-folder-badge > button {{
+  min-height: {target_h}px;
+  padding: 0 {md}px;
+  border-radius: {tag_r}px;
+  background-color: transparent;
+  border: none;
+  color: @minga_focus;
+  font-size: {body}px;
+  font-weight: 500;
+}}
+popover.minga-chat-folder-popover-card > contents {{
+  min-width: 0;
+}}
+.minga-chat-folder-badge.minga-home-target-scratch > button {{
+  color: @minga_text;
+}}
+.minga-chat-folder-badge.minga-chat-folder-warning {{
+  background-color: alpha(@minga_warning, 0.10);
+  border: 1px solid alpha(@minga_warning, 0.45);
+}}
+.minga-chat-folder-badge.minga-chat-folder-warning > button {{
+  color: @minga_warning;
+}}
+.minga-chat-folder-badge.minga-chat-folder-muted {{
+  background-color: transparent;
+  border: 1px solid alpha(@minga_border, 0.55);
+}}
+.minga-chat-folder-badge.minga-chat-folder-muted > button {{
+  color: @minga_text_muted;
+}}
+.minga-chat-folder-badge > button:hover {{
+  background-color: alpha(@minga_text, 0.06);
+}}
+.minga-chat-folder-remote-alert {{
+  color: @minga_warning;
+}}
+.minga-chat-folder-heading {{
+  font-weight: 600;
+}}
 button.minga-home-provider-btn {{
   min-height: {target_h}px;
   padding: 0 {md}px;

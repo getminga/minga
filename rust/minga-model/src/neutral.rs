@@ -119,6 +119,7 @@ fn chat(chat: &Chat) -> neutral::Chat {
         rail_toggle_gen: _,
         scroll_cmd: _,
         scroll_gen: _,
+        working_folder: _,
     } = chat.clone();
     neutral::Chat {
         visible,

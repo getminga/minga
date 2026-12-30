@@ -802,12 +802,57 @@ extension PreviewRegistry {
             promptCompletion: nil
         )
         state.setModelPill("Sonnet 5 · Low")
+        state.setWorkingFolder(AgentWorkingFolder(
+            kind: .scratch,
+            label: "Scratch",
+            path: "/Users/me/.local/share/minga/scratch/session-42",
+            detail: "File and shell tools run in this chat's isolated scratch folder. Move it to a project anytime with SPC m p.",
+            canMove: true
+        ))
         state.seed(messages: [
             .system(id: 1, text: "Minga is working in a scratch folder. Move it to a project anytime with SPC m p.", isError: false),
             .user(id: 2, text: "Draft a tiny script to check CSV column counts."),
             .assistant(id: 3, text: "I can draft that here in the scratch folder, or you can move this chat into a project anytime."),
         ])
         return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
+    }
+
+    static func agentChatFolderProjectPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
+        narrow: Bool = false,
+        remote: Bool = false
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "Keep working on the working-folder badge placement",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 49,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        state.setModelPill("Sonnet 4 · Medium")
+        state.setWorkingFolder(AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga",
+            path: remote ? "/srv/devbox/minga" : "/Users/me/code/minga",
+            detail: "",
+            canMove: !remote,
+            remoteHost: remote ? "devbox" : "",
+            remoteStatus: remote ? .reconnecting : .local
+        ))
+        // Deliberately omit any folder-change notice so the persistent badge alone tells the user where tools run.
+        state.seed(messages: [
+            .user(id: 1, text: "Check the composer badge layout after moving out of Scratch."),
+            .assistant(id: 2, text: "The folder-change notice has scrolled away, and the badge beside the model selector still shows Project · minga."),
+        ])
+        let width: CGFloat = narrow ? 320 : 760
+        return productionAgentChatView(state: state, width: width, height: 600, themeSlots: themeSlots)
     }
 
     // MARK: - AgentChatRunningCommands (AstroDark / Frappe / Latte)

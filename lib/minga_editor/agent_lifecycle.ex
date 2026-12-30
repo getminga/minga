@@ -26,6 +26,7 @@ defmodule MingaEditor.AgentLifecycle do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.{Conversation, Conversations}
   @type state :: EditorState.t()
 
   # Maximum characters of tool call result to send for styled rendering.
@@ -124,8 +125,21 @@ defmodule MingaEditor.AgentLifecycle do
     state
     |> MingaEditor.Shell.Traditional.Workflow.install_agent_state(agent)
     |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(project_checklist(ui, snapshot))
+    |> project_working_folder(session_pid, snapshot)
     |> TaskWorkflow.hydrate(session_pid, snapshot)
     |> QueueWorkflow.refresh(session_pid)
+  end
+
+  @spec project_working_folder(state(), pid(), AgentSession.editor_snapshot()) :: state()
+  defp project_working_folder(state, session_pid, snapshot) do
+    case {Conversations.id_for_session(state, session_pid),
+          Conversation.snapshot_working_folder(snapshot)} do
+      {id, folder} when is_binary(id) and folder != nil ->
+        Conversations.update(state, id, &Conversation.set_working_folder(&1, folder))
+
+      _absent ->
+        state
+    end
   end
 
   @spec project_checklist(UIState.t(), AgentSession.editor_snapshot()) :: UIState.t()

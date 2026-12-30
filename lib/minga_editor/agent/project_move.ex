@@ -3127,7 +3127,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           move_files? or EditorState.scratch_transferred?(state, session_id)
         )
         |> EditorState.note_conversation_folder_event(session_id)
-        |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
+        |> Conversations.update(session_id, fn entry ->
+          entry
+          |> Conversation.in_project(canonical)
+          |> Conversation.set_working_folder({:project, canonical})
+        end)
         |> register_and_maybe_activate_project(session_id, canonical)
         |> settle_retained_on_move_success(session_id, {:project, canonical}, displaced_resync)
         |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
@@ -4192,7 +4196,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       move_files? or EditorState.scratch_transferred?(state, session_id)
     )
     |> EditorState.note_conversation_folder_event(session_id)
-    |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
+    |> Conversations.update(session_id, fn entry ->
+      entry
+      |> Conversation.in_project(canonical)
+      |> Conversation.set_working_folder({:project, canonical})
+    end)
     |> register_project_only(canonical)
     |> settle_retained_on_move_success(session_id, {:project, canonical}, displaced_resync)
     |> resolve_displaced_resync(session_id, displaced_resync)
@@ -4499,7 +4507,11 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     state =
       if match?({:unavailable, _}, committed) and cur_folder_gen == captured_folder_gen do
-        Conversations.update(state, session_id, &Conversation.in_project(&1, nil))
+        Conversations.update(state, session_id, fn entry ->
+          entry
+          |> Conversation.in_project(nil)
+          |> Conversation.set_working_folder(committed)
+        end)
       else
         state
       end
@@ -7435,16 +7447,20 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: EditorState.t()
   defp reconcile_committed_folder(state, _session_id, nil, _opts), do: state
 
-  defp reconcile_committed_folder(state, session_id, {:scratch, _dir}, _opts) do
+  defp reconcile_committed_folder(state, session_id, {:scratch, _dir} = folder, _opts) do
     state =
       if conversation_project_root(state, session_id) != nil,
         do: EditorState.note_conversation_folder_event(state, session_id),
         else: state
 
-    Conversations.update(state, session_id, &Conversation.in_project(&1, nil))
+    Conversations.update(state, session_id, fn entry ->
+      entry
+      |> Conversation.in_project(nil)
+      |> Conversation.set_working_folder(folder)
+    end)
   end
 
-  defp reconcile_committed_folder(state, session_id, {kind, canonical}, opts)
+  defp reconcile_committed_folder(state, session_id, {kind, canonical} = folder, opts)
        when kind in [:project, :folder] and is_binary(canonical) do
     activate? = Keyword.get(opts, :activate_if_active?, true)
     previous_root = conversation_project_root(state, session_id)
@@ -7454,7 +7470,12 @@ defmodule MingaEditor.Agent.ProjectMove do
         do: EditorState.note_conversation_folder_event(state, session_id),
         else: state
 
-    state = Conversations.update(state, session_id, &Conversation.in_project(&1, canonical))
+    state =
+      Conversations.update(state, session_id, fn entry ->
+        entry
+        |> Conversation.in_project(canonical)
+        |> Conversation.set_working_folder(folder)
+      end)
 
     cond do
       activate? and previous_root != canonical ->
@@ -10960,7 +10981,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       move_files? or EditorState.scratch_transferred?(state, session_id)
     )
     |> EditorState.note_conversation_folder_event(session_id)
-    |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
+    |> Conversations.update(session_id, fn entry ->
+      entry
+      |> Conversation.in_project(canonical)
+      |> Conversation.set_working_folder({:project, canonical})
+    end)
     |> register_and_maybe_activate_project(session_id, canonical)
     |> settle_retained_on_move_success(session_id, {:project, canonical}, displaced_resync)
     |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
@@ -10994,7 +11019,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       move_files? or EditorState.scratch_transferred?(state, session_id)
     )
     |> EditorState.note_conversation_folder_event(session_id)
-    |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
+    |> Conversations.update(session_id, fn entry ->
+      entry
+      |> Conversation.in_project(canonical)
+      |> Conversation.set_working_folder({:project, canonical})
+    end)
     |> register_project_only(canonical)
     |> settle_retained_on_move_success(session_id, {:project, canonical}, displaced_resync)
     |> resolve_displaced_resync(session_id, displaced_resync)

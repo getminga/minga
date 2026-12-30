@@ -15,7 +15,7 @@ use crate::generated::decode::{
     decode_gui_agent_chat_pending_model_change, decode_gui_agent_chat_prompt_presentation,
     decode_gui_agent_chat_queue_target, decode_gui_agent_chat_reply_chrome,
     decode_gui_agent_chat_stop_key_hint, decode_gui_agent_chat_thinking_options,
-    decode_gui_agent_chat_transcript_focus,
+    decode_gui_agent_chat_transcript_focus, decode_gui_agent_chat_working_folder,
 };
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
@@ -23,7 +23,7 @@ use crate::generated::messages::{
     GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPaneTarget,
     GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
     GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint, GuiAgentChatThinkingOptions,
-    GuiAgentChatTranscriptFocus,
+    GuiAgentChatTranscriptFocus, GuiAgentChatWorkingFolder,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
@@ -85,6 +85,8 @@ pub enum AgentChatSection {
     StopKeyHint(GuiAgentChatStopKeyHint),
     /// 0x1B. Keyboard focus inside the conversation transcript and one-shot activity rail toggle signal.
     TranscriptFocus(GuiAgentChatTranscriptFocus),
+    /// 0x1C. Persistent working-folder and remote-host attribution for the open chat's composer badge.
+    WorkingFolder(GuiAgentChatWorkingFolder),
 }
 
 /// Section 0x03: the retained composer prompt.
@@ -316,6 +318,7 @@ impl AgentChatSection {
             AgentChatSection::ReplyChrome(_) => 0x19,
             AgentChatSection::StopKeyHint(_) => 0x1A,
             AgentChatSection::TranscriptFocus(_) => 0x1B,
+            AgentChatSection::WorkingFolder(_) => 0x1C,
         }
     }
 }
@@ -477,6 +480,10 @@ fn read_section_body(
             Ok(v) => AgentChatSection::TranscriptFocus(v),
             Err(e) => return Err(e),
         },
+        0x1C => match read_working_folder(cursor) {
+            Ok(v) => AgentChatSection::WorkingFolder(v),
+            Err(e) => return Err(e),
+        },
         _ => {
             // An unknown section is skipped whole.
             cursor.pos = cursor.bytes.len();
@@ -484,6 +491,20 @@ fn read_section_body(
         }
     };
     Ok(Some(section))
+}
+
+// The generated decoder reads the bytes; `can_move` is then closed to 0 | 1, mirroring `read_bool`.
+fn read_working_folder(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatWorkingFolder, ErrorKind> {
+    let start = cursor.pos;
+    let raw = match decode_gui_agent_chat_working_folder(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if raw.can_move > 1 {
+        cursor.pos = start;
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    Ok(raw)
 }
 
 // The generated decoder reads the bytes; its two vocabulary bytes are then closed. An unknown one moves `cursor` back to that byte, so the error points at it.
@@ -1082,6 +1103,10 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
             AgentChatSection::TranscriptFocus(tf) => (
                 "TranscriptFocus",
                 crate::generated::golden::golden_gui_agent_chat_transcript_focus(tf),
+            ),
+            AgentChatSection::WorkingFolder(wf) => (
+                "WorkingFolder",
+                crate::generated::golden::golden_gui_agent_chat_working_folder(wf),
             ),
         };
         fields.push(entry);
