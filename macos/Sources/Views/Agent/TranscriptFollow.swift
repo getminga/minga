@@ -34,14 +34,17 @@ enum TranscriptFollow {
     ///   - turnActive: whether Minga is working, so growth of the conversation is output.
     ///   - jumpingToBottom: whether an explicit resume-follow jump is materializing skipped lazy rows toward the bottom.
     ///   - allowUpwardHold: whether an upward offset change represents deliberate user scroll input rather than a layout-driven adjustment.
+    ///   - holdingForNavigation: whether a deliberate programmatic jump away from the bottom (such as Jump to prompt) is still settling and must hold even while crossing bottom slack.
     static func decide(
         following: Bool,
         turnActive: Bool,
         jumpingToBottom: Bool = false,
         allowUpwardHold: Bool = true,
+        holdingForNavigation: Bool = false,
         from old: TranscriptScrollGeometry,
         to new: TranscriptScrollGeometry
     ) -> Decision {
+        if holdingForNavigation { return .holding }
         if following && new.contentHeight > new.visibleHeight && new.distanceFromBottom < -bottomSlack {
             return .following(catchUp: true)
         }

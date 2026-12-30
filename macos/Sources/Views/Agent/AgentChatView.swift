@@ -515,6 +515,8 @@ struct AgentConversationList: View {
         var pendingInitialAnchorReport: Bool = false
         var jumpingToBottom: Bool = false
         var jumpSettleTask: Task<Void, Never>?
+        var jumpingToPrompt: Bool = false
+        var promptJumpSettleTask: Task<Void, Never>?
         var isUserScrolling: Bool = false
         var hoverGate = TranscriptHoverGate<AgentTranscriptSegment.ID>()
     }
@@ -623,6 +625,7 @@ struct AgentConversationList: View {
                     let maxY = max(0, scrollBookkeeping.scrollContentHeight - scrollBookkeeping.transcriptViewportHeight)
                     let nextY = min(maxY, max(0, scrollBookkeeping.scrollOffsetY + delta))
                     guard abs(nextY - scrollBookkeeping.scrollOffsetY) >= 0.5 else { return }
+                    cancelJumpToBottom()
                     setScrolledUp(true)
                     withAnimation(animation) {
                         position.scrollTo(y: nextY)
@@ -633,6 +636,7 @@ struct AgentConversationList: View {
                     guard delta > 0 else { return }
                     let nextY = max(0, scrollBookkeeping.scrollOffsetY - delta)
                     guard abs(nextY - scrollBookkeeping.scrollOffsetY) >= 0.5 else { return }
+                    cancelJumpToBottom()
                     setScrolledUp(true)
                     withAnimation(animation) {
                         position.scrollTo(y: nextY)
@@ -643,6 +647,7 @@ struct AgentConversationList: View {
                     jumpToBottom(proxy: proxy, lastSegmentID: segmentation.segments.last?.id)
                 case .top:
                     scrollBookkeeping.scrollHandledFocusTarget = focusedTarget.entryID > 0 ? focusedTarget : nil
+                    cancelJumpToBottom()
                     setScrolledUp(true)
                     withAnimation(animation) {
                         position.scrollTo(edge: .top)
@@ -653,6 +658,7 @@ struct AgentConversationList: View {
             .onChange(of: state.transcriptEpoch) { _, _ in
                 cancelPendingAnchorReport()
                 cancelJumpToBottom()
+                cancelJumpToPrompt()
                 if hasMeasuredActivePrompt { hasMeasuredActivePrompt = false }
                 scrollBookkeeping.lastReportedAnchor = nil
                 scrollBookkeeping.scrollHandledFocusTarget = nil
@@ -666,6 +672,7 @@ struct AgentConversationList: View {
                 if !visible {
                     cancelPendingAnchorReport()
                     cancelJumpToBottom()
+                    cancelJumpToPrompt()
                     scrollBookkeeping.lastReportedAnchor = nil
                     scrollBookkeeping.scrollHandledFocusTarget = nil
                     scrollBookkeeping.pendingInitialAnchorReport = false
@@ -677,6 +684,7 @@ struct AgentConversationList: View {
             .onDisappear {
                 cancelPendingAnchorReport()
                 cancelJumpToBottom()
+                cancelJumpToPrompt()
             }
             .onPreferenceChange(NavigableItemFramesKey.self) { frames in
                 scrollBookkeeping.navigableItemFrames = frames
@@ -746,6 +754,7 @@ struct AgentConversationList: View {
                     turnActive: state.hasActiveTurn,
                     jumpingToBottom: scrollBookkeeping.jumpingToBottom,
                     allowUpwardHold: scrollBookkeeping.isUserScrolling,
+                    holdingForNavigation: scrollBookkeeping.jumpingToPrompt,
                     from: old,
                     to: new
                 )
@@ -1157,10 +1166,12 @@ struct AgentConversationList: View {
         let shape = RoundedRectangle(cornerRadius: Radius.lg)
 
         return Button {
+            startJumpToPrompt()
             let anim: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.2)
             withAnimation(anim) {
                 position.scrollTo(id: AgentTranscriptSegment.ID.message(id), anchor: .top)
             }
+            scheduleDebouncedAnchorReport()
         } label: {
             HStack(spacing: Spacing.md) {
                 AgentInlineCode.text(firstLine, step: .body, color: theme.agentSecondaryFg, theme: theme)
@@ -2033,8 +2044,30 @@ struct AgentConversationList: View {
         scrollBookkeeping.jumpingToBottom = false
     }
 
+    private func cancelJumpToPrompt() {
+        scrollBookkeeping.promptJumpSettleTask?.cancel()
+        scrollBookkeeping.promptJumpSettleTask = nil
+        scrollBookkeeping.jumpingToPrompt = false
+    }
+
+    /// Marks Jump to prompt as deliberate navigation and holds reading position while the animated scroll crosses bottom slack.
+    private func startJumpToPrompt() {
+        cancelJumpToBottom()
+        cancelJumpToPrompt()
+        scrollBookkeeping.jumpingToPrompt = true
+        let bookkeeping = scrollBookkeeping
+        bookkeeping.promptJumpSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            bookkeeping.jumpingToPrompt = false
+            bookkeeping.promptJumpSettleTask = nil
+        }
+        setScrolledUp(true)
+    }
+
     /// Resumes following and forces `LazyVStack` to materialize the last segment so jumping from scrolled-up across unlaid-out rows does not stop in an estimated gap.
     private func jumpToBottom(proxy: ScrollViewProxy, lastSegmentID: AgentTranscriptSegment.ID?) {
+        cancelJumpToPrompt()
         cancelJumpToBottom()
         scrollBookkeeping.jumpingToBottom = true
         let bookkeeping = scrollBookkeeping

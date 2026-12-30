@@ -134,6 +134,33 @@ struct TranscriptFollowTests {
         #expect(TranscriptFollow.decide(following: false, turnActive: false, from: geometry(offset: 1_200, visible: 600, content: 2_000, rows: 20), to: geometry(offset: 1_200, visible: 600, content: 2_038, rows: 21)) == .holding)
     }
 
+    @Test("deliberate jump to prompt holds reading position even while crossing bottom slack without scroll input")
+    func jumpToPromptHoldsWhileCrossingBottomSlack() {
+        // Reproduces clicking Jump to prompt from the bottom of a long reply:
+        // programmatic scroll reports allowUpwardHold=false and crosses bottom slack before leaving it.
+        let atBottom = geometry(offset: 1_400, visible: 600, content: 2_000, rows: 42)
+        let leavingBottom = geometry(offset: 1_360, visible: 600, content: 2_000, rows: 42)
+        let atPrompt = geometry(offset: 200, visible: 600, content: 2_000, rows: 42)
+
+        #expect(TranscriptFollow.decide(
+            following: false, turnActive: false, allowUpwardHold: false, holdingForNavigation: true,
+            from: atBottom, to: leavingBottom
+        ) == .holding)
+        #expect(TranscriptFollow.decide(
+            following: true, turnActive: true, allowUpwardHold: false, holdingForNavigation: true,
+            from: atBottom, to: leavingBottom
+        ) == .holding)
+        #expect(TranscriptFollow.decide(
+            following: false, turnActive: false, allowUpwardHold: false, holdingForNavigation: true,
+            from: leavingBottom, to: atPrompt
+        ) == .holding)
+        // Once settled at the prompt, holding continues without the navigation flag.
+        #expect(TranscriptFollow.decide(
+            following: false, turnActive: true, allowUpwardHold: false, holdingForNavigation: false,
+            from: atPrompt, to: geometry(offset: 200, visible: 600, content: 2_200, rows: 43)
+        ) == .holding)
+    }
+
     @Test("a layout-driven upward offset shift without scroll input catches up instead of falsely holding")
     func layoutDrivenUpwardShiftKeepsFollowing() {
         // Reproduces live minga-drive trace where SwiftUI shifted offsetY from 375 -> 318
