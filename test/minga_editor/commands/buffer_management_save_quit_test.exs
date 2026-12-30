@@ -1805,14 +1805,14 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, packet: :line, active: false])
 
     {:ok, tcp_port} = :inet.port(listener)
-    use_private_formatter(barrier_formatter_command(tcp_port))
+    formatter_opts = private_formatter_opts(barrier_formatter_command(tcp_port))
 
     tasks = start_supervised!(Task.Supervisor)
 
     scheduler =
       start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks, observer: self()})
 
-    ctx = start_editor("a = 1\n", file_path: path_a)
+    ctx = start_editor("a = 1\n", [file_path: path_a] ++ formatter_opts)
     :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
     buf_a = active_buffer(ctx)
     assert {:ok, _previous} = BufferProcess.set_option(buf_a, :format_on_save, true)
@@ -3447,24 +3447,30 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
   defp native_format_refusal_state(path, formatter) do
     File.write!(path, "original")
-    use_private_formatter(formatter)
-    buffer = start_supervised!({BufferProcess, file_path: path, swap_dir: nil})
+    formatter_opts = private_formatter_opts(formatter)
+
+    buffer =
+      start_supervised!({BufferProcess, [file_path: path, swap_dir: nil] ++ formatter_opts})
+
     assert Buffer.filetype(buffer) == :elixir
     assert {:ok, true} = BufferProcess.set_option(buffer, :format_on_save, true)
-    assert {:ok, 0} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 0)
     :ok = Buffer.insert_text(buffer, " edited")
 
     state =
-      TestHelpers.base_state(buffer: buffer, rendering: :disabled)
+      TestHelpers.base_state([buffer: buffer, rendering: :disabled] ++ formatter_opts)
       |> install_lifecycle_port(lifecycle_port(self(), [:accepted, :accepted]))
 
     {state, buffer}
   end
 
-  defp use_private_formatter(formatter) do
-    options = start_supervised!({Options, name: nil})
-    Process.put(:minga_config_options, options)
+  defp private_formatter_opts(formatter) do
+    events = :"native_formatter_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    options = start_supervised!({Options, name: nil, events_registry: events})
     assert {:ok, _} = Options.set_for_filetype(options, :elixir, :formatter, formatter)
+    assert {:ok, _} = Options.set(options, :auto_save_delay_ms, 0)
+    assert {:ok, _} = Options.set(options, :clipboard, :none)
+    [events_registry: events, options_server: options]
   end
 
   defp fake_lsp_client(parent) do
