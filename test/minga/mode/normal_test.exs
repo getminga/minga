@@ -57,7 +57,7 @@ defmodule Minga.Mode.NormalTest do
   describe "normal commands" do
     test "a scoped bracket binding leaves the built-in keys under that prefix available" do
       trie = Bindings.bind(Bindings.new(), [{?], 0}, {?d, 0}], :move_down, "Move down")
-      state = %{fresh_state() | mode_trie: trie}
+      state = %{fresh_state() | mode_trie: Minga.Keymap.NormalPrefixes.with_overrides(trie)}
 
       assert {:continue, pending} = handle({?], 0}, state)
       assert {:execute, :move_down, _, :discard_count} = handle({?d, 0}, pending)

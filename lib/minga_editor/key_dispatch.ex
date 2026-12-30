@@ -1294,19 +1294,19 @@ defmodule MingaEditor.KeyDispatch do
       Keymap.default_normal_bindings()
   end
 
-  @doc "Returns the editor-scope overrides for Vim Normal prefix sequences."
-  @spec normal_prefix_overrides(EditorState.t()) :: Bindings.node_t() | nil
-  def normal_prefix_overrides(%{workspace: %{keymap_scope: :editor}} = state) do
-    Keymap.scope_trie(state.interaction.keymap_server, :editor, :normal)
+  @doc "Returns the effective Vim Normal prefix trie in the current scope."
+  @spec normal_prefix_trie(EditorState.t()) :: Bindings.node_t()
+  def normal_prefix_trie(%{workspace: %{keymap_scope: :editor}} = state) do
+    Minga.Keymap.Active.normal_prefix_trie(state.interaction.keymap_server)
   catch
-    :exit, _ -> nil
+    :exit, _ -> Minga.Keymap.NormalPrefixes.trie()
   end
 
-  def normal_prefix_overrides(_state), do: nil
+  def normal_prefix_trie(_state), do: Minga.Keymap.NormalPrefixes.trie()
 
   @spec fetch_mode_trie(EditorState.t(), Mode.mode(), atom()) ::
           Minga.Keymap.Bindings.node_t() | nil
-  defp fetch_mode_trie(state, :normal, _filetype), do: normal_prefix_overrides(state)
+  defp fetch_mode_trie(state, :normal, _filetype), do: normal_prefix_trie(state)
 
   defp fetch_mode_trie(state, mode, filetype) when mode in [:insert, :visual] do
     keymap_server = state.interaction.keymap_server

@@ -229,6 +229,27 @@ defmodule Minga.Keymap.ActiveTest do
     end
   end
 
+  test "unloading an extension removes its Normal prefix binding without removing built-ins", %{
+    store: s
+  } do
+    source = {:extension, :test_prefix}
+    bracket = {?], 0}
+
+    assert :ok =
+             Active.bind(s, {:editor, :normal}, "] c", :next_diff_hunk, "Next hunk",
+               source: source
+             )
+
+    assert {:prefix, node} = Bindings.lookup(Active.normal_prefix_trie(s), bracket)
+    assert {:command, :next_diff_hunk} = Bindings.lookup(node, {?c, 0})
+
+    assert :ok = Active.unregister_source(s, source)
+
+    assert {:prefix, node} = Bindings.lookup(Active.normal_prefix_trie(s), bracket)
+    assert :not_found = Bindings.lookup(node, {?c, 0})
+    assert {:command, :next_diagnostic} = Bindings.lookup(node, {?e, 0})
+  end
+
   describe "bind/5 visual mode" do
     test "adds a visual-mode binding", %{store: s} do
       assert :ok = Active.bind(s, :visual, "C-x", :custom_cut, "Custom cut")

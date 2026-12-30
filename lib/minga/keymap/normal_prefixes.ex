@@ -63,11 +63,27 @@ defmodule Minga.Keymap.NormalPrefixes do
     {~k([ a), {:goto_prev_textobject, :parameter}, "Previous parameter"}
   ]
 
+  @trie Enum.reduce(@prefix_sequences, Bindings.new(), fn {keys, command, desc}, trie ->
+          Bindings.bind(trie, keys, command, desc)
+        end)
+
   @doc "Returns the compiled prefix trie for normal mode."
   @spec trie() :: Bindings.node_t()
-  def trie do
-    Enum.reduce(@prefix_sequences, Bindings.new(), fn {keys, command, desc}, trie ->
-      Bindings.bind(trie, keys, command, desc)
+  def trie, do: @trie
+
+  @doc "Applies the configured multi-key sequences under the built-in Normal prefixes."
+  @spec with_overrides(Bindings.node_t()) :: Bindings.node_t()
+  def with_overrides(%Bindings.Node{children: overrides}) do
+    trie = @trie
+
+    Enum.reduce(overrides, trie, fn {key, configured}, acc ->
+      case Bindings.lookup(trie, key) do
+        {:prefix, builtin} when map_size(configured.children) > 0 ->
+          %{acc | children: Map.put(acc.children, key, Bindings.merge(builtin, configured))}
+
+        _ ->
+          acc
+      end
     end)
   end
 end

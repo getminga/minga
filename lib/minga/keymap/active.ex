@@ -41,6 +41,7 @@ defmodule Minga.Keymap.Active do
   alias Minga.Keymap.Defaults
   alias Minga.Keymap.KeyParser
   alias Minga.Keymap.NativeLeaderGroup
+  alias Minga.Keymap.NormalPrefixes
   alias Minga.Keymap.Scope
 
   @typedoc """
@@ -66,6 +67,7 @@ defmodule Minga.Keymap.Active do
   @normal_overrides_key :normal_overrides
   @routing_revision_key :routing_revision
   @scope_overrides_key :scope_overrides
+  @normal_prefix_trie_key :normal_prefix_trie
   @filetype_tries_key :filetype_tries
   @filetype_mode_tries_key :filetype_mode_tries
   @mode_tries_key :mode_tries
@@ -367,6 +369,11 @@ defmodule Minga.Keymap.Active do
     |> Map.get(vim_state, Bindings.new())
   end
 
+  @doc "Returns the compiled editor-scope Normal prefix trie, including configured bindings."
+  @spec normal_prefix_trie(GenServer.server()) :: Bindings.node_t()
+  def normal_prefix_trie(server),
+    do: ets_get(server, @normal_prefix_trie_key, NormalPrefixes.trie())
+
   # ── Bind API ────────────────────────────────────────────────────────────────
 
   @doc """
@@ -623,6 +630,7 @@ defmodule Minga.Keymap.Active do
       {@native_gui_leader_groups_key, %{}},
       {@normal_overrides_key, %{}},
       {@scope_overrides_key, %{}},
+      {@normal_prefix_trie_key, NormalPrefixes.trie()},
       {@filetype_tries_key, build_default_filetype_tries()},
       {@filetype_mode_tries_key, %{}},
       {@mode_tries_key, %{}},
@@ -1039,18 +1047,38 @@ defmodule Minga.Keymap.Active do
   # Scope-specific bindings: {scope, vim_state} tuple
   defp do_bind(server, {scope, vim_state}, keys, command, description)
        when is_atom(scope) and is_atom(vim_state) do
-    ets_update(server, @scope_overrides_key, %{}, fn overrides ->
-      scope_map = Map.get(overrides, scope, %{})
-      trie = Map.get(scope_map, vim_state, Bindings.new())
-      updated = bind_configured(trie, keys, command, description)
-      new_scope_map = Map.put(scope_map, vim_state, updated)
-      Map.put(overrides, scope, new_scope_map)
-    end)
+    update_scope_trie(server, scope, vim_state, &bind_configured(&1, keys, command, description))
   end
 
   defp do_bind(_server, mode, _keys, _command, _description) do
     Minga.Log.warning(:config, "Keybinding for mode #{inspect(mode)} not yet supported")
     {:error, "keybinding for mode #{inspect(mode)} not yet supported"}
+  end
+
+  @spec update_scope_trie(
+          GenServer.server(),
+          atom(),
+          atom(),
+          (Bindings.node_t() -> Bindings.node_t())
+        ) :: :ok
+  defp update_scope_trie(server, scope, vim_state, update) do
+    overrides = scope_overrides(server)
+    scope_tries = Map.get(overrides, scope, %{})
+    updated = scope_tries |> Map.get(vim_state, Bindings.new()) |> update.()
+
+    rows = [
+      {@scope_overrides_key, Map.put(overrides, scope, Map.put(scope_tries, vim_state, updated))}
+    ]
+
+    rows =
+      if scope == :editor and vim_state == :normal do
+        [{@normal_prefix_trie_key, NormalPrefixes.with_overrides(updated)} | rows]
+      else
+        rows
+      end
+
+    :ets.insert(table_name(server), rows)
+    :ok
   end
 
   @spec bind_configured(Bindings.node_t(), [Bindings.key(), ...], atom(), String.t()) ::
@@ -1129,13 +1157,7 @@ defmodule Minga.Keymap.Active do
   end
 
   defp do_unbind(server, {scope, vim_state}, keys) when is_atom(scope) and is_atom(vim_state) do
-    ets_update(server, @scope_overrides_key, %{}, fn overrides ->
-      scope_map = Map.get(overrides, scope, %{})
-      trie = Map.get(scope_map, vim_state, Bindings.new())
-      updated = Bindings.unbind(trie, keys)
-      new_scope_map = Map.put(scope_map, vim_state, updated)
-      Map.put(overrides, scope, new_scope_map)
-    end)
+    update_scope_trie(server, scope, vim_state, &Bindings.unbind(&1, keys))
   end
 
   defp do_unbind(_server, mode, _keys) do

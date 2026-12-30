@@ -165,7 +165,7 @@ defmodule Minga.Mode.Normal do
 
   def handle_key({key, 0} = chord, %ModeState{describe_key: %DescribeKey{} = describe} = state)
       when key in [?g, ?z, ?], ?[] do
-    node = normal_prefix_node(chord, state.mode_trie)
+    {:prefix, node} = Bindings.lookup(state.mode_trie || @prefix_trie, chord)
 
     {:continue,
      %{state | describe_key: %{describe | leader_node: node, keys: [Bindings.format_key(chord)]}}}
@@ -413,8 +413,16 @@ defmodule Minga.Mode.Normal do
   # Trigger keys: start walking the prefix trie.
   def handle_key({key, 0}, %ModeState{prefix_node: nil} = state)
       when key in [?g, ?z, ?], ?[] do
-    node = normal_prefix_node({key, 0}, state.mode_trie)
-    {:continue, %{state | prefix_node: node, prefix_keys: [Bindings.format_key({key, 0})]}}
+    case Bindings.lookup(state.mode_trie || @prefix_trie, {key, 0}) do
+      {:prefix, node} ->
+        {:continue, %{state | prefix_node: node, prefix_keys: [Bindings.format_key({key, 0})]}}
+
+      {:command, command} ->
+        dispatch_prefix_command(command, state)
+
+      :not_found ->
+        {:continue, state}
+    end
   end
 
   # Walking the prefix trie: resolve the next key.
@@ -939,32 +947,6 @@ defmodule Minga.Mode.Normal do
   @spec complete_replace(String.t(), ModeState.t()) :: Mode.result()
   defp complete_replace(char, state) do
     {:execute, {:replace_char, char, state.count || 1}, %{state | pending: nil, count: nil}}
-  end
-
-  @doc "Returns the effective multi-key Normal bindings without the separate Space leader."
-  @spec effective_prefix_trie(Bindings.node_t() | nil) :: Bindings.node_t()
-  def effective_prefix_trie(nil), do: @prefix_trie
-
-  def effective_prefix_trie(%Bindings.Node{children: children}) when map_size(children) == 0,
-    do: @prefix_trie
-
-  def effective_prefix_trie(overrides) do
-    trie = @prefix_trie
-
-    children =
-      Map.new(trie.children, fn {key, _node} -> {key, normal_prefix_node(key, overrides)} end)
-
-    %{trie | children: children}
-  end
-
-  @spec normal_prefix_node(Bindings.key(), Bindings.node_t() | nil) :: Bindings.node_t()
-  defp normal_prefix_node(key, overrides) do
-    {:prefix, builtin} = Bindings.lookup(@prefix_trie, key)
-
-    case overrides && Bindings.lookup(overrides, key) do
-      {:prefix, configured} -> Bindings.merge(builtin, configured)
-      _ -> builtin
-    end
   end
 
   # Dispatches a command from the prefix trie. Most commands are simple
