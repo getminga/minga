@@ -2257,8 +2257,7 @@ mod ffi_tests {
     #[test]
     fn ffi_popover_card_accessors_borrow_from_the_snapshot() {
         use minga_wire::generated::enums::{
-            PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
-            PopoverTone,
+            PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverTone,
         };
         use minga_wire::generated::messages::{
             GuiPopoverCard, PopoverAction, PopoverBlock, PopoverCell, PopoverSpan,
@@ -2269,7 +2268,6 @@ mod ffi_tests {
             card_id: 42,
             offer: 99,
             placement: PopoverPlacement::DockRight,
-            size_hint: PopoverSize::Medium,
             extent_kind: PopoverExtentKind::Percent,
             extent_value: 30,
             anchor_row: 1,
@@ -2306,6 +2304,7 @@ mod ffi_tests {
                     text: b"cell0".to_vec(),
                 }],
             }],
+            ..GuiPopoverCard::default()
         };
 
         let mut payload = Vec::new();
