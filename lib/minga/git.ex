@@ -115,9 +115,8 @@ defmodule Minga.Git do
 
   @doc "Lists the repository's registered, non-bare Git worktrees."
   @spec worktrees(String.t()) :: [String.t()]
-  def worktrees(root) do
-    backend = configured_backend()
-
+  @spec worktrees(String.t(), module()) :: [String.t()]
+  def worktrees(root, backend \\ configured_backend()) do
     if Code.ensure_loaded?(backend) and function_exported?(backend, :worktrees, 1),
       do: backend.worktrees(root),
       else: []

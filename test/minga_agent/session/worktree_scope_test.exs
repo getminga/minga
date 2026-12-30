@@ -40,6 +40,17 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
 
     git!(context.project, ["worktree", "add", "--detach", sibling, "HEAD"])
     File.write!(Path.join(sibling, "source.txt"), "feature")
+    %{sibling: sibling}
+  end
+
+  setup context do
+    case context do
+      %{git_backend: Minga.Git.System} -> :ok
+      _ -> stub_worktrees(context)
+    end
+  end
+
+  defp stub_worktrees(%{sibling: sibling} = context) do
     GitStub.set_root(context.project, context.project)
     GitStub.set_root(sibling, sibling)
     GitStub.set_worktrees(context.project, [context.project, sibling])
@@ -57,7 +68,34 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
       GitStub.clear(sibling)
     end)
 
-    %{sibling: sibling}
+    :ok
+  end
+
+  @tag git_backend: Minga.Git.System
+  test "the selected Git backend discovers and uses a linked worktree", context do
+    assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :none)
+    File.write!(Path.join(context.sibling, "linked-only.txt"), "new in the linked checkout")
+
+    session =
+      start_session(context,
+        provider_opts: [git_backend: context.git_backend],
+        tool_calls: [
+          {"set_worktree", %{"path" => "../feature"}, "select"},
+          {"git_status", %{}, "status"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Show the status of the linked checkout")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending, %Public{name: "set_worktree", target: target}}}
+
+    assert :ok = Session.respond_to_approval(session, target, :approve)
+    await_done(session, "git_status")
+
+    result = saved_tool_result(context, session, "status")
+    refute result.metadata.is_error
+    assert Enum.map_join(result.content, "", & &1.text) =~ "linked-only.txt"
   end
 
   for decision <- [:approve, :reject] do

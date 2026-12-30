@@ -1322,7 +1322,7 @@ defmodule MingaAgent.Providers.Native do
 
   @spec load_worktree_scope(state()) :: state()
   defp load_worktree_scope(%{worktree_views: nil, worktree_scope?: true} = state),
-    do: %{state | worktree_views: WorktreeScope.discover(state.project_view)}
+    do: %{state | worktree_views: WorktreeScope.discover(state.project_view, state.git_backend)}
 
   defp load_worktree_scope(state), do: state
 
