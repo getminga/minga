@@ -99,7 +99,7 @@ exits = [
   { key = "SPC p a", click = "Add project", to = "start.project_switcher" },
   { key = "SPC p r", click = "Recent file", to = "start.recent_files" },
   { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
-  { key = "SPC '", click = "All sessions", to = "minga.sessions_sidebar" },
+  { key = "SPC '", click = "All sessions", to = "minga.sessions_sidebar_no_project" },
   { key = "SPC a l", click = "mode pill › Agent › Sessions", to = "minga.sessions_sidebar_no_project" },
   { key = "SPC f f (planned)", click = "Switch file (planned)", to = "files.switcher" },
   { key = "SPC ,", click = "Switch file", to = "files.switcher" },
