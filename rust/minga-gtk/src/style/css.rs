@@ -1465,6 +1465,31 @@ fn agent_conversation() -> String {
 .minga-agent-chat .minga-disconnected button.minga-agent-remedy-btn:not(:disabled):hover {{
   background-color: alpha(@minga_focus, 0.14);
 }}
+.minga-agent-chat button.minga-agent-error-recovery-btn {{
+  min-height: {pill_h}px;
+  padding: 0 {md}px;
+  border-radius: {radius_md}px;
+  background-image: none;
+  box-shadow: none;
+  border: 1px solid alpha(@minga_failure, 0.35);
+  background-color: alpha(@minga_failure, 0.12);
+  color: @minga_failure;
+  font-size: {small}px;
+  font-weight: 500;
+}}
+.minga-agent-chat button.minga-agent-error-recovery-btn:hover {{
+  background-color: alpha(@minga_failure, 0.20);
+}}
+.minga-agent-chat button.minga-agent-error-recovery-btn:focus-visible {{
+  border-color: @minga_focus;
+  background-color: alpha(@minga_failure, 0.22);
+  color: @minga_text;
+}}
+.minga-agent-chat button.minga-agent-error-recovery-btn:disabled {{
+  background-color: alpha(@minga_text, 0.06);
+  border-color: alpha(@minga_border, 0.25);
+  color: @minga_text_muted;
+}}
 
 .minga-agent-transcript-list {{ padding: {lg}px 0 {xl}px 0; }}
 .minga-agent-turn-you {{

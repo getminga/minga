@@ -713,6 +713,10 @@ package final class CommandDispatcher {
             guiState.subagentPeekState.publish(metadata: peek)
             finalImpact.formUnion(.shell)
         }
+        if let details = chrome?.subagentPeekDetails {
+            guiState.subagentPeekState.publish(details: details)
+            finalImpact.formUnion(.shell)
+        }
         // The chat applies after the transcript it may hide, as the staged chat command did.
         if let chat = publication.agentChat { applyAgentChat(chat, impact: &finalImpact, effects: &effects) }
         if let chrome {
@@ -1247,6 +1251,7 @@ private extension StatusBarUpdate {
 struct PreparedChrome: Sendable {
     var statusBar: StatusBarUpdate?
     var subagentPeek: Wire.SubagentPeek?
+    var subagentPeekDetails: Wire.SubagentPeek.Details??
     var whichKey: Wire.WhichKey??
     var picker: PickerProjection??
     var pickerPreview: [Wire.PickerPreviewLine]??
@@ -1288,6 +1293,7 @@ struct PreparedChrome: Sendable {
         var out = PreparedChrome()
         if !chrome.hasSameStatusBar(as: previous) { out.statusBar = StatusBarUpdate(chrome.statusBar) }
         if !chrome.hasSameSubagentPeek(as: previous) { out.subagentPeek = Wire.SubagentPeek.projected(from: chrome) }
+        if !chrome.hasSameSubagentPeekDetails(as: previous) { out.subagentPeekDetails = .some(Wire.SubagentPeek.Details.projected(from: chrome)) }
         // Keyboard overlays.
         if !chrome.hasSameWhichKey(as: previous) { out.whichKey = .some(chrome.whichKey.map(Wire.WhichKey.init)) }
         if !chrome.hasSamePicker(as: previous) { out.picker = .some(chrome.picker.map(PickerProjection.init)) }
@@ -1636,6 +1642,7 @@ extension CommandDispatcher {
             )
             state.setTitle(chat.title)
             state.setWorkingFolder(chat.workingFolder)
+            state.setSendErrorRecovery(chat.sendErrorRecovery)
             state.setContextUsage(chat.contextUsage)
             state.setPendingModelChange(chat.pendingModelChange)
             state.setThinkingOptions(chat.thinkingOptions)
@@ -1692,6 +1699,7 @@ struct AgentChatProjection: Sendable {
     let replyChrome: AgentChatReplyChrome
     let modelPill: String
     let workingFolder: AgentWorkingFolder?
+    let sendErrorRecovery: AgentSendErrorRecovery?
     let focusedEntryID: UInt32
     let focusedBlockIndex: Int32
     let railToggleEntryID: UInt32
@@ -1740,6 +1748,17 @@ struct AgentChatProjection: Sendable {
                     remoteHost: folder.remoteHost,
                     remoteStatus: AgentWorkingFolder.RemoteStatus(wire: folder.remoteStatus)
                 )
+            },
+            sendErrorRecovery: chat.sendErrorRecovery.flatMap { recovery in
+                AgentSendErrorRecovery.Kind(wire: recovery.kind).map { kind in
+                    AgentSendErrorRecovery(
+                        messageID: recovery.messageID,
+                        offer: recovery.offer,
+                        kind: kind,
+                        actionLabel: recovery.actionLabel,
+                        pending: recovery.pending
+                    )
+                }
             },
             focusedEntryID: chat.focusedEntryID,
             focusedBlockIndex: chat.focusedBlockIndex,

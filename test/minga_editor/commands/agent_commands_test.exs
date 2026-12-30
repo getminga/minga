@@ -2423,6 +2423,136 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
   end
 
+  describe "send_error_recovery actions" do
+    test "ChatGPT subscription sign_in routes to Codex login using route.request_provider instead of display_name" do
+      alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+      alias MingaAgent.Test.ModelSelectionFixture
+      alias MingaEditor.State.Agent, as: AgentState
+
+      session =
+        SessionCase.start_test_session(
+          [
+            provider: PromptRejectingProvider,
+            provider_opts: [send_prompt_result: :ok, model: "openai:gpt-5.3-codex"]
+          ] ++ private_session_opts(TempDir.create!())
+        )
+
+      %{connection: connection} = Session.editor_snapshot(session)
+
+      codex_selection =
+        ModelSelectionFixture.selection(
+          request_provider: :openai_codex,
+          origin: {:catalog, "openai", "gpt-5.3-codex"},
+          model_provider: "openai",
+          model_id: "gpt-5.3-codex",
+          display_name: "GPT-5.3-Codex"
+        )
+
+      codex_connection = %{connection | model_selection: codex_selection}
+      recovery = SendErrorRecovery.new(7, 42, :sign_in)
+
+      state =
+        base_state(session: session, id: codex_connection.target.session_id)
+        |> then(fn state ->
+          ui =
+            state.workspace.agent_ui
+            |> UIState.project_connection(codex_connection)
+            |> UIState.set_model_name("GPT-5.3-Codex")
+
+          Workflow.install_agent_ui(state, ui)
+        end)
+        |> then(fn state ->
+          agent =
+            state.shell_runtime.state
+            |> MingaEditor.Shell.Traditional.State.agent()
+            |> AgentState.project_send_error_recovery(session, recovery)
+
+          Workflow.install_agent_state(state, agent)
+        end)
+
+      next_state = AgentCommands.run_send_error_recovery(state, 42, "sign_in", 7)
+
+      # Routed through /login (ConnectionSetup.start_current/2), not the model picker.
+      refute match?({:picker, _}, next_state.shell_runtime.state.modal)
+      assert next_state.workspace.agent_ui.panel.model_name == "GPT-5.3-Codex"
+      assert is_binary(next_state.shell_runtime.state.notice.message)
+
+      refute next_state.shell_runtime.state.notice.message =~
+               "Open an agent session before configuring"
+    end
+
+    test "non-Codex sign_in opens the model picker" do
+      alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+      alias MingaAgent.Test.ModelSelectionFixture
+      alias MingaEditor.State.Agent, as: AgentState
+
+      session =
+        SessionCase.start_test_session(
+          [
+            provider: PromptRejectingProvider,
+            provider_opts: [send_prompt_result: :ok, model: "anthropic:test"]
+          ] ++ private_session_opts(TempDir.create!())
+        )
+
+      %{connection: connection} = Session.editor_snapshot(session)
+
+      anthropic_selection =
+        ModelSelectionFixture.selection(
+          request_provider: :anthropic,
+          model_provider: "anthropic",
+          model_id: "claude-sonnet",
+          display_name: "Claude Sonnet"
+        )
+
+      anthropic_connection = %{connection | model_selection: anthropic_selection}
+      recovery = SendErrorRecovery.new(7, 43, :sign_in)
+
+      state =
+        base_state(session: session, id: anthropic_connection.target.session_id)
+        |> then(fn state ->
+          ui = UIState.project_connection(state.workspace.agent_ui, anthropic_connection)
+          Workflow.install_agent_ui(state, ui)
+        end)
+        |> then(fn state ->
+          agent =
+            state.shell_runtime.state
+            |> MingaEditor.Shell.Traditional.State.agent()
+            |> AgentState.project_send_error_recovery(session, recovery)
+
+          Workflow.install_agent_state(state, agent)
+        end)
+
+      next_state = AgentCommands.run_send_error_recovery(state, 43, "sign_in", 7)
+      assert match?({:picker, _}, next_state.shell_runtime.state.modal)
+    end
+
+    test "project_send_error_recovery downgrades :retry to :open_messages for remote sessions" do
+      alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+      alias MingaEditor.State.Agent, as: AgentState
+
+      remote_node = "remote@127.0.0.1"
+
+      remote_pid =
+        :erlang.binary_to_term(
+          <<131, 88, 119, byte_size(remote_node), remote_node::binary, 1::32, 0::32, 1::32>>
+        )
+
+      assert node(remote_pid) != node()
+
+      recovery = SendErrorRecovery.new(9, 55, :retry)
+      agent = AgentState.project_send_error_recovery(%AgentState{}, remote_pid, recovery)
+
+      assert {^remote_pid,
+              %SendErrorRecovery{
+                message_id: 9,
+                offer: 55,
+                kind: :open_messages,
+                action_label: "Open Messages",
+                pending?: false
+              }} = agent.send_error_recovery
+    end
+  end
+
   defp with_agent_ingest(state) do
     ingest = start_supervised!({Ingest, editor: self()})
     %{state | agent_connection: AgentConnection.connect_ingest(state.agent_connection, ingest)}

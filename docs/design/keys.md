@@ -171,8 +171,9 @@ The modeline answers a stop of the agent it speaks for: it reads "Minga stopped"
 | `.` | Repeat the last successful file Keep or Reject at a fresh cursor position | a Normal-mode count overrides the recorded count; an exact blocked-undo notice still handles its own actions |
 | `:'<,'>Minga keep` | Keep a range; `:%Minga reject` rejects a whole file | new |
 | `]e` / `[e` | Next / previous diagnostic (Doom next-error) | shipped; was `]d` / `[d` |
-| `]d` / `[d` | Next / previous git hunk (Doom diff-hl) | shipped; git hunks were on `]c` / `[c` |
-| `]c` / `[c` | Next / previous change in a diff view | kept for diff buffers |
+| `]d` / `[d` | Next / previous Git hunk (Doom diff-hl) | GitExtended only, in files and GitExtended diffs |
+| `]c` / `[c` | Alias for `]d` / `[d`; also next / previous change when Diff Review has focus | GitExtended owns the Git hunk aliases; Diff Review has its own keys |
+| `]x` / `[x` | Next / previous merge conflict | GitExtended only |
 | `]n` / `[n` | Next / previous syntax node (sibling); `SPC c v` / `SPC c V` expand and shrink | shipped; ⌥j / ⌥k alias `]n` / `[n` and ⌥h / ⌥l alias `SPC c v` / `SPC c V`, which use the language server's selection ranges and fall back to the syntax tree without one |
 | `g.` | Act menu on whatever is under the cursor | changed (`normal_prefixes.ex:27`, was "Code actions"); code actions are part of the act menu |
 | `K` | Hover; `K` again focuses it | kept |

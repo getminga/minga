@@ -157,6 +157,43 @@ public struct AgentTranscriptMessages: @MainActor BidirectionalCollection {
 }
 
 /// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
+/// Optional inline recovery action attached to one `gui_agent_transcript` error row (`0x05`, `level = 1`, section `0x1D`, v157, #6515).
+nonisolated public struct AgentSendErrorRecovery: Equatable, Sendable {
+    public enum Kind: UInt8, Equatable, Sendable {
+        case retry = 1
+        case signIn = 2
+        case chooseModel = 3
+        case openMessages = 4
+
+        public init?(wire: UInt8) {
+            self.init(rawValue: wire)
+        }
+
+        public var actionID: String {
+            switch self {
+            case .retry: "retry"
+            case .signIn: "sign_in"
+            case .chooseModel: "choose_model"
+            case .openMessages: "open_messages"
+            }
+        }
+    }
+
+    public let messageID: UInt32
+    public let offer: UInt64
+    public let kind: Kind
+    public let actionLabel: String
+    public let pending: Bool
+
+    public init(messageID: UInt32, offer: UInt64, kind: Kind, actionLabel: String, pending: Bool = false) {
+        self.messageID = messageID
+        self.offer = offer
+        self.kind = kind
+        self.actionLabel = actionLabel
+        self.pending = pending
+    }
+}
+
 nonisolated public struct AgentWorkingFolder: Equatable, Sendable {
     public enum Kind: UInt8, Equatable, Sendable {
         case unavailable = 0
@@ -361,6 +398,13 @@ public final class AgentChatState {
 
     public func setWorkingFolder(_ folder: AgentWorkingFolder?) {
         if workingFolder != folder { workingFolder = folder }
+    }
+
+    /// Optional inline recovery action attached to one `gui_agent_transcript` error row (section 0x1D, v157, #6515).
+    public private(set) var sendErrorRecovery: AgentSendErrorRecovery?
+
+    public func setSendErrorRecovery(_ recovery: AgentSendErrorRecovery?) {
+        if sendErrorRecovery != recovery { sendErrorRecovery = recovery }
     }
 
     public func setModelPill(_ label: String) {
@@ -701,6 +745,7 @@ public final class AgentChatState {
         pendingScrollCommand = nil
         setTitle("")
         setWorkingFolder(nil)
+        setSendErrorRecovery(nil)
         setContextUsage(nil)
         setPendingModelChange("")
         setThinkingOptions([])

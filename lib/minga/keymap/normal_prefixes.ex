@@ -46,34 +46,45 @@ defmodule Minga.Keymap.NormalPrefixes do
 
     # ] prefix (next). docs/design/keys.md "In a file" is the authority.
     {~k(] e), :next_diagnostic, "Next diagnostic"},
-    {~k(] d), :next_git_hunk, "Next git hunk"},
-    {~k(] c), :next_git_hunk, "Next change"},
     {~k(] h), :next_minga_change, "Next Minga change"},
     {~k(] q), :quickfix_next, "Next quickfix location"},
     {~k(] n), :nav_next_sibling, "Next syntax node"},
-    {~k(] x), :next_merge_conflict, "Next merge conflict"},
     {~k(] f), {:goto_next_textobject, :function}, "Next function"},
     {~k(] t), {:goto_next_textobject, :class}, "Next class/module"},
     {~k(] a), {:goto_next_textobject, :parameter}, "Next parameter"},
 
     # [ prefix (previous)
     {~k([ e), :prev_diagnostic, "Previous diagnostic"},
-    {~k([ d), :prev_git_hunk, "Previous git hunk"},
-    {~k([ c), :prev_git_hunk, "Previous change"},
     {~k([ h), :prev_minga_change, "Previous Minga change"},
     {~k([ q), :quickfix_previous, "Previous quickfix location"},
     {~k([ n), :nav_prev_sibling, "Previous syntax node"},
-    {~k([ x), :prev_merge_conflict, "Previous merge conflict"},
     {~k([ f), {:goto_prev_textobject, :function}, "Previous function"},
     {~k([ t), {:goto_prev_textobject, :class}, "Previous class/module"},
     {~k([ a), {:goto_prev_textobject, :parameter}, "Previous parameter"}
   ]
 
+  @trie Enum.reduce(@prefix_sequences, Bindings.new(), fn {keys, command, desc}, trie ->
+          Bindings.bind(trie, keys, command, desc)
+        end)
+
   @doc "Returns the compiled prefix trie for normal mode."
   @spec trie() :: Bindings.node_t()
-  def trie do
-    Enum.reduce(@prefix_sequences, Bindings.new(), fn {keys, command, desc}, trie ->
-      Bindings.bind(trie, keys, command, desc)
+  def trie, do: @trie
+
+  @doc "Applies the configured multi-key sequences under the built-in Normal prefixes."
+  @spec with_overrides(Bindings.node_t()) :: Bindings.node_t()
+  def with_overrides(%Bindings.Node{children: overrides}) do
+    trie = @trie
+
+    Enum.reduce(overrides, trie, fn {key, %Bindings.Node{children: children}}, acc ->
+      case Bindings.lookup(trie, key) do
+        {:prefix, builtin} when map_size(children) > 0 ->
+          prefix = Bindings.merge(builtin, %Bindings.Node{children: children})
+          %{acc | children: Map.put(acc.children, key, prefix)}
+
+        _ ->
+          acc
+      end
     end)
   end
 end

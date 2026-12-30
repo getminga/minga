@@ -1525,8 +1525,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
        context do
     alias MingaEditor.Agent.ProjectMove
 
-    Minga.Test.RealGit.use!()
-
     git_status_spec = Enum.find(MingaAgent.Tools.specs(), &(&1.name == "git_status"))
     assert git_status_spec != nil
     assert :ok = ToolRegistry.register(context.registry, git_status_spec)
@@ -1543,7 +1541,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       start_session(context,
         tool_call?: false,
         session_opts: [session_id: session_id],
-        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        provider_opts: [
+          working_folder: scratch,
+          project_root: scratch_dir,
+          git_backend: Minga.Git.System
+        ]
       )
 
     assert :ok = Session.send_prompt(session, "turn in scratch before it has a git repo")
@@ -1580,7 +1582,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         tool_call?: false,
         provider_opts: [
           working_folder: reopened_folder,
-          project_root: canon_dest
+          project_root: canon_dest,
+          git_backend: Minga.Git.System
         ]
       )
 
@@ -1632,6 +1635,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert_receive {:transport_request, 1, _messages, _options}
     await_idle(session)
 
+    # Finish the turn's pending save before counting the two folder-move writes.
+    send(session, :save_session)
+    Call.state(session)
     :atomics.put(armed, 1, 1)
 
     assert {:error, :refresh_write_failed} =

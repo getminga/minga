@@ -27,7 +27,7 @@ class CreateWorktreeTest(unittest.TestCase):
         self.bin.mkdir()
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("GIT_", "MINGA_WORKTREE_"))
-                    and key not in {"MINGA_SKIP_PRUNE", "CARGO_TARGET_DIR", "PYTHONPATH"}}
+                    and key not in {"CARGO_TARGET_DIR", "PYTHONPATH"}}
         self.env.update(HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1", PATH=f"{self.bin}:{os.environ['PATH']}")
         self.git(self.main, "init", "-b", "main")
         self.git(self.main, "config", "user.name", "Fixture")
@@ -105,15 +105,14 @@ esac
         Path(self.env["SPACE_READINGS"]).write_text("".join(f"{reading}\n" for reading in readings))
         Path(self.env["SPACE_CALLS"]).unlink(missing_ok=True)
 
-    def run_create(self, *, cwd=None, succeeds=True):
-        result = subprocess.run([self.create, "topic"], cwd=cwd or self.main, env=self.env,
+    def run_create(self, *args, cwd=None, succeeds=True):
+        result = subprocess.run([self.create, *(args or ("topic",))], cwd=cwd or self.main, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
         self.assertEqual(result.returncode == 0, succeeds, result.stdout)
         return result.stdout
 
     def enabled_seed(self):
         self.spaces(PRESSURE)
-        self.env["MINGA_SKIP_PRUNE"] = "1"
         return self.file(self.main / "rust/target/object", "source artifact")
 
     def merged_tree(self):
@@ -142,12 +141,62 @@ esac
         self.assertTrue((self.target / "rust/Cargo.lock").is_file())
         self.assertFalse((self.target / "rust/target").exists())
 
-    def test_healthy_space_still_retires_eligible_merged_trees(self):
+    def test_creating_a_worktree_does_not_remove_an_idle_checkout(self):
         merged = self.merged_tree()
+        gitdir = Path(self.git(merged, "rev-parse", "--absolute-git-dir"))
+        for root in (merged, gitdir):
+            for path in [*root.rglob("*"), root]:
+                os.utime(path, (STAMP, STAMP))
         self.spaces(PRESSURE)
-        report = self.run_create()
-        self.assertFalse(merged.exists(), report)
+        self.run_create()
+        self.assertEqual((merged / "rust/target/object").read_text(), "old artifact")
+        self.assertFalse(Path(self.env["GH_CALLS"]).exists())
         self.assertTrue((self.target / "rust/Cargo.lock").is_file())
+
+    def test_claim_locks_each_new_checkout_during_creation_and_skips_automatic_retirement(self):
+        merged = self.merged_tree()
+        self.git(self.main, "branch", "local-topic")
+        self.git(self.main, "push", "origin", "HEAD:refs/heads/remote-topic")
+        observed_lock = self.root / "lock-at-checkout"
+        self.env["LOCK_AT_CHECKOUT"] = str(observed_lock)
+        hook = self.main / ".git/hooks/post-checkout"
+        hook.write_text('#!/bin/sh\ncat "$(git rev-parse --absolute-git-dir)/locked" > "$LOCK_AT_CHECKOUT"\n')
+        hook.chmod(0o755)
+        nonce = "a0123456789abcdef0123456789abcde"
+        reason = f"minga-managed:{nonce}"
+
+        for branch in ("topic", "local-topic", "remote-topic"):
+            with self.subTest(branch=branch):
+                observed_lock.unlink(missing_ok=True)
+                self.spaces(PRESSURE)
+                base = ("main",) if branch == "topic" else ()
+                self.run_create("--claim", nonce, branch, *base)
+                self.assertEqual(observed_lock.read_text().strip(), reason)
+                self.assertIn(f"locked {reason}", self.git(self.main, "worktree", "list", "--porcelain"))
+                self.assertEqual(self.git(self.siblings / branch, "branch", "--show-current"), branch)
+        self.assertEqual((merged / "rust/target/object").read_text(), "old artifact")
+        self.assertFalse(Path(self.env["GH_CALLS"]).exists())
+
+    def test_claim_refuses_existing_matching_checkout_without_locking_it(self):
+        self.git(self.main, "worktree", "add", "-b", "topic", str(self.target))
+        self.assertIn("Cannot claim an existing worktree path",
+                      self.run_create("--claim", "0" * 32, "topic", succeeds=False))
+        self.assertNotIn("\nlocked", self.git(self.main, "worktree", "list", "--porcelain"))
+        self.assertFalse(Path(self.env["SPACE_CALLS"]).exists())
+
+    def test_claim_requires_a_lowercase_hex_nonce_before_checkout(self):
+        for nonce in ("", "ab" * 15, "A" * 32, "g" * 32, "0" * 33):
+            with self.subTest(nonce=nonce):
+                self.assertIn("32 lowercase hexadecimal digits",
+                              self.run_create("--claim", nonce, "topic", succeeds=False))
+                self.assert_unregistered()
+
+    def test_option_looking_base_ref_does_not_create_a_branch_or_checkout(self):
+        for options in ((), ("--claim", "0" * 32)):
+            with self.subTest(options=options):
+                self.spaces(PRESSURE)
+                self.run_create(*options, "topic", "--force", succeeds=False)
+                self.assert_unregistered()
 
     def test_refuses_before_branch_registration_on_unreadable_or_insufficient_space(self):
         for initial, message in (("error", "Cannot measure"), ("unknown", "Cannot measure"),
@@ -171,7 +220,6 @@ printf 'numeric name 100000000 0 90000000 1%% 10000000 9000000 1000000 90%% moun
         self.assert_unregistered()
 
     def test_rechecks_checkout_floor_before_adding_worktree(self):
-        self.env["MINGA_SKIP_PRUNE"] = "1"
         self.spaces(PRESSURE, FLOOR - 1)
         self.assertIn("refusing to create", self.run_create(succeeds=False))
         self.assert_unregistered()
@@ -208,7 +256,6 @@ printf 'numeric name 100000000 0 90000000 1%% 10000000 9000000 1000000 90%% moun
 
     def test_seed_does_not_follow_a_tracked_parent_symlink(self):
         self.spaces(PRESSURE)
-        self.env["MINGA_SKIP_PRUNE"] = "1"
         outside = self.root / "outside"
         outside.mkdir()
         (self.main / "_build").symlink_to(outside)
@@ -225,7 +272,6 @@ printf 'numeric name 100000000 0 90000000 1%% 10000000 9000000 1000000 90%% moun
 
     def test_seed_does_not_follow_a_source_parent_symlink(self):
         self.spaces(PRESSURE)
-        self.env["MINGA_SKIP_PRUNE"] = "1"
         outside = self.root / "outside"
         private = self.file(outside / "dev/object", "not from the source checkout")
         (self.main / "_build").symlink_to(outside)

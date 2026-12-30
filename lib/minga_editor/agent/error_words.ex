@@ -22,6 +22,18 @@ defmodule MingaEditor.Agent.ErrorWords do
   def describe(:effect_reconciliation_failed),
     do: "Tool effect reconciliation failed. Reload the conversation to continue safely."
 
+  def describe(:unsafe_to_retry),
+    do: "tool actions may already have run, so the request was not retried"
+
+  def describe(:provider_changed),
+    do: "the model changed since that failure, so the request was not retried"
+
+  def describe(:stale_offer),
+    do: "that error action is no longer available"
+
+  def describe(:retry_not_supported_remote),
+    do: "retrying this error is not supported on a remote session yet"
+
   def describe({:conversation_persistence_failed, reason}),
     do: "the conversation could not be saved (#{describe(reason)})"
 

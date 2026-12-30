@@ -5,24 +5,25 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/prune_worktrees [--dry-run | --yes] [--stale-days [N] | --artifacts [N] | --integrated [N]] [--quiet]
 Usage: scripts/prune_worktrees [--dry-run | --yes] --merged-worktree PATH --pr NUMBER --expected-head OID
+                               [--expected-registration MARKER_DEV:MARKER_INO:BACKLINK_DEV:BACKLINK_INO]
 
-Removes finished worktrees. Without --yes it prints a dry run and changes nothing.
+By default, retires idle linked worktrees and removes old build output from the remaining worktrees. Both use a 36-hour cutoff on file and directory modification times. No GitHub lookup is needed. Without --yes it changes nothing.
 
-In the default mode, clean worktrees are removed only when every pull request for their branch is merged or closed, and their HEAD matches a PR head or has no commits beyond origin/main and origin/<branch>. Clean removal can delete ignored files.
+Default --yes deletes local changes and ignored files in an eligible worktree. Branches and detached tips are retained. The primary checkout, current worktree, locked worktrees, and worktrees with active files or nested registrations are kept. Install lsof to check for open files before removal. Stop builds and agents before applying; the check cannot prevent jobs from starting afterward.
 
-Dirty worktrees qualify only when a merged PR head matches the worktree, no dirty file or containing directory of an untracked file changed later than one hour after the merge, and the latest of those changes is at least N days old (3 days by default). Staged changes and changes that cannot be dated reliably are kept.
+With --stale-days, dirty worktrees qualify only when a merged PR head matches the worktree, no dirty file or containing directory of an untracked file changed later than one hour after the merge, and the latest of those changes is at least N days old (3 days by default). Staged changes and changes that cannot be dated reliably are kept.
 
-Dirty-worktree removal is opt-in: pass --stale-days together with --yes. It requires python3 and one filesystem for the checkout and Git metadata. The script prints a private recovery path under Git's common directory. Copy files (including ignored files) from its checkout/ directory. The saved index is in gitdir/; use git --git-dir=<recovery-path>/gitdir show :<file> to extract staged content. The checkout is no longer registered with Git. Its disk space is not reclaimed until you delete the recovery directory yourself.
+With --stale-days --yes, eligible dirty worktrees are moved to recovery. This mode requires python3 and one filesystem for the checkout and Git metadata. The script prints a private recovery path under Git's common directory. Copy files (including ignored files) from its checkout/ directory. The saved index is in gitdir/; use git --git-dir=<recovery-path>/gitdir show :<file> to extract staged content. The checkout is no longer registered with Git. Its disk space is not reclaimed until you delete the recovery directory yourself.
 
 The shared ref refs/minga-prune-recovery/<recovery-directory-name> keeps index objects from being pruned; it does not protect history reachable only from the saved reflogs. Keep the saved index.lock and the ref until the checkout and metadata are back in their original locations or you have extracted what you need. After restoring, remove index.lock from the restored metadata and run git worktree unlock. After restoring or extracting, delete the ref with git update-ref -d <ref> from the shared repository.
 
-The primary checkout, current worktree, locked and detached worktrees are always kept. Missing or unauthenticated gh prevents checkout removal. Local branches are kept.
+The explicit --stale-days and --integrated modes still require gh and keep detached worktrees.
 
 Options:
   --dry-run         Report only (the default).
   --yes             Apply the selected cleanup. With --stale-days, move dirty candidates to recovery.
   --stale-days [N]  Include dirty worktrees untouched since one hour after merge and stale for at least N days (default 3).
-  --artifacts [N]   Only delete ignored build output untouched for N days (default 3), even in dirty trees.
+  --artifacts [N]   Only delete ignored build output untouched for N days (default 3).
                     Offline. Stop agents and builds before --yes. Leaves all checkouts in place.
   --integrated [N]  Only remove idle clean worktrees integrated into origin/main, including squash merges
                     and branches without PRs (default 3 days). Fetch origin first. Open PRs stay.
@@ -33,25 +34,30 @@ Options:
   --pr NUMBER       Exact getminga/minga PR that merged into main (with --merged-worktree only).
   --expected-head OID
                     Full checked-out commit ID, which must equal the PR head (not the merge commit).
+  --expected-registration MARKER_DEV:MARKER_INO:BACKLINK_DEV:BACKLINK_INO
+                    Match pinned device and inode pairs for .git and its registration's gitdir
+                    backlink. With --merged-worktree only. Keep both files pinned until it exits.
 USAGE
 }
 
 dry_run=1
 quiet=0
 stale_days=3
+artifact_hours=72
 stale_enabled=0
 mode=default
 action_count=0
 merged_tree=
 pr_number=
 expected_head=
+expected_registration=
 helper="$(cd "$(dirname "$0")" && pwd -P)/prune_worktree_outputs.py"
 while [[ $# -gt 0 ]]; do
   case $1 in
     --dry-run) dry_run=1; action_count=$((action_count + 1)) ;;
     --yes) dry_run=0; action_count=$((action_count + 1)) ;;
     --quiet) quiet=1 ;;
-    --merged-worktree|--pr|--expected-head)
+    --merged-worktree|--pr|--expected-head|--expected-registration)
       if [[ $# -lt 2 || -z $2 || $2 == -* ]]; then
         echo "$1 requires a value." >&2
         exit 64
@@ -69,6 +75,10 @@ while [[ $# -gt 0 ]]; do
         --expected-head)
           if [[ -n $expected_head ]]; then echo "Specify --expected-head only once." >&2; exit 64; fi
           expected_head=$2
+          ;;
+        --expected-registration)
+          if [[ -n $expected_registration ]]; then echo "Specify --expected-registration only once." >&2; exit 64; fi
+          expected_registration=$2
           ;;
       esac
       shift
@@ -88,6 +98,7 @@ while [[ $# -gt 0 ]]; do
           exit 64
         fi
         stale_days=$((10#$days))
+        artifact_hours=$((stale_days * 24))
         shift
       fi
       ;;
@@ -112,9 +123,9 @@ if [[ $mode == merged-worktree ]]; then
     echo "verification-failed: --merged-worktree requires Python 3."
     exit 1
   fi
-  PYTHONDONTWRITEBYTECODE=1 exec python3 "$helper" merged-worktree "$merged_tree" "$pr_number" "$expected_head" "$dry_run"
-elif [[ -n $pr_number || -n $expected_head ]]; then
-  echo "--pr and --expected-head require --merged-worktree." >&2
+  PYTHONDONTWRITEBYTECODE=1 exec python3 "$helper" merged-worktree "$merged_tree" "$pr_number" "$expected_head" "$expected_registration" "$dry_run"
+elif [[ -n $pr_number || -n $expected_head || -n $expected_registration ]]; then
+  echo "--pr, --expected-head and --expected-registration require --merged-worktree." >&2
   exit 64
 fi
 
@@ -124,12 +135,13 @@ say() {
   fi
 }
 
-if [[ $mode == artifacts || $mode == integrated ]] && ! command -v python3 >/dev/null 2>&1; then
-  echo "prune_worktrees: --$mode requires Python 3; removing nothing." >&2
+if [[ $mode == default || $mode == artifacts || $mode == integrated ]] && ! command -v python3 >/dev/null 2>&1; then
+  echo "prune_worktrees: $mode cleanup requires Python 3; removing nothing." >&2
   exit 1
 fi
-if [[ $mode == artifacts ]]; then
-  set -- artifacts "$stale_days"
+if [[ $mode == default || $mode == artifacts ]]; then
+  if [[ $mode == default ]]; then artifact_hours=36; fi
+  set -- "$mode" "$artifact_hours"
   if [[ $dry_run == 0 ]]; then set -- "$@" --yes; fi
   if [[ $quiet == 1 ]]; then set -- "$@" --quiet; fi
   PYTHONDONTWRITEBYTECODE=1 exec python3 "$helper" "$@"

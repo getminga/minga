@@ -7,6 +7,7 @@ import SwiftUI
 @Observable
 public final class SubagentPeekState {
     public private(set) var metadata: Wire.SubagentPeek = .empty
+    public private(set) var details: Wire.SubagentPeek.Details?
     private(set) var stepsByEntryID: [Int: Wire.SubagentPeek.Step] = [:]
     public let transcript = AgentChatState()
     // A weak attachment to the mounted result reader, never child/session state.
@@ -15,6 +16,13 @@ public final class SubagentPeekState {
     @ObservationIgnored private var visibleEntries: Set<UInt32> = []
 
     public init() {}
+
+    /// The `0xC4` details matching the currently displayed child pane strictly by `(windowID, token)`.
+    public var matchingDetails: Wire.SubagentPeek.Details? {
+        guard let pane = metadata.pane, let details,
+              details.windowID == pane.windowID, details.token == pane.token else { return nil }
+        return details
+    }
 
     /// Publishes the peek a frame sent; the frame publishes the child's transcript on `transcript`.
     public func publish(metadata next: Wire.SubagentPeek) {
@@ -25,12 +33,31 @@ public final class SubagentPeekState {
             for step in next.steps { stepsByEntryID[Int(step.entryID)] = step }
             if !next.steps.contains(where: { $0.token == selectedStep }) { selectedStep = nil }
         }
+        if let pane = next.pane, let details, (details.windowID != pane.windowID || details.token != pane.token) {
+            self.details = nil
+        } else if next.pane == nil {
+            self.details = nil
+        }
         metadata = next
+    }
+
+    /// Publishes `0xC4` child details, ignoring stale payloads that do not match the open pane.
+    public func publish(details next: Wire.SubagentPeek.Details?) {
+        guard let next else {
+            details = nil
+            return
+        }
+        guard let pane = metadata.pane, next.windowID == pane.windowID, next.token == pane.token else {
+            return
+        }
+        guard next != details else { return }
+        details = next
     }
 
     /// Closes the peek and empties its child transcript for a replacement BEAM connection, which knows nothing of the old one's children. The core's fresh session holds no peek, so no frame on the new connection would otherwise publish one.
     public func resetProtocolConnection() {
         publish(metadata: .empty)
+        details = nil
         selectedStep = nil
         transcript.hide()
     }
@@ -180,11 +207,15 @@ struct SubagentActivityRow: View {
 
 struct SubagentPeekView: View {
     let pane: Wire.SubagentPeek.Pane
+    var details: Wire.SubagentPeek.Details? = nil
     let transcript: AgentChatState
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     var resultScrollAttachment: AgentHelpScrollAttachment? = nil
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var focusPolicy
     @State private var draftScrollerStyle = NSScroller.preferredScrollerStyle
+    @State private var assignmentExpanded = false
+    @State private var assignmentToggleFocused = false
 
     static let draftFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.emphasis.rawValue, weight: .regular)
     private static let draftLineHeight = ceil(NSLayoutManager().defaultLineHeight(for: draftFont))
@@ -198,6 +229,59 @@ struct SubagentPeekView: View {
 
     private var inspecting: Bool { pane.focused && !pane.editing }
 
+    private var matchedDetails: Wire.SubagentPeek.Details? {
+        guard let details, details.windowID == pane.windowID, details.token == pane.token else { return nil }
+        return details
+    }
+
+    private var fullAssignment: String {
+        if let assignment = matchedDetails?.assignment, !assignment.isEmpty {
+            return assignment
+        }
+        return pane.brief
+    }
+
+    private var hasLongAssignment: Bool {
+        !fullAssignment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var modelMetadataLabel: String? {
+        guard let d = matchedDetails else { return nil }
+        var parts: [String] = []
+        let bothInherited =
+            d.modelSource == .inherited && !d.model.isEmpty &&
+            d.thinkingSource == .inherited && !d.thinkingLevel.isEmpty
+        if bothInherited {
+            return "\(d.model) · \(d.thinkingLevel) · inherited"
+        }
+        switch d.modelSource {
+        case .unavailable:
+            parts.append("Model unavailable")
+        case .unsupported:
+            break
+        case .inherited:
+            if !d.model.isEmpty { parts.append("\(d.model) (inherited)") }
+        case .explicit:
+            if !d.model.isEmpty { parts.append(d.model) }
+        }
+        switch d.thinkingSource {
+        case .unsupported:
+            break
+        case .unavailable:
+            parts.append("Thinking unavailable")
+        case .inherited:
+            if !d.thinkingLevel.isEmpty { parts.append("\(d.thinkingLevel) (inherited)") }
+        case .explicit:
+            if !d.thinkingLevel.isEmpty { parts.append(d.thinkingLevel) }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var composerAttributionLabel: String {
+        let trimmed = pane.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Message this subagent" : "Message \(trimmed)"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -209,12 +293,24 @@ struct SubagentPeekView: View {
                 brief
                 if pane.hasResult { result }
                 Button { send(.inspect) } label: {
-                    Text("So far")
-                        .font(Typography.font(.emphasis, weight: .semibold))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                    HStack(spacing: Spacing.xs) {
+                        Text("Activity")
+                            .font(Typography.font(.emphasis, weight: .semibold))
+                        if inspecting {
+                            Image(systemName: "arrow.down.to.line")
+                                .font(Typography.font(.symbol, weight: .semibold))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                                .accessibilityHidden(true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Focus activity inspection")
+                .accessibilityLabel("Activity")
+                .accessibilityHint("Focuses activity inspection")
                 .accessibilityAddTraits(.isHeader)
                 .anatomyPart("subagentPeek.activityHeading")
             }
@@ -222,7 +318,7 @@ struct SubagentPeekView: View {
             .padding(.horizontal, Spacing.xl)
 
             if transcript.messages.isEmpty {
-                Text("No activity recorded yet.")
+                Text("No activity yet.")
                     .font(Typography.font(.body))
                     .foregroundStyle(theme.roleColor(.textMuted))
                     .padding(.horizontal, Spacing.xl)
@@ -242,6 +338,9 @@ struct SubagentPeekView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(theme.agentTextFg)
         .background(theme.agentPanelBg)
+        .onChange(of: pane.token) { _, _ in
+            assignmentExpanded = false
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("subagent-peek")
     }
@@ -280,8 +379,61 @@ struct SubagentPeekView: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-                .help(pane.title)
+                .help(fullAssignment)
                 .anatomyPart("subagentPeek.title", text: pane.title, font: .title)
+
+            if hasLongAssignment {
+                Button {
+                    assignmentExpanded.toggle()
+                } label: {
+                    HStack(spacing: Spacing.xs) {
+                        Image(systemName: assignmentExpanded ? "chevron.down" : "chevron.right")
+                            .font(Typography.font(.symbol, weight: .semibold))
+                        Text(assignmentExpanded ? "Hide full task" : "Full task")
+                            .font(Typography.font(.small, weight: .medium))
+                    }
+                    .foregroundStyle(theme.roleColor(.focus))
+                    .padding(.horizontal, Spacing.xs)
+                    .padding(.vertical, Spacing.hairline)
+                    .background {
+                        if assignmentToggleFocused {
+                            RoundedRectangle(cornerRadius: Radius.sm)
+                                .strokeBorder(theme.roleColor(.focus), lineWidth: Spacing.pixel)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .background {
+                    SubagentPeekTaskToggleKeyboardHost(
+                        enabled: hasLongAssignment,
+                        expanded: assignmentExpanded,
+                        focusPolicy: focusPolicy,
+                        onToggle: { assignmentExpanded.toggle() },
+                        onCollapse: { assignmentExpanded = false },
+                        onFocusChange: { assignmentToggleFocused = $0 }
+                    )
+                }
+                .accessibilityLabel("Full task assignment")
+                .accessibilityValue(assignmentExpanded ? "Expanded" : "Collapsed")
+                .help("Show or hide the full task assignment (F6 to focus)")
+
+                if assignmentExpanded {
+                    ScrollView(.vertical) {
+                        Text(fullAssignment)
+                            .textSelection(.enabled)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.agentSecondaryFg)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 120)
+                    .padding(Spacing.sm)
+                    .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.roleColor(.border), lineWidth: Spacing.pixel).allowsHitTesting(false))
+                }
+            }
 
             HStack(spacing: Spacing.sm) {
                 if let state = SpineState(wire: pane.state) {
@@ -302,6 +454,17 @@ struct SubagentPeekView: View {
                 }
             }
             .accessibilityElement(children: .combine)
+
+            if let modelMetadataLabel {
+                Text(modelMetadataLabel)
+                    .font(Typography.font(.small, design: .monospaced))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(modelMetadataLabel)
+                    .accessibilityLabel("Subagent model settings: \(modelMetadataLabel)")
+                    .anatomyPart("subagentPeek.modelMeta", text: modelMetadataLabel, font: .small)
+            }
 
             if pane.siblings.count > 1 { siblings }
         }
@@ -399,7 +562,12 @@ struct SubagentPeekView: View {
             .help(inspecting ? "Toggle brief (za)" : "Toggle brief")
             .anatomyPart("subagentPeek.brief")
             if pane.briefOpen {
-                detail(pane.brief).padding(.horizontal, Spacing.md)
+                if let blocks = matchedDetails?.briefBlocks, !blocks.isEmpty {
+                    SubagentPeekMarkdownBox(blocks: blocks)
+                        .padding(.horizontal, Spacing.md)
+                } else {
+                    detail(pane.brief).padding(.horizontal, Spacing.md)
+                }
             }
         }
     }
@@ -429,13 +597,27 @@ struct SubagentPeekView: View {
         SubagentPeekDetailBox(text: text, scrollAttachment: scrollAttachment)
     }
 
+    private var composerBorderColor: Color {
+        if pane.editing { return theme.agentInputBorder.opacity(0.52) }
+        return theme.agentTextFg.opacity(0.11)
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             if !pane.notice.isEmpty {
                 Text(pane.notice).font(Typography.font(.body)).foregroundStyle(theme.agentSecondaryFg)
             }
             if pane.editing || pane.sending {
-                Text("Message this subagent").font(Typography.font(.emphasis, weight: .medium))
+                HStack(spacing: Spacing.xs) {
+                    Image(systemName: "text.bubble")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.agentMutedFg)
+                        .accessibilityHidden(true)
+                    Text(composerAttributionLabel)
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.agentSecondaryFg)
+                        .lineLimit(1)
+                }
             } else {
                 Button {
                     send(.compose, row: pane.cursorRow, column: pane.cursorColumn)
@@ -443,21 +625,23 @@ struct SubagentPeekView: View {
                     HStack(spacing: Spacing.sm) {
                         Image(systemName: "text.bubble")
                             .font(Typography.font(.body))
-                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .foregroundStyle(theme.agentInputPlaceholder)
                             .accessibilityHidden(true)
-                        Text("Message this subagent")
+                        Text(composerAttributionLabel)
+                            .foregroundStyle(theme.agentInputPlaceholder)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if inspecting { shortcut("i").fixedSize() }
                     }
-                    .font(Typography.font(.emphasis, weight: .medium))
-                    .frame(maxWidth: .infinity, minHeight: ConversationMetrics.pillHeight, alignment: .leading)
+                    .font(Typography.relative(to: ConversationMetrics.proseFontSize))
+                    .frame(maxWidth: .infinity, minHeight: ConversationMetrics.composerControlHeight, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor()
                 .accessibilityLabel("Message this subagent")
-                .help(inspecting ? "Message this subagent (i)" : "Message this subagent")
+                .accessibilityHint("Sends a follow-up only to \(pane.title)")
+                .help(inspecting ? "Message \(pane.title) (i)" : "Message \(pane.title)")
             }
             if !pane.prompt.isEmpty || pane.editing {
                 ScrollViewReader { scroll in
@@ -485,32 +669,36 @@ struct SubagentPeekView: View {
                 }
             }
             if pane.sending {
-                Text("Sending…").font(Typography.font(.body))
+                Text("Sending…")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.agentMutedFg)
             } else if pane.editing {
-                HStack(spacing: Spacing.md) {
+                HStack(spacing: Spacing.sm) {
+                    Text("Esc · inspect")
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.agentMutedFg)
+                    Spacer(minLength: 0)
                     Button { send(.submit) } label: {
-                        Text("Send")
-                            .font(Typography.font(.body, weight: .medium))
+                        Image(systemName: "arrow.up")
+                            .font(Typography.font(.body, weight: .semibold))
                             .foregroundStyle(pane.prompt.isEmpty ? theme.agentMutedFg : theme.editorBg)
-                            .padding(.horizontal, ConversationMetrics.pillPaddingH)
-                            .frame(minHeight: ConversationMetrics.pillHeight)
-                            .background(RoundedRectangle(cornerRadius: Radius.md).fill(pane.prompt.isEmpty ? theme.agentTextFg.opacity(0.08) : theme.accent))
-                            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                            .frame(width: ConversationMetrics.composerControlHeight, height: ConversationMetrics.composerControlHeight)
+                            .background(Circle().fill(pane.prompt.isEmpty ? theme.agentTextFg.opacity(0.08) : theme.accent))
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(pane.prompt.isEmpty)
-                    .help("Send to this subagent (Return)")
-                    Text("Esc · inspect")
-                        .font(Typography.font(.body, weight: .medium, design: .monospaced))
-                        .foregroundStyle(theme.agentMutedFg)
+                    .pointingHandCursor(isEnabled: !pane.prompt.isEmpty)
+                    .help("Send to \(pane.title) (Return)")
+                    .accessibilityLabel("Send to this subagent")
                 }
             }
         }
-        .padding(.horizontal, Spacing.lg)
+        .padding(.horizontal, ConversationMetrics.composerTextPaddingH)
         .padding(.vertical, Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.xl))
-        .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(pane.editing ? theme.roleColor(.focus) : theme.roleColor(.border), lineWidth: Spacing.pixel).allowsHitTesting(false))
+        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: ConversationMetrics.composerRadius))
+        .overlay(RoundedRectangle(cornerRadius: ConversationMetrics.composerRadius).strokeBorder(composerBorderColor, lineWidth: Spacing.pixel).allowsHitTesting(false))
     }
 
     private func draftLine(_ value: Substring, row: Int) -> some View {
@@ -589,5 +777,294 @@ private struct SubagentPeekDetailBox: View {
         .defaultScrollAnchor(.top)
         .frame(height: min(max(contentHeight, 44), 120))
         .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+private struct SubagentPeekMarkdownBox: View {
+    let blocks: [Wire.AgentMarkdownBlock]
+    @Environment(\.themeColors) private var theme
+    @State private var contentHeight: CGFloat = 44
+
+    var body: some View {
+        let items = AgentConversationList.layoutMarkdownBlocks(blocks)
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { _, item in
+                    switch item {
+                    case .block(let block, let topSpacing):
+                        blockView(block)
+                            .padding(.top, topSpacing)
+                    case .extraSpace(_, let height):
+                        Spacer().frame(height: height)
+                    }
+                }
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            .modernOverlayScrollbars()
+        }
+        .defaultScrollAnchor(.top)
+        .frame(height: min(max(contentHeight, 44), 220))
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: Wire.AgentMarkdownBlock) -> some View {
+        switch block.kind {
+        case .paragraph:
+            markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
+        case .heading:
+            markdownLines(block.lines, baseFontSize: AgentConversationList.headingFontSize(for: block.level), monospaced: false, softenProse: false)
+        case .listItem:
+            let fallback = block.ordered ? "\(block.ordinal)." : "•"
+            let first = block.lines.first ?? []
+            let (marker, stripped) = AgentConversationList.extractListMarker(from: first, fallback: fallback)
+            let bodyLines = block.lines.isEmpty ? [] : ([stripped] + block.lines.dropFirst())
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(marker)
+                    .font(Typography.relative(to: ConversationMetrics.proseFontSize, weight: .medium))
+                    .foregroundStyle(theme.agentTextFg.opacity(ConversationMetrics.listMarkerOpacity))
+                    .frame(minWidth: ConversationMetrics.listIndentStep, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.trailing, block.ordered ? Spacing.xs : 0)
+                markdownLines(bodyLines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, (Spacing.xs - Spacing.pixel) + CGFloat(block.indent) * ConversationMetrics.listIndentStep)
+        case .blockquote:
+            markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
+                .padding(.leading, Spacing.md)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(theme.agentToolBorder.opacity(0.35)).frame(width: ConversationMetrics.thinkingRuleWidth)
+                }
+        case .rule:
+            Rectangle().fill(theme.agentToolBorder.opacity(0.25)).frame(height: Spacing.pixel)
+        case .spacer:
+            EmptyView()
+        case .codeBlock:
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if !block.language.isEmpty {
+                    Text(block.language)
+                        .font(Typography.font(.caption, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.agentMutedFg)
+                }
+                ScrollView(.horizontal) {
+                    markdownLines(block.lines, baseFontSize: Typography.Step.small.rawValue, monospaced: true, allowHorizontalScroll: false, softenProse: false)
+                }
+                .modernOverlayScrollbars()
+            }
+            .padding(Spacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.agentCodeBg, in: RoundedRectangle(cornerRadius: Radius.md))
+            .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.agentTextFg.opacity(0.12), lineWidth: Spacing.pixel).allowsHitTesting(false))
+        case .table:
+            tableView(block)
+        }
+    }
+
+    private func tableView(_ block: Wire.AgentMarkdownBlock) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.lg)
+        let colCount = block.tableAlignments.count
+        let rowCount = block.tableRows.count
+        let headerIsLastRow = rowCount == 0
+        return ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(0..<colCount, id: \.self) { colIdx in
+                        let cell = colIdx < block.tableHeaderCells.count ? block.tableHeaderCells[colIdx] : []
+                        let align = AgentConversationList.tableColumnAlignment(block.tableAlignments[colIdx])
+                        tableCell(cell, alignment: align, isHeader: true, isLastColumn: colIdx + 1 == colCount, isLastRow: headerIsLastRow, isAltRow: false)
+                    }
+                }
+                ForEach(0..<rowCount, id: \.self) { rowIdx in
+                    let row = block.tableRows[rowIdx]
+                    GridRow {
+                        ForEach(0..<colCount, id: \.self) { colIdx in
+                            let cell = colIdx < row.count ? row[colIdx] : []
+                            let align = AgentConversationList.tableColumnAlignment(block.tableAlignments[colIdx])
+                            tableCell(cell, alignment: align, isHeader: false, isLastColumn: colIdx + 1 == colCount, isLastRow: rowIdx + 1 == rowCount, isAltRow: rowIdx % 2 == 1)
+                        }
+                    }
+                }
+            }
+            .modernOverlayScrollbars()
+            .background(shape.fill(theme.agentCodeBg))
+            .overlay(shape.strokeBorder(theme.agentTextFg.opacity(0.12), lineWidth: Spacing.pixel))
+            .clipShape(shape)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Table, \(colCount) columns, \(rowCount) rows")
+        .accessibilityHint("Horizontally scrolls table content.")
+    }
+
+    private func tableCell(
+        _ runs: [Wire.StyledTextRun],
+        alignment: Alignment,
+        isHeader: Bool,
+        isLastColumn: Bool,
+        isLastRow: Bool,
+        isAltRow: Bool
+    ) -> some View {
+        let cellBackground: Color = if isHeader {
+            theme.agentTextFg.opacity(0.05)
+        } else if isAltRow {
+            theme.agentTextFg.opacity(0.025)
+        } else {
+            .clear
+        }
+        return AgentStyledLine(
+            runs: runs,
+            baseFontSize: ConversationMetrics.proseFontSize,
+            monospaced: false,
+            allowHorizontalScroll: false,
+            softenProse: !isHeader
+        )
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, Spacing.lg)
+        .padding(.vertical, Spacing.sm)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        .background(cellBackground)
+        .overlay(alignment: .trailing) {
+            if !isLastColumn {
+                Rectangle().fill(theme.agentTextFg.opacity(0.08)).frame(width: Spacing.pixel)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if !isLastRow {
+                Rectangle().fill(theme.agentTextFg.opacity(isHeader ? 0.16 : 0.08)).frame(height: Spacing.pixel)
+            }
+        }
+    }
+
+    private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool, allowHorizontalScroll: Bool = true, softenProse: Bool) -> some View {
+        VStack(alignment: .leading, spacing: monospaced ? Spacing.hairline : ConversationMetrics.proseLineSpacing) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
+                AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll, softenProse: softenProse)
+            }
+        }
+    }
+}
+
+private struct SubagentPeekTaskToggleKeyboardHost: NSViewRepresentable {
+    let enabled: Bool
+    let expanded: Bool
+    let focusPolicy: (any EditorFocusControlling)?
+    let onToggle: @MainActor () -> Void
+    let onCollapse: @MainActor () -> Void
+    let onFocusChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> SubagentPeekTaskToggleKeyboardResponder {
+        let view = SubagentPeekTaskToggleKeyboardResponder()
+        view.configure(
+            enabled: enabled,
+            expanded: expanded,
+            focusPolicy: focusPolicy,
+            onToggle: onToggle,
+            onCollapse: onCollapse,
+            onFocusChange: onFocusChange
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: SubagentPeekTaskToggleKeyboardResponder, context: Context) {
+        nsView.configure(
+            enabled: enabled,
+            expanded: expanded,
+            focusPolicy: focusPolicy,
+            onToggle: onToggle,
+            onCollapse: onCollapse,
+            onFocusChange: onFocusChange
+        )
+    }
+
+    static func dismantleNSView(_ nsView: SubagentPeekTaskToggleKeyboardResponder, coordinator: ()) {
+        nsView.unregisterFromPolicy()
+    }
+}
+
+@MainActor
+package final class SubagentPeekTaskToggleKeyboardResponder: NSView, NativePanelFocusResponder {
+    private var enabled = false
+    private var expanded = false
+    private weak var focusPolicy: (any EditorFocusControlling)?
+    private var onToggle: (@MainActor () -> Void)?
+    private var onCollapse: (@MainActor () -> Void)?
+    private var onFocusChange: (@MainActor (Bool) -> Void)?
+
+    override package var acceptsFirstResponder: Bool { enabled }
+
+    package var hasFocusableControls: Bool { enabled }
+
+    func configure(
+        enabled: Bool,
+        expanded: Bool,
+        focusPolicy: (any EditorFocusControlling)?,
+        onToggle: @escaping @MainActor () -> Void,
+        onCollapse: @escaping @MainActor () -> Void,
+        onFocusChange: @escaping @MainActor (Bool) -> Void
+    ) {
+        if self.focusPolicy !== focusPolicy {
+            self.focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+        }
+        self.enabled = enabled
+        self.expanded = expanded
+        self.focusPolicy = focusPolicy
+        self.onToggle = onToggle
+        self.onCollapse = onCollapse
+        self.onFocusChange = onFocusChange
+        if enabled {
+            focusPolicy?.registerNativePanel(self, kind: .subagentPeek)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+            onFocusChange(false)
+        }
+    }
+
+    func unregisterFromPolicy() {
+        focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+        onFocusChange?(false)
+    }
+
+    package func enterPanelFocus(fromEnd: Bool) {
+        onFocusChange?(true)
+    }
+
+    package func exitPanelFocus() {
+        onFocusChange?(false)
+    }
+
+    override package func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, enabled {
+            focusPolicy?.registerNativePanel(self, kind: .subagentPeek)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+            onFocusChange?(false)
+        }
+    }
+
+    override package func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if event.keyCode == 97, mods.intersection([.command, .control, .option]).isEmpty {
+            _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
+            return
+        }
+        if event.keyCode == 53, mods.isEmpty {
+            if expanded {
+                onCollapse?()
+            } else {
+                focusPolicy?.returnFocusFromNativePanel()
+            }
+            return
+        }
+        if enabled,
+           [36, 76, 49].contains(event.keyCode),
+           mods.intersection([.shift, .command, .control, .option]).isEmpty {
+            onToggle?()
+            return
+        }
+        super.keyDown(with: event)
     }
 }

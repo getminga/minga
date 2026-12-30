@@ -284,7 +284,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {:click, row_id :: String.t(), action :: String.t()}
              | {:key, codepoint :: non_neg_integer(), modifiers :: byte()},
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
-          | {:surface_action, 0..5 | 7..8 | 128 | 129 | 130 | 131 | 192 | 193 | 194 | 196,
+          | {:surface_action, 0..5 | 7..8 | 128 | 129 | 130 | 131 | 192 | 193 | 194 | 196 | 198,
              pos_integer(), binary(), non_neg_integer()}
           | {:surface_action_payload, 0..5 | 7..8 | 128..131 | 192 | 193 | 194 | 195,
              pos_integer(), binary(), non_neg_integer(), non_neg_integer(), binary()}
@@ -607,7 +607,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   @spec safe_leader_trie(Minga.Keymap.server()) :: Bindings.node_t()
   defp safe_leader_trie(keymap_server) do
-    KeymapActive.leader_trie(keymap_server)
+    KeymapActive.leader_trie(keymap_server, :native_gui)
   rescue
     ArgumentError -> Minga.Keymap.Defaults.leader_trie()
   catch
@@ -1017,6 +1017,18 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
     if valid_singleton_surface_action?(surface_id, action_id, row_id) do
       {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    else
+      :error
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<198, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64>>
+      )
+      when offer > 0 and action_len > 0 and row_id > 0 and row_id <= 0xFFFF_FFFF do
+    if Minga.RenderModel.UI.AgentChat.SendErrorRecovery.valid_action_id?(action_id) do
+      {:ok, {:surface_action, 198, offer, action_id, row_id}}
     else
       :error
     end

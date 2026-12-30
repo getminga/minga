@@ -92,6 +92,12 @@ defmodule Minga.Git do
 
   # ── Delegated operations (go through the backend) ──────────────────────
 
+  @doc "Returns the application's default implementation of `Minga.Git.Backend`."
+  @spec configured_backend() :: module()
+  def configured_backend do
+    Application.get_env(:minga, :git_module, Minga.Git.System)
+  end
+
   @doc """
   Finds the git repository root for a file path.
 
@@ -100,13 +106,17 @@ defmodule Minga.Git do
   """
   @spec root_for(String.t() | nil) :: {:ok, String.t()} | :not_git
   def root_for(nil), do: :not_git
-  def root_for(path), do: impl().root_for(path)
+  def root_for(path), do: root_for(path, configured_backend())
+
+  @doc "Finds the repository root using the given backend."
+  @spec root_for(String.t() | nil, module()) :: {:ok, String.t()} | :not_git
+  def root_for(nil, _backend), do: :not_git
+  def root_for(path, backend), do: backend.root_for(path)
 
   @doc "Lists the repository's registered, non-bare Git worktrees."
   @spec worktrees(String.t()) :: [String.t()]
-  def worktrees(root) do
-    backend = impl()
-
+  @spec worktrees(String.t(), module()) :: [String.t()]
+  def worktrees(root, backend \\ configured_backend()) do
     if Code.ensure_loaded?(backend) and function_exported?(backend, :worktrees, 1),
       do: backend.worktrees(root),
       else: []
@@ -117,7 +127,7 @@ defmodule Minga.Git do
           {:ok, String.t()} | {:error, String.t()}
   def add_worktree(git_root, worktree_path, opts \\ [])
       when is_binary(git_root) and is_binary(worktree_path) and is_list(opts) do
-    backend = impl()
+    backend = configured_backend()
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :add_worktree, 3),
       do: backend.add_worktree(git_root, worktree_path, opts),
@@ -128,7 +138,7 @@ defmodule Minga.Git do
   @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
   def remove_worktree(git_root, worktree_path, opts \\ [])
       when is_binary(git_root) and is_binary(worktree_path) and is_list(opts) do
-    backend = impl()
+    backend = configured_backend()
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :remove_worktree, 3),
       do: backend.remove_worktree(git_root, worktree_path, opts),
@@ -142,7 +152,8 @@ defmodule Minga.Git do
   if the file doesn't exist in HEAD (new file, not tracked, etc.).
   """
   @spec show_head(String.t(), String.t()) :: {:ok, String.t()} | :error
-  def show_head(git_root, relative_path), do: impl().show_head(git_root, relative_path)
+  def show_head(git_root, relative_path),
+    do: configured_backend().show_head(git_root, relative_path)
 
   @doc """
   Reads the staged (index) version of a file from git.
@@ -151,7 +162,8 @@ defmodule Minga.Git do
   if the path has no stage-zero entry in the index.
   """
   @spec show_staged(String.t(), String.t()) :: {:ok, String.t()} | :error
-  def show_staged(git_root, relative_path), do: impl().show_staged(git_root, relative_path)
+  def show_staged(git_root, relative_path),
+    do: configured_backend().show_staged(git_root, relative_path)
 
   @doc """
   Reads a regular file's stage-zero blob from the index.
@@ -161,13 +173,14 @@ defmodule Minga.Git do
   failures return `{:error, reason}`.
   """
   @spec index_blob(String.t(), String.t()) :: {:ok, binary() | nil} | {:error, String.t()}
-  def index_blob(git_root, relative_path), do: impl().index_blob(git_root, relative_path)
+  def index_blob(git_root, relative_path),
+    do: configured_backend().index_blob(git_root, relative_path)
 
   @doc """
   Applies a unified diff patch to the git index (staging area).
   """
   @spec stage_patch(String.t(), String.t()) :: :ok | {:error, String.t()}
-  def stage_patch(git_root, patch), do: impl().stage_patch(git_root, patch)
+  def stage_patch(git_root, patch), do: configured_backend().stage_patch(git_root, patch)
 
   @doc """
   Stages only `change` from `base` to `revised`, without writing to the worktree.
@@ -179,7 +192,7 @@ defmodule Minga.Git do
   @spec stage_change(String.t(), String.t(), binary() | nil, binary() | nil, change()) ::
           :ok | {:error, String.t()}
   def stage_change(git_root, relative_path, base, revised, change),
-    do: impl().stage_change(git_root, relative_path, base, revised, change)
+    do: configured_backend().stage_change(git_root, relative_path, base, revised, change)
 
   @doc """
   Gets blame information for a specific line of a file.
@@ -190,7 +203,7 @@ defmodule Minga.Git do
   @spec blame_line(String.t(), String.t(), non_neg_integer()) ::
           {:ok, String.t()} | :error
   def blame_line(git_root, relative_path, line_number),
-    do: impl().blame_line(git_root, relative_path, line_number)
+    do: configured_backend().blame_line(git_root, relative_path, line_number)
 
   @typedoc """
   Rewrites a Git command's argument vector (executable first) so it runs confined, or refuses it.
@@ -220,7 +233,10 @@ defmodule Minga.Git do
   Returns a structured list of changed files with their status.
   """
   @spec status(String.t(), status_opts()) :: {:ok, [status_entry()]} | {:error, String.t()}
-  def status(git_root, opts \\ []), do: impl().status(git_root, opts)
+  @spec status(String.t(), status_opts(), module()) ::
+          {:ok, [status_entry()]} | {:error, String.t()}
+  def status(git_root, opts \\ [], backend \\ configured_backend()),
+    do: backend.status(git_root, opts)
 
   @doc """
   Lists untracked, non-ignored relative file paths inside `dirs` for `git_root`.
@@ -233,7 +249,7 @@ defmodule Minga.Git do
 
   def untracked_files(git_root, dirs, opts)
       when is_binary(git_root) and is_list(dirs) and is_list(opts) do
-    backend = impl()
+    backend = configured_backend()
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :untracked_files, 3),
       do: backend.untracked_files(git_root, dirs, opts),
@@ -247,9 +263,10 @@ defmodule Minga.Git do
   `:commit` may be combined with `:staged, false`; commit diffs can still be narrowed with `:path`.
   """
   @spec diff(String.t(), diff_opts()) :: {:ok, String.t()} | {:error, String.t()}
-  def diff(git_root, opts \\ []) do
+  @spec diff(String.t(), diff_opts(), module()) :: {:ok, String.t()} | {:error, String.t()}
+  def diff(git_root, opts \\ [], backend \\ configured_backend()) do
     case Minga.Git.DiffOptions.validate(opts) do
-      :ok -> impl().diff(git_root, opts)
+      :ok -> backend.diff(git_root, opts)
       {:error, reason} -> {:error, reason}
     end
   end
@@ -260,13 +277,15 @@ defmodule Minga.Git do
   Options: `:count` (default 10), `:path` (limit to one file), `:skip` (default 0), and `:revision` (full object ID, defaults to `HEAD`). Use `:revision` with `:skip` to page through the same history after the active branch moves.
   """
   @spec log(String.t(), keyword()) :: {:ok, [log_entry()]} | {:error, String.t()}
-  def log(git_root, opts \\ []), do: impl().log(git_root, opts)
+  @spec log(String.t(), keyword(), module()) :: {:ok, [log_entry()]} | {:error, String.t()}
+  def log(git_root, opts \\ [], backend \\ configured_backend()), do: backend.log(git_root, opts)
 
   @doc """
   Stages specific files (equivalent to `git add`).
   """
   @spec stage(String.t(), String.t() | [String.t()]) :: :ok | {:error, String.t()}
-  def stage(git_root, paths), do: impl().stage(git_root, paths)
+  @spec stage(String.t(), String.t() | [String.t()], module()) :: :ok | {:error, String.t()}
+  def stage(git_root, paths, backend \\ configured_backend()), do: backend.stage(git_root, paths)
 
   @doc """
   Creates a commit with the given message.
@@ -274,7 +293,10 @@ defmodule Minga.Git do
   Options: `:amend` (boolean, default false) to amend the previous commit.
   """
   @spec commit(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
-  def commit(git_root, message, opts \\ []), do: impl().commit(git_root, message, opts)
+  @spec commit(String.t(), String.t(), keyword(), module()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def commit(git_root, message, opts \\ [], backend \\ configured_backend()),
+    do: backend.commit(git_root, message, opts)
 
   @doc """
   Returns the message of the most recent commit.
@@ -289,13 +311,13 @@ defmodule Minga.Git do
 
   @doc "Returns HEAD's full object ID and full commit message from the same Git observation."
   @spec head_commit(String.t()) :: {:ok, {String.t(), String.t()}} | :error
-  def head_commit(git_root), do: impl().head_commit(git_root)
+  def head_commit(git_root), do: configured_backend().head_commit(git_root)
 
   @doc "Observes HEAD's object ID, message and committer time together, when supported by the backend."
   @spec head_commit_with_time(String.t()) ::
           {:ok, {String.t(), String.t(), integer() | nil}} | :error
   def head_commit_with_time(git_root) do
-    backend = impl()
+    backend = configured_backend()
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :head_commit_with_time, 1) do
       backend.head_commit_with_time(git_root)
@@ -310,7 +332,7 @@ defmodule Minga.Git do
   @doc "Observes the exact branch and tip for a file when the backend provides immutable evidence."
   @spec review_baseline(String.t()) :: {:ok, Minga.Git.ReviewIdentity.t()} | :error
   def review_baseline(path) do
-    backend = impl()
+    backend = configured_backend()
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :review_baseline, 1),
       do: backend.review_baseline(path),
@@ -324,25 +346,25 @@ defmodule Minga.Git do
   (e.g., detached HEAD, not a git repo).
   """
   @spec current_branch(String.t()) :: {:ok, String.t()} | :error
-  def current_branch(git_root), do: impl().current_branch(git_root)
+  def current_branch(git_root), do: configured_backend().current_branch(git_root)
 
   @doc """
   Returns ahead/behind counts relative to the upstream tracking branch.
   """
   @spec ahead_behind(String.t()) :: {:ok, non_neg_integer(), non_neg_integer()} | :error
-  def ahead_behind(git_root), do: impl().ahead_behind(git_root)
+  def ahead_behind(git_root), do: configured_backend().ahead_behind(git_root)
 
   @doc """
   Unstages specific files from the index (equivalent to `git reset HEAD -- <paths>`).
   """
   @spec unstage(String.t(), String.t() | [String.t()]) :: :ok | {:error, String.t()}
-  def unstage(git_root, paths), do: impl().unstage(git_root, paths)
+  def unstage(git_root, paths), do: configured_backend().unstage(git_root, paths)
 
   @doc """
   Unstages all staged files (equivalent to `git reset HEAD`).
   """
   @spec unstage_all(String.t()) :: :ok | {:error, String.t()}
-  def unstage_all(git_root), do: impl().unstage_all(git_root)
+  def unstage_all(git_root), do: configured_backend().unstage_all(git_root)
 
   @doc """
   Discards working tree changes for a file. Destructive and irreversible.
@@ -351,52 +373,52 @@ defmodule Minga.Git do
   For untracked files, deletes the file.
   """
   @spec discard(String.t(), String.t()) :: :ok | {:error, String.t()}
-  def discard(git_root, path), do: impl().discard(git_root, path)
+  def discard(git_root, path), do: configured_backend().discard(git_root, path)
 
   @doc "Lists all branches (local and remote)."
   @spec branch_list(String.t()) :: {:ok, [BranchInfo.t()]} | {:error, String.t()}
-  def branch_list(git_root), do: impl().branch_list(git_root)
+  def branch_list(git_root), do: configured_backend().branch_list(git_root)
 
   @doc "Creates a new branch and checks it out."
   @spec branch_create(String.t(), String.t()) :: :ok | {:error, String.t()}
-  def branch_create(git_root, name), do: impl().branch_create(git_root, name)
+  def branch_create(git_root, name), do: configured_backend().branch_create(git_root, name)
 
   @doc "Switches to an existing branch."
   @spec branch_switch(String.t(), String.t()) :: :ok | {:error, String.t()}
-  def branch_switch(git_root, name), do: impl().branch_switch(git_root, name)
+  def branch_switch(git_root, name), do: configured_backend().branch_switch(git_root, name)
 
   @doc "Deletes a branch."
   @spec branch_delete(String.t(), String.t(), boolean()) :: :ok | {:error, String.t()}
   def branch_delete(git_root, name, force \\ false),
-    do: impl().branch_delete(git_root, name, force)
+    do: configured_backend().branch_delete(git_root, name, force)
 
   @doc "Saves current worktree changes to a stash."
   @spec stash(String.t(), keyword()) :: :ok | {:error, String.t()}
-  def stash(git_root, opts \\ []), do: impl().stash(git_root, opts)
+  def stash(git_root, opts \\ []), do: configured_backend().stash(git_root, opts)
 
   @doc "Pops the most recent stash."
   @spec stash_pop(String.t()) :: :ok | {:error, String.t()}
-  def stash_pop(git_root), do: impl().stash_pop(git_root)
+  def stash_pop(git_root), do: configured_backend().stash_pop(git_root)
 
   @doc "Lists stashes for a repository."
   @spec stash_list(String.t()) :: {:ok, [stash_entry()]} | {:error, String.t()}
-  def stash_list(git_root), do: impl().stash_list(git_root)
+  def stash_list(git_root), do: configured_backend().stash_list(git_root)
 
   @doc "Drops a stash by index."
   @spec stash_drop(String.t(), non_neg_integer()) :: :ok | {:error, String.t()}
-  def stash_drop(git_root, index), do: impl().stash_drop(git_root, index)
+  def stash_drop(git_root, index), do: configured_backend().stash_drop(git_root, index)
 
   @doc "Pushes the current branch to its upstream remote."
   @spec push(String.t(), keyword()) :: :ok | {:error, String.t()}
-  def push(git_root, opts \\ []), do: impl().push(git_root, opts)
+  def push(git_root, opts \\ []), do: configured_backend().push(git_root, opts)
 
   @doc "Pulls from the upstream remote (fetch + merge)."
   @spec pull(String.t(), keyword()) :: :ok | {:error, String.t()}
-  def pull(git_root, opts \\ []), do: impl().pull(git_root, opts)
+  def pull(git_root, opts \\ []), do: configured_backend().pull(git_root, opts)
 
   @doc "Fetches from all remotes."
   @spec fetch_remotes(String.t(), keyword()) :: :ok | {:error, String.t()}
-  def fetch_remotes(git_root, opts \\ []), do: impl().fetch_remotes(git_root, opts)
+  def fetch_remotes(git_root, opts \\ []), do: configured_backend().fetch_remotes(git_root, opts)
 
   # ── Repository process lookup ────────────────────────────────────────────
 
@@ -560,10 +582,5 @@ defmodule Minga.Git do
       {:error, _reason} ->
         Path.expand(path)
     end
-  end
-
-  @spec impl() :: module()
-  defp impl do
-    Application.get_env(:minga, :git_module, Minga.Git.System)
   end
 end

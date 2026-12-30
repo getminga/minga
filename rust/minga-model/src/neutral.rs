@@ -120,6 +120,7 @@ fn chat(chat: &Chat) -> neutral::Chat {
         scroll_cmd: _,
         scroll_gen: _,
         working_folder: _,
+        send_error_recovery: _,
     } = chat.clone();
     neutral::Chat {
         visible,

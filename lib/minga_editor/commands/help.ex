@@ -13,6 +13,7 @@ defmodule MingaEditor.Commands.Help do
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
+  alias Minga.Keymap.NormalPrefixes
   alias MingaEditor.Commands
   alias MingaEditor.Help.CommandFacts
   alias MingaEditor.HighlightSync
@@ -263,12 +264,33 @@ defmodule MingaEditor.Commands.Help do
       |> ordered_normal_sections()
 
     text_objects = format_section("Text objects", text_object_rows())
-    Enum.concat(sections, [text_objects])
+    Enum.concat(sections, [normal_prefix_section(state), text_objects])
+  end
+
+  @spec normal_prefix_section(state()) :: String.t()
+  defp normal_prefix_section(state) do
+    defaults = NormalPrefixes.trie() |> trie_map()
+
+    rows =
+      state
+      |> MingaEditor.KeyDispatch.normal_prefix_trie()
+      |> trie_rows(fn keys, command, description ->
+        source = entry_source(Map.get(defaults, keys), command, description)
+        binding_row(Bindings.format_sequence(keys), command, description, source)
+      end)
+      |> Enum.sort_by(& &1.key)
+
+    format_section("Normal prefixes", rows)
   end
 
   @spec leader_rows(state(), [group_prefix()]) :: [{String.t(), binding_row()}]
   defp leader_rows(state, match_prefixes) do
-    trie = Keymap.leader_trie(state.interaction.keymap_server)
+    trie =
+      Keymap.leader_trie(
+        state.interaction.keymap_server,
+        state.frontend.capabilities.frontend_type
+      )
+
     default_map = default_leader_map()
     leader = Defaults.leader_key()
 
@@ -1118,11 +1140,11 @@ defmodule MingaEditor.Commands.Help do
 
   # ── Shared helpers ─────────────────────────────────────────────────────────
 
-  @spec format_describe_key(String.t(), atom(), String.t()) :: String.t()
+  @spec format_describe_key(String.t(), atom() | tuple(), String.t()) :: String.t()
   defp format_describe_key(key_str, command, description) do
     lines = [
       "Key:         #{key_str}",
-      "Command:     #{command}",
+      "Command:     #{format_command(command)}",
       "Description: #{description}",
       ""
     ]

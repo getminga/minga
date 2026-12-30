@@ -12,7 +12,9 @@ permissions:
 
 concurrency:
   # Approving a fork can release both runs at once, including drafts queued before the groups were split.
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.pull_request.draft && 'draft' || 'ready') || github.event_name == 'schedule' && 'main' || github.run_id }}
+  # Both ways of qualifying a main revision share the lock. The waiter checks for coverage after acquiring it.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.pull_request.draft && 'draft' || 'ready') || github.ref == 'refs/heads/main' && github.sha || github.run_id }}
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -55,7 +57,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Skip scheduled runs already covered by full main CI
+      - name: Skip duplicate main runs after full coverage
         id: skip_check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,43 +70,19 @@ jobs:
           import sys
 
           draft_pr = "true" if (os.environ["EVENT_NAME"] == "pull_request" and os.environ.get("IS_DRAFT") == "true") else "false"
-          if os.environ["EVENT_NAME"] != "schedule":
-              print(f"Not a scheduled run; running CI (draft_pr={draft_pr}).")
+          if os.environ["EVENT_NAME"] not in ("schedule", "workflow_dispatch") or os.environ["GITHUB_REF"] != "refs/heads/main":
+              print(f"Running CI (draft_pr={draft_pr}).")
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                   out.write(f"should_run=true\ndraft_pr={draft_pr}\n")
               raise SystemExit(0)
 
           sys.path.insert(0, "scripts")
-          from release_ci_coverage import api, is_noop_scheduled_run, list_source_runs, require_coverage
+          from release_ci_coverage import needs_main_ci
 
-          repo = os.environ["GITHUB_REPOSITORY"]
           sha = os.environ["TARGET_SHA"]
-          run_id = int(os.environ["GITHUB_RUN_ID"])
-
-          def has_coverage(commit, *, newer_than=0):
-              candidates = sorted(list_source_runs(repo, commit), key=lambda run: run["id"], reverse=True)
-              for candidate in candidates:
-                  candidate_id = candidate["id"]
-                  if candidate_id == run_id or is_noop_scheduled_run(repo, candidate):
-                      continue
-                  if candidate_id <= newer_than or candidate["conclusion"] != "success":
-                      return False
-                  try:
-                      require_coverage(repo, commit, candidate_id, candidate["run_attempt"])
-                  except ValueError as error:
-                      print(f"Run {candidate_id} does not provide release coverage: {error}")
-                      return False
-                  print(f"Full main CI already covered {commit} in run {candidate_id}.")
-                  return True
-              return False
-
-          covered = has_coverage(sha)
-          if not covered:
-              main_sha = api(f"repos/{repo}/branches/main")["commit"]["sha"]
-              covered = main_sha != sha and has_coverage(main_sha, newer_than=run_id)
-
-          should_run = "false" if covered else "true"
-          print(f"Scheduled CI for main {sha}: should_run={should_run}")
+          needed = needs_main_ci(os.environ["GITHUB_REPOSITORY"], sha, int(os.environ["GITHUB_RUN_ID"]), os.environ["EVENT_NAME"])
+          should_run = "true" if needed else "false"
+          print(f"CI for main {sha}: should_run={should_run}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"should_run={should_run}\ndraft_pr=false\n")
           PY
@@ -415,6 +393,8 @@ jobs:
               "scripts/stage-homebrew-publication.py",
               "scripts/qualify-homebrew-upgrade",
               "scripts/cut_release.py",
+              "scripts/runner_acquisition.py",
+              "scripts/promote_macos_app.py",
               "scripts/fetch-run-artifact",
               "scripts/linux-packaging-toolchain",
               # Only Python test files covered by lint or release-scripts (never ExUnit .exs suites or tests whose only runner is an Elixir wrapper).
@@ -431,6 +411,8 @@ jobs:
               "test/scripts/release_candidate_test.py",
               "test/scripts/release_ci_coverage_test.py",
               "test/scripts/cut_release_test.py",
+              "test/scripts/runner_acquisition_test.py",
+              "test/scripts/promote_macos_app_test.py",
               "test/scripts/fetch_run_artifact_test.py",
               "test/scripts/render_tui_formula_test.py",
               "test/scripts/render_aur_pkgbuild_test.py",
@@ -1009,7 +991,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: getminga/minga-git-extended
-          ref: 5b0b319c14d673cbece6f00a501c4e9fc8848c82
+          ref: e96f08f8217c1bb7c6cd5a4f7a3fb46b7aac82ea
           path: git-extended-checkout
           persist-credentials: false
 
@@ -1296,6 +1278,26 @@ jobs:
         with:
           path: ${{ runner.temp }}/swift-compiler-cas-Release
           key: ${{ steps.swift-release-setup.outputs.compiler-cache-key }}
+      - name: Archive the optimized Release app for promotion
+        if: &promote-macos-app >-
+          github.repository == 'getminga/minga' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && needs.changes.outputs.full_suite == 'true' &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        run: |
+          python3 scripts/promote_macos_app.py record \
+            "$RUNNER_TEMP/minga-release-derived-data/Build/Products/Release/Minga.app" \
+            "$RUNNER_TEMP/macos-release-input"
+      - name: Upload the optimized Release app for promotion
+        if: *promote-macos-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: minga-macos-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/macos-release-input/Minga.app.tar
+            ${{ runner.temp }}/macos-release-input/identity.json
+          if-no-files-found: error
+          retention-days: 14
 
   swift-performance:
     name: Swift (macOS performance)
@@ -1406,8 +1408,9 @@ jobs:
   # Validate the Linux package contract on relevant PRs. Full CI also checks the other release scripts.
   release-scripts:
     name: Release script checks
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.linux_packages == 'true' }}
+    # Rerunning an unassigned Swift job must also produce a fresh release-script attestation for that attempt.
+    needs: [changes, swift-tests]
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.swift-tests.result == 'success') && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.linux_packages == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1465,6 +1468,8 @@ jobs:
           python3 -B test/scripts/find_macho_files_test.py
           python3 -B test/scripts/prune_gh_caches_test.py
           python3 -B test/scripts/cut_release_test.py
+          python3 -B test/scripts/runner_acquisition_test.py
+          python3 -B test/scripts/promote_macos_app_test.py
           python3 -B test/scripts/fetch_run_artifact_test.py
           python3 -B test/scripts/render_tui_formula_test.py
           python3 -B test/scripts/render_aur_pkgbuild_test.py
@@ -1993,7 +1998,7 @@ jobs:
               if needs["release-scripts"].get("outputs", {}).get("run_attempt") != attempt:
                   failed.setdefault("release-scripts", "missing success for this attempt. Select Re-run all jobs.")
           if not needs or failed:
-              print(f"CI gate failed: {json.dumps(failed, sort_keys=True)}")
+              print(f"::error::CI gate failed: {json.dumps(failed, sort_keys=True)}")
               sys.exit(1)
           print("Every substantive CI job succeeded.")
           PY

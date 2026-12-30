@@ -1384,7 +1384,7 @@ fn child() {
     .expect("expanded Brief carries the original setup");
     let result =
         find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "Result").expect("result heading");
-    let activity = find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "So far")
+    let activity = find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "Activity")
         .expect("activity heading");
     let y = |label: &gtk::Label| label.compute_bounds(body).expect("peek section bounds").y();
     assert!(y(&setup) < y(&result) && y(&result) < y(&activity));
@@ -1445,9 +1445,9 @@ fn child() {
 
     let so_far_btn = find_descendant::<gtk::Button>(&p_widget, |b| {
         has_css_class(b, "minga-subagent-section-btn")
-            && find_descendant::<gtk::Label>(b.upcast_ref(), |l| l.text() == "So far").is_some()
+            && find_descendant::<gtk::Label>(b.upcast_ref(), |l| l.text() == "Activity").is_some()
     })
-    .expect("So far header button");
+    .expect("Activity header button");
     so_far_btn.emit_clicked();
 
     let compose_btn = find_descendant::<gtk::Button>(&p_widget, |b| {

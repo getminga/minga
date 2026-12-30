@@ -10,7 +10,9 @@ defmodule MingaEditor.State.Appearance do
   alias Minga.RenderModel.UI.ConfigState
   alias MingaEditor.UI.Theme
 
-  @type gui_menu_source :: {pid() | nil, Minga.Keymap.Scope.scope_name(), atom()}
+  @type gui_menu_source ::
+          {pid() | nil, Minga.Keymap.Scope.scope_name(), atom(),
+           {:ok, Minga.Keymap.Active.routing_revision()} | :unavailable}
 
   @type t :: %__MODULE__{
           theme: Theme.t(),

@@ -4,6 +4,7 @@ defmodule MingaAgent.WorktreeScope do
   """
 
   alias MingaAgent.ProjectView
+  alias Minga.Git
   alias Minga.Git.Metadata
   alias Minga.Project.Root
 
@@ -27,7 +28,7 @@ defmodule MingaAgent.WorktreeScope do
 
   @doc "Discovers alternate views from Git, not from names supplied by the model."
   @spec discover(ProjectView.t() | nil, module()) :: t()
-  def discover(view, backend \\ Minga.Git)
+  def discover(view, backend \\ Git.configured_backend())
   def discover(nil, _backend), do: []
 
   def discover(%ProjectView{project_root: root} = view, backend) do

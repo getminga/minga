@@ -31,6 +31,8 @@ public enum NativePanelFocusKind: Equatable, Sendable {
     case extensionPanel(cardID: UInt64)
     case agentChat
     case agentWorkingFolder
+    case subagentPeek
+    case agentErrorRecovery
 }
 
 /// AppKit responder representing a mounted native sidebar or strip panel that handles its own keyboard traversal and activation.

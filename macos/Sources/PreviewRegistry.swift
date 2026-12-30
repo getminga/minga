@@ -65,6 +65,7 @@ enum PreviewRegistry {
         )
         chat.setModelPill(state.modelPill)
         chat.setWorkingFolder(state.workingFolder)
+        chat.setSendErrorRecovery(state.sendErrorRecovery)
         guard let editor = previewEditorNSView(appState: appState, encoder: encoder, themeSlots: resolvedSlots) else {
             return AnyView(previewFailureView(message: "Canonical agent prompt renderer is unavailable."))
         }
@@ -182,6 +183,14 @@ enum PreviewRegistry {
             agentChatFolderProjectPreview(themeSlots: catppuccinFrappeSlots(), remote: true)
         case "AgentChatFolderRemoteLatte":
             agentChatFolderProjectPreview(themeSlots: catppuccinLatteSlots(), remote: true)
+        case "AgentChatSendErrorRecoveryAstroDark":
+            agentChatSendErrorRecoveryPreview(themeSlots: astroDarkSlots())
+        case "AgentChatSendErrorRecoveryFrappe":
+            agentChatSendErrorRecoveryPreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatSendErrorRecoveryLatte":
+            agentChatSendErrorRecoveryPreview(themeSlots: catppuccinLatteSlots())
+        case "AgentChatSendErrorRecoveryPendingAstroDark":
+            agentChatSendErrorRecoveryPreview(themeSlots: astroDarkSlots(), pending: true)
         case "AgentChatMarkdownTableAstroDark":
             agentChatMarkdownTableAstroDarkPreview()
         case "AgentChatMarkdownTableFrappe":

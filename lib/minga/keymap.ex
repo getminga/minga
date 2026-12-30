@@ -47,6 +47,10 @@ defmodule Minga.Keymap do
   @spec leader_trie(server()) :: Bindings.node_t()
   defdelegate leader_trie(server \\ @default_server), to: Active
 
+  @doc "Returns the merged leader trie with the selected frontend's key groups."
+  @spec leader_trie(server(), atom()) :: Bindings.node_t()
+  defdelegate leader_trie(server, frontend), to: Active
+
   @doc "Returns the command the leader sequence `keys` (without the leader key) runs, or nil. Cheap enough for render."
   @spec leader_command_at(server(), [Bindings.key()]) :: atom() | tuple() | nil
   defdelegate leader_command_at(server \\ @default_server, keys), to: Active

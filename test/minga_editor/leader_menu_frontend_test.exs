@@ -9,6 +9,7 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
 
   alias Minga.Buffer
   alias Minga.Config.Options
+  alias Minga.Keymap.Active
   alias Minga.Test.Call
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.RenderPipeline.FrameIntent
@@ -76,6 +77,33 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
     # The buffer publishes its deferred invalidation before answering this barrier.
     Call.state(buffer)
     assert %{"m a" => "alternate_file", "m t t" => "test_file"} = filetype_commands(ctx)
+  end
+
+  test "background keymap contributions refresh native menu and shortcut state on the same buffer" do
+    options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
+    keymap = start_supervised!(Supervisor.child_spec({Active, name: nil}, id: make_ref()))
+
+    ctx =
+      start_editor("hello", capabilities: @macos, options_server: options, keymap_server: keymap)
+
+    source = {:extension, :menu_test}
+
+    assert :ok =
+             Active.bind(keymap, :normal, "SPC V", :open_view, "Open view",
+               source: source,
+               native_gui_group: {"View", [{"f", :open_view, "Open view"}]}
+             )
+
+    MingaEditor.render(ctx.editor)
+    config = editor_state(ctx).appearance.gui_config_state
+    assert Enum.any?(config.leader_menu, &match?(%{path: "V f", command: "open_view"}, &1))
+    assert Enum.any?(config.keybindings, &match?(%{key: "SPC V f", command: "open_view"}, &1))
+
+    assert :ok = Active.unregister_source(keymap, source)
+    MingaEditor.render(ctx.editor)
+    config = editor_state(ctx).appearance.gui_config_state
+    refute Enum.any?(config.leader_menu, &match?(%{path: "V f"}, &1))
+    refute Enum.any?(config.keybindings, &match?(%{key: "SPC V f"}, &1))
   end
 
   test "a terminal frontend gets no menu bar" do

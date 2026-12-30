@@ -139,6 +139,7 @@ defmodule MingaAgent.Providers.Native do
           execution: ExecutionState.t(),
           tools: [term()],
           project_root: String.t(),
+          git_backend: module(),
           working_folder: WorkingFolder.t(),
           project_view: ProjectView.t() | nil,
           worktree_views: WorktreeScope.t() | nil,
@@ -328,7 +329,9 @@ defmodule MingaAgent.Providers.Native do
   defp initialize(opts, requested_view) do
     Process.flag(:trap_exit, true)
     linked_parent = linked_parent_pid()
-    config = Keyword.get(opts, :config) || AgentConfig.resolve()
+    options_server = Keyword.get(opts, :options_server, Minga.Config.Options)
+    hook_registry = Keyword.get(opts, :hook_registry, HookRegistry)
+    config = Keyword.get(opts, :config) || AgentConfig.resolve(options_server, hook_registry)
 
     subscriber = Keyword.fetch!(opts, :subscriber)
     model = Keyword.get(opts, :model, config.model)
@@ -339,12 +342,13 @@ defmodule MingaAgent.Providers.Native do
     # A session without a folder uses no caller-supplied view: a view left from another start has a folder.
     requested_view = if WorkingFolder.available?(working_folder), do: requested_view
     project_root = working_root(working_folder)
+    git_backend = Keyword.get_lazy(opts, :git_backend, &Git.configured_backend/0)
 
     max_retries = Keyword.get(opts, :max_retries, config.max_retries)
     max_turns = Keyword.get(opts, :max_turns, config.max_turns)
     read_only? = Keyword.get(opts, :read_only?, false)
     config = disable_hooks_for_read_only(config, read_only?)
-    {config, registry_mcp_servers} = merge_extension_components(config, read_only?)
+    {config, registry_mcp_servers} = merge_extension_components(config, read_only?, hook_registry)
     max_cost = Keyword.get(opts, :max_cost, config.max_cost)
     llm_client = Keyword.get(opts, :llm_client, ReqLLMAdapter.default_client())
     hook_runner = Keyword.get(opts, :hook_runner, &CommandRunner.run_pre_tool_use/2)
@@ -375,7 +379,7 @@ defmodule MingaAgent.Providers.Native do
       if custom_tools? do
         Enum.map(custom_tool_declarations, &ReqLLMAdapter.tool(&1, :local))
       else
-        registry_tools(project_root, tool_metadata)
+        registry_tools(project_root, git_backend, tool_metadata)
       end
 
     base_tools = filter_base_tools_for_read_only(base_tools, read_only?)
@@ -424,6 +428,7 @@ defmodule MingaAgent.Providers.Native do
       execution: ExecutionState.idle(),
       tools: tools,
       project_root: project_root,
+      git_backend: git_backend,
       working_folder: working_folder,
       max_retries: max_retries,
       credential_opts: Keyword.get(opts, :credential_opts, []),
@@ -489,18 +494,21 @@ defmodule MingaAgent.Providers.Native do
   @spec native_tool_context(
           String.t(),
           ProjectView.t() | nil,
+          module(),
           map(),
           ModelSelection.image_tool_result_delivery()
         ) :: ToolContext.t()
   defp native_tool_context(
          project_root,
          project_view,
+         git_backend,
          metadata,
          image_tool_result_delivery
        ) do
     ToolContext.new(
       project_root: project_root,
       project_view: project_view,
+      git_backend: git_backend,
       metadata: metadata,
       image_tool_result_delivery: image_tool_result_delivery
     )
@@ -519,18 +527,18 @@ defmodule MingaAgent.Providers.Native do
   defp normalize_tool_declaration(%Tool{name: @help_name}), do: []
   defp normalize_tool_declaration(%Tool{} = tool), do: [ToolRegistry.from_req_tool(tool)]
 
-  @spec registry_tools(String.t(), map()) :: [Tool.t()]
-  defp registry_tools(project_root, %{tool_registry: table} = metadata) do
+  @spec registry_tools(String.t(), module(), map()) :: [Tool.t()]
+  defp registry_tools(project_root, git_backend, %{tool_registry: table} = metadata) do
     table
     |> ToolRegistry.all()
-    |> registry_tool_declarations(project_root, metadata)
+    |> registry_tool_declarations(project_root, git_backend, metadata)
   end
 
-  @spec registry_tool_declarations([ToolSpec.t()], String.t(), map()) :: [Tool.t()]
-  defp registry_tool_declarations(specs, project_root, metadata) do
+  @spec registry_tool_declarations([ToolSpec.t()], String.t(), module(), map()) :: [Tool.t()]
+  defp registry_tool_declarations(specs, project_root, git_backend, metadata) do
     specs
     |> filter_session_tools(metadata)
-    |> filter_git_tools(project_root)
+    |> filter_git_tools(project_root, git_backend)
     |> Enum.map(&ReqLLMAdapter.tool(&1, :registry))
   end
 
@@ -540,9 +548,9 @@ defmodule MingaAgent.Providers.Native do
   defp filter_session_tools(specs, _metadata),
     do: Enum.reject(specs, &(&1.name in ["todo_read", "todo_write"]))
 
-  @spec filter_git_tools([ToolSpec.t()], String.t()) :: [ToolSpec.t()]
-  defp filter_git_tools(specs, project_root) do
-    case Git.root_for(project_root) do
+  @spec filter_git_tools([ToolSpec.t()], String.t(), module()) :: [ToolSpec.t()]
+  defp filter_git_tools(specs, project_root, git_backend) do
+    case Git.root_for(project_root, git_backend) do
       {:ok, _git_root} -> specs
       :not_git -> Enum.reject(specs, &(&1.category == :git))
     end
@@ -554,12 +562,16 @@ defmodule MingaAgent.Providers.Native do
 
   defp disable_hooks_for_read_only(%AgentConfig{} = config, false), do: config
 
-  @spec merge_extension_components(AgentConfig.t(), boolean()) ::
+  @spec merge_extension_components(AgentConfig.t(), boolean(), GenServer.server()) ::
           {AgentConfig.t(), [MCPServerConfig.t()]}
-  defp merge_extension_components(config, true), do: {config, []}
+  defp merge_extension_components(config, true, _hook_registry), do: {config, []}
 
-  defp merge_extension_components(config, false) do
-    config = %{config | agent_hooks: merge_agent_hooks(config.agent_hooks, HookRegistry.all())}
+  defp merge_extension_components(config, false, hook_registry) do
+    config = %{
+      config
+      | agent_hooks: merge_agent_hooks(config.agent_hooks, HookRegistry.all(hook_registry))
+    }
+
     {config, MCPServerRegistry.configs()}
   end
 
@@ -1289,6 +1301,7 @@ defmodule MingaAgent.Providers.Native do
       config: state.config,
       tools: ReqLLMAdapter.advertised_tools(request.prefix),
       project_root: state.project_root,
+      git_backend: state.git_backend,
       working_folder: state.working_folder,
       project_view: state.project_view,
       tool_metadata: state.tool_metadata,
@@ -1309,7 +1322,7 @@ defmodule MingaAgent.Providers.Native do
 
   @spec load_worktree_scope(state()) :: state()
   defp load_worktree_scope(%{worktree_views: nil, worktree_scope?: true} = state),
-    do: %{state | worktree_views: WorktreeScope.discover(state.project_view)}
+    do: %{state | worktree_views: WorktreeScope.discover(state.project_view, state.git_backend)}
 
   defp load_worktree_scope(state), do: state
 
@@ -2907,6 +2920,7 @@ defmodule MingaAgent.Providers.Native do
           native_tool_context(
             root,
             view,
+            lctx.git_backend,
             metadata,
             ModelSelection.image_tool_result_delivery(lctx.selection)
           )
@@ -3824,7 +3838,11 @@ defmodule MingaAgent.Providers.Native do
         with {:ok, revision, specs} <- ToolRegistry.snapshot(table) do
           base_tools =
             specs
-            |> registry_tool_declarations(state.project_root, state.tool_metadata)
+            |> registry_tool_declarations(
+              state.project_root,
+              state.git_backend,
+              state.tool_metadata
+            )
             |> filter_base_tools_for_read_only(state.read_only?)
 
           tools =

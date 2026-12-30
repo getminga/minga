@@ -94,6 +94,10 @@ defmodule MingaEditor.AgentLifecycle do
       |> AgentState.project_queue_target(session_pid, Map.get(snapshot, :queue_target))
       |> AgentState.project_stop_target(session_pid, Map.get(snapshot, :stop_target))
       |> AgentState.project_continue_target(session_pid, Map.get(snapshot, :continue_target))
+      |> AgentState.project_send_error_recovery(
+        session_pid,
+        Map.get(snapshot, :send_error_recovery)
+      )
 
     ui = state.workspace.agent_ui
 
@@ -442,12 +446,16 @@ defmodule MingaEditor.AgentLifecycle do
   end
 
   def style_message(
-        {:tool_call, %MingaAgent.ToolCall{result: result}},
+        {:tool_call, %MingaAgent.ToolCall{result: result} = tc},
         _message_id,
         theme_syntax
       )
       when is_binary(result) and result != "" do
-    text = String.slice(result, 0, @max_styled_result_chars)
+    text =
+      tc
+      |> MingaEditor.RenderModel.UI.AgentChatBuilder.display_tool_result()
+      |> String.slice(0, @max_styled_result_chars)
+
     {:styled_lines, MarkdownHighlight.stylize(text, theme_syntax)}
   end
 

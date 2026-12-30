@@ -1,7 +1,8 @@
-"""Local checks for the opt-in modes of scripts/prune_worktrees."""
+"""Local worktree and build-output cleanup for scripts/prune_worktrees."""
 import argparse
 from datetime import datetime
 import filecmp
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,12 @@ LAKE_BUILD = ".lake/build"
 MATHLIB_BUILD = f"{MATHLIB_ROOT}/{LAKE_BUILD}"
 # The additions are disposable only in artifact mode. Do not broaden the
 # ignored-file allowlist used to retire entire checkouts.
-ARTIFACT_OUTPUTS = OUTPUTS + ("rust/proofs/fuzz/target", f"{LEAN_ROOT}/{LAKE_BUILD}", MATHLIB_BUILD)
+ARTIFACT_OUTPUTS = OUTPUTS + (
+    "_build/prod", "_build/storyboard", ".expert/indexes", "rust/proofs/fuzz/target", "rust/proofs/aeneas/trial/target",
+    f"{LEAN_ROOT}/{LAKE_BUILD}", MATHLIB_BUILD,
+    "macos/Packages/MingaProtocol/.build", "macos/Packages/MingaRustCore/.build",
+    "macos/DerivedData/SDKStatCaches.noindex", "macos/DerivedData/SDKExplicitPrecompiledModules",
+)
 
 
 def git(tree, *args, env=None):
@@ -92,35 +98,37 @@ def looks_like_gitdir(path, casefold_git):
     return "objects" in directories and bool(directories & {"refs", "reftable"})
 
 
-def snapshot(folder, device, cutoff, *, artifact=False, casefold_git=False):
-    """Account for old directories with recently written files. Never follow links."""
+def snapshot(folder, device, cutoff, *, artifact=False, casefold_git=False, administration=False):
+    """Check file and directory modification times without following symlinks."""
     root = folder.lstat()
-    pending = [folder]
-    blocks = 0
-    newest = 0
+    if root.st_dev != device or (cutoff is not None and root.st_mtime_ns > cutoff):
+        return None
+    root_path = os.fspath(folder)
+    pending = [root_path]
+    blocks, newest = root.st_blocks, root.st_mtime_ns
     head_name = "head" if artifact or casefold_git else "HEAD"
     while pending:
         path = pending.pop()
-        info = path.lstat()
-        if info.st_dev != device or (cutoff is not None and info.st_mtime_ns > cutoff):
-            return None
-        newest = max(newest, info.st_mtime_ns)
-        blocks += info.st_blocks
-        if stat.S_ISDIR(info.st_mode):
-            for child in path.iterdir():
+        with os.scandir(path) as children:
+            for child in children:
+                info = child.stat(follow_symlinks=False)
+                if info.st_dev != device or (cutoff is not None and info.st_mtime_ns > cutoff):
+                    return None
+                newest = max(newest, info.st_mtime_ns)
+                blocks += info.st_blocks
+                is_dir = stat.S_ISDIR(info.st_mode)
                 name = child.name
-                if casefold_git:
-                    name = name.casefold()
-                elif artifact and len(name) == 4:
-                    # Git markers can have mixed case on a case-insensitive volume.
-                    name = name.lower()
-                if name == ".git" and (artifact or path != folder or child.is_dir()):
+                if not administration:
+                    if casefold_git or (artifact and len(name) == 4):
+                        name = name.casefold()
+                    if name == ".git" and (artifact or path != root_path or is_dir):
+                        return None
+                    if name == head_name and looks_like_gitdir(Path(path), casefold_git):
+                        return None
+                if is_dir:
+                    pending.append(child.path)
+                elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                     return None
-                if name == head_name and looks_like_gitdir(path, casefold_git):
-                    return None
-                pending.append(child)
-        elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
-            return None
     return root.st_ino, newest, blocks * 512
 
 
@@ -165,9 +173,8 @@ def output_state(tree, rel, cutoff):
     if crosses_mount(tree, path) or os.path.lexists(path / ".git"):
         return None
 
-    if not artifact_git_allows(tree, rel):
-        return None
-    return snapshot(path, device, cutoff, artifact=True)
+    state = snapshot(path, device, cutoff, artifact=True)
+    return state if state is not None and artifact_git_allows(tree, rel) else None
 
 
 def artifact_git_allows(tree, rel):
@@ -321,7 +328,8 @@ def remove_open_output(parent, name, fd, approved, mount):
         raise
 
 
-def remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, expected_chain, expected):
+def remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, expected_chain, expected,
+                    *, eligible_tree=eligible):
     path = tree / rel
     try:
         with directory(path.parent) as (parent, chain):
@@ -338,8 +346,10 @@ def remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, expected_cha
                     return False
                 # Repeat ownership/index/ignore checks after the scan, when a new
                 # index entry or worktree lock can still protect the candidate.
-                if (not artifact_git_allows(tree, rel) or not eligible(tree, fields, primary, cwd)
-                        or dict(worktrees()).get(tree) != fields or not same_directory(path.parent, chain)
+                registrations = dict(worktrees())
+                if (not artifact_git_allows(tree, rel) or not eligible_tree(tree, fields, primary, cwd)
+                        or registrations.get(tree) != fields or overlaps_checkout(path, tree, registrations)
+                        or not same_directory(path.parent, chain)
                         or crosses_mount(tree, path)):
                     return False
                 remove_open_output(parent, path.name, fd, approved, mount)
@@ -350,18 +360,19 @@ def remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, expected_cha
     return True
 
 
-def artifacts(days, apply, quiet):
+def artifacts(cutoff, apply, quiet, *, checkouts=None, exclude=(), idle_mode=False):
     if apply and sys.platform not in ("darwin", "linux"):
         sys.exit("Artifact cleanup requires descriptor-relative filesystem operations on macOS or Linux.")
-    checkouts = dict(worktrees())
+    if checkouts is None:
+        checkouts = dict(worktrees())
     primary = next(iter(checkouts))
     base = primary.parent / "minga-worktrees"
     cwd = Path.cwd()
-    cutoff = time.time_ns() - days * 86400 * 10**9
     volume = base if base.is_dir() else primary.parent
     volumes = {volume.stat().st_dev: (volume, shutil.disk_usage(volume).free)}
     count = total = failed = 0
     candidates = []
+    eligible_tree = idle_artifact_tree if idle_mode else eligible
     if not quiet and base.is_dir() and not base.is_symlink():
         for item in sorted(base.iterdir()):
             if item not in checkouts and item.is_dir():
@@ -369,13 +380,23 @@ def artifacts(days, apply, quiet):
                 print(f"inspect {item.name!r}: unregistered directory ({nested} registered trees below), keeping")
     for tree, fields in checkouts.items():
         try:
-            if not eligible(tree, fields, primary, cwd):
+            if tree in exclude:
+                continue
+            if idle_mode:
+                registration = idle_registration(tree, fields, primary, cwd)
+                if registration is None:
+                    continue
+            elif not eligible(tree, fields, primary, cwd):
                 continue
             for rel in ARTIFACT_OUTPUTS:
                 state = output_state(tree, rel, cutoff)
                 if state is None:
                     continue
+                if idle_mode and (tree in open_paths() or registration[0] in open_paths()):
+                    break
                 path = tree / rel
+                if overlaps_checkout(path, tree, checkouts):
+                    continue
                 with directory(path) as (_, chain):
                     device, inode = chain[-1]
                     if inode != state[0]:
@@ -391,7 +412,8 @@ def artifacts(days, apply, quiet):
     for tree, fields, rel, state, chain in candidates:
         if apply:
             try:
-                if not remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, chain[:-1], chain[-1]):
+                if not remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, chain[:-1], chain[-1],
+                                       eligible_tree=eligible_tree):
                     print(f"keep    {tree / rel}: changed during scan")
                     continue
             except (OSError, subprocess.CalledProcessError) as error:
@@ -402,7 +424,9 @@ def artifacts(days, apply, quiet):
         total += state[2]
         if apply or not quiet:
             action = "removed" if apply else "would remove"
-            print(f"{action} {str((tree / rel).relative_to(base))!r} ({state[2] / 2**20:.1f} MiB)")
+            path = tree / rel
+            print(f"{action} {str(path.relative_to(base) if base in path.parents else path)!r} "
+                  f"({state[2] / 2**20:.1f} MiB)")
     if count or not quiet:
         print(f"{'Removed' if apply else 'Dry run:'} {count} output directories, "
               f"{total / 2**30:.2f} GiB counted (shared blocks may overlap).")
@@ -414,6 +438,172 @@ def artifacts(days, apply, quiet):
         if not apply:
             print("A preview does not prove a checkout is idle. Stop builds and agents before using --yes.")
     return int(failed != 0)
+
+
+@lru_cache(maxsize=1)
+def open_paths():
+    # Artifact removal holds open directory descriptors of its own.
+    result = subprocess.run(["lsof", "-nP", "-w", "-p", f"^{os.getpid()}", "-F0fn"],
+                           stdout=subprocess.PIPE, check=True)
+    paths = set()
+    for field in result.stdout.split(b"\0"):
+        if field.startswith(b"\n"):
+            field = field[1:]
+        if not field.startswith(b"n/"):
+            continue
+        # Repeated descriptors and siblings share ancestors. Stop at the
+        # first known ancestor instead of decoding and walking it again.
+        path = field[1:]
+        while path not in paths:
+            paths.add(path)
+            parent = os.path.dirname(path)
+            if parent == path:
+                break
+            path = parent
+    if not paths:
+        raise OSError("lsof returned no open paths; cannot verify worktree activity")
+    return {Path(os.fsdecode(path)) for path in paths}
+
+
+def directory_id(path):
+    try:
+        return identity(path.stat())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+@lru_cache(maxsize=1)
+def current_directory_ids(cwd, primary):
+    return {directory_id(path) for path in (primary, cwd, *cwd.parents)}
+
+
+def overlaps_checkout(path, owner, registrations):
+    """Keep outputs that contain, or belong to, a different registered checkout."""
+    output = directory_id(path)
+    ancestors = {directory_id(parent) for parent in path.parents}
+    owner_ancestors = {directory_id(parent) for parent in owner.parents}
+    for other in registrations:
+        if other == owner:
+            continue
+        if path == other or path in other.parents or (other in path.parents and other not in owner.parents):
+            return True
+        other_id = directory_id(other)
+        if other_id is not None and (output == other_id
+                or (other_id in ancestors and other_id not in owner_ancestors)
+                or (output is not None and any(directory_id(parent) == output for parent in other.parents))):
+            return True
+    return False
+
+
+def plain_lsof_path(path):
+    # lsof display-escapes some names even in NUL mode. A literal, printable
+    # ASCII prefix can still be matched when a filename below it is escaped.
+    name = os.fsencode(path)
+    return all(32 <= byte < 127 and byte not in (ord("\\"), ord("^")) for byte in name)
+
+
+def idle_registration(tree, fields, primary, cwd):
+    if (tree == primary or tree == cwd or tree in cwd.parents or tree.resolve() != tree
+            or directory_id(tree) in current_directory_ids(cwd, primary) or not plain_lsof_path(tree)
+            or "locked" in fields or "prunable" in fields):
+        return None
+    marker_path = tree / ".git"
+    marker = regular_file_info(marker_path)
+    if marker is None:
+        return None
+    prefix, _, link = marker_path.read_bytes().rstrip(b"\n").partition(b": ")
+    if prefix != b"gitdir" or not link:
+        return None
+    admin = (tree / os.fsdecode(link)).resolve()
+    backlink_path = admin / "gitdir"
+    backlink = regular_file_info(backlink_path)
+    if (admin.parent != primary / ".git/worktrees" or backlink is None or not plain_lsof_path(admin)
+            or (admin / os.fsdecode(backlink_path.read_bytes()).rstrip("\n")).resolve() != marker_path):
+        return None
+    return admin, file_identity(marker), file_identity(backlink)
+
+
+def idle_artifact_tree(tree, fields, primary, cwd):
+    registration = idle_registration(tree, fields, primary, cwd)
+    open_paths.cache_clear()
+    return registration is not None and tree not in open_paths() and registration[0] not in open_paths()
+
+
+def operation_in_progress(tree, admin, reftable):
+    if git_operation_in_progress(admin):
+        return True
+    if reftable:
+        for ref in ("CHERRY_PICK_HEAD", "REVERT_HEAD"):
+            result = subprocess.run(["git", "-C", tree, "rev-parse", "--verify", "--quiet", ref],
+                                    stdout=subprocess.DEVNULL)
+            if result.returncode == 0:
+                return True
+            if result.returncode != 1:
+                result.check_returncode()
+    return False
+
+
+def stale_state(tree, admin, cutoff, reftable):
+    if operation_in_progress(tree, admin, reftable) or crosses_mount(tree, tree) or crosses_mount(admin, admin):
+        return None
+    # Git metadata is small and records checkout and commit activity even when the files are unchanged.
+    metadata = snapshot(admin, admin.stat().st_dev, cutoff, administration=True)
+    if metadata is None:
+        return None
+    checkout = snapshot(tree, tree.stat().st_dev, cutoff, casefold_git=True)
+    return (checkout, metadata) if checkout else None
+
+
+def idle_cleanup(cutoff, apply, quiet):
+    checkouts = dict(worktrees())
+    primary = next(iter(checkouts))
+    cwd = Path.cwd()
+    excluded = set()
+    candidates = []
+    reftable = git(primary, "rev-parse", "--show-ref-format").strip() == b"reftable"
+    failed = 0
+    for tree, fields in checkouts.items():
+        try:
+            registration = idle_registration(tree, fields, primary, cwd)
+            if registration is None:
+                continue
+            admin = registration[0]
+            state = stale_state(tree, admin, cutoff, reftable)
+            if (state is not None and not overlaps_checkout(tree, tree, checkouts)
+                    and tree not in open_paths() and admin not in open_paths()):
+                candidates.append((tree, fields, registration, state))
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"failed  {tree}: {error}", file=sys.stderr)
+            failed += 1
+
+    for tree, fields, registration, state in candidates:
+        try:
+            if apply:
+                admin = registration[0]
+                if "detached" in fields:
+                    head = fields["HEAD"]
+                    git(primary, "-c", f"core.hooksPath={os.devnull}",
+                        "update-ref", f"refs/minga-prune-retained/{head}", head)
+                current = dict(worktrees())
+                open_paths.cache_clear()
+                if (current.get(tree) != fields or overlaps_checkout(tree, tree, current)
+                        or idle_registration(tree, fields, primary, cwd) != registration
+                        or stale_state(tree, admin, cutoff, reftable) != state
+                        or tree in open_paths() or admin in open_paths()
+                        or idle_registration(tree, fields, primary, cwd) != registration):
+                    print(f"keep    {tree}: changed or became active during cleanup")
+                    continue
+                git(primary, "worktree", "remove", "--force", "--", tree)
+            excluded.add(tree)
+            if apply or not quiet:
+                print(f"{'removed' if apply else 'would remove'} worktree {str(tree)!r}")
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"failed  {tree}: {error}", file=sys.stderr)
+            failed += 1
+    if not quiet or excluded:
+        print(f"{'Removed' if apply else 'Dry run:'} {len(excluded)} idle worktrees.")
+    output_status = artifacts(cutoff, apply, quiet, checkouts=checkouts, exclude=excluded, idle_mode=True)
+    return int(failed != 0 or output_status != 0)
 
 
 def duplicate_dependency(primary, tree, name):
@@ -500,12 +690,25 @@ class KeepWorktree(Exception):
     """The exact checkout does not qualify for removal."""
 
 
-def file_identity(path):
-    info = path.lstat()
+def file_identity(info):
     return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
-def exact_candidate(path, head, cwd):
+def regular_file_info(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info if stat.S_ISREG(info.st_mode) else None
+
+
+def verify_registration(registration, marker, backlink):
+    if (marker is None or backlink is None
+            or f"{marker.st_dev}:{marker.st_ino}:{backlink.st_dev}:{backlink.st_ino}" != registration):
+        raise KeepWorktree("worktree registration differs from --expected-registration")
+
+
+def exact_candidate(path, head, cwd, registration):
     trees = dict(worktrees())
     primary = next(iter(trees), None)
     if (primary is None or trees[primary].get("branch") != "refs/heads/main"
@@ -533,17 +736,24 @@ def exact_candidate(path, head, cwd):
         raise KeepWorktree("worktree has no checked-out local branch or is marked prunable")
     if fields.get("HEAD") != head:
         raise KeepWorktree("checked-out HEAD differs from --expected-head")
+    if not stat.S_ISDIR(info.st_mode):
+        raise KeepWorktree("path is not a linked worktree directory")
     marker = tree / ".git"
-    if not stat.S_ISDIR(info.st_mode) or marker.is_symlink() or not marker.is_file():
+    marker_info = regular_file_info(marker)
+    if marker_info is None:
         raise KeepWorktree("path is not a linked worktree directory")
     gitdir = Path(os.fsdecode(git(tree, "rev-parse", "--absolute-git-dir"))[:-1])
     common = primary / ".git"
+    if gitdir.parent != common / "worktrees" or gitdir.resolve() != gitdir or not gitdir.is_dir():
+        raise KeepWorktree("linked worktree or Git registration does not match the path")
     backlink = gitdir / "gitdir"
-    if (gitdir.parent != common / "worktrees" or gitdir.resolve() != gitdir
-            or not gitdir.is_dir() or backlink.is_symlink() or not backlink.is_file()
+    backlink_info = regular_file_info(backlink)
+    if (backlink_info is None
             or (gitdir / os.fsdecode(backlink.read_bytes()).rstrip("\n")).resolve() != marker
             or not linked_to_primary(tree, primary)):
         raise KeepWorktree("linked worktree or Git registration does not match the path")
+    if registration:
+        verify_registration(registration, marker_info, backlink_info)
     if git(tree, "rev-parse", "--verify", "HEAD").strip() != head.encode():
         raise KeepWorktree("checked-out HEAD differs from --expected-head")
     ref_format = git(tree, "rev-parse", "--show-ref-format").strip()
@@ -554,8 +764,8 @@ def exact_candidate(path, head, cwd):
         raise ValueError("could not verify Git ref storage format")
     if git_operation_in_progress(gitdir):
         raise KeepWorktree("Git operation in progress")
-    return (primary, tree, gitdir, fields, file_identity(tree), file_identity(marker),
-            file_identity(gitdir), file_identity(backlink))
+    return (primary, tree, gitdir, fields, file_identity(info), file_identity(marker_info),
+            file_identity(gitdir.lstat()), file_identity(backlink_info))
 
 
 def full_oid(value):
@@ -730,12 +940,18 @@ def verify_exact_tree(primary, tree, gitdir, head, git_config):
         raise KeepWorktree(reason)
 
 
-def exact_retirement(path, pr, head, dry_run):
+def exact_retirement(path, pr, head, registration, dry_run):
     if (not re.fullmatch(r"[1-9][0-9]{0,9}", pr) or int(pr) > 2147483647
             or not full_oid(head)):
         print("--pr requires a positive PR number and --expected-head a full lowercase Git object ID.",
               file=sys.stderr)
         return 64
+    if registration:
+        if not re.fullmatch(r"[0-9]+:0*[1-9][0-9]*:[0-9]+:0*[1-9][0-9]*", registration):
+            print("--expected-registration requires MARKER_DEV:MARKER_INO:BACKLINK_DEV:BACKLINK_INO "
+                  "in decimal, with positive inode numbers.", file=sys.stderr)
+            return 64
+        registration = ":".join(part.lstrip("0") or "0" for part in registration.split(":"))
     number = int(pr)
     try:
         if any(key in os.environ for key in (
@@ -744,13 +960,13 @@ def exact_retirement(path, pr, head, dry_run):
             raise ValueError("Git worktree, index or command configuration is overridden")
         cwd = Path.cwd()
         target = cwd / path
-        candidate = exact_candidate(target, head, cwd)
+        candidate = exact_candidate(target, head, cwd, registration)
         if candidate is None:
             print("already-absent: no checkout or registration at the requested path")
             return 0
 
         verify_merged_pr(number, head)
-        if exact_candidate(target, head, cwd) != candidate:
+        if exact_candidate(target, head, cwd, registration) != candidate:
             raise KeepWorktree("checkout identity changed during verification")
         primary, tree, gitdir, *_ = candidate
         safe_config = exact_git_config(tree)
@@ -758,7 +974,7 @@ def exact_retirement(path, pr, head, dry_run):
         if git(tree, *safe_config, "status", "--porcelain=v1", "-z", "--untracked-files=all",
                "--ignore-submodules=none"):
             raise KeepWorktree("checkout has uncommitted or untracked files")
-        if exact_candidate(target, head, cwd) != candidate:
+        if exact_candidate(target, head, cwd, registration) != candidate:
             raise KeepWorktree("checkout identity changed during verification")
         safe_config = exact_git_config(tree)
         verify_exact_tree(primary, tree, gitdir, head, safe_config)
@@ -766,6 +982,11 @@ def exact_retirement(path, pr, head, dry_run):
             raise KeepWorktree("Git filter configuration changed during verification")
         if exact_mounts(primary.parent / "minga-worktrees", tree, gitdir):
             raise KeepWorktree("checkout or its Git metadata has an unsafe filesystem boundary")
+        if registration:
+            # Git removes by path, not inode. Recheck after the final scan,
+            # before reporting success or handing the path to Git.
+            verify_registration(registration, regular_file_info(tree / ".git"),
+                                regular_file_info(gitdir / "gitdir"))
         if not dry_run:
             try:
                 git(primary, *safe_config, "worktree", "remove", "--", tree)
@@ -786,17 +1007,21 @@ def exact_retirement(path, pr, head, dry_run):
 
 if __name__ == "__main__":
     if sys.argv[1] == "merged-worktree":
-        path, pr, head, dry_run = sys.argv[2:]
-        sys.exit(exact_retirement(path, pr, head, dry_run == "1"))
+        path, pr, head, registration, dry_run = sys.argv[2:]
+        sys.exit(exact_retirement(path, pr, head, registration, dry_run == "1"))
     if any(os.environ.get(key) for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")):
         sys.exit("Refusing cleanup with an overridden Git worktree or index.")
     mode, days, *args = sys.argv[1:]
-    if mode == "artifacts":
+    if mode in ("default", "artifacts"):
         parser = argparse.ArgumentParser(allow_abbrev=False)
         parser.add_argument("--yes", action="store_true")
         parser.add_argument("--quiet", action="store_true")
         options = parser.parse_args(args)
-        sys.exit(artifacts(int(days), options.yes, options.quiet))
+        cutoff = time.time_ns() - int(days) * 3600 * 10**9
+        if mode == "default" and options.yes and sys.platform not in ("darwin", "linux"):
+            sys.exit("Idle cleanup is supported on macOS and Linux only.")
+        cleanup = idle_cleanup if mode == "default" else artifacts
+        sys.exit(cleanup(cutoff, options.yes, options.quiet))
     tree, branch, head, cwd = args
     try:
         reason = keep_reason(Path(tree), branch, head, int(days), Path(cwd), mode == "recheck")

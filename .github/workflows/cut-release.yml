@@ -1,22 +1,39 @@
 name: Cut Release
 
 on:
+  workflow_run:
+    workflows: [CI, Prepare Release Candidate]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      resume:
+        description: "Internal continuation for a long runner shortage. Leave blank to cut main."
+        type: string
+        default: ""
 
 permissions:
   contents: read
   actions: write
+  checks: read
 
 concurrency:
   group: cut-release-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
   cut-release:
     name: Run CI and publish release
-    if: github.repository == 'getminga/minga' && github.ref == 'refs/heads/main'
+    # A scheduled cut has no watcher until the first failure. A retry already has one.
+    if: >-
+      github.repository == 'getminga/minga' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_run')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,4 +42,6 @@ jobs:
       - name: Run CI (if needed) and cut release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/cut_release.py "$GITHUB_REPOSITORY" --summary-file "$GITHUB_STEP_SUMMARY"
+          RESUME: ${{ inputs.resume }}
+          FAILED_RUN: ${{ github.event.workflow_run.id }}
+        run: python3 -u scripts/cut_release.py "$GITHUB_REPOSITORY" --resume "$RESUME" --recover "$FAILED_RUN" --summary-file "$GITHUB_STEP_SUMMARY"

@@ -1,45 +1,44 @@
 defmodule MingaAgent.SessionBranchSwitchHookTest do
   @moduledoc "The PreBranchSwitch hook, Minga's form of pi's `session_before_tree`."
 
-  # Serial: these tests set the global `:agent_hooks` option.
-  use Minga.Test.SessionCase, async: false
+  use Minga.Test.SessionCase, async: true
 
   alias Minga.Config.Options
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Compaction.BranchSummary
+  alias MingaAgent.Credentials.Snapshot
+  alias MingaAgent.Hooks.Registry, as: HookRegistry
   alias MingaAgent.Session.Outcome
   alias ReqLLM.Context
+
+  @moduletag :tmp_dir
 
   defmodule Policy do
     @moduledoc false
 
-    @spec check(map()) :: :allow | {:veto, String.t()} | {:summary, String.t()}
-    def check(payload) do
-      send(:branch_switch_hook_test, {:hook_payload, payload})
-      :persistent_term.get({__MODULE__, :answer})
+    @spec veto(map()) :: {:veto, String.t()}
+    def veto(payload) do
+      report_payload(payload)
+      {:veto, "keep this branch"}
+    end
+
+    @spec summarize(map()) :: {:summary, String.t()}
+    def summarize(payload) do
+      report_payload(payload)
+      {:summary, "## Goal\nFrom the hook"}
+    end
+
+    @spec report_payload(map()) :: :ok
+    defp report_payload(%{"session_id" => receiver} = payload) do
+      # Route the observation to the test that owns this session.
+      send(receiver |> String.to_charlist() |> :erlang.list_to_pid(), {:hook_payload, payload})
+      :ok
     end
   end
 
-  setup do
-    Process.register(self(), :branch_switch_hook_test)
-    previous = Options.get(:agent_hooks)
-
-    {:ok, _hooks} =
-      Options.set(:agent_hooks, [%{event: "PreBranchSwitch", module: Policy, function: :check}])
-
-    on_exit(fn ->
-      Options.set(:agent_hooks, previous)
-      :persistent_term.erase({Policy, :answer})
-    end)
-
-    options = start_supervised!({Minga.Config.Options, name: nil})
-    %{tmp_dir: Minga.Test.TempDir.create!(), options: options}
-  end
-
-  test "a veto cancels the move, with or without a summary", ctx do
-    :persistent_term.put({Policy, :answer}, {:veto, "keep this branch"})
-    session = start_session(ctx)
+  test "a veto cancels the move", ctx do
+    session = start_session(ctx, :veto)
     for n <- 1..2, do: run_turn(session, "task #{n}")
     before = continuation_messages(session)
 
@@ -61,8 +60,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   end
 
   test "a module hook supplies the summary the user asked for", ctx do
-    :persistent_term.put({Policy, :answer}, {:summary, "## Goal\nFrom the hook"})
-    session = start_session(ctx)
+    session = start_session(ctx, :summarize)
     for n <- 1..2, do: run_turn(session, "task #{n}")
 
     assert {:ok, :started} =
@@ -79,14 +77,30 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
              BranchSummary.entry(summary)
   end
 
-  defp start_session(ctx) do
+  defp start_session(ctx, hook_function) do
+    options = start_supervised!({Options, name: nil, events_registry: nil})
+    hook_registry = start_supervised!({HookRegistry, name: nil})
+    hook_tasks = start_supervised!(Task.Supervisor)
+
+    assert {:ok, _hooks} =
+             Options.set(options, :agent_hooks, [
+               %{event: :pre_branch_switch, module: Policy, function: hook_function}
+             ])
+
     session =
       start_test_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
+        credentials_snapshot_fn: fn -> Snapshot.new(%{}, nil) end,
+        events_registry: nil,
+        idle_gc_timeout_ms: 0,
+        start_job_owner?: false,
         persist?: true,
         session_store_dir: ctx.tmp_dir,
-        options_server: ctx.options
+        options_server: options,
+        hook_registry: hook_registry,
+        hook_task_supervisor: hook_tasks,
+        session_id: self() |> :erlang.pid_to_list() |> List.to_string()
       )
 
     :ok = Session.subscribe(session)

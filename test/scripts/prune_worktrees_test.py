@@ -639,13 +639,120 @@ if sys.argv[0].endswith('prune_worktree_outputs.py'):
                     else:
                         self.assertEqual(other_state[0], sibling.stat().st_ino)
 
-    def test_no_pr_kept_by_default_and_new_tree_protected_by_age(self):
-        self.prune("--yes", "--quiet")
-        self.prune("--integrated", "--yes")
-        self.assertTrue(self.tree.exists())
-        self.prune("--integrated", "0", "--yes")
+    def age_checkout(self, tree):
+        self.age(tree)
+        self.age(Path(self.git(tree, "rev-parse", "--absolute-git-dir")))
+
+    def test_default_retires_old_dirty_checkout_and_preserves_branch_offline(self):
+        self.gh.unlink()
+        (self.tree / "source").write_text("old tracked edits")
+        (self.tree / "notes").write_text("old untracked notes")
+        output = self.output(self.tree)
+        tip = self.git(self.tree, "rev-parse", "HEAD")
+        self.age_checkout(self.tree)
+        report = self.prune()
+        self.assertIn("would remove worktree", report)
+        self.assertTrue(output.exists())
+        self.assertIn("Removed 1 idle worktrees", self.prune("--yes"))
         self.assertFalse(self.tree.exists())
-        self.assertTrue(self.git(self.main, "rev-parse", "refs/heads/example"))
+        self.assertEqual(self.git(self.main, "rev-parse", "refs/heads/example"), tip)
+
+    def test_default_uses_36_hours_for_deep_files_and_artifacts(self):
+        self.gh.unlink()
+        old = self.output(self.tree)
+        new = self.output(self.tree, "_build/test")
+        self.age_checkout(self.tree)
+        now = time.time()
+        os.utime(old / "object", (now - 37 * 3600, now - 37 * 3600))
+        os.utime(new / "object", (now - 35 * 3600, now - 35 * 3600))
+        self.prune()
+        self.assertTrue(old.exists())
+        self.prune("--artifacts", "--yes")
+        self.assertTrue(old.exists(), "explicit artifact cleanup keeps its three-day threshold")
+        self.prune("--yes")
+        self.assertFalse(old.exists())
+        self.assertTrue((new / "object").exists())
+        self.assertEqual((self.tree / "source").read_text(), "original\n")
+
+    def test_default_keeps_open_and_locked_worktrees_but_retires_detached_tip(self):
+        self.gh.unlink()
+        locked = self.add_tree("locked")
+        detached = self.main.parent / "elsewhere"
+        self.git(self.main, "worktree", "add", "--detach", str(detached))
+        (detached / "source").write_text("detached commit\n")
+        self.git(detached, "commit", "-am", "detached")
+        head = self.git(detached, "rev-parse", "HEAD")
+        self.git(self.main, "worktree", "lock", str(locked))
+        for tree in (locked, detached, self.tree):
+            self.age_checkout(tree)
+        holder = subprocess.Popen([sys.executable, "-c", "import sys; input()"], cwd=self.tree,
+                                  stdin=subprocess.PIPE)
+        try:
+            self.prune("--yes")
+        finally:
+            holder.communicate(b"\n", timeout=10)
+        self.assertTrue((locked / "source").is_file())
+        self.assertTrue((self.tree / "source").is_file())
+        self.assertFalse(detached.exists())
+        self.assertEqual(self.git(self.main, "rev-parse", f"refs/minga-prune-retained/{head}"), head)
+
+    def test_default_keeps_a_registered_checkout_inside_build_output_even_without_marker(self):
+        output = self.output(self.tree)
+        nested = output / "nested"
+        self.git(self.main, "worktree", "add", "-b", "nested-output", str(nested))
+        (nested / ".git").unlink()
+        self.age(output)
+        self.age_checkout(self.tree)
+        self.prune("--yes")
+        self.assertEqual((nested / "source").read_text(), "original\n")
+        self.assertTrue((output / "object").exists())
+
+    def test_default_keeps_detached_checkout_touched_while_retaining_its_tip(self):
+        if "hook.<friendly-name>.event" not in self.git(self.main, "help", "--config"):
+            self.skipTest("Git does not support configured hooks")
+        self.git(self.tree, "switch", "--detach")
+        hook = self.root / "touch-detached"
+        hook.write_text(f"#!/bin/sh\n[ \"$1\" != committed ] || echo active > {shlex.quote(str(self.tree / 'new'))}\n")
+        hook.chmod(0o755)
+        self.git(self.main, "config", "hook.touch-detached.event", "reference-transaction")
+        self.git(self.main, "config", "hook.touch-detached.command", str(hook))
+        self.age_checkout(self.tree)
+        self.prune("--yes")
+        self.assertEqual((self.tree / "new").read_text(), "active\n")
+
+    def test_default_keeps_a_paused_revert_in_reftable(self):
+        repo = self.root / "reftable"
+        repo.mkdir()
+        try:
+            self.git(repo, "init", "-b", "main", "--ref-format=reftable")
+        except subprocess.CalledProcessError:
+            self.skipTest("Git does not support reftable")
+        (repo / "source").write_text("original\n")
+        self.git(repo, "add", "source")
+        self.git(repo, "commit", "-m", "initial")
+        paused = self.base / "paused"
+        self.git(repo, "worktree", "add", "-b", "paused", str(paused))
+        self.git(paused, "update-ref", "REVERT_HEAD", "HEAD")
+        self.age_checkout(paused)
+        self.prune("--yes", cwd=repo)
+        self.assertEqual(self.git(paused, "rev-parse", "REVERT_HEAD"), self.git(repo, "rev-parse", "HEAD"))
+
+    def test_default_keeps_separate_git_history_in_dependency_downloads(self):
+        package = self.mathlib(self.tree)
+        self.age_checkout(self.tree)
+        self.prune("--yes")
+        self.assertEqual(self.git(package, "show", "HEAD:Mathlib.lean"), "tracked library source")
+
+    def test_default_does_not_prune_worktree_with_escaped_open_path(self):
+        odd = self.base / "back\\slash"
+        self.git(self.main, "worktree", "add", "-b", "odd", str(odd))
+        self.age_checkout(odd)
+        holder = subprocess.Popen([sys.executable, "-c", "input()"], cwd=odd, stdin=subprocess.PIPE)
+        try:
+            self.prune("--yes")
+        finally:
+            holder.communicate(b"\n", timeout=10)
+        self.assertTrue((odd / "source").is_file())
 
     def test_squash_with_divergent_head_is_integrated_but_local_commits_survive(self):
         (self.tree / "source").write_text("feature\n")
@@ -778,15 +885,11 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         self.prune("--integrated", "0", "--yes")
         self.assertTrue(self.tree.exists())
 
-    def test_auto_prune_still_removes_matching_clean_merged_head_only(self):
+    def test_default_keeps_a_recent_checkout_even_when_pr_is_merged(self):
         head = self.git(self.tree, "rev-parse", "HEAD")
-        dirty = self.add_tree("dirty")
-        (dirty / "source").write_text("uncommitted")
-        self.env["PRS"] = "".join(f"{b}\tMERGED\t{head}\t7\t2025-01-01T00:00:00Z\n"
-                                  for b in ("example", "dirty"))
+        self.env["PRS"] = f"example\tMERGED\t{head}\t7\t2025-01-01T00:00:00Z\n"
         self.prune("--yes", "--quiet")
-        self.assertFalse(self.tree.exists())
-        self.assertTrue(dirty.exists())
+        self.assertEqual((self.tree / "source").read_text(), "original\n")
 
     def test_invalid_or_combined_modes_fail_before_mutation(self):
         for flags in (("--artifacts", "-1"), ("--integrated", "x"),
