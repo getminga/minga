@@ -1002,7 +1002,7 @@ fn verify_extension_panel_payload_actions() {
     assert!(scratch_move.has_focus());
     xdotool(&["key", "F6"]);
     paint(&window);
-    let focused = gtk::prelude::GtkWindowExt::focus(&window).expect("focused folder control");
+    let focused = GtkWindowExt::focus(&window).expect("focused folder control");
     assert!(focused.is_ancestor(&working_folder));
     xdotool(&["key", "shift+F6"]);
     paint(&window);
