@@ -28,6 +28,7 @@ class ProducerSelectionTest(unittest.TestCase):
 
     def job(self, attempt):
         return {"name": promotion.JOB, "head_sha": self.source, "run_id": self.run_id, "run_attempt": attempt,
+                "completed_at": self.time,
                 "status": "completed", "conclusion": "success", "steps": [{"name": promotion.UPLOAD,
                 "conclusion": "success", "started_at": self.time, "completed_at": self.time}]}
 
@@ -46,6 +47,16 @@ class ProducerSelectionTest(unittest.TestCase):
                                [self.artifact(i) for i in range(1, 6)])
         self.assertEqual(selected["id"], 1003)
         self.assertEqual(selected["run_attempt"], 3)
+
+    def test_artifact_finalized_during_post_steps_still_belongs_to_the_producing_job(self):
+        producer = self.job(4)
+        producer["steps"][0].update(started_at="2026-12-30T21:44:11Z", completed_at="2026-12-30T21:44:14Z")
+        producer["completed_at"] = "2026-12-30T21:44:26Z"
+        artifact = self.artifact(4, created_at="2026-12-30T21:44:15Z")
+        self.assertEqual(self.select([producer], [artifact])["id"], artifact["id"])
+        for created in ("2026-12-30T21:44:10Z", "2026-12-30T21:44:27Z"):
+            with self.subTest(created=created), self.assertRaisesRegex(ValueError, "not uploaded"):
+                self.select([producer], [dict(artifact, created_at=created)])
 
     def test_no_fallback_when_latest_swift_execution_did_not_produce_a_valid_artifact(self):
         latest = self.artifact(4)
