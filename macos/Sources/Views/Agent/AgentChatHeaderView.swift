@@ -53,7 +53,7 @@ public struct AgentChatControls: View {
         .contentShape(Circle())
         .onHover { isOverflowHovered = $0 }
         .modifier(HeaderControlPointingHandModifier(isEnabled: true))
-        .help("More Agent actions: tasks, queue, history, keys, close")
+        .help("More Agent actions: tasks, queue, history, move to project, keys, close")
         .accessibilityLabel("More Agent actions")
     }
 
@@ -66,6 +66,7 @@ public struct AgentChatControls: View {
         case checklist = "agent_checklist"
         case queuedInputs = "agent_queued_inputs"
         case retainedHistory = "agent_retained_history"
+        case moveToProject = "agent_move_to_project"
         case help = "agent_toggle_help"
         case close = "agent_close"
 
@@ -74,6 +75,7 @@ public struct AgentChatControls: View {
             case .checklist: "Tasks"
             case .queuedInputs: "Queued Inputs"
             case .retainedHistory: "Retained History"
+            case .moveToProject: "Move to Project…"
             case .help: "Keyboard Shortcuts"
             case .close: "Close"
             }
@@ -84,6 +86,7 @@ public struct AgentChatControls: View {
             case .checklist: "checklist"
             case .queuedInputs: "list.bullet.rectangle"
             case .retainedHistory: "clock.arrow.circlepath"
+            case .moveToProject: "folder.badge.plus"
             case .help: "questionmark.circle"
             case .close: "xmark"
             }
@@ -94,6 +97,7 @@ public struct AgentChatControls: View {
             case .checklist: "Inspect Agent checklist (SPC m k)"
             case .queuedInputs: "Inspect queued Agent inputs (SPC m q)"
             case .retainedHistory: "Read retained messages (SPC m h)"
+            case .moveToProject: "Move chat to project (SPC m p)"
             case .help: "Keyboard shortcuts (?)"
             case .close: "Close conversation (q)"
             }
@@ -103,7 +107,7 @@ public struct AgentChatControls: View {
         var accessibilityHint: String {
             switch self {
             case .help: "Shows keybinding cheatsheet"
-            case .checklist, .queuedInputs, .retainedHistory, .close: ""
+            case .checklist, .queuedInputs, .retainedHistory, .moveToProject, .close: ""
             }
         }
 
@@ -112,6 +116,7 @@ public struct AgentChatControls: View {
             case .checklist: "Agent checklist"
             case .queuedInputs: "Queued Agent inputs"
             case .retainedHistory: "Retained Agent history"
+            case .moveToProject: "Move to Project"
             case .help: "Agent help"
             case .close: "Close conversation"
             }

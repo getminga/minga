@@ -728,12 +728,13 @@ fn child() {
     collect_descendants(&menu_root, &mut menu_buttons);
     assert_eq!(
         menu_buttons.len(),
-        8,
-        "3 thinking options + 5 overflow commands = 8 menu buttons"
+        9,
+        "3 thinking options + 6 overflow commands = 9 menu buttons"
     );
-    // Click "High" thinking option (index 2) and "Tasks" command (index 3)
+    // Click "High" thinking option (index 2), "Tasks" command (index 3), and "Move to Project…" (index 6)
     menu_buttons[2].emit_clicked();
     menu_buttons[3].emit_clicked();
+    menu_buttons[6].emit_clicked();
 
     assert_eq!(
         sent.borrow().as_slice(),
@@ -759,6 +760,9 @@ fn child() {
             }),
             Outbound::GuiAction(GuiAction::ExecuteCommand {
                 name: b"agent_checklist".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_move_to_project".to_vec(),
             }),
         ]
     );

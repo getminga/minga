@@ -1758,7 +1758,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.conversation",
-        start: [conversation: turn_scene(:working)],
+        start: [
+          conversation:
+            Keyword.update!(
+              turn_scene(:working),
+              :notices,
+              &[
+                {MingaAgent.WorkingFolder.notice({:scratch, "/storyboard-scratch"}), :info}
+                | &1
+              ]
+            )
+        ],
         reach: "esc i",
         recognize: &conversation?(&1, :working),
         checks:

@@ -1307,6 +1307,7 @@ pub struct TranscriptView {
     rail_scroll_states: Rc<RefCell<HashMap<u32, RailScrollState>>>,
     active_user: RefCell<Option<(u32, String)>>,
     approval_hook: RefCell<Option<ApprovalCardHook>>,
+    scratch_move_focus_return: RefCell<Option<Rc<dyn Fn()>>>,
     peek_steps: RefCell<Option<PeekStepsState>>,
     peek_steps_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
@@ -1480,6 +1481,7 @@ impl TranscriptView {
             rail_scroll_states: Rc::new(RefCell::new(HashMap::new())),
             active_user: RefCell::new(None),
             approval_hook: RefCell::new(None),
+            scratch_move_focus_return: RefCell::new(None),
             peek_steps: RefCell::new(None),
             peek_steps_dirty: Cell::new(false),
             follow: Rc::new(RefCell::new(FollowState {
@@ -1520,6 +1522,11 @@ impl TranscriptView {
 
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         *self.approval_hook.borrow_mut() = Some(hook);
+    }
+
+    /// Installs a callback that returns keyboard focus to the chat composer when the scratch notice button activates from the keyboard.
+    pub fn set_scratch_move_focus_return(&self, callback: Rc<dyn Fn()>) {
+        *self.scratch_move_focus_return.borrow_mut() = Some(callback);
     }
 
     /// Connects the shared asset cache so sent user messages render inline image capsules and refresh when thumbnails finish decoding.
@@ -3183,9 +3190,14 @@ impl TranscriptView {
                     render_approval_fallback(msg.id, card, actions_enabled, &self.sink).upcast()
                 }
             }
-            MessageBody::System { level, text } => {
-                build_system_message(*level, &checked_text(text)).upcast()
-            }
+            MessageBody::System { level, text } => build_system_message(
+                *level,
+                &checked_text(text),
+                actions_enabled,
+                &self.sink,
+                self.scratch_move_focus_return.borrow().clone(),
+            )
+            .upcast(),
             MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
                 if let Some(parts) = extract_tool_parts(other) {
@@ -3233,6 +3245,16 @@ impl TranscriptView {
 
     pub fn list_box(&self) -> &gtk::Box {
         &self.list_box
+    }
+
+    /// Returns the live, visible, sensitive scratch-folder `Move to Project…` button when present.
+    pub fn scratch_move_button(&self) -> Option<gtk::Button> {
+        if !self.root.is_visible() {
+            return None;
+        }
+        find_descendant_with_class(self.list_box.upcast_ref(), "minga-agent-scratch-move-btn")
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .filter(|b| b.is_visible() && b.is_sensitive())
     }
 }
 
@@ -3558,23 +3580,33 @@ pub(super) fn build_brain_icon() -> gtk::DrawingArea {
     area
 }
 
-fn build_system_message(level: SystemLevel, text: &str) -> gtk::Box {
+/// Exact copy from `MingaAgent.WorkingFolder.notice({:scratch, _})` so the notice exposes a direct Move to Project action.
+pub const SCRATCH_FOLDER_NOTICE: &str =
+    "Minga is working in a scratch folder. Move it to a project anytime with SPC m p.";
+
+/// Returns whether `text` is the BEAM's scratch-folder notice.
+pub fn is_scratch_folder_notice(text: &str) -> bool {
+    text == SCRATCH_FOLDER_NOTICE
+}
+
+fn build_system_message(
+    level: SystemLevel,
+    text: &str,
+    actions_enabled: bool,
+    sink: &IntentSink,
+    on_scratch_activate_focus_return: Option<Rc<dyn Fn()>>,
+) -> gtk::Box {
     let is_error = level == SystemLevel::Error;
-    let row = gtk::Box::builder()
+    let info_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(metrics::spacing::SM as i32)
         .hexpand(true)
-        .css_classes([if is_error {
-            "minga-agent-system-error"
-        } else {
-            "minga-agent-system"
-        }])
         .build();
 
     let icon = build_system_icon(is_error);
     icon.set_valign(gtk::Align::Start);
     icon.set_margin_top(2);
-    row.append(&icon);
+    info_row.append(&icon);
 
     let lbl = gtk::Label::builder()
         .label(text)
@@ -3584,8 +3616,49 @@ fn build_system_message(level: SystemLevel, text: &str) -> gtk::Box {
         .selectable(true)
         .hexpand(true)
         .build();
-    row.append(&lbl);
-    row
+    info_row.append(&lbl);
+
+    if !is_error && is_scratch_folder_notice(text) {
+        let wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::XS as i32)
+            .hexpand(true)
+            .css_classes(["minga-agent-system"])
+            .build();
+        wrap.append(&info_row);
+
+        let btn = gtk::Button::builder()
+            .label("Move to Project…")
+            .halign(gtk::Align::Start)
+            .can_focus(true)
+            .focus_on_click(false)
+            .sensitive(actions_enabled)
+            .tooltip_text("Move chat to project (SPC m p)")
+            .css_classes(["minga-agent-earlier-btn", "minga-agent-scratch-move-btn"])
+            .build();
+        btn.set_cursor_from_name(Some("pointer"));
+        btn.update_property(&[gtk::accessible::Property::Label("Move to Project")]);
+        let sink = sink.clone();
+        btn.connect_clicked(move |button| {
+            sink.action(GuiAction::ExecuteCommand {
+                name: b"agent_move_to_project".to_vec(),
+            });
+            if button.has_focus()
+                && let Some(restore) = &on_scratch_activate_focus_return
+            {
+                restore();
+            }
+        });
+        wrap.append(&btn);
+        wrap
+    } else {
+        info_row.add_css_class(if is_error {
+            "minga-agent-system-error"
+        } else {
+            "minga-agent-system"
+        });
+        info_row
+    }
 }
 
 fn build_system_icon(is_error: bool) -> gtk::DrawingArea {
@@ -4026,6 +4099,18 @@ mod tests {
             seg.turns[2].items.as_slice(),
             [DisplayItem::Single { msg, .. }] if msg.id == 44
         ));
+    }
+
+    #[test]
+    fn scratch_folder_notice_matches_exact_copy_and_exceeds_milestone_cap() {
+        assert!(is_scratch_folder_notice(SCRATCH_FOLDER_NOTICE));
+        assert!(
+            SCRATCH_FOLDER_NOTICE.chars().count() > metrics::conversation::MILESTONE_MAX_LENGTH
+        );
+        assert!(!is_scratch_folder_notice(
+            "Minga is working in ~/notes. No project was detected there."
+        ));
+        assert!(!is_scratch_folder_notice("Session started"));
     }
 
     #[test]

@@ -529,6 +529,12 @@ impl AgentChatSurface {
             .build();
 
         let composer = Rc::new(AgentComposer::new(sink.clone()));
+        let composer_weak = Rc::downgrade(&composer);
+        transcript.set_scratch_move_focus_return(Rc::new(move || {
+            if let Some(composer) = composer_weak.upgrade() {
+                composer.editor_view().grab_focus();
+            }
+        }));
         let completion = CompletionPopup::new(sink.clone());
         composer_slot.append(&composer.widget());
 
@@ -998,6 +1004,14 @@ impl AgentChatSurface {
             session_id: target.session_id.clone(),
             request_id: target.request_id.clone(),
         })
+    }
+
+    /// Returns the live, visible, sensitive scratch-folder `Move to Project…` button when present.
+    pub fn scratch_move_button(&self) -> Option<gtk::Button> {
+        if !self.body_box.is_visible() {
+            return None;
+        }
+        self.transcript.scratch_move_button()
     }
 
     /// Emits `GuiAction::ExecuteCommand` with `name`.

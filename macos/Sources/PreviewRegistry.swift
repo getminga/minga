@@ -155,6 +155,12 @@ enum PreviewRegistry {
             agentChatMarkdownFrappePreview()
         case "AgentChatMarkdownLatte":
             agentChatMarkdownLattePreview()
+        case "AgentChatScratchAstroDark":
+            agentChatScratchPreview(themeSlots: astroDarkSlots())
+        case "AgentChatScratchFrappe":
+            agentChatScratchPreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatScratchLatte":
+            agentChatScratchPreview(themeSlots: catppuccinLatteSlots())
         case "PickerOverlay":
             pickerPreview()
         case "PickerCommands":

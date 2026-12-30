@@ -341,7 +341,7 @@ pub fn stop_button_visible(chat: &Chat) -> bool {
 }
 
 /// Fixed overflow commands matching `AgentChatHeaderView.HeaderCommand` (`AgentChatHeaderView.swift:120-174`).
-pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 5] = [
+pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 6] = [
     (
         "agent_checklist",
         "Tasks",
@@ -359,6 +359,12 @@ pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 5] = [
         "Retained History",
         "Read retained messages (SPC m h)",
         "Retained Agent history",
+    ),
+    (
+        "agent_move_to_project",
+        "Move to Project…",
+        "Move chat to project (SPC m p)",
+        "Move to Project",
     ),
     (
         "agent_toggle_help",
@@ -889,7 +895,7 @@ impl AgentComposer {
             .popover(&overflow_popover)
             .can_focus(false)
             .focus_on_click(false)
-            .tooltip_text("More Agent actions: tasks, queue, history, keys, close")
+            .tooltip_text("More Agent actions: tasks, queue, history, move to project, keys, close")
             .css_classes(["flat", "minga-composer-overflow"])
             .build();
         overflow_btn.set_cursor_from_name(Some("pointer"));
@@ -2489,5 +2495,15 @@ mod tests {
         );
         assert_eq!(linux_hint_keys("\u{21a9}", 1).as_deref(), Some("\u{21a9}"));
         assert_eq!(linux_hint_keys("\u{2318}S", 0), None);
+    }
+
+    #[test]
+    fn overflow_commands_include_move_to_project() {
+        assert!(OVERFLOW_COMMANDS.iter().any(|(cmd, title, help, a11y)| {
+            *cmd == "agent_move_to_project"
+                && *title == "Move to Project…"
+                && help.contains("SPC m p")
+                && *a11y == "Move to Project"
+        }));
     }
 }
