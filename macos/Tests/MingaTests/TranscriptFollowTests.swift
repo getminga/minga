@@ -123,6 +123,31 @@ struct TranscriptFollowTests {
         #expect(TranscriptFollow.decide(following: true, turnActive: false, from: before, to: after) == .following(catchUp: true))
     }
 
+    @Test("a new row shorter than bottom slack still catches up so it stays visible above the composer")
+    func smallNewRowCatchesUp() {
+        let before = geometry(offset: 1_400, visible: 600, content: 2_000, rows: 20)
+        let after = geometry(offset: 1_400, visible: 600, content: 2_038, rows: 21)
+
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, from: before, to: after) == .following(catchUp: true))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, from: before, to: after) == .following(catchUp: true))
+        // When already holding far from the bottom, a small new row keeps holding.
+        #expect(TranscriptFollow.decide(following: false, turnActive: false, from: geometry(offset: 1_200, visible: 600, content: 2_000, rows: 20), to: geometry(offset: 1_200, visible: 600, content: 2_038, rows: 21)) == .holding)
+    }
+
+    @Test("a layout-driven upward offset shift without scroll input catches up instead of falsely holding")
+    func layoutDrivenUpwardShiftKeepsFollowing() {
+        // Reproduces live minga-drive trace where SwiftUI shifted offsetY from 375 -> 318
+        // with visibleHeight=440, contentHeight=815, turnActive=false and no scroll input.
+        let before = geometry(offset: 375, visible: 440, content: 815, rows: 9)
+        let after = geometry(offset: 318, visible: 440, content: 815, rows: 9)
+
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, allowUpwardHold: false, from: before, to: after) == .following(catchUp: true))
+        // When user scroll input is active, the exact same geometry holds reading position.
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, allowUpwardHold: true, from: before, to: after) == .holding)
+        // If already holding, an idle layout shift stays held.
+        #expect(TranscriptFollow.decide(following: false, turnActive: false, allowUpwardHold: false, from: before, to: after) == .holding)
+    }
+
     @Test("a view that gets shorter while following catches up")
     func shrinkingViewCatchesUp() {
         // The composer grows by several lines and takes the room from the transcript.
@@ -130,6 +155,18 @@ struct TranscriptFollowTests {
         let after = geometry(offset: 1_400, visible: 520, content: 2_000)
 
         #expect(TranscriptFollow.decide(following: true, turnActive: false, from: before, to: after) == .following(catchUp: true))
+    }
+
+    @Test("a small composer growth within bottom slack still catches up so the last line stays visible")
+    func smallShrinkingViewCatchesUp() {
+        let before = geometry(offset: 1_400, visible: 600, content: 2_000)
+        let after = geometry(offset: 1_400, visible: 562, content: 2_000)
+
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, from: before, to: after) == .following(catchUp: true))
+        // When already holding far from the bottom, composer growth does not yank the reader back down.
+        #expect(TranscriptFollow.decide(following: false, turnActive: false, from: geometry(offset: 1_200, visible: 600, content: 2_000), to: geometry(offset: 1_200, visible: 562, content: 2_000)) == .holding)
+        // Short conversations stay put with no catch-up needed.
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, from: geometry(offset: 0, visible: 600, content: 200), to: geometry(offset: 0, visible: 562, content: 200)) == .following(catchUp: false))
     }
 
     @Test("a conversation shorter than the view always follows")
@@ -161,5 +198,127 @@ struct TranscriptFollowTests {
         #expect(TranscriptFollow.decide(following: true, turnActive: false, jumpingToBottom: true, from: midJump, to: laidOutAfterJump) == .following(catchUp: true))
         // Without an active jump or downward scroll, idle growth (opening a tool step) still holds.
         #expect(TranscriptFollow.decide(following: true, turnActive: false, jumpingToBottom: false, from: midJump, to: laidOutAfterJump) == .holding)
+    }
+}
+
+@Suite("Transcript hover gate")
+@MainActor
+struct TranscriptHoverGateTests {
+    @Test("parked pointer stays quiet as rows pass during automatic movement and reveals after moving on a settled row")
+    func parkedPointerSuppressedDuringAutoScroll() {
+        var gate = TranscriptHoverGate<Int>()
+
+        // User deliberately moves pointer over settled row 1.
+        let initialMove = gate.pointerMoved(to: CGPoint(x: 400, y: 300))
+        #expect(!initialMove)
+        let enteredRow1 = gate.setUserHovered(1, hovering: true)
+        #expect(enteredRow1)
+        #expect(gate.displayedUserID == 1)
+
+        // Automatic transcript movement clears displayed metadata immediately.
+        let suppressed = gate.suppressForAutomaticMovement()
+        #expect(suppressed)
+        #expect(gate.displayedUserID == nil)
+        #expect(gate.displayedReplyGroupIDs.isEmpty)
+
+        // Passing rows fire onHover while pointer stays parked.
+        let leftRow1 = gate.setUserHovered(1, hovering: false)
+        let enteredRow2 = gate.setReplySegmentHovered(2, groupID: 2, hovering: true)
+        let leftRow2 = gate.setReplySegmentHovered(2, groupID: 2, hovering: false)
+        let enteredRow3 = gate.setUserHovered(3, hovering: true)
+        #expect(!leftRow1)
+        #expect(!enteredRow2)
+        #expect(!leftRow2)
+        #expect(!enteredRow3)
+        #expect(gate.displayedUserID == nil)
+        #expect(gate.displayedReplyGroupIDs.isEmpty)
+
+        // Redundant pointer report at the same coordinate does not reveal metadata.
+        let tinyJitter = gate.pointerMoved(to: CGPoint(x: 400.4, y: 300.2))
+        #expect(!tinyJitter)
+        #expect(gate.displayedUserID == nil)
+
+        // Moving the pointer over settled row 3 reveals its metadata even without a new onHover(true).
+        let movedOnSettled = gate.pointerMoved(to: CGPoint(x: 410, y: 300))
+        #expect(movedOnSettled)
+        #expect(gate.displayedUserID == 3)
+    }
+
+    @Test("reply segment hover stays grouped and clears on exit or reset")
+    func replyGroupAndExitReset() {
+        var gate = TranscriptHoverGate<Int>()
+
+        let initialMove = gate.pointerMoved(to: CGPoint(x: 200, y: 150))
+        #expect(!initialMove)
+        let enteredSeg10 = gate.setReplySegmentHovered(10, groupID: 10, hovering: true)
+        let enteredSeg11 = gate.setReplySegmentHovered(11, groupID: 10, hovering: true)
+        #expect(enteredSeg10)
+        #expect(!enteredSeg11)
+        #expect(gate.displayedReplyGroupIDs == [10])
+
+        // Moving from one segment of the same reply to another keeps the group pill visible.
+        let leftSeg10 = gate.setReplySegmentHovered(10, groupID: 10, hovering: false)
+        #expect(!leftSeg10)
+        #expect(gate.displayedReplyGroupIDs == [10])
+
+        // Leaving the transcript clears displayed and tracked hover and unsuppresses future entry.
+        let suppressed = gate.suppressForAutomaticMovement()
+        #expect(suppressed)
+        #expect(gate.displayedReplyGroupIDs.isEmpty)
+        let exited = gate.pointerExited()
+        #expect(!exited)
+        #expect(!gate.isSuppressed)
+
+        // Re-entering over a settled reply reveals it immediately.
+        let reentered = gate.pointerMoved(to: CGPoint(x: 250, y: 160))
+        #expect(!reentered)
+        let enteredSeg12 = gate.setReplySegmentHovered(12, groupID: 12, hovering: true)
+        #expect(enteredSeg12)
+        #expect(gate.displayedReplyGroupIDs == [12])
+
+        // Reset clears everything when transcript epoch changes or hides.
+        let didReset = gate.reset()
+        #expect(didReset)
+        #expect(gate.displayedReplyGroupIDs.isEmpty)
+        #expect(gate.trackedReplySegments.isEmpty)
+        #expect(gate.lastPointerLocation == nil)
+    }
+
+    @Test("automatic movement suppresses hover even when no pointer location was recorded yet")
+    func suppressesBeforeFirstPointerMove() {
+        var gate = TranscriptHoverGate<Int>()
+
+        let suppressed = gate.suppressForAutomaticMovement()
+        let enteredRow5 = gate.setUserHovered(5, hovering: true)
+        #expect(!suppressed)
+        #expect(!enteredRow5)
+        #expect(gate.displayedUserID == nil)
+
+        // Once the user moves the pointer onto the settled row, metadata appears.
+        let moved = gate.pointerMoved(to: CGPoint(x: 300, y: 200))
+        #expect(moved)
+        #expect(gate.displayedUserID == 5)
+    }
+
+    @Test("automatic movement clears reply group pills and tracks unhover while suppressed")
+    func clearsReplyAndTracksUnhoverWhileSuppressed() {
+        var gate = TranscriptHoverGate<Int>()
+
+        let initialMove = gate.pointerMoved(to: CGPoint(x: 300, y: 250))
+        let enteredSeg20 = gate.setReplySegmentHovered(20, groupID: 20, hovering: true)
+        #expect(!initialMove)
+        #expect(enteredSeg20)
+        #expect(gate.displayedReplyGroupIDs == [20])
+
+        let suppressed = gate.suppressForAutomaticMovement()
+        #expect(suppressed)
+        #expect(gate.displayedReplyGroupIDs.isEmpty)
+
+        // Row disappears / leaves under parked pointer while suppressed.
+        let leftSeg20 = gate.setReplySegmentHovered(20, groupID: 20, hovering: false)
+        let movedAfterLeave = gate.pointerMoved(to: CGPoint(x: 315, y: 250))
+        #expect(!leftSeg20)
+        #expect(!movedAfterLeave)
+        #expect(gate.displayedReplyGroupIDs.isEmpty)
     }
 }

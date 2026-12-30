@@ -515,6 +515,8 @@ struct AgentConversationList: View {
         var pendingInitialAnchorReport: Bool = false
         var jumpingToBottom: Bool = false
         var jumpSettleTask: Task<Void, Never>?
+        var isUserScrolling: Bool = false
+        var hoverGate = TranscriptHoverGate<AgentTranscriptSegment.ID>()
     }
 
     @Environment(\.themeColors) private var theme
@@ -532,7 +534,7 @@ struct AgentConversationList: View {
     @State private var isScratchMoveFocused: Bool = false
     @State private var scrollBookkeeping = ScrollBookkeeping()
     @State private var hoveredUserID: AgentTranscriptSegment.ID?
-    @State private var hoveredReplySegments: [AgentTranscriptSegment.ID: AgentTranscriptSegment.ID] = [:]
+    @State private var hoveredReplyGroupIDs: Set<AgentTranscriptSegment.ID> = []
     /// Whether auto-scroll should follow streaming output.
     private var shouldAutoScroll: Bool { !userHasScrolledUp }
     private var animationsDisabled: Bool { reduceMotion || motionPaused }
@@ -564,7 +566,7 @@ struct AgentConversationList: View {
                     ForEach(Array(segmentation.segments.enumerated()), id: \.element.id) { index, segment in
                         let previousKind = index > 0 ? segmentation.segments[index - 1].kind : nil
                         let isHovered = hoveredUserID == segment.id
-                            || segment.replyGroupID.map { hoveredReplySegments.values.contains($0) } == true
+                            || segment.replyGroupID.map { hoveredReplyGroupIDs.contains($0) } == true
                         segmentRow(
                             segment,
                             previousKind: previousKind,
@@ -582,6 +584,20 @@ struct AgentConversationList: View {
                 .modernOverlayScrollbars()
             }
             .coordinateSpace(name: "transcriptScroll")
+            .overlay {
+                TranscriptPointerMotionObserver(
+                    onMove: { location in
+                        if scrollBookkeeping.hoverGate.pointerMoved(to: location) {
+                            syncDisplayedHover()
+                        }
+                    },
+                    onExit: {
+                        if scrollBookkeeping.hoverGate.pointerExited() {
+                            syncDisplayedHover()
+                        }
+                    }
+                )
+            }
             .scrollPosition($position)
             // Open at the newest message. Short child activity reads from its heading, not the composer.
             .defaultScrollAnchor(.bottom)
@@ -642,6 +658,9 @@ struct AgentConversationList: View {
                 scrollBookkeeping.scrollHandledFocusTarget = nil
                 scrollBookkeeping.navigableItemFrames = []
                 scrollBookkeeping.pendingInitialAnchorReport = false
+                if scrollBookkeeping.hoverGate.reset() {
+                    syncDisplayedHover()
+                }
             }
             .onChange(of: state.visible) { _, visible in
                 if !visible {
@@ -650,6 +669,9 @@ struct AgentConversationList: View {
                     scrollBookkeeping.lastReportedAnchor = nil
                     scrollBookkeeping.scrollHandledFocusTarget = nil
                     scrollBookkeeping.pendingInitialAnchorReport = false
+                    if scrollBookkeeping.hoverGate.reset() {
+                        syncDisplayedHover()
+                    }
                 }
             }
             .onDisappear {
@@ -697,6 +719,9 @@ struct AgentConversationList: View {
                     }
                 }
             }
+            .onScrollPhaseChange { _, newPhase in
+                scrollBookkeeping.isUserScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
+            }
             .onScrollGeometryChange(for: TranscriptScrollGeometry.self) { geometry in
                 TranscriptScrollGeometry(
                     offsetY: geometry.contentOffset.y.rounded(),
@@ -716,14 +741,28 @@ struct AgentConversationList: View {
                 if pastSticky != hasScrolledPastStickyThreshold {
                     hasScrolledPastStickyThreshold = pastSticky
                 }
-                // Output that outruns the view is not a scroll, so it never shows the pill or tells the BEAM that you scrolled away.
-                switch TranscriptFollow.decide(
+                let decision = TranscriptFollow.decide(
                     following: shouldAutoScroll,
                     turnActive: state.hasActiveTurn,
                     jumpingToBottom: scrollBookkeeping.jumpingToBottom,
+                    allowUpwardHold: scrollBookkeeping.isUserScrolling,
                     from: old,
                     to: new
-                ) {
+                )
+                let transcriptMovedAutomatically: Bool
+                if case .following = decision {
+                    transcriptMovedAutomatically = new.offsetY != old.offsetY
+                        || new.contentHeight != old.contentHeight
+                        || new.visibleHeight != old.visibleHeight
+                } else {
+                    transcriptMovedAutomatically = false
+                }
+                if transcriptMovedAutomatically,
+                   scrollBookkeeping.hoverGate.suppressForAutomaticMovement() {
+                    syncDisplayedHover()
+                }
+                // Output that outruns the view is not a scroll, so it never shows the pill or tells the BEAM that you scrolled away.
+                switch decision {
                 case .following(let catchUp):
                     setScrolledUp(false)
                     if catchUp {
@@ -901,10 +940,13 @@ struct AgentConversationList: View {
                 }
             }
             .onHover { hovering in
-                if hovering {
-                    hoveredUserID = segment.id
-                } else if hoveredUserID == segment.id {
-                    hoveredUserID = nil
+                if scrollBookkeeping.hoverGate.setUserHovered(segment.id, hovering: hovering) {
+                    syncDisplayedHover()
+                }
+            }
+            .onDisappear {
+                if scrollBookkeeping.hoverGate.setUserHovered(segment.id, hovering: false) {
+                    syncDisplayedHover()
                 }
             }
             .accessibilityElement(children: .contain)
@@ -1041,7 +1083,7 @@ struct AgentConversationList: View {
                 if !isReplyFocused,
                    placement.closes,
                    let groupID = segment.replyGroupID,
-                   hoveredReplySegments.values.contains(groupID),
+                   hoveredReplyGroupIDs.contains(groupID),
                    segment.occurredAtUnixMs > 0 || segment.usage != nil {
                     AgentHoverMetaPill(
                         occurredAtUnixMs: segment.occurredAtUnixMs,
@@ -1054,10 +1096,14 @@ struct AgentConversationList: View {
             .padding(.bottom, placement.closes ? Spacing.xs : 0)
             .onHover { hovering in
                 guard let groupID = segment.replyGroupID else { return }
-                if hovering {
-                    hoveredReplySegments[segment.id] = groupID
-                } else {
-                    hoveredReplySegments.removeValue(forKey: segment.id)
+                if scrollBookkeeping.hoverGate.setReplySegmentHovered(segment.id, groupID: groupID, hovering: hovering) {
+                    syncDisplayedHover()
+                }
+            }
+            .onDisappear {
+                guard let groupID = segment.replyGroupID else { return }
+                if scrollBookkeeping.hoverGate.setReplySegmentHovered(segment.id, groupID: groupID, hovering: false) {
+                    syncDisplayedHover()
                 }
             }
             .mingaTurnAccessibility(closes: placement.closes, value: hoverMetaText)
@@ -1968,6 +2014,17 @@ struct AgentConversationList: View {
     private func childAction<ChildAction: Sendable>(_ translate: @escaping @Sendable (ChildAction) -> AgentChatView.Action) -> ViewActionHandler<ChildAction>? {
         guard let sendAction else { return nil }
         return { action in sendAction(translate(action)) }
+    }
+
+    private func syncDisplayedHover() {
+        let nextUser = scrollBookkeeping.hoverGate.displayedUserID
+        let nextGroups = scrollBookkeeping.hoverGate.displayedReplyGroupIDs
+        if hoveredUserID != nextUser {
+            hoveredUserID = nextUser
+        }
+        if hoveredReplyGroupIDs != nextGroups {
+            hoveredReplyGroupIDs = nextGroups
+        }
     }
 
     private func cancelJumpToBottom() {
@@ -2935,5 +2992,65 @@ package final class AgentScratchNoticeKeyboardResponder: NSView, NativePanelFocu
             return
         }
         super.keyDown(with: event)
+    }
+}
+
+/// Passive AppKit tracking view anchored to the stationary transcript viewport.
+/// Reports window-relative pointer motion so rows scrolling underneath a stationary pointer can be distinguished from deliberate cursor movement.
+private struct TranscriptPointerMotionObserver: NSViewRepresentable {
+    let onMove: @MainActor (CGPoint) -> Void
+    let onExit: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> TranscriptPointerMotionView {
+        let view = TranscriptPointerMotionView()
+        view.onMove = onMove
+        view.onExit = onExit
+        return view
+    }
+
+    func updateNSView(_ nsView: TranscriptPointerMotionView, context: Context) {
+        nsView.onMove = onMove
+        nsView.onExit = onExit
+    }
+}
+
+@MainActor
+private final class TranscriptPointerMotionView: NSView {
+    var onMove: (@MainActor (CGPoint) -> Void)?
+    var onExit: (@MainActor () -> Void)?
+    private var trackingArea: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installTrackingArea()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        installTrackingArea()
+    }
+
+    private func installTrackingArea() {
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        onMove?(event.locationInWindow)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onExit?()
     }
 }
