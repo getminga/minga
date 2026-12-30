@@ -1,6 +1,6 @@
 # MCP in Minga
 
-Minga speaks the Model Context Protocol (MCP) in two directions, and knowing which one you want saves setup time.
+Minga supports [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) over newline-delimited JSON on stdio in both directions. Clients and servers that require the older `initialize` handshake cannot connect. Update the other end before switching.
 
 1. **External harnesses driving Minga (`minga mcp`).** An external tool such as Claude Code, Codex, Antigravity (`agy`), pi, omp, or Cursor connects to a running Minga instance over a local Unix socket bridged to stdio. You can inspect live editor context, diagnostics, and messages, jump to a location, or run warm multi-turn Minga agent sessions without leaving your editor.
 2. **Minga's own agent calling external MCP tools (`:agent_mcp_servers`).** Minga's built-in agent launches stdio MCP servers you configure so GitHub, Linear, database, or filesystem tools appear alongside Minga's native tools.
@@ -118,18 +118,21 @@ codex mcp add minga -- minga mcp
 agy mcp add minga -- minga mcp
 ```
 
-`minga mcp` discovers active Minga instances owned by your OS user in the private runtime directory. When one instance matches the current working directory (or only one instance is running), the bridge attaches automatically. When multiple instances are running, use `list_instances` and `select_instance` to choose the target.
+`minga mcp` discovers active Minga instances owned by your OS user in the private runtime directory. Call `list_instances` to see them. If the bridge matched an editor at startup, `startup_core_instance_id` identifies it. You can also use `select_instance` to resolve a project to one editor. Neither operation changes where later calls go.
+
+Pass the exact `core_instance_id` in the arguments of every editor tool, even when only one editor is running. For example, if the ID is `abc123`, the arguments for `read_buffer` are `{"core_instance_id":"abc123","path":"lib/example.ex"}`. If you resolved a descriptor outside the runtime directory, also pass its `descriptor` path on each call. After an editor restarts, discover its new ID before calling it again.
 
 ### Available tools
 
-The `minga-mcp` bridge always exposes two discovery tools, and the BEAM server adds 5 read-only tools in `:read_only` mode plus 7 session tools in `:sessions` mode. In both modes it also lists `read_screen` and `run_command`; `run_command` refuses with `commands_disabled` until you turn on `:mcp_commands`.
+`tools/list` includes two discovery tools and the combined tool names and schemas from running editors. A tool listed for one editor may not be available on another. Check the target's tools with `select_instance`. Each editor enforces its own mode and permissions when you call it. For example, `run_command` refuses with `commands_disabled` until you turn on `:mcp_commands`.
 
 #### Bridge discovery tools
 
 | Tool | What it does |
 |---|---|
 | `list_instances` | Lists active local Minga instances visible to your user (`core_instance_id`, `mode`, `workspace_root`, `pid`, `platform`). Never exposes bearer tokens. |
-| `select_instance` | Attaches the bridge to a specific running instance by `core_instance_id`. |
+| `select_instance` | Returns the matching editor's ID and tools for a `core_instance_id`, descriptor path or unique project path. When you pass a descriptor, `tool_definitions` includes each tool's input schema. |
+| `call_descriptor_tool` | Calls a tool from an editor outside the runtime directory, even if the tool isn't in `tools/list`. Pass `name` and `arguments` using the schema from `select_instance`. Include `descriptor` and `core_instance_id` inside `arguments`. Looking up a descriptor doesn't change the catalog. |
 
 #### Read-only and navigation tools (`:read_only` and `:sessions`)
 
@@ -174,7 +177,7 @@ When enabled, `MingaEditor.GenerationSupervisor` starts `MingaEditor.MCP.Supervi
 The BEAM MCP server is designed for local, single-user access only:
 
 - **Private runtime directory and files.** The runtime directory is created with mode `0o700`, and both `<core_instance_id>.sock` and `<core_instance_id>.json` are created with mode `0o600` owned by your OS user.
-- **Framed authentication.** Connections speak `{:packet, 4}` length-prefixed JSON frames capped at 128 KiB (`131_072` bytes). Every connection must send a `"hello"` frame with the current `core_instance_id` and a CSPRNG bearer token verified with a constant-time check.
+- **Framed authentication.** Connections speak `{:packet, 4}` length-prefixed JSON frames capped at 128 KiB (`131_072` bytes). Direct socket callers send `hello`. The stdio bridge sends `bridge_hello` and requires `bridge_hello_ok` so it cannot publish a direct socket catalog that lacks routing fields. Both authenticate with the current `core_instance_id` and a CSPRNG bearer token verified with a constant-time check. Restart older editors before using the new bridge.
 - **Symlink and socket pinning.** `minga-mcp` opens descriptors with `O_NOFOLLOW`, validates regular-file ownership and permissions, and pins the Unix socket by `(st_dev, st_ino)` across connect and requests so a replaced socket is rejected immediately.
 - **Path and buffer confinement.** `read_buffer` and `open_location` pin paths inside `workspace_root`, deny sensitive files (such as `.env*`, SSH keys, `authorized_keys`, `known_hosts`, `.pem`, `.key`, `.ppk`), and deny non-file `*Agent*` and terminal buffers.
 - **Commands are a closed list.** `run_command` checks the name and arguments against a fixed list before the editor sees them, refuses anything else, and runs only while both the server and `:mcp_commands` are on. The editor accepts the command only from a process on its own node. There is no keystroke, ex command, evaluation, shell, config, extension or approval command on the list.
@@ -227,7 +230,7 @@ Minga.Config.set(:agent_mcp_servers, [
 
 Disabled entries are ignored at session start, so you can leave incomplete or temporarily unavailable server configs in place while you work.
 
-The native provider starts enabled servers when the agent session starts. Each server launches independently. For every healthy server, Minga speaks MCP over JSON lines on stdio, sends `initialize`, sends `notifications/initialized`, then calls `tools/list`. If one server fails, Minga adds a system error message naming that server and continues with built-in tools plus tools from the other healthy MCP servers.
+The native provider starts enabled servers independently when the agent session starts. Minga checks `server/discover` for MCP 2026-07-28 and the tools capability before requesting `tools/list`. Every request carries the protocol version and client capabilities in `params._meta`. If one server fails, Minga names it in a system error message and continues with built-in tools and the other healthy servers.
 
 ### Tool names
 

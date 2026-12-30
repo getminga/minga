@@ -8,6 +8,7 @@ on:
       - "bench/visible_response.exs"
       - "macos/Sources/Driver/**"
       - "scripts/minga-drive"
+      - "scripts/drive/**"
       - "test/scripts/*response*_test.py"
   push:
     branches: [main]
@@ -17,6 +18,7 @@ on:
       - "bench/visible_response.exs"
       - "macos/Sources/Driver/**"
       - "scripts/minga-drive"
+      - "scripts/drive/**"
       - "test/scripts/*response*_test.py"
 
 permissions:

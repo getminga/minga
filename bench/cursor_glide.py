@@ -110,7 +110,6 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="short calibration only, not a comparison")
     parser.add_argument("--keep-raw", action="store_true", help="retain private BGRA for offline diagnosis")
     args = parser.parse_args()
-    replay.DRIVE["install_exit_signals"]()
     os.umask(0o077)
     out = args.out.resolve()
     out.mkdir(parents=True)

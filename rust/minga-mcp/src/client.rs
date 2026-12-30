@@ -25,9 +25,9 @@ const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(45);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
-    pub description: String,
-    #[serde(rename = "inputSchema")]
-    pub input_schema: Value,
+    // Only the name is needed for routing. Preserve all editor-owned fields verbatim.
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
 }
 
 /// Closed-set error returned by the BEAM MCP server or socket guard.
@@ -51,6 +51,7 @@ impl std::error::Error for ToolError {}
 pub enum ConnectError {
     Discovery(DiscoveryError),
     Tool(ToolError),
+    IncompatibleCatalog,
     Io(io::Error),
     Protocol(String),
 }
@@ -60,6 +61,9 @@ impl fmt::Display for ConnectError {
         match self {
             Self::Discovery(e) => write!(f, "{e}"),
             Self::Tool(e) => write!(f, "{e}"),
+            Self::IncompatibleCatalog => {
+                f.write_str("Incompatible editor catalog. Update and restart this Minga instance.")
+            }
             Self::Io(e) => write!(f, "{e}"),
             Self::Protocol(msg) => write!(f, "{msg}"),
         }
@@ -141,6 +145,45 @@ struct WireResponse {
     message: String,
 }
 
+/// Scoped to one stdio request. A separate socket handle can interrupt a blocked
+/// read without waiting on the client state lock held by the worker.
+#[derive(Default)]
+pub(crate) struct Cancellation(Mutex<Active>);
+
+#[derive(Default)]
+enum Active {
+    #[default]
+    Idle,
+    Connected(UnixStream),
+    Cancelled,
+}
+
+impl Cancellation {
+    pub(crate) fn cancel(&self) {
+        let mut active = self.0.lock().unwrap();
+        if let Active::Connected(socket) = &*active {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        *active = Active::Cancelled;
+    }
+
+    fn watch(&self, stream: &UnixStream) -> io::Result<()> {
+        let mut active = self.0.lock().unwrap();
+        if matches!(*active, Active::Cancelled) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        *active = Active::Connected(stream.try_clone()?);
+        Ok(())
+    }
+
+    pub(crate) fn release(&self) {
+        let mut active = self.0.lock().unwrap();
+        if matches!(*active, Active::Connected(_)) {
+            *active = Active::Idle;
+        }
+    }
+}
+
 struct ClientState {
     conn: Option<UnixStream>,
     tools: Vec<ToolDefinition>,
@@ -155,9 +198,17 @@ pub struct Client {
 }
 
 impl Client {
-    /// Verifies the pinned socket inode before and after connecting, authenticates with `hello`,
+    /// Verifies the pinned socket inode before and after connecting, authenticates with `bridge_hello`,
     /// and returns a persistent `Client`.
     pub fn connect(inst: DiscoveredInstance, euid: u32) -> Result<Self, ConnectError> {
+        Self::connect_for(inst, euid, None)
+    }
+
+    pub(crate) fn connect_for(
+        inst: DiscoveredInstance,
+        euid: u32,
+        cancellation: Option<&Cancellation>,
+    ) -> Result<Self, ConnectError> {
         let socket_path = Path::new(&inst.desc.socket);
         let inode_before = validate_socket(socket_path, euid)?;
         if inode_before != inst.socket_inode {
@@ -176,12 +227,15 @@ impl Client {
             ));
         }
 
+        if let Some(cancellation) = cancellation {
+            cancellation.watch(&stream)?;
+        }
         stream.set_read_timeout(Some(AUTH_TIMEOUT))?;
         stream.set_write_timeout(Some(AUTH_TIMEOUT))?;
 
         let hello_payload = serde_json::to_vec(&HelloRequest {
             version: PROTOCOL_VERSION,
-            req_type: "hello",
+            req_type: "bridge_hello",
             core_instance_id: &inst.desc.core_instance_id,
             token: &inst.desc.token,
         })
@@ -194,7 +248,14 @@ impl Client {
         let _ = stream.set_write_timeout(None);
 
         let reply: HelloReply = serde_json::from_slice(&reply_bytes)
-            .map_err(|e| ConnectError::Protocol(format!("invalid hello_ok reply: {e}")))?;
+            .map_err(|e| ConnectError::Protocol(format!("invalid bridge_hello_ok reply: {e}")))?;
+
+        // A direct socket peer either rejects bridge_hello or supplies an unrouted hello_ok.
+        if reply.reply_type == "hello_ok"
+            || (reply.reply_type == "error" && reply.code == "invalid_request")
+        {
+            return Err(ConnectError::IncompatibleCatalog);
+        }
 
         if reply.reply_type == "error" || !reply.ok {
             let code = if reply.code.is_empty() {
@@ -214,7 +275,7 @@ impl Client {
             }));
         }
 
-        if reply.reply_type != "hello_ok"
+        if reply.reply_type != "bridge_hello_ok"
             || reply.version != PROTOCOL_VERSION
             || reply.core_instance_id != inst.desc.core_instance_id
         {
@@ -234,13 +295,18 @@ impl Client {
         })
     }
 
+    pub(crate) fn watch(&self, cancellation: &Cancellation) -> io::Result<()> {
+        let guard = self.state.lock().expect("client mutex poisoned");
+        cancellation.watch(guard.conn.as_ref().ok_or(io::ErrorKind::NotConnected)?)
+    }
+
     /// Returns the connected instance metadata.
     #[must_use]
     pub fn instance(&self) -> &DiscoveredInstance {
         &self.instance
     }
 
-    /// Returns the tools cached during `hello_ok` or the most recent `list_tools` call.
+    /// Returns the tools cached during `bridge_hello_ok` or the most recent `list_tools` call.
     #[must_use]
     pub fn cached_tools(&self) -> Vec<ToolDefinition> {
         let guard = self.state.lock().expect("client mutex poisoned");

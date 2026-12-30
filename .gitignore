@@ -101,7 +101,7 @@ go/mcp/minga-mcp
 # and write-ups go in the PR or issue body, never in the tree (see AGENTS.md).
 /bench/*
 !/bench/*.exs
-!/bench/target_discovery.py
+!/bench/target_discovery/
 !/bench/visible_response.py
 !/bench/visible_response_report.py
 !/bench/gutter_response.py

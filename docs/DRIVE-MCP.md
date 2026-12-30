@@ -1,6 +1,6 @@
 # Driving Minga.app from an agent over MCP
 
-`scripts/minga-drive mcp` is a Model Context Protocol server that lets an agent in any MCP-capable harness drive isolated debug Minga.app instances live. The agent launches an instance, clicks and types in it by naming what's on screen (`filetree/row:lib/ledger`, `picker/item:project_search.ex`), and gets back a capture of what the window shows. It is the live counterpart of the script runner, `scripts/minga-drive run`, and both share one launcher and one socket client, so a step that works in one works in the other.
+`scripts/minga-drive mcp` lets an agent drive isolated debug Minga.app instances over the Model Context Protocol. The agent launches an instance, clicks and types in it by naming what's on screen (`filetree/row:lib/ledger`, `picker/item:project_search.ex`), and gets back a capture of what the window shows. It is the live counterpart of the script runner, `scripts/minga-drive run`, and both share one launcher and one socket client, so a step that works in one works in the other.
 
 Each instance is a checkout's debug build with its own private profile and project copy. It takes input in its own window, never the shared pointer or keyboard focus, and it never comes to the front, so you can keep typing while an agent drives one or several instances. Two agents can each run their own server at the same time for the same reason. [Out of the way](#out-of-the-way) explains how.
 
@@ -8,10 +8,14 @@ This server is for visual UI testing of isolated debug `Minga.app` windows. It i
 
 ## Add the server to a harness
 
+The driver runs directly with Elixir on `PATH`, using the versions in `.tool-versions`. It does not need Python or a running Minga session.
+
+Use a harness that supports [MCP `2026-07-28` over stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio). The server only accepts this revision and does not run an initialization handshake. If your harness still requires a handshake, update it or use `scripts/minga-drive run` for scripted checks.
+
 Register the server once, from any Minga checkout. It drives its own checkout by default, and `launch` takes a `checkout` to drive any other worktree of the same repository (see [Drive another worktree](#drive-another-worktree)), so one registered server serves every agent and every worktree. Without `--no-build`, every `launch` runs the checkout's build steps first. The first build of a checkout can take several minutes, so build once beforehand; later builds are incremental and quick when nothing changed:
 
 ```bash
-scripts/minga-drive run test/drive/open_by_target_name.jsonl   # builds, then proves the driver works
+scripts/minga-drive run test/drive/drag_split_divider.jsonl   # builds, then proves the driver works
 ```
 
 Because every launch builds, an instance launched after you change Swift or Elixir code runs the changed app, even when the server has been running for a long time. Register the server with `--no-build` only if you rebuild yourself, with `mix swift.build` (see `macos/AGENTS.md`), after each change; otherwise a launch runs whatever was built last.
@@ -51,7 +55,21 @@ omp reads MCP servers from `.omp/mcp.json` in the project, `~/.omp/agent/mcp.jso
 
 **pi**
 
-pi before 0.99 has no MCP support of its own. Install the adapter with `pi install npm:pi-mcp-adapter`, restart pi, and add the same `mcpServers` entry as for omp to the project's `.mcp.json`; the adapter reads it. From pi 0.99, `pi mcp add` registers a stdio server directly (`pi mcp add --help`).
+If your version of pi supports this protocol revision, run `pi mcp add --help` for its stdio registration options.
+
+### Call the server directly
+
+To list tools without starting Minga.app, send a single JSON-RPC request from the checkout root:
+
+```bash
+scripts/minga-drive mcp --no-build <<'MCP'
+{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"manual-drive-check","version":"1"}}}}
+MCP
+```
+
+Use the same `params._meta` on each request. The version and capabilities are required; client identity is optional. You can call `server/discover` with that metadata to get the supported version and capabilities, but discovery is not required. Only the protocol is stateless: after `launch`, pass the returned instance ID to tools that act on that app. The ID belongs to the process that launched it.
+
+Tool calls return a complete result. Successful calls include machine-readable `structuredContent` and a JSON text block; full captures also include a PNG image. A call that cannot carry out a valid request reports `isError: true` with an explanation. Malformed requests return a JSON-RPC error instead. Cancelling a pending call suppresses its response but does not undo input already sent to the app.
 
 ## Tools
 
@@ -175,7 +193,7 @@ What is left out, and why:
 
   A Python tool's virtual environment writes its own folder into `pyvenv.cfg` and into the `#!` line of each script in its `bin` folder. The copy rewrites those paths to the copy, so the tool runs, and writes its caches, in the copy.
 
-Changes the instance makes, such as a saved setting, an installed extension or a new conversation, land in the copy only. The copy is deleted with the rest of the profile when the instance quits or the server closes. If the server is killed outright, its workspace (`/tmp/minga-drive-mcp-*`, or `/tmp/minga-drive-*` for `run`) stays until macOS clears `/tmp`, and you can delete it by hand.
+Changes the instance makes, such as a saved setting, an installed extension or a new conversation, land in the copy only. The copy is deleted with the rest of the profile when the instance quits or the server closes. If the server is killed outright, its workspace stays in the system temporary directory until macOS clears it, and you can delete it by hand.
 
 `config` lines still apply: they are added after your own `config.exs`, so they win over your settings.
 

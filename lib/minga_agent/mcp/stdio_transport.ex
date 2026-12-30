@@ -8,7 +8,7 @@ defmodule MingaAgent.MCP.StdioTransport do
 
   ## Framing across requests
 
-  The transport value owns the frame decoder, and the client installs the value that each call returns. Port data that arrives during `request/3` and port data that arrives between requests (through `handle_transport_info/2`) pass through the same decoder in arrival order. A request that times out in the middle of a frame therefore leaves the partial frame in the decoder. The rest of that frame completes it later, and the late response is skipped because no request is waiting for its id.
+  The transport value owns the frame decoder, and the client installs the value that each call returns. Port data that arrives during `request/3` and port data that arrives between requests (through `handle_transport_info/2`) pass through the same decoder in arrival order. A request that times out sends a cancellation notification and leaves any partial frame in the decoder. The rest of that frame completes it later, and the late response is skipped because no request is waiting for its id.
 
   ## Framing limits
 
@@ -52,8 +52,9 @@ defmodule MingaAgent.MCP.StdioTransport do
             {:env, port_env(config)}
           ]
 
+      decoder = LineDecoder.new(Keyword.get_lazy(opts, :max_line_bytes, &max_line_bytes/0))
       port = Port.open({:spawn_executable, executable}, port_opts)
-      {:ok, new(port, Keyword.get(opts, :max_line_bytes, max_line_bytes()))}
+      {:ok, %__MODULE__{port: port, decoder: decoder}}
     end
   rescue
     error -> {:error, Redaction.format_error(Exception.message(error))}
@@ -66,17 +67,13 @@ defmodule MingaAgent.MCP.StdioTransport do
 
   @impl MingaAgent.MCP.Transport
   @spec request(t(), map(), timeout()) :: MingaAgent.MCP.Transport.request_result()
-  def request(%__MODULE__{port: port} = transport, message, timeout) when is_map(message) do
+  def request(%__MODULE__{port: port} = transport, %{"id" => id} = message, timeout) do
+    deadline = deadline(timeout)
+
     case write_message(port, message) do
-      :ok -> await_response(transport, Map.fetch!(message, "id"), deadline(timeout))
+      :ok -> await_response(transport, id, deadline)
       {:error, reason} -> {:error, reason, transport}
     end
-  end
-
-  @impl MingaAgent.MCP.Transport
-  @spec notify(t(), map()) :: :ok | {:error, term()}
-  def notify(%__MODULE__{port: port}, message) when is_map(message) do
-    write_message(port, message)
   end
 
   @impl MingaAgent.MCP.Transport
@@ -89,13 +86,13 @@ defmodule MingaAgent.MCP.StdioTransport do
     :exit, _ -> :ok
   end
 
-  # No request is waiting between requests, so a frame that completes here is a late response or a notification.
+  # Between requests only notifications and late, correlated responses can be ignored.
   @impl MingaAgent.MCP.Transport
   @spec handle_transport_info(term(), t()) :: {:ok, t()} | {:down, term()}
   def handle_transport_info({port, {:data, data}}, %__MODULE__{port: port} = transport) do
     case accept(transport, data) do
       {:partial, transport} -> {:ok, transport}
-      {:frame, _unrequested_frame, transport} -> {:ok, transport}
+      {:frame, frame, transport} -> discard_frame(transport, frame)
       {:overflow, reason, _transport} -> {:down, reason}
     end
   end
@@ -103,7 +100,19 @@ defmodule MingaAgent.MCP.StdioTransport do
   def handle_transport_info({port, {:exit_status, status}}, %__MODULE__{port: port}),
     do: {:down, {:exit_status, status}}
 
+  def handle_transport_info({:EXIT, port, reason}, %__MODULE__{port: port}),
+    do: {:down, {:port_exit, reason}}
+
   def handle_transport_info(_message, %__MODULE__{} = transport), do: {:ok, transport}
+
+  @spec discard_frame(t(), binary()) :: {:ok, t()} | {:down, term()}
+  defp discard_frame(transport, frame) do
+    case decode_frame(frame) do
+      {:uncorrelated_rpc_error, _error} = reason -> {:down, reason}
+      {:error, reason} -> {:down, reason}
+      _unrequested_message -> {:ok, transport}
+    end
+  end
 
   # Project declarations with a path arrive with an absolute program that was already examined. A bare name is
   # resolved on the absolute folders of PATH at start; a relative path requires the server's directory.
@@ -169,8 +178,9 @@ defmodule MingaAgent.MCP.StdioTransport do
 
   @spec write_message(port(), map()) :: :ok | {:error, term()}
   defp write_message(port, message) do
-    Port.command(port, [JSON.encode_to_iodata!(message), "\n"])
-    :ok
+    if Port.command(port, [JSON.encode_to_iodata!(message), "\n"], [:nosuspend]),
+      do: :ok,
+      else: {:error, :busy}
   catch
     :error, reason -> {:error, reason}
     :exit, reason -> {:error, reason}
@@ -191,35 +201,96 @@ defmodule MingaAgent.MCP.StdioTransport do
     receive do
       {^port, {:data, data}} ->
         case accept(transport, data) do
-          {:partial, transport} -> await_response(transport, id, deadline)
+          {:partial, transport} -> continue_waiting(transport, id, deadline)
           {:frame, frame, transport} -> handle_frame(transport, id, frame, deadline)
           {:overflow, reason, transport} -> {:error, reason, transport}
         end
 
       {^port, {:exit_status, status}} ->
         {:error, {:exit_status, status}, transport}
+
+      {:EXIT, ^port, reason} ->
+        {:error, {:port_exit, reason}, transport}
     after
-      remaining_ms(deadline) -> {:error, :timeout, transport}
+      remaining_ms(deadline) -> cancel_request(transport, id)
+    end
+  end
+
+  @spec continue_waiting(t(), term(), deadline()) :: MingaAgent.MCP.Transport.request_result()
+  defp continue_waiting(transport, id, deadline) do
+    case remaining_ms(deadline) do
+      0 -> cancel_request(transport, id)
+      _time_left -> await_response(transport, id, deadline)
+    end
+  end
+
+  @spec cancel_request(t(), term()) :: MingaAgent.MCP.Transport.request_result()
+  defp cancel_request(%__MODULE__{port: port} = transport, id) do
+    message = Minga.MCP.Protocol.cancel(id, "Request timed out")
+
+    case write_message(port, message) do
+      :ok -> {:error, :timeout, transport}
+      {:error, reason} -> {:error, {:cancel_failed, reason}, transport}
     end
   end
 
   @spec handle_frame(t(), term(), binary(), deadline()) ::
           MingaAgent.MCP.Transport.request_result()
   defp handle_frame(transport, id, frame, deadline) do
-    case JSON.decode(frame) do
-      {:ok, %{"id" => ^id, "result" => result}} ->
-        {:ok, result, transport}
-
-      {:ok, %{"id" => ^id, "error" => error}} ->
-        {:error, error, transport}
-
-      {:ok, _notification_or_other_response} ->
-        await_response(transport, id, deadline)
-
-      {:error, reason} ->
-        {:error, {:invalid_json, reason}, transport}
+    case decode_frame(frame) do
+      {:result, ^id, result} -> {:ok, result, transport}
+      {:rpc_error, ^id, error} -> {:error, error, transport}
+      {:uncorrelated_rpc_error, _error} = reason -> {:error, reason, transport}
+      {:error, reason} -> {:error, reason, transport}
+      _notification_or_other_response -> continue_waiting(transport, id, deadline)
     end
   end
+
+  @typep rpc_id :: String.t() | integer()
+  @typep incoming ::
+           {:result, rpc_id(), map()}
+           | {:rpc_error, rpc_id(), map()}
+           | {:uncorrelated_rpc_error, map()}
+           | :notification
+           | {:error, term()}
+
+  @spec decode_frame(binary()) :: incoming()
+  defp decode_frame(frame) do
+    case JSON.decode(frame) do
+      {:ok, %{"jsonrpc" => "2.0"} = message} -> decode_message(message)
+      {:ok, _message} -> {:error, :invalid_mcp_message}
+      {:error, reason} -> {:error, {:invalid_json, reason}}
+    end
+  end
+
+  defguardp rpc_id?(id) when is_binary(id) or is_integer(id)
+
+  @spec decode_message(map()) :: incoming()
+  defp decode_message(%{"id" => id, "result" => result} = message)
+       when rpc_id?(id) and is_map(result) and
+              not is_map_key(message, "error") and not is_map_key(message, "method"),
+       do: {:result, id, result}
+
+  defp decode_message(%{"error" => %{"code" => code, "message" => text} = error} = message)
+       when is_integer(code) and is_binary(text) and
+              not is_map_key(message, "result") and not is_map_key(message, "method") do
+    case Map.fetch(message, "id") do
+      {:ok, id} when rpc_id?(id) -> {:rpc_error, id, error}
+      :error -> {:uncorrelated_rpc_error, error}
+      {:ok, _id} -> {:error, :invalid_mcp_message}
+    end
+  end
+
+  defp decode_message(%{"method" => method} = message)
+       when is_binary(method) and not is_map_key(message, "id") and
+              not is_map_key(message, "result") and not is_map_key(message, "error") do
+    case Map.get(message, "params", %{}) do
+      params when is_map(params) -> :notification
+      _params -> {:error, :invalid_mcp_message}
+    end
+  end
+
+  defp decode_message(_message), do: {:error, :invalid_mcp_message}
 
   # Every port data message goes through this decoder, during a request or between requests.
   # The rest of an oversized line cannot be framed, so overflow closes the port and drops the retained bytes.

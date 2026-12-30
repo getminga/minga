@@ -75,10 +75,15 @@ def verify(root, build):
 
 
 def ruler(root):
-    return fingerprint(root / name for name in (
-        "bench/visible_response.py", "bench/visible_response.exs", "bench/visible_response_report.py",
-        "macos/Sources/Driver/VisibleResponse.swift", "scripts/minga-drive",
-        "bench/response_pairs.py", "bench/response_budgets.py"))
+    try:
+        return fingerprint(root / name for name in (
+            "bench/visible_response.py", "bench/visible_response.exs", "bench/visible_response_report.py",
+            "macos/Sources/Driver/VisibleResponse.swift", "scripts/drive/response.exs",
+            "scripts/drive/instance.exs", "scripts/drive/profile.exs",
+            "bench/response_pairs.py", "bench/response_budgets.py"))
+    except FileNotFoundError as error:
+        missing = Path(error.filename).relative_to(root)
+        raise ValueError(f"Incomplete replay and probes in {root}: missing {missing}") from error
 
 
 def receipt(folder):
@@ -111,7 +116,7 @@ def focus_interruption(message):
 
 def collect(root, folder, since):
     command = [sys.executable, "bench/visible_response.py", "--pair", folder.name.split("-")[1], "--no-build", "--out", str(folder)]
-    with subprocess.Popen(command, cwd=root) as process:
+    with replay.capture_process(command, cwd=root) as process:
         try:
             while True:
                 if since() < 0:
@@ -123,7 +128,7 @@ def collect(root, folder, since):
                     continue
         finally:
             if process.poll() is None:
-                process.terminate()  # minga-drive stops the private app and removes its profile.
+                process.terminate()  # Wait for the Elixir launcher to stop the app and remove its profile.
                 process.wait()
         if since() < 0:
             raise InterruptedError("Physical input during replay; discarding interrupted window")
@@ -173,8 +178,7 @@ def main():
     parser.add_argument("--resume", action="store_true", help="continue an interrupted foreground session with identical settings")
     args = parser.parse_args()
     os.umask(0o077)
-    replay.DRIVE["install_exit_signals"]()
-    # Match minga-drive's private launch, which pins MIX_ENV and omits caller-supplied code paths.
+    # Match the private launch, which pins MIX_ENV and omits caller-supplied code paths.
     for key in ("MIX_BUILD_PATH", "MIX_BUILD_ROOT", "MIX_TARGET", "MIX_DEPS_PATH", "MIX_EXS",
                 "ERL_LIBS", "ERL_FLAGS", "ERL_AFLAGS", "ERL_ZFLAGS", "ELIXIR_ERL_OPTIONS"):
         os.environ.pop(key, None)
@@ -183,7 +187,8 @@ def main():
         return prepare()
     base = replay.ROOT
     head = args.head.resolve() if args.head else base
-    if ruler(base) != ruler(head):
+    base_ruler = ruler(base)
+    if head != base and ruler(head) != base_ruler:
         raise ValueError("Use the same replay and pixel probes on both revisions")
     builds = {}
     for root in {base, head}:
@@ -192,7 +197,7 @@ def main():
         builds[root] = build
     out = args.out.resolve()
     order = list(schedule(args.pairs))
-    conditions = dict(pairs=args.pairs, controls=args.head is None, ruler=ruler(base), displays=displays(),
+    conditions = dict(pairs=args.pairs, controls=args.head is None, ruler=base_ruler, displays=displays(),
                       builds={"base": builds[base], "head": builds[head]})
     if args.resume:
         manifest = resume(out, conditions, order)

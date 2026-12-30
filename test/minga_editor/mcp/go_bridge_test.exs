@@ -12,6 +12,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
   alias MingaAgent.SessionManager
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.MCP.Server
+  alias MingaEditor.MCP.Tools
 
   @moduletag timeout: 60_000
 
@@ -47,7 +48,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     }
   end
 
-  test "minga-mcp attaches to headless_mcp BEAM server and runs initialize -> tools/list -> get_context -> start_session -> send_prompt",
+  test "minga-mcp discovers the headless BEAM tools and runs a turn against the named instance",
        ctx do
     suffix = System.unique_integer([:positive])
     registry = :"bridge_e2e_routes_#{suffix}"
@@ -93,13 +94,15 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       ])
 
     try do
-      init_resp =
-        rpc_call(port, 1, "initialize", %{"protocolVersion" => "2025-11-25"})
+      discovery = rpc_call(port, 1, "server/discover", %{})
+      assert discovery["result"]["supportedVersions"] == ["2026-07-28"]
 
-      assert init_resp["result"]["protocolVersion"] == "2025-11-25"
-      assert init_resp["result"]["serverInfo"]["name"] == "minga-mcp"
+      assert discovery["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] ==
+               "minga-mcp"
 
-      send_notification(port, "notifications/initialized", %{})
+      listed = rpc_call(port, 7, "tools/call", %{"name" => "list_instances"})
+      instance = listed["result"]["structuredContent"]["startup_core_instance_id"]
+      assert instance == info.identity.core_instance_id
 
       tools_resp = rpc_call(port, 2, "tools/list", %{})
       tool_names = Enum.map(tools_resp["result"]["tools"], & &1["name"])
@@ -110,18 +113,37 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       assert "start_session" in tool_names
       assert "send_prompt" in tool_names
 
-      for query <- [
-            "Minga.Config.command/3",
-            "Minga.API.findings/3",
-            "Minga.API.findings/3#example"
-          ] do
+      for definition <- Tools.tool_definitions(:sessions) do
+        assert Minga.MCP.Protocol.editor_tool(definition) in tools_resp["result"]["tools"]
+      end
+
+      for {query, id} <-
+            Enum.with_index(
+              [
+                "Minga.Config.command/3",
+                "Minga.API.findings/3",
+                "Minga.API.findings/3#example"
+              ],
+              40
+            ) do
         args = %{"query" => query}
         assert {:ok, expected} = Minga.Help.Lookup.call(args, :host)
-        help = rpc_call(port, 30, "tools/call", %{"name" => "minga_help", "arguments" => args})
+
+        help =
+          rpc_call(port, id, "tools/call", %{
+            "name" => "minga_help",
+            "arguments" => Map.put(args, "core_instance_id", instance)
+          })
+
         assert help["result"]["structuredContent"] == expected
       end
 
-      ctx_resp = rpc_call(port, 3, "tools/call", %{"name" => "get_context", "arguments" => %{}})
+      ctx_resp =
+        rpc_call(port, 3, "tools/call", %{
+          "name" => "get_context",
+          "arguments" => %{"core_instance_id" => instance}
+        })
+
       refute ctx_resp["result"]["isError"] == true
       ctx_body = ctx_resp["result"]["structuredContent"]
       assert canonical(ctx_body["workspace_root"]) == canonical(ctx.workspace_a)
@@ -129,7 +151,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       read_resp =
         rpc_call(port, 31, "tools/call", %{
           "name" => "read_buffer",
-          "arguments" => %{"path" => "hello.ex"}
+          "arguments" => %{"core_instance_id" => instance, "path" => "hello.ex"}
         })
 
       refute read_resp["result"]["isError"] == true
@@ -139,6 +161,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
         rpc_call(port, 4, "tools/call", %{
           "name" => "start_session",
           "arguments" => %{
+            "core_instance_id" => instance,
             "model" => StandIn.model_reference(),
             "thinking" => "off",
             "label" => "Go Bridge E2E"
@@ -153,6 +176,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
         rpc_call(port, 5, "tools/call", %{
           "name" => "send_prompt",
           "arguments" => %{
+            "core_instance_id" => instance,
             "session_id" => session_id,
             "prompt" => "Say hi",
             "submission_id" => "11111111-2222-4333-8444-000000000001",
@@ -168,7 +192,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       close_resp =
         rpc_call(port, 6, "tools/call", %{
           "name" => "close_session",
-          "arguments" => %{"session_id" => session_id}
+          "arguments" => %{"core_instance_id" => instance, "session_id" => session_id}
         })
 
       refute close_resp["result"]["isError"] == true
@@ -178,7 +202,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     end
   end
 
-  test "unattached multi-instance discovery rejects tools until select_instance attaches via bin/lib/minga mcp",
+  test "instance resolution never changes the catalog or implicitly targets another request",
        ctx do
     opts_a = start_options!(ctx, :ro_a)
     opts_b = start_options!(ctx, :ro_b)
@@ -204,7 +228,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       )
 
     try do
-      _init = rpc_call(port, 1, "initialize", %{"protocolVersion" => "2025-11-25"})
+      catalog = rpc_call(port, 1, "tools/list", %{})
 
       # Unattached mode because two instances exist and PWD (ctx.base) matches neither.
       rejected = rpc_call(port, 2, "tools/call", %{"name" => "get_context", "arguments" => %{}})
@@ -231,7 +255,15 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       assert selected["result"]["structuredContent"]["core_instance_id"] ==
                info_b.identity.core_instance_id
 
-      ctx_resp = rpc_call(port, 5, "tools/call", %{"name" => "get_context", "arguments" => %{}})
+      assert rpc_call(port, 6, "tools/list", %{})["result"] == catalog["result"]
+      assert rpc_call(port, 7, "tools/call", %{"name" => "get_context"})["result"]["isError"]
+
+      ctx_resp =
+        rpc_call(port, 5, "tools/call", %{
+          "name" => "get_context",
+          "arguments" => %{"core_instance_id" => info_b.identity.core_instance_id}
+        })
+
       refute ctx_resp["result"]["isError"] == true
 
       assert canonical(ctx_resp["result"]["structuredContent"]["workspace_root"]) ==
@@ -415,18 +447,21 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     Port.open({:spawn_executable, executable}, port_opts)
   end
 
-  defp send_notification(port, method, params) do
-    msg = JSON.encode!(%{"jsonrpc" => "2.0", "method" => method, "params" => params}) <> "\n"
-    Port.command(port, msg)
-  end
-
   defp rpc_call(port, id, method, params) do
+    params =
+      Map.put(params, "_meta", %{
+        "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities" => %{},
+        "io.modelcontextprotocol/clientInfo" => %{"name" => "bridge-test", "version" => "1"}
+      })
+
     msg =
       JSON.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}) <>
         "\n"
 
     Port.command(port, msg)
-    recv_line(port)
+    assert %{"id" => ^id, "result" => %{"resultType" => "complete"}} = response = recv_line(port)
+    response
   end
 
   defp recv_line(port) do

@@ -3,10 +3,13 @@ defmodule MingaAgent.MCP.StdioTransportTest do
   # OS process tests must not run concurrently because of BEAM child setup races.
   use ExUnit.Case, async: false
 
+  alias Minga.Test.ProcessTreeSignal
   alias MingaAgent.MCP.Client
   alias MingaAgent.MCP.LineDecoder
-  alias MingaAgent.MCP.StdioTransport
   alias MingaAgent.MCP.ServerConfig
+  alias MingaAgent.MCP.StdioTransport
+
+  @moduletag timeout: 60_000
 
   test "port_env preserves explicit env, allows startup vars, and unsets disallowed inheritance" do
     config = %ServerConfig{
@@ -160,24 +163,153 @@ defmodule MingaAgent.MCP.StdioTransportTest do
   describe "client over a real server" do
     # The first tool result crosses the port's 64 KiB line buffer. Deadline handling is covered below.
     test "a tool response spanning multiple port messages leaves the next call correctly framed" do
-      script = """
-      read line; printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
-      read line
-      read line; printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
-      read line; printf '%s' '{"jsonrpc":"2.0","id":3,"result":{"text":"'; head -c 70000 /dev/zero | tr '\\0' x
-      printf '%s\\n' '"}}'
-      read line; printf '%s\\n' '{"jsonrpc":"2.0","id":4,"result":{"content":[]}}'
-      cat >/dev/null
-      """
+      script =
+        tool_server_startup() <>
+          """
+          IFS= read -r request || exit 1
+          printf '%s' '{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","content":[{"type":"text","text":"'
+          head -c 70000 /dev/zero | tr '\\0' x
+          printf '%s\\n' '"}]}}'
+          IFS= read -r request || exit 1
+          printf '%s\\n' '{"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","content":[]}}'
+          while IFS= read -r line; do :; done
+          """
 
-      config = %ServerConfig{name: "Large response", command: "/bin/sh", args: ["-c", script]}
-      {:ok, client} = Client.start(server_config: config, notify_pid: self())
-      on_exit(fn -> stop_client(client) end)
+      config = shell_config("Large response", script)
 
-      assert {:ok, %{"text" => text}} = Client.call_tool(client, "large", %{})
+      client =
+        start_supervised!(
+          {Client, server_config: config, notify_pid: self(), request_timeout: wait_timeout()}
+        )
+
+      assert {:ok, %{"content" => [%{"text" => text}]}} = Client.call_tool(client, "large", %{})
       assert text == String.duplicate("x", 70_000)
       assert {:ok, %{"content" => []}} = Client.call_tool(client, "next", %{})
       refute_received {:mcp_client_down, ^client, _name, _reason}
+    end
+
+    @tag :tmp_dir
+    test "rejects an initialize-only server without sending a handshake and closes stdin", %{
+      tmp_dir: dir
+    } do
+      signal = ProcessTreeSignal.open!(dir)
+
+      script =
+        ProcessTreeSignal.shell_open(signal) <>
+          "\n" <>
+          """
+          IFS= read -r request || exit 1
+          printf '%s\\n' "$request" >&9
+          printf '%s\\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}'
+          while IFS= read -r request; do printf '%s\\n' "$request" >&9; done
+          """
+
+      config = shell_config("Legacy", script)
+
+      assert {:error, reason} =
+               Client.start(server_config: config, request_timeout: wait_timeout())
+
+      assert reason =~ "requires 2026-07-28"
+      assert reason =~ "Method not found"
+
+      assert [request] =
+               signal |> ProcessTreeSignal.await_closed() |> String.split("\n", trim: true)
+
+      assert %{
+               "jsonrpc" => "2.0",
+               "id" => 1,
+               "method" => "server/discover",
+               "params" => %{
+                 "_meta" => %{"io.modelcontextprotocol/protocolVersion" => "2026-07-28"}
+               }
+             } = JSON.decode!(request)
+    end
+
+    @tag :tmp_dir
+    test "a wire error without an ID fails the transport without sending a cancellation", %{
+      tmp_dir: dir
+    } do
+      signal = ProcessTreeSignal.open!(dir)
+
+      script =
+        ProcessTreeSignal.shell_open(signal) <>
+          "\n" <>
+          tool_server_startup() <>
+          """
+          IFS= read -r request || exit 1
+          printf '%s\\n' '{"jsonrpc":"2.0","error":{"code":-32600,"message":"Message too large"}}'
+          while IFS= read -r request; do printf '%s\\n' "$request" >&9; done
+          """
+
+      config = shell_config("Uncorrelated", script)
+      client = start_supervised!({Client, server_config: config, notify_pid: self()})
+
+      reason = {:uncorrelated_rpc_error, %{"code" => -32_600, "message" => "Message too large"}}
+      assert {:error, ^reason} = Client.call_tool(client, "large", %{})
+      assert_receive {:mcp_client_down, ^client, "Uncorrelated", ^reason}
+      assert "" == ProcessTreeSignal.await_closed(signal)
+    end
+
+    @tag :tmp_dir
+    test "a server-originated request closes the transport without sending a response", %{
+      tmp_dir: dir
+    } do
+      signal = ProcessTreeSignal.open!(dir)
+
+      script =
+        ProcessTreeSignal.shell_open(signal) <>
+          "\n" <>
+          tool_server_startup() <>
+          """
+          IFS= read -r request || exit 1
+          printf '%s\\n' '{"jsonrpc":"2.0","id":3,"method":"roots/list"}'
+          while IFS= read -r request; do printf '%s\\n' "$request" >&9; done
+          """
+
+      config = shell_config("Malformed", script)
+
+      client =
+        start_supervised!(
+          {Client, server_config: config, notify_pid: self(), request_timeout: wait_timeout()}
+        )
+
+      assert {:error, :invalid_mcp_message} = Client.call_tool(client, "unexpected", %{})
+      assert_receive {:mcp_client_down, ^client, "Malformed", :invalid_mcp_message}
+      assert "" = ProcessTreeSignal.await_closed(signal)
+      assert {:error, "MCP server Malformed is unavailable"} = Client.list_tools(client)
+    end
+
+    test "timeout sends one cancellation for the outstanding request and skips its late reply" do
+      config =
+        shell_config("Cancellation", """
+        IFS= read -r request || exit 1
+        IFS= read -r cancellation || exit 1
+        case "$cancellation" in *'"notifications/cancelled"'*) ;; *) exit 1 ;; esac
+        printf '%s\\n' '{"jsonrpc":"2.0","id":"timed-out","result":{"resultType":"complete","content":[]}}'
+        IFS= read -r request || exit 1
+        case "$request" in *'"id":8,'*|*'"id":8}'*) ;; *) exit 1 ;; esac
+        printf '%s\\n' '{"jsonrpc":"2.0","id":8,"result":{"resultType":"complete","cancellation":'"$cancellation"'}}'
+        """)
+
+      assert {:ok, transport} = StdioTransport.start(config, self(), [])
+
+      try do
+        assert {:error, :timeout, transport} =
+                 StdioTransport.request(transport, request("timed-out"), 0)
+
+        assert {:ok, %{"cancellation" => cancellation}, _transport} =
+                 StdioTransport.request(transport, request(8), wait_timeout())
+
+        assert %{
+                 "jsonrpc" => "2.0",
+                 "method" => "notifications/cancelled",
+                 "params" => %{"requestId" => "timed-out"}
+               } = cancellation
+
+        refute Map.has_key?(cancellation, "id")
+      after
+        StdioTransport.stop(transport)
+      end
     end
   end
 
@@ -188,6 +320,29 @@ defmodule MingaAgent.MCP.StdioTransportTest do
       port = open_draining_port()
       on_exit(fn -> close_port(port) end)
       {:ok, port: port}
+    end
+
+    test "rejects malformed JSON-RPC responses rather than treating them as tool results", %{
+      port: port
+    } do
+      transport = StdioTransport.new(port, 1_000)
+
+      for line <- [
+            ~s({"jsonrpc":"1.0","id":7,"result":{}}),
+            ~s({"jsonrpc":"2.0","id":7,"result":null}),
+            ~s({"jsonrpc":"2.0","id":7,"result":{},"error":{"code":-32603,"message":"failed"}}),
+            ~s({"jsonrpc":"2.0","id":7,"error":{"code":"-32603","message":"failed"}})
+          ] do
+        send(self(), {port, {:data, {:eol, line}}})
+
+        assert {:error, :invalid_mcp_message, _transport} =
+                 StdioTransport.request(transport, request(7), wait_timeout())
+      end
+
+      send(self(), {port, {:data, {:eol, "not json"}}})
+
+      assert {:error, {:invalid_json, _reason}, _transport} =
+               StdioTransport.request(transport, request(7), wait_timeout())
     end
 
     test "a timeout in the middle of a frame does not misframe the next call", %{port: port} do
@@ -285,6 +440,12 @@ defmodule MingaAgent.MCP.StdioTransportTest do
 
       send(
         self(),
+        {port,
+         {:data, {:eol, ~s({"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"late"}})}}}
+      )
+
+      send(
+        self(),
         {port, {:data, {:eol, ~s({"jsonrpc":"2.0","method":"notifications/progress"})}}}
       )
 
@@ -310,13 +471,35 @@ defmodule MingaAgent.MCP.StdioTransportTest do
     end
   end
 
-  defp stop_client(client) do
-    GenServer.stop(client)
-  catch
-    :exit, _ -> :ok
+  defp tool_server_startup do
+    """
+    IFS= read -r discover || exit 1
+    printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"public"}}'
+    IFS= read -r list || exit 1
+    printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","tools":[],"ttlMs":9007199254740991,"cacheScope":"public"}}'
+    """
   end
 
-  defp request(id), do: %{"jsonrpc" => "2.0", "id" => id, "method" => "test", "params" => %{}}
+  defp shell_config(name, script),
+    do: %ServerConfig{name: name, command: "/bin/sh", args: ["-c", script]}
+
+  defp request(id) do
+    %{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "method" => "tools/call",
+      "params" => %{
+        "name" => "echo",
+        "arguments" => %{},
+        "_meta" => %{
+          "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities" => %{}
+        }
+      }
+    }
+  end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
   defp chunk_every(binary, size) when byte_size(binary) <= size, do: [binary]
 

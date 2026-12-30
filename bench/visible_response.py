@@ -2,17 +2,16 @@
 """Replay a private foreground Release window. See docs/agents/logging-telemetry.md for interpretation."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import runpy
+import signal
 import subprocess
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVE = runpy.run_path(str(ROOT / "scripts/minga-drive"))
 BUILD = ROOT / "tmp/response-build"
 APP = BUILD / "Build/Products/Release/Minga.app/Contents/MacOS/Minga"
 RECEIPT = BUILD / "visible-response-build.json"
@@ -119,35 +118,49 @@ def paired_plan(source, pair):
         yield action
 
 
+@contextmanager
+def capture_process(command, **options):
+    """Forward an interruption to the immediate child and let it finish cleanup."""
+    process = interrupted = None
+
+    def forward(signum, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+            if process is not None:
+                process.terminate()
+
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        for sig in previous:
+            signal.signal(sig, forward)
+        with subprocess.Popen(command, start_new_session=True, **options) as child:
+            process = child
+            if interrupted is not None:
+                child.terminate()
+            yield child
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if interrupted is not None:
+            raise SystemExit(128 + interrupted)
+
+
 def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG, actions=None):
     out.mkdir(mode=0o700)
     # Preserve the same intervening edits and gestures in both observer controls.
     if actions is None:
         actions = list(plan(source, smoke))
     (out / "plan.json").write_text(json.dumps(actions, indent=2))
-    instance = DRIVE["Driven"](tempfile.mkdtemp(prefix="response-"), out, timeout=30)
-    try:
-        instance.project.mkdir()
-        sample = instance.project / ("wrapped.exs" if source else "numbered.txt")
-        sample.write_text(fixture(source))
-        env = DRIVE["instance_env"](instance.workspace / "profile", instance.socket_path)
-        env.update(MINGA_LAUNCH_DIR=str(instance.project), MINGA_RESPONSE_OUTPUT=str(out),
-                   MINGA_RESPONSE_TRACE=str(int(trace)), MINGA_RESPONSE_PIXELS=str(int(pixels)))
-        env.update(gtk_env if gtk_env is not None else {"MINGA_GUI_RENDERER": str(APP)})
-        config = Path(env["XDG_CONFIG_HOME"]) / "minga/config.exs"
-        config.parent.mkdir()
-        config.write_text(config_text)
-        instance.log = (out / "launcher.log").open("wb")
-        instance.process = subprocess.Popen(["mix", "run", "--no-start", "--no-compile", "bench/visible_response.exs", str(sample)],
-                                            cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=instance.log,
-                                            stderr=subprocess.STDOUT, start_new_session=True)
-        status = instance.process.wait(timeout=30 + len(actions))
-        if (out / "error.txt").exists():
-            raise RuntimeError((out / "error.txt").read_text())
-        if status or not (out / "events.json").exists():
-            raise RuntimeError(f"Release replay exited {status}, see {out / 'launcher.log'}")
-    finally:
-        instance.stop(force=True)
+    request = dict(out=str(out.resolve()), source=bool(source), sample=fixture(source), config=config_text,
+                   env=gtk_env if gtk_env is not None else {"MINGA_GUI_RENDERER": str(APP)},
+                   trace=trace, pixels=pixels, timeout_ms=30_000 + 1000 * len(actions))
+    with capture_process(["elixir", "scripts/drive/response.exs"], cwd=ROOT, stdin=subprocess.PIPE) as process:
+        process.communicate(json.dumps(request).encode())
+    if (out / "error.txt").exists():
+        raise RuntimeError((out / "error.txt").read_text())
+    if process.returncode or not (out / "events.json").exists():
+        raise RuntimeError(f"Release replay exited {process.returncode}, see {out / 'launcher.log'}")
 
 
 def main():
@@ -158,7 +171,6 @@ def main():
     mode.add_argument("--pair", type=int, help="paired workloads at matching refresh phases, without observer controls")
     parser.add_argument("--no-build", action="store_true", help="reuse the traced Release build during development")
     args = parser.parse_args()
-    DRIVE["install_exit_signals"]()
     os.umask(0o077)
     out = args.out.resolve()
     out.mkdir(parents=True)

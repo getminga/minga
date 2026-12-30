@@ -1,0 +1,44 @@
+{
+  "protocolVersion": "2026-07-28",
+  "instructions": "Use list_instances or select_instance, then pass core_instance_id on every editor call.",
+  "tools": [
+    {
+      "name": "list_instances",
+      "description": "List live local Minga editors. Pass one core_instance_id on every editor tool call.",
+      "inputSchema": {"type": "object", "additionalProperties": false, "properties": {}}
+    },
+    {
+      "name": "select_instance",
+      "description": "Resolve an editor by ID, descriptor or unique project path. Passing a descriptor returns tool_definitions. This does not select a target for future calls.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "core_instance_id": {"type": "string", "minLength": 1},
+          "descriptor": {"type": "string", "minLength": 1},
+          "project": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "name": "call_descriptor_tool",
+      "description": "Call a tool outside the runtime directory. Pass the name and arguments described by select_instance's tool_definitions, including the editor ID and descriptor in arguments.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "arguments"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "arguments": {
+            "type": "object",
+            "required": ["core_instance_id", "descriptor"],
+            "properties": {
+              "core_instance_id": {"type": "string", "minLength": 1, "description": "Exact editor ID from list_instances or select_instance. A restart invalidates the ID."},
+              "descriptor": {"type": "string", "minLength": 1, "description": "Pass the descriptor path if the editor is outside the runtime directory."}
+            }
+          }
+        }
+      }
+    }
+  ]
+}

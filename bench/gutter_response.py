@@ -47,7 +47,6 @@ def plan():
 
 
 def capture(folder, rows, continuous):
-    replay.DRIVE["install_exit_signals"]()
     replay.capture(folder, source=True, actions=list(plan()), config_text=CONFIG,
                    gtk_env=dict(MINGA_GUI_RENDERER=str(replay.APP), MINGA_GUTTER_ROWS=str(rows),
                                 MINGA_GUTTER_CONTINUOUS=str(int(continuous))))
@@ -266,7 +265,7 @@ def collect(root, folder, rows, check, continuous=False):
     command = [sys.executable, "bench/gutter_response.py", "--out", str(folder), "--capture", str(rows)]
     if continuous:
         command.append("--continuous")
-    with subprocess.Popen(command, cwd=root) as p:
+    with replay.capture_process(command, cwd=root) as p:
         try:
             while True:
                 check()
@@ -287,13 +286,15 @@ def run(out, head=None, controls=None, pin=None, resume=False, continuous=False)
     base = replay.ROOT
     def ruler(root):
         return (pairs.ruler(root), pairs.fingerprint([root / "bench/gutter_response.py"]))
+    base_ruler = ruler(base)
+    if head is not None:
+        require(ruler(head) == base_ruler, "Mismatched ruler")
     builds = {}
     for side, root in (("base", base), ("head", head or base)):
-        require(ruler(root) == ruler(base), "Mismatched ruler")
         build = replay.verified_build(root / replay.APP.relative_to(base), root / replay.RECEIPT.relative_to(base))
         pairs.verify(root, build)
         builds[side] = build
-    settings = dict(continuous=continuous, displays=pairs.displays(), config=CONFIG, ruler=list(ruler(base)), system=platform.platform(),
+    settings = dict(continuous=continuous, displays=pairs.displays(), config=CONFIG, ruler=list(base_ruler), system=platform.platform(),
                     fixture=hashlib.sha256(replay.fixture(True).encode()).hexdigest())
     order = [f"{name}/{rows}" for name in pairs.schedule(pairs.MIN_PAIRS) for rows in ROWS]
     data = dict(settings=settings, builds=builds, control_pin=pin,

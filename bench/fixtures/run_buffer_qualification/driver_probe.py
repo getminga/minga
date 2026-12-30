@@ -26,7 +26,7 @@ def connect(path, pid):
                 raise DriverError('private driver socket did not open')
             time.sleep(0.05)  # Only socket creation, never production state polling.
             continue
-        # Darwin LOCAL_PEERPID, as in scripts/minga-drive AppProcess.of_peer.
+        # Darwin LOCAL_PEERPID identifies the process on this connected socket.
         if sock.getsockopt(0, 0x002) != pid:
             sock.close()
             raise DriverError('driver peer does not match the BEAM-owned native port')
