@@ -30,7 +30,25 @@ class Continued(Exception):
     """Another Cut Release run owns the same request."""
 
 
-def watch_run(repo, run_id, *, ci=None, attempt=1):
+def read_dispatched_run(endpoint):
+    """GitHub can acknowledge a dispatch before its run is visible to GET."""
+    for delay in (0, 1, 2, 4, 8, 15, 30):
+        if delay:
+            print(f"GET {endpoint} returned HTTP 404 after dispatch; retrying in {delay}s.")
+            time.sleep(delay)
+        result = subprocess.run(["gh", "api", endpoint, "--include"], capture_output=True, text=True)
+        if result.returncode:
+            if re.match(r"HTTP/\S+ 404\b", result.stdout):
+                continue
+            raise ValueError(f"GET {endpoint} failed: {result.stderr.strip() or result.returncode}")
+        _, separator, body = result.stdout.partition("\n\n")
+        if not separator:
+            raise ValueError(f"Missing HTTP headers for {endpoint}")
+        return json.loads(body)
+    raise ValueError(f"GET {endpoint} still returned HTTP 404 after one minute; the workflow was not dispatched again")
+
+
+def watch_run(repo, run_id, *, ci=None, attempt=1, just_dispatched=False):
     """Follow one child run, including the dependent checks GitHub reruns with an unassigned job."""
     endpoint = f"repos/{repo}/actions/runs/{run_id}"
     url = f"https://github.com/{repo}/actions/runs/{run_id}"
@@ -38,7 +56,8 @@ def watch_run(repo, run_id, *, ci=None, attempt=1):
     stale_polls = 0
     title_polls = 0
     while True:
-        run = coverage.api(endpoint)
+        run = read_dispatched_run(endpoint) if just_dispatched else coverage.api(endpoint)
+        just_dispatched = False
         if run["id"] != run_id or (ci is None and not coverage.run_for_source(run, repo, run["head_sha"])):
             raise ValueError(f"unexpected workflow run: {url}")
         if run["run_attempt"] < attempt:
@@ -130,7 +149,7 @@ def ensure_ci_passes(repo, main_sha, *, resume=None):
         check_workflow_run = True
         if not ci_run:
             print(f"Dispatching CI on main (HEAD {main_sha})")
-            ci_run = watch_run(repo, dispatch_workflow(repo, CI_WORKFLOW))
+            ci_run = watch_run(repo, dispatch_workflow(repo, CI_WORKFLOW), just_dispatched=True)
         elif ci_run["status"] == "completed" and ci_run["conclusion"] == "success":
             check_workflow_run = False
 
@@ -168,13 +187,14 @@ def trigger_and_watch_release(repo, ci_run, *, check_workflow_run):
         time.sleep(WORKFLOW_RUN_GRACE_SECONDS)
     release_run_id = find_release(repo, ci_run)
 
-    if release_run_id is None:
+    just_dispatched = release_run_id is None
+    if just_dispatched:
         print(f"Dispatching {RELEASE_WORKFLOW} for {ci_sha} (publish=true)")
         release_run_id = dispatch_workflow(repo, RELEASE_WORKFLOW, source_sha=ci_sha, publish=True,
                                            ci_run_id=str(ci_run["id"]), ci_attempt=str(ci_run["run_attempt"]))
 
     print(f"Watching release run {release_run_id} for {ci_sha}")
-    return watch_run(repo, release_run_id, ci=ci_run)["id"]
+    return watch_run(repo, release_run_id, ci=ci_run, just_dispatched=just_dispatched)["id"]
 
 
 def published_tag(repo, sha, release_run_id):
