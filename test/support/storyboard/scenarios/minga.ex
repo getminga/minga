@@ -47,7 +47,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   @spec turn_scene(:working | :stopped) :: keyword()
-  @long_mix_test_command "mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"
+  @long_mix_test_command "cd \"/Users/example/minga\" && mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"
 
   defp turn_scene(turn) do
     alias MingaAgent.Event.{ToolEnd, ToolStart}
@@ -1843,10 +1843,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                     )
 
                   assert String.ends_with?(step, "…`")
+                  assert String.contains?(step, "~/minga")
 
-                  assert Minga.RenderModel.UI.AgentChat.ToolArgSummary.summarize("shell", %{
+                  assert Minga.RenderModel.UI.AgentChat.ToolArgSummary.raw_command("shell", %{
                            "command" => @long_mix_test_command
                          }) == @long_mix_test_command
+
+                  assert String.contains?(
+                           Minga.RenderModel.UI.AgentChat.ToolArgSummary.raw_command("shell", %{
+                             "command" => @long_mix_test_command
+                           }),
+                           "/Users/example/minga"
+                         )
 
                   model
                 end

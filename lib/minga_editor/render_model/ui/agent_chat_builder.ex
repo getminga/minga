@@ -1328,6 +1328,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tool_call_summary(%ToolCall{name: "fetch_url", args: args}),
     do: "fetch_url" |> ToolArgSummary.summarize(sanitize_fetch_args(args))
 
+  defp tool_call_summary(%ToolCall{name: name, args: args})
+       when name in ["shell", "bash", "run_command"],
+       do: ToolArgSummary.raw_command(name, args)
+
   defp tool_call_summary(%ToolCall{name: name, args: args}),
     do: ToolArgSummary.summarize(name, args)
 

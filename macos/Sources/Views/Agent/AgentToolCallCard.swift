@@ -88,7 +88,8 @@ public struct AgentToolCallCard: View {
             }
             return nil
         }
-        if let first = previewLines.first, first.hasPrefix("$ "), first != expectedLine {
+        // Only replace a preview line clipped at ToolApproval's 300-char cap; keep complete literal previews intact.
+        if let first = previewLines.first, first.hasPrefix("$ "), first.hasSuffix("..."), first.count == 300 {
             return expectedLine
         }
         return nil

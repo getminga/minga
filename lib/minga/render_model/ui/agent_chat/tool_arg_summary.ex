@@ -14,6 +14,15 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
     end
   end
 
+  @doc "The literal command text for a shell tool without home-path compaction, so expanded command details stay copy-pasteable."
+  @spec raw_command(String.t(), map()) :: String.t()
+  def raw_command(name, args) when name in ["shell", "bash", "run_command"] and is_map(args) do
+    case raw_summary(name, args) do
+      text when is_binary(text) -> text
+      _other -> ""
+    end
+  end
+
   @spec raw_summary(String.t(), map()) :: term()
   defp raw_summary("ask_user", _args), do: "Clarification"
 

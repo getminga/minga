@@ -2171,8 +2171,22 @@ struct AgentChatViewTests {
         let grepInDir = AgentToolCallCard.splitSentenceParts("Searched for `mix test` in lib/", toolName: "grep")
         #expect(grepInDir == .init(verb: "Searched for", target: "`mix test` in lib/", suffix: "", isCommand: false))
 
-        let longCmd = "mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"
+        // Complete literal preview must stay intact even if summary has home path compacted to ~.
+        let quotedCmd = #"cd "/Users/example/minga" && mix test"#
+        let quotedCard = AgentToolCallCard(
+            messageID: 98, name: "shell", summary: #"cd "~/minga" && mix test"#, status: 1, isError: false,
+            step: Wire.ToolStep(text: #"Ran `cd "~/minga" && mix test`"#, state: 6),
+            collapsed: false, autoApprovedScope: 1, result: "", previewLines: ["$ \(quotedCmd)"],
+            sendAction: nil
+        ).environment(\.themeColors, ThemeColors())
+        let quotedStrings = try quotedCard.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(quotedStrings.contains("$ \(quotedCmd)"))
+        #expect(!quotedStrings.contains(#"$ cd "~/minga" && mix test"#))
+
+        // Clipped 300-char preview must expand to the full uncompacted literal command.
+        let longCmd = #"cd "/Users/example/minga" && mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"#
         let truncatedPreview = String(("$ " + longCmd).prefix(297)) + "..."
+        #expect(truncatedPreview.count == 300)
         let longCard = AgentToolCallCard(
             messageID: 99, name: "shell", summary: longCmd, status: 1, isError: false,
             step: Wire.ToolStep(text: "Ran `\(String(longCmd.prefix(239)))…`", state: 6),

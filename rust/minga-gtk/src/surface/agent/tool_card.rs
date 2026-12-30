@@ -403,9 +403,10 @@ fn full_command_detail(parts: &ToolParts<'_>) -> Option<String> {
         }
         return None;
     }
+    // Only replace a preview line clipped at ToolApproval's 300-char cap; keep complete literal previews intact.
     if let Some(first_bytes) = parts.footer.preview_lines.first() {
         let first = checked_text(first_bytes);
-        if first.starts_with("$ ") && first.as_ref() != expected_line {
+        if first.starts_with("$ ") && first.ends_with("...") && first.chars().count() == 300 {
             return Some(expected_line);
         }
     }
@@ -1375,12 +1376,44 @@ mod tests {
 
     #[test]
     fn expanded_preview_uses_full_command_when_beam_preview_is_truncated() {
-        let long_cmd = "mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs";
+        // Complete literal preview must stay intact even if summary has home path compacted to ~.
+        let quoted_cmd = "cd \"/Users/example/minga\" && mix test";
+        let complete_header = ToolCallHeader {
+            status: ToolStatus::Complete,
+            error: false,
+            collapsed: false,
+            duration_ms: 100,
+            name: b"shell".to_vec(),
+            summary: b"cd \"~/minga\" && mix test".to_vec(),
+            state: 6,
+            step: b"Ran `cd \"~/minga\" && mix test`".to_vec(),
+        };
+        let complete_footer = ToolCallFooter {
+            auto_approved: minga_wire::hand::agent_conversation::AutoApproval::No,
+            preview_kind: minga_wire::hand::agent_conversation::PreviewKind::Command,
+            preview_lines: vec![format!("$ {quoted_cmd}").into_bytes()],
+        };
+        let complete_parts = ToolParts {
+            header: &complete_header,
+            result: None,
+            result_lines: None,
+            footer: &complete_footer,
+            retained_output_offer: None,
+            folder_recovery: None,
+            source: None,
+        };
+        let (complete_lines, complete_full) = expanded_preview_lines(&complete_parts);
+        assert!(!complete_full);
+        assert_eq!(complete_lines, vec![format!("$ {quoted_cmd}")]);
+
+        // Clipped 300-char preview must expand to the full uncompacted literal command.
+        let long_cmd = "cd \"/Users/example/minga\" && mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs";
         let truncated_preview: String = format!("$ {long_cmd}")
             .chars()
             .take(297)
             .collect::<String>()
             + "...";
+        assert_eq!(truncated_preview.chars().count(), 300);
         let header = ToolCallHeader {
             status: ToolStatus::Complete,
             error: false,
@@ -1389,7 +1422,7 @@ mod tests {
             name: b"shell".to_vec(),
             summary: long_cmd.as_bytes().to_vec(),
             state: 6,
-            step: b"Ran `mix test ...`".to_vec(),
+            step: b"Ran `cd \"~/minga\" && mix test ...`".to_vec(),
         };
         let footer = ToolCallFooter {
             auto_approved: minga_wire::hand::agent_conversation::AutoApproval::No,
