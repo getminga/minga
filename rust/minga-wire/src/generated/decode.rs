@@ -23,6 +23,34 @@ fn read_agent_queue_action(cursor: &mut Cursor<'_>) -> Result<AgentQueueAction, 
     }
 }
 
+fn read_agent_remote_connection_status(cursor: &mut Cursor<'_>) -> Result<AgentRemoteConnectionStatus, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match AgentRemoteConnectionStatus::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_agent_working_folder_kind(cursor: &mut Cursor<'_>) -> Result<AgentWorkingFolderKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match AgentWorkingFolderKind::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_completion_kind(cursor: &mut Cursor<'_>) -> Result<CompletionKind, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -7110,6 +7138,47 @@ pub fn decode_gui_agent_chat_transcript_focus(cursor: &mut Cursor<'_>) -> Result
         rail_toggle_gen: f_rail_toggle_gen,
         scroll_cmd: f_scroll_cmd,
         scroll_gen: f_scroll_gen,
+    })
+}
+
+/// Decodes one `GuiAgentChatWorkingFolder`.
+pub fn decode_gui_agent_chat_working_folder(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatWorkingFolder, ErrorKind> {
+    let f_kind = match read_agent_working_folder_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_path = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_detail = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_move = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_remote_host = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_remote_status = match read_agent_remote_connection_status(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatWorkingFolder {
+        kind: f_kind,
+        label: f_label,
+        path: f_path,
+        detail: f_detail,
+        can_move: f_can_move,
+        remote_host: f_remote_host,
+        remote_status: f_remote_status,
     })
 }
 

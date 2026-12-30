@@ -4257,6 +4257,30 @@ pub fn encode_gui_agent_chat_transcript_focus(value: &GuiAgentChatTranscriptFocu
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatWorkingFolder`.
+pub fn encode_gui_agent_chat_working_folder(value: &GuiAgentChatWorkingFolder, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.kind.to_wire());
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.path) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.detail) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.can_move);
+    match write_string16(out, &value.remote_host) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.remote_status.to_wire());
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);

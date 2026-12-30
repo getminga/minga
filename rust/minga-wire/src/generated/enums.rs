@@ -2093,3 +2093,75 @@ impl GuiPickerLabelStyle {
     }
 }
 
+/// The `agent_working_folder_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentWorkingFolderKind {
+    #[default]
+    Unavailable,
+    Scratch,
+    Project,
+    Folder,
+}
+
+impl AgentWorkingFolderKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<AgentWorkingFolderKind> {
+        match raw {
+            0 => Some(AgentWorkingFolderKind::Unavailable),
+            1 => Some(AgentWorkingFolderKind::Scratch),
+            2 => Some(AgentWorkingFolderKind::Project),
+            3 => Some(AgentWorkingFolderKind::Folder),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            AgentWorkingFolderKind::Unavailable => 0,
+            AgentWorkingFolderKind::Scratch => 1,
+            AgentWorkingFolderKind::Project => 2,
+            AgentWorkingFolderKind::Folder => 3,
+        }
+    }
+}
+
+/// The `agent_remote_connection_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentRemoteConnectionStatus {
+    #[default]
+    Local,
+    Connected,
+    Reconnecting,
+    Disconnected,
+    Ended,
+    Unavailable,
+}
+
+impl AgentRemoteConnectionStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<AgentRemoteConnectionStatus> {
+        match raw {
+            0 => Some(AgentRemoteConnectionStatus::Local),
+            1 => Some(AgentRemoteConnectionStatus::Connected),
+            2 => Some(AgentRemoteConnectionStatus::Reconnecting),
+            3 => Some(AgentRemoteConnectionStatus::Disconnected),
+            4 => Some(AgentRemoteConnectionStatus::Ended),
+            5 => Some(AgentRemoteConnectionStatus::Unavailable),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            AgentRemoteConnectionStatus::Local => 0,
+            AgentRemoteConnectionStatus::Connected => 1,
+            AgentRemoteConnectionStatus::Reconnecting => 2,
+            AgentRemoteConnectionStatus::Disconnected => 3,
+            AgentRemoteConnectionStatus::Ended => 4,
+            AgentRemoteConnectionStatus::Unavailable => 5,
+        }
+    }
+}
+
