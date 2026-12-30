@@ -1,22 +1,11 @@
 defmodule Minga.Extension.Panel do
   @moduledoc """
   Publish extension-owned panels with structured content and declarative actions.
-  Call these functions from `init/1` or a callback invoked by Minga, including an
-  async job's Editor result callback. The invocation selects the Editor and the
-  extension activation; a process you spawn does not inherit that context.
+  Call these functions from `init/1` or a callback invoked by Minga, including an async job's Editor result callback. Minga supplies the Editor and extension activation to the callback. A process your extension starts needs an Editor callback to publish.
 
-  Positions are `:bottom`, `:right`, and `:float`. A control has a string `:id`,
-  a `:label`, an optional `:kind` and `:enabled?` flag, and optional static
-  `:payload`. Set `:action_handler` to `{Module, :function}` or
-  `{Module, :function, extra_arguments}`. Minga calls it with
-  `(state, action_id, context)` and any extra arguments. It returns Editor
-  state or the result of `MingaEditor.Extension.AsyncJob.propose/4`.
-  Disabled controls are displayed but never invoke the callback.
-  A request is eligible only after the frontend acknowledges the frame showing
-  that action, and only while the same panel and activation remain current.
-  Use the atom name of a registered command as `:editor_action` instead of a
-  callback, or `{:select_register, name}` to select a register directly.
-  Disabled controls cannot invoke a command either.
+  Positions are `:bottom`, `:right`, and `:float`. A control has a string `:id`, a `:label`, and optional `:kind`, `:enabled?`, and `:payload` values. Set `:action_handler` to `{Module, :function}` or `{Module, :function, extra_arguments}`. Minga calls it with `(state, action_id, context)` and any extra arguments. Return Editor state or the result of `MingaEditor.Extension.AsyncJob.propose/4`.
+
+  A request is eligible after the frontend acknowledges the frame showing that action and while the same panel and activation remain current. To run a command, set `:editor_action` to its registered atom name. Use `{:select_register, name}` to select a register directly. Disabled controls stay visible and are ineligible for activation.
 
   Actions use plain input by default. Use `native_input: {:payload, row_id, aux_id, bytes}` to declare input for an enabled footer button. The IDs are unsigned 64-bit integers and the bytes are UTF-8, with a limit of 65,535 bytes. An empty string is a valid declaration.
 
