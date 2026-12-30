@@ -747,26 +747,36 @@ impl SubagentPeekSurface {
             let full_lbl = gtk::Label::builder()
                 .label(&assignment_text)
                 .xalign(0.0)
+                .yalign(0.0)
+                .hexpand(true)
                 .wrap(true)
                 .wrap_mode(pango::WrapMode::WordChar)
                 .selectable(true)
-                .visible(expanded)
                 .css_classes(["minga-text-body", "minga-subagent-secondary"])
                 .build();
-            let full_ref = full_lbl.clone();
+            let full_scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .vscrollbar_policy(gtk::PolicyType::Automatic)
+                .propagate_natural_height(true)
+                .max_content_height(DETAIL_MAX_HEIGHT_PX)
+                .hexpand(true)
+                .visible(expanded)
+                .child(&full_lbl)
+                .build();
+            let scroll_ref = full_scroll.clone();
             let state_ref = Rc::clone(&self.assignment_open);
             toggle.connect_toggled(move |btn| {
                 let open = btn.is_active();
                 if let Ok(mut guard) = state_ref.try_borrow_mut() {
                     *guard = open;
                 }
-                full_ref.set_visible(open);
+                scroll_ref.set_visible(open);
                 btn.set_label(if open { "Hide full task" } else { "Full task" });
                 btn.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
             });
             *self.full_task_toggle.borrow_mut() = Some(toggle.clone());
             self.header_box.append(&toggle);
-            self.header_box.append(&full_lbl);
+            self.header_box.append(&full_scroll);
             if restore_full_task_focus {
                 let _ = toggle.grab_focus();
             }
