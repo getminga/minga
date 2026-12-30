@@ -13,9 +13,11 @@ An existing branch is first brought up to date with origin/<branch-name> when th
 
 If the worktree for <branch-name> already exists, the script fast-forwards it the same way when its working tree is clean, prints its path and exits successfully. It refuses a path that holds a different branch.
 
-Caches are cloned copy-on-write where the filesystem supports it (APFS on macOS; Btrfs, XFS with reflinks, bcachefs and OpenZFS 2.2+ on Linux), so a new worktree costs little disk until its builds diverge. Only _build/dev and _build/test are cloned, plus rust/target (the Rust workspace's build output, with timestamps kept so Cargo rebuilds only the workspace crates) when the source checkout has one, its Cargo.lock matches the new worktree's, and CARGO_TARGET_DIR is not set, and macos/DerivedData/SourcePackages on macOS when Package.resolved matches so SwiftPM dependencies such as ViewInspector are not re-fetched per worktree.
+Compatible caches are seeded only by copy-on-write cloning. Unsupported filesystems, clone failures and existing destination paths leave the seed cold; the helper never makes a full copy or replaces checkout files. Cargo and SwiftPM seeds require matching lockfiles; CARGO_TARGET_DIR disables the Rust seed.
 
-Before creating the worktree, the script runs scripts/prune_worktrees to remove worktrees whose pull requests are merged or closed and that hold no unsaved work. A pruning failure does not stop the new worktree. Set MINGA_SKIP_PRUNE=1 to skip pruning.
+Before creating a worktree with at least 20 GiB free, the script runs scripts/prune_worktrees to retire eligible finished worktrees. A pruning failure does not stop creation. Set MINGA_SKIP_PRUNE=1 to skip that retirement. Below 20 GiB the script previews offline artifact cleanup, deletes nothing and skips cache seeding. Below 2 GiB, or if free space cannot be measured, it refuses to create the checkout.
+
+Set MINGA_WORKTREE_PRESSURE_GIB or MINGA_WORKTREE_MIN_FREE_GIB to override the thresholds in whole GiB. These are policy thresholds, not a reservation or a guarantee that a build will fit. Measuring space needs Python 3, and seeding needs Python 3.11 or newer.
 
 Run this from any Minga checkout when no Mix or Expert command is active in the source or primary checkout.
 USAGE
@@ -54,7 +56,6 @@ worktree_name=${branch//\//-}
 worktree_parent="$(cd "$main_worktree/.." && pwd -P)/minga-worktrees"
 worktree_path="$worktree_parent/$worktree_name"
 incremental_cache_relative="_build/dev/dialyzer_incremental"
-primary_incremental_cache="$main_worktree/$incremental_cache_relative"
 
 # Fast-forwards a local branch to origin/<branch> when that only adds commits. Pass a worktree path to update a branch
 # that is checked out there; a dirty worktree is left alone. Diverged or ahead branches are reported and left as they are.
@@ -90,7 +91,7 @@ fast_forward_branch() {
   echo "Fast-forwarded $name to origin/$name."
 }
 
-if [[ -e "$worktree_path" ]]; then
+if [[ -e "$worktree_path" || -L "$worktree_path" ]]; then
   existing_branch=$(git -C "$worktree_path" branch --show-current 2>/dev/null || true)
   if [[ $existing_branch != "$branch" ]]; then
     echo "Worktree path already exists and does not hold $branch: $worktree_path" >&2
@@ -105,10 +106,68 @@ if [[ -e "$worktree_path" ]]; then
   exit 0
 fi
 
-mkdir -p "$worktree_parent"
+# Convert policy thresholds to KiB to compare with the portable df -Pk format.
+gib_to_kib() {
+  local gib=${1#"${1%%[!0]*}"}
+  gib=${gib:-0}
+  [[ $1 =~ ^[0-9]+$ && ${#gib} -le 10 ]] || return 1
+  printf '%s\n' "$((10#$gib * 1048576))"
+}
 
-prune_script="$repo_root/scripts/prune_worktrees"
-if [[ -z ${MINGA_SKIP_PRUNE:-} && -x "$prune_script" ]]; then
+if ! pressure_kib=$(gib_to_kib "${MINGA_WORKTREE_PRESSURE_GIB:-20}") ||
+   ! floor_kib=$(gib_to_kib "${MINGA_WORKTREE_MIN_FREE_GIB:-2}") ||
+   (( floor_kib > pressure_kib )); then
+  echo "Set MINGA_WORKTREE_MIN_FREE_GIB and MINGA_WORKTREE_PRESSURE_GIB to whole GiB, with the minimum at or below the pressure threshold." >&2
+  exit 64
+fi
+
+mkdir -p "$worktree_parent"
+worktree_parent=$(cd "$worktree_parent" && pwd -P)
+worktree_path="$worktree_parent/$worktree_name"
+
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+prune_script="$script_dir/prune_worktrees"
+cache_seeding=1
+
+measure_free_space() {
+  free_kib=$(python3 -c '
+import os, sys
+try:
+    space = os.statvfs(sys.argv[1])
+except OSError as error:
+    sys.exit(str(error))
+print(space.f_bavail * space.f_frsize // 1024)
+' "$worktree_parent") && [[ $free_kib =~ ^(0|[1-9][0-9]{0,17})$ ]]
+}
+
+report_pressure() {
+  [[ $cache_seeding == 1 ]] || return 0
+  cache_seeding=0
+  printf 'Low disk space: %s KiB available on %s (cache seeding needs %s KiB).\n' \
+    "$free_kib" "$worktree_parent" "$pressure_kib" >&2
+  if ! "$prune_script" --artifacts; then
+    echo "Could not complete the artifact preview." >&2
+  fi
+  echo "No artifacts were removed. To reclaim space, stop builds and agents, then run scripts/prune_worktrees --artifacts --yes." >&2
+}
+
+require_checkout_space() {
+  if ! measure_free_space; then
+    echo "Cannot measure available disk space on $worktree_parent; refusing to create the worktree." >&2
+    exit 1
+  fi
+  if (( free_kib < pressure_kib )); then
+    report_pressure
+  fi
+  if (( free_kib < floor_kib )); then
+    printf 'Only %s KiB available on %s; refusing to create the worktree (needs %s KiB).\n' \
+      "$free_kib" "$worktree_parent" "$floor_kib" >&2
+    exit 1
+  fi
+}
+
+require_checkout_space
+if [[ $cache_seeding == 1 && -z ${MINGA_SKIP_PRUNE:-} && -x "$prune_script" ]]; then
   if prune_output=$("$prune_script" --yes --quiet 2>&1); then
     if [[ -n "$prune_output" ]]; then
       printf '%s\n' "$prune_output"
@@ -154,6 +213,7 @@ if [[ $branch_source == new && -z $base_ref ]]; then
   fi
 fi
 
+require_checkout_space
 echo "Creating worktree: $worktree_path"
 case $branch_source in
   local) git -C "$repo_root" worktree add "$worktree_path" "$branch" ;;
@@ -161,106 +221,61 @@ case $branch_source in
   new) git -C "$repo_root" worktree add --no-track "$worktree_path" -b "$branch" "$base_ref" ;;
 esac
 
-# Copies a directory tree without sharing storage between worktrees. Builds rewrite files in place, so hard links
-# would let one worktree corrupt another; copy-on-write clones and plain copies are both independent.
+seed_space_available() {
+  [[ $cache_seeding == 1 ]] || return 1
+  if ! measure_free_space; then
+    echo "Cannot measure available disk space on $worktree_parent; leaving remaining caches cold." >&2
+    cache_seeding=0
+    return 1
+  fi
+  if (( free_kib < pressure_kib )); then
+    report_pressure
+    return 1
+  fi
+}
+
 clone_tree() {
   local source=$1
-  local target=$2
-  # "keep-times" preserves file timestamps, which Cargo's freshness checks compare against the sources.
-  local mode=${3:-}
-  local preserve=""
-  [[ $mode == keep-times ]] && preserve="p"
-  mkdir -p "$(dirname "$target")"
-  rm -rf "$target"
-
-  case "$(uname -s)" in
-    Darwin)
-      cp -cR${preserve} "$source" "$target" 2>/dev/null && return 0
-      ;;
-    Linux)
-      cp -R${preserve} --reflink=auto "$source" "$target" 2>/dev/null && return 0
-      ;;
-  esac
-
-  rm -rf "$target"
-  rsync -a "$source/" "$target/"
+  local rel=$2
+  shift 2
+  [[ -d "$source/$rel" ]] && seed_space_available || return 0
+  local helper="$script_dir/clone_worktree_cache.py"
+  if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$helper" ]]; then
+    echo "Clone-only cache helper unavailable; leaving caches cold." >&2
+    cache_seeding=0
+  elif python3 "$helper" "$source" "$worktree_path" "$rel" "$@"; then
+    echo "Cloned $rel/"
+  fi
 }
 
-# The Rust workspace's build output. Third-party crates, which are nearly all of a cold build, are reused as they are. Timestamps are kept, so every workspace crate, whose sources the checkout just wrote, is newer than its artifacts and is rebuilt rather than trusted. A shared CARGO_TARGET_DIR is not used: Cargo locks it, and the workspace crates would keep invalidating each other's artifacts across worktrees. It is independent of mix.lock, so it runs first. See rust/AGENTS.md.
-clone_rust_target() {
-  [[ -z ${CARGO_TARGET_DIR:-} && -d "$repo_root/rust/target" ]] || return 0
-  [[ -f "$repo_root/rust/Cargo.lock" && -f "$worktree_path/rust/Cargo.lock" ]] || return 0
-  cmp -s "$repo_root/rust/Cargo.lock" "$worktree_path/rust/Cargo.lock" || return 0
-  echo "Cloning rust/target/"
-  clone_tree "$repo_root/rust/target" "$worktree_path/rust/target" keep-times
+matching_lockfile() {
+  local rel=$1
+  [[ -f "$repo_root/$rel" && -f "$worktree_path/$rel" ]] &&
+    cmp -s "$repo_root/$rel" "$worktree_path/$rel"
 }
 
-clone_rust_target
+if seed_space_available; then
+  # Keep Cargo timestamps so the newly written workspace sources rebuild but third-party crates are reused.
+  if [[ -z ${CARGO_TARGET_DIR:-} ]] && matching_lockfile rust/Cargo.lock; then
+    clone_tree "$repo_root" rust/target
+  fi
 
-# SwiftPM package checkouts (such as ViewInspector) under macos/DerivedData/SourcePackages. Cloned copy-on-write per worktree when Package.resolved matches so concurrent worktrees never race on workspace-state.json and never re-fetch packages from the network.
-clone_macos_source_packages() {
-  [[ $(uname -s) == Darwin ]] || return 0
-  local source_packages="$repo_root/macos/DerivedData/SourcePackages"
-  local resolved_rel="macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-  [[ -d "$source_packages" ]] || return 0
-  [[ -f "$repo_root/$resolved_rel" && -f "$worktree_path/$resolved_rel" ]] || return 0
-  cmp -s "$repo_root/$resolved_rel" "$worktree_path/$resolved_rel" || return 0
-  echo "Cloning macos/DerivedData/SourcePackages/"
-  clone_tree "$source_packages" "$worktree_path/macos/DerivedData/SourcePackages" keep-times
-}
+  swiftpm_lock="macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+  if [[ $(uname -s) == Darwin ]] && matching_lockfile "$swiftpm_lock"; then
+    clone_tree "$repo_root" macos/DerivedData/SourcePackages
+  fi
 
-clone_macos_source_packages
-
-source_lock="$repo_root/mix.lock"
-target_lock="$worktree_path/mix.lock"
-if [[ -f "$source_lock" && -f "$target_lock" ]] && ! cmp -s "$source_lock" "$target_lock"; then
-  echo "mix.lock differs between source checkout and new worktree; skipping cache copy." >&2
-  echo "Run mix deps.get in the new worktree." >&2
-  exit 0
+  if [[ -f "$repo_root/mix.lock" && -f "$worktree_path/mix.lock" ]] && ! matching_lockfile mix.lock; then
+    echo "mix.lock differs between source checkout and new worktree; leaving Mix and Expert caches cold." >&2
+  else
+    clone_tree "$repo_root" deps
+    # Incremental Dialyzer caches are only cloned from the primary checkout, never from the calling worktree.
+    clone_tree "$repo_root" _build/dev dialyzer_incremental .dialyzer_incremental.lock
+    clone_tree "$repo_root" _build/test
+    clone_tree "$main_worktree" "$incremental_cache_relative"
+    clone_tree "$repo_root" .expert/build
+  fi
 fi
-
-clone_dir() {
-  local name=$1
-  if [[ -d "$repo_root/$name" ]]; then
-    echo "Cloning $name/"
-    clone_tree "$repo_root/$name" "$worktree_path/$name"
-  fi
-}
-
-# Only dev and test builds are cloned; prod and benchmark builds are rarely needed in a feature worktree.
-clone_build_cache() {
-  local env
-  for env in dev test; do
-    if [[ -d "$repo_root/_build/$env" ]]; then
-      echo "Cloning _build/$env/"
-      clone_tree "$repo_root/_build/$env" "$worktree_path/_build/$env"
-    fi
-  done
-
-  # Incremental Dialyzer caches are seeded only from the primary checkout below.
-  rm -rf "${worktree_path:?}/$incremental_cache_relative" "${worktree_path:?}/_build/dev/.dialyzer_incremental.lock"
-}
-
-clone_incremental_dialyzer_caches() {
-  if [[ -d "$primary_incremental_cache" ]]; then
-    echo "Cloning primary incremental Dialyzer caches/"
-    clone_tree "$primary_incremental_cache" "$worktree_path/$incremental_cache_relative"
-  fi
-}
-
-# Only Expert's build output is cloned; its project indexes are large and worktree-specific.
-clone_expert_builds() {
-  local source_dir="$repo_root/.expert/build"
-  if [[ -d "$source_dir" ]]; then
-    echo "Cloning .expert/build/"
-    clone_tree "$source_dir" "$worktree_path/.expert/build"
-  fi
-}
-
-clone_dir deps
-clone_build_cache
-clone_incremental_dialyzer_caches
-clone_expert_builds
 
 echo "Worktree ready: $worktree_path"
 echo "Next: cd $worktree_path && mix deps.get"
