@@ -1532,8 +1532,7 @@ fn child() {
         "F6 must cycle focus to the working-folder badge"
     );
     settle(&integ_win);
-    let focused = integ_win
-        .focus()
+    let focused = gtk::prelude::GtkWindowExt::focus(&integ_win)
         .expect("window has a focused widget after F6 to the badge");
     assert!(
         focused.is_ancestor(&badge) && focused.is::<gtk::ToggleButton>(),
