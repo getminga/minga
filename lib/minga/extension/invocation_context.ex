@@ -88,7 +88,7 @@ defmodule Minga.Extension.InvocationContext do
     unless Process.get(@worker_key), do: Process.get(@publication_key)
   end
 
-  @type panel_scope :: {Publication.origin(), Publication.binding()}
+  @type panel_scope :: {Publication.origin(), Publication.callback_binding()}
   @type registration ::
           {Minga.Command.Registry.server(), atom(), Minga.Command.Registry.registration_id()}
   @type panel_phase :: {:action, registration() | nil} | :worker | :result

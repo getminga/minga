@@ -12,7 +12,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
   @type t :: %__MODULE__{
           head: Publication.sidebar_head() | nil,
           selected: Publication.key() | nil,
-          selection_marker: {reference(), boolean()} | nil,
+          selection_marker: {pos_integer(), boolean()} | nil,
           slot: Publication.slot() | nil,
           entry: Entry.t() | nil,
           offer: pos_integer() | nil,

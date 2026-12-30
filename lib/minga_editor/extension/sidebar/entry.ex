@@ -43,7 +43,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
           revision: reference() | nil,
           row_revision: reference() | nil,
           selection: {non_neg_integer(), non_neg_integer()} | nil,
-          focus_request: {reference(), boolean()} | nil
+          focus_request: {pos_integer(), boolean()} | nil
         }
 
   @enforce_keys [:source, :id, :display_name, :semantic_kind]
@@ -99,7 +99,11 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
   def set_visible(%__MODULE__{visible?: visible?} = entry, visible?), do: entry
 
   def set_visible(%__MODULE__{} = entry, visible?) when is_boolean(visible?) do
-    focus_request = if visible?, do: entry.focus_request, else: {make_ref(), false}
+    focus_request =
+      if visible?,
+        do: entry.focus_request,
+        else: {System.unique_integer([:positive, :monotonic]), false}
+
     refresh_offer(%{entry | visible?: visible?, focused?: false, focus_request: focus_request})
   end
 
@@ -116,7 +120,11 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
   @doc "Records a request for the Editor to focus or blur this sidebar."
   @spec request_focus(t(), boolean()) :: t()
   def request_focus(%__MODULE__{} = entry, focused?) when is_boolean(focused?),
-    do: %{entry | focus_request: {make_ref(), focused?}, revision: make_ref()}
+    do: %{
+      entry
+      | focus_request: {System.unique_integer([:positive, :monotonic]), focused?},
+        revision: make_ref()
+    }
 
   @doc "Updates the badge count without rotating the offer."
   @spec set_badge_count(t(), non_neg_integer() | nil) :: t()

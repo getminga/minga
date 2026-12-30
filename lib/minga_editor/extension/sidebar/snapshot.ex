@@ -255,6 +255,10 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   end
 
   @spec normalize_row(term()) :: {:ok, row()} | {:error, term()}
+  defp normalize_row(%{git_status: status} = row)
+       when status in [:conflict, "conflict"] and not is_struct(row),
+       do: normalize_row(%{row | git_status: :conflicted})
+
   defp normalize_row(row) when is_map(row) and not is_struct(row) do
     with :ok <-
            fields(row,

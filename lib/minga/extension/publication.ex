@@ -28,8 +28,12 @@ defmodule Minga.Extension.Publication do
           {source(), reference() | :core,
            :panel | :sidebar | :sidebar_replacement | {:semantic, semantic_surface()}, term()}
   @type binding :: {key(), reference()}
+  @type callback_identity ::
+          reference() | {:sidebar_action, reference(), reference()} | {:sidebar_open, reference()}
+  @type callback_binding :: {key(), callback_identity()}
   @type command_bindings :: %{atom() => Minga.Command.Registry.registration_id()}
   @type slot :: %{
+          optional(:sidebar_incarnation) => reference(),
           key: key(),
           origin: origin(),
           card_id: pos_integer(),
@@ -45,11 +49,11 @@ defmodule Minga.Extension.Publication do
            slots: %{key() => slot()},
            editor: {pid(), reference()} | nil,
            sidebar_head: sidebar_head(),
-           panel_result: {reference(), origin(), key()} | nil,
+           panel_result: {reference(), origin(), callback_binding()} | nil,
            semantic_initialized: MapSet.t({source(), reference() | :core})
          }
 
-  @type sidebar_head :: {version(), {key(), reference()} | nil, String.t() | nil}
+  @type sidebar_head :: {version(), {key(), pos_integer()} | nil, String.t() | nil}
 
   @doc "Reads the sidebar version, latest requested focus, and first visible sidebar by priority."
   @spec sidebar_head(t() | nil) :: sidebar_head() | nil
@@ -76,8 +80,20 @@ defmodule Minga.Extension.Publication do
   @doc "Tests the offered sidebar revision and its advice slot in one owner-published record."
   @spec sidebar_action_current?(t(), key(), reference(), String.t()) :: boolean()
   def sidebar_action_current?(host, key, revision, advice_slot) do
-    lookup_element(host, {:sidebar_action, key}, 2) == {revision, advice_slot}
+    match?({^revision, ^advice_slot, _}, lookup_element(host, {:sidebar_action, key}, 2))
   end
+
+  @doc "Captures a sidebar callback's exact action revision and independent open lifetime."
+  @spec sidebar_callback_binding(slot()) :: callback_binding()
+  def sidebar_callback_binding(%{key: key, revision: revision, sidebar_incarnation: incarnation}),
+    do: {key, {:sidebar_action, revision, incarnation}}
+
+  @doc "Binds sidebar work to its open lifetime; other work still uses the exact revision."
+  @spec job_binding(callback_binding()) :: callback_binding()
+  def job_binding({key, {:sidebar_action, _revision, incarnation}}),
+    do: {key, {:sidebar_open, incarnation}}
+
+  def job_binding(binding), do: binding
 
   @doc "Hides the exact admitted sidebar, returning the resulting slot for the close callback."
   @spec close_sidebar(origin(), binding(), String.t(), (term() -> term())) ::
@@ -238,8 +254,14 @@ defmodule Minga.Extension.Publication do
     end
   end
 
-  @doc "Checks whether an offered contribution is still exactly current in the same host."
-  @spec current?(t() | nil, key(), reference()) :: boolean()
+  @doc "Checks a captured contribution revision or sidebar open lifetime in its exact host."
+  @spec current?(t() | nil, key(), callback_identity()) :: boolean()
+  def current?(host, key, {:sidebar_action, revision, _incarnation}),
+    do: current?(host, key, revision)
+
+  def current?(host, key, {:sidebar_open, incarnation}),
+    do: match?({_, _, ^incarnation}, lookup_element(host, {:sidebar_action, key}, 2))
+
   def current?(host, key, revision), do: lookup_element(host, {:revision, key}, 2) == revision
 
   @doc "Allocates a positive VM-wide wire identity without wrapping and reviving old input."
@@ -252,7 +274,8 @@ defmodule Minga.Extension.Publication do
   end
 
   @doc "Admits and accepts one leased panel result on the exact attached editor."
-  @spec with_panel_result(origin(), binding(), (-> value)) :: {:ok, value} | {:error, term()}
+  @spec with_panel_result(origin(), callback_binding(), (-> value)) ::
+          {:ok, value} | {:error, term()}
         when value: var
   def with_panel_result(origin, binding, fun) do
     owner = origin.host.owner
@@ -412,11 +435,12 @@ defmodule Minga.Extension.Publication do
   def handle_call({:attach, _editor}, _from, state),
     do: {:reply, {:error, :publication_host_claimed}, state}
 
-  def handle_call({:begin_panel_result, ref, origin, {key, revision}}, {editor, _}, state) do
+  def handle_call({:begin_panel_result, ref, origin, {key, _} = binding}, {editor, _}, state) do
     with %{editor: {^editor, _}, panel_result: nil} <- state,
-         %{revision: ^revision, origin: ^origin} <- Map.get(state.slots, key),
+         %{origin: ^origin} = slot <- Map.get(state.slots, key),
+         :ok <- admit_result_slot(slot, binding),
          :ok <- admit(state.host, origin, []) do
-      {:reply, :ok, %{state | panel_result: {ref, origin, key}}}
+      {:reply, :ok, %{state | panel_result: {ref, origin, binding}}}
     else
       _ -> {:reply, {:error, :stale_contribution}, state}
     end
@@ -424,7 +448,7 @@ defmodule Minga.Extension.Publication do
 
   def handle_call({:finish_panel_result, ref, origin}, {editor, _}, state) do
     case state do
-      %{editor: {^editor, _}, panel_result: {^ref, ^origin, _key}} ->
+      %{editor: {^editor, _}, panel_result: {^ref, ^origin, _binding}} ->
         {:reply, admit(state.host, origin, []), %{state | panel_result: nil}}
 
       _ ->
@@ -434,7 +458,7 @@ defmodule Minga.Extension.Publication do
 
   def handle_call({:close_sidebar, origin, key, revision, advice_slot, hide}, _from, state) do
     with :ok <- admit(state.host, origin, []),
-         {^revision, ^advice_slot} <- lookup_element(state.host, {:sidebar_action, key}, 2),
+         {^revision, ^advice_slot, _} <- lookup_element(state.host, {:sidebar_action, key}, 2),
          %{origin: ^origin, revision: ^revision, value: %{visible?: true} = value} = prior <-
            Map.get(state.slots, key) do
       slot = replace_slot_value(prior, hide.(value))
@@ -447,8 +471,7 @@ defmodule Minga.Extension.Publication do
   def handle_call({:mutate, origin, operation, mode}, {caller, _}, state) do
     with :ok <- admit_result_write(state, origin, caller, mode),
          :ok <- admit(state.host, origin, handler_modules(origin, operation)),
-         {:ok, slots} <- apply_operation(state, origin, operation),
-         :ok <- keep_closed(state, slots, mode) do
+         {:ok, slots} <- apply_operation(state, origin, operation) do
       {:reply, :ok, state |> mark_initialized(origin, operation) |> commit(slots, mode)}
     else
       {:error, _} = error -> {:reply, error, state}
@@ -535,19 +558,18 @@ defmodule Minga.Extension.Publication do
   defp admit_result_write(_state, _origin, _caller, :panel_result),
     do: {:error, :stale_contribution}
 
-  @spec keep_closed(state(), map(), :panel_result | nil) :: result()
-  defp keep_closed(
-         %{panel_result: {_, _, {_, _, :sidebar, _} = key}, slots: previous},
-         slots,
-         :panel_result
-       ) do
-    if match?(%{value: %{visible?: false}}, Map.get(previous, key)) and
-         match?(%{value: %{visible?: true}}, Map.get(slots, key)),
-       do: {:error, :sidebar_hidden},
-       else: :ok
-  end
+  @spec admit_result_slot(slot() | nil, callback_binding()) :: result()
+  defp admit_result_slot(
+         %{sidebar_incarnation: incarnation, value: %{visible?: true}},
+         {_, {:sidebar_open, incarnation}}
+       ),
+       do: :ok
 
-  defp keep_closed(_state, _slots, _mode), do: :ok
+  defp admit_result_slot(%{key: {_, _, kind, _}, revision: revision}, {_, revision})
+       when kind != :sidebar and is_reference(revision),
+       do: :ok
+
+  defp admit_result_slot(_slot, _binding), do: {:error, :stale_contribution}
 
   @spec apply_operation(state(), origin(), term()) :: {:ok, map()} | {:error, term()}
   defp apply_operation(state, origin, {:publish, :semantic, entries, :initialize}) do
@@ -618,7 +640,7 @@ defmodule Minga.Extension.Publication do
             }
           end
 
-        {:ok, Map.put(slots, key, slot)}
+        {:ok, Map.put(slots, key, Map.put(slot, :sidebar_incarnation, make_ref()))}
     end
   end
 
@@ -644,7 +666,7 @@ defmodule Minga.Extension.Publication do
         slots =
           case previous && public_sidebar_slot(slots, previous.value) do
             %{key: key, value: value} = previous_provider ->
-              Map.put(slots, key, replace_slot_value(previous_provider, hide.(value)))
+              Map.put(slots, key, restart_sidebar_incarnation(previous_provider, hide.(value)))
 
             _missing ->
               slots
@@ -832,7 +854,7 @@ defmodule Minga.Extension.Publication do
     case public_sidebar_slot(slots, provider) do
       %{key: key, value: value} = slot ->
         value = %{value | offer: next_wire_id(), revision: make_ref()}
-        Map.put(slots, key, replace_slot_value(slot, value))
+        Map.put(slots, key, restart_sidebar_incarnation(slot, value))
 
       _unregistered ->
         slots
@@ -842,10 +864,10 @@ defmodule Minga.Extension.Publication do
   @spec hide_provider(map(), String.t()) :: map()
   defp hide_provider(slots, provider) do
     case public_sidebar_slot(slots, provider) do
-      %{value: %{visible?: true} = value, key: key} = previous ->
-        Map.put(slots, key, replace_slot_value(previous, hide_sidebar_value(value)))
+      %{value: value, key: key} = previous ->
+        Map.put(slots, key, restart_sidebar_incarnation(previous, hide_sidebar_value(value)))
 
-      _already_hidden ->
+      _unregistered ->
         slots
     end
   end
@@ -858,13 +880,26 @@ defmodule Minga.Extension.Publication do
         focused?: false,
         offer: next_wire_id(),
         revision: make_ref(),
-        focus_request: {make_ref(), false}
+        focus_request: {System.unique_integer([:positive, :monotonic]), false}
     }
   end
 
   defp hide_sidebar_value(value), do: value
 
+  @spec restart_sidebar_incarnation(slot(), term()) :: slot()
+  defp restart_sidebar_incarnation(slot, value) do
+    %{slot | value: value, revision: make_ref(), sidebar_incarnation: make_ref()}
+  end
+
+  # The hidden slot's identity can be captured by a picker action that opens it.
+  # Closing retires that identity before any later reopening can use it.
   @spec replace_slot_value(slot(), term()) :: slot()
+  defp replace_slot_value(
+         %{sidebar_incarnation: _, value: %{visible?: true}} = slot,
+         %{visible?: false} = value
+       ),
+       do: restart_sidebar_incarnation(slot, value)
+
   defp replace_slot_value(%{value: %{offer: offer}} = slot, %{offer: offer} = value),
     do: %{slot | value: value}
 
@@ -967,9 +1002,9 @@ defmodule Minga.Extension.Publication do
         for {{_, _, :sidebar, id}, slot} <- current, do: {id, slot}
 
       focus =
-        Enum.reduce(sidebars, focus, fn {_, slot}, requested ->
-          update_sidebar_focus(slot, previous, requested)
-        end)
+        Enum.reduce(sidebars, nil, fn {_, slot}, requested ->
+          latest_sidebar_focus(slot, previous, requested)
+        end) || focus
 
       fallback =
         sidebars
@@ -993,13 +1028,18 @@ defmodule Minga.Extension.Publication do
     end
   end
 
-  @spec update_sidebar_focus(slot(), map(), {key(), reference()} | nil) ::
-          {key(), reference()} | nil
-  defp update_sidebar_focus(slot, previous, requested) do
+  @spec latest_sidebar_focus(slot(), map(), {key(), pos_integer()} | nil) ::
+          {key(), pos_integer()} | nil
+  defp latest_sidebar_focus(slot, previous, requested) do
     case slot.value.focus_request do
-      {ref, true} = request ->
+      {order, true} = request ->
         prior = get_in(previous, [slot.key, :value, Access.key(:focus_request)])
-        if prior == request, do: requested, else: {slot.key, ref}
+
+        case requested do
+          _ when prior == request -> requested
+          {_, latest} when latest > order -> requested
+          _ -> {slot.key, order}
+        end
 
       _other ->
         requested
@@ -1026,20 +1066,33 @@ defmodule Minga.Extension.Publication do
     Enum.reduce(records, replacements, fn
       {{_, _, :sidebar, id} = key, slot}, acc ->
         advice_slot = Map.get(replacements, {:sidebar_replacement, :provider, id}, id)
+        open_incarnation = if slot.value.visible?, do: slot.sidebar_incarnation
 
         acc
         |> Map.put({:sidebar, id}, slot)
-        |> Map.put({:sidebar_action, key}, {slot.revision, advice_slot})
+        |> Map.put({:sidebar_action, key}, {slot.revision, advice_slot, open_incarnation})
 
       _other, acc ->
         acc
     end)
   end
 
-  # A change made by the admitted result itself does not supersede that result.
-  # Any other change to its slot invalidates the guard, even if later undone.
+  # A sidebar callback may update its own content, but ending its open lifetime
+  # revokes the result even when the callback made the change itself.
   @spec invalidate_panel_result(state(), map(), :panel_result | nil) :: state()
-  defp invalidate_panel_result(%{panel_result: {_, _, key}} = state, slots, nil) do
+  defp invalidate_panel_result(
+         %{panel_result: {_, _, {key, {:sidebar_open, _}} = binding}} = state,
+         slots,
+         _mode
+       ) do
+    case admit_result_slot(Map.get(slots, key), binding) do
+      :ok -> state
+      {:error, :stale_contribution} -> %{state | panel_result: nil}
+    end
+  end
+
+  # Other contribution results keep their exact-revision rules.
+  defp invalidate_panel_result(%{panel_result: {_, _, {key, _}}} = state, slots, nil) do
     if get_in(state.slots, [key, :revision]) == get_in(slots, [key, :revision]),
       do: state,
       else: %{state | panel_result: nil}

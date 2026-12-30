@@ -623,15 +623,16 @@ defmodule MingaEditor.Extension.Sidebar do
       do: invoke_core(entry, state, action, context, origin)
 
   def invoke_bound(
-        %{origin: origin, key: key, revision: revision, value: entry},
+        %{origin: origin, value: entry} = slot,
         state,
         action,
         context
       ) do
     {module, function, extra} = mfa(entry.action_handler)
     context = Map.put(context, :sidebar_id, entry.id)
+    binding = Publication.sidebar_callback_binding(slot)
 
-    InvocationContext.with_panel({origin, {key, revision}}, {:action, nil}, fn ->
+    InvocationContext.with_panel({origin, binding}, {:action, nil}, fn ->
       result =
         with_editor_selection(state, fn ->
           CallbackInvoker.invoke_in_activation(

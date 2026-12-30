@@ -159,9 +159,12 @@ defmodule MingaEditor.Extension.AsyncJob do
       nil ->
         {:ok, job}
 
-      {_, {%{source: ^source, activation: ^activation, admission: ^admission}, _} = panel}
-      when job.panel in [nil, panel] ->
-        {:ok, %{job | panel: panel}}
+      {_, {%{source: ^source, activation: ^activation, admission: ^admission} = origin, binding}} ->
+        panel = {origin, Publication.job_binding(binding)}
+
+        if job.panel in [nil, panel],
+          do: {:ok, %{job | panel: panel}},
+          else: {:error, :stale_activation}
 
       _ ->
         {:error, :stale_activation}

@@ -34,6 +34,19 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     end
 
     @impl true
+    def on_start(state, encoded_observer) do
+      :ok =
+        Sidebar.publish_snapshot({:extension, :sidebar_publication_test}, "release_checks", %{
+          status: :loading,
+          selected_id: "A",
+          rows: [%{id: "A", text: "Refreshing"}]
+        })
+
+      send(:erlang.binary_to_term(encoded_observer), :sidebar_loading_published)
+      state
+    end
+
+    @impl true
     def on_result(state, _outcome, encoded_observer) do
       observer = :erlang.binary_to_term(encoded_observer)
       send(observer, :sidebar_worker_applied)
@@ -45,6 +58,13 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
       )
 
       :ok = Sidebar.focus({:extension, :sidebar_publication_test}, "release_checks")
+
+      :ok =
+        Sidebar.publish_snapshot({:extension, :sidebar_publication_test}, "release_checks", %{
+          selected_id: "A",
+          rows: [%{id: "A", text: "Refreshed"}]
+        })
+
       state
     end
   end
@@ -66,73 +86,112 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
   @doc "Proposes a sidebar job that waits for the test to let it finish."
   @spec start_work(MingaEditor.State.t(), String.t(), map(), pid()) ::
           {:schedule, MingaEditor.State.t(), AsyncJob.t()}
+  def start_work(state, "activate", context, observer) do
+    :ok = Sidebar.focus(@source, @id)
+    start_work(state, "background", context, observer)
+  end
+
   def start_work(state, "background", _context, observer) do
     {:ok, job} = AsyncJob.propose(state, Worker, :erlang.term_to_binary(observer), scope: :none)
     {:schedule, state, job}
   end
 
-  test "a completed job from the closed offer cannot reopen the sidebar" do
-    ctx = start_editor("document")
-    host = editor_state(ctx).extension_surfaces.panel_publication
-    origin = activate(host, start_lease())
+  for end_lifetime <- [:close, :close_reopen, :withdraw, :reregister, :replace_provider] do
+    test "an outstanding sidebar job is stale after #{end_lifetime}" do
+      ctx = start_editor("document")
+      host = editor_state(ctx).extension_surfaces.panel_publication
+      origin = activate(host, start_lease())
+      register_worker_sidebar(origin, "Review")
 
-    in_context(origin, fn ->
-      assert :ok =
-               Sidebar.register(@source, %{
-                 id: @id,
-                 display_name: "Release checks",
-                 visible?: true,
-                 action_handler: {__MODULE__, :start_work, [self()]},
-                 snapshot: %{
-                   selected_id: "A",
-                   rows: [%{id: "A", text: "Review"}],
-                   controls: [%{action_id: "background", label: "Refresh"}]
-                 }
-               })
-    end)
+      state = await_sidebar(ctx, "A")
+      {entry, _} = View.frame(state)
+      send_gui_action_sync(ctx, {:surface_action, 7, entry.offer, "background", 0})
+      assert_receive {:sidebar_worker_started, worker}
+      assert_receive :sidebar_loading_published
+      loading = await_sidebar(ctx, "A", :loading)
+      {loading_entry, _} = View.frame(loading)
+      assert loading_entry.snapshot.status == :loading
+      refute loading_entry.offer == entry.offer
 
-    state = await_sidebar(ctx, "A")
-    {entry, _} = View.frame(state)
-    send_gui_action_sync(ctx, {:surface_action, 7, entry.offer, "background", 0})
-    assert_receive {:sidebar_worker_started, worker}
+      end_sidebar_lifetime(unquote(end_lifetime), ctx, origin, loading_entry.offer)
 
-    send_gui_action_sync(ctx, {:surface_action, 7, entry.offer, "close", 0})
-    ref = Process.monitor(worker)
-    send(worker, :finish)
-    assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+      ref = Process.monitor(worker)
+      send(worker, :finish)
+      assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+      state = wait_until(ctx, &(not EffectScheduler.active_source?(&1.effect_scheduler, @source)))
+      refute_received :sidebar_worker_applied
 
-    state = wait_until(ctx, &(not EffectScheduler.active_source?(&1.effect_scheduler, @source)))
-    assert %{visible?: false} = Sidebar.get(host, @id)
-    assert Sidebar.active_left(state) == nil
-    refute_received :sidebar_worker_applied
+      assert_sidebar_lifetime_ended(unquote(end_lifetime), state, host)
+    end
   end
 
-  test "a sidebar result can query its current keyboard focus" do
+  test "native refresh delivers the result after publishing its own loading snapshot" do
     ctx = start_editor("document")
     host = editor_state(ctx).extension_surfaces.panel_publication
     origin = activate(host, start_lease())
-
-    in_context(origin, fn ->
-      assert :ok =
-               Sidebar.register(@source, %{
-                 id: @id,
-                 display_name: "Release checks",
-                 visible?: true,
-                 action_handler: {__MODULE__, :start_work, [self()]},
-                 snapshot: %{
-                   selected_id: "A",
-                   rows: [%{id: "A", text: "Review"}],
-                   controls: [%{action_id: "background", label: "Refresh"}]
-                 }
-               })
-    end)
+    register_worker_sidebar(origin, "Review")
 
     state = await_sidebar(ctx, "A")
     {entry, _} = View.frame(state)
     send_gui_action_sync(ctx, {:surface_action, 7, entry.offer, "background", 0})
+
     assert_receive {:sidebar_worker_started, worker}
+    assert_receive :sidebar_loading_published
+    assert %{snapshot: %{status: :loading}} = Sidebar.get(host, @id)
+
     send(worker, :finish)
     assert_receive {:sidebar_worker_focus, {:ok, %{focused?: true}}}
+    refreshed = await_sidebar(ctx, "A")
+
+    assert %{snapshot: %{status: :ready, rows: [%{text: "Refreshed"}]}} =
+             Sidebar.get(refreshed, @id)
+  end
+
+  test "a picker action can open a hidden sidebar and schedule its first refresh" do
+    ctx = start_editor("document")
+    host = editor_state(ctx).extension_surfaces.panel_publication
+    origin = activate(host, start_lease())
+    register_worker_sidebar(origin, "Review", false)
+
+    Call.replace_state(ctx.editor, fn state ->
+      {:ok, opened} = Sidebar.select(state, @source, @id)
+      opened
+    end)
+
+    assert_receive {:sidebar_worker_started, worker}
+    assert_receive :sidebar_loading_published
+    send(worker, :finish)
+    assert_receive {:sidebar_worker_focus, {:ok, %{visible?: true, focused?: true}}}
+  end
+
+  test "reopening during a result callback rejects its next write and returned state" do
+    {host, origin} = start_publication()
+    assert :ok = Publication.attach(host, self())
+    register_worker_sidebar(origin, "Review")
+    slot = Publication.sidebar(host, @id)
+    binding = slot |> Publication.sidebar_callback_binding() |> Publication.job_binding()
+
+    assert {:error, :stale_contribution} =
+             InvocationContext.with_panel({origin, binding}, :result, fn ->
+               Publication.with_panel_result(origin, binding, fn ->
+                 Task.async(fn ->
+                   in_context(origin, fn ->
+                     assert :ok = Sidebar.set_visible(@source, @id, false)
+                     assert :ok = Sidebar.focus(@source, @id)
+                   end)
+                 end)
+                 |> Task.await()
+
+                 assert {:error, :stale_contribution} =
+                          in_context(origin, fn ->
+                            Sidebar.publish_snapshot(@source, @id, %{rows: [%{text: "Stale"}]})
+                          end)
+
+                 :stale_editor_return
+               end)
+             end)
+
+    assert %{visible?: true, snapshot: %{rows: [%{text: "Review"}]}} = Sidebar.get(host, @id)
   end
 
   test "an ordinary registered command sees the selected sidebar in the Editor" do
@@ -508,6 +567,7 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
           %{rows: [%{text: <<0xFF>>}]},
           %{rows: [%{indent: 256}]},
           %{rows: [%{git_status: :unknown}]},
+          %{rows: [%{git_status: "unknown"}]},
           %{rows: [%{actions: [:not_a_control]}]},
           %{controls: [%{__struct__: Minga.RenderModel.UI.StructuredList.Control}]},
           %{rows: [%{actions: [%{kind: :unknown}]}]},
@@ -542,6 +602,26 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     assert Enum.count_until(controls, 256) == 255
     assert Enum.count_until(rows, 4097) == 4096
     assert %{id: 4096} = Enum.at(rows, 4095)
+  end
+
+  test "publishes both legacy conflict spellings as conflicted rows" do
+    {host, origin} = start_publication()
+    publish(origin, ["A"])
+
+    rows = [
+      %{id: "legacy_atom", git_status: :conflict},
+      %{id: "legacy_string", git_status: "conflict"}
+    ]
+
+    in_context(origin, fn ->
+      assert :ok = Sidebar.publish_snapshot(@source, @id, %{rows: rows})
+    end)
+
+    {entry, _} = host |> fixture() |> View.frame()
+    assert [%{git_status: :conflicted}, %{git_status: :conflicted}] = entry.snapshot.rows
+
+    assert %{rows: [%{glyph: :git_conflicted}, %{glyph: :git_conflicted}]} =
+             StructuredListBuilder.build_extension_sidebar(entry)
   end
 
   test "enforces inclusive wire and snapshot limits before publication" do
@@ -643,6 +723,59 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     assert_received {:sidebar_action, "visit", %{item_id: "Sibling"}}
   end
 
+  defp end_sidebar_lifetime(:close, ctx, _origin, offer),
+    do: send_gui_action_sync(ctx, {:surface_action, 7, offer, "close", 0})
+
+  defp end_sidebar_lifetime(:close_reopen, ctx, origin, offer) do
+    end_sidebar_lifetime(:close, ctx, origin, offer)
+    assert %{visible?: false} = Sidebar.get(origin.host, @id)
+    in_context(origin, fn -> assert :ok = Sidebar.focus(@source, @id) end)
+  end
+
+  defp end_sidebar_lifetime(:withdraw, _ctx, origin, _offer) do
+    in_context(origin, fn -> assert :ok = Sidebar.unregister(@source, @id) end)
+    register_worker_sidebar(origin, "Replacement")
+  end
+
+  defp end_sidebar_lifetime(:reregister, _ctx, origin, _offer),
+    do: register_worker_sidebar(origin, "Replacement")
+
+  defp end_sidebar_lifetime(:replace_provider, _ctx, origin, _offer),
+    do: assert(:ok = Sidebar.replace(origin.host, "sessions", @id))
+
+  defp assert_sidebar_lifetime_ended(:close, state, host) do
+    assert %{visible?: false} = Sidebar.get(host, @id)
+    assert Sidebar.active_left(state) == nil
+  end
+
+  defp assert_sidebar_lifetime_ended(lifetime, _state, host)
+       when lifetime in [:close_reopen, :replace_provider] do
+    assert %{visible?: true, snapshot: %{status: :loading}} = Sidebar.get(host, @id)
+  end
+
+  defp assert_sidebar_lifetime_ended(_lifetime, _state, host) do
+    assert %{snapshot: %{rows: [%{text: "Replacement"}]}} = Sidebar.get(host, @id)
+  end
+
+  defp register_worker_sidebar(origin, text, visible? \\ true) do
+    observer = self()
+
+    in_context(origin, fn ->
+      assert :ok =
+               Sidebar.register(@source, %{
+                 id: @id,
+                 display_name: "Release checks",
+                 visible?: visible?,
+                 action_handler: {__MODULE__, :start_work, [observer]},
+                 snapshot: %{
+                   selected_id: "A",
+                   rows: [%{id: "A", text: text}],
+                   controls: [%{action_id: "background", label: "Refresh"}]
+                 }
+               })
+    end)
+  end
+
   defp fixture(host), do: TestHelpers.base_state(panel_publication: host) |> View.capture()
 
   defp focus_sidebar(ctx, _origin, offer, :native_pointer) do
@@ -665,11 +798,11 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     PanelOffers.frame_applied(state, PanelOffers.frame_binding(state, target))
   end
 
-  defp await_sidebar(ctx, selected_id) do
+  defp await_sidebar(ctx, selected_id, status \\ :ready) do
     wait_until(ctx, fn state ->
       case state.extension_surfaces do
         %{displayed_sidebar_offer: %{slot: %{value: %Entry{snapshot: snapshot}}}} ->
-          snapshot.selected_id == selected_id
+          snapshot.selected_id == selected_id and snapshot.status == status
 
         _pending ->
           false
