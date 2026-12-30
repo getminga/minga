@@ -337,7 +337,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
               assert model.help_text =~
                        "not a list of your installed extensions or a live package catalogue"
 
-              assert model.help_text =~ "extension :minga_git_extended, git:"
+              assert model.help_text =~
+                       ~s(extension :minga_git_extended, hex: "minga_git_extended")
+
               assert model.help_text =~ "## Loading extensions"
               model |> assert_mode(:normal) |> assert_focus(:editor)
             end
