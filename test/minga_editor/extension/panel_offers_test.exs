@@ -130,6 +130,119 @@ defmodule MingaEditor.Extension.PanelOffersTest do
     assert_received {:panel_called, :release, "status"}
   end
 
+  test "a committed footer distinguishes plain, Unicode and empty input across two offers" do
+    {ctx, _host, origin} =
+      start_panel_editor("Native actions", capabilities: StoryboardRender.capabilities(:macos))
+
+    publish_pair(origin, self())
+    decomposed = "e\u0301\0"
+    metadata = %{notify: self(), private: :callback_data}
+
+    actions = [
+      %{id: "plain", label: "Refresh", payload: metadata},
+      %{
+        id: "refresh",
+        label: "Refresh",
+        payload: metadata,
+        native_input: {:payload, 7, 9, decomposed}
+      },
+      %{id: "empty", label: "Refresh", payload: metadata, native_input: {:payload, 0, 6, ""}},
+      %{id: "disabled", label: "Refresh", enabled?: false, native_input: {:payload, 0, 6, ""}}
+    ]
+
+    options = %{
+      title: "Declared input",
+      actions: actions,
+      action_handler: {__MODULE__, :report_input}
+    }
+
+    :ok = in_context(origin, fn -> Panel.set(@name, "status", options) end)
+
+    state =
+      wait_until(ctx, fn state ->
+        Enum.any?(cards(state), fn card ->
+          card.title == "Declared input" and
+            Map.has_key?(state.extension_surfaces.displayed_panel_offers, card.offer)
+        end)
+      end)
+
+    [build, release] = cards(state)
+
+    assert Enum.map(build.actions, &{&1.action_id, &1.native_input}) == [
+             {"plain", :simple},
+             {"refresh", {:payload, 7, 9, decomposed}},
+             {"empty", {:payload, 0, 6, ""}},
+             {"", :simple}
+           ]
+
+    suffix =
+      <<2, 1, 7::64, 9::64, byte_size(decomposed)::16, decomposed::binary, 2, 0::64, 6::64,
+        0::16>>
+
+    bytes = PopoverCardEncoder.encode_command(build)
+    assert binary_part(bytes, byte_size(bytes) - byte_size(suffix), byte_size(suffix)) == suffix
+
+    for event <- [
+          {:surface_action, 131, build.offer, "refresh", 0},
+          payload_click(build, "refresh", 7, 9, "é\0"),
+          payload_click(build, "refresh", 8, 9, decomposed),
+          payload_click(build, "refresh", 7, 8, decomposed),
+          payload_click(build, "plain", 0, 0, ""),
+          payload_click(build, "disabled", 0, 6, ""),
+          payload_click(release, "refresh", 7, 9, decomposed)
+        ] do
+      send_gui_action_sync(ctx, event)
+    end
+
+    refute_received {:native_panel_called, _, _, _, _}
+    refute_received {:panel_called, _, _}
+
+    send_gui_action_sync(ctx, {:surface_action, 131, build.offer, "plain", 0})
+    assert_received {:native_panel_called, "plain", 0, :simple, :callback_data}
+
+    held = payload_click(build, "refresh", 7, 9, decomposed)
+    send_gui_action_sync(ctx, held)
+
+    assert_received {:native_panel_called, "refresh", 7, {:payload, 7, 9, ^decomposed},
+                     :callback_data}
+
+    send_gui_action_sync(ctx, payload_click(build, "empty", 0, 6, ""))
+    assert_received {:native_panel_called, "empty", 0, {:payload, 0, 6, ""}, :callback_data}
+    send_gui_action_sync(ctx, click(release))
+    assert_received {:panel_called, :release, "status"}
+
+    reordered =
+      actions
+      |> Enum.reverse()
+      |> Enum.map(fn
+        %{id: "refresh"} = action -> %{action | native_input: {:payload, 7, 9, "new"}}
+        action -> action
+      end)
+
+    :ok =
+      in_context(origin, fn -> Panel.set(@name, "status", %{options | actions: reordered}) end)
+
+    state =
+      wait_until(ctx, fn state ->
+        case cards(state) do
+          [%{offer: offer}, _] when offer != build.offer ->
+            Map.has_key?(state.extension_surfaces.displayed_panel_offers, offer)
+
+          _ ->
+            false
+        end
+      end)
+
+    [replacement, ^release] = cards(state)
+    assert replacement.card_id == build.card_id
+    send_gui_action_sync(ctx, held)
+    send_gui_action_sync(ctx, payload_click(replacement, "refresh", 7, 9, decomposed))
+    refute_received {:native_panel_called, _, _, _, _}
+    send_gui_action_sync(ctx, payload_click(replacement, "refresh", 7, 9, "new"))
+    assert_received {:native_panel_called, "refresh", 7, {:payload, 7, 9, "new"}, :callback_data}
+    refute_received {:native_panel_called, _, _, _, _}
+  end
+
   for branch <- [:handler, :command] do
     @tag branch: branch
     test "an in-flight #{branch} click cannot run after host loss during admission", %{
@@ -742,6 +855,13 @@ defmodule MingaEditor.Extension.PanelOffersTest do
     state
   end
 
+  @doc "Reports the declared input independently of private callback metadata."
+  @spec report_input(MingaEditor.State.t(), String.t(), map()) :: MingaEditor.State.t()
+  def report_input(state, id, %{row_id: row, payload: %{notify: pid, private: private}} = context) do
+    send(pid, {:native_panel_called, id, row, Map.get(context, :native_input, :simple), private})
+    state
+  end
+
   defp start_command_registry do
     name = :"panel_commands_#{System.unique_integer([:positive])}"
     start_supervised!({CommandsRegistry, name: name})
@@ -902,4 +1022,15 @@ defmodule MingaEditor.Extension.PanelOffersTest do
       |> Enum.filter(&(&1.surface_id == :extension_panel))
 
   defp click(card), do: {:surface_action, 131, card.offer, hd(card.actions).action_id, 0}
+
+  defp payload_click(card, id, row, aux, bytes) do
+    assert {:ok, event} =
+             GUI.decode_gui_action(
+               0x8A,
+               <<131, card.offer::64, byte_size(id), id::binary, row::64, aux::64,
+                 byte_size(bytes)::16, bytes::binary>>
+             )
+
+    event
+  end
 end

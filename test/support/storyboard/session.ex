@@ -3631,8 +3631,18 @@ defmodule Minga.Test.Storyboard.Session do
         end)
       end)
 
-    %{offer: offer} = Enum.find(semantic_ui(state).popover_cards, &(&1.title == title))
-    click(session, {:gui_action, {:surface_action, 131, offer, id, 0}})
+    %{offer: offer, actions: actions} =
+      Enum.find(semantic_ui(state).popover_cards, &(&1.title == title))
+
+    %{native_input: input} = Enum.find(actions, &(&1.action_id == id))
+
+    event =
+      case input do
+        :simple -> {:surface_action, 131, offer, id, 0}
+        {:payload, row, aux, bytes} -> {:surface_action_payload, 131, offer, id, row, aux, bytes}
+      end
+
+    click(session, {:gui_action, event})
   end
 
   def click(%__MODULE__{} = session, :talk_review) do

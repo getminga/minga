@@ -1421,6 +1421,11 @@ typedef struct MingaPopoverAction {
     MingaBytes key;
     MingaBytes accessibility_label;
     uint8_t tone;
+    /** A declaration can carry zero payload bytes. */
+    bool has_payload;
+    uint64_t payload_row_id;
+    uint64_t payload_aux_id;
+    MingaBytes payload;
 } MingaPopoverAction;
 
 /** One content block inside a popover card body. */

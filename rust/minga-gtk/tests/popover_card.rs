@@ -13,7 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
-use minga_gtk::surface::panels::Panel;
+use minga_gtk::surface::panels::{self, Panel};
 use minga_gtk::surface::popover_card::AnchorMetrics;
 use minga_gtk::surface::popups::Popup;
 use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
@@ -23,10 +23,12 @@ use minga_reference::build::{theme, theme_slots};
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
-    PopoverTone,
+    FrameRejectionDisposition, FrameRejectionReason, PopoverBlockKind, PopoverCardSurface,
+    PopoverExtentKind, PopoverPlacement, PopoverSize, PopoverTone,
 };
-use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverBlock, PopoverSpan};
+use minga_wire::generated::messages::{
+    GuiPopoverCard, PopoverAction, PopoverBlock, PopoverPayloadAction, PopoverSpan,
+};
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{GuiAction, Outbound};
 
@@ -39,6 +41,7 @@ fn main() {
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         verify_popover_cards();
+        verify_extension_panel_payload_actions();
         return;
     }
     let server = xserver::XServer::start();
@@ -800,6 +803,319 @@ fn theme_command_for_roles(roles: &RoleColors) -> Command {
         }
     }
     Command::GuiTheme(GuiTheme { slots })
+}
+
+fn verify_extension_panel_payload_actions() {
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = IntentSink::new({
+        let actions = Rc::clone(&actions);
+        move |message| {
+            if let Outbound::GuiAction(action) = message {
+                actions.borrow_mut().push(action.clone());
+            }
+            true
+        }
+    });
+    let ext = Rc::new(Panel::new(SurfaceKind::Extension, sink));
+    let editor = gtk::Box::builder()
+        .focusable(true)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&editor));
+    ext.mount_on_overlay(&overlay);
+    let window = gtk::Window::builder()
+        .title("Popover payload test")
+        .default_width(900)
+        .default_height(600)
+        .child(&overlay)
+        .build();
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let ext = Rc::clone(&ext);
+        let editor = editor.clone();
+        move |_, keyval, _, state| {
+            panels::route_panel_key_press_with_extras(
+                [None, None, Some(&ext)],
+                &[],
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                state,
+                true,
+            )
+            .unwrap_or(glib::Propagation::Stop)
+        }
+    });
+    window.add_controller(keys);
+
+    let surface = PopoverCardSurface::ExtensionPanel;
+    let unicode = "e\u{301}\0世界".as_bytes();
+    let replaced = "別の内容".as_bytes();
+    let footer = |action_id: &[u8]| PopoverAction {
+        action_id: action_id.to_vec(),
+        label: b"Run".to_vec(),
+        accessibility_label: b"Run operation".to_vec(),
+        ..Default::default()
+    };
+    let card = |offer, replacement| {
+        let (unicode_index, empty_index, plain_index, payload) = if replacement {
+            (2, 0, 1, replaced)
+        } else {
+            (1, 2, 0, unicode)
+        };
+        let mut controls = vec![footer(b""); 4];
+        controls[plain_index] = footer(b"refresh");
+        controls[unicode_index] = footer(b"apply");
+        controls[empty_index] = footer(b"clear");
+        GuiPopoverCard {
+            surface_id: surface,
+            card_id: 1,
+            offer,
+            placement: PopoverPlacement::DockBottom,
+            title: b"Build panel".to_vec(),
+            flags: 0x80,
+            actions: controls,
+            payload_actions: vec![
+                PopoverPayloadAction {
+                    action_index: u8::try_from(unicode_index).unwrap(),
+                    row_id: 42,
+                    aux_id: 7,
+                    payload: payload.to_vec(),
+                },
+                PopoverPayloadAction {
+                    action_index: u8::try_from(empty_index).unwrap(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    };
+    let other = GuiPopoverCard {
+        surface_id: surface,
+        card_id: 2,
+        offer: 20,
+        placement: PopoverPlacement::DockRight,
+        title: b"Release panel".to_vec(),
+        actions: vec![footer(b"apply")],
+        ..Default::default()
+    };
+    let mut model = Model::default();
+    let mut chrome = Chrome::default();
+    let mut present = |seq, base, commands| {
+        let frame = ReferenceFrame::committed(1, seq, base, commands);
+        let minga_reference::FrameEnd::Commit(end) = frame.end() else {
+            unreachable!("committed frame")
+        };
+        let (status, staged) = model.apply_staged(
+            &Frame {
+                begin: frame.begin(),
+                commands: frame.commands(),
+                end: FrameEnd::Commit(end),
+            },
+            |next, frame| chrome.stage(next, frame),
+        );
+        if let Some(staged) = staged {
+            chrome = staged.chrome;
+            ext.present(Presented {
+                committed: model.committed(),
+                chrome: &chrome,
+            });
+        }
+        status.expect("frame status")
+    };
+    assert!(matches!(
+        present(
+            1,
+            0,
+            vec![
+                theme(1),
+                Command::GuiPopoverCard(card(10, false)),
+                Command::GuiPopoverCard(other.clone())
+            ]
+        ),
+        Status::Applied(_)
+    ));
+    window.present();
+    paint(&window);
+
+    let buttons = panel_footer_buttons(&overlay, "Build panel");
+    let [plain, apply, clear, disabled] = buttons.as_slice() else {
+        panic!("expected four extension controls");
+    };
+    assert!(editor.grab_focus());
+    assert_eq!(apply.accessible_role(), gtk::AccessibleRole::Button);
+    assert!(!disabled.is_sensitive());
+    let surface_id = surface.to_wire();
+    let simple_action = |offer, action_id: &[u8]| GuiAction::SurfaceAction {
+        surface_id,
+        offer,
+        action_id: action_id.to_vec(),
+        row_id: 0,
+    };
+    let payload_action =
+        |offer, action_id: &[u8], row_id, aux_id, payload: &[u8]| GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id: action_id.to_vec(),
+            row_id,
+            aux_id,
+            payload: payload.to_vec(),
+        };
+
+    click_native_button(&window, plain);
+    paint(&window);
+    assert_eq!(actions.take(), [simple_action(10, b"refresh")]);
+    assert!(editor.has_focus());
+    click_native_button(&window, disabled);
+    paint(&window);
+    assert!(actions.borrow().is_empty());
+
+    let native_window = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .unwrap();
+    xdotool(&["windowfocus", &native_window.xid().to_string(), "key", "F6"]);
+    paint(&window);
+    assert!(plain.has_focus(), "F6 reaches the enabled extension footer");
+    xdotool(&["key", "Tab"]);
+    paint(&window);
+    assert!(apply.has_focus());
+    xdotool(&["key", "space"]);
+    wait_for_action(&actions);
+    assert_eq!(
+        actions.take(),
+        [payload_action(10, b"apply", 42, 7, unicode)]
+    );
+    xdotool(&["key", "Tab"]);
+    paint(&window);
+    assert!(clear.has_focus());
+    xdotool(&["key", "Return"]);
+    wait_for_action(&actions);
+    assert_eq!(actions.take(), [payload_action(10, b"clear", 0, 0, b"")]);
+    xdotool(&["key", "Escape"]);
+    paint(&window);
+    assert!(editor.has_focus());
+
+    // The native activation signal uses the same captured input as a pointer click or key.
+    assert!(apply.activate());
+    wait_for_action(&actions);
+    assert_eq!(
+        actions.take(),
+        [payload_action(10, b"apply", 42, 7, unicode)]
+    );
+
+    assert!(matches!(
+        present(2, 1, vec![Command::GuiPopoverCard(card(11, true))]),
+        Status::Applied(_)
+    ));
+    paint(&window);
+    let new_buttons = panel_footer_buttons(&overlay, "Build panel");
+    let release = panel_footer_buttons(&overlay, "Release panel");
+    assert!(apply.root().is_none());
+    apply.emit_clicked();
+    click_native_button(&window, &new_buttons[2]);
+    paint(&window);
+    click_native_button(&window, &release[0]);
+    paint(&window);
+    assert_eq!(
+        actions.take(),
+        [
+            payload_action(10, b"apply", 42, 7, unicode),
+            payload_action(11, b"apply", 42, 7, replaced),
+            simple_action(20, b"apply"),
+        ]
+    );
+
+    let alias = GuiPopoverCard {
+        card_id: 3,
+        title: b"Rejected panel".to_vec(),
+        ..other
+    };
+    let status = present(
+        3,
+        2,
+        vec![
+            Command::GuiPopoverCard(card(12, false)),
+            Command::GuiPopoverCard(alias),
+        ],
+    );
+    assert!(matches!(status, Status::Rejected(ref rejected)
+        if rejected.reason == FrameRejectionReason::DecodeFailure.to_wire()
+        && rejected.disposition == FrameRejectionDisposition::RetryableRecovery.to_wire()));
+    assert!(find_card_with_title(overlay.upcast_ref(), "Rejected panel").is_none());
+    assert_eq!(panel_footer_buttons(&overlay, "Build panel"), new_buttons);
+    click_native_button(&window, &new_buttons[2]);
+    paint(&window);
+    assert_eq!(
+        actions.take(),
+        [payload_action(11, b"apply", 42, 7, replaced)]
+    );
+    window.close();
+}
+
+fn panel_footer_buttons(overlay: &gtk::Overlay, title: &str) -> Vec<gtk::Button> {
+    let card = find_card_with_title(overlay.upcast_ref(), title).expect("mounted extension card");
+    let footer =
+        find_widget(&card, &|w| w.has_css_class("minga-popover-footer")).expect("extension footer");
+    let mut buttons = Vec::new();
+    let mut child = footer.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        buttons.push(widget.downcast().expect("footer button"));
+    }
+    buttons
+}
+
+fn click_native_button(window: &gtk::Window, button: &gtk::Button) {
+    let surface = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .unwrap();
+    let bounds = button
+        .compute_bounds(window)
+        .expect("mounted button bounds");
+    let scale = surface.scale_factor() as f32;
+    let x = ((bounds.x() + bounds.width() / 2.0) * scale) as i32;
+    let y = ((bounds.y() + bounds.height() / 2.0) * scale) as i32;
+    xdotool(&[
+        "mousemove",
+        "--window",
+        &surface.xid().to_string(),
+        &x.to_string(),
+        &y.to_string(),
+        "click",
+        "1",
+    ]);
+}
+
+fn xdotool(args: &[&str]) {
+    let output = ProcessCommand::new("xdotool")
+        .args(args)
+        .output()
+        .expect("xdotool must be installed for native activation tests");
+    assert!(
+        output.status.success(),
+        "xdotool {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn wait_for_action(actions: &RefCell<Vec<GuiAction>>) {
+    let timed_out = Rc::new(Cell::new(false));
+    let timeout = glib::timeout_add_local_once(Duration::from_secs(3), {
+        let timed_out = Rc::clone(&timed_out);
+        move || timed_out.set(true)
+    });
+    let context = glib::MainContext::default();
+    while actions.borrow().is_empty() && !timed_out.get() {
+        context.iteration(true);
+    }
+    assert!(!timed_out.get(), "native activation did not send an action");
+    timeout.remove();
 }
 
 fn ext_has_visible(ext: &Panel) -> bool {

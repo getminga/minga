@@ -13,7 +13,9 @@ use minga_wire::generated::enums::{
     PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
     PopoverTone,
 };
-use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverBlock};
+use minga_wire::generated::messages::{
+    GuiPopoverCard, PopoverAction, PopoverBlock, PopoverPayloadAction,
+};
 use minga_wire::outbound::GuiAction;
 
 use crate::style::RoleColors;
@@ -751,13 +753,12 @@ fn build_card_parts(
             .halign(gtk::Align::End)
             .build();
         footer.add_css_class("minga-popover-footer");
-        for action in &card.actions {
-            footer.append(&build_action_button(
-                action,
-                card.surface_id.to_wire(),
-                card.offer,
-                sink,
-            ));
+        for (index, action) in card.actions.iter().enumerate() {
+            let declaration = card
+                .payload_actions
+                .iter()
+                .find(|entry| usize::from(entry.action_index) == index);
+            footer.append(&build_action_button(action, declaration, card, sink));
         }
         container.append(&footer);
     }
@@ -866,8 +867,8 @@ fn resolved_max_height(kind: PopoverExtentKind, value: u16, available_height: i3
 
 fn build_action_button(
     action: &PopoverAction,
-    surface_id: u8,
-    offer: u64,
+    declaration: Option<&PopoverPayloadAction>,
+    card: &GuiPopoverCard,
     sink: &IntentSink,
 ) -> gtk::Button {
     let content = gtk::Box::builder()
@@ -891,7 +892,7 @@ fn build_action_button(
     let button = gtk::Button::builder()
         .child(&content)
         .focus_on_click(false)
-        .can_focus(false)
+        .can_focus(card.surface_id == PopoverCardSurface::ExtensionPanel)
         .sensitive(enabled)
         .css_classes(["minga-popover-action", tone_class(action.tone)])
         .build();
@@ -905,14 +906,27 @@ fn build_action_button(
     if enabled {
         button.set_cursor_from_name(Some("pointer"));
         let sink = sink.clone();
+        let surface_id = card.surface_id.to_wire();
+        let offer = card.offer;
         let action_id = action.action_id.clone();
-        button.connect_clicked(move |_| {
-            sink.action(GuiAction::SurfaceAction {
+        let captured = match declaration {
+            Some(entry) => GuiAction::SurfaceActionPayload {
                 surface_id,
                 offer,
-                action_id: action_id.clone(),
+                action_id,
+                row_id: entry.row_id,
+                aux_id: entry.aux_id,
+                payload: entry.payload.clone(),
+            },
+            None => GuiAction::SurfaceAction {
+                surface_id,
+                offer,
+                action_id,
                 row_id: 0,
-            });
+            },
+        };
+        button.connect_clicked(move |_| {
+            sink.action(captured.clone());
         });
     }
     button

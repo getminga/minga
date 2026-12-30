@@ -52,6 +52,8 @@ struct PopoverPointerShield: NSViewRepresentable {
 public struct PopoverCardView: View {
     public enum Action: Equatable, Sendable {
         case trigger(surface: Wire.PopoverCardSurface, offer: UInt64, actionID: String, rowID: UInt64)
+        /// Activates a footer control with the input it captured from its committed card.
+        case triggerPayload(surface: Wire.PopoverCardSurface, offer: UInt64, actionID: String, payload: Wire.PopoverAction.Payload)
     }
 
     public init(
@@ -374,16 +376,23 @@ public struct PopoverCardView: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Spacer(minLength: 0)
             ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
+                let intent: Action = if let payload = action.payload {
+                    .triggerPayload(surface: card.surface, offer: card.offer, actionID: action.actionID, payload: payload)
+                } else {
+                    .trigger(surface: card.surface, offer: card.offer, actionID: action.actionID, rowID: 0)
+                }
                 PopoverFooterAction(
                     action: action,
                     surface: card.surface,
                     theme: theme,
                     onTrigger: {
                         guard !action.actionID.isEmpty else { return }
-                        sendAction?(.trigger(surface: card.surface, offer: card.offer, actionID: action.actionID, rowID: 0))
+                        sendAction?(intent)
                     }
                 )
             }
+            // A new panel offer replaces its controls even if the footer positions and labels match.
+            .id(card.surface == .extensionPanel ? card.offer : 0)
         }
         .padding(.horizontal, Spacing.lg)
         .padding(.top, Spacing.sm)

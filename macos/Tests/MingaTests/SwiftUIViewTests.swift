@@ -17,6 +17,7 @@ import AppKit
 import UniformTypeIdentifiers
 import ViewInspector
 import MingaProtocol
+import MingaRustCore
 
 // MARK: - CompletionOverlay
 
@@ -291,6 +292,97 @@ struct SemanticPopupViewTests {
         try buttons[0].tap()
         #expect(throws: (any Error).self) { try buttons[1].tap() }
         #expect(actions == [.trigger(surface: .extensionPanel, offer: 84, actionID: "refresh", rowID: 0)])
+    }
+
+    @Test("Committed panel buttons send the exact plain, Unicode and empty input they captured")
+    @MainActor func panelFooterCapturesDeclaredInput() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let unicodeID = "\u{FEFF}details"
+        let unicode = Data("\u{FEFF}Cafe\u{301}\u{0} 🧪".utf8)
+        let unicodeRow: UInt64 = 0x1020_3040_5060_7080
+        let unicodeAux: UInt64 = 0xFEDC_BA98_7654_3210
+        let plain = Wire.PopoverAction(actionID: "run", label: "Run", accessibilityLabel: "Run")
+        let details = Wire.PopoverAction(
+            actionID: unicodeID, label: "Run", accessibilityLabel: "Run",
+            payload: .init(rowID: unicodeRow, auxID: unicodeAux, bytes: unicode)
+        )
+        let empty = Wire.PopoverAction(
+            actionID: "empty", label: "Run", accessibilityLabel: "Run",
+            payload: .init(rowID: 7, auxID: 8, bytes: Data())
+        )
+        let disabled = Wire.PopoverAction(actionID: "", label: "Run", accessibilityLabel: "Run")
+        let card = Wire.PopoverCard(surface: .extensionPanel, cardID: 71, offer: 84, actions: [plain, details, empty, disabled])
+        let sibling = Wire.PopoverCard(surface: .extensionPanel, cardID: 72, offer: 85, actions: [plain])
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.popoverCard(card) + CoreFrameHarness.popoverCard(sibling)
+        )
+
+        var packets: [Data] = []
+        func view(_ card: Wire.PopoverCard) -> some View {
+            PopoverCardView(card: card, sendAction: { action in
+                let outbound = FrontendActionComposition.outbound(action)
+                guard let packet = MingaOutboundEncoder.encode(outbound.wireMessage) else {
+                    Issue.record("The native encoder refused the committed button input")
+                    return
+                }
+                packets.append(packet)
+            })
+            .environment(\.themeColors, ThemeColors())
+        }
+
+        let committed = try #require(gui.extensionPanelsState.cards.first)
+        let buttons = try view(committed).inspect().findAll(ViewType.Button.self)
+        try #require(buttons.count == 4)
+        #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Run", "Run", "Run", "Run"])
+        #expect(buttons.map { $0.isDisabled() } == [false, false, false, true])
+        for button in buttons.prefix(3) { try button.tap() }
+        #expect(throws: (any Error).self) { try buttons[3].tap() }
+
+        let replacementBytes = Data("updated".utf8)
+        let replacementDetails = Wire.PopoverAction(
+            actionID: unicodeID, label: "Run", accessibilityLabel: "Run",
+            payload: .init(rowID: 90, auxID: 91, bytes: replacementBytes)
+        )
+        let replacement = Wire.PopoverCard(surface: .extensionPanel, cardID: 71, offer: 86, actions: [empty, plain, replacementDetails])
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.popoverCard(replacement))
+
+        try buttons[1].tap()
+        let current = try #require(gui.extensionPanelsState.cards.first)
+        let newButtons = try view(current).inspect().findAll(ViewType.Button.self)
+        try #require(newButtons.count == 3)
+        try newButtons[2].tap()
+        let currentSibling = try #require(gui.extensionPanelsState.cards.last)
+        try view(currentSibling).inspect().find(ViewType.Button.self).tap()
+
+        let originalDetailsPacket = panelPacket(offer: 84, actionID: unicodeID, rowID: unicodeRow, auxID: unicodeAux, payload: unicode)
+        #expect(packets == [
+            panelPacket(offer: 84, actionID: "run"),
+            originalDetailsPacket,
+            panelPacket(offer: 84, actionID: "empty", rowID: 7, auxID: 8, payload: Data()),
+            originalDetailsPacket,
+            panelPacket(offer: 86, actionID: unicodeID, rowID: 90, auxID: 91, payload: replacementBytes),
+            panelPacket(offer: 85, actionID: "run"),
+        ])
+    }
+
+    @MainActor private func panelPacket(offer: UInt64, actionID: String, rowID: UInt64 = 0, auxID: UInt64 = 0, payload: Data? = nil) -> Data {
+        var body = Data([0x07, payload == nil ? 0x89 : 0x8A, 131])
+        CoreFrameHarness.appendU64(offer, to: &body)
+        body.append(UInt8(actionID.utf8.count))
+        body.append(contentsOf: actionID.utf8)
+        CoreFrameHarness.appendU64(rowID, to: &body)
+        if let payload {
+            CoreFrameHarness.appendU64(auxID, to: &body)
+            CoreFrameHarness.appendU16(UInt16(payload.count), to: &body)
+            body.append(payload)
+        }
+        var packet = Data()
+        CoreFrameHarness.appendU32(UInt32(body.count), to: &packet)
+        packet.append(body)
+        return packet
     }
 
     @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")

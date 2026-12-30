@@ -206,6 +206,7 @@ defmodule Minga.Extension.Agent do
   batch; a child restart in the same activation does not replay it over live
   data. A card action may name an editor action or use a contribution-level
   `:action_handler` as in `Minga.Extension.Panel`.
+  Panel and dashboard footer actions also accept `:native_input` as documented by `Minga.Extension.Panel`.
 
   ## Examples
 

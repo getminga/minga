@@ -1479,16 +1479,17 @@ defmodule MingaEditor do
         {:minga_input, {:gui_action, {:surface_action, 131, offer, id, row}} = event},
         %{interaction: %{ordered_input: %{dispatching?: false}}} = state
       ) do
-    if MingaEditor.Extension.PanelOffers.offered?(state, {:simple, offer, id, row}),
-      do: {:noreply, enqueue_durable_input(state, event)},
-      else: {:noreply, state}
+    {:noreply, admit_panel_input(state, event, {:simple, offer, id, row})}
   end
 
   def handle_info(
-        {:minga_input, {:gui_action, {:surface_action_payload, 131, _, _, _, _, _}}},
-        state
-      ),
-      do: {:noreply, state}
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 131, offer, id, row, aux, bytes}} =
+           event},
+        %{interaction: %{ordered_input: %{dispatching?: false}}} = state
+      ) do
+    {:noreply, admit_panel_input(state, event, {:payload, offer, id, row, aux, bytes})}
+  end
 
   def handle_info(
         {:minga_input, event},
@@ -2887,6 +2888,14 @@ defmodule MingaEditor do
     state
     |> Input.Ordered.admit(event, &dispatch_admitted_input/2)
     |> present_deferred_extension_confirmation()
+  end
+
+  @spec admit_panel_input(state(), term(), MingaEditor.Extension.PanelOffers.wire_action()) ::
+          state()
+  defp admit_panel_input(state, event, action) do
+    if MingaEditor.Extension.PanelOffers.offered?(state, action),
+      do: enqueue_durable_input(state, event),
+      else: state
   end
 
   @spec dispatch_gui_input(state(), term()) :: state()

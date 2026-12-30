@@ -68,7 +68,7 @@ mod extensions;
 mod popover_cards;
 mod shell;
 pub use popover_cards::PopoverCardChrome;
-use popover_cards::stage_popover_card;
+use popover_cards::{check_extension_panel_offers, stage_popover_card};
 pub use shell::NOTIFICATIONS_VERSION;
 mod sidebar;
 
@@ -1251,7 +1251,7 @@ impl Chrome {
                     }
                 }
                 Command::GuiPopoverCard(card) => {
-                    stage_popover_card(&mut chrome, card);
+                    stage_popover_card(&mut chrome, card)?;
                 }
                 Command::GuiNotifications(notifications) => {
                     check_notifications(notifications)?;
@@ -1302,6 +1302,7 @@ impl Chrome {
                 }
             }
         }
+        check_extension_panel_offers(&chrome)?;
         chrome.theme = next.theme().clone();
         // Chrome for a window the model no longer holds goes with it.
         chrome

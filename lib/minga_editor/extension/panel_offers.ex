@@ -90,31 +90,51 @@ defmodule MingaEditor.Extension.PanelOffers do
   def frame_applied(state, _retired), do: state
 
   @spec offered?(State.t(), wire_action()) :: boolean()
-  def offered?(state, {:simple, offer, id, 0}) when is_binary(id) and id != "" do
-    case Map.get(state.extension_surfaces.displayed_panel_offers, offer) do
-      %{actions: %{^id => _}} -> true
-      _ -> false
-    end
-  end
-
-  def offered?(_state, _unoffered), do: false
+  def offered?(state, event), do: match?({:ok, _, _, _, _}, displayed_action(state, event))
 
   @spec dispatch(State.t(), wire_action()) :: State.t()
-  def dispatch(%State{} = state, {:simple, offer, id, 0}) when is_binary(id) and id != "" do
-    case Map.get(state.extension_surfaces.displayed_panel_offers, offer) do
-      %{actions: %{^id => {action, command}}} = target ->
-        dispatch_target(state, target, action, command, %{
-          row_id: 0,
+  def dispatch(%State{} = state, event) do
+    case displayed_action(state, event) do
+      {:ok, target, action, command, row} ->
+        context = %{
+          row_id: row,
           payload: action.payload,
           contribution_id: contribution_id(target)
-        })
+        }
 
-      _ ->
+        context =
+          case action.native_input do
+            :simple -> context
+            declared -> Map.put(context, :native_input, declared)
+          end
+
+        dispatch_target(state, target, action, command, context)
+
+      :error ->
         state
     end
   end
 
-  def dispatch(state, _unoffered), do: state
+  @spec displayed_action(State.t(), wire_action()) ::
+          {:ok, target(), Action.t(), command() | nil, non_neg_integer()} | :error
+  defp displayed_action(state, event) do
+    with {:ok, offer, id, input, row} <- declared_input(event),
+         %{actions: %{^id => {%Action{native_input: ^input} = action, command}}} = target <-
+           Map.get(state.extension_surfaces.displayed_panel_offers, offer) do
+      {:ok, target, action, command, row}
+    else
+      _unoffered -> :error
+    end
+  end
+
+  @spec declared_input(wire_action()) ::
+          {:ok, pos_integer(), String.t(), Action.native_input(), non_neg_integer()} | :error
+  defp declared_input({:simple, offer, id, 0}), do: {:ok, offer, id, :simple, 0}
+
+  defp declared_input({:payload, offer, id, row, aux, payload}),
+    do: {:ok, offer, id, {:payload, row, aux, payload}, row}
+
+  defp declared_input(_event), do: :error
 
   @spec dispatch_bound(State.t(), Publication.slot(), Action.t(), map()) :: State.t()
   def dispatch_bound(state, slot, action, context) do
@@ -200,8 +220,12 @@ defmodule MingaEditor.Extension.PanelOffers do
             {%CardAction{action_id: "", label: action.label, tone: tone(action.kind)}, offered}
 
           bound ->
-            {%CardAction{action_id: action.id, label: action.label, tone: tone(action.kind)},
-             Map.put(offered, action.id, bound)}
+            {%CardAction{
+               action_id: action.id,
+               label: action.label,
+               tone: tone(action.kind),
+               native_input: action.native_input
+             }, Map.put(offered, action.id, bound)}
         end
       end)
 

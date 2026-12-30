@@ -74,6 +74,8 @@ defmodule Minga.Extension.PublicationValidation do
 
   @spec normalize_action(term()) :: {:ok, Action.t()} | {:error, term()}
   defp normalize_action(%Action{} = attrs) do
+    attrs = Map.put_new(attrs, :native_input, :simple)
+
     if complete?(attrs, %Action{id: "", label: ""}),
       do: Action.new(attrs),
       else: {:error, {:invalid, :action}}
@@ -97,6 +99,9 @@ defmodule Minga.Extension.PublicationValidation do
 
       Enum.any?(actions, &(not supported_command?(&1.editor_action))) ->
         {:error, {:unsupported, :editor_action}}
+
+      surface == :transcript_enrichment and Enum.any?(actions, &(&1.native_input != :simple)) ->
+        {:error, {:unsupported, :native_input}}
 
       surface == :transcript_enrichment ->
         :ok

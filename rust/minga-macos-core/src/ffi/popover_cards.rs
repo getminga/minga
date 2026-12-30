@@ -40,6 +40,10 @@ pub struct MingaPopoverAction {
     pub key: MingaBytes,
     pub accessibility_label: MingaBytes,
     pub tone: u8,
+    pub has_payload: bool,
+    pub payload_row_id: u64,
+    pub payload_aux_id: u64,
+    pub payload: MingaBytes,
 }
 
 /// One content block inside a popover card body.
@@ -168,14 +172,27 @@ pub unsafe extern "C" fn minga_chrome_snapshot_popover_card_action(
     unsafe {
         read_into(snapshot, out, |c| {
             let surface = PopoverCardSurface::from_wire(surface_id)?;
-            let action = c.popover_card(surface, card_id)?.card.actions.get(index)?;
-            Some(MingaPopoverAction {
+            let card = &c.popover_card(surface, card_id)?.card;
+            let action = card.actions.get(index)?;
+            let mut out = MingaPopoverAction {
                 action_id: bytes(&action.action_id),
                 label: bytes(&action.label),
                 key: bytes(&action.key),
                 accessibility_label: bytes(&action.accessibility_label),
                 tone: action.tone.to_wire(),
-            })
+                ..MingaPopoverAction::default()
+            };
+            if let Some(declaration) = card
+                .payload_actions
+                .iter()
+                .find(|declaration| usize::from(declaration.action_index) == index)
+            {
+                out.has_payload = true;
+                out.payload_row_id = declaration.row_id;
+                out.payload_aux_id = declaration.aux_id;
+                out.payload = bytes(&declaration.payload);
+            }
+            Some(out)
         })
     }
 }

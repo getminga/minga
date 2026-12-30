@@ -1,11 +1,15 @@
 defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoder do
   @moduledoc "Encodes popover card surfaces (`gui_popover_card`, `0xBC`), caching per `{surface_id, card_id}` and emitting `offer: 0` hides for removed extension panels."
 
+  import Bitwise, only: [band: 2, bnot: 1, bor: 2]
+
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.{Encode, Opcodes}
   alias Minga.RenderModel.UI.PopoverCard
   alias Minga.RenderModel.UI.PopoverCard.{Action, Block, Span}
+
+  @payload_action_flag 0x80
 
   @doc "Encodes one or more popover cards, emitting commands in order and hiding disappearing extension panels."
   @spec encode([PopoverCard.t()] | PopoverCard.t(), Caches.t()) ::
@@ -78,6 +82,8 @@ defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoder do
   @doc "Encodes one `%PopoverCard{}` into a framed `gui_popover_card` (`0xBC`) command binary."
   @spec encode_command(PopoverCard.t()) :: binary()
   def encode_command(%PopoverCard{} = card) do
+    payload_actions = payload_actions(card)
+
     fields =
       if card.offer == 0 do
         %{
@@ -111,13 +117,14 @@ defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoder do
           anchor_row: card.anchor_row,
           anchor_col: card.anchor_col,
           focused: if(card.focused?, do: 1, else: 0),
-          flags: card.flags,
+          flags: declaration_flags(card.flags, payload_actions),
           scroll_offset: card.scroll_offset,
           title: card.title,
           subtitle: card.subtitle,
           badge: card.badge,
           actions: Enum.map(card.actions, &action/1),
-          blocks: Enum.map(card.blocks, &block/1)
+          blocks: Enum.map(card.blocks, &block/1),
+          payload_actions: payload_actions
         }
       end
 
@@ -129,6 +136,38 @@ defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoder do
     |> Writer.payload32(:payload, payload)
     |> Writer.finish()
   end
+
+  @spec payload_actions(PopoverCard.t()) :: [map()]
+  defp payload_actions(
+         %PopoverCard{surface_id: :extension_panel, card_id: id, offer: offer} = card
+       )
+       when id > 0 and offer > 0 do
+    card.actions
+    |> Enum.with_index()
+    |> Enum.flat_map(fn
+      {%Action{native_input: :simple}, _index} ->
+        []
+
+      {%Action{action_id: action_id, native_input: {:payload, row_id, aux_id, payload}}, index}
+      when action_id != "" ->
+        [%{action_index: index, row_id: row_id, aux_id: aux_id, payload: payload}]
+
+      _ineligible ->
+        raise ArgumentError, "a payload needs an offered extension panel footer action"
+    end)
+  end
+
+  defp payload_actions(card) do
+    if Enum.any?(card.actions, &(&1.native_input != :simple)) do
+      raise ArgumentError, "a payload needs a visible extension panel"
+    end
+
+    []
+  end
+
+  @spec declaration_flags(byte(), [map()]) :: byte()
+  defp declaration_flags(flags, []), do: band(flags, bnot(@payload_action_flag))
+  defp declaration_flags(flags, [_ | _]), do: bor(flags, @payload_action_flag)
 
   @spec action(Action.t()) :: map()
   defp action(%Action{} = action) do

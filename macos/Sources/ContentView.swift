@@ -204,7 +204,7 @@ private struct ActMenuEditorBoundsKey: PreferenceKey {
 }
 
 private enum EditorOverlayAction: Equatable, Sendable {
-    case popoverAction(surface: Wire.PopoverCardSurface, offer: UInt64, actionID: String, rowID: UInt64)
+    case popoverAction(PopoverCardView.Action)
     case selectCompletion(generation: UInt32, itemID: String)
 }
 
@@ -229,12 +229,7 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
                                 card: sigCard,
                                 scrollState: input.signatureHelpCardState,
                                 maxWidth: max(0, min(600, viewport.size.width - Spacing.md)),
-                                sendAction: translatedAction {
-                                    switch $0 {
-                                    case .trigger(let surface, let offer, let actionID, let rowID):
-                                        .popoverAction(surface: surface, offer: offer, actionID: actionID, rowID: rowID)
-                                    }
-                                }
+                                sendAction: translatedAction(EditorOverlayAction.popoverAction)
                             )
                         }
                     }
@@ -252,12 +247,7 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
                                 card: hoverCard,
                                 scrollState: input.hoverCardState,
                                 maxWidth: max(0, min(480, viewport.size.width - Spacing.md)),
-                                sendAction: translatedAction {
-                                    switch $0 {
-                                    case .trigger(let surface, let offer, let actionID, let rowID):
-                                        .popoverAction(surface: surface, offer: offer, actionID: actionID, rowID: rowID)
-                                    }
-                                }
+                                sendAction: translatedAction(EditorOverlayAction.popoverAction)
                             )
                         }
                     }
@@ -1015,8 +1005,8 @@ public struct ContentView<EditorSurface: View>: View {
                 viewportHeight: rightPaneHeight,
                 sendAction: translatedAction { (action: EditorOverlayAction) in
                     switch action {
-                    case .popoverAction(let surface, let offer, let actionID, let rowID):
-                        .surfaceAction(surface: .popoverCard(surface), offer: offer, actionID: actionID, rowID: rowID)
+                    case .popoverAction(let action):
+                        FrontendActionComposition.outbound(action)
                     case .selectCompletion(let generation, let itemID):
                         .semanticItemActivate(surface: .completion, intent: 1, generation: generation, itemID: Data(itemID.utf8))
                     }

@@ -157,6 +157,7 @@ pub(crate) struct Shell {
     home_panel: Option<Rc<panels::Panel>>,
     sidebar_panel: Option<Rc<panels::Panel>>,
     edit_timeline_panel: Option<Rc<panels::Panel>>,
+    extension_panels: Option<Rc<panels::Panel>>,
     new_project_modal: Rc<new_project_modal::NewProjectModal>,
     onboarding: Rc<onboarding::OnboardingSurface>,
     drawers_box: gtk::Box,
@@ -367,6 +368,7 @@ impl Shell {
             home_panel,
             sidebar_panel,
             edit_timeline_panel,
+            extension_panels,
             new_project_modal,
             onboarding,
             drawers_box,
@@ -874,13 +876,10 @@ impl Shell {
         let picker_had_focus = self.picker.query_has_focus();
         let modal_was_open = self.new_project_modal.owns_input() || self.onboarding.owns_input();
         let panel_had_focus = self
-            .sidebar_panel
-            .as_deref()
-            .is_some_and(panels::Panel::focus_inside)
-            || self
-                .edit_timeline_panel
-                .as_deref()
-                .is_some_and(panels::Panel::focus_inside);
+            .panel_focus_targets()
+            .into_iter()
+            .flatten()
+            .any(panels::Panel::focus_inside);
         let (switcher_open, picker_owns_focus, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -942,13 +941,10 @@ impl Shell {
         }
         if self.committed_owner_blocks_panel_focus() {
             let panel_focused = self
-                .sidebar_panel
-                .as_deref()
-                .is_some_and(panels::Panel::focus_inside)
-                || self
-                    .edit_timeline_panel
-                    .as_deref()
-                    .is_some_and(panels::Panel::focus_inside);
+                .panel_focus_targets()
+                .into_iter()
+                .flatten()
+                .any(panels::Panel::focus_inside);
             if self
                 .sidebar_panel
                 .as_deref()
@@ -1005,6 +1001,14 @@ impl Shell {
             peek.set_theme(roles, editor_theme);
         }
         *self.theme.borrow_mut() = Some(theme.clone());
+    }
+
+    fn panel_focus_targets(&self) -> [Option<&panels::Panel>; 3] {
+        [
+            self.sidebar_panel.as_deref(),
+            self.edit_timeline_panel.as_deref(),
+            self.extension_panels.as_deref(),
+        ]
     }
 
     fn committed_owner_blocks_panel_focus(&self) -> bool {
@@ -1308,8 +1312,7 @@ impl Shell {
                 }
             }
             if let Some(propagation) = panels::route_panel_key_press_with_extras(
-                shell.sidebar_panel.as_deref(),
-                shell.edit_timeline_panel.as_deref(),
+                shell.panel_focus_targets(),
                 &extra_chat_controls,
                 || shell.restore_primary_focus(),
                 keyval,

@@ -160,6 +160,41 @@ defmodule Minga.Extension.PanelTest do
     end)
   end
 
+  test "native footer input checks unsigned IDs and exact UTF-8 byte limits", %{
+    host: host,
+    origin: origin
+  } do
+    max_id = 0xFFFF_FFFF_FFFF_FFFF
+    max_bytes = String.duplicate("λ", 32_767) <> "\0"
+
+    options = fn input ->
+      %{actions: [%{id: "go", label: "Go", enabled?: false, native_input: input}]}
+    end
+
+    in_context(origin, fn ->
+      assert :ok =
+               Panel.set(:panel_test, "limits", options.({:payload, max_id, max_id, max_bytes}))
+
+      {version, prior} = Publication.visible_panels(host)
+
+      invalid_input = {:invalid, :native_input}
+
+      for {invalid, reason} <- [
+            {{:payload, -1, 0, ""}, invalid_input},
+            {{:payload, max_id + 1, 0, ""}, invalid_input},
+            {{:payload, 0, -1, ""}, invalid_input},
+            {{:payload, 0, max_id + 1, ""}, invalid_input},
+            {{:payload, 0, 0, max_bytes <> "!"}, invalid_input},
+            {{:payload, 0, 0, <<0xFF>>}, :invalid_publication_data},
+            {{:payload, 0, 0, :not_bytes}, invalid_input}
+          ] do
+        assert {:error, ^reason} = Panel.set(:panel_test, "limits", options.(invalid))
+
+        assert {^version, ^prior} = Publication.visible_panels(host)
+      end
+    end)
+  end
+
   defp in_context(origin, fun), do: InvocationContext.with_publication(origin.source, origin, fun)
 
   defp visible_models(host) do

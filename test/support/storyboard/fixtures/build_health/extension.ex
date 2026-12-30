@@ -10,6 +10,8 @@ defmodule StoryboardBuildHealth do
   @name :build_health_storyboard
   @ordinary_title "Build health"
   @semantic_title "Release checklist"
+  @build_input {:payload, 9, 14, ""}
+  @release_input {:payload, 11, 16, "e\u0301\0"}
 
   agent_ui(
     id: "status",
@@ -28,7 +30,13 @@ defmodule StoryboardBuildHealth do
       ]
     },
     actions: [
-      %{id: "refresh", label: "Check release", kind: :primary},
+      %{
+        id: "refresh",
+        label: "Check release",
+        kind: :primary,
+        native_input: @release_input,
+        payload: %{source: :release}
+      },
       %{id: "deploy", label: "Deploy", enabled?: false}
     ],
     action_handler: {__MODULE__, :check_release}
@@ -49,7 +57,12 @@ defmodule StoryboardBuildHealth do
   end
 
   @spec refresh_build(EditorAPI.state(), String.t(), map()) :: EditorAPI.state()
-  def refresh_build(state, "refresh", %{contribution_id: "status"}) do
+  def refresh_build(state, "refresh", %{
+        contribution_id: "status",
+        native_input: @build_input,
+        payload: %{source: :build},
+        row_id: 9
+      }) do
     with :ok <- Panel.hide(@name, "status"),
          :ok <- publish_build("Refreshed"),
          :ok <- Panel.show(@name, "status") do
@@ -60,8 +73,14 @@ defmodule StoryboardBuildHealth do
   end
 
   @spec check_release(EditorAPI.state(), String.t(), map()) :: EditorAPI.state()
-  def check_release(state, "refresh", %{contribution_id: "status"}),
-    do: EditorAPI.notice(state, "Release checklist checked")
+  def check_release(state, "refresh", %{
+        contribution_id: "status",
+        native_input: @release_input,
+        payload: %{source: :release},
+        row_id: 11
+      }) do
+    EditorAPI.notice(state, "Release checklist checked")
+  end
 
   @spec publish_build(String.t()) :: :ok | {:error, term()}
   defp publish_build(status) do
@@ -76,7 +95,13 @@ defmodule StoryboardBuildHealth do
          %{columns: ["Check", "Status"], rows: [["Unit tests", "Passing"], ["Package", status]]}}
       ],
       actions: [
-        %{id: "refresh", label: "Refresh build", kind: :primary},
+        %{
+          id: "refresh",
+          label: "Refresh build",
+          kind: :primary,
+          native_input: @build_input,
+          payload: %{source: :build}
+        },
         %{id: "rerun", label: "Run tests", enabled?: false}
       ],
       action_handler: {__MODULE__, :refresh_build}

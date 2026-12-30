@@ -72,14 +72,16 @@ defmodule Minga.RenderModel.UI.PopoverCard do
               label: "",
               key: "",
               accessibility_label: "",
-              tone: :none
+              tone: :none,
+              native_input: :simple
 
     @type t :: %__MODULE__{
             action_id: String.t(),
             label: String.t(),
             key: String.t(),
             accessibility_label: String.t(),
-            tone: Minga.RenderModel.UI.PopoverCard.tone()
+            tone: Minga.RenderModel.UI.PopoverCard.tone(),
+            native_input: Minga.RenderModel.UI.Action.native_input()
           }
   end
 

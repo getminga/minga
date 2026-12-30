@@ -18,6 +18,10 @@ defmodule Minga.Extension.Panel do
   callback, or `{:select_register, name}` to select a register directly.
   Disabled controls cannot invoke a command either.
 
+  Actions use plain input by default. Use `native_input: {:payload, row_id, aux_id, bytes}` to declare input for an enabled footer button. The IDs are unsigned 64-bit integers and the bytes are UTF-8, with a limit of 65,535 bytes. An empty string is a valid declaration.
+
+  Minga checks the exact declaration from the displayed button. For a payload action the handler receives `context.native_input` and the declared `context.row_id`. The original `:payload` map remains private callback metadata and is available as `context.payload`.
+
   This is a compile-time stub. At runtime, the real module in Minga's
   BEAM VM provides the implementation.
   """

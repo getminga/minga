@@ -4993,6 +4993,192 @@ fn popover_cards_isolate_extension_panels_and_clear_on_keyframe() {
     assert_eq!(cleared.popover_card_count(PopoverCardSurface::Hover), 0);
 }
 
+mod popover_payload_actions {
+    use super::*;
+    use minga_wire::generated::enums::PopoverCardSurface;
+    use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverPayloadAction};
+
+    fn panel(card_id: u64, offer: u64) -> GuiPopoverCard {
+        GuiPopoverCard {
+            surface_id: PopoverCardSurface::ExtensionPanel,
+            card_id,
+            offer,
+            flags: 0x80,
+            actions: [b"apply".as_slice(), b"clear", b"refresh", b""]
+                .map(|action_id| PopoverAction {
+                    action_id: action_id.to_vec(),
+                    label: b"Run".to_vec(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            payload_actions: vec![
+                PopoverPayloadAction {
+                    action_index: 0,
+                    row_id: 42,
+                    aux_id: 7,
+                    payload: vec![b'a'; usize::from(u16::MAX)],
+                },
+                PopoverPayloadAction {
+                    action_index: 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn roundtrip(card: GuiPopoverCard) -> Command {
+        let mut packet = Vec::new();
+        encode_command(&Command::GuiPopoverCard(card), &mut packet).unwrap();
+        let (command, end) = decode_command(&packet, 0).unwrap();
+        assert_eq!(end, packet.len());
+        command
+    }
+
+    #[test]
+    fn invalid_payload_declarations_reject_the_entire_candidate() {
+        type Damage = (&'static str, fn(&mut GuiPopoverCard));
+        let cases: &[Damage] = &[
+            ("zero count", |card| card.payload_actions.clear()),
+            ("too many declarations", |card| {
+                card.payload_actions
+                    .resize(5, PopoverPayloadAction::default())
+            }),
+            ("wrong surface", |card| {
+                card.surface_id = PopoverCardSurface::Hover
+            }),
+            ("hidden card", |card| card.offer = 0),
+            ("zero card id", |card| card.card_id = 0),
+            ("duplicate index", |card| {
+                card.payload_actions[1].action_index = 0
+            }),
+            ("missing target", |card| {
+                card.payload_actions[0].action_index = 4
+            }),
+            ("disabled target", |card| {
+                card.payload_actions[0].action_index = 3
+            }),
+            ("duplicate target id", |card| {
+                card.actions[2].action_id = b"apply".to_vec()
+            }),
+            ("invalid UTF-8 action id", |card| {
+                card.actions[0].action_id = vec![0xff]
+            }),
+            ("invalid UTF-8 payload", |card| {
+                card.payload_actions[0].payload = vec![0xff]
+            }),
+        ];
+        for (label, damage) in cases {
+            let mut model = Model::new();
+            let first = panel(1, 11);
+            let sibling = panel(2, 21);
+            let chrome = stage(
+                &mut model,
+                &Chrome::default(),
+                &keyframe(
+                    1,
+                    vec![roundtrip(first.clone()), roundtrip(sibling.clone())],
+                ),
+            )
+            .unwrap()
+            .chrome;
+            let mut candidate = panel(1, 12);
+            damage(&mut candidate);
+            let status = settle(
+                &mut model,
+                &chrome,
+                &delta(2, vec![roundtrip(panel(2, 22)), roundtrip(candidate)]),
+            );
+            assert!(
+                matches!(status, (Some(Status::Rejected(ref rejected)), None)
+                if rejected.reason == FrameRejectionReason::DecodeFailure.to_wire()
+                && rejected.disposition == FrameRejectionDisposition::RetryableRecovery.to_wire()),
+                "{label}: {status:?}"
+            );
+            assert_eq!(
+                chrome
+                    .popover_card(PopoverCardSurface::ExtensionPanel, 1)
+                    .unwrap()
+                    .card,
+                first
+            );
+            assert_eq!(
+                chrome
+                    .popover_card(PopoverCardSurface::ExtensionPanel, 2)
+                    .unwrap()
+                    .card,
+                sibling
+            );
+        }
+    }
+
+    #[test]
+    fn staging_checks_declarations_that_the_wire_cannot_represent() {
+        for card in [
+            GuiPopoverCard {
+                flags: 0,
+                ..panel(1, 11)
+            },
+            GuiPopoverCard {
+                payload_actions: vec![PopoverPayloadAction {
+                    payload: vec![b'a'; usize::from(u16::MAX) + 1],
+                    ..Default::default()
+                }],
+                ..panel(1, 11)
+            },
+        ] {
+            let mut model = Model::new();
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &Chrome::default(),
+                    &keyframe(1, vec![Command::GuiPopoverCard(card)])
+                )
+                .err(),
+                Some(FrameRejectionReason::DecodeFailure)
+            );
+        }
+    }
+
+    #[test]
+    fn offers_cannot_alias_a_retained_panel_even_without_declarations() {
+        let retained = panel(1, 11);
+        let alias = GuiPopoverCard {
+            flags: 0,
+            payload_actions: Vec::new(),
+            ..panel(2, 11)
+        };
+        let mut model = Model::new();
+        let open = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![roundtrip(retained.clone())]),
+        )
+        .unwrap()
+        .chrome;
+
+        assert_eq!(
+            stage(
+                &mut model,
+                &open,
+                &delta(2, vec![roundtrip(panel(3, 31)), roundtrip(alias)])
+            )
+            .err(),
+            Some(FrameRejectionReason::DecodeFailure)
+        );
+        assert_eq!(
+            open.popover_card_count(PopoverCardSurface::ExtensionPanel),
+            1
+        );
+        assert_eq!(
+            open.popover_card(PopoverCardSurface::ExtensionPanel, 1)
+                .unwrap()
+                .card,
+            retained
+        );
+    }
+}
+
 #[test]
 fn picker_presentation_section_0x0b_defaults_and_overrides() {
     use minga_wire::generated::enums::{GuiPickerLabelStyle, GuiPickerRowLayout};

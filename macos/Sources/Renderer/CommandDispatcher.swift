@@ -2024,7 +2024,8 @@ extension Wire.PopoverCard {
                 Wire.PopoverAction(
                     actionID: $0.actionID, label: $0.label, key: $0.key,
                     accessibilityLabel: $0.accessibilityLabel,
-                    tone: Wire.PopoverTone(rawValue: $0.tone) ?? .none
+                    tone: Wire.PopoverTone(rawValue: $0.tone) ?? .none,
+                    payload: $0.payload.map { Wire.PopoverAction.Payload(rowID: $0.rowID, auxID: $0.auxID, bytes: $0.bytes) }
                 )
             },
             blocks: card.blocks.map {
