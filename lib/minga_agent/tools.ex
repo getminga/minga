@@ -1137,7 +1137,10 @@ defmodule MingaAgent.Tools do
        when is_integer(port) do
     resolver_opts = SandboxResolver.command_options(shell_opts)
 
-    if SandboxResolver.enabled?(resolver_opts) and hidden_listener?(cwd, command, resolver_opts) do
+    access = Keyword.fetch!(shell_opts, :sandbox_access)
+
+    if SandboxResolver.sandboxed?(resolver_opts) and
+         hidden_listener?(cwd, command, access, resolver_opts) do
       {:error,
        "ready.port cannot be observed: the sandbox gives this command its own network, so Minga cannot connect to port #{port}. Use ready.pattern on the line the server prints when it is ready instead."}
     else
@@ -1147,11 +1150,18 @@ defmodule MingaAgent.Tools do
 
   defp check_port_observable(_spec, _backend, _opts), do: :ok
 
-  @spec hidden_listener?(String.t(), String.t(), [SandboxResolver.option()]) :: boolean()
-  defp hidden_listener?(cwd, command, resolver_opts) do
+  @spec hidden_listener?(String.t(), String.t(), Access.t(), [SandboxResolver.option()]) ::
+          boolean()
+  defp hidden_listener?(cwd, command, access, resolver_opts) do
     case SandboxPolicy.for_workspace(cwd, Keyword.take(resolver_opts, [:options_server])) do
-      {:ok, policy} -> not SandboxPolicy.host_reaches_listener?(policy, command)
-      {:error, _invalid} -> false
+      {:ok, policy} ->
+        policy = SandboxPolicy.widen(policy, access)
+
+        not SandboxPolicy.runs_unconfined?(policy, command) and
+          not SandboxPolicy.host_reaches_listener?(policy, command)
+
+      {:error, _invalid} ->
+        false
     end
   end
 

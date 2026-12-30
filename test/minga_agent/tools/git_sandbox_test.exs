@@ -16,6 +16,7 @@ defmodule MingaAgent.Tools.GitSandboxTest do
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()
     root = Minga.Test.TempDir.create!()
     outside = Minga.Test.TempDir.create!()
+    options = start_supervised!({Options, name: nil, events_registry: nil})
     git!(root, ["init", "-q", "."])
     git!(root, ["config", "user.name", "Agent Tester"])
     git!(root, ["config", "user.email", "agent@example.com"])
@@ -24,9 +25,11 @@ defmodule MingaAgent.Tools.GitSandboxTest do
     %{
       root: root,
       outside: outside,
+      options: options,
       opts: [
         git_backend: Minga.Git.System,
         sandbox_resolver_opts: [
+          options_server: options,
           enabled: true,
           backend: SandboxProbe.backend(),
           fail_if_unavailable: false
@@ -135,9 +138,7 @@ defmodule MingaAgent.Tools.GitSandboxTest do
     test "a hook cannot read a path the user put under :agent_sandbox_deny_read", ctx do
       secret = Path.join(ctx.outside, "secret.txt")
       File.write!(secret, "hunter2")
-      options_server = start_supervised!({Options, name: nil, events_registry: nil})
-      {:ok, _} = Options.set(options_server, :agent_sandbox_deny_read, [ctx.outside])
-      ctx = put_in(ctx.opts[:sandbox_resolver_opts][:options_server], options_server)
+      {:ok, _} = Options.set(ctx.options, :agent_sandbox_deny_read, [ctx.outside])
       install_hook(ctx.root, "pre-commit", "cat #{secret} > leaked.txt 2>/dev/null\nexit 0\n")
       {:ok, _} = GitTools.stage(ctx.root, ["file.txt"], ctx.opts)
 

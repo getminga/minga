@@ -14,6 +14,7 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
   setup do
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()
     root = Minga.Test.TempDir.create!()
+    options = start_supervised!({Options, name: nil, events_registry: nil})
     File.mkdir_p!(Path.join(home, ".ssh"))
     File.mkdir_p!(Path.join(home, ".config/git"))
 
@@ -51,9 +52,11 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
       home: home,
       root: root,
       key: key,
+      options: options,
       opts: [
         git_backend: Minga.Git.System,
         sandbox_resolver_opts: [
+          options_server: options,
           enabled: true,
           backend: SandboxProbe.backend(),
           fail_if_unavailable: false
@@ -125,9 +128,7 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
 
     test "with the key's directory under :agent_sandbox_deny_read, signing fails inside the sandbox",
          ctx do
-      options_server = start_supervised!({Options, name: nil, events_registry: nil})
-      {:ok, _} = Options.set(options_server, :agent_sandbox_deny_read, [Path.dirname(ctx.key)])
-      ctx = put_in(ctx.opts[:sandbox_resolver_opts][:options_server], options_server)
+      {:ok, _} = Options.set(ctx.options, :agent_sandbox_deny_read, [Path.dirname(ctx.key)])
 
       assert {:error, _reason} = commit!(ctx)
       assert git!(ctx.home, ctx.root, ["rev-list", "--count", "--all"]) == "0\n"

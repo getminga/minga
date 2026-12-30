@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
   # Starts real Bubblewrap processes, Git and a Unix socket listener.
   use ExUnit.Case, async: false
 
+  alias Minga.Config.Options
   alias MingaAgent.Tools.GitSandbox
   alias MingaAgent.Tools.SandboxBackend.Bubblewrap
   alias MingaAgent.Tools.SandboxGit
@@ -877,7 +878,9 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       )
 
       git_root = ctx.workspace
-      opts = [sandbox_resolver_opts: @sandbox_resolver_opts, home: ctx.base, xdg_config_home: nil]
+      options = start_supervised!({Options, name: nil, events_registry: nil})
+      resolver_opts = Keyword.put(@sandbox_resolver_opts, :options_server, options)
+      opts = [sandbox_resolver_opts: resolver_opts, home: ctx.base, xdg_config_home: nil]
 
       result =
         GitSandbox.run(git_root, :read_write, opts, fn ->

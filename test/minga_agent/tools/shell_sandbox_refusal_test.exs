@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.ShellSandboxRefusalTest do
   # Starts OS processes (or proves none started).
   use ExUnit.Case, async: false
 
+  alias Minga.Config.Options
   alias Minga.Test.PassthroughSandboxBackend
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemBackend
   alias MingaAgent.Tools.SandboxPolicy
@@ -17,7 +18,8 @@ defmodule MingaAgent.Tools.ShellSandboxRefusalTest do
 
   setup do
     dir = Minga.Test.TempDir.create!()
-    %{dir: dir, marker: Path.join(dir, "ran")}
+    options = start_supervised!({Options, name: nil, events_registry: nil})
+    %{dir: dir, marker: Path.join(dir, "ran"), options: options}
   end
 
   test "a command with no sandbox policy is refused and never started", %{
@@ -36,9 +38,10 @@ defmodule MingaAgent.Tools.ShellSandboxRefusalTest do
 
   test "an unavailable backend refuses the command instead of running it unconfined", %{
     dir: dir,
-    marker: marker
+    marker: marker,
+    options: options
   } do
-    {:ok, policy} = SandboxPolicy.for_workspace(dir)
+    {:ok, policy} = SandboxPolicy.for_workspace(dir, options_server: options)
 
     assert {:error, message} =
              Shell.execute("touch #{marker}", dir, 5,
@@ -51,10 +54,14 @@ defmodule MingaAgent.Tools.ShellSandboxRefusalTest do
     refute File.exists?(marker)
   end
 
-  test "the production process backend confines a shell command by default", %{dir: dir} do
+  test "the production process backend confines a shell command by default", %{
+    dir: dir,
+    options: options
+  } do
     assert {:ok, output} =
              SystemBackend.shell("echo \"$PAGER\"", dir, 5,
-               sandbox_resolver_opts: @sandbox_resolver_opts
+               sandbox_resolver_opts:
+                 Keyword.put(@sandbox_resolver_opts, :options_server, options)
              )
 
     assert output == "cat"
@@ -62,13 +69,15 @@ defmodule MingaAgent.Tools.ShellSandboxRefusalTest do
 
   test "the production process backend refuses a working directory that does not exist", %{
     dir: dir,
-    marker: marker
+    marker: marker,
+    options: options
   } do
     missing = Path.join(dir, "missing")
 
     assert {:error, message} =
              SystemBackend.shell("touch #{marker}", missing, 5,
-               sandbox_resolver_opts: @sandbox_resolver_opts
+               sandbox_resolver_opts:
+                 Keyword.put(@sandbox_resolver_opts, :options_server, options)
              )
 
     assert message =~ "Command not run"

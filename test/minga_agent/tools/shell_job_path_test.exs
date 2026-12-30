@@ -2,8 +2,10 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
   # The canonical shell callback saves dirty buffers through the global Buffer.Registry.
   use ExUnit.Case, async: false
 
+  alias Minga.Config.Options
   alias Minga.Test.FakeCommand
   alias Minga.Test.PassthroughSandboxBackend
+  alias Minga.Test.UnavailableSandboxBackend
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Session
@@ -54,7 +56,8 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
 
     session = start_supervised!({JobSessionStub, observer: self()}, id: make_ref())
 
-    %{root: root, store: store, session: session}
+    options = start_supervised!({Options, name: nil, events_registry: nil})
+    %{root: root, store: store, session: session, options: options}
   end
 
   test "a foreground shell call runs as a job the session records with its exit code",
@@ -137,7 +140,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     assert Session.jobs(ctx.session) == []
   end
 
-  test "a port the sandbox hides from Minga is refused before the service starts", ctx do
+  test "a hidden port is refused only when the selected sandbox can confine the service", ctx do
     id = make_ref()
     metadata = JobSessionStub.metadata(ctx.session, %{command_backend: FakeCommand.backend(id)})
     shell = tool_callback(ctx, "shell", metadata, nil, SystemProcessBackend)
@@ -148,6 +151,18 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     assert message =~ "ready.port cannot be observed"
     assert Session.jobs(ctx.session) == []
     refute_received {:fake_command, ^id, :started, _info}
+
+    fallback = Map.put(metadata, :sandbox_backend, UnavailableSandboxBackend)
+    shell = tool_callback(ctx, "shell", fallback, nil, SystemProcessBackend)
+
+    starting =
+      Task.async(fn ->
+        shell.(%{"command" => "serve", "name" => "web", "ready" => %{"port" => 4000}})
+      end)
+
+    assert_receive {:fake_command, ^id, :started, %{pid: pid}}
+    FakeCommand.emit(pid, id, {:exit_status, 0})
+    Task.await(starting, wait_timeout())
   end
 
   # The command is a fake that the test drives; the real shell tool, job tools, Session stub and JobOwner run.
@@ -231,8 +246,9 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
           metadata
           |> Map.put(:process_backend, backend)
           |> Map.put(:sandbox_resolver_opts,
+            options_server: ctx.options,
             enabled: true,
-            backend: PassthroughSandboxBackend,
+            backend: Map.get(metadata, :sandbox_backend, PassthroughSandboxBackend),
             fail_if_unavailable: false
           )
       )

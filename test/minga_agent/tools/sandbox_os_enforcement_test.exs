@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   # Starts real sandboxed OS processes and a loopback listener.
   use ExUnit.Case, async: false
 
+  alias Minga.Config.Options
   alias Minga.Test.{FifoGate, ProcessTreeSignal, SandboxProbe}
   alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tools.JobOwner
@@ -20,6 +21,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   setup do
     workspace = Minga.Test.TempDir.create!()
     outside = Minga.Test.TempDir.create!()
+    options = start_supervised!({Options, name: nil, events_registry: nil})
     File.write!(Path.join(outside, "secret.txt"), @secret)
     {:ok, policy} = SandboxPolicy.for_workspace(workspace, settings: settings(%{}))
 
@@ -28,6 +30,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       outside: outside,
       policy: policy,
       sandbox_resolver_opts: [
+        options_server: options,
         enabled: true,
         backend: SandboxProbe.backend(),
         fail_if_unavailable: false

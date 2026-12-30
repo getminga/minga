@@ -4,6 +4,7 @@ defmodule MingaAgent.Tools.OutputLimitProcessTest do
 
   @moduletag :heavy
 
+  alias Minga.Config.Options
   alias Minga.Test.FakeCommand
   alias Minga.Test.PassthroughSandboxBackend
   alias Minga.Test.ProcessTreeSignal
@@ -32,7 +33,8 @@ defmodule MingaAgent.Tools.OutputLimitProcessTest do
   test "stopping at the byte allowance kills a producer that ignores its closed output" do
     root = Minga.Test.TempDir.create!()
     signal = ProcessTreeSignal.open!(root)
-    {:ok, policy} = SandboxPolicy.for_workspace(root)
+    options = start_supervised!({Options, name: nil, events_registry: nil})
+    {:ok, policy} = SandboxPolicy.for_workspace(root, options_server: options)
 
     # The producer holds the signal open, so the signal closes only once the producer is dead.
     command = ProcessTreeSignal.shell_open(signal) <> "; printf abcdef; while :; do :; done"
