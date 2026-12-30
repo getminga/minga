@@ -1252,11 +1252,17 @@ defmodule MingaEditor.Renderer.ServerTest do
           message: "original warning"
         }
 
-        source = {:terminal_tree_test, self()}
-        on_exit(fn -> Diagnostics.clear(source, uri) end)
-        :ok = Diagnostics.publish(source, uri, [diagnostic])
+        events = unique_process_name(:terminal_diagnostics_events)
+        start_supervised!({Minga.Events, name: events})
+        diagnostics = start_supervised!({Diagnostics, name: nil, events_registry: events})
+        source = :terminal_tree_test
+        :ok = Diagnostics.publish(diagnostics, source, uri, [diagnostic])
 
         intent = Intent.from_editor_state(state, 611)
+
+        intent =
+          put_in(intent.frame.store_versions, %{diagnostics: Diagnostics.version(diagnostics)})
+
         first = HeadlessPort.prepare_await(port)
         RendererServer.cast_snapshot(renderer, Submission.full(intent), 1)
         assert {:ok, _screen} = HeadlessPort.collect_frame(first)
@@ -1264,10 +1270,13 @@ defmodule MingaEditor.Renderer.ServerTest do
 
         case change do
           :clear ->
-            :ok = Diagnostics.clear(source, uri)
+            :ok = Diagnostics.clear(diagnostics, source, uri)
 
           :same_counts ->
-            :ok = Diagnostics.publish(source, uri, [%{diagnostic | message: "updated detail"}])
+            :ok =
+              Diagnostics.publish(diagnostics, source, uri, [
+                %{diagnostic | message: "updated detail"}
+              ])
 
           :unchanged ->
             :ok
@@ -1275,7 +1284,12 @@ defmodule MingaEditor.Renderer.ServerTest do
 
         unblocks? = change in [:clear, :same_counts]
         next = if unblocks?, do: HeadlessPort.prepare_await(port)
-        next_intent = Intent.from_editor_state(state, 612)
+
+        next_intent = Intent.with_revision(intent, 612)
+
+        next_intent =
+          put_in(next_intent.frame.store_versions.diagnostics, Diagnostics.version(diagnostics))
+
         RendererServer.cast_snapshot(renderer, Submission.full(next_intent), 2)
 
         RendererServer.frame_status(
@@ -2434,8 +2448,15 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:wire_reset_probe, reset_epoch}
 
       send(manager_pid, {port, {:data, ready_packet(80, 24, reset_epoch)}})
-      assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}} = ready
-      assert {:noreply, editor} = MingaEditor.handle_info(ready, editor)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}}
+
+      # Replay the rejected input exactly. A fresh snapshot can include unrelated changes to data stores or time.
+      RendererServer.cast_recovery(
+        renderer,
+        :in_place_reset,
+        Submission.full(intent),
+        lost_seq + 1
+      )
 
       refute RendererServer.rendering?(renderer)
       assert RendererServer.terminal_failure(renderer) == rejection

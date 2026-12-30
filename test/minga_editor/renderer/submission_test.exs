@@ -52,14 +52,14 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     render: render
   } do
     intent = Intent.from_editor_state(editor)
-    {render, first} = submit(render, editor)
+    {render, first} = pack(render, editor, intent)
 
     {renderer, restored, _admission} =
       RendererState.receive_submission(RendererState.new([]), first)
 
     assert without_transcript(restored) == without_transcript(intent)
 
-    {_render, unchanged} = submit(render, editor)
+    {_render, unchanged} = pack(render, editor, intent)
     {next, restored, _admission} = RendererState.receive_submission(renderer, unchanged)
     assert without_transcript(restored) == without_transcript(intent)
     assert next.highlights == renderer.highlights
@@ -219,13 +219,14 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     assert :erts_debug.flat_size(unchanged) < :erts_debug.flat_size(first)
 
     replacement = spawn(fn -> :ok end)
-    {next, full} = render |> Render.connect_renderer(replacement) |> submit(editor)
+    intent = Intent.from_editor_state(editor)
+    {next, full} = render |> Render.connect_renderer(replacement) |> pack(editor, intent)
 
     {receiver, restored, _admission} =
       RendererState.receive_submission(RendererState.new([]), full)
 
     assert next.renderer == replacement
-    assert without_transcript(restored) == without_transcript(Intent.from_editor_state(editor))
+    assert without_transcript(restored) == without_transcript(intent)
     assert receiver.highlights == editor.parser.highlighting.highlights
   end
 
@@ -233,12 +234,13 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     editor: editor,
     render: render
   } do
-    {render, first} = submit(render, editor)
+    intent = Intent.from_editor_state(editor)
+    {render, first} = pack(render, editor, intent)
     {receiver, _, _admission} = RendererState.receive_submission(RendererState.new([]), first)
     receiver = RendererState.reset_frontend(receiver, 2)
-    {_render, unchanged} = submit(render, editor)
+    {_render, unchanged} = pack(render, editor, intent)
     {_receiver, restored, _admission} = RendererState.receive_submission(receiver, unchanged)
-    assert without_transcript(restored) == without_transcript(Intent.from_editor_state(editor))
+    assert without_transcript(restored) == without_transcript(intent)
   end
 
   test "syntax overrides and frame-local face overrides still travel on unchanged spans", %{
@@ -585,12 +587,10 @@ defmodule MingaEditor.Renderer.SubmissionTest do
   end
 
   defp submit(render, editor, revision \\ 0),
-    do:
-      Render.prepare_submission(
-        render,
-        Intent.from_editor_state(editor, revision),
-        editor.lsp.semantic_token_revisions
-      )
+    do: pack(render, editor, Intent.from_editor_state(editor, revision))
+
+  defp pack(render, editor, intent),
+    do: Render.prepare_submission(render, intent, editor.lsp.semantic_token_revisions)
 
   defp put_highlight(editor, buffer, highlight) do
     %{
