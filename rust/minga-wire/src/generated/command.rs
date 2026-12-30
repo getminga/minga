@@ -43,8 +43,6 @@ pub enum Command {
     AgentDesktopNotification(hand::agent_desktop_notification::AgentDesktopNotification),
     /// `reset_probe` (0x63).
     ResetProbe(messages::ResetProbe),
-    /// `gui_which_key` (0x72).
-    GuiWhichKey(hand::gui_which_key::GuiWhichKey),
     /// `gui_completion` (0x73).
     GuiCompletion(messages::GuiCompletion),
     /// `gui_theme` (0x74).
@@ -57,8 +55,6 @@ pub enum Command {
     GuiAgentChat(hand::gui_agent_chat::GuiAgentChat),
     /// `gui_gutter_sep` (0x79).
     GuiGutterSep(messages::GuiGutterSep),
-    /// `gui_cursorline` (0x7A).
-    GuiCursorline(messages::GuiCursorline),
     /// `gui_gutter` (0x7B).
     GuiGutter(messages::GuiGutter),
     /// `gui_picker_preview` (0x7D).
@@ -181,14 +177,12 @@ impl Command {
             Command::RegisterFont(_) => opcodes::REGISTER_FONT,
             Command::AgentDesktopNotification(_) => opcodes::AGENT_DESKTOP_NOTIFICATION,
             Command::ResetProbe(_) => opcodes::RESET_PROBE,
-            Command::GuiWhichKey(_) => opcodes::GUI_WHICH_KEY,
             Command::GuiCompletion(_) => opcodes::GUI_COMPLETION,
             Command::GuiTheme(_) => opcodes::GUI_THEME,
             Command::GuiStatusBar(_) => opcodes::GUI_STATUS_BAR,
             Command::GuiPicker(_) => opcodes::GUI_PICKER,
             Command::GuiAgentChat(_) => opcodes::GUI_AGENT_CHAT,
             Command::GuiGutterSep(_) => opcodes::GUI_GUTTER_SEP,
-            Command::GuiCursorline(_) => opcodes::GUI_CURSORLINE,
             Command::GuiGutter(_) => opcodes::GUI_GUTTER,
             Command::GuiPickerPreview(_) => opcodes::GUI_PICKER_PREVIEW,
             Command::GuiMinibuffer(_) => opcodes::GUI_MINIBUFFER,
@@ -261,14 +255,12 @@ impl Command {
             Command::RegisterFont(_) => "register_font",
             Command::AgentDesktopNotification(_) => "agent_desktop_notification",
             Command::ResetProbe(_) => "reset_probe",
-            Command::GuiWhichKey(_) => "gui_which_key",
             Command::GuiCompletion(_) => "gui_completion",
             Command::GuiTheme(_) => "gui_theme",
             Command::GuiStatusBar(_) => "gui_status_bar",
             Command::GuiPicker(_) => "gui_picker",
             Command::GuiAgentChat(_) => "gui_agent_chat",
             Command::GuiGutterSep(_) => "gui_gutter_sep",
-            Command::GuiCursorline(_) => "gui_cursorline",
             Command::GuiGutter(_) => "gui_gutter",
             Command::GuiPickerPreview(_) => "gui_picker_preview",
             Command::GuiMinibuffer(_) => "gui_minibuffer",
@@ -405,14 +397,12 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::REGISTER_FONT => decode_register_font_command(packet, offset, opcode),
         opcodes::AGENT_DESKTOP_NOTIFICATION => decode_agent_desktop_notification_command(packet, offset, opcode),
         opcodes::RESET_PROBE => decode_reset_probe_command(packet, offset, opcode),
-        opcodes::GUI_WHICH_KEY => decode_gui_which_key_command(packet, offset, opcode),
         opcodes::GUI_COMPLETION => decode_gui_completion_command(packet, offset, opcode),
         opcodes::GUI_THEME => decode_gui_theme_command(packet, offset, opcode),
         opcodes::GUI_STATUS_BAR => decode_gui_status_bar_command(packet, offset, opcode),
         opcodes::GUI_PICKER => decode_gui_picker_command(packet, offset, opcode),
         opcodes::GUI_AGENT_CHAT => decode_gui_agent_chat_command(packet, offset, opcode),
         opcodes::GUI_GUTTER_SEP => decode_gui_gutter_sep_command(packet, offset, opcode),
-        opcodes::GUI_CURSORLINE => decode_gui_cursorline_command(packet, offset, opcode),
         opcodes::GUI_GUTTER => decode_gui_gutter_command(packet, offset, opcode),
         opcodes::GUI_PICKER_PREVIEW => decode_gui_picker_preview_command(packet, offset, opcode),
         opcodes::GUI_MINIBUFFER => decode_gui_minibuffer_command(packet, offset, opcode),
@@ -711,18 +701,6 @@ fn decode_reset_probe_command(packet: &[u8], offset: usize, opcode: u8) -> Resul
     }
 }
 
-/// Decodes the `gui_which_key` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_which_key_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let mut body = Cursor {
-        bytes: packet,
-        pos: offset + 1,
-    };
-    match hand::gui_which_key::decode(&mut body) {
-        Ok(message) => Ok((Command::GuiWhichKey(message), body.pos)),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
 /// Decodes the `gui_completion` command whose opcode byte is at `offset` in `packet`.
 fn decode_gui_completion_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
     let mut body = Cursor {
@@ -803,22 +781,6 @@ fn decode_gui_gutter_sep_command(packet: &[u8], offset: usize, opcode: u8) -> Re
     };
     match decode::decode_gui_gutter_sep(&mut body) {
         Ok(message) => finish(Command::GuiGutterSep(message), opcode, &body),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
-/// Decodes the `gui_cursorline` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_cursorline_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(6)) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let mut body = Cursor {
-        bytes: &packet[..end],
-        pos: offset + 1,
-    };
-    match decode::decode_gui_cursorline(&mut body) {
-        Ok(message) => finish(Command::GuiCursorline(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
 }
@@ -1654,16 +1616,6 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
-        opcodes::GUI_WHICH_KEY => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::gui_which_key::size(&mut body) {
-                Ok(()) => Ok(body.pos),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
         opcodes::GUI_COMPLETION => {
             let mut body = Cursor {
                 bytes: packet,
@@ -1780,13 +1732,6 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
         Command::GuiGutterSep(message) => {
             out.push(opcode);
             if encode::encode_gui_gutter_sep(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
-        Command::GuiCursorline(message) => {
-            out.push(opcode);
-            if encode::encode_gui_cursorline(message, out).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             Ok(())

@@ -1001,20 +1001,8 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
   end
 
-  describe "gui_action decoding for 0xA3..0xB0" do
-    test "decodes all Step 3 and shared Finish outbound actions" do
-      assert {:ok, {:onboarding_toggle_ai_plugin, "claude_bridge", true}} =
-               ProtocolGUI.decode_gui_action(
-                 Opcodes.gui_action_onboarding_toggle_ai_plugin(),
-                 <<13::8, "claude_bridge", 1::8>>
-               )
-
-      assert {:ok, {:onboarding_set_apple_intelligence, true}} =
-               ProtocolGUI.decode_gui_action(
-                 Opcodes.gui_action_onboarding_set_apple_intelligence(),
-                 <<1::8>>
-               )
-
+  describe "dedicated onboarding gui_actions" do
+    test "decodes the OAuth, credential, gateway, and focus actions" do
       assert {:ok, :onboarding_oauth_start} =
                ProtocolGUI.decode_gui_action(Opcodes.gui_action_onboarding_oauth_start(), <<>>)
 
@@ -1034,12 +1022,6 @@ defmodule MingaEditor.OnboardingStep3Test do
                ProtocolGUI.decode_gui_action(
                  Opcodes.gui_action_onboarding_api_key_delete(),
                  <<6::8, "openai">>
-               )
-
-      assert {:ok, {:onboarding_gateway_toggle, true}} =
-               ProtocolGUI.decode_gui_action(
-                 Opcodes.gui_action_onboarding_gateway_toggle(),
-                 <<1::8>>
                )
 
       assert {:ok, {:onboarding_gateway_update, {:set_name, "acme"}}} =
@@ -1074,12 +1056,6 @@ defmodule MingaEditor.OnboardingStep3Test do
                  Opcodes.gui_action_onboarding_ai_input_focus(),
                  <<1::8>>
                )
-
-      assert {:ok, :onboarding_retry_failed} =
-               ProtocolGUI.decode_gui_action(Opcodes.gui_action_onboarding_retry_failed(), <<>>)
-
-      assert {:ok, :onboarding_open_home} =
-               ProtocolGUI.decode_gui_action(Opcodes.gui_action_onboarding_open_home(), <<>>)
     end
   end
 

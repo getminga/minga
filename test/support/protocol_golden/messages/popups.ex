@@ -1,15 +1,12 @@
 defmodule Minga.Test.ProtocolGolden.Messages.Popups do
   @moduledoc """
-  Message golden fixtures for the panels the BEAM sends as `opcode + visible + payload` (#5508): which-key, the minibuffer, the hover popup, signature help and the float popup.
-
-  `docs/protocol_schema.toml` declares each of these with `framing = "custom"` and only the `visible` byte, so a generated decoder reads the hidden form and stops two bytes into the visible one. Each opcode has its hidden form, a typical visible form, and the edge shapes #5429 used: empty lists, the largest counts where they are cheap, multi-byte and invalid UTF-8 text, and every variant of a tagged union. The field names follow `docs/GUI_PROTOCOL.md`, which describes the whole payload.
+  Message golden fixtures for the which-key panel (`len32`) and the custom-framed minibuffer. Both have a hidden and a typical visible form; the minibuffer also exercises its mode variants and boundary values. The field names follow `docs/GUI_PROTOCOL.md`.
   """
 
   import Minga.Test.ProtocolGolden.Wire
 
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.MinibufferEncoder
-  alias Minga.Frontend.Adapter.GUI.WhichKeyEncoder
   alias Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder
   alias Minga.RenderModel.UI.Minibuffer
   alias Minga.RenderModel.UI.Minibuffer.Candidate
@@ -19,140 +16,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
   @invalid_utf8 <<"bad ", 0xFF, 0xFE, " text ", 0xC0>>
 
   @spec fixtures() :: [Messages.fixture()]
-  def fixtures do
-    which_key_fixtures() ++
-      which_key_panel_fixtures() ++
-      minibuffer_fixtures()
-  end
-
-  @spec encoded({binary() | nil, Caches.t()}) :: binary()
-  defp encoded({bytes, _caches}) when is_binary(bytes), do: bytes
-
-  # ── gui_which_key ─────────────────────────────────────────────────────────
+  def fixtures, do: which_key_panel_fixtures() ++ minibuffer_fixtures()
 
   @tones %{muted: 0, needs_you: 1, error: 2}
-
-  defp which_key_fixtures do
-    entry = fn kind, key, label, section, count ->
-      %{
-        key: key,
-        codepoint: key |> String.to_charlist() |> hd(),
-        modifiers: 0,
-        label: label,
-        kind: kind,
-        section: section,
-        count: count,
-        platform_key: "",
-        icon: ""
-      }
-    end
-
-    typical = %WhichKey{
-      visible: true,
-      path: "SPC a",
-      breadcrumb: [
-        %{key: "SPC", label: "", path: "SPC"},
-        %{key: "a", label: "Minga", path: "SPC a"}
-      ],
-      count: %{text: "· 1 needs you", tone: :needs_you},
-      hints: [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}],
-      entries: [
-        entry.(:group, "s", "Session ›", "Agents", %{text: "· 3", tone: :muted}),
-        %{
-          entry.(:command, "n", "New agent", "Agents", %{text: "", tone: :muted})
-          | modifiers: 0x02,
-            platform_key: "⌘N"
-        },
-        entry.(:command, "f", "Failed runs", "", %{text: "· 2 failed", tone: :error})
-      ]
-    }
-
-    cases = [
-      {"hidden", %WhichKey{visible: false}},
-      {"typical", typical},
-      {"empty_lists", %WhichKey{visible: true, path: ""}},
-      {"multibyte_and_invalid_utf8",
-       %WhichKey{
-         visible: true,
-         path: "SPC λ",
-         breadcrumb: [%{key: "λ", label: "Café ›", path: @invalid_utf8}],
-         count: %{text: @invalid_utf8, tone: :error},
-         hints: [%{key: "⌫", label: @invalid_utf8}],
-         entries: [
-           %{
-             entry.(:group, "é", "Ünïcödé ›", "Sëction", %{text: "", tone: :muted})
-             | codepoint: 0xE9,
-               platform_key: "⌘é"
-           },
-           entry.(:command, "x", @invalid_utf8, @invalid_utf8, %{text: "", tone: :needs_you})
-         ]
-       }},
-      {"max_counts",
-       %WhichKey{
-         visible: true,
-         path: "SPC",
-         breadcrumb: for(i <- 1..255, do: %{key: "k", label: "L#{i}", path: "p#{i}"}),
-         hints: for(i <- 1..255, do: %{key: "h", label: "H#{i}"}),
-         entries:
-           for(
-             i <- 1..300,
-             do: %{
-               entry.(:command, "e", "E#{i}", "S", %{text: "", tone: :muted})
-               | codepoint: 0x10FFFF,
-                 modifiers: 0xFF
-             }
-           )
-       }}
-    ]
-
-    for {label, model} <- cases do
-      Messages.inbound(
-        "gui_which_key",
-        label,
-        encoded(WhichKeyEncoder.encode(model, Caches.new())),
-        which_key_body(model)
-      )
-    end
-  end
-
-  defp which_key_body(%WhichKey{visible: false}), do: record(visible: u8(0))
-
-  defp which_key_body(%WhichKey{} = m) do
-    record(
-      visible: u8(1),
-      path: str16(m.path),
-      crumbs:
-        list(
-          8,
-          for(
-            c <- m.breadcrumb,
-            do: record(key: str8(c.key), label: str16(c.label), path: str16(c.path))
-          )
-        ),
-      count: str16(m.count.text),
-      count_tone: u8(Map.fetch!(@tones, m.count.tone)),
-      hints: list(8, for(h <- m.hints, do: record(key: str8(h.key), label: str16(h.label)))),
-      entries:
-        list(
-          16,
-          for e <- m.entries do
-            record(
-              kind: u8(if(e.kind == :group, do: 1, else: 0)),
-              key: str8(e.key),
-              codepoint: u32(e.codepoint),
-              modifiers: u8(e.modifiers),
-              label: str16(e.label),
-              section: str16(e.section),
-              count: str16(e.count.text),
-              count_tone: u8(Map.fetch!(@tones, e.count.tone)),
-              platform_key: str8(e.platform_key)
-            )
-          end
-        )
-    )
-  end
-
-  # ── gui_which_key_panel ───────────────────────────────────────────────────
 
   defp which_key_panel_fixtures do
     alias Minga.Test.ProtocolGolden.Schema

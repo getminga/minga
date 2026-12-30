@@ -389,20 +389,6 @@ pub struct MenuBarItem {
     pub platform_key: Vec<u8>,
 }
 
-/// The `which_key_entry` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WhichKeyEntry {
-    pub kind: u8,
-    pub key: Vec<u8>,
-    pub codepoint: u32,
-    pub modifiers: u8,
-    pub label: Vec<u8>,
-    pub section: Vec<u8>,
-    pub count: Vec<u8>,
-    pub count_tone: u8,
-    pub platform_key: Vec<u8>,
-}
-
 /// The `which_key_panel_entry` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WhichKeyPanelEntry {
@@ -1704,12 +1690,6 @@ pub struct GuiCompletion {
     pub generation: u32,
 }
 
-/// The leading fields of the `gui_which_key` command; the rest is decoded by hand in `crate::hand::gui_which_key`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiWhichKeyPrefix {
-    pub visible: u8,
-}
-
 /// The `gui_which_key_panel` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWhichKeyPanel {
@@ -1754,13 +1734,6 @@ pub struct GuiSplitSeparatorsPrefix {
 /// The `gui_gutter_sep` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiGutterSep {
-    pub col: u16,
-    pub bg: u32,
-}
-
-/// The `gui_cursorline` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiCursorline {
     pub col: u16,
     pub bg: u32,
 }

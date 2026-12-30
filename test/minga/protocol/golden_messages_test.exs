@@ -39,18 +39,12 @@ defmodule Minga.Protocol.GoldenMessagesTest do
     end
   end
 
-  # The BEAM never sends gui_cursorline; the cursorline travels in gui_window_content.
-  @never_sent ["gui_cursorline"]
-
-  test "every beam_to_frontend opcode the BEAM sends has a fixture", %{inbound: inbound} do
+  test "every beam_to_frontend opcode has a fixture", %{inbound: inbound} do
     messages = MapSet.new(inbound, & &1.message)
 
-    for %{"name" => name, "direction" => "beam_to_frontend"} <- Schema.opcodes(),
-        name not in @never_sent do
+    for %{"name" => name, "direction" => "beam_to_frontend"} <- Schema.opcodes() do
       assert MapSet.member?(messages, name), "no fixture for #{name}"
     end
-
-    refute Enum.any?(@never_sent, &MapSet.member?(messages, &1))
   end
 
   test "fixture names are unique and name their message", %{inbound: inbound, outbound: outbound} do

@@ -142,7 +142,7 @@ struct ProtocolSchemaSwiftTests {
     @Test("GUI chrome opcode constants match schema")
     func guiChromeOpcodes() throws {
         let schema = try loadSchema()
-        try expectOpcodes(schema, "gui_chrome", [("gui_which_key", OP_GUI_WHICH_KEY), ("gui_completion", OP_GUI_COMPLETION), ("gui_theme", OP_GUI_THEME), ("gui_status_bar", OP_GUI_STATUS_BAR), ("gui_picker", OP_GUI_PICKER), ("gui_agent_chat", OP_GUI_AGENT_CHAT), ("gui_gutter_sep", OP_GUI_GUTTER_SEP), ("gui_cursorline", OP_GUI_CURSORLINE), ("gui_gutter", OP_GUI_GUTTER), ("gui_picker_preview", OP_GUI_PICKER_PREVIEW), ("gui_minibuffer", OP_GUI_MINIBUFFER), ("clipboard_write", OP_CLIPBOARD_WRITE), ("gui_indent_guides", OP_GUI_INDENT_GUIDES), ("gui_line_spacing", OP_GUI_LINE_SPACING), ("gui_file_tree", OP_GUI_FILE_TREE), ("gui_file_tree_selection", OP_GUI_FILE_TREE_SELECTION), ("gui_cursor_animation", OP_GUI_CURSOR_ANIMATION)])
+        try expectOpcodes(schema, "gui_chrome", [("gui_completion", OP_GUI_COMPLETION), ("gui_theme", OP_GUI_THEME), ("gui_status_bar", OP_GUI_STATUS_BAR), ("gui_picker", OP_GUI_PICKER), ("gui_agent_chat", OP_GUI_AGENT_CHAT), ("gui_gutter_sep", OP_GUI_GUTTER_SEP), ("gui_gutter", OP_GUI_GUTTER), ("gui_picker_preview", OP_GUI_PICKER_PREVIEW), ("gui_minibuffer", OP_GUI_MINIBUFFER), ("clipboard_write", OP_CLIPBOARD_WRITE), ("gui_indent_guides", OP_GUI_INDENT_GUIDES), ("gui_line_spacing", OP_GUI_LINE_SPACING), ("gui_file_tree", OP_GUI_FILE_TREE), ("gui_file_tree_selection", OP_GUI_FILE_TREE_SELECTION), ("gui_cursor_animation", OP_GUI_CURSOR_ANIMATION)])
     }
 
     @Test("Retired render opcode 0x75 does not retire the separate GUI action")

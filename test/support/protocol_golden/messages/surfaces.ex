@@ -3,8 +3,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   Message golden fixtures for the schema-generated `beam_to_frontend` opcodes whose schema entry describes the whole payload (#5508): completion, the picker, the gutter and its separator, Git status, search state, surface layout, focus owner, the drawers, the agent queue, subagent peek, the act menu and Review.
 
   `Minga.Test.ProtocolGolden` covers these opcodes as payload units with the framing stripped. These fixtures are the whole commands, in their populated form, as the production encoder writes them, described with the schema through `Minga.Test.ProtocolGolden.Schema`, so the expected values use the names a generated decoder reads.
-
-  `gui_cursorline` (0x7A) has no fixture: the BEAM never sends it (`WindowEncoder` keeps the cursorline in a `gui_window_content` section), so there are no encoder bytes to record.
   """
 
   import Minga.Test.ProtocolGolden.Wire

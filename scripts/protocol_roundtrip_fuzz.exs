@@ -130,16 +130,6 @@ defmodule Minga.Protocol.RoundtripFuzz do
             name,
             Protocol.encode_reset_probe(seq),
             record(epoch: u32(seq))
-          ),
-          # The BEAM no longer sends this declared opcode; the cursor row is
-          # part of window content. Cover its still-supported decoder from the schema.
-          Messages.documented_inbound(
-            "gui_cursorline",
-            name,
-            Schema.command_fields("gui_cursorline", %{
-              col: rem(seq, 65_536),
-              bg: rem(seq, 16_777_216)
-            })
           )
         ]
       end)
@@ -332,12 +322,17 @@ defmodule Minga.Protocol.RoundtripFuzz do
   defp assert_retired_actions do
     opcode = Schema.opcode("gui_action")["value"]
 
-    # Old hover action, observatory inspect, float popup dismiss and popover close.
+    # Old hover action, observatory inspect, float popup dismiss, popover close and onboarding clicks.
     for {tag, body} <- [
           {0x3F, <<42::64, 0::16>>},
           {0x4D, <<12::16, "#PID<0.12.0>">>},
           {0x59, <<>>},
-          {0x7E, <<42::64>>}
+          {0x7E, <<42::64>>},
+          {0xA3, <<13, "claude_bridge", 1>>},
+          {0xA4, <<1>>},
+          {0xAA, <<1>>},
+          {0xAF, <<>>},
+          {0xB0, <<>>}
         ] do
       assert Protocol.decode_event(<<opcode, tag, body::binary>>) == {:error, :malformed}
     end

@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 155;
+pub const PROTOCOL_VERSION: u16 = 156;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -165,8 +165,6 @@ pub const HIGHLIGHT_LINE_SPANS: u8 = 0x41;
 pub const BUDGET_EXCEEDED: u8 = 0x45;
 /// `ancestor_chain_result`, parser_to_beam.
 pub const ANCESTOR_CHAIN_RESULT: u8 = 0x48;
-/// `gui_which_key`, beam_to_frontend.
-pub const GUI_WHICH_KEY: u8 = 0x72;
 /// `gui_completion`, beam_to_frontend.
 pub const GUI_COMPLETION: u8 = 0x73;
 /// `gui_theme`, beam_to_frontend.
@@ -179,8 +177,6 @@ pub const GUI_PICKER: u8 = 0x77;
 pub const GUI_AGENT_CHAT: u8 = 0x78;
 /// `gui_gutter_sep`, beam_to_frontend.
 pub const GUI_GUTTER_SEP: u8 = 0x79;
-/// `gui_cursorline`, beam_to_frontend.
-pub const GUI_CURSORLINE: u8 = 0x7A;
 /// `gui_gutter`, beam_to_frontend.
 pub const GUI_GUTTER: u8 = 0x7B;
 /// `gui_picker_preview`, beam_to_frontend.
@@ -424,10 +420,6 @@ pub const GUI_ACTION_CHAT_VISIBLE_ANCHOR: u8 = 0x88;
 pub const GUI_ACTION_SURFACE_ACTION: u8 = 0x89;
 /// The `surface_action_payload` GUI action.
 pub const GUI_ACTION_SURFACE_ACTION_PAYLOAD: u8 = 0x8A;
-/// The `onboarding_toggle_ai_plugin` GUI action.
-pub const GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN: u8 = 0xA3;
-/// The `onboarding_set_apple_intelligence` GUI action.
-pub const GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE: u8 = 0xA4;
 /// The `onboarding_oauth_start` GUI action.
 pub const GUI_ACTION_ONBOARDING_OAUTH_START: u8 = 0xA5;
 /// The `onboarding_oauth_cancel` GUI action.
@@ -438,8 +430,6 @@ pub const GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT: u8 = 0xA7;
 pub const GUI_ACTION_ONBOARDING_API_KEY_SAVE: u8 = 0xA8;
 /// The `onboarding_api_key_delete` GUI action.
 pub const GUI_ACTION_ONBOARDING_API_KEY_DELETE: u8 = 0xA9;
-/// The `onboarding_gateway_toggle` GUI action.
-pub const GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE: u8 = 0xAA;
 /// The `onboarding_gateway_update` GUI action.
 pub const GUI_ACTION_ONBOARDING_GATEWAY_UPDATE: u8 = 0xAB;
 /// The `onboarding_gateway_verify` GUI action.
@@ -448,15 +438,11 @@ pub const GUI_ACTION_ONBOARDING_GATEWAY_VERIFY: u8 = 0xAC;
 pub const GUI_ACTION_ONBOARDING_GATEWAY_DISCARD_DRAFT: u8 = 0xAD;
 /// The `onboarding_ai_input_focus` GUI action.
 pub const GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS: u8 = 0xAE;
-/// The `onboarding_retry_failed` GUI action.
-pub const GUI_ACTION_ONBOARDING_RETRY_FAILED: u8 = 0xAF;
-/// The `onboarding_open_home` GUI action.
-pub const GUI_ACTION_ONBOARDING_OPEN_HOME: u8 = 0xB0;
 /// The `drop_image_data` GUI action.
 pub const GUI_ACTION_DROP_IMAGE_DATA: u8 = 0xB1;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 74] = [
+pub const BEAM_TO_FRONTEND: [u8; 72] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -473,14 +459,12 @@ pub const BEAM_TO_FRONTEND: [u8; 74] = [
     REGISTER_FONT,
     AGENT_DESKTOP_NOTIFICATION,
     RESET_PROBE,
-    GUI_WHICH_KEY,
     GUI_COMPLETION,
     GUI_THEME,
     GUI_STATUS_BAR,
     GUI_PICKER,
     GUI_AGENT_CHAT,
     GUI_GUTTER_SEP,
-    GUI_CURSORLINE,
     GUI_GUTTER,
     GUI_PICKER_PREVIEW,
     GUI_MINIBUFFER,
@@ -534,7 +518,7 @@ pub const BEAM_TO_FRONTEND: [u8; 74] = [
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
-pub const HAND_WRITTEN: [u8; 46] = [
+pub const HAND_WRITTEN: [u8; 45] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -550,7 +534,6 @@ pub const HAND_WRITTEN: [u8; 46] = [
     SET_FONT_FALLBACK,
     REGISTER_FONT,
     AGENT_DESKTOP_NOTIFICATION,
-    GUI_WHICH_KEY,
     GUI_THEME,
     GUI_STATUS_BAR,
     GUI_AGENT_CHAT,
@@ -602,14 +585,12 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         REGISTER_FONT => Some("register_font"),
         AGENT_DESKTOP_NOTIFICATION => Some("agent_desktop_notification"),
         RESET_PROBE => Some("reset_probe"),
-        GUI_WHICH_KEY => Some("gui_which_key"),
         GUI_COMPLETION => Some("gui_completion"),
         GUI_THEME => Some("gui_theme"),
         GUI_STATUS_BAR => Some("gui_status_bar"),
         GUI_PICKER => Some("gui_picker"),
         GUI_AGENT_CHAT => Some("gui_agent_chat"),
         GUI_GUTTER_SEP => Some("gui_gutter_sep"),
-        GUI_CURSORLINE => Some("gui_cursorline"),
         GUI_GUTTER => Some("gui_gutter"),
         GUI_PICKER_PREVIEW => Some("gui_picker_preview"),
         GUI_MINIBUFFER => Some("gui_minibuffer"),
@@ -683,14 +664,12 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         REGISTER_FONT => Some(Framing::Custom),
         AGENT_DESKTOP_NOTIFICATION => Some(Framing::Fixed(18)),
         RESET_PROBE => Some(Framing::Fixed(5)),
-        GUI_WHICH_KEY => Some(Framing::Custom),
         GUI_COMPLETION => Some(Framing::Custom),
         GUI_THEME => Some(Framing::Custom),
         GUI_STATUS_BAR => Some(Framing::Sectioned),
         GUI_PICKER => Some(Framing::Sectioned32),
         GUI_AGENT_CHAT => Some(Framing::Custom),
         GUI_GUTTER_SEP => Some(Framing::Fixed(6)),
-        GUI_CURSORLINE => Some(Framing::Fixed(6)),
         GUI_GUTTER => Some(Framing::Sectioned),
         GUI_PICKER_PREVIEW => Some(Framing::Custom),
         GUI_MINIBUFFER => Some(Framing::Custom),

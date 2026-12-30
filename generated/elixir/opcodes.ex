@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 155
+  def protocol_version, do: 156
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -178,8 +178,6 @@ defmodule Minga.Protocol.Opcodes do
   def ancestor_chain_result, do: 0x48
 
   # Gui Chrome
-  @spec gui_which_key() :: non_neg_integer()
-  def gui_which_key, do: 0x72
   @spec gui_completion() :: non_neg_integer()
   def gui_completion, do: 0x73
   @spec gui_theme() :: non_neg_integer()
@@ -192,8 +190,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_agent_chat, do: 0x78
   @spec gui_gutter_sep() :: non_neg_integer()
   def gui_gutter_sep, do: 0x79
-  @spec gui_cursorline() :: non_neg_integer()
-  def gui_cursorline, do: 0x7A
   @spec gui_gutter() :: non_neg_integer()
   def gui_gutter, do: 0x7B
   @spec gui_picker_preview() :: non_neg_integer()
@@ -441,10 +437,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_surface_action, do: 0x89
   @spec gui_action_surface_action_payload() :: non_neg_integer()
   def gui_action_surface_action_payload, do: 0x8A
-  @spec gui_action_onboarding_toggle_ai_plugin() :: non_neg_integer()
-  def gui_action_onboarding_toggle_ai_plugin, do: 0xA3
-  @spec gui_action_onboarding_set_apple_intelligence() :: non_neg_integer()
-  def gui_action_onboarding_set_apple_intelligence, do: 0xA4
   @spec gui_action_onboarding_oauth_start() :: non_neg_integer()
   def gui_action_onboarding_oauth_start, do: 0xA5
   @spec gui_action_onboarding_oauth_cancel() :: non_neg_integer()
@@ -455,8 +447,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_onboarding_api_key_save, do: 0xA8
   @spec gui_action_onboarding_api_key_delete() :: non_neg_integer()
   def gui_action_onboarding_api_key_delete, do: 0xA9
-  @spec gui_action_onboarding_gateway_toggle() :: non_neg_integer()
-  def gui_action_onboarding_gateway_toggle, do: 0xAA
   @spec gui_action_onboarding_gateway_update() :: non_neg_integer()
   def gui_action_onboarding_gateway_update, do: 0xAB
   @spec gui_action_onboarding_gateway_verify() :: non_neg_integer()
@@ -465,10 +455,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_onboarding_gateway_discard_draft, do: 0xAD
   @spec gui_action_onboarding_ai_input_focus() :: non_neg_integer()
   def gui_action_onboarding_ai_input_focus, do: 0xAE
-  @spec gui_action_onboarding_retry_failed() :: non_neg_integer()
-  def gui_action_onboarding_retry_failed, do: 0xAF
-  @spec gui_action_onboarding_open_home() :: non_neg_integer()
-  def gui_action_onboarding_open_home, do: 0xB0
   @spec gui_action_drop_image_data() :: non_neg_integer()
   def gui_action_drop_image_data, do: 0xB1
 

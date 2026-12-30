@@ -713,30 +713,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
     end
 
     [
-      doc.(
-        "onboarding_toggle_ai_plugin",
-        "add",
-        record(plugin_id: str8("claude_bridge"), selected: u8(1)),
-        {:onboarding_toggle_ai_plugin, "claude_bridge", true}
-      ),
-      doc.(
-        "onboarding_toggle_ai_plugin",
-        "remove",
-        record(plugin_id: str8("minga_antigravity"), selected: u8(0)),
-        {:onboarding_toggle_ai_plugin, "minga_antigravity", false}
-      ),
-      doc.(
-        "onboarding_set_apple_intelligence",
-        "off",
-        record(selected: u8(0)),
-        {:onboarding_set_apple_intelligence, false}
-      ),
-      doc.(
-        "onboarding_set_apple_intelligence",
-        "on",
-        record(selected: u8(1)),
-        {:onboarding_set_apple_intelligence, true}
-      ),
       doc.("onboarding_oauth_start", "empty", empty(), :onboarding_oauth_start),
       doc.("onboarding_oauth_cancel", "empty", empty(), :onboarding_oauth_cancel),
       doc.("onboarding_oauth_sign_out", "empty", empty(), :onboarding_oauth_sign_out),
@@ -751,18 +727,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         "typical",
         record(provider_id: str8("anthropic")),
         {:onboarding_api_key_delete, "anthropic"}
-      ),
-      doc.(
-        "onboarding_gateway_toggle",
-        "collapse",
-        record(expanded: u8(0)),
-        {:onboarding_gateway_toggle, false}
-      ),
-      doc.(
-        "onboarding_gateway_toggle",
-        "expand",
-        record(expanded: u8(1)),
-        {:onboarding_gateway_toggle, true}
       ),
       doc.(
         "onboarding_gateway_update",
@@ -831,9 +795,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         "focus",
         record(focused: u8(1)),
         {:onboarding_ai_input_focus, true}
-      ),
-      doc.("onboarding_retry_failed", "empty", empty(), :onboarding_retry_failed),
-      doc.("onboarding_open_home", "empty", empty(), :onboarding_open_home)
+      )
     ]
   end
 

@@ -1117,24 +1117,6 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
-  @spec encode_which_key_entry(map()) :: iodata()
-  def encode_which_key_entry(model), do: encode_which_key_entry(model, :which_key_entry, [])
-
-  @spec encode_which_key_entry(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_which_key_entry(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(Map.fetch!(model, :kind)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :key)),
-      (fn value -> validate_uint!(command, [:codepoint | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :codepoint)),
-      (fn value -> validate_uint!(command, [:modifiers | path], value, 255); <<value::8>> end).(Map.fetch!(model, :modifiers)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:section | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :section)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:count | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :count)),
-      (fn value -> validate_uint!(command, [:count_tone | path], value, 255); <<value::8>> end).(Map.fetch!(model, :count_tone)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:platform_key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :platform_key)),
-    ]
-  end
-
   @spec encode_which_key_panel_entry(map()) :: iodata()
   def encode_which_key_panel_entry(model), do: encode_which_key_panel_entry(model, :which_key_panel_entry, [])
 
@@ -3286,16 +3268,6 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
-  @spec encode_gui_which_key(map()) :: iodata()
-  def encode_gui_which_key(model), do: encode_gui_which_key(model, :gui_which_key, [])
-
-  @spec encode_gui_which_key(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_which_key(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
-    ]
-  end
-
   @spec encode_gui_which_key_panel(map()) :: iodata()
   def encode_gui_which_key_panel(model), do: encode_gui_which_key_panel(model, :gui_which_key_panel, [])
 
@@ -3368,17 +3340,6 @@ defmodule Minga.Protocol.Encode do
 
   @spec encode_gui_gutter_sep(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
   defp encode_gui_gutter_sep(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:col | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :col)),
-      (fn value -> validate_uint!(command, [:bg | path], value, 16777215); <<value::24>> end).(Map.fetch!(model, :bg)),
-    ]
-  end
-
-  @spec encode_gui_cursorline(map()) :: iodata()
-  def encode_gui_cursorline(model), do: encode_gui_cursorline(model, :gui_cursorline, [])
-
-  @spec encode_gui_cursorline(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_cursorline(model, command, path) do
     [
       (fn value -> validate_uint!(command, [:col | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :col)),
       (fn value -> validate_uint!(command, [:bg | path], value, 16777215); <<value::24>> end).(Map.fetch!(model, :bg)),

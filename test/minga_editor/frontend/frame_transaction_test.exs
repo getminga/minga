@@ -7,10 +7,12 @@ defmodule MingaEditor.Frontend.FrameTransactionTest do
   alias MingaEditor.Frontend.FrameTransaction
   alias MingaEditor.Frontend.Protocol
 
+  @hidden_which_key <<Opcodes.gui_which_key_panel(), 1::32, 0>>
+
   test "accepts a complete render frame with semantic commands" do
     commands = [
       Protocol.encode_begin_frame(12, 0),
-      <<Opcodes.gui_which_key(), 0>>,
+      @hidden_which_key,
       Protocol.encode_commit_frame(12)
     ]
 
@@ -23,12 +25,12 @@ defmodule MingaEditor.Frontend.FrameTransactionTest do
 
   test "rejects a semantic command outside a frame without inspecting its payload" do
     assert {:error, {:out_of_transaction_command, opcode}} =
-             FrameTransaction.validate([<<Opcodes.gui_which_key(), 0>>])
+             FrameTransaction.validate([@hidden_which_key])
 
-    assert opcode == Opcodes.gui_which_key()
+    assert opcode == Opcodes.gui_which_key_panel()
 
     assert FrameTransaction.format_error({:out_of_transaction_command, opcode}) ==
-             "opcode 0x72 outside a frame"
+             "opcode 0xB8 outside a frame"
   end
 
   test "rejects GUI config state outside a frame" do

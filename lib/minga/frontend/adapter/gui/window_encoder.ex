@@ -295,7 +295,6 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
 
     metadata =
       text_presentation ++
-        encode_legacy_cursorline(window) ++
         encode_legacy_indent_guides(window) ++
         encode_resident_semantics_command(window.resident_semantics)
 
@@ -329,12 +328,6 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
 
   defp encode_legacy_indent_guides(%RenderWindow{indent_guides: guides}),
     do: encode_indent_guides(guides)
-
-  @spec encode_legacy_cursorline(RenderWindow.t()) :: [binary()]
-  defp encode_legacy_cursorline(%RenderWindow{row_store_mode: {:resident, _count}}), do: []
-
-  defp encode_legacy_cursorline(%RenderWindow{cursorline: cursorline}),
-    do: encode_cursorline(cursorline)
 
   @doc "Encodes the atomic resident semantic model paired with this frame's retained rows."
   @spec encode_resident_semantics(ResidentSemantics.t()) :: binary()
@@ -1812,9 +1805,6 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   defp encode_sign_type(:git_removed), do: 9
 
   # ── Cursorline ─────────────────────────────────────────────────────────
-
-  @spec encode_cursorline(Cursorline.t() | nil) :: [binary()]
-  defp encode_cursorline(_cursorline), do: []
 
   @spec encode_cursorline_section(Cursorline.t() | nil, RenderWindow.rect(), atom()) ::
           binary() | nil

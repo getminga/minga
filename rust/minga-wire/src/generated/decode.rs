@@ -3668,57 +3668,6 @@ pub fn decode_menu_bar_item(cursor: &mut Cursor<'_>) -> Result<MenuBarItem, Erro
     })
 }
 
-/// Decodes one `WhichKeyEntry`.
-pub fn decode_which_key_entry(cursor: &mut Cursor<'_>) -> Result<WhichKeyEntry, ErrorKind> {
-    let f_kind = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_codepoint = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_modifiers = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_section = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_count = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_count_tone = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_platform_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(WhichKeyEntry {
-        kind: f_kind,
-        key: f_key,
-        codepoint: f_codepoint,
-        modifiers: f_modifiers,
-        label: f_label,
-        section: f_section,
-        count: f_count,
-        count_tone: f_count_tone,
-        platform_key: f_platform_key,
-    })
-}
-
 /// Decodes one `WhichKeyPanelEntry`.
 pub fn decode_which_key_panel_entry(cursor: &mut Cursor<'_>) -> Result<WhichKeyPanelEntry, ErrorKind> {
     let f_kind = match cursor.read_u8() {
@@ -7792,17 +7741,6 @@ pub fn decode_gui_completion(cursor: &mut Cursor<'_>) -> Result<GuiCompletion, E
     })
 }
 
-/// Decodes one `GuiWhichKeyPrefix`.
-pub fn decode_gui_which_key_prefix(cursor: &mut Cursor<'_>) -> Result<GuiWhichKeyPrefix, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiWhichKeyPrefix {
-        visible: f_visible,
-    })
-}
-
 /// Decodes one `GuiWhichKeyPanel`.
 pub fn decode_gui_which_key_panel(cursor: &mut Cursor<'_>) -> Result<GuiWhichKeyPanel, ErrorKind> {
     let f_visible = match cursor.read_u8() {
@@ -7932,22 +7870,6 @@ pub fn decode_gui_gutter_sep(cursor: &mut Cursor<'_>) -> Result<GuiGutterSep, Er
         Err(e) => return Err(e),
     };
     Ok(GuiGutterSep {
-        col: f_col,
-        bg: f_bg,
-    })
-}
-
-/// Decodes one `GuiCursorline`.
-pub fn decode_gui_cursorline(cursor: &mut Cursor<'_>) -> Result<GuiCursorline, ErrorKind> {
-    let f_col = match cursor.read_u16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_bg = match cursor.read_u24() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiCursorline {
         col: f_col,
         bg: f_bg,
     })
