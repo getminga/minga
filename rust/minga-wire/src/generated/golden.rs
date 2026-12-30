@@ -1677,6 +1677,16 @@ pub fn golden_gui_agent_chat_working_folder(value: &GuiAgentChatWorkingFolder) -
     ])
 }
 
+pub fn golden_gui_agent_chat_send_error_recovery(value: &GuiAgentChatSendErrorRecovery) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("MessageID", GoldenValue::Int(u64::from(value.message_id))),
+        ("Offer", GoldenValue::Int(value.offer)),
+        ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
+        ("ActionLabel", GoldenValue::Bytes(value.action_label.clone())),
+        ("Pending", GoldenValue::Int(u64::from(value.pending))),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -2132,6 +2142,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
         "GuiAgentChatReplyChrome" => decode_gui_agent_chat_reply_chrome(&mut cursor).map(|v| golden_gui_agent_chat_reply_chrome(&v)),
+        "GuiAgentChatSendErrorRecovery" => decode_gui_agent_chat_send_error_recovery(&mut cursor).map(|v| golden_gui_agent_chat_send_error_recovery(&v)),
         "GuiAgentChatStopKeyHint" => decode_gui_agent_chat_stop_key_hint(&mut cursor).map(|v| golden_gui_agent_chat_stop_key_hint(&v)),
         "GuiAgentChatThinkingOptions" => decode_gui_agent_chat_thinking_options(&mut cursor).map(|v| golden_gui_agent_chat_thinking_options(&v)),
         "GuiAgentChatTranscriptFocus" => decode_gui_agent_chat_transcript_focus(&mut cursor).map(|v| golden_gui_agent_chat_transcript_focus(&v)),
@@ -2450,6 +2461,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_reply_chrome(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatSendErrorRecovery" => Some(match decode_gui_agent_chat_send_error_recovery(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_send_error_recovery(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_send_error_recovery(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

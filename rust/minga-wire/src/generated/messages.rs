@@ -1663,6 +1663,16 @@ pub struct GuiAgentChatWorkingFolder {
     pub remote_status: AgentRemoteConnectionStatus,
 }
 
+/// Section 29 (`send_error_recovery`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatSendErrorRecovery {
+    pub message_id: u32,
+    pub offer: u64,
+    pub kind: AgentSendErrorRecoveryKind,
+    pub action_label: Vec<u8>,
+    pub pending: u8,
+}
+
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {

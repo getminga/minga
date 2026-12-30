@@ -538,6 +538,14 @@ defmodule Minga.Protocol.Encode do
   def encode_agent_remote_connection_status(:unavailable), do: 5
   def encode_agent_remote_connection_status(_), do: 0
 
+  @spec encode_agent_send_error_recovery_kind(atom()) :: non_neg_integer()
+  def encode_agent_send_error_recovery_kind(:none), do: 0
+  def encode_agent_send_error_recovery_kind(:retry), do: 1
+  def encode_agent_send_error_recovery_kind(:sign_in), do: 2
+  def encode_agent_send_error_recovery_kind(:choose_model), do: 3
+  def encode_agent_send_error_recovery_kind(:open_messages), do: 4
+  def encode_agent_send_error_recovery_kind(_), do: 0
+
   @spec encode_subagent_setting_source(atom()) :: non_neg_integer()
   def encode_subagent_setting_source(:unavailable), do: 0
   def encode_subagent_setting_source(:unsupported), do: 1
@@ -3220,6 +3228,20 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:can_move | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_move)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:remote_host | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :remote_host)),
       (fn value -> validate_uint!(command, [:remote_status | path], value, 255); <<value::8>> end).(encode_agent_remote_connection_status(Map.fetch!(model, :remote_status))),
+    ]
+  end
+
+  @spec encode_gui_agent_chat_send_error_recovery(map()) :: iodata()
+  def encode_gui_agent_chat_send_error_recovery(model), do: encode_gui_agent_chat_send_error_recovery(model, :gui_agent_chat, [:send_error_recovery])
+
+  @spec encode_gui_agent_chat_send_error_recovery(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_send_error_recovery(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:message_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :message_id)),
+      (fn value -> validate_uint!(command, [:offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :offer)),
+      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(encode_agent_send_error_recovery_kind(Map.fetch!(model, :kind))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:action_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :action_label)),
+      (fn value -> validate_uint!(command, [:pending | path], value, 255); <<value::8>> end).(Map.fetch!(model, :pending)),
     ]
   end
 

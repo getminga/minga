@@ -2234,6 +2234,42 @@ impl AgentRemoteConnectionStatus {
     }
 }
 
+/// The `agent_send_error_recovery_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentSendErrorRecoveryKind {
+    #[default]
+    None,
+    Retry,
+    SignIn,
+    ChooseModel,
+    OpenMessages,
+}
+
+impl AgentSendErrorRecoveryKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<AgentSendErrorRecoveryKind> {
+        match raw {
+            0 => Some(AgentSendErrorRecoveryKind::None),
+            1 => Some(AgentSendErrorRecoveryKind::Retry),
+            2 => Some(AgentSendErrorRecoveryKind::SignIn),
+            3 => Some(AgentSendErrorRecoveryKind::ChooseModel),
+            4 => Some(AgentSendErrorRecoveryKind::OpenMessages),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            AgentSendErrorRecoveryKind::None => 0,
+            AgentSendErrorRecoveryKind::Retry => 1,
+            AgentSendErrorRecoveryKind::SignIn => 2,
+            AgentSendErrorRecoveryKind::ChooseModel => 3,
+            AgentSendErrorRecoveryKind::OpenMessages => 4,
+        }
+    }
+}
+
 /// The `subagent_setting_source` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubagentSettingSource {
