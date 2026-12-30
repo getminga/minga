@@ -97,6 +97,36 @@ class ReleaseCoverageTest(unittest.TestCase):
         self.assertEqual(resolved["id"], 100)
         self.assertEqual(resolved["run_attempt"], 2)
 
+    def test_schedule_and_dispatch_reuse_each_others_exact_pass_even_with_another_waiter(self):
+        for first, second in (("schedule", "workflow_dispatch"), ("workflow_dispatch", "schedule")):
+            with self.subTest(first=first):
+                self.run["event"] = first
+                active = dict(self.run, id=101, event=second, status="in_progress", conclusion=None)
+                self.responses[LATEST] = {"total_count": 3, "workflow_runs": [self.run, active, dict(active, id=102, status="pending")]}
+                self.assertFalse(coverage.needs_main_ci(REPO, SOURCE, 101, second))
+                self.run["conclusion"] = "failure"
+                self.responses[f"repos/{REPO}/branches/main"] = {"commit": {"sha": SOURCE}}
+                self.assertEqual(coverage.needs_main_ci(REPO, SOURCE, 101, second), second == "workflow_dispatch")
+                self.run["conclusion"] = "success"
+
+    def test_release_waits_for_duplicate_to_record_its_verdict(self):
+        waiter = dict(self.run, id=101, event="workflow_dispatch", run_attempt=1, status="pending", conclusion=None)
+        self.responses[LATEST] = {"total_count": 2, "workflow_runs": [self.run, waiter]}
+        self.responses[f"{ROOT}/runs/101/attempts/1/jobs?per_page=100"] = {
+            "total_count": 1, "jobs": [dict(self.job, run_id=101, run_attempt=1, conclusion="skipped")]}
+        with patch.object(coverage.time, "sleep", side_effect=lambda _: waiter.update(status="completed", conclusion="success")):
+            coverage.require_latest_for_release(REPO, SOURCE, 100, 2)
+        waiter.update(conclusion="failure")
+        with self.assertRaises(coverage.CoverageSuperseded):
+            coverage.require_latest_for_release(REPO, SOURCE, 100, 2)
+
+    def test_duplicate_manual_request_does_not_hide_the_qualified_attempt(self):
+        noop = dict(self.run, id=101, run_attempt=1, event="workflow_dispatch")
+        self.responses[f"{ROOT}/runs/101/attempts/1/jobs?per_page=100"] = {
+            "total_count": 1, "jobs": [dict(self.job, run_id=101, run_attempt=1, conclusion="skipped")]}
+        self.responses[LATEST] = {"total_count": 2, "workflow_runs": [self.run, noop]}
+        self.assertEqual(coverage.resolve_latest_coverage(REPO, SOURCE)["id"], 100)
+
     def test_substantive_scheduled_runs_still_supersede_older_passing_coverage(self):
         cases = (
             ("failed", {"status": "completed", "conclusion": "failure"}, "failure"),

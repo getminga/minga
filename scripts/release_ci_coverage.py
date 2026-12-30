@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import subprocess
+import time
 
 
 WORKFLOW = ".github/workflows/ci.yml"
@@ -29,9 +30,9 @@ def run_for_source(run, repo, source):
             and (run.get("head_repository") or {}).get("full_name") == repo)
 
 
-def is_noop_scheduled_run(repo, run):
-    """Return True only for completed scheduled runs whose Release coverage job was skipped."""
-    if run.get("event") != "schedule" or run.get("status") != "completed" or run.get("conclusion") != "success":
+def is_noop_run(repo, run):
+    """A duplicate main request is not a new coverage verdict."""
+    if run.get("event") not in ("schedule", "workflow_dispatch") or run.get("status") != "completed" or run.get("conclusion") != "success":
         return False
     run_id = run.get("id")
     attempt = run.get("run_attempt")
@@ -66,6 +67,31 @@ def list_source_runs(repo, source):
     return [candidate for candidate in all_runs if run_for_source(candidate, repo, source)]
 
 
+def needs_main_ci(repo, source, run_id, event):
+    """Called only while holding CI's per-source concurrency lock."""
+    def covered(sha, newer_than=0):
+        for run in sorted(list_source_runs(repo, sha), key=lambda r: r["id"], reverse=True):
+            # Another request queued behind this one cannot have a verdict yet.
+            if run["id"] == run_id or run["status"] in ("pending", "queued") or is_noop_run(repo, run):
+                continue
+            if run["id"] <= newer_than:
+                return False
+            if run["conclusion"] != "success":
+                # Hourly CI must not automatically repeat a failed build. Cut Release can recover an unassigned job.
+                return event == "schedule" and sha == source and run["status"] == "completed"
+            require_coverage(repo, sha, run["id"], run["run_attempt"])
+            return True
+        return False
+
+    if covered(source):
+        return False
+    if event == "schedule":
+        head = api(f"repos/{repo}/branches/main")["commit"]["sha"]
+        if head != source and covered(head, run_id):
+            return False
+    return True
+
+
 def latest_substantive_run(repo, source, *, observed_attempt=None):
     """Return the newest non-no-op CI run, requiring the inventory to include any observed attempt or its rerun."""
     runs = list_source_runs(repo, source)
@@ -75,7 +101,7 @@ def latest_substantive_run(repo, source, *, observed_attempt=None):
             raise ValueError("main run inventory is missing the observed CI attempt")
     runs.sort(key=lambda item: item["id"], reverse=True)
     for candidate in runs:
-        if is_noop_scheduled_run(repo, candidate):
+        if is_noop_run(repo, candidate):
             continue
         return candidate
     return None
@@ -112,9 +138,21 @@ def require_coverage(repo, source, run_id, attempt, *, latest=False):
                 return
             if identity < expected:
                 break
-            if not is_noop_scheduled_run(repo, candidate):
+            if not is_noop_run(repo, candidate):
                 raise CoverageSuperseded(candidate)
         raise ValueError("qualified CI attempt is missing from the main run inventory")
+
+
+def require_latest_for_release(repo, source, run_id, attempt):
+    # The next serialized request can be visible before it records its skipped verdict.
+    # Never waive freshness: give that request time to finish, then check again.
+    for poll in range(31):
+        try:
+            return require_coverage(repo, source, run_id, attempt, latest=True)
+        except CoverageSuperseded as error:
+            if error.newer_run["status"] == "completed" or poll == 30:
+                raise
+            time.sleep(10)
 
 
 def resolve_latest_coverage(repo, source):
@@ -169,8 +207,10 @@ def main():
         if args.resolve_latest:
             run = resolve_latest_coverage(args.repo, args.source)
             print(json.dumps({"id": run["id"], "run_attempt": run["run_attempt"]}))
+        elif args.latest:
+            require_latest_for_release(args.repo, args.source, args.run_id, args.attempt)
         else:
-            require_coverage(args.repo, args.source, args.run_id, args.attempt, latest=args.latest)
+            require_coverage(args.repo, args.source, args.run_id, args.attempt)
     except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release coverage unavailable: {error}\n")
 

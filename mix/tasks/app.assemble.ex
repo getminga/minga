@@ -17,6 +17,9 @@ defmodule Mix.Tasks.App.Assemble do
       # Skip the Xcode/release builds if you already ran them:
       MIX_ENV=prod mix app.assemble --no-build
 
+      # Build the BEAM release and assemble it into a supplied Xcode product in place:
+      MIX_ENV=prod mix app.assemble --xcode-app "$RUNNER_TEMP/Minga.app"
+
       # Skip ad-hoc signing (for release pipelines that immediately apply Developer ID signing):
       MIX_ENV=prod mix app.assemble --no-sign
 
@@ -66,7 +69,12 @@ defmodule Mix.Tasks.App.Assemble do
   def run(args) do
     {opts, positional} =
       OptionParser.parse!(args,
-        strict: [no_build: :boolean, no_sign: :boolean, output_path_file: :string]
+        strict: [
+          no_build: :boolean,
+          no_sign: :boolean,
+          output_path_file: :string,
+          xcode_app: :string
+        ]
       )
 
     if positional != [], do: Mix.raise("Unexpected arguments: #{Enum.join(positional, " ")}")
@@ -88,7 +96,7 @@ defmodule Mix.Tasks.App.Assemble do
       end
     end
 
-    {release_path, app_bundle_path} = build_inputs(no_build)
+    {release_path, app_bundle_path} = build_inputs(no_build, opts[:xcode_app])
 
     timed("Final assembly", fn ->
       embed_release(app_bundle_path, release_path)
@@ -114,10 +122,27 @@ defmodule Mix.Tasks.App.Assemble do
     """)
   end
 
-  @spec build_inputs(boolean()) :: {String.t(), String.t()}
-  defp build_inputs(true), do: {existing_beam_release!(), existing_xcode_app!()}
+  @spec build_inputs(boolean(), String.t() | nil) :: {String.t(), String.t()}
+  defp build_inputs(true, nil), do: {existing_beam_release!(), existing_xcode_app!()}
 
-  defp build_inputs(false) do
+  defp build_inputs(true, _app_path),
+    do: Mix.raise("--xcode-app cannot be combined with --no-build")
+
+  defp build_inputs(false, app_path) when is_binary(app_path) do
+    app_path = Path.expand(app_path)
+
+    unless Path.basename(app_path) == "#{@app_name}.app" and
+             File.regular?(Path.join(app_path, "Contents/Info.plist")) and
+             File.regular?(Path.join(app_path, "Contents/MacOS/#{@app_name}")) do
+      Mix.raise("Supplied Xcode build product is missing or incomplete at #{app_path}")
+    end
+
+    Mix.shell().info("Using supplied Xcode build at #{app_path}")
+    timed("Protocol generation", fn -> Mix.Task.run("protocol.gen", []) end)
+    {timed("BEAM/native", &build_beam_release/0), app_path}
+  end
+
+  defp build_inputs(false, nil) do
     # The native tasks also request protocol.gen. Mix runs the alias once, here,
     # before either branch starts reading its Swift, Elixir, or Zig outputs.
     # Prebuild libminga_macos_core.a here too so the parallel Xcode and BEAM
