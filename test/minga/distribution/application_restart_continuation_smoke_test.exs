@@ -13,7 +13,7 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
 
   alias MingaAgent.Session
   alias MingaAgent.SessionManager
-  alias Minga.Test.SessionContinuationProvider
+  alias Minga.Test.{Call, SessionContinuationProvider}
 
   @moduletag :distributed
 
@@ -37,7 +37,12 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
     :erpc.call(peer.node, Application, :load, [:minga])
 
     :ok =
-      :erpc.call(peer.node, Application, :put_all_env, [[minga: Application.get_all_env(:minga)]])
+      :erpc.call(peer.node, Application, :put_all_env, [
+        [
+          minga: Application.get_all_env(:minga),
+          ex_unit: [assert_receive_timeout: Call.timeout()]
+        ]
+      ])
 
     :erpc.call(
       peer.node,
@@ -51,6 +56,7 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
 
     session_opts = [
       provider: SessionContinuationProvider,
+      provider_capabilities: [:images],
       provider_opts: [test_pid: self()],
       persist?: true,
       session_store_dir: store_dir
@@ -96,18 +102,21 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
     }
 
     tool_results = [
-      %ReqLLM.Message{
-        role: :tool,
-        name: "read_file",
-        tool_call_id: "restart-smoke-call",
-        content: "durable tool result"
-      },
-      %ReqLLM.Message{
-        role: :tool,
-        name: "read_file",
-        tool_call_id: "restart-smoke-call-2",
-        content: "second durable tool result"
-      }
+      ReqLLM.Context.tool_result_message(
+        "read_file",
+        "restart-smoke-call",
+        "durable tool result",
+        %{
+          is_error: false,
+          tool_outcome: :complete
+        }
+      ),
+      ReqLLM.Context.tool_result_message(
+        "read_file",
+        "restart-smoke-call-2",
+        "second durable tool result",
+        %{is_error: false, tool_outcome: :complete}
+      )
     ]
 
     completed_messages =
@@ -115,7 +124,7 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
         request.messages,
         [assistant_tool_call],
         tool_results,
-        [%ReqLLM.Message{role: :assistant, content: "The attachment was inspected."}]
+        [ReqLLM.Context.assistant("The attachment was inspected.")]
       ])
 
     provider_pid = Session.get_provider(session_pid)
