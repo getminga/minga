@@ -300,6 +300,7 @@ BLAME_GROUPS = [
     (1, "Unavailable", "", "#a5a39e"),
 ]
 BLAME_WIDTH = 128
+BLAME_RAIL_HEIGHT = 32  # chrome_metrics.pane_header.height
 
 def blame_column_row(author, age, color, first, hovered):
     label = f'<span>{author}</span><span style="color:#a5a39e">{age}</span>' if first else ""
@@ -318,10 +319,13 @@ def blame_editor(hovered, detail):
         line.replace('<div class="ln" style="">', '<div class="ln" style="">' + column, 1)
         for line, column in zip(code(len(columns), minga="on").splitlines(), columns, strict=True)
     )
-    head = (f'<div style="box-sizing:border-box;width:{BLAME_WIDTH}px;height:30px;flex:none;display:flex;'
-            'align-items:center;justify-content:space-between;padding:0 8px;background:#25262c;font-size:12px">'
-            '<b>Blame</b><button type="button" aria-label="Close blame" style="height:24px;padding:0 8px;'
-            'border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:#30323b;color:inherit;font:inherit">Close</button></div>')
+    head = (f'<div class="blame-pane-rail" style="box-sizing:border-box;height:{BLAME_RAIL_HEIGHT}px;flex:none;display:flex;'
+            'background:#25262c;border-bottom:1px solid rgba(255,255,255,0.12);font-size:12px">'
+            f'<div style="box-sizing:border-box;width:{BLAME_WIDTH}px;flex:none;display:flex;align-items:center;'
+            'justify-content:space-between;padding:0 10px">'
+            '<b>Blame</b><button type="button" aria-label="Close blame" style="box-sizing:border-box;flex:none;'
+            'height:24px;min-width:24px;padding:0 8px;border:1px solid rgba(255,255,255,0.12);'
+            'border-radius:6px;background:#30323b;color:inherit;font:inherit">Close</button></div></div>')
     # Anchor the detail below the group's first source line, clear of that line and the gutter.
     top = 6 + 18 * (1 + sum(count for count, *_ in BLAME_GROUPS[:hovered]))
     pop = (f'<div style="position:absolute;left:215px;top:{top}px;width:max-content;max-width:400px;'
@@ -364,6 +368,6 @@ write("Batch4_git_blame.dc.html", board(
         ("SPC g B or mode pill › Git › Blame", "edit.plain (toggle closed)"),
         ("q with blame focus, or click Close", "edit.plain (same source text)"),
     ],
-    "Real blank lines belong to their groups. The column stays aligned through scrolling, wrapping, folds and edits, leaving the existing gutter marks in place. Known uncommitted human lines read You · now. Unavailable attribution never looks human, and mixed, missing or stale evidence never opens a substitute. In the plain file, q still records a macro."
+    "The existing 32 pt pane rail holds Blame and Close above the source, with a 24 pt Close target. Real blank lines belong to their groups. The column stays aligned through scrolling, wrapping, folds and edits, leaving the existing gutter marks in place. Known uncommitted human lines read You · now. Unavailable attribution never looks human, and mixed, missing or stale evidence never opens a substitute. In the plain file, q still records a macro."
 ))
 
