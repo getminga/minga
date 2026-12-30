@@ -1,7 +1,7 @@
 defmodule MingaEditor.Commands.FormattingSchedulerTest do
   @moduledoc "Integrated scheduler ownership regressions for external formatting."
 
-  # External formatting launches a real shell process and this test sets global formatter options.
+  # External formatting launches a real shell process.
   use ExUnit.Case, async: false
 
   alias Minga.Buffer
@@ -20,13 +20,6 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
   @shell_fixture Path.expand("../../fixtures/formatter_stream_fixture.sh", __DIR__)
 
   test "origin creates feedback before scheduling and correlates the running lifecycle" do
-    Options.set_for_filetype(:elixir, :formatter, "cat")
-
-    on_exit(fn ->
-      Options.reset()
-      Options.set(:clipboard, :none)
-    end)
-
     task_supervisor = start_supervised!({Task.Supervisor, []})
 
     scheduler =
@@ -34,12 +27,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
     :ok = EffectScheduler.attach(scheduler, self())
 
-    state =
-      TestHelpers.base_state(
-        content: "defmodule Example, do: nil\n",
-        effect_scheduler: scheduler,
-        rendering: :disabled
-      )
+    state = formatter_state("cat", scheduler, content: "defmodule Example, do: nil\n")
 
     state = Formatting.format_buffer(state)
     operation = OperationFeedback.selected(state.feedback.operation_feedback)
@@ -62,16 +50,9 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
   end
 
   test "ordinary save stays ready when scheduler rejection fails native quit" do
-    Options.set_for_filetype(:elixir, :formatter, "cat")
-
-    on_exit(fn ->
-      Options.reset()
-      Options.set(:clipboard, :none)
-    end)
-
     task_supervisor = start_supervised!({Task.Supervisor, []})
     scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
-    state = TestHelpers.base_state(effect_scheduler: scheduler, rendering: :disabled)
+    state = formatter_state("cat", scheduler)
     buffer = state.workspace.buffers.active
     snapshot = Buffer.file_sync_revision(buffer)
     save = {:save_after_format, buffer, snapshot, :save}
@@ -317,13 +298,6 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
   end
 
   test "explicit save preserves a destination created while formatting is pending" do
-    Options.set_for_filetype(:elixir, :formatter, fixture_command("stdout-first", "success"))
-
-    on_exit(fn ->
-      Options.reset()
-      Options.set(:clipboard, :none)
-    end)
-
     task_supervisor = start_supervised!({Task.Supervisor, []}, id: make_ref())
 
     scheduler =
@@ -334,8 +308,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
     :ok = EffectScheduler.attach(scheduler, self())
 
-    state =
-      TestHelpers.base_state(content: "", effect_scheduler: scheduler, rendering: :disabled)
+    state = formatter_state(fixture_command("stdout-first", "success"), scheduler, content: "")
 
     buffer = state.workspace.buffers.active
     target = Path.join(System.tmp_dir!(), "#{System.unique_integer([:positive])}-pending-save.ex")
@@ -390,12 +363,6 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
   @spec format_on_save_state(String.t(), String.t(), String.t(), [String.t()]) ::
           {MingaEditor.State.t(), pid(), String.t()}
   defp format_on_save_state(content, order, outcome, fixture_args) do
-    Options.set_for_filetype(
-      :elixir,
-      :formatter,
-      fixture_command(order, outcome, fixture_args)
-    )
-
     task_supervisor = start_supervised!({Task.Supervisor, []}, id: make_ref())
 
     scheduler =
@@ -407,11 +374,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     :ok = EffectScheduler.attach(scheduler, self())
 
     state =
-      TestHelpers.base_state(
-        content: content,
-        effect_scheduler: scheduler,
-        rendering: :disabled
-      )
+      formatter_state(fixture_command(order, outcome, fixture_args), scheduler, content: content)
 
     buffer = state.workspace.buffers.active
     path = Path.join(System.tmp_dir!(), "#{System.unique_integer([:positive])}-format-save.ex")
@@ -419,6 +382,26 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     :ok = Buffer.save_as(buffer, path)
     assert {:ok, _previous} = Buffer.set_option(buffer, :format_on_save, true)
     {state, scheduler, path}
+  end
+
+  @spec formatter_state(String.t(), pid(), keyword()) :: MingaEditor.State.t()
+  defp formatter_state(command, scheduler, opts \\ []) do
+    events = :"formatter_scheduler_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events}, id: events)
+    options = start_supervised!({Options, name: nil, events_registry: events}, id: make_ref())
+    Options.set_for_filetype(options, :elixir, :formatter, command)
+    Options.set(options, :clipboard, :none)
+    Options.set(options, :auto_save_delay_ms, 0)
+
+    TestHelpers.base_state(
+      opts ++
+        [
+          effect_scheduler: scheduler,
+          rendering: :disabled,
+          events_registry: events,
+          options_server: options
+        ]
+    )
   end
 
   @spec fixture_command(String.t(), String.t()) :: String.t()

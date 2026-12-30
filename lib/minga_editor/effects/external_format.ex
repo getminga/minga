@@ -91,7 +91,7 @@ defmodule MingaEditor.Effects.ExternalFormat do
     file_name = Path.basename(path || "scratch")
 
     # The formatter acts on the project, so it runs in the open project's root.
-    case Minga.Editing.format(content, formatter, directory) do
+    case Minga.Editing.format(content, formatter, directory: directory) do
       {:ok, formatted} ->
         {:ok,
          ExternalFormatResult.new(

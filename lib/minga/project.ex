@@ -36,6 +36,7 @@ defmodule Minga.Project do
             recent_files: %{},
             frecency_events: %{},
             command_frecency: %{},
+            command_frecency_path: nil,
             rebuild_pid: nil,
             rebuild_ref: nil,
             rebuild_timer_ref: nil,
@@ -64,6 +65,7 @@ defmodule Minga.Project do
           recent_files: recent_files_map(),
           frecency_events: frecency_events_map(),
           command_frecency: command_frecency_map(),
+          command_frecency_path: String.t() | nil,
           rebuild_pid: pid() | nil,
           rebuild_ref: reference() | nil,
           rebuild_timer_ref: reference() | nil,
@@ -158,7 +160,11 @@ defmodule Minga.Project do
     ArgumentError -> :ok
   end
 
-  @doc "Starts the project GenServer, using `:options_server` for project and recent-file history settings when supplied."
+  @doc """
+  Starts the project GenServer.
+
+  `:options_server` supplies project and recent-file history settings. `:command_frecency_path` sets the file for command history, or `nil` to keep it in memory.
+  """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -453,7 +459,14 @@ defmodule Minga.Project do
     project_visits = if persist_projects?, do: load_project_visits(known), else: %{}
     recent = if persist_files?, do: load_recent_files(), else: %{}
     frecency = if persist_files?, do: load_frecency_events(), else: %{}
-    command_frecency = Keyword.get_lazy(opts, :command_frecency, &load_command_frecency/0)
+
+    command_frecency_path =
+      Keyword.get_lazy(opts, :command_frecency_path, &command_frecency_path/0)
+
+    command_frecency =
+      Keyword.get_lazy(opts, :command_frecency, fn ->
+        load_command_frecency(command_frecency_path)
+      end)
 
     state = %__MODULE__{
       known_projects: known,
@@ -461,6 +474,7 @@ defmodule Minga.Project do
       recent_files: recent,
       frecency_events: frecency,
       command_frecency: command_frecency,
+      command_frecency_path: command_frecency_path,
       rebuild_timeout_ms: Keyword.get(opts, :rebuild_timeout_ms, 30_000),
       file_find_module: Keyword.get(opts, :file_find_module, Minga.Project.FileFind),
       events_registry: events_registry,
@@ -874,7 +888,7 @@ defmodule Minga.Project do
       end)
 
     state = %{state | command_frecency: command_frecency}
-    persist_command_frecency(command_frecency)
+    persist_command_frecency(state.command_frecency_path, command_frecency)
     state
   end
 
@@ -1258,10 +1272,10 @@ defmodule Minga.Project do
   @spec command_frecency_path() :: String.t()
   defp command_frecency_path, do: project_state_path(@command_frecency_file)
 
-  @spec load_command_frecency() :: command_frecency_map()
-  defp load_command_frecency do
-    path = command_frecency_path()
+  @spec load_command_frecency(String.t() | nil) :: command_frecency_map()
+  defp load_command_frecency(nil), do: %{}
 
+  defp load_command_frecency(path) do
     case read_persisted_file(path, "command frecency") do
       {:ok, content} -> parse_command_frecency(content)
       :missing -> %{}
@@ -1362,9 +1376,10 @@ defmodule Minga.Project do
     end)
   end
 
-  @spec persist_command_frecency(command_frecency_map()) :: :ok
-  defp persist_command_frecency(command_frecency) do
-    path = command_frecency_path()
+  @spec persist_command_frecency(String.t() | nil, command_frecency_map()) :: :ok
+  defp persist_command_frecency(nil, _command_frecency), do: :ok
+
+  defp persist_command_frecency(path, command_frecency) do
     dir = Path.dirname(path)
     File.mkdir_p!(dir)
 

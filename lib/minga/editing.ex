@@ -400,20 +400,24 @@ defmodule Minga.Editing do
 
   # ── Formatting ─────────────────────────────────────────────────────────
 
-  @doc "Resolve the formatter spec for a filetype and file path."
-  @spec resolve_formatter(atom(), String.t() | nil) ::
+  @doc "Resolve the formatter spec for a filetype and file path using the given options."
+  @spec resolve_formatter(Minga.Config.Options.server(), atom(), String.t() | nil) ::
           Minga.Editing.Formatter.formatter_spec() | nil
-  defdelegate resolve_formatter(filetype, file_path), to: Minga.Editing.Formatter
+  defdelegate resolve_formatter(options, filetype, file_path), to: Minga.Editing.Formatter
 
   @doc "Format content using a formatter command string."
   @spec format(String.t(), Minga.Editing.Formatter.formatter_spec()) ::
           {:ok, Minga.Editing.Formatter.Result.t()} | {:error, Minga.Editing.Formatter.failure()}
   defdelegate format(content, command_string), to: Minga.Editing.Formatter
 
-  @doc "Formats `content` with a formatter line that runs in `directory`, the open project's root."
-  @spec format(String.t(), Minga.Editing.Formatter.formatter_spec(), String.t() | nil) ::
+  @doc "Formats content with an explicit project working directory or temporary workspace parent."
+  @spec format(
+          String.t(),
+          Minga.Editing.Formatter.formatter_spec(),
+          Minga.Editing.Formatter.format_options()
+        ) ::
           {:ok, Minga.Editing.Formatter.Result.t()} | {:error, Minga.Editing.Formatter.failure()}
-  defdelegate format(content, command_string, directory), to: Minga.Editing.Formatter
+  defdelegate format(content, command_string, opts), to: Minga.Editing.Formatter
 
   @doc "Apply save-time transforms (trim trailing whitespace, final newline)."
   @spec apply_save_transforms(String.t(), boolean(), boolean()) :: String.t()

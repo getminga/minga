@@ -1,33 +1,80 @@
 defmodule Minga.Editing.FormatterPureTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Config.Options
   alias Minga.Editing.Formatter
+  alias Minga.Extensions.LanguagePacks.Bundled
+  alias Minga.Language.Registry
+  alias Minga.Test.PrivateLanguageRegistry
 
-  test "returns the default formatter for a known filetype" do
-    assert Formatter.resolve_formatter(:elixir, "lib/foo.ex") ==
-             "mix format --stdin-filename lib/foo.ex -"
-  end
+  describe "formatter resolution" do
+    setup do
+      events = :"formatter_options_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: events})
+      options = start_supervised!({Options, name: nil, events_registry: events})
+      languages = PrivateLanguageRegistry.start!()
+      :ok = Registry.register(Minga.Language.Elixir.definition(), :builtin, languages)
+      %{options: options, languages: languages}
+    end
 
-  test "returns nil for an unknown filetype" do
-    assert Formatter.resolve_formatter(:unknown_lang) == nil
+    test "returns the default formatter and expands the file placeholder", %{
+      options: options,
+      languages: languages
+    } do
+      assert Formatter.resolve_formatter(options, :elixir, "lib/foo.ex", languages) ==
+               "mix format --stdin-filename lib/foo.ex -"
+    end
+
+    test "does not resolve a language missing from the supplied registry", %{
+      options: options,
+      languages: languages
+    } do
+      assert Formatter.resolve_formatter(options, :go, nil, languages) == nil
+    end
+
+    test "ignores a registered default that is not a shell command", %{
+      options: options,
+      languages: languages
+    } do
+      language = %{Minga.Language.Go.definition() | formatter: :not_a_command}
+      :ok = Registry.register(language, :runtime, languages)
+
+      assert Formatter.resolve_formatter(options, :go, "main.go", languages) == nil
+    end
+
+    test "uses the supplied filetype override with or without a file placeholder", %{
+      options: options,
+      languages: languages
+    } do
+      Options.set_for_filetype(options, :elixir, :formatter, "custom-fmt {file}")
+      Options.set_for_filetype(options, :ruby, :formatter, "rubocop --stdin")
+
+      assert Formatter.resolve_formatter(options, :elixir, "test.ex", languages) ==
+               "custom-fmt test.ex"
+
+      assert Formatter.resolve_formatter(options, :ruby, "test.rb", languages) ==
+               "rubocop --stdin"
+    end
   end
 
   test "default formatters include the supported language families" do
-    defaults = Formatter.default_formatters()
+    languages = PrivateLanguageRegistry.start!()
+
+    Enum.each(Bundled.language_modules(), fn module ->
+      :ok = Registry.register(module.definition(), :builtin, languages)
+    end)
+
+    defaults = Formatter.default_formatters(languages)
 
     assert Enum.all?([:elixir, :go, :rust, :python, :zig], &Map.has_key?(defaults, &1))
   end
 
-  test "preserves trailing whitespace when trimming is disabled" do
-    assert Formatter.apply_save_transforms("hello   \nworld  \n", :text) ==
-             "hello   \nworld  \n"
-  end
-
-  test "preserves a missing final newline when insertion is disabled" do
-    assert Formatter.apply_save_transforms("hello", :text) == "hello"
-  end
-
   describe "apply_save_transforms/3" do
+    test "trims whitespace and adds a missing final newline when both transforms are enabled" do
+      assert Formatter.apply_save_transforms("func main() {   \n}  ", true, true) ==
+               "func main() {\n}\n"
+    end
+
     test "trims line content without changing LF, CRLF, or mixed separators" do
       cases = [
         {"alpha  \nbeta\t\n", "alpha\nbeta\n"},
