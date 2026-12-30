@@ -2,10 +2,14 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
   use ExUnit.Case, async: true
   use Minga.Test.EditorCase
 
+  alias Minga.Config.Options
   alias Minga.Extension.{CodeLease, InvocationContext, Publication}
+  alias Minga.Test.Call
+  alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.{AsyncJob, PanelOffers, Sidebar}
   alias MingaEditor.Extension.Sidebar.{Entry, View}
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Ordered
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
@@ -31,7 +35,15 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
 
     @impl true
     def on_result(state, _outcome, encoded_observer) do
-      send(:erlang.binary_to_term(encoded_observer), :sidebar_worker_applied)
+      observer = :erlang.binary_to_term(encoded_observer)
+      send(observer, :sidebar_worker_applied)
+
+      send(
+        observer,
+        {:sidebar_worker_focus,
+         Sidebar.state({:extension, :sidebar_publication_test}, "release_checks")}
+      )
+
       :ok = Sidebar.focus({:extension, :sidebar_publication_test}, "release_checks")
       state
     end
@@ -93,6 +105,66 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     assert %{visible?: false} = Sidebar.get(host, @id)
     assert Sidebar.active_left(state) == nil
     refute_received :sidebar_worker_applied
+  end
+
+  test "a sidebar result can query its current keyboard focus" do
+    ctx = start_editor("document")
+    host = editor_state(ctx).extension_surfaces.panel_publication
+    origin = activate(host, start_lease())
+
+    in_context(origin, fn ->
+      assert :ok =
+               Sidebar.register(@source, %{
+                 id: @id,
+                 display_name: "Release checks",
+                 visible?: true,
+                 action_handler: {__MODULE__, :start_work, [self()]},
+                 snapshot: %{
+                   selected_id: "A",
+                   rows: [%{id: "A", text: "Review"}],
+                   controls: [%{action_id: "background", label: "Refresh"}]
+                 }
+               })
+    end)
+
+    state = await_sidebar(ctx, "A")
+    {entry, _} = View.frame(state)
+    send_gui_action_sync(ctx, {:surface_action, 7, entry.offer, "background", 0})
+    assert_receive {:sidebar_worker_started, worker}
+    send(worker, :finish)
+    assert_receive {:sidebar_worker_focus, {:ok, %{focused?: true}}}
+  end
+
+  test "an ordinary registered command sees the selected sidebar in the Editor" do
+    registry = Module.concat(__MODULE__, "Commands#{System.unique_integer([:positive])}")
+    start_supervised!({Minga.Command.Registry, name: registry})
+    ctx = start_editor("document", command_registry: registry)
+    host = editor_state(ctx).extension_surfaces.panel_publication
+    observer = self()
+
+    assert :ok =
+             Sidebar.register(host, :config, %{
+               id: @id,
+               display_name: "Release checks",
+               visible?: true,
+               focused?: true,
+               snapshot: %{rows: [%{id: "A", text: "Review"}], selected_id: "A"}
+             })
+
+    assert :ok =
+             Minga.Command.Registry.register(
+               registry,
+               :sidebar_focus_probe,
+               "Read current focus",
+               fn state ->
+                 send(observer, {:command_sidebar_focus, Sidebar.state(host, :config, @id)})
+                 state
+               end
+             )
+
+    await_sidebar(ctx, "A")
+    send_gui_action_sync(ctx, {:execute_command, "sidebar_focus_probe"})
+    assert_receive {:command_sidebar_focus, {:ok, %{focused?: true}}}
   end
 
   test "accepts valid declarations during editorless setup and rejects unscoped extension writes" do
@@ -248,6 +320,91 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     assert state.workspace.keymap_scope == :editor
     send_key_sync(ctx, 27)
     refute match?(%{focused?: true, id: @id}, Sidebar.active_left(editor_state(ctx)))
+  end
+
+  for focus <- [:sdk, :sdk_under_picker, :native_pointer] do
+    @tag :tmp_dir
+    test "#{focus} gives the sidebar the next raw key and preserves the Agent draft", %{
+      tmp_dir: dir
+    } do
+      options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
+
+      ctx =
+        start_editor("document",
+          project_root: dir,
+          shell: :traditional,
+          options_server: options,
+          agent_provider_module: Minga.Test.StubProvider
+        )
+
+      send_keys_sync(ctx, "<SPC>av")
+
+      wait_until(ctx, fn state ->
+        match?(%{request: {:ready, _, _}}, state.workspace.agent_ui.draft_save)
+      end)
+
+      unless editor_mode(ctx) == :insert, do: send_keys_sync(ctx, "i")
+      composer = send_keys_sync(ctx, "unsent words")
+      assert %{surface: :agent} = FocusOwner.derive(composer)
+      assert %{input_focused: true} = composer.workspace.agent_ui.panel
+
+      host = composer.extension_surfaces.panel_publication
+      origin = activate(host, start_lease())
+      publish(origin, ["A"])
+      shown = await_sidebar(ctx, "A")
+      {entry, _target} = View.frame(shown)
+
+      focus_sidebar(ctx, origin, entry.offer, unquote(focus))
+
+      selected = wait_until(ctx, &(SidebarWorkflow.active_id(&1) == @id))
+
+      if unquote(focus) == :sdk_under_picker do
+        assert %{surface: :picker} = FocusOwner.derive(selected)
+        send_key_sync(ctx, ?j)
+        refute_received {:sidebar_action, "key", _}
+        send_key_sync(ctx, 27)
+      end
+
+      after_key = send_key_sync(ctx, ?j)
+      assert_received {:sidebar_action, "key", %{codepoint: ?j, modifiers: 0}}
+      assert %{surface: :sessions_sidebar} = FocusOwner.derive(after_key)
+      assert after_key.workspace.keymap_scope == :editor
+      assert %{input_focused: false} = after_key.workspace.agent_ui.panel
+      assert editor_mode(ctx) == :normal
+      assert PromptBuffer.input_text(after_key.workspace.agent_ui) == "unsent words"
+    end
+  end
+
+  test "a re-registered sidebar with the same ID cannot inherit focus under a picker" do
+    ctx = start_editor("document")
+    host = editor_state(ctx).extension_surfaces.panel_publication
+    origin = activate(host, start_lease())
+    publish(origin, ["A"])
+    in_context(origin, fn -> assert :ok = Sidebar.focus(@source, @id) end)
+    wait_until(ctx, &(SidebarWorkflow.active_id(&1) == @id))
+    old = Publication.sidebar(host, @id)
+
+    covered = send_gui_action_sync(ctx, {:execute_command, "sidebar_picker"})
+    assert %{surface: :picker} = FocusOwner.derive(covered)
+
+    Call.replace_state(ctx.editor, fn editor ->
+      in_context(origin, fn -> :ok = Sidebar.unregister(@source, @id) end)
+      publish(origin, ["Replacement"], "Replacement")
+      editor
+    end)
+
+    replacement = Publication.sidebar(host, @id)
+    assert replacement.key == old.key
+    refute replacement.card_id == old.card_id
+
+    updated = await_sidebar(ctx, "Replacement")
+    assert %{surface: :picker} = FocusOwner.derive(updated)
+    assert %{id: @id, visible?: true, focused?: false} = Sidebar.active_in_editor(updated)
+
+    dismissed = send_key_sync(ctx, 27)
+    assert %{surface: :editor} = FocusOwner.derive(dismissed)
+    send_key_sync(ctx, ?i)
+    assert editor_mode(ctx) == :insert
   end
 
   test "an external focus switch retires queued sidebar keys while selection updates preserve them" do
@@ -482,6 +639,21 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
   end
 
   defp fixture(host), do: TestHelpers.base_state(panel_publication: host) |> View.capture()
+
+  defp focus_sidebar(ctx, _origin, offer, :native_pointer) do
+    send_gui_action_sync(ctx, {:surface_action, 7, offer, "visit", 1})
+    assert_received {:sidebar_action, "visit", %{item_id: "A"}}
+  end
+
+  defp focus_sidebar(ctx, origin, offer, :sdk_under_picker) do
+    covered = send_gui_action_sync(ctx, {:execute_command, "sidebar_picker"})
+    assert %{surface: :picker} = FocusOwner.derive(covered)
+    focus_sidebar(ctx, origin, offer, :sdk)
+  end
+
+  defp focus_sidebar(_ctx, origin, _offer, :sdk) do
+    in_context(origin, fn -> assert :ok = Sidebar.focus(@source, @id) end)
+  end
 
   defp acknowledge(state, target \\ nil) do
     target = target || elem(View.frame(state), 1)

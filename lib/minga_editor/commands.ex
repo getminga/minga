@@ -979,7 +979,9 @@ defmodule MingaEditor.Commands do
        ),
        do: SearchCommands.execute(state, :confirm_project_search, ms)
 
-  defp invoke_command(state, _cmd, %Command{execute: fun}, _leaving_mode_state), do: fun.(state)
+  defp invoke_command(state, _cmd, %Command{execute: fun}, _leaving_mode_state) do
+    MingaEditor.Extension.Sidebar.with_editor_selection(state, fn -> fun.(state) end)
+  end
 
   @spec normalize_registered_command_result(term(), state()) :: state() | {state(), action()}
   defp normalize_registered_command_result(

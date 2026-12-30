@@ -6,7 +6,8 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   immutable sidebar and Observatory transitions remain in their value owners.
   """
 
-  alias MingaEditor.Commands.FileTree
+  alias MingaEditor.Commands.{Agent, FileTree}
+  alias MingaEditor.CompletionHandling
   alias MingaEditor.Layout
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Observatory
@@ -42,11 +43,35 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
         state
       end
 
-    state = if id == "file_tree", do: state, else: FileTree.leave_focus(state)
-    state |> update(&TraditionalState.select_sidebar(&1, id)) |> Layout.invalidate()
+    state
+    |> transfer_keyboard_focus(id)
+    |> update(&TraditionalState.select_sidebar(&1, id))
+    |> Layout.invalidate()
   end
 
   def apply_selection(%EditorState{} = state, _id), do: state
+
+  @spec transfer_keyboard_focus(state(), String.t() | nil) :: state()
+  defp transfer_keyboard_focus(state, "file_tree"), do: state
+  defp transfer_keyboard_focus(state, nil), do: FileTree.leave_focus(state)
+
+  defp transfer_keyboard_focus(state, _id) do
+    state
+    |> FileTree.leave_focus()
+    |> leave_agent_composer()
+    |> EditorState.focus_keymap_scope(:editor)
+  end
+
+  @spec leave_agent_composer(state()) :: state()
+  defp leave_agent_composer(%{workspace: %{agent_ui: %{panel: %{input_focused: true}}}} = state) do
+    state = CompletionHandling.dismiss(state)
+
+    if Minga.Editing.prompt_mode?(state),
+      do: Agent.blur_input(state),
+      else: Agent.scope_unfocus_input(state)
+  end
+
+  defp leave_agent_composer(state), do: state
 
   @doc "Issues a fresh offer identity for an already-visible Observatory sidebar."
   @spec refresh_observatory_offer(state()) :: state()

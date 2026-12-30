@@ -176,6 +176,11 @@ defmodule MingaEditor.Extension.SidebarTest do
 
       snapshot = Snapshot.new(rows: [%{id: "a", text: "A"}]) |> Map.delete(:controls)
       assert :ok = Sidebar.publish_snapshot(@source, "legacy", snapshot)
+
+      for field <- [:rows, :structural_fingerprint, :selection_fingerprint] do
+        assert {:error, {:invalid, :snapshot}} =
+                 Sidebar.publish_snapshot(@source, "legacy", Map.delete(snapshot, field))
+      end
     end)
 
     assert %{snapshot: %{rows: [%{id: "a"}], controls: []}} = Sidebar.get(host, "legacy")

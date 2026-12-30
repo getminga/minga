@@ -364,7 +364,13 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
   defp stock_control(%{banner: {action, key}}, action, 0),
     do: {:ok, nil, %{item_id: key, approval: nil, row_id: 0}}
 
-  defp stock_control(%{selected: selected}, "open_split_menu", 0) when selected > 0, do: :error
+  defp stock_control(
+         %{selected: selected, controls: %{"open_split_menu" => %{kind: :footer}}},
+         "open_split_menu",
+         0
+       )
+       when selected > 0,
+       do: :error
 
   defp stock_control(%{controls: controls}, action, 0) do
     case Map.fetch(controls, action) do
@@ -411,7 +417,14 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
 
   @spec control(extension_target(), String.t(), non_neg_integer()) ::
           {:ok, control() | nil, String.t() | nil} | :error
-  defp control(%{selected: selected}, "open_split_menu", 0) when selected > 0, do: :error
+
+  defp control(
+         %{selected: selected, controls: %{"open_split_menu" => %{kind: :footer}}},
+         "open_split_menu",
+         0
+       )
+       when selected > 0,
+       do: :error
 
   defp control(%{controls: controls}, action, 0) do
     case Map.fetch(controls, action) do

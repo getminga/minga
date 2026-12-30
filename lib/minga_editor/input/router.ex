@@ -709,48 +709,78 @@ defmodule MingaEditor.Input.Router do
           mouse_event()
         ) :: MingaEditor.Input.Handler.result()
   defp dispatch_current_sidebar_mouse(
-         %FocusNode{source: {:extension, _} = source, handler: handler} = node,
-         %{origin: origin},
+         %FocusNode{
+           source: {:extension, _},
+           handler: handler,
+           ref: id,
+           target_version: version
+         } = node,
+         slot,
          state,
          event
        )
        when handler != MingaEditor.Input.Sidebar do
     focused =
       if event.button == :left and event.event_type == :press,
-        do: Sidebar.pointer_focus(state, node.ref),
+        do: Sidebar.pointer_focus(state, id),
         else: state
 
-    case mouse_callback(handler, node, focused, event) do
-      {function, arguments} ->
-        Sidebar.with_editor_selection(focused, fn ->
-          case CallbackInvoker.invoke_in_activation(
-                 source,
-                 origin.activation,
-                 handler,
-                 function,
-                 arguments,
-                 :sidebar_mouse,
-                 origin.admission
-               ) do
-            {:ok, {action, %EditorState{} = next}} when action in [:handled, :passthrough] ->
-              {action, next}
-
-            {:ok, invalid} ->
-              CallbackInvoker.invalid_return(source, handler, function, invalid)
-              {:handled, state}
-
-            {:error, _reason} ->
-              {:handled, state}
-          end
-        end)
-
-      nil ->
-        {:passthrough, state}
+    with %{id: ^id, revision: ^version} <- Sidebar.active_in_editor(focused),
+         {function, arguments} <- mouse_callback(handler, node, focused, event) do
+      call_sidebar_mouse(slot, handler, function, arguments, focused, state)
+    else
+      nil -> {:passthrough, state}
+      _withdrawn -> {:handled, state}
     end
   end
 
   defp dispatch_current_sidebar_mouse(node, _slot, state, event),
     do: dispatch_mouse_handler(node, state, event)
+
+  @spec call_sidebar_mouse(
+          Publication.slot(),
+          module(),
+          atom(),
+          list(),
+          EditorState.t(),
+          EditorState.t()
+        ) ::
+          MingaEditor.Input.Handler.result()
+  defp call_sidebar_mouse(
+         %{origin: origin, key: key, revision: revision},
+         handler,
+         function,
+         arguments,
+         focused,
+         state
+       ) do
+    result =
+      InvocationContext.with_panel({origin, {key, revision}}, {:action, nil}, fn ->
+        Sidebar.with_editor_selection(focused, fn ->
+          CallbackInvoker.invoke_in_activation(
+            origin.source,
+            origin.activation,
+            handler,
+            function,
+            arguments,
+            :sidebar_mouse,
+            origin.admission
+          )
+        end)
+      end)
+
+    case result do
+      {:ok, {action, %EditorState{} = next}} when action in [:handled, :passthrough] ->
+        {action, next}
+
+      {:ok, invalid} ->
+        CallbackInvoker.invalid_return(origin.source, handler, function, invalid)
+        {:handled, state}
+
+      {:error, _reason} ->
+        {:handled, state}
+    end
+  end
 
   @spec dispatch_mouse_handler(FocusNode.t(), EditorState.t(), mouse_event()) ::
           MingaEditor.Input.Handler.result()

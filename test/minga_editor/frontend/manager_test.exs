@@ -2576,6 +2576,35 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Sidebar.active_in_editor(closed) == nil
     end
 
+    test "a split footer must name the selection in the acknowledged frame" do
+      {pid, port, state, origin} = sidebar_connection()
+      publish_sidebar(origin, ["A", "B"])
+
+      assert :ok =
+               InvocationContext.with_publication(origin.source, origin, fn ->
+                 Sidebar.publish_snapshot(origin.source, "outline", %{
+                   rows: [%{id: "A", text: "A"}, %{id: "B", text: "B"}],
+                   selected_id: "B",
+                   controls: [
+                     %{kind: :footer, action_id: "open_split_menu", label: "Open in split"}
+                   ]
+                 })
+               end)
+
+      {state, offer} = admit_sidebar_frame(pid, port, View.capture(state), {7, 41, 0})
+
+      assert dispatch_sidebar_packet(
+               pid,
+               port,
+               state,
+               sidebar_packet(offer, "open_split_menu", 0)
+             ) == state
+
+      refute_received {:sidebar_action, "open_split_menu", _}
+      dispatch_sidebar_packet(pid, port, state, sidebar_packet(offer, "open_split_menu", 2))
+      assert_received {:sidebar_action, "open_split_menu", %{item_id: "B", row_id: 2}}
+    end
+
     test "assigning an advice slot retires a previously acknowledged provider offer" do
       {pid, port, state, origin} = sidebar_connection()
       publish_sidebar(origin, ["A", "B"])

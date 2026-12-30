@@ -1,7 +1,7 @@
 defmodule MingaEditor.Input.SidebarRawInputTest do
   use ExUnit.Case, async: true
 
-  alias Minga.Extension.{CodeLease, InvocationContext, Publication}
+  alias Minga.Extension.{CallbackInvoker, CodeLease, InvocationContext, Publication}
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.FocusTree
@@ -60,6 +60,39 @@ defmodule MingaEditor.Input.SidebarRawInputTest do
 
     assert {:ok, _} = CodeLease.quiesce_source(@source, server: lease)
     Router.dispatch_mouse(fresh, row, col, :left, 0, :press, 1)
+    refute_received {:sidebar_press, _, _}
+  end
+
+  test "a specialized handler cannot enter its callback after the slot is withdrawn" do
+    host = start_host()
+    lease = start_supervised!({CodeLease, name: nil})
+    {:ok, origin} = CodeLease.prepare_publication(@source, [__MODULE__], host, server: lease)
+    :ok = CodeLease.activate_source(@source, [__MODULE__], server: lease)
+
+    InvocationContext.with_publication(@source, origin, fn ->
+      assert :ok =
+               Sidebar.register(@source, %{id: @id, display_name: "Input probe", visible?: true})
+
+      %{key: key, revision: revision} = Publication.sidebar(host, @id)
+      state = fixture(host)
+      node = Node.new({:custom, :sidebar}, {0, 0, 30, 10}, ref: @id)
+      assert :ok = Sidebar.unregister(@source, @id)
+
+      assert {:error,
+              {:source_unavailable, @source, __MODULE__, :handle_mouse_at_node, :panel_changed}} =
+               InvocationContext.with_panel({origin, {key, revision}}, {:action, nil}, fn ->
+                 CallbackInvoker.invoke_in_activation(
+                   @source,
+                   origin.activation,
+                   __MODULE__,
+                   :handle_mouse_at_node,
+                   [state, node, 1, 1, :left, 0, :press, 1],
+                   :sidebar_mouse,
+                   lease
+                 )
+               end)
+    end)
+
     refute_received {:sidebar_press, _, _}
   end
 

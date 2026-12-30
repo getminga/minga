@@ -2489,6 +2489,33 @@ struct ObservatoryViewTests {
         #expect(narrowHost.height > wideHost.height)
     }
 
+    @Test("keyboard split footer sends the displayed selected row")
+    @MainActor func splitFooterNamesTheSelectedRow() {
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 7,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 9,
+            currentID: 0,
+            title: "Sessions",
+            controls: [
+                Wire.StructuredListControl(kind: .footer, key: "", label: "Open in split", value: "", actionID: "open_split_menu", accessibilityLabel: "Open in split", tone: .none, flags: []),
+                Wire.StructuredListControl(kind: .footer, key: "", label: "More", value: "", actionID: "more", accessibilityLabel: "More", tone: .none, flags: []),
+            ],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 9, flags: [.actionable], title: "Selected")]
+        ))
+
+        let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
+        #expect(targets.first { $0.actionID == "open_split_menu" }?.rowID == 9)
+        #expect(targets.first { $0.actionID == "more" }?.rowID == 0)
+    }
+
     @Test("extension sidebar header keeps actionable hints alongside toolbar and deduplicates shared actionIDs")
     @MainActor func extensionSidebarHeaderKeepsCloseHintWithToolbar() throws {
         let state = StructuredListState(surface: .extensionSidebar)

@@ -16,7 +16,7 @@ defmodule MingaEditor.Extension.AsyncJob do
   alias MingaEditor.Effect.Request
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.AsyncJob.Handler
-  alias MingaEditor.Extension.EditorAPI
+  alias MingaEditor.Extension.{EditorAPI, Sidebar}
   alias MingaEditor.Shell
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree
@@ -334,7 +334,12 @@ defmodule MingaEditor.Extension.AsyncJob do
   @spec deliver(EditorState.t(), t(), atom(), [term()], Outcome.t()) ::
           {EditorState.t(), Outcome.t()}
   defp deliver(state, job, callback, args, outcome) do
-    run = fn -> invoke(job, callback, [state | args], :async_job_result) end
+    run = fn ->
+      Sidebar.with_editor_selection(state, fn ->
+        invoke(job, callback, [state | args], :async_job_result)
+      end)
+    end
+
     result = if job.panel, do: InvocationContext.with_panel(job.panel, :result, run), else: run.()
 
     case result do

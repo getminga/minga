@@ -79,7 +79,10 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
 
   @doc "Validates an SDK snapshot before it can change a publication."
   @spec cast(term()) :: {:ok, t()} | {:error, term()}
-  def cast(%__MODULE__{} = snapshot), do: cast(Map.from_struct(snapshot))
+  def cast(%__MODULE__{rows: _, structural_fingerprint: _, selection_fingerprint: _} = snapshot),
+    do: cast(Map.from_struct(snapshot))
+
+  def cast(%{__struct__: __MODULE__}), do: {:error, {:invalid, :snapshot}}
 
   def cast(attrs) do
     with {:ok, attrs} <- attributes(attrs, :snapshot),

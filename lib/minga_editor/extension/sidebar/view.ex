@@ -93,7 +93,12 @@ defmodule MingaEditor.Extension.Sidebar.View do
 
   @spec admit_selection(Publication.slot() | nil, t(), String.t() | nil, boolean()) ::
           Publication.slot() | nil
-  defp admit_selection(%{value: %{visible?: true}} = slot, prior, id, new_request?) do
+  defp admit_selection(
+         %{card_id: card_id, value: %{visible?: true}} = slot,
+         prior,
+         id,
+         new_request?
+       ) do
     prior_key = prior.selected
 
     cond do
@@ -103,7 +108,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
       prior_key == nil or elem(prior_key, 3) != id ->
         slot
 
-      prior_key != slot.key ->
+      prior_key != slot.key or not match?(%{card_id: ^card_id}, prior.slot) ->
         nil
 
       match?({_, false}, slot.value.focus_request) and

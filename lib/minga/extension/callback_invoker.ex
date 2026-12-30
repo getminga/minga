@@ -169,7 +169,7 @@ defmodule Minga.Extension.CallbackInvoker do
   end
 
   defp apply_callback(source, module, function, args, semantics, %{publication: origin})
-       when semantics in [:command, :panel_action, :sidebar_action] do
+       when semantics in [:command, :panel_action, :sidebar_action, :sidebar_mouse] do
     case InvocationContext.current_panel() do
       nil ->
         {:ok, invoke_value(source, origin, module, function, args)}
