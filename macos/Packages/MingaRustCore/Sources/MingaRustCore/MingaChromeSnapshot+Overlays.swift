@@ -110,6 +110,26 @@ extension MingaChromeSnapshot {
                 group: MingaText.string(item.group), subgroup: MingaText.string(item.subgroup)
             )
         }
+        let itemColumns = (0..<raw.item_column_count).compactMap { index -> MingaPickerItemColumns? in
+            var cols = CMingaMacosCore.MingaPickerItemColumns()
+            guard minga_chrome_snapshot_picker_item_columns(handle, index, &cols) else { return nil }
+            return MingaPickerItemColumns(
+                itemIndex: cols.item_index,
+                primary: MingaText.string(cols.primary),
+                secondary: MingaText.string(cols.secondary),
+                tertiary: MingaText.string(cols.tertiary)
+            )
+        }
+        let groupNotices = (0..<raw.group_notice_count).compactMap { index -> MingaPickerGroupNotice? in
+            var notice = CMingaMacosCore.MingaPickerGroupNotice()
+            guard minga_chrome_snapshot_picker_group_notice(handle, index, &notice) else { return nil }
+            return MingaPickerGroupNotice(
+                group: MingaText.string(notice.group),
+                status: MingaText.string(notice.status),
+                statusTone: notice.status_tone,
+                message: MingaText.string(notice.message)
+            )
+        }
         let keys = (0..<raw.key_count).compactMap { index -> MingaPickerKey? in
             var key = CMingaMacosCore.MingaPickerKey()
             guard minga_chrome_snapshot_picker_key(handle, index, &key) else { return nil }
@@ -142,7 +162,9 @@ extension MingaChromeSnapshot {
             loadStatus: raw.load_status, loadMessage: MingaText.string(raw.load_message), empty: empty,
             listKeys: raw.list_keys, enterSelects: raw.enter_selects, items: items, keys: keys, hints: hints,
             selectedItemID: raw.selected_item_id, rowLayout: raw.row_layout, labelStyle: raw.label_style,
-            placeholder: MingaText.string(raw.placeholder)
+            placeholder: MingaText.string(raw.placeholder),
+            itemColumns: itemColumns,
+            groupNotices: groupNotices
         )
     }
 
@@ -316,6 +338,22 @@ public struct MingaPicker: Sendable, Equatable {
     public let rowLayout: UInt8
     public let labelStyle: UInt8
     public let placeholder: String
+    public let itemColumns: [MingaPickerItemColumns]
+    public let groupNotices: [MingaPickerGroupNotice]
+}
+
+public struct MingaPickerItemColumns: Sendable, Equatable {
+    public let itemIndex: UInt16
+    public let primary: String
+    public let secondary: String
+    public let tertiary: String
+}
+
+public struct MingaPickerGroupNotice: Sendable, Equatable {
+    public let group: String
+    public let status: String
+    public let statusTone: UInt8
+    public let message: String
 }
 
 public struct MingaPickerItem: Sendable, Equatable {

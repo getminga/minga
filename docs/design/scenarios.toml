@@ -201,7 +201,7 @@ exits = [
   { key = "↩ ↩", click = "row", to = "start.empty", note = "Choosing a multi-level model opens Thinking levels first; confirming a level returns to Home with that choice recorded (single-level models return on the first Return)." },
   { key = "esc", click = "click outside", to = "start.empty", back = true },
 ]
-notes = "Opens the provider-grouped Models and connections chooser over Home, including while initial model discovery shows Checking models…, so users can pick a model and thinking level before sending the first prompt. Healthy rows have no badge or reserved badge space. An unavailable row keeps its badge and remedy, while the current model keeps its own dot."
+notes = "Opens the provider-grouped Models and connections chooser over Home, including while initial model discovery shows Checking models…, so users can pick a model and thinking level before sending the first prompt. Comparable details (price, context size, thinking level) sit in aligned right-side columns with empty slots left blank rather than shifting left. Healthy rows have no badge or reserved badge space, and the current model keeps its own dot. An unavailable route whose rows remain visible shows one non-selectable group notice (Unavailable badge and instruction) once under its heading while keeping row columns aligned and disabled (activation_id 0). Definitively signed-out or no-subscription routes hide their model rows and keep one searchable entry in Connections with status and re-check action."
 
 [[scenario]]
 id = "start.empty.fresh"

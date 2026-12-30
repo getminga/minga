@@ -29,7 +29,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaEditor.State.Picker, as: PickerState
   alias MingaEditor.UI.Picker
   alias MingaAgent.InferenceRoute.PlanWindow
+  alias MingaAgent.InferenceRoute.Spec, as: InferenceRouteSpec
   alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
+  alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.Provider.Status, as: ProviderStatus
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -38,9 +40,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaEditor.UI.Picker.AgentModelLevelSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
+  alias MingaEditor.UI.Picker.GroupNotice
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Item.Status
   alias MingaEditor.UI.Picker.Source
+
+  @hidden_route_reasons [:not_signed_in, :no_subscription]
   @impl true
   @spec title() :: String.t()
   def title, do: "Models and connections"
@@ -439,9 +444,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     remembered = remembered_levels(origin)
     providers = external_provider_items(origin)
     now = DateTime.utc_now()
+    visible_models = Enum.reject(models, &hidden_route_candidate?/1)
+    hidden_routes = hidden_route_entries(origin, models, visible_models)
+    group_notices = build_group_notices(visible_models)
 
     items =
-      Enum.map(models, fn model ->
+      Enum.map(visible_models, fn model ->
         choice = ModelChoices.choice(model, remembered)
 
         model
@@ -450,11 +458,18 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
         |> put_choice(choice)
       end)
 
-    {:ok, items ++ providers ++ connection_items(origin, models),
-     Map.put(
-       validity_meta,
+    hidden_ids = MapSet.new(hidden_routes, &elem(&1, 0))
+
+    {:ok,
+     items ++
+       providers ++
+       hidden_route_items(origin, hidden_routes) ++
+       connection_items(origin, visible_models, hidden_ids),
+     validity_meta
+     |> Map.put(:group_notices, group_notices)
+     |> Map.put(
        :status,
-       Map.get(origin, :status_notice) || notice || home_status_label(models)
+       Map.get(origin, :status_notice) || notice || home_status_label(visible_models)
      )}
   end
 
@@ -465,9 +480,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       {:ok, models, notice, validity} when is_list(models) ->
         now = DateTime.utc_now()
         remembered = remembered_levels(origin)
+        visible_models = Enum.reject(models, &hidden_route_candidate?/1)
+        hidden_routes = hidden_route_entries(origin, models, visible_models)
+        group_notices = build_group_notices(visible_models)
 
         items =
-          Enum.map(models, fn model ->
+          Enum.map(visible_models, fn model ->
             choice = ModelChoices.choice(model, remembered)
 
             model
@@ -477,15 +495,27 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
           end)
 
         providers = external_provider_items(origin)
+        active_notice = active_hidden_route_notice(origin.connection, hidden_routes)
 
-        {:ok, items ++ providers ++ connection_items(origin, models),
-         discovery_meta(target.session, notice, validity, origin.connection)}
+        {:ok,
+         items ++
+           providers ++
+           chat_connection_section(origin, visible_models, hidden_routes),
+         target.session
+         |> discovery_meta(active_notice || notice, validity, origin.connection)
+         |> Map.put(:group_notices, group_notices)}
 
       {:error, _reason} ->
         providers = external_provider_items(origin)
+        hidden_routes = hidden_route_entries(origin, [], [])
 
-        {:ok, providers ++ connection_items(origin, []),
-         %{status: "Model catalog is unavailable. Connection actions are still available."}}
+        {:ok,
+         providers ++
+           chat_connection_section(origin, [], hidden_routes),
+         %{
+           status: "Model catalog is unavailable. Connection actions are still available.",
+           group_notices: []
+         }}
     end
   end
 
@@ -587,6 +617,20 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       else: :accept
   end
 
+  def selection_disposition(
+        %Item{meta: %{intent: {:check_shared_route, route_id, short_name}}},
+        _origin
+      ) do
+    {:stay_open, {:check_shared_route, route_id, short_name}}
+  end
+
+  def selection_disposition(
+        %Item{meta: %{target: target, intent: {:check_route, route_id, short_name}}},
+        _origin
+      ) do
+    {:stay_open, {:check_route, target, route_id, short_name}}
+  end
+
   def selection_disposition(%Item{}, _origin), do: :accept
 
   @impl true
@@ -645,8 +689,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   # Until a listed model can be used, the connection actions stay in this list as first-run setup.
   # After that, only a setup in progress stays here and the rest moves behind one row.
-  @spec connection_items(map(), [ModelCandidate.t()]) :: [Item.t()]
-  defp connection_items(%{mode: :home} = origin, models) do
+  @spec connection_items(map(), [ModelCandidate.t()], MapSet.t(String.t())) :: [Item.t()]
+  defp connection_items(%{mode: :home} = origin, models, _hidden_ids) do
     if Enum.any?(models, &usable_model?/1) do
       connect_another_item(origin, connected_credentials(models))
     else
@@ -654,15 +698,40 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     end
   end
 
-  defp connection_items(origin, models) do
-    if Enum.any?(models, &usable_model?/1) do
-      connected = connected_credentials(models)
-      AgentConnectionSource.pending_items(origin) ++ connect_another_item(origin, connected)
+  @spec chat_connection_section(map(), [ModelCandidate.t()], [tuple()]) :: [Item.t()]
+  defp chat_connection_section(origin, visible_models, hidden_routes) do
+    if Enum.any?(visible_models, &usable_model?/1) do
+      connected = connected_credentials(visible_models)
+
+      hidden_route_items(origin, hidden_routes) ++
+        AgentConnectionSource.pending_items(origin) ++
+        connect_another_item(origin, connected)
     else
-      setup = AgentConnectionSource.setup_items(origin, connected_credentials(models))
-      connection_problems_only(setup) ++ AgentConnectionSource.pending_items(origin)
+      setup = AgentConnectionSource.setup_items(origin, connected_credentials(visible_models))
+      action_ids = setup_action_route_ids(setup)
+      recheck_routes = Enum.reject(hidden_routes, &MapSet.member?(action_ids, elem(&1, 0)))
+      recheck_ids = MapSet.new(recheck_routes, &elem(&1, 0))
+      kept_setup = Enum.reject(setup, &duplicate_hidden_route_item?(&1, recheck_ids))
+
+      hidden_route_items(origin, recheck_routes) ++
+        connection_problems_only(kept_setup) ++
+        AgentConnectionSource.pending_items(origin)
     end
   end
+
+  @spec setup_action_route_ids([Item.t()]) :: MapSet.t(String.t())
+  defp setup_action_route_ids(setup_items) do
+    for %Item{id: {:route_setup, route_id}, meta: %{intent: intent}} <- setup_items,
+        not match?({:check_route, _id, _short}, intent),
+        into: MapSet.new(),
+        do: route_id
+  end
+
+  @spec duplicate_hidden_route_item?(Item.t(), MapSet.t(String.t())) :: boolean()
+  defp duplicate_hidden_route_item?(%Item{id: {:route_setup, route_id}}, hidden_ids),
+    do: MapSet.member?(hidden_ids, route_id)
+
+  defp duplicate_hidden_route_item?(_item, _hidden_ids), do: false
 
   # The same connection rows can show account status in the separate setup picker.
   @spec connection_problems_only([Item.t()]) :: [Item.t()]
@@ -1051,7 +1120,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   defp status_label(_status), do: "Connection needs attention. Connect a provider or retry."
 
-  # The description carries the account, remedy or plan reset, then the model details. Only problems get a badge.
+  # The description carries non-column account, plan reset, or capability notes. Comparable details
+  # (price, context size, thinking level) live in `columns` so frontends align them on the right.
+  # Unavailable routes emit one group notice instead of repeating the chip and remedy on each row.
   @spec format_candidate(ModelCandidate.t(), ModelChoices.choice(), DateTime.t()) :: Item.t()
   defp format_candidate(
          %ModelCandidate{
@@ -1065,12 +1136,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     policy = selection.policy
     {badge, detail} = route_presentation(status, policy, now)
 
+    columns =
+      {metered_cost(policy), format_context(policy.limits.context), thinking_detail(choice)}
+
     description =
       [
         detail,
-        metered_cost(policy),
-        format_context(policy.limits.context),
-        thinking_detail(choice),
         compact_capabilities(policy.capabilities)
       ]
       |> List.flatten()
@@ -1084,6 +1155,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       annotation: if(candidate.favorite, do: "★ favorite", else: nil),
       status: badge,
       group: choice.provider,
+      columns: columns,
+      disabled: unavailable_route?(status),
       search_text: "#{choice.provider} #{route.model_provider} #{route.model_id}",
       active: candidate.current
     }
@@ -1098,12 +1171,15 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     route_name = choice.provider
     limit = active_usage_limit(candidate.usage_limit, now)
 
+    columns = {
+      metered_cost(policy),
+      format_context(policy.limits.context),
+      catalog_thinking(selection, choice)
+    }
+
     description =
       [
         usage_limit_detail(limit, now),
-        metered_cost(policy),
-        format_context(policy.limits.context),
-        catalog_thinking(selection, choice),
         catalog_limitations(selection)
       ]
       |> Enum.reject(&(&1 in [nil, ""]))
@@ -1116,11 +1192,217 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       annotation: if(candidate.favorite, do: "★ favorite", else: nil),
       status: catalog_status(limit),
       group: route_name,
+      columns: columns,
       search_text:
         "#{route_name} #{route.model_provider} #{route.model_id} #{route.execution.wire_protocol} #{endpoint} #{credential}",
       active: candidate.current
     }
   end
+
+  @spec hidden_route_candidate?(ModelCandidate.t()) :: boolean()
+  defp hidden_route_candidate?(%ModelCandidate{
+         selection: %ModelSelection{route: %{request_provider: :contributed}},
+         inference_route: %{status: %{availability: {:unavailable, reason, _remedy}}}
+       })
+       when reason in @hidden_route_reasons,
+       do: true
+
+  defp hidden_route_candidate?(%ModelCandidate{}), do: false
+
+  @spec unavailable_route?(InferenceRouteStatus.t()) :: boolean()
+  defp unavailable_route?(%{availability: {:unavailable, reason, _remedy}})
+       when reason != :rate_limited,
+       do: true
+
+  defp unavailable_route?(_status), do: false
+
+  @spec build_group_notices([ModelCandidate.t()]) :: [GroupNotice.t()]
+  defp build_group_notices(candidates) do
+    candidates
+    |> Enum.reduce({MapSet.new(), []}, &accumulate_group_notice/2)
+    |> elem(1)
+    |> Enum.reverse()
+  end
+
+  @spec accumulate_group_notice(ModelCandidate.t(), {MapSet.t(String.t()), [GroupNotice.t()]}) ::
+          {MapSet.t(String.t()), [GroupNotice.t()]}
+  defp accumulate_group_notice(
+         %ModelCandidate{
+           selection: %ModelSelection{route: %{request_provider: :contributed}},
+           inference_route: %{status: %{availability: {:unavailable, reason, remedy}} = status}
+         } = candidate,
+         {seen, acc}
+       ) do
+    group = ModelChoices.provider(candidate)
+
+    if MapSet.member?(seen, group) do
+      {seen, acc}
+    else
+      badge = group_notice_badge(reason, status)
+      {MapSet.put(seen, group), [GroupNotice.new(group, badge, remedy) | acc]}
+    end
+  end
+
+  defp accumulate_group_notice(_candidate, acc), do: acc
+
+  @spec group_notice_badge(atom(), InferenceRouteStatus.t()) :: Status.t()
+  defp group_notice_badge(:rate_limited, _status), do: limit_reached_status()
+  defp group_notice_badge(_reason, status), do: AgentConnectionSource.availability_status(status)
+
+  @spec hidden_route_entries(map(), [ModelCandidate.t()], [ModelCandidate.t()]) :: [
+          {String.t(), String.t(), String.t(), atom(), String.t(), String.t()}
+        ]
+  defp hidden_route_entries(origin, models, visible_models) do
+    visible_route_ids =
+      for %ModelCandidate{selection: %ModelSelection{route: %{origin: {:contributed, id, _}}}} <-
+            visible_models,
+          into: MapSet.new(),
+          do: id
+
+    from_registry = registry_hidden_routes(origin, visible_route_ids)
+
+    from_candidates =
+      for %ModelCandidate{
+            selection: %ModelSelection{route: %{origin: {:contributed, id, _}}},
+            inference_route: %{
+              display_name: display_name,
+              status: %{availability: {:unavailable, reason, remedy}}
+            }
+          } <- models,
+          reason in @hidden_route_reasons,
+          into: %{},
+          do: {id, {id, display_name, display_name, reason, remedy, ""}}
+
+    from_registry
+    |> Map.merge(from_candidates, fn _id,
+                                     {id, reg_display, short_name, _reg_reason, _reg_remedy,
+                                      action_label},
+                                     {_cid, cand_display, _cand_short, reason, remedy,
+                                      _cand_action} ->
+      {id, reg_display || cand_display, short_name, reason, remedy, action_label}
+    end)
+    |> Map.values()
+    |> Enum.sort_by(&elem(&1, 0))
+  end
+
+  @spec registry_hidden_routes(map(), MapSet.t(String.t())) :: %{String.t() => tuple()}
+  defp registry_hidden_routes(%{mode: :home} = origin, visible_route_ids) do
+    registry =
+      origin
+      |> Map.get(:provider_opts, [])
+      |> Keyword.get(:model_resolver_opts, [])
+      |> Keyword.get(:inference_routes)
+
+    cond do
+      not is_nil(registry) ->
+        registry
+        |> InferenceRouteRegistry.cached_list()
+        |> hidden_entries_from_specs(visible_route_ids)
+
+      isolated_home_origin?(origin) ->
+        %{}
+
+      true ->
+        InferenceRouteRegistry
+        |> InferenceRouteRegistry.cached_list()
+        |> hidden_entries_from_specs(visible_route_ids)
+    end
+  end
+
+  defp registry_hidden_routes(%{target: %{session: session}}, visible_route_ids)
+       when is_pid(session) do
+    # minga:allow-blocking — runs inside async_fetch/1 worker only
+    case Session.inference_route_display_setups(session) do
+      {:ok, entries} -> hidden_entries_from_display_setups(entries, visible_route_ids)
+      {:error, :unsupported} -> %{}
+    end
+  catch
+    :exit, _reason -> %{}
+  end
+
+  defp registry_hidden_routes(_origin, _visible_route_ids), do: %{}
+
+  @spec hidden_entries_from_display_setups(
+          [{String.t(), String.t(), String.t(), InferenceRouteStatus.t(), String.t()}],
+          MapSet.t(String.t())
+        ) :: %{String.t() => tuple()}
+  defp hidden_entries_from_display_setups(entries, visible_route_ids) do
+    for {id, display_name, short_name, %{availability: {:unavailable, reason, remedy}},
+         action_label} <- entries,
+        reason in @hidden_route_reasons or not MapSet.member?(visible_route_ids, id),
+        into: %{} do
+      {id, {id, display_name, short_name, reason, remedy, action_label}}
+    end
+  end
+
+  @spec hidden_entries_from_specs([InferenceRouteRegistry.Entry.t()], MapSet.t(String.t())) :: %{
+          String.t() => tuple()
+        }
+  defp hidden_entries_from_specs(entries, visible_route_ids) do
+    for %{spec: spec, status: %{availability: {:unavailable, reason, remedy}}} <- entries,
+        reason in @hidden_route_reasons or not MapSet.member?(visible_route_ids, spec.id),
+        into: %{} do
+      action_label =
+        case spec.setup_action do
+          %{label: label} when is_binary(label) -> label
+          _none -> ""
+        end
+
+      {spec.id,
+       {spec.id, spec.display_name, InferenceRouteSpec.short_name(spec), reason, remedy,
+        action_label}}
+    end
+  end
+
+  @spec hidden_route_items(map(), [tuple()]) :: [Item.t()]
+  defp hidden_route_items(origin, hidden_routes) do
+    Enum.map(hidden_routes, fn {route_id, display_name, short_name, reason, remedy, action_label} ->
+      intent =
+        case origin do
+          %{mode: :home} -> {:check_shared_route, route_id, short_name}
+          _chat -> {:check_route, route_id, short_name}
+        end
+
+      %Item{
+        id: {:route_setup, route_id},
+        label: display_name,
+        description: hidden_route_description(reason, remedy),
+        status: hidden_route_status(reason),
+        group: "Connections",
+        search_text:
+          "#{display_name} #{short_name} #{route_id} #{action_label} connection recheck retry"
+      }
+      |> with_origin(origin, intent)
+    end)
+  end
+
+  @spec hidden_route_status(atom()) :: Status.t()
+  defp hidden_route_status(:no_subscription), do: Status.new(:error, "No subscription")
+  defp hidden_route_status(:not_signed_in), do: Status.new(:error, "Not signed in")
+  defp hidden_route_status(:rate_limited), do: limit_reached_status()
+  defp hidden_route_status(_reason), do: Status.new(:error, "Unavailable")
+
+  @spec hidden_route_description(atom(), String.t()) :: String.t()
+  defp hidden_route_description(_reason, remedy),
+    do: "#{remedy} Select to re-check."
+
+  @spec active_hidden_route_notice(ConnectionSnapshot.t(), [tuple()]) :: String.t() | nil
+  defp active_hidden_route_notice(
+         %ConnectionSnapshot{
+           model_selection: %ModelSelection{route: %{origin: {:contributed, route_id, _}}}
+         },
+         hidden_routes
+       ) do
+    case Enum.find(hidden_routes, &(elem(&1, 0) == route_id)) do
+      {^route_id, display_name, _short, _reason, remedy, _label} ->
+        "Current chat uses #{display_name}: #{remedy}"
+
+      nil ->
+        nil
+    end
+  end
+
+  defp active_hidden_route_notice(_connection, _hidden_routes), do: nil
 
   @spec contributed_detail(String.t(), String.t()) :: String.t()
   defp contributed_detail("gateway-" <> _name, description),
@@ -1202,11 +1484,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   end
 
   defp route_presentation(
-         %{availability: {:unavailable, _reason, remedy}} = status,
+         %{availability: {:unavailable, _reason, _remedy}},
          _policy,
          _now
        ),
-       do: {AgentConnectionSource.availability_status(status), [remedy]}
+       do: {nil, []}
 
   defp route_presentation(%{availability: :unknown} = status, policy, now) do
     plan = plan_state(status, policy, now)

@@ -53,6 +53,7 @@ defmodule MingaEditor.UI.Picker do
             search_mode: :fuzzy,
             query_notice: nil,
             source_notice: nil,
+            group_notices: [],
             title: "",
             empty: nil
 
@@ -62,6 +63,7 @@ defmodule MingaEditor.UI.Picker do
   alias MingaEditor.UI.Picker.AproposSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Empty
+  alias MingaEditor.UI.Picker.GroupNotice
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Scorer
 
@@ -89,6 +91,7 @@ defmodule MingaEditor.UI.Picker do
           search_mode: search_mode(),
           query_notice: String.t() | nil,
           source_notice: String.t() | nil,
+          group_notices: [GroupNotice.t()],
           title: String.t(),
           empty: Empty.t() | nil
         }
@@ -99,6 +102,7 @@ defmodule MingaEditor.UI.Picker do
           | {:results, :bounded | :all}
           | {:search_mode, search_mode()}
           | {:source_notice, String.t() | nil}
+          | {:group_notices, [GroupNotice.t()]}
 
   # ── Constructor ──────────────────────────────────────────────────────────────
 
@@ -116,6 +120,7 @@ defmodule MingaEditor.UI.Picker do
       results: Keyword.get(opts, :results, :bounded),
       search_mode: Keyword.get(opts, :search_mode, :fuzzy),
       source_notice: Keyword.get(opts, :source_notice),
+      group_notices: Keyword.get(opts, :group_notices, []),
       filtered: items,
       query: "",
       match_query: "",
@@ -132,6 +137,11 @@ defmodule MingaEditor.UI.Picker do
   @doc "Replaces the title, as a live source does when what its title counts has changed."
   @spec retitle(t(), String.t()) :: t()
   def retitle(%__MODULE__{} = picker, title) when is_binary(title), do: %{picker | title: title}
+
+  @doc "Replaces the group notices carried with the picker."
+  @spec put_group_notices(t(), [GroupNotice.t()]) :: t()
+  def put_group_notices(%__MODULE__{} = picker, notices) when is_list(notices),
+    do: %{picker | group_notices: notices}
 
   @doc """
   Installs an already-built candidate cache (and its source items) and refilters
@@ -238,28 +248,24 @@ defmodule MingaEditor.UI.Picker do
 
   # ── Navigation ──────────────────────────────────────────────────────────────
 
-  @doc "Moves the selection down by one (wraps around)."
+  @doc "Moves the selection down by one selectable item (wraps around, skipping disabled items)."
   @spec move_down(t()) :: t()
   def move_down(%__MODULE__{filtered: []} = picker), do: picker
 
   def move_down(%__MODULE__{selected: sel, filtered: filtered} = picker) do
-    %{picker | selected: rem(sel + 1, length(filtered))}
+    %{picker | selected: step_selectable(filtered, sel, 1)}
   end
 
-  @doc "Moves the selection up by one (wraps around)."
+  @doc "Moves the selection up by one selectable item (wraps around, skipping disabled items)."
   @spec move_up(t()) :: t()
   def move_up(%__MODULE__{filtered: []} = picker), do: picker
 
-  def move_up(%__MODULE__{selected: 0, filtered: filtered} = picker) do
-    %{picker | selected: length(filtered) - 1}
-  end
-
-  def move_up(%__MODULE__{selected: sel} = picker) do
-    %{picker | selected: sel - 1}
+  def move_up(%__MODULE__{selected: sel, filtered: filtered} = picker) do
+    %{picker | selected: step_selectable(filtered, sel, -1)}
   end
 
   @doc """
-  Moves the selection down by one page of `rows` items, clamped to the last item.
+  Moves the selection down by one page of `rows` items, clamped to the last selectable item.
 
   `rows` is the number of result rows the frontend shows (`MingaEditor.State.Frontend.picker_page_rows/1`). The picker never derives it: row fit is a presentation fact the frontend owns.
   """
@@ -270,22 +276,26 @@ defmodule MingaEditor.UI.Picker do
   def page_down(%__MODULE__{selected: sel, filtered: filtered} = picker, rows)
       when is_integer(rows) and rows > 0 do
     last = length(filtered) - 1
-    %{picker | selected: min(sel + rows, last)}
+    target = min(sel + rows, last)
+    %{picker | selected: bounded_selectable(filtered, target, sel, 1)}
   end
 
-  @doc "Moves the selection up by one page of `rows` items, clamped to the first item. See `page_down/2`."
+  @doc "Moves the selection up by one page of `rows` items, clamped to the first selectable item. See `page_down/2`."
   @spec page_up(t(), pos_integer()) :: t()
   def page_up(%__MODULE__{filtered: []} = picker, rows) when is_integer(rows) and rows > 0,
     do: picker
 
-  def page_up(%__MODULE__{selected: sel} = picker, rows) when is_integer(rows) and rows > 0 do
-    %{picker | selected: max(sel - rows, 0)}
+  def page_up(%__MODULE__{selected: sel, filtered: filtered} = picker, rows)
+      when is_integer(rows) and rows > 0 do
+    target = max(sel - rows, 0)
+    %{picker | selected: bounded_selectable(filtered, target, sel, -1)}
   end
 
-  @doc "Selects the filtered item at `index`; an out-of-range index leaves the picker unchanged."
+  @doc "Selects the filtered item at `index`; an out-of-range or disabled index leaves the picker unchanged."
   @spec select_index(t(), non_neg_integer()) :: t()
   def select_index(%__MODULE__{filtered: filtered} = picker, index) when index >= 0 do
     case Enum.fetch(filtered, index) do
+      {:ok, %Item{disabled: true}} -> picker
       {:ok, _item} -> %{picker | selected: index}
       :error -> picker
     end
@@ -466,7 +476,7 @@ defmodule MingaEditor.UI.Picker do
           picker
           | filtered: filtered,
             match_count: count,
-            selected: clamp_selection(picker.selected, length(filtered))
+            selected: normalize_selection(picker.selected, filtered)
         }
     end
   end
@@ -537,7 +547,7 @@ defmodule MingaEditor.UI.Picker do
       picker
       | filtered: filtered,
         match_count: count,
-        selected: clamp_selection(picker.selected, count)
+        selected: normalize_selection(picker.selected, filtered)
     }
   end
 
@@ -617,7 +627,7 @@ defmodule MingaEditor.UI.Picker do
       picker
       | filtered: filtered,
         match_count: length(items),
-        selected: clamp_selection(picker.selected, length(filtered))
+        selected: normalize_selection(picker.selected, filtered)
     }
   end
 
@@ -693,7 +703,53 @@ defmodule MingaEditor.UI.Picker do
     end
   end
 
-  @spec clamp_selection(non_neg_integer(), non_neg_integer()) :: non_neg_integer()
-  defp clamp_selection(_sel, 0), do: 0
-  defp clamp_selection(sel, count), do: min(sel, count - 1)
+  @spec normalize_selection(non_neg_integer(), [item()]) :: non_neg_integer()
+  defp normalize_selection(_sel, []), do: 0
+
+  defp normalize_selection(sel, filtered) do
+    clamped = min(sel, length(filtered) - 1)
+    nearest_selectable(filtered, clamped, 1)
+  end
+
+  @spec step_selectable([item()], non_neg_integer(), 1 | -1) :: non_neg_integer()
+  defp step_selectable(filtered, sel, dir) do
+    count = length(filtered)
+
+    Enum.find_value(1..count, sel, fn step ->
+      idx = rem(sel + dir * step + count, count)
+      if not item_disabled?(Enum.at(filtered, idx)), do: idx
+    end)
+  end
+
+  @spec bounded_selectable([item()], non_neg_integer(), non_neg_integer(), 1 | -1) ::
+          non_neg_integer()
+  defp bounded_selectable(filtered, target, fallback, dir) do
+    last = length(filtered) - 1
+
+    {primary, secondary} =
+      case dir do
+        1 -> {Range.new(target, last, 1), Range.new(target - 1, 0, -1)}
+        -1 -> {Range.new(target, 0, -1), Range.new(target + 1, last, 1)}
+      end
+
+    find_selectable_in(filtered, primary) || find_selectable_in(filtered, secondary) || fallback
+  end
+
+  @spec find_selectable_in([item()], Range.t()) :: non_neg_integer() | nil
+  defp find_selectable_in(filtered, range) do
+    Enum.find(range, fn idx -> idx >= 0 and not item_disabled?(Enum.at(filtered, idx)) end)
+  end
+
+  @spec nearest_selectable([item()], non_neg_integer(), 1 | -1) :: non_neg_integer()
+  defp nearest_selectable(filtered, index, dir) do
+    if item_disabled?(Enum.at(filtered, index)) do
+      step_selectable(filtered, index, dir)
+    else
+      index
+    end
+  end
+
+  @spec item_disabled?(item() | nil) :: boolean()
+  defp item_disabled?(%Item{disabled: true}), do: true
+  defp item_disabled?(_item), do: false
 end

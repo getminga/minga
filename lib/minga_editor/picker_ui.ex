@@ -472,9 +472,20 @@ defmodule MingaEditor.PickerUI do
     |> PickerState.complete_fetch(Picker.put_candidates(ps.picker, items, candidates))
   end
 
-  defp commit_fetch(ps, items, candidates, _meta) do
-    PickerState.complete_fetch(ps, Picker.put_candidates(ps.picker, items, candidates))
+  defp commit_fetch(ps, items, candidates, meta) do
+    picker =
+      ps.picker
+      |> Picker.put_candidates(items, candidates)
+      |> maybe_put_group_notices(meta)
+
+    PickerState.complete_fetch(ps, picker)
   end
+
+  @spec maybe_put_group_notices(Picker.t(), Source.fetch_meta()) :: Picker.t()
+  defp maybe_put_group_notices(picker, %{group_notices: notices}) when is_list(notices),
+    do: Picker.put_group_notices(picker, notices)
+
+  defp maybe_put_group_notices(picker, _meta), do: picker
 
   @spec project_fetch_result(module(), state(), fetch_result()) :: fetch_result()
   defp project_fetch_result(AgentModelSource, state, result) do
@@ -2018,6 +2029,9 @@ defmodule MingaEditor.PickerUI do
           PickerState.callback_source(),
           term()
         ) :: EditorState.t() | {EditorState.t(), {:execute_command, atom()}}
+  defp do_select_single_item(state, %Item{disabled: true}, _source, _callback_source, _context),
+    do: MingaEditor.Input.Ordered.picker_failed(state)
+
   defp do_select_single_item(state, item, source, callback_source, context) do
     case Source.selection_disposition(source, item, context, callback_source) do
       :accept ->
@@ -2084,6 +2098,23 @@ defmodule MingaEditor.PickerUI do
   defp stay_open_selection(state, _source, {:nested, child_source, child_context})
        when is_atom(child_source),
        do: open_nested(state, child_source, child_context)
+
+  defp stay_open_selection(state, AgentModelSource, {:check_shared_route, route_id, short_name}) do
+    MingaAgent.ModelDiscovery.check_shared_route(route_id)
+    NoticeWorkflow.publish(state, "Checking #{short_name}…")
+  end
+
+  defp stay_open_selection(
+         state,
+         AgentModelSource,
+         {:check_route, target, route_id, short_name}
+       ) do
+    MingaEditor.Agent.ConnectionAction.schedule(
+      state,
+      target,
+      {:check_route, route_id, short_name}
+    )
+  end
 
   defp stay_open_selection(state, _source, _context) do
     MingaEditor.Shell.Traditional.NoticeWorkflow.publish(

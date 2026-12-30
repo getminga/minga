@@ -924,6 +924,61 @@ defmodule Minga.Test.Storyboard.Session do
     {opts, [registry_id | children]}
   end
 
+  defmodule TransientUnavailableRoute do
+    @moduledoc false
+    @behaviour MingaAgent.InferenceRoute
+
+    @impl true
+    @spec models(keyword()) :: [MingaAgent.InferenceRoute.Model.t()]
+    def models(config), do: Keyword.get(config, :models, [])
+
+    @impl true
+    @spec availability(String.t(), MingaAgent.InferenceRoute.route_credential()) ::
+            MingaAgent.InferenceRoute.availability()
+    def availability(_route_id, _credential),
+      do:
+        {:unavailable, :unreachable,
+         "Temporarily unreachable. Check your connection and try again."}
+
+    @impl true
+    @spec stream(MingaAgent.InferenceRoute.Request.t()) :: {:error, term()}
+    def stream(_request), do: {:error, :unreachable}
+
+    @impl true
+    @spec classify_error(term()) :: {MingaAgent.Event.Error.kind(), String.t()}
+    def classify_error(_reason),
+      do: {:provider_error, "Temporarily unreachable. Check your connection and try again."}
+  end
+
+  defmodule SignedOutSubscriptionRoute do
+    @moduledoc false
+    @behaviour MingaAgent.InferenceRoute
+
+    @remedy "Claude Code is not signed in. Run `claude auth login` in a terminal, then try again."
+
+    @impl true
+    @spec models(keyword()) :: [MingaAgent.InferenceRoute.Model.t()]
+    def models(_config), do: []
+
+    @impl true
+    @spec availability(String.t(), MingaAgent.InferenceRoute.route_credential()) ::
+            MingaAgent.InferenceRoute.availability()
+    def availability(_route_id, _credential), do: {:unavailable, :not_signed_in, @remedy}
+
+    @impl true
+    @spec discover(keyword(), MingaAgent.InferenceRoute.route_credential()) ::
+            {MingaAgent.InferenceRoute.availability(), []}
+    def discover(_config, _credential), do: {{:unavailable, :not_signed_in, @remedy}, []}
+
+    @impl true
+    @spec stream(MingaAgent.InferenceRoute.Request.t()) :: {:error, term()}
+    def stream(_request), do: {:error, :not_signed_in}
+
+    @impl true
+    @spec classify_error(term()) :: {MingaAgent.Event.Error.kind(), String.t()}
+    def classify_error(_reason), do: {:auth_error, @remedy}
+  end
+
   @spec register_unavailable_model(atom()) :: :ok
   defp register_unavailable_model(registry) do
     alias MingaAgent.InferenceRouteRegistry
@@ -936,12 +991,24 @@ defmodule Minga.Test.Storyboard.Session do
           source: {:extension, :storyboard},
           id: "offline",
           display_name: "Offline Route",
-          module: FixtureInferenceRoute
+          module: TransientUnavailableRoute
         ],
         config: [models: [FixtureInferenceRoute.model(display_name: "Offline Model")]]
       )
 
-    [_entry] = InferenceRouteRegistry.refresh_availability(registry)
+    {:ok, _reporter} =
+      InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :storyboard},
+          id: "claude-subscription",
+          display_name: "Claude (subscription)",
+          module: SignedOutSubscriptionRoute
+        ],
+        config: []
+      )
+
+    [_, _] = InferenceRouteRegistry.refresh_availability(registry)
     :ok
   end
 
@@ -950,16 +1017,34 @@ defmodule Minga.Test.Storyboard.Session do
     levels = ["off", "low", "medium", "high"]
 
     [
-      storyboard_model(:anthropic, "claude-sonnet-4-5", "Claude Sonnet 4.5", 200_000, levels),
-      storyboard_model(:anthropic, "claude-opus-4", "Claude Opus 4", 200_000, levels),
-      storyboard_model(:openai, "gpt-4o", "GPT-4o", 128_000, levels),
-      storyboard_model(:openai, "gpt-4o-mini", "GPT-4o mini", 128_000, [])
+      storyboard_model(:anthropic, "claude-sonnet-4-5", "Claude Sonnet 4.5", 200_000, levels, %{
+        "input" => 3,
+        "output" => 15
+      }),
+      storyboard_model(:anthropic, "claude-opus-4", "Claude Opus 4", 200_000, levels, %{
+        "input" => 15,
+        "output" => 75
+      }),
+      storyboard_model(:openai, "gpt-4o", "GPT-4o", 128_000, levels, %{
+        "input" => 2.5,
+        "output" => 10
+      }),
+      storyboard_model(:openai, "gpt-4o-mini", "GPT-4o mini", 128_000, [], %{
+        "input" => 0.15,
+        "output" => 0.6
+      })
     ]
   end
 
-  @spec storyboard_model(:anthropic | :openai, String.t(), String.t(), pos_integer(), [String.t()]) ::
+  @spec storyboard_model(
+          :anthropic | :openai,
+          String.t(),
+          String.t(),
+          pos_integer(),
+          [String.t()],
           map()
-  defp storyboard_model(provider, model_id, name, context, reasoning_options) do
+        ) :: map()
+  defp storyboard_model(provider, model_id, name, context, reasoning_options, cost) do
     text_exec =
       case provider do
         :anthropic ->
@@ -1005,7 +1090,7 @@ defmodule Minga.Test.Storyboard.Session do
       limits: %{"context" => context, "input" => nil, "output" => 8_192},
       execution: %{text: text_exec},
       extra: extra,
-      cost: %{}
+      cost: cost
     }
   end
 

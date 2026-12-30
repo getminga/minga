@@ -2814,7 +2814,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       # Replace config.exs with a new extension declaration -> still rejected (not Saved for next launch).
       File.write!(
         config_path,
-        "use Minga.Config\nextension :claude_bridge, hex: \"~> 0.1\"\n"
+        "use Minga.Config\nextension :claude_bridge, hex: \"~> 0.2.1\"\n"
       )
 
       assert {:rejected, ext_msg} =

@@ -47,7 +47,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       Elixir.Minga.Config.set(:mcp_server, :sessions)
       Elixir.Minga.Config.set(:agent_tool_approval, :all)
       Elixir.Minga.Config.set(:agent_sandbox_enabled, true)
-      Elixir.Minga.Config.extension(:claude_bridge, hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1")
+      Elixir.Minga.Config.extension(:claude_bridge, hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.2.1")
       Elixir.Minga.Config.extension(:minga_org, git: "https://github.com/getminga/minga-org")
       Elixir.Minga.Config.model_gateway(:acme, base_url: "https://gw.acme.example/v1")
       # END minga onboarding
@@ -288,7 +288,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       use Minga.Config
 
       # BEGIN minga onboarding (managed by :setup)
-      Elixir.Minga.Config.extension(:claude_bridge, hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1")
+      Elixir.Minga.Config.extension(:claude_bridge, hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.2.1")
       # END minga onboarding
       """)
 

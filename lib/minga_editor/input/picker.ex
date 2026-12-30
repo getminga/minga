@@ -193,6 +193,14 @@ defmodule MingaEditor.Input.Picker do
   defp confirm_clicked_item(state, AgentRetainedOutputSource, item, _source),
     do: AgentRetainedOutputSource.on_select(item, state)
 
+  defp confirm_clicked_item(
+         state,
+         _source,
+         %MingaEditor.UI.Picker.Item{disabled: true},
+         _callback
+       ),
+       do: MingaEditor.Input.Ordered.picker_failed(state)
+
   defp confirm_clicked_item(state, source, item, callback_source) do
     new_state = PickerUI.close(state)
     new_state = Source.on_select(source, item, new_state, callback_source)

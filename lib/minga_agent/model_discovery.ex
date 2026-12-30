@@ -370,6 +370,14 @@ defmodule MingaAgent.ModelDiscovery do
   @spec request(pid()) :: :ok
   def request(session), do: GenServer.cast(__MODULE__, {:request, session, false})
 
+  @doc "Starts an asynchronous re-check for one contributed route in the shared Home context without restarting or blocking the Editor."
+  @spec check_shared_route(String.t()) :: :ok
+  def check_shared_route(route_id) when is_binary(route_id) do
+    if ensure_started() == :ok,
+      do: GenServer.cast(__MODULE__, {:check_shared_route, route_id}),
+      else: :ok
+  end
+
   @doc "Refreshes explicitly, joining any checks already running for the same generation."
   @spec retry(pid()) :: :ok
   def retry(session), do: GenServer.cast(__MODULE__, {:request, session, true})
@@ -507,6 +515,19 @@ defmodule MingaAgent.ModelDiscovery do
 
   def handle_cast({:request, session, force?}, state) do
     {:noreply, with_session(state, session, &refresh(&1, &2, force?))}
+  end
+
+  def handle_cast({:check_shared_route, route_id}, state) do
+    state = ensure_context(state, :shared, [])
+    context = Map.fetch!(state.contexts, :shared)
+
+    next =
+      case lookup_route(context, route_id) do
+        {:ok, entry} -> refresh_route(state, :shared, entry)
+        {:error, :not_found} -> state
+      end
+
+    {:noreply, next}
   end
 
   def handle_cast({:apple_unavailable, session}, state) do

@@ -21,6 +21,8 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
   @section_picker_enter_selection 0x09
   @section_picker_hints 0x0A
   @section_picker_presentation 0x0B
+  @section_picker_item_columns 0x0C
+  @section_picker_group_notices 0x0D
 
   @spec encode(Picker.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%Picker{} = model, %Caches{} = caches) do
@@ -86,7 +88,9 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
       model.hints,
       model.row_layout,
       model.label_style,
-      model.placeholder
+      model.placeholder,
+      model.item_columns,
+      model.group_notices
     }
 
     {:open, structural, model.selected_item_id, model.preview_lines}
@@ -121,7 +125,9 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
       7 +
         if(model.empty != nil, do: 1, else: 0) +
         if(send_hints?(model), do: 1, else: 0) +
-        if(send_presentation?(model), do: 1, else: 0)
+        if(send_presentation?(model), do: 1, else: 0) +
+        if(model.item_columns != [], do: 1, else: 0) +
+        if(model.group_notices != [], do: 1, else: 0)
 
     :gui_picker
     |> Writer.new()
@@ -171,6 +177,8 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
     )
     |> encode_hints_section(model)
     |> encode_presentation_section(model)
+    |> encode_item_columns_section(model)
+    |> encode_group_notices_section(model)
     |> Writer.finish()
   end
 
@@ -233,6 +241,30 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
     else
       writer
     end
+  end
+
+  @spec encode_item_columns_section(Writer.t(), Picker.t()) :: Writer.t()
+  defp encode_item_columns_section(writer, %Picker{item_columns: []}), do: writer
+
+  defp encode_item_columns_section(writer, %Picker{item_columns: columns}) do
+    section(
+      writer,
+      :picker_item_columns,
+      @section_picker_item_columns,
+      Encode.encode_gui_picker_item_columns(columns)
+    )
+  end
+
+  @spec encode_group_notices_section(Writer.t(), Picker.t()) :: Writer.t()
+  defp encode_group_notices_section(writer, %Picker{group_notices: []}), do: writer
+
+  defp encode_group_notices_section(writer, %Picker{group_notices: notices}) do
+    section(
+      writer,
+      :picker_group_notices,
+      @section_picker_group_notices,
+      Encode.encode_gui_picker_group_notices(notices)
+    )
   end
 
   @spec to_wire_header(Picker.t()) :: map()

@@ -1650,11 +1650,11 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert {:ok, claude} = OnboardingExtensions.fetch(:claude_bridge)
       assert claude.app == :minga_claude_bridge
       assert claude.hex == "minga_claude_bridge"
-      assert claude.version == "~> 0.1"
+      assert claude.version == "~> 0.2.1"
       assert claude.git == "https://github.com/getminga/minga-claude-bridge"
       assert claude.cli_name == "claude"
 
-      assert {:ok, [hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1"]} =
+      assert {:ok, [hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.2.1"]} =
                OnboardingExtensions.hex_opts(:claude_bridge)
 
       assert {:ok, agy} = OnboardingExtensions.fetch(:minga_antigravity)
@@ -1910,7 +1910,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       refute OnboardingExtensions.supports_hex?(:minga_org)
       refute OnboardingExtensions.supports_hex?(:minga_knowledge_graph)
 
-      assert {:ok, [hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1"]} =
+      assert {:ok, [hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.2.1"]} =
                OnboardingExtensions.default_opts(:claude_bridge, :hex)
 
       assert {:ok, [git: "https://github.com/getminga/minga-antigravity"]} =
@@ -1928,7 +1928,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       Elixir.Minga.Config.set(:editing_model, :vim)
       Elixir.Minga.Config.set(:agent_tool_approval, :all)
       Elixir.Minga.Config.set(:agent_sandbox_enabled, true)
-      Elixir.Minga.Config.extension(:claude_bridge, hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1")
+      Elixir.Minga.Config.extension(:claude_bridge, hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.2.1")
       Elixir.Minga.Config.extension(:minga_org, git: "https://github.com/getminga/minga-org")
       # END minga onboarding
       """

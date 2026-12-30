@@ -38,6 +38,22 @@ defmodule Minga.RenderModel.UI.Picker do
           subgroup: String.t()
         }
 
+  @typedoc "Per-row comparable right-side detail columns attached by 0-based offered `item_index` (section `0x0C`)."
+  @type item_columns :: %{
+          item_index: non_neg_integer(),
+          primary: String.t(),
+          secondary: String.t(),
+          tertiary: String.t()
+        }
+
+  @typedoc "Non-selectable status chip and instruction rendered once under a matching group header (section `0x0D`)."
+  @type group_notice :: %{
+          group: String.t(),
+          status: String.t(),
+          status_tone: status_tone(),
+          message: String.t()
+        }
+
   @typedoc "A key bound in the picker scope and the local preview, if any, the frontend can show before the editor answers."
   @type key :: %{
           codepoint: non_neg_integer(),
@@ -76,6 +92,8 @@ defmodule Minga.RenderModel.UI.Picker do
           row_layout: row_layout(),
           label_style: label_style(),
           placeholder: String.t(),
+          item_columns: [item_columns()],
+          group_notices: [group_notice()],
           dep_key: term()
         }
 
@@ -104,5 +122,7 @@ defmodule Minga.RenderModel.UI.Picker do
             row_layout: :inline,
             label_style: :proportional,
             placeholder: "Filter…",
+            item_columns: [],
+            group_notices: [],
             dep_key: nil
 end

@@ -43,6 +43,8 @@ public struct PickerOverlay: View {
     /// A section header names the group of the rows below it (28 pt in Switcher drawer, 24 pt in popup).
     static let sectionHeaderHeight: CGFloat = 28
     static let popupSectionHeaderHeight: CGFloat = 24
+    /// Height of a compact group notice row drawn once under a matching group header.
+    static let groupNoticeHeight: CGFloat = 28
     /// Bottom Switcher drawer rows share the unified ListDrawerMetrics row pitch.
     static let drawerItemHeight: CGFloat = ListDrawerMetrics.rowHeight
 
@@ -97,7 +99,7 @@ public struct PickerOverlay: View {
                             .fill(theme.roleColor(.border).opacity(0.28))
                             .frame(height: Spacing.pixel)
 
-                        let totalItemsHeight = Self.listContentHeight(state.items, rowLayout: state.rowLayout)
+                        let totalItemsHeight = Self.listContentHeight(state.items, rowLayout: state.rowLayout, groupNotices: state.groupNotices)
                         let maxHeight = max(geo.size.height - 116, 160)
                         let listHeight = min(totalItemsHeight, maxHeight)
                         resultsList(maxListHeight: listHeight, isNarrow: isNarrow)
@@ -477,6 +479,10 @@ public struct PickerOverlay: View {
                                     if let header = Self.sectionHeader(state.items, at: item.id) {
                                         PickerSectionHeader(title: header, isDrawer: isDrawer)
                                             .anatomyPart("listRow.section", text: header, font: .small, enabled: isDrawer)
+                                        if let notice = Self.groupNotice(for: header, in: state.groupNotices) {
+                                            PickerGroupNoticeRow(notice: notice, isDrawer: isDrawer)
+                                                .anatomyPart("picker.groupNotice", text: notice.message, font: .body, enabled: !isDrawer)
+                                        }
                                     }
                                     if let subheader = Self.subgroupHeader(state.items, at: item.id) {
                                         PickerSubgroupHeader(title: subheader, isDrawer: isDrawer)
@@ -550,7 +556,8 @@ public struct PickerOverlay: View {
     ) -> some View {
         let isSelected: Bool = item.id == state.effectiveSelectedIndex
         let effectiveLayout: Wire.PickerRowLayout = (isDrawer || state.empty != nil) ? .inline : state.rowLayout
-        let rowHeight: CGFloat = isDrawer ? Self.drawerItemHeight : Self.rowHeight(item, rowLayout: effectiveLayout)
+        let showColumns = !isDrawer && state.empty == nil && item.hasColumns
+        let rowHeight: CGFloat = isDrawer ? Self.drawerItemHeight : Self.rowHeight(item, rowLayout: effectiveLayout, showsColumns: showColumns)
         let isNextStep = state.empty != nil
         PickerItemRow(
             item: item,
@@ -560,6 +567,7 @@ public struct PickerOverlay: View {
             isNextStep: isNextStep,
             isDrawer: isDrawer,
             rowLayout: effectiveLayout,
+            showsItemColumns: showColumns,
             isNarrow: isNarrow,
             showsActiveColumn: showsActiveColumn,
             showsAnnotationColumn: showsAnnotationColumn,
@@ -629,8 +637,16 @@ public struct PickerOverlay: View {
         item.stacksDescription ? stackedItemHeight : itemHeight
     }
 
-    static func rowHeight(_ item: PickerItem, rowLayout: Wire.PickerRowLayout) -> CGFloat {
-        rowLayout == .inline && item.stacksDescription ? stackedItemHeight : itemHeight
+    static func rowHeight(_ item: PickerItem, rowLayout: Wire.PickerRowLayout, showsColumns: Bool = false) -> CGFloat {
+        if showsColumns {
+            return (!item.description.isEmpty || !item.annotation.isEmpty || item.hasStatus) ? stackedItemHeight : itemHeight
+        }
+        return rowLayout == .inline && item.stacksDescription ? stackedItemHeight : itemHeight
+    }
+
+    /// The group notice matching a rendered section header, or nil.
+    static func groupNotice(for group: String, in notices: [Wire.PickerGroupNotice]) -> Wire.PickerGroupNotice? {
+        notices.first { $0.group == group }
     }
 
     /// The subgroup to name in a sub-header above `items[index]`, or nil. A sub-header goes above an item whose subgroup is not empty and differs from the previous item's, or whose group changed.
@@ -642,10 +658,12 @@ public struct PickerOverlay: View {
         return item.subgroup
     }
 
-    /// The height of the headers drawn above `items[index]`: its section header, its subgroup sub-header, both or neither.
-    static func headerHeight(_ items: [PickerItem], at index: Int, isDrawer: Bool = false) -> CGFloat {
+    /// The height of the headers (and optional group notice) drawn above `items[index]`.
+    static func headerHeight(_ items: [PickerItem], at index: Int, isDrawer: Bool = false, groupNotices: [Wire.PickerGroupNotice] = []) -> CGFloat {
         let h = isDrawer ? sectionHeaderHeight : popupSectionHeaderHeight
-        return (sectionHeader(items, at: index) == nil ? 0 : h)
+        let section = sectionHeader(items, at: index)
+        let noticeH: CGFloat = section.flatMap { groupNotice(for: $0, in: groupNotices) } != nil ? groupNoticeHeight : 0
+        return (section == nil ? 0 : h + noticeH)
             + (subgroupHeader(items, at: index) == nil ? 0 : h)
     }
 
@@ -661,7 +679,7 @@ public struct PickerOverlay: View {
     /// The fit to report for the open picker, or nil while it has no result rows to show.
     static func fit(_ state: PickerState, listHeight: CGFloat) -> Fit? {
         let layout: Wire.PickerRowLayout = state.empty != nil ? .inline : state.rowLayout
-        let rows = visibleRowCount(state.items, listHeight: listHeight, selectedIndex: state.effectiveSelectedIndex, rowLayout: layout)
+        let rows = visibleRowCount(state.items, listHeight: listHeight, selectedIndex: state.effectiveSelectedIndex, rowLayout: layout, groupNotices: state.groupNotices)
         guard state.visible, state.activationGeneration > 0, rows > 0 else { return nil }
         return Fit(generation: state.activationGeneration, rows: UInt16(clamping: rows))
     }
@@ -669,12 +687,12 @@ public struct PickerOverlay: View {
     /// The number of result rows that fit whole in a list `listHeight` tall.
     ///
     /// The list keeps the highlighted row centered, so the count grows outward from that row, below and above in turn. A row counts only when it fits together with the section header above it. The highlighted row always counts, so a page never moves zero rows.
-    static func visibleRowCount(_ items: [PickerItem], listHeight: CGFloat, selectedIndex: Int, rowLayout: Wire.PickerRowLayout = .inline) -> Int {
+    static func visibleRowCount(_ items: [PickerItem], listHeight: CGFloat, selectedIndex: Int, rowLayout: Wire.PickerRowLayout = .inline, groupNotices: [Wire.PickerGroupNotice] = []) -> Int {
         guard !items.isEmpty, listHeight > 0 else { return 0 }
         let selected = min(max(selectedIndex, 0), items.count - 1)
         // Half a point of slack keeps a list sized to exactly N rows from losing one to rounding.
         let budget = listHeight + 0.5
-        var used = rowCost(items, at: selected, rowLayout: rowLayout)
+        var used = rowCost(items, at: selected, rowLayout: rowLayout, groupNotices: groupNotices)
         var count = 1
         var below = selected + 1
         var above = selected - 1
@@ -683,7 +701,7 @@ public struct PickerOverlay: View {
 
         while growBelow || growAbove {
             if growBelow {
-                let cost = rowCost(items, at: below, rowLayout: rowLayout)
+                let cost = rowCost(items, at: below, rowLayout: rowLayout, groupNotices: groupNotices)
                 if used + cost <= budget {
                     used += cost
                     count += 1
@@ -694,7 +712,7 @@ public struct PickerOverlay: View {
                 }
             }
             if growAbove {
-                let cost = rowCost(items, at: above, rowLayout: rowLayout)
+                let cost = rowCost(items, at: above, rowLayout: rowLayout, groupNotices: groupNotices)
                 if used + cost <= budget {
                     used += cost
                     count += 1
@@ -709,15 +727,15 @@ public struct PickerOverlay: View {
     }
 
     /// The height one row takes in the list, with the section header drawn above it.
-    private static func rowCost(_ items: [PickerItem], at index: Int, rowLayout: Wire.PickerRowLayout) -> CGFloat {
-        rowHeight(items[index], rowLayout: rowLayout) + headerHeight(items, at: index)
+    private static func rowCost(_ items: [PickerItem], at index: Int, rowLayout: Wire.PickerRowLayout, groupNotices: [Wire.PickerGroupNotice]) -> CGFloat {
+        rowHeight(items[index], rowLayout: rowLayout, showsColumns: items[index].hasColumns) + headerHeight(items, at: index, groupNotices: groupNotices)
     }
 
     /// The unclipped height of every row and section header, which bounds the scrolling list.
-    static func listContentHeight(_ items: [PickerItem], rowLayout: Wire.PickerRowLayout = .inline) -> CGFloat {
+    static func listContentHeight(_ items: [PickerItem], rowLayout: Wire.PickerRowLayout = .inline, groupNotices: [Wire.PickerGroupNotice] = []) -> CGFloat {
         var height: CGFloat = 0
         for index in items.indices {
-            height += rowHeight(items[index], rowLayout: rowLayout) + headerHeight(items, at: index)
+            height += rowHeight(items[index], rowLayout: rowLayout, showsColumns: items[index].hasColumns) + headerHeight(items, at: index, groupNotices: groupNotices)
         }
         return height
     }
@@ -733,6 +751,11 @@ public struct PickerOverlay: View {
         }
         if !item.activation.isAvailable {
             values.append("unavailable")
+        }
+        if let cols = item.columns {
+            for value in [cols.primary, cols.secondary, cols.tertiary] where !value.isEmpty {
+                values.append(value)
+            }
         }
         if !item.description.isEmpty {
             values.append(item.description)
@@ -934,6 +957,50 @@ private struct PickerSectionHeader: View {
     }
 }
 
+/// A non-selectable notice drawn once directly under a group header when filtering keeps at least one item in that group.
+private struct PickerGroupNoticeRow: View {
+    let notice: Wire.PickerGroupNotice
+    let isDrawer: Bool
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.md) {
+            if notice.hasStatus {
+                let tone = statusColor(notice.statusTone)
+                Text(notice.status)
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(tone)
+                    .lineLimit(1)
+                    .padding(.horizontal, Spacing.sm)
+                    .padding(.vertical, Spacing.hairline)
+                    .background(Capsule().fill(tone.opacity(0.14)))
+                    .fixedSize()
+            }
+            Text(notice.message)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, isDrawer ? ListDrawerMetrics.sideInset : Spacing.lg)
+        .padding(.vertical, Spacing.xs)
+        .frame(minHeight: PickerOverlay.groupNoticeHeight, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func statusColor(_ tone: Wire.PickerStatusTone) -> Color {
+        switch tone {
+        case .ready: return theme.gitAddedFg
+        case .warn: return theme.gutterWarningFg
+        case .error: return theme.gutterErrorFg
+        case .checking, .neutral, .absent: return theme.popupMutedFg
+        }
+    }
+}
+
 /// A non-selectable row that names a sub-section inside the section above it, such as one Minga task's files under Changed. It is quieter than a section header: regular weight and indented.
 private struct PickerSubgroupHeader: View {
     let title: String
@@ -970,6 +1037,7 @@ private struct PickerItemRow: View {
     let isNextStep: Bool
     let isDrawer: Bool
     let rowLayout: Wire.PickerRowLayout
+    let showsItemColumns: Bool
     let isNarrow: Bool
     let showsActiveColumn: Bool
     let showsAnnotationColumn: Bool
@@ -981,41 +1049,45 @@ private struct PickerItemRow: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        HStack(spacing: rowLayout == .inline ? Spacing.sm : Spacing.lg) {
+        HStack(spacing: rowLayout == .inline && !showsItemColumns ? Spacing.sm : Spacing.lg) {
             if showsActiveColumn {
                 leadingSlot
             }
             itemIcon
-            switch rowLayout {
-            case .inline:
-                if item.stacksDescription && !isDrawer {
-                    VStack(alignment: .leading, spacing: Spacing.hairline) {
-                        HStack(spacing: Spacing.sm) {
-                            highlightedLabel
-                            Spacer(minLength: Spacing.xs)
-                            itemAnnotation
-                            statusChip
+            if showsItemColumns, let cols = item.columns {
+                itemColumnsContent(cols)
+            } else {
+                switch rowLayout {
+                case .inline:
+                    if item.stacksDescription && !isDrawer {
+                        VStack(alignment: .leading, spacing: Spacing.hairline) {
+                            HStack(spacing: Spacing.sm) {
+                                highlightedLabel
+                                Spacer(minLength: Spacing.xs)
+                                itemAnnotation
+                                statusChip
+                            }
+                            highlightedDescription
                         }
-                        highlightedDescription
-                    }
-                } else {
-                    highlightedLabel
+                    } else {
+                        highlightedLabel
 
-                    if !item.description.isEmpty {
-                        highlightedDescription
-                    }
+                        if !item.description.isEmpty {
+                            highlightedDescription
+                        }
 
-                    Spacer(minLength: Spacing.xs)
-                    if showsAnnotationColumn || !item.annotation.isEmpty {
-                        itemAnnotation
-                            .frame(width: showsAnnotationColumn && !isDrawer ? 74 : nil, alignment: .leading)
+                        Spacer(minLength: Spacing.xs)
+                        if showsAnnotationColumn || !item.annotation.isEmpty {
+                            itemAnnotation
+                                .frame(width: showsAnnotationColumn && !isDrawer ? 74 : nil, alignment: .leading)
+                        }
+                        statusChip
                     }
-                    statusChip
+                case .alignedRail:
+                    alignedRailContent
+                case .alignedValueRail:
+                    alignedValueRailContent
                 }
-            case .alignedRail:
-                alignedRailContent
-            case .alignedValueRail:
-                alignedValueRailContent
             }
         }
         .padding(.horizontal, isDrawer ? ListDrawerMetrics.sideInset : Spacing.lg)
@@ -1085,6 +1157,63 @@ private struct PickerItemRow: View {
         case .warn: return theme.gutterWarningFg
         case .error: return theme.gutterErrorFg
         case .checking, .neutral, .absent: return theme.popupMutedFg
+        }
+    }
+
+    @ViewBuilder
+    private func itemColumnsContent(_ cols: Wire.PickerItemColumns) -> some View {
+        let hasSecondLine = !item.description.isEmpty || !item.annotation.isEmpty || item.hasStatus
+        let primaryWidth: CGFloat = isNarrow ? 124 : 146
+        let secondaryWidth: CGFloat = isNarrow ? 62 : 70
+        let tertiaryWidth: CGFloat = isNarrow ? 106 : 128
+
+        VStack(alignment: .leading, spacing: Spacing.hairline) {
+            HStack(spacing: isNarrow ? Spacing.md : Spacing.lg) {
+                highlightedLabel
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
+
+                if !isNarrow {
+                    columnCell(cols.primary, width: primaryWidth, color: isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted), tabular: true)
+                }
+                columnCell(cols.secondary, width: secondaryWidth, color: isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted), tabular: true)
+                columnCell(cols.tertiary, width: tertiaryWidth, color: isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted), tabular: false)
+            }
+
+            if hasSecondLine {
+                HStack(spacing: Spacing.sm) {
+                    if !item.description.isEmpty {
+                        highlightedDescription
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    if !item.description.isEmpty {
+                        Spacer(minLength: Spacing.xs)
+                    }
+                    if !item.annotation.isEmpty {
+                        itemAnnotation
+                    }
+                    statusChip
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func columnCell(_ text: String, width: CGFloat, color: Color, tabular: Bool) -> some View {
+        let baseFont = Typography.font(.body, design: tabular ? .monospaced : .default)
+        let font = tabular ? baseFont.monospacedDigit() : baseFont
+        if text.isEmpty {
+            Color.clear
+                .frame(width: width, height: 1)
+                .accessibilityHidden(true)
+        } else {
+            Text(text)
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: width, alignment: .leading)
         }
     }
 

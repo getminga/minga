@@ -1817,6 +1817,59 @@ defmodule MingaAgent.Session do
     :exit, _reason -> {:ok, []}
   end
 
+  @doc "Lists display-only route status tuples from the session's authoritative host."
+  @spec inference_route_display_setups(GenServer.server()) ::
+          {:ok,
+           [
+             {String.t(), String.t(), String.t(), MingaAgent.InferenceRoute.Status.t(),
+              String.t()}
+           ]}
+          | {:error, :unsupported}
+  def inference_route_display_setups(session) when is_pid(session) do
+    if node(session) == node() do
+      inference_route_display_setups_local(session)
+    else
+      :erpc.call(
+        node(session),
+        __MODULE__,
+        :inference_route_display_setups_local,
+        [session],
+        5_000
+      )
+    end
+  catch
+    :error, {:erpc, _reason} -> {:error, :unsupported}
+    :exit, _reason -> {:ok, []}
+  end
+
+  @doc "Runs on the session's node to collect display-only route status tuples without crossing config or registration refs."
+  @spec inference_route_display_setups_local(GenServer.server()) ::
+          {:ok,
+           [
+             {String.t(), String.t(), String.t(), MingaAgent.InferenceRoute.Status.t(),
+              String.t()}
+           ]}
+          | {:error, :unsupported}
+  def inference_route_display_setups_local(session) do
+    with {:ok, registry, _credential_opts} <- GenServer.call(session, :inference_route_context) do
+      {:ok,
+       registry
+       |> MingaAgent.InferenceRouteRegistry.list()
+       |> Enum.map(fn %{spec: spec, status: status} ->
+         action_label =
+           case spec.setup_action do
+             %{label: label} when is_binary(label) -> label
+             _none -> ""
+           end
+
+         {spec.id, spec.display_name, MingaAgent.InferenceRoute.Spec.short_name(spec), status,
+          action_label}
+       end)}
+    end
+  catch
+    :exit, _reason -> {:ok, []}
+  end
+
   @doc """
   Runs one route's availability check in the calling worker, never in the Session or Editor process, and returns its refreshed registration.
   """

@@ -190,7 +190,8 @@ defmodule MingaEditor.UI.Picker.Source do
             {MingaEditor.UI.Picker.SwitcherNextSteps.scan(), String.t()},
           optional(:model_discovery) => {pid(), MingaAgent.ModelDiscovery.token()},
           optional(:remote_model_revision) => {pid(), pos_integer() | nil},
-          optional(:extension_page) => MingaEditor.UI.Picker.PublicSource.page()
+          optional(:extension_page) => MingaEditor.UI.Picker.PublicSource.page(),
+          optional(:group_notices) => [MingaEditor.UI.Picker.GroupNotice.t()]
         }
 
   @doc """
