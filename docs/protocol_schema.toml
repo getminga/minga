@@ -197,7 +197,8 @@ version = "2.0.0"
 # protocol_version 151 (#6524) reserves optional gui_agent_chat (0x78) section 0x1C (working_folder) with enums agent_working_folder_kind and agent_remote_connection_status so chats can display their working folder and remote connection attribution.
 # protocol_version 152 (GitExtended #4) reserves gui_gutter sections 0x0E and 0x0F for the resident blame column and surface_action surface 197 for its exact intents. Detail reuses the hover PopoverCard.
 # Version 152 also specifies an explicit zero-body pane_row_fit under the active native header rail, with unchanged framing and fields. Zero reporting and handling activate with blame.
-protocol_version = 152
+# protocol_version 154 (#6511) reserves a guarded gui_popover_card (0xBC) footer payload declaration on surface 131 using existing surface_action_payload (0x8A). The ordinary card body remains byte-for-byte unchanged when flags bit 7 is clear.
+protocol_version = 154
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -3061,6 +3062,16 @@ fields = [
   { name = "tone", type = "enum", enum = "popover_tone" },
 ]
 
+# Exact payload input for the footer action at action_index in this card (zero-based). The action_id, surface_id and offer come from the same card. An empty action_id represents a disabled extension-panel footer and cannot be named by a declaration. A zero-length payload still declares 0x8A.
+[[structures]]
+name = "popover_payload_action"
+fields = [
+  { name = "action_index", type = "u8" },
+  { name = "row_id", type = "u64" },
+  { name = "aux_id", type = "u64" },
+  { name = "payload", type = "string16" },
+]
+
 # One styled inline span inside a popover block.
 # Span flags: bit 0 (0x01) bold, bit 1 (0x02) italic, bit 2 (0x04) monospace, bit 3 (0x08) underline, bit 4 (0x10) selected_link.
 # link_id == 0 marks a non-interactive span; link_id > 0 makes the span clickable and routes surface_action with action_id "link" and row_id equal to link_id. Multiple wrapped fragments sharing the same link_id highlight together when selected_link is set.
@@ -5052,9 +5063,9 @@ fields = [
   { name = "rows", type = "counted_array", count_type = "u32", element = "structured_list_row" },
 ]
 
-# Offer 0 hides only the card matching the exact (surface_id, card_id) key. Singleton surfaces (hover, signature_help, float_popup) use card_id == 0; extension_panel uses a non-zero card_id per panel so hiding one panel never hides another panel with a different card_id. For a hidden command (offer == 0), the BEAM emits zero and empty values for the remaining presentation fields, and decoders/frontends treat offer == 0 as hiding (surface_id, card_id) regardless of trailing fields.
-# Because surface_action (0x89) omits card_id, the BEAM must assign distinct non-zero offer values across all concurrently displayed cards sharing the same surface_id so (surface_id, offer) uniquely identifies the target card.
-# Surface flags: bit 0 (0x01) selectable_text, bit 1 (0x02) protect_caret, bit 2 (0x04) dismiss_on_outside_click, bit 3 (0x08) occlude_pointer, bit 4 (0x10) no_shadow.
+# Offer 0 hides only the card matching the exact (surface_id, card_id) key. Singleton surfaces (hover, signature_help, float_popup) use card_id == 0; extension_panel uses a non-zero card_id per panel so hiding one panel never hides another panel with a different card_id. A hidden command carries zero and empty presentation values and never declares a payload action.
+# Both surface actions (0x89 and 0x8A) omit card_id. The BEAM assigns distinct non-zero offers across cards on the same surface so (surface_id, offer) uniquely identifies the target card.
+# Surface flags: bit 0 (0x01) selectable_text, bit 1 (0x02) protect_caret, bit 2 (0x04) dismiss_on_outside_click, bit 3 (0x08) occlude_pointer, bit 4 (0x10) no_shadow, bit 7 (0x80) payload_actions. The latter is permitted only on a visible extension_panel with at least one exact declaration for an eligible footer action. Frame staging checks this and rejects invalid targets, duplicate targets and invalid UTF-8.
 [[command_fields]]
 opcode = "gui_popover_card"
 fields = [
@@ -5076,6 +5087,9 @@ fields = [
   { name = "actions", type = "counted_array", count_type = "u8", element = "popover_action" },
   { name = "blocks", type = "counted_array", count_type = "u32", element = "popover_block" },
 ]
+conditional_tail = { guard = "flags >= 128", fields = [
+  { name = "payload_actions", type = "counted_array", count_type = "u8", element = "popover_payload_action" },
+] }
 
 # Window-level New project modal (#6092, #6093), carried on ModalOverlay over any surface.
 # visible == 0 hides the modal; for hidden commands, the BEAM emits zero and empty values for the remaining fields and frontends treat visible == 0 as hidden regardless of trailing fields.

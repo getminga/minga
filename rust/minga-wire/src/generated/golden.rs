@@ -562,6 +562,15 @@ pub fn golden_popover_action(value: &PopoverAction) -> GoldenValue {
     ])
 }
 
+pub fn golden_popover_payload_action(value: &PopoverPayloadAction) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ActionIndex", GoldenValue::Int(u64::from(value.action_index))),
+        ("RowID", GoldenValue::Int(value.row_id)),
+        ("AuxID", GoldenValue::Int(value.aux_id)),
+        ("Payload", GoldenValue::Bytes(value.payload.clone())),
+    ])
+}
+
 pub fn golden_popover_span(value: &PopoverSpan) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
@@ -1808,6 +1817,7 @@ pub fn golden_gui_popover_card(value: &GuiPopoverCard) -> GoldenValue {
         ("Badge", GoldenValue::Bytes(value.badge.clone())),
         ("Actions", GoldenValue::List(value.actions.iter().map(golden_popover_action).collect())),
         ("Blocks", GoldenValue::List(value.blocks.iter().map(golden_popover_block).collect())),
+        ("PayloadActions", GoldenValue::List(value.payload_actions.iter().map(golden_popover_payload_action).collect())),
     ])
 }
 

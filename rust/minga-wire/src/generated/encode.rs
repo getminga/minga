@@ -1146,6 +1146,22 @@ fn write_array_u8_popover_cell(out: &mut Vec<u8>, items: &[PopoverCell]) -> Resu
     Ok(())
 }
 
+fn write_array_u8_popover_payload_action(out: &mut Vec<u8>, items: &[PopoverPayloadAction]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_popover_payload_action(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_structured_list_control(out: &mut Vec<u8>, items: &[StructuredListControl]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -2525,6 +2541,18 @@ pub fn encode_popover_action(value: &PopoverAction, out: &mut Vec<u8>) -> Result
         Err(e) => return Err(e),
     }
     out.push(value.tone.to_wire());
+    Ok(())
+}
+
+/// Encodes one `PopoverPayloadAction`.
+pub fn encode_popover_payload_action(value: &PopoverPayloadAction, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.action_index);
+    write_u64(out, value.row_id);
+    write_u64(out, value.aux_id);
+    match write_string16(out, &value.payload) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -4728,6 +4756,12 @@ pub fn encode_gui_popover_card(value: &GuiPopoverCard, out: &mut Vec<u8>) -> Res
     match write_array_u32_popover_block(out, &value.blocks) {
         Ok(()) => {}
         Err(e) => return Err(e),
+    }
+    if value.flags >= 128 {
+        match write_array_u8_popover_payload_action(out, &value.payload_actions) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }

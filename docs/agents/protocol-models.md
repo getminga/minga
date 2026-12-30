@@ -21,6 +21,7 @@ CI selects the model whenever a listed file changes, but it can reuse main's exi
 | Modal editor FSM, per-mode keymap precedence, leader walk, modal overlays, pending quit and focus-owner priority | `specs/modal-fsm/` | `docs/KEYMAP-SCOPES.md`, `Minga.Mode`, `MingaEditor.VimState`, `MingaEditor.State.ModalOverlay`, `MingaEditor.FocusOwner` |
 | Non-blocking editor input admission, causal key and macro ordering, and sequence correlation across parser and LSP requests | `specs/parser-key-order/` | `MingaEditor`, `Minga.Parser.Worker`, `rust/minga-parser-core`, `MingaEditor.LspActions`, `Minga.Buffer.Process` |
 | Revisioned surface rendering, evented Category 1 ETS stores with `{epoch, rev}`, two-cache AckLease rollback, offer-to-row-ID binding, contiguous append streams, and per-editor extension publication | `specs/surface-revisions/` | `docs/adr/0013-revisioned-surface-rendering.md`, decisions 2 to 6 |
+| Popover footer payload declarations, atomic rejection, and input captured from a committed extension panel | `specs/popover-payload-actions/` | [PopoverCard declarations](../GUI_PROTOCOL.md#0xbc-gui_popover_card) and [implementation handoff](../../specs/popover-payload-actions/README.md) |
 
 "Changes the protocol" means it changes what a message carries, when a party sends or accepts one, what state a crash or restart resets, or a check that decides whether a status is current. A refactor that keeps all of that the same leaves the model alone. If the code and the model disagree, one of them is wrong, so find out which before you merge.
 

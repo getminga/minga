@@ -2031,6 +2031,26 @@ fn read_array_u8_popover_cell(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverCell
     Ok(items)
 }
 
+fn read_array_u8_popover_payload_action(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverPayloadAction>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 19 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_popover_payload_action(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_structured_list_control(cursor: &mut Cursor<'_>) -> Result<Vec<StructuredListControl>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -4013,6 +4033,32 @@ pub fn decode_popover_action(cursor: &mut Cursor<'_>) -> Result<PopoverAction, E
         key: f_key,
         accessibility_label: f_accessibility_label,
         tone: f_tone,
+    })
+}
+
+/// Decodes one `PopoverPayloadAction`.
+pub fn decode_popover_payload_action(cursor: &mut Cursor<'_>) -> Result<PopoverPayloadAction, ErrorKind> {
+    let f_action_index = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_row_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_aux_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_payload = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PopoverPayloadAction {
+        action_index: f_action_index,
+        row_id: f_row_id,
+        aux_id: f_aux_id,
+        payload: f_payload,
     })
 }
 
@@ -7968,6 +8014,13 @@ pub fn decode_gui_popover_card(cursor: &mut Cursor<'_>) -> Result<GuiPopoverCard
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let mut f_payload_actions: Vec<PopoverPayloadAction> = Vec::new();
+    if f_flags >= 128 {
+        f_payload_actions = match read_array_u8_popover_payload_action(cursor) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+    }
     Ok(GuiPopoverCard {
         surface_id: f_surface_id,
         card_id: f_card_id,
@@ -7986,6 +8039,7 @@ pub fn decode_gui_popover_card(cursor: &mut Cursor<'_>) -> Result<GuiPopoverCard
         badge: f_badge,
         actions: f_actions,
         blocks: f_blocks,
+        payload_actions: f_payload_actions,
     })
 }
 

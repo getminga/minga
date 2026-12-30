@@ -5,10 +5,12 @@
 use super::{
     NOT_DECODED_YET, NOT_ENCODED_YET, NOT_VALUE_COMPARED_YET, encode_outbound, hand_golden,
 };
+use crate::codec::{EncodeErrorKind, ErrorKind};
 use crate::framing::Framing;
-use crate::generated::command::decode_command;
+use crate::generated::command::{Command, decode_command, encode_command};
 use crate::generated::golden::{GoldenValue, golden_decode, golden_roundtrip};
 use crate::generated::opcodes::{HAND_WRITTEN, framing_of};
+use crate::outbound::{GuiAction, Outbound};
 use crate::split_commands;
 use crate::test_support::{
     Json, base64_decode, load_fixtures, matches, name_of, opcode_of, parse_json, payload_of,
@@ -144,6 +146,139 @@ fn every_outbound_fixture_encodes_to_the_bytes_the_beam_reads() {
         failures.is_empty(),
         "outbound golden fixtures failed:\n{}",
         failures.join("\n")
+    );
+}
+
+fn declared_popover_bytes() -> Vec<u8> {
+    let fixtures = load_fixtures("beam_to_frontend.json");
+    let fixture = fixtures
+        .iter()
+        .find(|fixture| name_of(fixture) == "gui_popover_card.extension_panel_payload_actions")
+        .expect("declared PopoverCard fixture");
+    payload_of(fixture).expect("declared PopoverCard fixture bytes")
+}
+
+fn resize_popover_envelope(bytes: &mut [u8]) {
+    let body_len = u32::try_from(bytes.len() - 5).unwrap();
+    bytes[1..5].copy_from_slice(&body_len.to_be_bytes());
+}
+
+#[test]
+fn popover_payload_tail_uses_declared_field_widths() {
+    let bytes = declared_popover_bytes();
+    // The flags byte follows the focus byte in the base PopoverCard header.
+    assert_eq!(bytes[32], 0x81);
+    let mut tail = vec![2, 1]; // Two declarations, starting with footer index 1.
+    tail.extend_from_slice(&42_u64.to_be_bytes());
+    tail.extend_from_slice(&0x1_0000_0007_u64.to_be_bytes());
+    tail.extend_from_slice(b"\0\x09cafe\xCC\x81 \xCE\xBB");
+    tail.push(2); // Footer index 2 with zero row, aux, and payload length.
+    tail.extend_from_slice(&[0; 18]);
+    assert!(bytes.ends_with(&tail));
+}
+
+#[test]
+fn popover_payload_preserves_invalid_bytes_for_staging_to_reject() {
+    let mut bytes = declared_popover_bytes();
+    assert_eq!(bytes.split_off(bytes.len() - 2), [0, 0]);
+    bytes.extend_from_slice(&[0, 1, 0xFF]);
+    resize_popover_envelope(&mut bytes);
+
+    let (Command::GuiPopoverCard(card), end) = decode_command(&bytes, 0).unwrap() else {
+        panic!("expected a PopoverCard");
+    };
+    assert_eq!(end, bytes.len());
+    assert_eq!(card.payload_actions[1].payload, [0xFF]);
+    assert!(std::str::from_utf8(&card.payload_actions[1].payload).is_err());
+}
+
+#[test]
+fn popover_payload_tail_stays_inside_its_envelope() {
+    let mut bytes = declared_popover_bytes();
+    bytes.pop(); // Truncate the last declaration's string16 length, inside a complete envelope.
+    resize_popover_envelope(&mut bytes);
+    let boundary = bytes.len();
+    bytes.extend_from_slice(&declared_popover_bytes());
+    assert_eq!(
+        decode_command(&bytes, 0).unwrap_err().kind,
+        ErrorKind::UnexpectedEnd
+    );
+    assert!(decode_command(&bytes, boundary).is_ok());
+
+    let mut bytes = declared_popover_bytes();
+    bytes.push(0);
+    resize_popover_envelope(&mut bytes);
+    assert_eq!(
+        decode_command(&bytes, 0).unwrap_err().kind,
+        ErrorKind::TrailingBytes
+    );
+}
+
+#[test]
+fn popover_payload_roundtrips_at_the_string16_limit() {
+    let mut bytes = declared_popover_bytes();
+    let payload = format!("{}!", "λ".repeat(32_767)).into_bytes();
+    assert_eq!(payload.len(), usize::from(u16::MAX));
+
+    // Replace the second declaration's final empty string from the positive fixture.
+    assert_eq!(bytes.split_off(bytes.len() - 2), [0, 0]);
+    bytes.extend_from_slice(&u16::MAX.to_be_bytes());
+    bytes.extend_from_slice(&payload);
+    resize_popover_envelope(&mut bytes);
+
+    let (command, end) = decode_command(&bytes, 0).expect("maximum PopoverCard payload decodes");
+    assert_eq!(end, bytes.len());
+    let mut encoded = Vec::new();
+    encode_command(&command, &mut encoded).expect("maximum PopoverCard payload encodes");
+    assert_eq!(encoded, bytes);
+
+    let Command::GuiPopoverCard(mut card) = command else {
+        panic!("expected a PopoverCard");
+    };
+    assert_eq!(card.payload_actions[1].payload, payload);
+
+    let fixtures = load_fixtures("frontend_to_beam.json");
+    let empty = fixtures
+        .iter()
+        .find(|fixture| {
+            name_of(fixture) == "gui_action.surface_action_payload.extension_panel_declared_empty"
+        })
+        .expect("empty payload action fixture");
+    let mut expected = payload_of(empty).unwrap();
+    assert_eq!(expected.split_off(expected.len() - 2), [0, 0]);
+    expected.extend_from_slice(&u16::MAX.to_be_bytes());
+    expected.extend_from_slice(&payload);
+
+    let payload_click = |payload| {
+        Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id: 131,
+            offer: card.offer,
+            action_id: card.actions[2].action_id.clone(),
+            row_id: card.payload_actions[1].row_id,
+            aux_id: card.payload_actions[1].aux_id,
+            payload,
+        })
+    };
+    encoded.clear();
+    crate::outbound::encode_outbound(&payload_click(payload.clone()), &mut encoded).unwrap();
+    assert_eq!(encoded, expected);
+
+    let mut overflow = payload;
+    overflow.push(b'!');
+    encoded.clear();
+    assert_eq!(
+        crate::outbound::encode_outbound(&payload_click(overflow.clone()), &mut encoded)
+            .unwrap_err()
+            .kind,
+        EncodeErrorKind::TooLarge
+    );
+    card.payload_actions[1].payload = overflow;
+    encoded.clear();
+    assert_eq!(
+        encode_command(&Command::GuiPopoverCard(card), &mut encoded)
+            .unwrap_err()
+            .kind,
+        EncodeErrorKind::TooLarge
     );
 }
 

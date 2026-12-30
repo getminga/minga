@@ -1311,6 +1311,19 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_popover_payload_action(map()) :: iodata()
+  def encode_popover_payload_action(model), do: encode_popover_payload_action(model, :popover_payload_action, [])
+
+  @spec encode_popover_payload_action(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_popover_payload_action(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:action_index | path], value, 255); <<value::8>> end).(Map.fetch!(model, :action_index)),
+      (fn value -> validate_uint!(command, [:row_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :row_id)),
+      (fn value -> validate_uint!(command, [:aux_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :aux_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:payload | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :payload)),
+    ]
+  end
+
   @spec encode_popover_span(map()) :: iodata()
   def encode_popover_span(model), do: encode_popover_span(model, :popover_span, [])
 
@@ -3381,6 +3394,13 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:badge | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :badge)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:actions | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_action(value, command, [index | [:actions | path]]) end)] end).(Map.fetch!(model, :actions)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:blocks | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_block(value, command, [index | [:blocks | path]]) end)] end).(Map.fetch!(model, :blocks)),
+      if Map.fetch!(model, :flags) >= 128 do
+        [
+          (fn items -> count = Enum.count(items); validate_uint!(command, [:payload_actions | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_payload_action(value, command, [index | [:payload_actions | path]]) end)] end).(Map.fetch!(model, :payload_actions)),
+        ]
+      else
+        []
+      end
     ]
   end
 
