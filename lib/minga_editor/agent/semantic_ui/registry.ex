@@ -3,6 +3,7 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
 
   use GenServer
 
+  alias Minga.Config.Loader
   alias Minga.Extension.{ContributionCleanup, Manifest, Publication, PublicationValidation}
   alias Minga.RenderModel.UI.{Action, AgentChat, ExtensionPanel}
   alias MingaEditor.Agent.SemanticUI.Entry
@@ -15,6 +16,8 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   @type payload :: Entry.payload()
   @type register_attrs :: map() | keyword() | Entry.t()
   @type selector :: String.t() | {surface(), String.t()}
+  @typep destination :: Publication.origin() | :config_declarations
+  @typep publish_mode :: :merge | :replace | :initialize
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
@@ -28,11 +31,11 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   @spec register(table(), source(), register_attrs()) :: Publication.result()
   def register(host, source, attrs), do: with_origin(host, source, &register_entry(&1, attrs))
 
-  @spec register_entry(Publication.origin(), register_attrs()) :: Publication.result()
-  defp register_entry(origin, attrs) do
+  @spec register_entry(destination(), register_attrs()) :: Publication.result()
+  defp register_entry(destination, attrs) do
     with :ok <- PublicationValidation.data(attrs),
-         {:ok, entry} <- Entry.new(origin.source, attrs) do
-      Publication.publish(origin, :semantic, [{{entry.surface, entry.id}, entry}])
+         {:ok, entry} <- Entry.new(destination_source(destination), attrs) do
+      publish_entries(destination, %{{entry.surface, entry.id} => entry}, :merge)
     end
   end
 
@@ -44,14 +47,31 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   def register_many(host, source, entries),
     do: with_origin(host, source, &register_batch(&1, entries))
 
-  @spec register_batch(Publication.origin(), [register_attrs()], :replace | :initialize) ::
+  @spec register_batch(destination(), [register_attrs()], publish_mode()) ::
           Publication.result()
-  defp register_batch(origin, entries, mode \\ :replace) do
+  defp register_batch(destination, entries, mode \\ :replace) do
     with :ok <- PublicationValidation.data(entries),
-         {:ok, values} <- normalize_entries(origin.source, entries, %{}) do
-      Publication.publish(origin, :semantic, Map.to_list(values), mode)
+         {:ok, values} <- normalize_entries(destination_source(destination), entries, %{}) do
+      publish_entries(destination, values, mode)
     end
   end
+
+  @spec publish_entries(destination(), %{{surface(), String.t()} => Entry.t()}, publish_mode()) ::
+          Publication.result()
+  defp publish_entries(:config_declarations, entries, mode) do
+    case Enum.find_value(entries, fn {_key, entry} -> entry.action_handler end) do
+      nil ->
+        Loader.stage_semantic_ui(fn current ->
+          {:ok, if(mode == :replace, do: entries, else: Map.merge(current, entries))}
+        end)
+
+      handler ->
+        {:error, {:action_handler_not_owned, elem(handler, 0)}}
+    end
+  end
+
+  defp publish_entries(origin, entries, mode),
+    do: Publication.publish(origin, :semantic, Map.to_list(entries), mode)
 
   @doc "Publishes a unique local entry, or an exact `{surface, id}` when the local ID is shared."
   @spec publish(source(), selector(), payload(), [Action.t()] | nil) :: Publication.result()
@@ -63,11 +83,16 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   def publish(host, source, id, payload, actions),
     do: with_origin(host, source, &publish_entry(&1, id, payload, actions))
 
-  @spec publish_entry(Publication.origin(), selector(), payload(), [Action.t()] | nil) ::
+  @spec publish_entry(destination(), selector(), payload(), [Action.t()] | nil) ::
           Publication.result()
-  defp publish_entry(origin, id, payload, actions) do
+  defp publish_entry(destination, id, payload, actions) do
     with :ok <- PublicationValidation.data({payload, actions}) do
-      Publication.update(origin, :semantic, id, &Entry.publish(&1, payload, actions))
+      transform = &Entry.publish(&1, payload, actions)
+
+      case destination do
+        :config_declarations -> update_declaration(id, transform, {:error, :not_found})
+        origin -> Publication.update(origin, :semantic, id, transform)
+      end
     end
   end
 
@@ -77,14 +102,57 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
 
   @spec unregister(table(), source(), selector()) :: Publication.result()
   def unregister(host, source, id),
-    do: with_origin(host, source, &Publication.remove(&1, :semantic, id))
+    do: with_origin(host, source, &unregister_entry(&1, id))
+
+  @spec unregister_entry(destination(), selector()) :: Publication.result()
+  defp unregister_entry(:config_declarations, id),
+    do: update_declaration(id, fn _entry -> {:ok, nil} end, :ok)
+
+  defp unregister_entry(origin, id), do: Publication.remove(origin, :semantic, id)
 
   @spec unregister_source(source()) :: Publication.result()
   def unregister_source(source), do: unregister_source(Publication, source)
 
   @spec unregister_source(table(), source()) :: Publication.result()
-  def unregister_source(host, source),
-    do: with_origin(host, source, &Publication.remove_all(&1, :semantic))
+  def unregister_source(host, source), do: with_origin(host, source, &clear_source/1)
+
+  @spec clear_source(destination()) :: Publication.result()
+  defp clear_source(:config_declarations), do: Loader.stage_semantic_ui(fn _ -> {:ok, %{}} end)
+  defp clear_source(origin), do: Publication.remove_all(origin, :semantic)
+
+  @spec update_declaration(
+          selector(),
+          (Entry.t() -> {:ok, Entry.t() | nil} | {:error, term()}),
+          Publication.result()
+        ) :: Publication.result()
+  defp update_declaration(selector, transform, missing) do
+    Loader.stage_semantic_ui(fn entries ->
+      with {:ok, key} <- declaration_key(selector, entries),
+           {:ok, updated} <- transform.(Map.fetch!(entries, key)) do
+        {:ok, if(updated, do: Map.put(entries, key, updated), else: Map.delete(entries, key))}
+      else
+        {:error, :not_found} when missing == :ok -> {:ok, entries}
+        error -> error
+      end
+    end)
+  end
+
+  @spec declaration_key(selector(), Loader.semantic_ui_declarations()) ::
+          {:ok, {surface(), String.t()}} | {:error, term()}
+  defp declaration_key({surface, id} = key, entries)
+       when surface in [:panel, :dashboard_section, :transcript_enrichment] and is_binary(id) do
+    if Map.has_key?(entries, key), do: {:ok, key}, else: {:error, :not_found}
+  end
+
+  defp declaration_key(id, entries) when is_binary(id) do
+    case for({{_, ^id} = key, _entry} <- entries, do: key) do
+      [key] -> {:ok, key}
+      [] -> {:error, :not_found}
+      _ -> {:error, {:ambiguous_agent_ui_id, id}}
+    end
+  end
+
+  defp declaration_key(_selector, _entries), do: {:error, :invalid_agent_ui_id}
 
   @doc "Finds a unique local ID across this editor. Missing and ambiguous IDs return nil."
   @spec get(String.t()) :: Entry.t() | nil
@@ -237,8 +305,14 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
 
   defp normalize_entries(_source, _entries, _acc), do: {:error, :invalid_agent_ui_metadata}
 
-  @spec with_origin(table(), source(), (Publication.origin() -> Publication.result())) ::
+  @spec with_origin(table(), source(), (destination() -> Publication.result())) ::
           Publication.result()
+  defp with_origin(Publication, :config, fun) do
+    if Loader.collecting_semantic_ui?(),
+      do: fun.(:config_declarations),
+      else: with_host_origin(Publication, :config, fun)
+  end
+
   defp with_origin(host, {:extension, _} = source, fun) do
     with {:ok, origin} <- Publication.current_origin(source) do
       case host do
@@ -249,11 +323,19 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
     end
   end
 
-  defp with_origin(host, source, fun) do
+  defp with_origin(host, source, fun), do: with_host_origin(host, source, fun)
+
+  @spec with_host_origin(table(), source(), (Publication.origin() -> Publication.result())) ::
+          Publication.result()
+  defp with_host_origin(host, source, fun) do
     with {:ok, resolved} <- fetch_host(host),
          {:ok, origin} <- Publication.origin(resolved, source),
          do: fun.(origin)
   end
+
+  @spec destination_source(destination()) :: source()
+  defp destination_source(:config_declarations), do: :config
+  defp destination_source(origin), do: origin.source
 
   @spec fetch_host(table() | nil) :: {:ok, Publication.t()} | {:error, term()}
   defp fetch_host(%Publication{} = host), do: {:ok, host}

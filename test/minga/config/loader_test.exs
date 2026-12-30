@@ -1841,9 +1841,123 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.after_error(pid) == nil
       assert Options.get(test_options_server(), :tab_width) == 6
     end
+
+    test "publishes config and after declarations in the editor's initial projection" do
+      alias MingaEditor.Extension.PanelOffers
+      alias MingaEditor.GenerationSupervisor
+
+      {dir, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+        alias MingaEditor.Agent.SemanticUI.Registry
+        alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+        command :config_panel_action, "Run the config panel action" do
+          :ok
+        end
+
+        :ok = Registry.register_many(:config, [
+          %{id: "global", surface: :dashboard_section, payload: [%Text{text: "From config"}],
+            actions: [%{id: "run", label: "Run", editor_action: :config_panel_action}]}
+        ])
+        """)
+
+      on_exit(cleanup)
+
+      File.write!(Path.join(dir, "after.exs"), """
+      alias MingaEditor.Agent.SemanticUI.Registry
+      alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+
+      :ok = Registry.register(:config,
+        %{id: "after", surface: :dashboard_section, payload: [%Text{text: "Initial"}]})
+
+      :ok = Registry.publish(:config, "after", [%Text{text: "From after"}])
+
+      :ok = Registry.register(:config,
+        %{id: "temporary", surface: :dashboard_section, payload: [%Text{text: "Temporary"}]})
+      :ok = Registry.unregister(:config, {:dashboard_section, "temporary"})
+
+      {:error, {:duplicate_agent_ui_id, "bad", :same_batch}} = Registry.register_many(:config, [
+        %{id: "bad", surface: :dashboard_section, payload: [%Text{text: "First duplicate"}]},
+        %{id: "bad", surface: :dashboard_section, payload: [%Text{text: "Second duplicate"}]}
+      ])
+      """)
+
+      loader =
+        start_supervised_loader(name: nil, config_home: config_home, cleanup_callbacks: %{})
+
+      assert Loader.config_eval_error(loader) == nil
+      assert Loader.after_error(loader) == nil
+
+      generation = start_config_publication_generation(loader)
+      assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+      initial = EditorCase.editor_state(%{editor: editor})
+
+      assert [after_card, config_card] = projected_config_cards(initial)
+      assert [%{text: "From after"}] = after_card.blocks
+      assert [%{text: "From config"}] = config_card.blocks
+      assert [%{action_id: "run"}] = config_card.actions
+
+      assert :ok = Loader.reload(loader)
+      assert [^after_card, rebound] = initial |> PanelOffers.capture() |> projected_config_cards()
+      assert rebound.card_id == config_card.card_id
+      assert rebound.offer != config_card.offer
+      assert [%{action_id: "run"}] = rebound.actions
+    end
   end
 
   describe "reload/1" do
+    test "preserves the last good semantic batch on failed eval and replays it to a new owner" do
+      alias Minga.Extension.Publication
+      alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
+      alias MingaEditor.GenerationSupervisor
+
+      declaration = fn id ->
+        """
+        :ok = MingaEditor.Agent.SemanticUI.Registry.register(:config,
+          %{id: #{inspect(id)}, surface: :transcript_enrichment, payload: {:assistant, "Body"}})
+        """
+      end
+
+      {dir, config_home, cleanup} = make_config_dir(declaration.("last-good"))
+      on_exit(cleanup)
+
+      loader =
+        start_supervised_loader(
+          name: nil,
+          config_home: config_home,
+          cleanup_callbacks: %{
+            agent_semantic_ui_registry: &SemanticUIRegistry.unregister_source/1
+          }
+        )
+
+      start_config_publication_generation(loader)
+      {:ok, old_host} = Publication.host()
+
+      assert %{id: "last-good"} = SemanticUIRegistry.get(old_host, "last-good")
+
+      config_path = Path.join(dir, "config.exs")
+      File.write!(config_path, declaration.("partial") <> ~S(raise "invalid config"))
+      assert {:error, error} = Loader.reload(loader)
+      assert error =~ "invalid config"
+      assert [%{id: "last-good"}] = SemanticUIRegistry.all(old_host)
+
+      assert :ok = stop_supervised(GenerationSupervisor)
+      start_config_publication_generation(loader)
+      {:ok, new_host} = Publication.host()
+
+      assert new_host.epoch != old_host.epoch
+      assert [%{id: "last-good"}] = SemanticUIRegistry.all(new_host)
+
+      File.write!(config_path, declaration.("replacement"))
+      assert :ok = Loader.reload(loader)
+      assert [%{id: "replacement"}] = SemanticUIRegistry.all(new_host)
+
+      File.write!(config_path, "")
+      assert :ok = Loader.reload(loader)
+      assert [] = SemanticUIRegistry.all(new_host)
+    end
+
     test "loads modeline_segment declarations from config" do
       {_dir, config_home, cleanup} =
         make_config_dir("""
@@ -3693,6 +3807,25 @@ defmodule Minga.Config.LoaderTest do
     end
 
     {minga_dir, base, cleanup}
+  end
+
+  @spec start_config_publication_generation(GenServer.server()) :: pid()
+  defp start_config_publication_generation(loader) do
+    start_supervised!(
+      {MingaEditor.GenerationSupervisor,
+       boot_publication: true,
+       publication_loader: loader,
+       mcp_server: :off,
+       editor: {MingaEditor, [backend: :headless, rendering: :disabled]}}
+    )
+  end
+
+  @spec projected_config_cards(MingaEditor.State.t()) :: [Minga.RenderModel.UI.PopoverCard.t()]
+  defp projected_config_cards(state) do
+    state
+    |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+    |> MingaEditor.RenderModel.UI.PopoverCardBuilder.build()
+    |> Enum.filter(&(&1.surface_id == :extension_panel))
   end
 
   @spec restore_application_env(atom(), term()) :: :ok

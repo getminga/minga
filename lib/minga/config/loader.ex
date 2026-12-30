@@ -59,6 +59,7 @@ defmodule Minga.Config.Loader do
   # Reloads and background activations take this lock, so neither runs in the middle of a reload.
   @reload_lock {__MODULE__, :reload}
   @generation_table_key {__MODULE__, :command_generations}
+  @semantic_ui_key {__MODULE__, :semantic_ui_declarations}
 
   @extracted_extensions [
     {:minga_adversarial, "minga-adversarial",
@@ -112,6 +113,7 @@ defmodule Minga.Config.Loader do
   @type project_refusal :: Trust.config_refusal() | :extensions_need_restart
 
   @typep config_source :: :config | :config_managed | :project | :gui_settings | :after
+  @type semantic_ui_declarations :: %{{Publication.semantic_surface(), String.t()} => term()}
 
   @typep load_report :: %{
            config_path: String.t(),
@@ -130,6 +132,7 @@ defmodule Minga.Config.Loader do
            gui_settings_error: String.t() | nil,
            after_error: String.t() | nil,
            agent_model_stage: config_source() | nil,
+           semantic_ui: semantic_ui_declarations() | nil,
            lsp_settings: %{atom() => map()},
            pending_installs: [atom()]
          }
@@ -265,7 +268,7 @@ defmodule Minga.Config.Loader do
     end)
   end
 
-  @doc "Binds startup extensions to the exact primary publication and republishes their manifests before its first Editor frame."
+  @doc "Publishes config declarations and extension manifests to the exact primary owner before its first Editor frame."
   @spec start_publications(
           Publication.t(),
           (Publication.origin(), Manifest.t() -> :ok),
@@ -275,13 +278,27 @@ defmodule Minga.Config.Loader do
     first_boot? =
       between_reloads(fn ->
         state = Agent.get(server, & &1)
+
+        config_error =
+          if host != state.publication_host,
+            do: publish_semantic_ui(host, state.report.semantic_ui)
+
+        if config_error, do: Log.warning(:config, config_error)
+
         start_pending_extensions(server, state)
 
         Enum.each(ExtSupervisor.publications_for_generation(host), fn {origin, manifest} ->
           publish_manifest.(origin, manifest)
         end)
 
-        Agent.update(server, &%{&1 | publication_host: host})
+        Agent.update(server, fn current ->
+          %{
+            current
+            | publication_host: host,
+              report: record_config_publication_failure(current.report, config_error)
+          }
+        end)
+
         state.startup_pending?
       end)
 
@@ -299,16 +316,22 @@ defmodule Minga.Config.Loader do
     if error, do: Log.warning(:config, error)
 
     Agent.update(server, fn current ->
-      %{current | startup_pending?: false, report: record_startup_failure(current.report, error)}
+      %{current | startup_pending?: false, report: record_load_failure(current.report, error)}
     end)
   end
 
   defp start_pending_extensions(_server, %{startup_pending?: false}), do: :ok
 
-  @spec record_startup_failure(load_report(), String.t() | nil) :: load_report()
-  defp record_startup_failure(report, nil), do: report
+  @spec record_config_publication_failure(load_report(), String.t() | nil) :: load_report()
+  defp record_config_publication_failure(report, nil), do: report
 
-  defp record_startup_failure(report, error) do
+  defp record_config_publication_failure(report, error),
+    do: record_load_failure(%{report | semantic_ui: nil}, error)
+
+  @spec record_load_failure(load_report(), String.t() | nil) :: load_report()
+  defp record_load_failure(report, nil), do: report
+
+  defp record_load_failure(report, error) do
     %{
       report
       | load_error: merge_error_messages([report.load_error, error]),
@@ -427,6 +450,25 @@ defmodule Minga.Config.Loader do
     end
 
     :ok
+  end
+
+  @doc "Returns whether this process is collecting semantic UI declarations during config evaluation."
+  @spec collecting_semantic_ui?() :: boolean()
+  def collecting_semantic_ui?, do: is_map(Process.get(@semantic_ui_key))
+
+  @doc "Applies a validated semantic UI declaration change to the calling config evaluation."
+  @spec stage_semantic_ui((semantic_ui_declarations() ->
+                             {:ok, semantic_ui_declarations()} | {:error, term()})) ::
+          Publication.result()
+  def stage_semantic_ui(update) do
+    with current when is_map(current) <- Process.get(@semantic_ui_key),
+         {:ok, declarations} <- update.(current) do
+      Process.put(@semantic_ui_key, declarations)
+      :ok
+    else
+      nil -> {:error, :publication_context_unavailable}
+      error -> error
+    end
   end
 
   @doc "Records the active config evaluation stage that just assigned `:agent_model`."
@@ -847,7 +889,7 @@ defmodule Minga.Config.Loader do
   defp reload_current_extension_generation(server, state, project, verified_config) do
     case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
       [] ->
-        reload_with_verified_config(server, state.inputs, state.report, project, verified_config)
+        reload_with_verified_config(server, state, project, verified_config)
 
       changed ->
         names = Enum.map_join(changed, ", ", &Atom.to_string/1)
@@ -1073,12 +1115,12 @@ defmodule Minga.Config.Loader do
 
   @spec reload_with_verified_config(
           GenServer.server(),
-          inputs(),
-          load_report(),
+          state(),
           trusted_project(),
           {String.t(), binary()} | nil
         ) :: reload_outcome()
-  defp reload_with_verified_config(server, inputs, report, project, verified_config) do
+  defp reload_with_verified_config(server, state, project, verified_config) do
+    %{inputs: inputs, report: report, publication_host: host} = state
     {generation, :reloading} = command_generation(server)
     publish_generation(server, generation, {:rebuilding, self()})
 
@@ -1113,6 +1155,14 @@ defmodule Minga.Config.Loader do
             maybe_publish_option_changes(inputs.options_server, options_baseline)
           end
 
+        config_error = publish_semantic_ui(host, new_report.semantic_ui)
+
+        declarations =
+          if config_error,
+            do: report.semantic_ui,
+            else: new_report.semantic_ui || report.semantic_ui
+
+        new_report = record_load_failure(%{new_report | semantic_ui: declarations}, config_error)
         Agent.update(server, &%{&1 | report: new_report, inputs: inputs})
 
         {:evaluated, reload_result(new_report), new_report.config_eval_failure,
@@ -1139,6 +1189,20 @@ defmodule Minga.Config.Loader do
     case report.modules_errors ++ errors do
       [] -> :ok
       messages -> {:error, Enum.join(messages, "; ")}
+    end
+  end
+
+  @spec publish_semantic_ui(Publication.t() | nil, semantic_ui_declarations() | nil) ::
+          String.t() | nil
+  defp publish_semantic_ui(nil, _declarations), do: nil
+  defp publish_semantic_ui(_host, nil), do: nil
+
+  defp publish_semantic_ui(host, declarations) do
+    case Publication.publish_config_semantic(host, Map.to_list(declarations)) do
+      :ok -> nil
+      # A replacement generation replays the retained declarations after it takes the reload lock.
+      {:error, :publication_host_unavailable} -> nil
+      {:error, reason} -> "Config semantic UI publication failed: #{inspect(reason)}"
     end
   end
 
@@ -1177,6 +1241,7 @@ defmodule Minga.Config.Loader do
     previous_bound_commands = Process.put(:minga_config_bound_commands, MapSet.new())
     previous_retired_notes = Process.put(:minga_config_retired_notes, [])
     previous_agent_model_stage = Process.put(:minga_config_agent_model_stage, nil)
+    previous_semantic_ui = Process.put(@semantic_ui_key, %{})
 
     try do
       config_cleanup_error =
@@ -1315,6 +1380,10 @@ defmodule Minga.Config.Loader do
           gui_settings_error: gui_settings_error,
           after_error: after_error,
           agent_model_stage: Process.get(:minga_config_agent_model_stage),
+          semantic_ui:
+            verified_semantic_ui(
+              config_eval_failure || project_config_error || gui_settings_error || after_error
+            ),
           lsp_settings: lsp_settings,
           pending_installs: pending_installs
         }
@@ -1326,6 +1395,7 @@ defmodule Minga.Config.Loader do
       restore_pdict(:minga_config_bound_commands, previous_bound_commands)
       restore_pdict(:minga_config_retired_notes, previous_retired_notes)
       restore_pdict(:minga_config_agent_model_stage, previous_agent_model_stage)
+      restore_pdict(@semantic_ui_key, previous_semantic_ui)
     end
   end
 
@@ -1351,10 +1421,15 @@ defmodule Minga.Config.Loader do
       gui_settings_error: nil,
       after_error: nil,
       agent_model_stage: nil,
+      semantic_ui: %{},
       lsp_settings: %{},
       pending_installs: []
     }
   end
+
+  @spec verified_semantic_ui(term()) :: semantic_ui_declarations() | nil
+  defp verified_semantic_ui(nil), do: Process.get(@semantic_ui_key)
+  defp verified_semantic_ui(_eval_failure), do: nil
 
   # The extension notice, then each retired option in the order the config set it.
   @spec migration_notices_found() :: [String.t()]
@@ -1538,7 +1613,7 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec restore_pdict(atom(), term() | nil) :: term() | nil
+  @spec restore_pdict(term(), term() | nil) :: term() | nil
   defp restore_pdict(key, nil), do: Process.delete(key)
   defp restore_pdict(key, value), do: Process.put(key, value)
 

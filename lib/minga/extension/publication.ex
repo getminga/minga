@@ -108,6 +108,13 @@ defmodule Minga.Extension.Publication do
   def publish(origin, kind, entries, mode \\ :merge),
     do: mutate(origin, {:publish, kind, entries, mode})
 
+  @doc "Replaces the accepted config batch and rebinds its actions after command registration."
+  @spec publish_config_semantic(t(), [{{semantic_surface(), String.t()}, term()}]) :: result()
+  def publish_config_semantic(host, entries) do
+    {:ok, origin} = origin(host, :config)
+    mutate(origin, {:publish, :semantic, entries, :replace_config})
+  end
+
   @doc "Invalidates this activation's offers for newly registered commands."
   @spec refresh_commands(origin(), MapSet.t(atom())) :: result()
   def refresh_commands(origin, commands), do: mutate(origin, {:refresh_commands, commands})
@@ -437,6 +444,19 @@ defmodule Minga.Extension.Publication do
     if MapSet.member?(state.semantic_initialized, {origin.source, origin.activation}),
       do: {:ok, state.slots},
       else: transition(state.slots, origin, {:publish, :semantic, entries, :replace})
+  end
+
+  defp apply_operation(state, origin, {:publish, :semantic, entries, :replace_config}) do
+    commands =
+      for {_, entry} <- entries,
+          %{editor_action: command} <- entry.actions,
+          is_atom(command) and not is_nil(command),
+          into: MapSet.new(),
+          do: command
+
+    with {:ok, slots} <- transition(state.slots, origin, {:publish, :semantic, entries, :replace}) do
+      transition(slots, origin, {:refresh_commands, commands})
+    end
   end
 
   defp apply_operation(state, origin, operation), do: transition(state.slots, origin, operation)
