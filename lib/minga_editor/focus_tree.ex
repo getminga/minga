@@ -244,12 +244,13 @@ defmodule MingaEditor.FocusTree do
           focusable?: true
         )
 
-      %{id: id, input_handler: handler, source: source} ->
+      %{id: id, input_handler: handler, source: source, revision: revision} ->
         TreeNode.new({:custom, :sidebar}, rect,
           id: {:sidebar, id},
           ref: id,
           handler: handler || Input.Sidebar,
           source: source,
+          target_version: revision,
           scrollable?: true,
           focusable?: true
         )

@@ -173,15 +173,47 @@ defmodule MingaEditor.Extension.Sidebar do
   def state(table, source, id) do
     with {:ok, origin} <- origin(table, source),
          %{origin: ^origin, value: entry} = slot <- Publication.sidebar(origin.host, id) do
-      focused? =
-        case Publication.attached_editor(origin.host) do
-          pid when is_pid(pid) and pid != self() -> MingaEditor.sidebar_focused?(pid, slot.key)
-          _local -> requested_focus?(origin.host, slot)
-        end
-
-      {:ok, %{visible?: entry.visible?, focused?: focused?, badge_count: entry.badge_count}}
+      {:ok,
+       %{
+         visible?: entry.visible?,
+         focused?: entry.visible? and focused?(slot),
+         badge_count: entry.badge_count
+       }}
     else
       _missing -> :error
+    end
+  end
+
+  @spec focused?(Publication.slot()) :: boolean()
+  defp focused?(%{origin: %{host: host}, key: key} = slot) do
+    case InvocationContext.sidebar_selection(host) do
+      {:ok, selected} -> selected == key
+      :none -> editor_focused?(host, slot)
+    end
+  end
+
+  @spec editor_focused?(Publication.t(), Publication.slot()) :: boolean()
+  defp editor_focused?(host, slot) do
+    case Publication.attached_editor(host) do
+      pid when is_pid(pid) and pid != self() -> MingaEditor.sidebar_focused?(pid, slot.key)
+      pid when is_pid(pid) -> false
+      nil -> requested_focus?(host, slot)
+    end
+  end
+
+  @doc "Makes live keyboard selection available to a synchronous sidebar callback."
+  @spec with_editor_selection(State.t(), (-> result)) :: result when result: var
+  def with_editor_selection(%State{} = state, fun) do
+    case Publication.host(table_for(state)) do
+      {:ok, host} ->
+        InvocationContext.with_sidebar_selection(
+          host,
+          state.extension_surfaces.sidebar_view.selected,
+          fun
+        )
+
+      {:error, _unavailable} ->
+        fun.()
     end
   end
 
@@ -581,15 +613,17 @@ defmodule MingaEditor.Extension.Sidebar do
 
     InvocationContext.with_panel({origin, {key, revision}}, {:action, nil}, fn ->
       result =
-        CallbackInvoker.invoke_in_activation(
-          origin.source,
-          origin.activation,
-          module,
-          function,
-          [state, action, context | extra],
-          :sidebar_action,
-          origin.admission
-        )
+        with_editor_selection(state, fn ->
+          CallbackInvoker.invoke_in_activation(
+            origin.source,
+            origin.activation,
+            module,
+            function,
+            [state, action, context | extra],
+            :sidebar_action,
+            origin.admission
+          )
+        end)
 
       case result do
         {:ok, %State{} = updated} ->
@@ -622,15 +656,17 @@ defmodule MingaEditor.Extension.Sidebar do
     args = [state, action, Map.put(context, :sidebar_id, entry.id)]
 
     result =
-      InvocationContext.with_publication(entry.source, origin, fn ->
-        case entry.action_handler do
-          fun when is_function(fun, 3) ->
-            apply(fun, args)
+      with_editor_selection(state, fn ->
+        InvocationContext.with_publication(entry.source, origin, fn ->
+          case entry.action_handler do
+            fun when is_function(fun, 3) ->
+              apply(fun, args)
 
-          mfa ->
-            {module, function, extra} = mfa(mfa)
-            apply(module, function, args ++ extra)
-        end
+            mfa ->
+              {module, function, extra} = mfa(mfa)
+              apply(module, function, args ++ extra)
+          end
+        end)
       end)
 
     case result do

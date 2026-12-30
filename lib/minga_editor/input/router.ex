@@ -16,8 +16,9 @@ defmodule MingaEditor.Input.Router do
 
   alias Minga.Buffer
   alias Minga.Editing
-  alias Minga.Extension.InvocationContext
+  alias Minga.Extension.{CallbackInvoker, InvocationContext, Publication}
   alias MingaEditor
+  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.FocusOwner
   alias MingaEditor.FocusTree
   alias MingaEditor.FocusTree.Node, as: FocusNode
@@ -615,7 +616,8 @@ defmodule MingaEditor.Input.Router do
         _node -> nil
       end)
 
-    {Enum.map(path, &{&1.id, &1.rect, &1.source}), Target.pane(state, window_id),
+    {Enum.map(path, &{&1.id, &1.rect, &1.source, &1.target_version}),
+     Target.pane(state, window_id),
      mouse_subject(state, List.first(path), row, col, button, event_type)}
   end
 
@@ -676,48 +678,114 @@ defmodule MingaEditor.Input.Router do
     {:passthrough, state}
   end
 
-  defp dispatch_mouse_to_node(%FocusNode{handler: handler, source: source} = node, state, event) do
-    Code.ensure_loaded(handler)
-
-    with_invocation_source(source, fn ->
-      call_mouse_handler(handler, node, state, event)
-    end)
-  end
-
-  @spec call_mouse_handler(module(), FocusNode.t(), EditorState.t(), mouse_event()) ::
-          MingaEditor.Input.Handler.result()
-  defp call_mouse_handler(handler, node, state, event) do
-    if function_exported?(handler, :handle_mouse_at_node, 8) do
-      handler.handle_mouse_at_node(
-        state,
-        node,
-        event.row,
-        event.col,
-        event.button,
-        event.mods,
-        event.event_type,
-        event.click_count
-      )
+  defp dispatch_mouse_to_node(
+         %FocusNode{
+           content_type: {:custom, :sidebar},
+           ref: id,
+           source: source,
+           target_version: version
+         } = node,
+         state,
+         event
+       )
+       when is_reference(version) do
+    with %{id: ^id, source: ^source, revision: ^version} <- Sidebar.active_in_editor(state),
+         %{origin: origin, key: key, revision: revision} = slot <-
+           state.extension_surfaces.sidebar_view.slot do
+      if Publication.current?(origin.host, key, revision),
+        do: dispatch_current_sidebar_mouse(node, slot, state, event),
+        else: {:handled, state}
     else
-      call_legacy_mouse_handler(handler, state, event)
+      _withdrawn -> {:handled, state}
     end
   end
 
-  @spec call_legacy_mouse_handler(module(), EditorState.t(), mouse_event()) ::
+  defp dispatch_mouse_to_node(node, state, event), do: dispatch_mouse_handler(node, state, event)
+
+  @spec dispatch_current_sidebar_mouse(
+          FocusNode.t(),
+          Publication.slot(),
+          EditorState.t(),
+          mouse_event()
+        ) :: MingaEditor.Input.Handler.result()
+  defp dispatch_current_sidebar_mouse(
+         %FocusNode{source: {:extension, _} = source, handler: handler} = node,
+         %{origin: origin},
+         state,
+         event
+       )
+       when handler != MingaEditor.Input.Sidebar do
+    focused =
+      if event.button == :left and event.event_type == :press,
+        do: Sidebar.pointer_focus(state, node.ref),
+        else: state
+
+    case mouse_callback(handler, node, focused, event) do
+      {function, arguments} ->
+        Sidebar.with_editor_selection(focused, fn ->
+          case CallbackInvoker.invoke_in_activation(
+                 source,
+                 origin.activation,
+                 handler,
+                 function,
+                 arguments,
+                 :sidebar_mouse,
+                 origin.admission
+               ) do
+            {:ok, {action, %EditorState{} = next}} when action in [:handled, :passthrough] ->
+              {action, next}
+
+            {:ok, invalid} ->
+              CallbackInvoker.invalid_return(source, handler, function, invalid)
+              {:handled, state}
+
+            {:error, _reason} ->
+              {:handled, state}
+          end
+        end)
+
+      nil ->
+        {:passthrough, state}
+    end
+  end
+
+  defp dispatch_current_sidebar_mouse(node, _slot, state, event),
+    do: dispatch_mouse_handler(node, state, event)
+
+  @spec dispatch_mouse_handler(FocusNode.t(), EditorState.t(), mouse_event()) ::
           MingaEditor.Input.Handler.result()
-  defp call_legacy_mouse_handler(handler, state, event) do
-    if function_exported?(handler, :handle_mouse, 7) do
-      handler.handle_mouse(
-        state,
-        event.row,
-        event.col,
-        event.button,
-        event.mods,
-        event.event_type,
-        event.click_count
-      )
-    else
-      {:passthrough, state}
+  defp dispatch_mouse_handler(%FocusNode{handler: handler, source: source} = node, state, event) do
+    Code.ensure_loaded(handler)
+
+    with_invocation_source(source, fn ->
+      case mouse_callback(handler, node, state, event) do
+        {function, arguments} -> apply(handler, function, arguments)
+        nil -> {:passthrough, state}
+      end
+    end)
+  end
+
+  @spec mouse_callback(module(), FocusNode.t(), EditorState.t(), mouse_event()) ::
+          {atom(), list()} | nil
+  defp mouse_callback(handler, node, state, event) do
+    arguments = [
+      event.row,
+      event.col,
+      event.button,
+      event.mods,
+      event.event_type,
+      event.click_count
+    ]
+
+    cond do
+      function_exported?(handler, :handle_mouse_at_node, 8) ->
+        {:handle_mouse_at_node, [state, node | arguments]}
+
+      function_exported?(handler, :handle_mouse, 7) ->
+        {:handle_mouse, [state | arguments]}
+
+      true ->
+        nil
     end
   end
 
