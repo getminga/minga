@@ -27,7 +27,7 @@ VARIABLE sidebar
 
 None == [absent |-> TRUE]
 Other(p) == IF p = "sessions" THEN "extension" ELSE "sessions"
-View(p, n) == [provider |-> p, offer |-> n, life |-> n, first |-> "a", enabled |-> TRUE,
+View(p, n) == [provider |-> p, contribution |-> p, offer |-> n, life |-> n, first |-> "a", enabled |-> TRUE,
                filterOpen |-> TRUE, queryVisible |-> TRUE]
 Frame(n, v) == [generation |-> n, seq |-> n + 1, view |-> v]
 Wire(v, code, verb, row, aux, text) ==
@@ -152,7 +152,7 @@ Declarations(v) ==
         {Wire(v, 137, a, 0, 0, "") : a \in {"finish_filter", "clear_filter", "select_next", "select_prev"}}
      ELSE {})
 
-Target(v, w) == [provider |-> v.provider, life |-> v.life,
+Target(v, w) == [provider |-> v.provider, contribution |-> v.contribution, life |-> v.life,
                  key |-> CASE w.row = 1 -> v.first
                            [] FilterAction(w) -> "filter"
                            [] OTHER -> "sidebar",
@@ -210,18 +210,25 @@ OfferedAt(f, w) ==
     IF f = None THEN FALSE
     ELSE IF f.view = None THEN FALSE ELSE w \in Declarations(f.view)
 
-Acknowledged(w) ==
+CurrentBinding(bound, live) ==
+    IF bound = None \/ live = None THEN FALSE ELSE bound.view = live
+
+\* Exact shared offer resolver, excluding the Sessions-only filter alias.
+ResolveBound(bound, live, w) ==
+    IF CurrentBinding(bound, live) /\ OfferedAt(bound, w) THEN Target(live, w) ELSE None
+
+AcknowledgedAlias(w) ==
     IF sidebar.bound = None \/ sidebar.live = None THEN None
     ELSE IF AliasMatches(sidebar.alias, w) /\ OfferedAt(sidebar.alias, w) THEN sidebar.alias.view
-    ELSE IF OfferedAt(sidebar.bound, w) /\ sidebar.bound.view = sidebar.live THEN sidebar.bound.view
     ELSE None
 
 Resolve(w) ==
     LET v == sidebar.live IN
     IF v = None \/ (sidebar.modal /\ Defect # "sidebar-cover-delivers") THEN None
     ELSE IF Defect = "sidebar-use-latest" /\ w \in Declarations(v) THEN Target(v, w)
-    ELSE IF Acknowledged(w) = None THEN None
-    ELSE Target(Acknowledged(w), w)
+    ELSE LET aliasView == AcknowledgedAlias(w)
+         IN IF aliasView # None THEN Target(aliasView, w)
+            ELSE ResolveBound(sidebar.bound, v, w)
 
 KeepsAliasOn(verb) ==
     CASE verb = "finish_filter" -> Defect = "sidebar-finish-keeps-alias"
