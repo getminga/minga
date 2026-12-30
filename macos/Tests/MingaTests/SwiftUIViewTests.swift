@@ -2613,6 +2613,83 @@ struct AgentChatViewTests {
         #expect(buttons.isEmpty)
     }
 
+    @Test("Working folder badge renders before the model selector and exposes full path and Move chat to project")
+    @MainActor func workingFolderBadgePlacementAndAccessibility() throws {
+        let recorder = LocalActionRecorder<AgentChatControls.Action>()
+        let state = AgentChatState()
+        state.visible = true
+        state.setModelPill("Sonnet 4 · Medium")
+        state.setWorkingFolder(AgentWorkingFolder(
+            kind: .scratch,
+            label: "Scratch",
+            path: "/Users/me/.local/share/minga/scratch/s1",
+            detail: "File and shell tools run in this chat's isolated scratch folder. Move it to a project anytime with SPC m p.",
+            canMove: true
+        ))
+
+        let sut = AgentChatControls(state: state, sendAction: recorder.handler)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let labels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+
+        #expect(Array(labels.prefix(2)) == ["Working folder", "Agent model"])
+
+        let folderButton = buttons[0]
+        let value = try folderButton.accessibilityValue().string()
+        #expect(value.contains("Scratch"))
+        #expect(value.contains("/Users/me/.local/share/minga/scratch/s1"))
+        #expect(value.contains("isolated scratch folder"))
+
+        // Verify narrow-width kind prefix and remote attribution helpers stay legible.
+        let project = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga-very-long-name",
+            path: "/srv/devbox/minga-very-long-name",
+            canMove: false,
+            remoteHost: "devbox",
+            remoteStatus: .reconnecting
+        )
+        #expect(project.kindPrefix == "Project")
+        #expect(project.nameSuffix == "minga-very-long-name")
+        #expect(project.remoteSummary == "devbox (reconnecting)")
+        #expect(project.accessibilityValue.contains("Remote devbox (reconnecting)"))
+        #expect(project.accessibilityValue.contains("/srv/devbox/minga-very-long-name"))
+    }
+
+    @Test("Working folder popover emits agent_move_to_project when movable and omits button when not")
+    @MainActor func workingFolderPopoverMoveAction() throws {
+        var moved = 0
+        let scratch = AgentWorkingFolder(
+            kind: .scratch,
+            label: "Scratch",
+            path: "/Users/me/.local/share/minga/scratch/s1",
+            detail: "Isolated scratch folder.",
+            canMove: true
+        )
+        let movableView = AgentWorkingFolderPopover(folder: scratch, onMoveToProject: { moved += 1 })
+            .environment(\.themeColors, ThemeColors())
+        let moveButton = try movableView.inspect().find(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Move chat to project"
+        }
+        try moveButton.tap()
+        #expect(moved == 1)
+
+        let remote = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga",
+            path: "/srv/devbox/minga",
+            canMove: false,
+            remoteHost: "devbox",
+            remoteStatus: .disconnected
+        )
+        let remoteView = AgentWorkingFolderPopover(folder: remote, onMoveToProject: { moved += 1 })
+            .environment(\.themeColors, ThemeColors())
+        let remoteButtons = try remoteView.inspect().findAll(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Move chat to project"
+        }
+        #expect(remoteButtons.isEmpty)
+    }
+
     @Test("F6 focuses scratch Move to Project responder and Return activates it without routing to editor")
     @MainActor func scratchNoticeKeyboardNavigationActivatesMoveToProject() throws {
         let spy = SpyEncoder()

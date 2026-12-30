@@ -466,11 +466,15 @@ defmodule MingaEditor.Agent.ConversationRestore do
       root = canonical_source_root(Session.source_project_root(session))
 
       # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
+      folder = Session.working_folder(session)
+
+      # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
       title = Session.metadata(session).title
 
       {:ok,
-       {Conversation.in_project(entry(id, session), root),
-        local_receipt(title, durability_warning)}}
+       {entry(id, session)
+        |> Conversation.in_project(root)
+        |> Conversation.set_working_folder(folder), local_receipt(title, durability_warning)}}
     end
   catch
     :exit, reason -> {:error, reason}
@@ -1065,7 +1069,14 @@ defmodule MingaEditor.Agent.ConversationRestore do
     |> Conversations.open(Conversation.in_project(entry, root))
     |> MingaEditor.Agent.CommandHelp.detach(id)
     |> Conversations.update(id, fn current ->
-      current = if is_nil(remote), do: Conversation.in_project(current, root), else: current
+      current =
+        if is_nil(remote) do
+          current
+          |> Conversation.in_project(root)
+          |> Conversation.set_working_folder(entry.working_folder)
+        else
+          current
+        end
 
       current
       |> Conversation.attach(session)

@@ -390,6 +390,12 @@ fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
         AgentChatSection::ModelPill(p) => p.label.len(),
         AgentChatSection::StopKeyHint(h) => h.key.len(),
         AgentChatSection::ReplyChrome(r) => r.review_key.len(),
+        AgentChatSection::WorkingFolder(wf) => wf
+            .label
+            .len()
+            .saturating_add(wf.path.len())
+            .saturating_add(wf.detail.len())
+            .saturating_add(wf.remote_host.len()),
         AgentChatSection::Header(_)
         | AgentChatSection::InputFocused(_)
         | AgentChatSection::DraftAttachments(_)

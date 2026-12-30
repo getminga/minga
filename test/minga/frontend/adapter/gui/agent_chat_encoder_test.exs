@@ -364,6 +364,61 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(chat), 0x19) == nil
     end
 
+    test "the working folder section encodes kind, label, path, detail, can_move, and remote attribution, and omits when nil" do
+      chat = %AgentChat{visible?: true, status: :idle}
+      assert section!(encode(chat), 0x1C) == nil
+
+      scratch = %{
+        kind: :scratch,
+        label: "Scratch",
+        path: "/home/me/.local/share/minga/scratch/s1",
+        detail: "Isolated scratch folder.",
+        can_move?: true,
+        remote_host: "",
+        remote_status: :local
+      }
+
+      encoded_scratch = section!(encode(%{chat | working_folder: scratch}), 0x1C)
+
+      assert encoded_scratch ==
+               IO.iodata_to_binary(
+                 Minga.Protocol.Encode.encode_gui_agent_chat_working_folder(%{
+                   kind: :scratch,
+                   label: scratch.label,
+                   path: scratch.path,
+                   detail: scratch.detail,
+                   can_move: 1,
+                   remote_host: "",
+                   remote_status: :local
+                 })
+               )
+
+      remote = %{
+        kind: :project,
+        label: "Project · minga",
+        path: "/srv/minga",
+        detail: "",
+        can_move?: false,
+        remote_host: "devbox",
+        remote_status: :reconnecting
+      }
+
+      encoded_remote = section!(encode(%{chat | working_folder: remote}), 0x1C)
+
+      assert encoded_remote ==
+               IO.iodata_to_binary(
+                 Minga.Protocol.Encode.encode_gui_agent_chat_working_folder(%{
+                   kind: :project,
+                   label: remote.label,
+                   path: remote.path,
+                   detail: "",
+                   can_move: 0,
+                   remote_host: "devbox",
+                   remote_status: :reconnecting
+                 })
+               )
+    end
+
     test "draft attachment section carries the count and offer, and is omitted with neither" do
       for {count, offer} <- [{2, 90_000_000_000}, {0, 90_000_000_001}] do
         chat = %AgentChat{

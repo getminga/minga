@@ -2146,6 +2146,17 @@ typedef struct MingaAgentChatPair {
     MingaBytes second;
 } MingaAgentChatPair;
 
+/** Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C). */
+typedef struct MingaAgentWorkingFolder {
+    uint8_t kind;
+    MingaBytes label;
+    MingaBytes path;
+    MingaBytes detail;
+    bool can_move;
+    MingaBytes remote_host;
+    uint8_t remote_status;
+} MingaAgentWorkingFolder;
+
 /** The window a split conversation's header focuses (section 0x18). */
 typedef struct MingaAgentPaneTarget {
     uint16_t window_id;
@@ -2171,6 +2182,7 @@ bool minga_conversation_snapshot_chat_lifecycle(const MingaConversationSnapshot 
 bool minga_conversation_snapshot_chat_composer_hint(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatPair *out);
 bool minga_conversation_snapshot_chat_thinking_option(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatPair *out);
 bool minga_conversation_snapshot_chat_context_usage(const MingaConversationSnapshot *snapshot, MingaAgentChatPair *out);
+bool minga_conversation_snapshot_chat_working_folder(const MingaConversationSnapshot *snapshot, MingaAgentWorkingFolder *out);
 /** Whether both hold the very chat one gui_agent_chat set; a chat sent again, even unchanged, is a new one. A NULL `previous` stands for a fresh session's hidden chat. */
 bool minga_conversation_snapshot_same_chat(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous);
 /** Writes the pane target of the last gui_agent_chat since the last keyframe; false when that chat was hidden or named none. Read it when the conversation's chat changed. */

@@ -48,6 +48,10 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
   `model_pill` is the label of the prompt box's one model control, authored by the editor builder: the model's short name and the thinking level it runs at, as "Sonnet 5 · Low". Frontends draw it exactly as sent; its tooltip names the provider and the full model from `model_name`, and the context from `context_usage`.
 
+  ## Working folder
+
+  `working_folder` carries the persistent working-folder and remote-host attribution for the open chat's composer badge, authored by the editor builder. It reflects the chat's own confirmed BEAM-owned working folder (never the window's active project or sidebar filter) and keeps showing the old confirmed folder while a move is pending or fails. `nil` omits section `0x1C` (hidden chat or ephemeral preview).
+
   ## Lifecycle notice
 
   A chat without a live conversation shows a notice. `lifecycle_headline` names what happened to the tab and `draft_note` tells the user the draft survives and which key starts a new session. Both are authored by the editor builder; frontends render them exactly as sent, and an empty `draft_note` means no note line. Neither is sent for a live conversation.
@@ -147,6 +151,28 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @typedoc "Target window identity `{window_id, accessibility_generation}` for focusing a split conversation pane."
   @type pane_target :: {pos_integer(), non_neg_integer()} | nil
 
+  @typedoc "Kind of working folder reported for a chat session (section 0x1C)."
+  @type working_folder_kind :: :unavailable | :scratch | :project | :folder
+
+  @typedoc "Remote connection status reported for a chat session (section 0x1C)."
+  @type remote_connection_status ::
+          :local | :connected | :reconnecting | :disconnected | :ended | :unavailable
+
+  @typedoc """
+  Persistent working-folder and remote-host attribution for the open chat's composer badge.
+
+  `label` is BEAM-authored display text (`"Scratch"`, `"Project · minga"`, `"Folder · notes"`). `path` holds the full folder path for pointer hover, keyboard inspection, and screen readers. `detail` carries the isolated-folder explanation for Scratch chats or the refusal reason when unavailable. `can_move?` controls whether the badge offers **Move chat to project…** via `agent_move_to_project`. `remote_host` is `""` for local chats, and `remote_status` is `:local` when local.
+  """
+  @type working_folder :: %{
+          kind: working_folder_kind(),
+          label: String.t(),
+          path: String.t(),
+          detail: String.t(),
+          can_move?: boolean(),
+          remote_host: String.t(),
+          remote_status: remote_connection_status()
+        }
+
   @typedoc """
   Availability of the Agent pane, independent of turn execution.
 
@@ -179,6 +205,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type t :: %__MODULE__{
           visible?: boolean(),
           title: String.t() | nil,
+          working_folder: working_folder() | nil,
           pane_label: pane_label(),
           pane_target: pane_target(),
           session_started_at_unix_ms: non_neg_integer() | nil,
@@ -224,6 +251,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
   defstruct visible?: false,
             title: nil,
+            working_folder: nil,
             pane_label: nil,
             pane_target: nil,
             session_started_at_unix_ms: nil,

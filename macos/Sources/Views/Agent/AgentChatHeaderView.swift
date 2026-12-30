@@ -17,18 +17,137 @@ public struct AgentChatControls: View {
     @Environment(\.motionPaused) private var motionPaused
 
     @State private var isModelHovered: Bool = false
+    @State private var isFolderHovered: Bool = false
     @State private var isOverflowHovered: Bool = false
     @State private var showModelPopover: Bool = false
+    @State private var showFolderPopover: Bool = false
     @State private var hoverTask: Task<Void, Never>?
 
     public var body: some View {
-        // Every control stays reachable in a narrow pane: the model pill truncates first.
+        // Same placement as Home: working-folder badge sits before the model selector, never next to Send.
+        // The model pill truncates before the folder kind so Scratch / Project / Folder stays legible at narrow widths.
         HStack(spacing: Spacing.sm) {
+            if let folder = state.workingFolder {
+                workingFolderBadge(folder)
+                    .layoutPriority(1)
+            }
             modelPill
                 .layoutPriority(-1)
             overflowMenu
         }
         .background { Color.clear.anatomyPart("conversation.controls").accessibilityHidden(true).allowsHitTesting(false) }
+    }
+
+    private func workingFolderBadge(_ folder: AgentWorkingFolder) -> some View {
+        let isScratch = folder.kind == .scratch
+        let isRemoteAlert = folder.isRemote && folder.remoteStatus != .connected
+        let tint: Color = switch (isRemoteAlert, folder.kind) {
+        case (true, _):
+            folder.remoteStatus == .ended ? theme.roleColor(.textMuted) : theme.roleColor(.warning)
+        case (false, .scratch):
+            theme.roleColor(.textMuted)
+        case (false, .project), (false, .folder):
+            theme.roleColor(.focus)
+        case (false, .unavailable):
+            theme.roleColor(.warning)
+        }
+        let textColor: Color = switch (isRemoteAlert, folder.kind) {
+        case (true, _):
+            folder.remoteStatus == .ended ? theme.roleColor(.textMuted) : theme.roleColor(.warning)
+        case (false, .scratch):
+            theme.roleColor(.text)
+        case (false, .project), (false, .folder):
+            theme.roleColor(.focus)
+        case (false, .unavailable):
+            theme.roleColor(.warning)
+        }
+        let iconName: String = switch (folder.isRemote, folder.kind) {
+        case (true, _): "server.rack"
+        case (false, .scratch): "doc"
+        case (false, .project), (false, .folder): "folder"
+        case (false, .unavailable): "exclamationmark.triangle"
+        }
+        let useDashedBorder = isScratch && !isRemoteAlert
+
+        return Button {
+            showModelPopover = false
+            showFolderPopover.toggle()
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                Image(systemName: iconName)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+                HStack(spacing: 0) {
+                    Text(folder.kindPrefix)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(textColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if let name = folder.nameSuffix {
+                        Text(" · \(name)")
+                            .font(Typography.font(.body, weight: .medium))
+                            .foregroundStyle(textColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let remoteSummary = folder.remoteSummary {
+                        Text(" · \(remoteSummary)")
+                            .font(Typography.font(.small, weight: .medium))
+                            .foregroundStyle(isRemoteAlert ? textColor : theme.agentMutedFg)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            }
+            .padding(.horizontal, Spacing.md)
+            .frame(height: ConversationMetrics.composerControlHeight)
+            .background {
+                if !useDashedBorder {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(tint.opacity(isFolderHovered ? HomeMetrics.attentionRowBorderOpacity * 0.45 : HomeMetrics.dialogInfoFillOpacity))
+                } else if isFolderHovered {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(theme.agentTextFg.opacity(0.06))
+                }
+            }
+            .overlay {
+                if useDashedBorder {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .strokeBorder(
+                            theme.roleColor(.border).opacity(HomeMetrics.dashedBorderOpacity),
+                            style: StrokeStyle(lineWidth: Spacing.pixel, dash: [3, 2])
+                        )
+                } else {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .strokeBorder(tint.opacity(HomeMetrics.attentionRowBorderOpacity), lineWidth: Spacing.pixel)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+        }
+        .buttonStyle(.plain)
+        .onHover { isFolderHovered = $0 }
+        .onChange(of: state.workingFolder) { _, next in
+            if next == nil { showFolderPopover = false }
+        }
+        .popover(isPresented: $showFolderPopover, arrowEdge: .top) {
+            AgentWorkingFolderPopover(folder: folder) {
+                showFolderPopover = false
+                sendAction?(.executeCommand(name: "agent_move_to_project"))
+            }
+            .environment(\.themeColors, theme)
+        }
+        .help(folder.tooltipText)
+        .accessibilityLabel(folder.isRemote ? "Working folder, remote" : "Working folder")
+        .accessibilityValue(folder.accessibilityValue)
+        .accessibilityHint(
+            folder.canMove
+                ? "Opens full folder path and Move chat to project (SPC m p)"
+                : "Opens full folder path and working folder details"
+        )
+        .accessibilityAddTraits(.isButton)
+        .modifier(HeaderControlPointingHandModifier(isEnabled: true))
+        .anatomyPart("conversation.workingFolder", text: folder.label, font: .body)
     }
 
     private var overflowMenu: some View {
@@ -350,5 +469,80 @@ struct AgentModelHoverCard: View {
                 .font(Typography.font(.body))
                 .foregroundStyle(theme.popupSecondaryFg)
         }
+    }
+}
+
+/// Popover showing the chat's full confirmed working folder path, Scratch isolation explanation, remote status, and Move chat to project action.
+struct AgentWorkingFolderPopover: View {
+    let folder: AgentWorkingFolder
+    let onMoveToProject: () -> Void
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text(folder.label.isEmpty ? folder.kindPrefix : folder.label)
+                    .font(Typography.font(.emphasis, weight: .semibold))
+                    .foregroundStyle(theme.popupFg)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let remoteSummary = folder.remoteSummary {
+                    let disconnected = folder.remoteStatus != .connected
+                    Text("Remote · \(remoteSummary)")
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(disconnected ? theme.roleColor(.warning) : theme.popupMutedFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !folder.path.isEmpty {
+                    Text(folder.path)
+                        .font(Typography.font(.small, design: .monospaced))
+                        .foregroundStyle(theme.popupMutedFg)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !folder.detail.isEmpty {
+                    Text(folder.detail)
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.popupMutedFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if folder.canMove {
+                Rectangle()
+                    .fill(theme.popupBorder.opacity(0.45))
+                    .frame(height: Spacing.pixel)
+
+                Button(action: onMoveToProject) {
+                    HStack(spacing: Spacing.sm) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(Typography.font(.body))
+                        Text("Move chat to project…")
+                            .font(Typography.font(.body, weight: .medium))
+                        Spacer(minLength: Spacing.md)
+                        Text("SPC m p")
+                            .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                            .foregroundStyle(theme.popupMutedFg)
+                    }
+                    .foregroundStyle(theme.popupFg)
+                    .padding(.horizontal, Spacing.sm)
+                    .padding(.vertical, Spacing.xs)
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Move chat to project")
+                .accessibilityHint("Moves this chat into a new or existing project (SPC m p)")
+            }
+        }
+        .padding(Spacing.lg)
+        .frame(minWidth: ConversationMetrics.hoverCardWidth, alignment: .leading)
+        .background(theme.popupBg)
+        .clipShape(RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+                .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
+        )
     }
 }

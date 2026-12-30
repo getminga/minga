@@ -64,6 +64,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_reply_chrome 0x19
   @section_chat_stop_key_hint 0x1A
   @section_chat_transcript_focus 0x1B
+  @section_chat_working_folder 0x1C
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -159,6 +160,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_pane_target_section(model.pane_target)
       |> add_model_pill_section(model.model_pill)
       |> add_reply_chrome_section(model.session_started_at_unix_ms, model.reply_review_key)
+      |> add_working_folder_section(model.working_folder)
 
     sections =
       case model.prompt_presentation do
@@ -310,6 +312,26 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_reply_chrome, payload) | sections]
+  end
+
+  @spec add_working_folder_section([binary()], AgentChat.working_folder() | nil) :: [binary()]
+  defp add_working_folder_section(sections, nil), do: sections
+
+  defp add_working_folder_section(sections, folder) do
+    payload =
+      %{
+        kind: folder.kind,
+        label: folder.label,
+        path: folder.path,
+        detail: folder.detail,
+        can_move: bool_byte(folder.can_move?),
+        remote_host: folder.remote_host,
+        remote_status: folder.remote_status
+      }
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_working_folder()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_working_folder, payload) | sections]
   end
 
   @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]

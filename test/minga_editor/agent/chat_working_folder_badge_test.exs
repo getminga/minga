@@ -1,0 +1,148 @@
+defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.Test.ScopedInputHelpers
+  alias MingaAgent.WorkingFolder
+  alias MingaEditor.Agent.UIState
+  alias MingaEditor.RenderPipeline.FrameIntent
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Conversation
+  alias MingaEditor.State.Conversation.RemoteSession
+  alias MingaEditor.State.Conversations
+  alias MingaEditor.Viewport
+  alias MingaEditor.Window
+
+  defp editor_with_chat(conv, opts \\ []) do
+    file_tree_root = Keyword.get(opts, :active_project_root, "/Users/me/code/other-project")
+    chat_win = Window.new_agent_chat(1, conv.id, Viewport.new(24, 80), 0)
+
+    ScopedInputHelpers.base_state(agentic_active: true)
+    |> then(fn s ->
+      windows = %{s.workspace.windows | map: %{1 => chat_win}, active: 1}
+      file_tree = %{s.workspace.file_tree | project_root: file_tree_root}
+      workspace = %{s.workspace | windows: windows, file_tree: file_tree}
+      %{s | workspace: workspace, last_conversation: conv.id}
+    end)
+    |> Conversations.open(conv)
+  end
+
+  defp captured_folder(state) do
+    FrameIntent.from_editor_state(state).conversation_working_folder
+  end
+
+  test "scratch chat emits Scratch with full path, isolated explanation, and can_move? true regardless of active project" do
+    scratch_path = "/Users/me/.local/share/minga/scratch/session-1"
+
+    conv =
+      Conversation.new("session-1", UIState.new())
+      |> Conversation.set_working_folder({:scratch, scratch_path})
+
+    folder =
+      editor_with_chat(conv, active_project_root: "/Users/me/code/minga") |> captured_folder()
+
+    assert folder == %{
+             kind: :scratch,
+             label: "Scratch",
+             path: scratch_path,
+             detail:
+               "File and shell tools run in this chat's isolated scratch folder. Move it to a project anytime with SPC m p.",
+             can_move?: true,
+             remote_host: "",
+             remote_status: :local
+           }
+  end
+
+  test "project and plain folder chats emit their own confirmed working folder, not the window's active project" do
+    project_conv =
+      Conversation.new("session-proj", UIState.new())
+      |> Conversation.set_working_folder({:project, "/Users/me/code/minga"})
+
+    project_folder =
+      editor_with_chat(project_conv, active_project_root: "/Users/me/code/unrelated")
+      |> captured_folder()
+
+    assert project_folder.kind == :project
+    assert project_folder.label == "Project · minga"
+    assert project_folder.path == "/Users/me/code/minga"
+    assert project_folder.can_move? == true
+    assert project_folder.remote_host == ""
+    assert project_folder.remote_status == :local
+
+    plain_conv =
+      Conversation.new("session-folder", UIState.new())
+      |> Conversation.set_working_folder({:folder, "/Users/me/notes"})
+
+    plain_folder =
+      editor_with_chat(plain_conv, active_project_root: "/Users/me/code/unrelated")
+      |> captured_folder()
+
+    assert plain_folder.kind == :folder
+    assert plain_folder.label == "Folder · notes"
+    assert plain_folder.path == "/Users/me/notes"
+    assert plain_folder.can_move? == true
+  end
+
+  test "pin_launch_folder shows the chat's folder before the first send" do
+    selection = WorkingFolder.pin_launch({:scratch, "/Users/me/.local/share/minga/scratch/new-1"})
+
+    conv =
+      Conversation.new("new-1", UIState.new())
+      |> Conversation.pin_launch_folder(selection)
+
+    folder = editor_with_chat(conv) |> captured_folder()
+    assert folder.kind == :scratch
+    assert folder.label == "Scratch"
+    assert folder.path == "/Users/me/.local/share/minga/scratch/new-1"
+  end
+
+  test "pending move keeps showing the old confirmed folder until confirmed" do
+    conv =
+      Conversation.new("move-1", UIState.new())
+      |> Conversation.set_working_folder(
+        {:scratch, "/Users/me/.local/share/minga/scratch/move-1"}
+      )
+
+    state =
+      editor_with_chat(conv)
+      |> EditorState.begin_project_move("move-1", make_ref())
+
+    folder = captured_folder(state)
+    assert folder.kind == :scratch
+    assert folder.label == "Scratch"
+  end
+
+  test "remote chat preserves host alias and maps activation phases to reconnecting" do
+    remote =
+      RemoteSession.new("devbox", "remote-1", :connected)
+      |> RemoteSession.activation(:connecting)
+
+    conv =
+      Conversation.new("remote-1", UIState.new())
+      |> Conversation.set_working_folder({:project, "/srv/minga"})
+      |> Conversation.set_remote_session(remote)
+
+    folder = editor_with_chat(conv) |> captured_folder()
+    assert folder.remote_host == "devbox"
+    assert folder.remote_status == :reconnecting
+    assert folder.can_move? == false
+    assert folder.label == "Project · minga"
+
+    disconnected_remote = RemoteSession.set_connection_status(remote, :disconnected)
+    disconnected_conv = Conversation.set_remote_session(conv, disconnected_remote)
+    disconnected_folder = editor_with_chat(disconnected_conv) |> captured_folder()
+    assert disconnected_folder.remote_host == "devbox"
+    assert disconnected_folder.remote_status == :disconnected
+    assert disconnected_folder.can_move? == false
+  end
+
+  test "read-only cross-project peek disables Move chat to project" do
+    conv =
+      Conversation.new("peek-1", UIState.new())
+      |> Conversation.set_working_folder({:project, "/Users/me/code/other"})
+      |> Conversation.set_read_only_peek("/Users/me/code/other")
+
+    folder = editor_with_chat(conv) |> captured_folder()
+    assert folder.label == "Project · other"
+    assert folder.can_move? == false
+  end
+end

@@ -156,6 +156,135 @@ public struct AgentTranscriptMessages: @MainActor BidirectionalCollection {
     func makeIdentityIterator() -> IdentityIterator { IdentityIterator(self) }
 }
 
+/// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
+nonisolated public struct AgentWorkingFolder: Equatable, Sendable {
+    public enum Kind: UInt8, Equatable, Sendable {
+        case unavailable = 0
+        case scratch = 1
+        case project = 2
+        case folder = 3
+
+        public init(wire: UInt8) {
+            self = Kind(rawValue: wire) ?? .unavailable
+        }
+    }
+
+    public enum RemoteStatus: UInt8, Equatable, Sendable {
+        case local = 0
+        case connected = 1
+        case reconnecting = 2
+        case disconnected = 3
+        case ended = 4
+        case unavailable = 5
+
+        public init(wire: UInt8) {
+            self = RemoteStatus(rawValue: wire) ?? .local
+        }
+
+        public var statusWord: String? {
+            switch self {
+            case .local, .connected: nil
+            case .reconnecting: "reconnecting"
+            case .disconnected: "offline"
+            case .ended: "ended"
+            case .unavailable: "unavailable"
+            }
+        }
+    }
+
+    public let kind: Kind
+    public let label: String
+    public let path: String
+    public let detail: String
+    public let canMove: Bool
+    public let remoteHost: String
+    public let remoteStatus: RemoteStatus
+
+    public init(
+        kind: Kind,
+        label: String,
+        path: String = "",
+        detail: String = "",
+        canMove: Bool = false,
+        remoteHost: String = "",
+        remoteStatus: RemoteStatus = .local
+    ) {
+        self.kind = kind
+        self.label = label
+        self.path = path
+        self.detail = detail
+        self.canMove = canMove
+        self.remoteHost = remoteHost
+        self.remoteStatus = remoteStatus
+    }
+
+    public var isRemote: Bool { !remoteHost.isEmpty }
+
+    /// The short folder kind prefix that must stay legible even at narrow pane widths.
+    public var kindPrefix: String {
+        if let separator = label.range(of: " · ") {
+            return String(label[..<separator.lowerBound])
+        }
+        if !label.isEmpty { return label }
+        return switch kind {
+        case .scratch: "Scratch"
+        case .project: "Project"
+        case .folder: "Folder"
+        case .unavailable: "No folder"
+        }
+    }
+
+    /// The trailing folder name (without the leading `" · "`) that truncates first in narrow panes.
+    public var nameSuffix: String? {
+        guard let separator = label.range(of: " · ") else { return nil }
+        let suffix = String(label[separator.upperBound...])
+        return suffix.isEmpty ? nil : suffix
+    }
+
+    /// Remote host and status text when attached to a headless server, e.g. `"devbox"` or `"devbox (reconnecting)"`.
+    public var remoteSummary: String? {
+        guard isRemote else { return nil }
+        if let word = remoteStatus.statusWord {
+            return "\(remoteHost) (\(word))"
+        }
+        return remoteHost
+    }
+
+    /// Concise multi-line tooltip covering label, remote attribution, full path, and detail explanation.
+    public var tooltipText: String {
+        var lines: [String] = []
+        lines.append(label.isEmpty ? kindPrefix : label)
+        if let remoteSummary {
+            lines.append("Remote · \(remoteSummary)")
+        }
+        if !path.isEmpty {
+            lines.append(path)
+        }
+        if !detail.isEmpty {
+            lines.append(detail)
+        }
+        if canMove {
+            lines.append("Click to inspect or move to project (SPC m p)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Full VoiceOver description exposing kind, name, remote host/state, full path, and detail.
+    public var accessibilityValue: String {
+        var parts: [String] = [label.isEmpty ? kindPrefix : label]
+        if let remoteSummary {
+            parts.append("Remote \(remoteSummary)")
+        }
+        if !path.isEmpty {
+            parts.append(path)
+        }
+        if !detail.isEmpty {
+            parts.append(detail)
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
 @Observable
 public final class AgentChatState {
     public init(visible: Bool = false, status: AgentStatus = .idle, model: String = "", thinkingLevel: String = "medium", prompt: String = "", messages: [ChatMessageEntry] = [], promptLineCount: UInt8 = 1, promptCursorLine: UInt16 = 0, promptCursorCol: UInt16 = 0, promptMode: EditorMode = .normal, promptVisibleRows: UInt8 = 1, promptCompletion: Wire.PromptCompletion? = nil) {
@@ -226,6 +355,13 @@ public final class AgentChatState {
 
     /// The model pill's label, "Sonnet 5 · Low", as the BEAM authors it; empty when the chat names no model yet.
     public private(set) var modelPill: String = ""
+
+    /// Persistent working-folder and remote-host attribution for the composer badge (section 0x1C).
+    public private(set) var workingFolder: AgentWorkingFolder?
+
+    public func setWorkingFolder(_ folder: AgentWorkingFolder?) {
+        if workingFolder != folder { workingFolder = folder }
+    }
 
     public func setModelPill(_ label: String) {
         if modelPill != label { modelPill = label }
@@ -564,6 +700,7 @@ public final class AgentChatState {
         pendingRailToggleEntryID = 0
         pendingScrollCommand = nil
         setTitle("")
+        setWorkingFolder(nil)
         setContextUsage(nil)
         setPendingModelChange("")
         setThinkingOptions([])

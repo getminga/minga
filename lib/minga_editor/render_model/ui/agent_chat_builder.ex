@@ -109,6 +109,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     %AgentChat{
       visible?: true,
       title: remote.server_name,
+      working_folder: ctx.intent.frame.conversation_working_folder,
       pane_label: pane_label,
       pane_target: pane_target,
       lifecycle: {:disconnected, detail, label},
@@ -130,6 +131,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      working_folder: ctx.intent.frame.conversation_working_folder,
       pane_label: pane_label,
       pane_target: pane_target,
       lifecycle: {:failed, @composer_unavailable, nil},
@@ -208,9 +210,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         do: [{"↩", "Open session"}, {"q", "Close"}],
         else: composer_hints(ctx, panel, stop_target != nil, continue_target != nil)
 
+    wire_working_folder =
+      if preview?, do: nil, else: ctx.intent.frame.conversation_working_folder
+
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      working_folder: wire_working_folder,
       pane_label: pane_label,
       pane_target: pane_target,
       session_started_at_unix_ms: session_start(pane_label, agent_ui.connection, session),

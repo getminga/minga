@@ -13,7 +13,10 @@ use gtk::{cairo, gdk, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::{ColorRole, SpineState};
 use minga_model::pure::chat::Chat;
-use minga_wire::generated::messages::{ComposerHint, GuiAgentChatContinueTarget, ThinkingOption};
+use minga_wire::generated::enums::{AgentRemoteConnectionStatus, AgentWorkingFolderKind};
+use minga_wire::generated::messages::{
+    ComposerHint, GuiAgentChatContinueTarget, GuiAgentChatWorkingFolder, ThinkingOption,
+};
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::hand::set_cursor_shape::CursorShape;
 use minga_wire::outbound::{
@@ -129,6 +132,41 @@ pub fn split_model_name(model: &str) -> (&str, &str) {
     match model.split_once(':') {
         Some((provider, name)) => (provider, name),
         None => ("", model),
+    }
+}
+
+/// Splits `"Project · minga"` into `("Project", Some("minga"))` so the kind prefix never truncates before the name.
+fn split_folder_label(label: &str, kind: AgentWorkingFolderKind) -> (String, Option<String>) {
+    if let Some((prefix, rest)) = label.split_once(" \u{00b7} ") {
+        let suffix = (!rest.is_empty()).then(|| rest.to_string());
+        return (prefix.to_string(), suffix);
+    }
+    if !label.is_empty() {
+        return (label.to_string(), None);
+    }
+    let fallback = match kind {
+        AgentWorkingFolderKind::Scratch => "Scratch",
+        AgentWorkingFolderKind::Project => "Project",
+        AgentWorkingFolderKind::Folder => "Folder",
+        AgentWorkingFolderKind::Unavailable => "No folder",
+    };
+    (fallback.to_string(), None)
+}
+
+fn remote_folder_summary(remote_host: &str, status: AgentRemoteConnectionStatus) -> Option<String> {
+    if remote_host.is_empty() {
+        return None;
+    }
+    let word = match status {
+        AgentRemoteConnectionStatus::Local | AgentRemoteConnectionStatus::Connected => None,
+        AgentRemoteConnectionStatus::Reconnecting => Some("reconnecting"),
+        AgentRemoteConnectionStatus::Disconnected => Some("offline"),
+        AgentRemoteConnectionStatus::Ended => Some("ended"),
+        AgentRemoteConnectionStatus::Unavailable => Some("unavailable"),
+    };
+    match word {
+        Some(word) => Some(format!("{remote_host} ({word})")),
+        None => Some(remote_host.to_string()),
     }
 }
 
@@ -518,6 +556,10 @@ enum ComposerIcon {
     PlayTriangle,
     ReturnArrow,
     Checkmark,
+    Folder,
+    FileDoc,
+    ServerRack,
+    WarningTriangle,
 }
 
 fn build_icon(icon: ComposerIcon, box_px: i32, classes: &[&str]) -> gtk::DrawingArea {
@@ -653,6 +695,55 @@ fn draw_icon(cr: &cairo::Context, icon: ComposerIcon) {
             cr.line_to(13.0, 4.8);
             let _ = cr.stroke();
         }
+        ComposerIcon::Folder => {
+            cr.set_line_width(1.5);
+            cr.move_to(2.0, 4.5);
+            cr.line_to(6.2, 4.5);
+            cr.line_to(7.8, 6.0);
+            cr.line_to(14.0, 6.0);
+            cr.line_to(14.0, 12.5);
+            cr.line_to(2.0, 12.5);
+            cr.close_path();
+            let _ = cr.stroke();
+        }
+        ComposerIcon::FileDoc => {
+            cr.set_line_width(1.5);
+            cr.move_to(4.0, 2.5);
+            cr.line_to(9.8, 2.5);
+            cr.line_to(12.2, 4.9);
+            cr.line_to(12.2, 13.5);
+            cr.line_to(4.0, 13.5);
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.move_to(9.8, 2.5);
+            cr.line_to(9.8, 4.9);
+            cr.line_to(12.2, 4.9);
+            let _ = cr.stroke();
+        }
+        ComposerIcon::ServerRack => {
+            cr.set_line_width(1.4);
+            rounded_rect_path(cr, 2.5, 3.0, 11.0, 4.2, 1.0);
+            let _ = cr.stroke();
+            rounded_rect_path(cr, 2.5, 8.8, 11.0, 4.2, 1.0);
+            let _ = cr.stroke();
+            cr.arc(5.0, 5.1, 0.8, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            cr.arc(5.0, 10.9, 0.8, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+        ComposerIcon::WarningTriangle => {
+            cr.set_line_width(1.5);
+            cr.move_to(8.0, 2.8);
+            cr.line_to(13.8, 13.0);
+            cr.line_to(2.2, 13.0);
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.move_to(8.0, 6.5);
+            cr.line_to(8.0, 9.6);
+            let _ = cr.stroke();
+            cr.arc(8.0, 11.3, 0.75, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
     }
 }
 
@@ -704,6 +795,7 @@ struct SharedState {
     pill_text: String,
     menu_signature: (Vec<ThinkingOption>, Vec<u8>),
     hover_signature: HoverSignature,
+    working_folder_signature: Option<GuiAgentChatWorkingFolder>,
     hints_signature: (bool, u8, Vec<ComposerHint>),
     hover_timer: Option<gtk::glib::SourceId>,
     asset_cache: Option<AssetCache>,
@@ -718,6 +810,13 @@ pub struct AgentComposer {
     placeholder_label: gtk::Label,
     attach_count_label: gtk::Label,
     attach_btn: gtk::Button,
+    working_folder_btn: gtk::MenuButton,
+    working_folder_icon_box: gtk::Box,
+    working_folder_kind_label: gtk::Label,
+    working_folder_name_label: gtk::Label,
+    working_folder_remote_label: gtk::Label,
+    working_folder_popover: gtk::Popover,
+    working_folder_popover_box: gtk::Box,
     model_pill_btn: gtk::Button,
     model_pill_label: gtk::Label,
     model_hover_popover: gtk::Popover,
@@ -830,6 +929,63 @@ impl AgentComposer {
         attach_btn.set_cursor_from_name(Some("pointer"));
         attach_btn.update_property(&[gtk::accessible::Property::Label("Draft attachments")]);
 
+        // Working-folder badge + popover (same placement as Home: before the model selector, never next to Send).
+        let wf_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let working_folder_icon_box = gtk::Box::builder().valign(gtk::Align::Center).build();
+        let wf_text_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .build();
+        let working_folder_kind_label = gtk::Label::builder()
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::None)
+            .css_classes(["minga-text-body", "minga-chat-folder-kind"])
+            .build();
+        let working_folder_name_label = gtk::Label::builder()
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .visible(false)
+            .css_classes(["minga-text-body", "minga-chat-folder-name"])
+            .build();
+        let working_folder_remote_label = gtk::Label::builder()
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::None)
+            .visible(false)
+            .css_classes(["minga-text-small", "minga-chat-folder-remote"])
+            .build();
+        wf_text_box.append(&working_folder_kind_label);
+        wf_text_box.append(&working_folder_name_label);
+        wf_text_box.append(&working_folder_remote_label);
+        wf_content.append(&working_folder_icon_box);
+        wf_content.append(&wf_text_box);
+
+        let working_folder_popover_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .css_classes(["minga-model-hover-content", "minga-chat-folder-popover"])
+            .build();
+        let working_folder_popover = gtk::Popover::builder()
+            .child(&working_folder_popover_box)
+            .has_arrow(false)
+            .position(gtk::PositionType::Top)
+            .autohide(true)
+            .css_classes(["minga-model-hover-card"])
+            .build();
+        let working_folder_btn = gtk::MenuButton::builder()
+            .child(&wf_content)
+            .popover(&working_folder_popover)
+            .visible(false)
+            .hexpand(false)
+            .css_classes(["minga-home-target-tag", "minga-chat-folder-badge"])
+            .build();
+        working_folder_btn.set_cursor_from_name(Some("pointer"));
+        working_folder_btn.update_property(&[gtk::accessible::Property::Label("Working folder")]);
+
         // Model pill button + hover popover card
         let pill_content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -933,6 +1089,7 @@ impl AgentComposer {
         stop_btn.update_property(&[gtk::accessible::Property::Label("Stop")]);
 
         controls_row.append(&attach_btn);
+        controls_row.append(&working_folder_btn);
         controls_row.append(&model_pill_btn);
         controls_row.append(&overflow_btn);
         controls_row.append(&controls_spacer);
@@ -995,6 +1152,7 @@ impl AgentComposer {
             pill_text: "Agent".to_string(),
             menu_signature: (Vec::new(), Vec::new()),
             hover_signature: HoverSignature::default(),
+            working_folder_signature: None,
             hints_signature: (false, 0, Vec::new()),
             hover_timer: None,
             asset_cache: None,
@@ -1291,6 +1449,13 @@ impl AgentComposer {
             placeholder_label,
             attach_count_label,
             attach_btn,
+            working_folder_btn,
+            working_folder_icon_box,
+            working_folder_kind_label,
+            working_folder_name_label,
+            working_folder_remote_label,
+            working_folder_popover,
+            working_folder_popover_box,
             model_pill_btn,
             model_pill_label,
             model_hover_popover,
@@ -1523,6 +1688,7 @@ impl AgentComposer {
         self.root.set_visible(visible);
         if !visible {
             self.overflow_popover.popdown();
+            self.working_folder_popover.popdown();
             self.model_hover_popover.popdown();
             self.preview_popover.dismiss();
             self.editor_view.clear_drop_caret();
@@ -1646,6 +1812,12 @@ impl AgentComposer {
             .update_property(&[gtk::accessible::Property::Description(&format!(
                 "{attach_count} attached"
             ))]);
+
+        // Working-folder badge (before the model selector, matching Home)
+        if self.state.borrow().working_folder_signature != chat.working_folder {
+            self.update_working_folder_badge(chat.working_folder.as_ref());
+            self.state.borrow_mut().working_folder_signature = chat.working_folder.clone();
+        }
 
         // Model pill + hover card
         let pill_text = model_pill_label(chat);
@@ -1886,6 +2058,216 @@ impl AgentComposer {
             });
             self.overflow_popover_box.append(&btn);
         }
+    }
+
+    fn update_working_folder_badge(&self, folder: Option<&GuiAgentChatWorkingFolder>) {
+        self.working_folder_popover.popdown();
+        clear_box(&self.working_folder_icon_box);
+        clear_box(&self.working_folder_popover_box);
+
+        let Some(folder) = folder else {
+            self.working_folder_btn.set_visible(false);
+            return;
+        };
+
+        let label_cow = checked_text(&folder.label);
+        let label = label_cow.as_ref();
+        let path_cow = checked_text(&folder.path);
+        let path = path_cow.as_ref();
+        let detail_cow = checked_text(&folder.detail);
+        let detail = detail_cow.as_ref();
+        let remote_host_cow = checked_text(&folder.remote_host);
+        let remote_host = remote_host_cow.as_ref();
+        let is_remote = !remote_host.is_empty();
+        let is_remote_alert =
+            is_remote && folder.remote_status != AgentRemoteConnectionStatus::Connected;
+        let is_scratch = folder.kind == AgentWorkingFolderKind::Scratch;
+
+        let (kind_prefix, name_suffix) = split_folder_label(label, folder.kind);
+        self.working_folder_kind_label.set_label(&kind_prefix);
+        if let Some(suffix) = name_suffix {
+            self.working_folder_name_label
+                .set_label(&format!(" \u{00b7} {suffix}"));
+            self.working_folder_name_label.set_visible(true);
+        } else {
+            self.working_folder_name_label.set_label("");
+            self.working_folder_name_label.set_visible(false);
+        }
+
+        let remote_summary = remote_folder_summary(remote_host, folder.remote_status);
+        if let Some(ref summary) = remote_summary {
+            self.working_folder_remote_label
+                .set_label(&format!(" \u{00b7} {summary}"));
+            self.working_folder_remote_label.set_visible(true);
+        } else {
+            self.working_folder_remote_label.set_label("");
+            self.working_folder_remote_label.set_visible(false);
+        }
+
+        let icon = if is_remote {
+            ComposerIcon::ServerRack
+        } else {
+            match folder.kind {
+                AgentWorkingFolderKind::Scratch => ComposerIcon::FileDoc,
+                AgentWorkingFolderKind::Project | AgentWorkingFolderKind::Folder => {
+                    ComposerIcon::Folder
+                }
+                AgentWorkingFolderKind::Unavailable => ComposerIcon::WarningTriangle,
+            }
+        };
+        self.working_folder_icon_box.append(&build_icon(
+            icon,
+            ICON_SIZE_PILL_CPU,
+            &["minga-chat-folder-icon"],
+        ));
+
+        self.working_folder_btn
+            .remove_css_class("minga-home-target-scratch");
+        self.working_folder_btn
+            .remove_css_class("minga-chat-folder-warning");
+        self.working_folder_btn
+            .remove_css_class("minga-chat-folder-muted");
+        if is_remote_alert {
+            if folder.remote_status == AgentRemoteConnectionStatus::Ended {
+                self.working_folder_btn
+                    .add_css_class("minga-chat-folder-muted");
+            } else {
+                self.working_folder_btn
+                    .add_css_class("minga-chat-folder-warning");
+            }
+        } else if is_scratch {
+            self.working_folder_btn
+                .add_css_class("minga-home-target-scratch");
+        } else if folder.kind == AgentWorkingFolderKind::Unavailable {
+            self.working_folder_btn
+                .add_css_class("minga-chat-folder-warning");
+        }
+
+        // Build popover contents: full label, optional remote status, selectable full path, detail, Move action.
+        let heading = gtk::Label::builder()
+            .label(if label.is_empty() {
+                kind_prefix.as_str()
+            } else {
+                label
+            })
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-text-emphasis", "minga-chat-folder-heading"])
+            .build();
+        self.working_folder_popover_box.append(&heading);
+
+        if let Some(ref summary) = remote_summary {
+            let remote_lbl = gtk::Label::builder()
+                .label(format!("Remote \u{00b7} {summary}"))
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(if is_remote_alert {
+                    vec!["minga-text-small", "minga-chat-folder-remote-alert"]
+                } else {
+                    vec!["minga-text-small", "minga-text-muted"]
+                })
+                .build();
+            self.working_folder_popover_box.append(&remote_lbl);
+        }
+
+        if !path.is_empty() {
+            let path_lbl = gtk::Label::builder()
+                .label(path)
+                .xalign(0.0)
+                .wrap(true)
+                .selectable(true)
+                .css_classes(["minga-text-small", "monospace", "minga-text-muted"])
+                .build();
+            self.working_folder_popover_box.append(&path_lbl);
+        }
+
+        if !detail.is_empty() {
+            let detail_lbl = gtk::Label::builder()
+                .label(detail)
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-text-small", "minga-text-muted"])
+                .build();
+            self.working_folder_popover_box.append(&detail_lbl);
+        }
+
+        if folder.can_move != 0 {
+            let divider = gtk::Box::builder()
+                .css_classes(["minga-model-hover-divider"])
+                .build();
+            self.working_folder_popover_box.append(&divider);
+
+            let move_content = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::MD as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            move_content.append(&build_icon(
+                ComposerIcon::Folder,
+                ICON_SIZE_PILL_CPU,
+                &["minga-chat-folder-icon"],
+            ));
+            move_content.append(
+                &gtk::Label::builder()
+                    .label("Move chat to project\u{2026}")
+                    .hexpand(true)
+                    .xalign(0.0)
+                    .css_classes(["minga-text-body"])
+                    .build(),
+            );
+            move_content.append(
+                &gtk::Label::builder()
+                    .label("SPC m p")
+                    .css_classes(["minga-text-small", "monospace", "minga-text-muted"])
+                    .build(),
+            );
+            let move_btn = gtk::Button::builder()
+                .child(&move_content)
+                .css_classes(["flat", "minga-composer-menu-item"])
+                .build();
+            move_btn.set_cursor_from_name(Some("pointer"));
+            move_btn.update_property(&[gtk::accessible::Property::Label("Move chat to project")]);
+            let sink = self.sink.clone();
+            let popover = self.working_folder_popover.clone();
+            move_btn.connect_clicked(move |_| {
+                popover.popdown();
+                sink.action(GuiAction::ExecuteCommand {
+                    name: b"agent_move_to_project".to_vec(),
+                });
+            });
+            self.working_folder_popover_box.append(&move_btn);
+        }
+
+        let mut tip_lines = vec![if label.is_empty() {
+            kind_prefix.clone()
+        } else {
+            label.to_string()
+        }];
+        if let Some(ref summary) = remote_summary {
+            tip_lines.push(format!("Remote \u{00b7} {summary}"));
+        }
+        if !path.is_empty() {
+            tip_lines.push(path.to_string());
+        }
+        if !detail.is_empty() {
+            tip_lines.push(detail.to_string());
+        }
+        if folder.can_move != 0 {
+            tip_lines.push("Click to inspect or move to project (SPC m p)".to_string());
+        }
+        let tooltip = tip_lines.join("\n");
+        let a11y_label = if is_remote {
+            "Working folder, remote"
+        } else {
+            "Working folder"
+        };
+        let a11y_desc = tip_lines.join(", ");
+        self.working_folder_btn.set_tooltip_text(Some(&tooltip));
+        self.working_folder_btn.update_property(&[
+            gtk::accessible::Property::Label(a11y_label),
+            gtk::accessible::Property::Description(&a11y_desc),
+        ]);
+        self.working_folder_btn.set_visible(true);
     }
 
     fn rebuild_model_hover_card(&self, chat: &Chat) {

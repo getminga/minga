@@ -80,6 +80,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     home_open_files: %{},
     home_git_status_available?: false,
     conversation_title: nil,
+    conversation_working_folder: nil,
     disconnected_chat: nil,
     active_remote_driver: nil,
     minga_tasks: %{},
@@ -181,6 +182,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           agent_stop_key_hint: String.t() | nil,
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
+          conversation_working_folder: Minga.RenderModel.UI.AgentChat.working_folder() | nil,
           disconnected_chat: MingaEditor.State.Conversation.RemoteSession.t() | nil,
           active_remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           minga_tasks: %{String.t() => String.t()},
@@ -365,6 +367,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       home_open_files: home.open_files,
       home_git_status_available?: home.git_status_available?,
       conversation_title: conversation_title(state),
+      conversation_working_folder: conversation_working_folder(state),
       disconnected_chat: disconnected_chat(state),
       active_remote_driver: active_remote_driver(state),
       minga_tasks: minga_tasks(state),
@@ -645,6 +648,149 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
        do: MingaEditor.Agent.Tasks.title_for(connection.tasks, id)
 
   defp conversation_title(%EditorState{}), do: nil
+
+  @spec conversation_working_folder(EditorState.t()) ::
+          Minga.RenderModel.UI.AgentChat.working_folder() | nil
+  defp conversation_working_folder(%EditorState{workspace: %{windows: %{map: windows}}} = state) do
+    displayed_id =
+      Enum.find_value(windows, fn {_id, window} ->
+        case window.content do
+          {:agent_chat, id} when is_binary(id) -> id
+          _other -> nil
+        end
+      end)
+
+    case displayed_id && MingaEditor.State.Conversations.fetch(state, displayed_id) do
+      {:ok, %Conversation{} = conv} -> build_working_folder_badge(conv)
+      _none -> nil
+    end
+  end
+
+  @spec build_working_folder_badge(Conversation.t()) ::
+          Minga.RenderModel.UI.AgentChat.working_folder() | nil
+  defp build_working_folder_badge(%Conversation{} = conv) do
+    alias MingaAgent.WorkingFolder
+
+    folder = resolved_conversation_folder(conv)
+    {remote_host, remote_status} = remote_badge_attribution(conv.remote_session)
+    remote? = remote_host != ""
+
+    can_move? =
+      not remote? and is_nil(conv.read_only_peek) and not WorkingFolder.read_only?(folder)
+
+    format_working_folder_badge(folder, can_move?, remote_host, remote_status)
+  end
+
+  @spec resolved_conversation_folder(Conversation.t()) :: MingaAgent.WorkingFolder.t() | nil
+  defp resolved_conversation_folder(%Conversation{working_folder: folder})
+       when folder != nil and folder != {:unavailable, :not_recorded},
+       do: folder
+
+  defp resolved_conversation_folder(%Conversation{launch_folder: {{kind, _} = folder, _}})
+       when kind in [:project, :folder, :scratch],
+       do: folder
+
+  defp resolved_conversation_folder(%Conversation{project_root: root})
+       when is_binary(root) and root != "",
+       do: {:project, root}
+
+  defp resolved_conversation_folder(%Conversation{working_folder: folder}), do: folder
+
+  @spec remote_badge_attribution(MingaEditor.State.Conversation.RemoteSession.t() | nil) ::
+          {String.t(), Minga.RenderModel.UI.AgentChat.remote_connection_status()}
+  defp remote_badge_attribution(nil), do: {"", :local}
+
+  defp remote_badge_attribution(%{
+         server_name: server_name,
+         connection_status: connection_status,
+         activation: activation
+       }) do
+    status =
+      case activation do
+        phase when phase in [:checking, :connecting] -> :reconnecting
+        {:attaching, _destination} -> :reconnecting
+        _other -> connection_status
+      end
+
+    {server_name, status}
+  end
+
+  @spec format_working_folder_badge(
+          MingaAgent.WorkingFolder.t() | nil,
+          boolean(),
+          String.t(),
+          Minga.RenderModel.UI.AgentChat.remote_connection_status()
+        ) :: Minga.RenderModel.UI.AgentChat.working_folder() | nil
+  defp format_working_folder_badge({:scratch, dir}, can_move?, remote_host, remote_status) do
+    %{
+      kind: :scratch,
+      label: "Scratch",
+      path: dir,
+      detail:
+        "File and shell tools run in this chat's isolated scratch folder. Move it to a project anytime with SPC m p.",
+      can_move?: can_move?,
+      remote_host: remote_host,
+      remote_status: remote_status
+    }
+  end
+
+  defp format_working_folder_badge({:project, root}, can_move?, remote_host, remote_status) do
+    %{
+      kind: :project,
+      label: "Project · #{Path.basename(root)}",
+      path: root,
+      detail: "",
+      can_move?: can_move?,
+      remote_host: remote_host,
+      remote_status: remote_status
+    }
+  end
+
+  defp format_working_folder_badge({:folder, root}, can_move?, remote_host, remote_status) do
+    %{
+      kind: :folder,
+      label: "Folder · #{Path.basename(root)}",
+      path: root,
+      detail: "",
+      can_move?: can_move?,
+      remote_host: remote_host,
+      remote_status: remote_status
+    }
+  end
+
+  defp format_working_folder_badge(
+         {:unavailable, _reason} = unavailable,
+         can_move?,
+         remote_host,
+         remote_status
+       ) do
+    label =
+      if MingaAgent.WorkingFolder.read_only?(unavailable), do: "Read-only", else: "No folder"
+
+    %{
+      kind: :unavailable,
+      label: label,
+      path: "",
+      detail: MingaAgent.WorkingFolder.refusal(unavailable),
+      can_move?: can_move?,
+      remote_host: remote_host,
+      remote_status: remote_status
+    }
+  end
+
+  defp format_working_folder_badge(nil, _can_move?, "", _remote_status), do: nil
+
+  defp format_working_folder_badge(nil, can_move?, remote_host, remote_status) do
+    %{
+      kind: :unavailable,
+      label: "No folder",
+      path: "",
+      detail: "",
+      can_move?: can_move?,
+      remote_host: remote_host,
+      remote_status: remote_status
+    }
+  end
 
   @spec minga_tasks(EditorState.t()) :: %{String.t() => String.t()}
   defp minga_tasks(state) do

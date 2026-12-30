@@ -790,3 +790,45 @@ fn every_agent_conversation_command_in_the_corpus_decodes_whole() {
         "gui_agent_chat and gui_agent_transcript left the corpus: {seen:?}"
     );
 }
+
+#[test]
+fn working_folder_section_decodes_and_rejects_invalid_can_move() {
+    use crate::generated::encode::encode_gui_agent_chat_working_folder;
+    use crate::generated::enums::{AgentRemoteConnectionStatus, AgentWorkingFolderKind};
+    use crate::generated::messages::GuiAgentChatWorkingFolder;
+
+    let encode_cmd = |wf: &GuiAgentChatWorkingFolder| -> Vec<u8> {
+        let mut body = Vec::new();
+        encode_gui_agent_chat_working_folder(wf, &mut body).unwrap();
+        let mut packet = vec![GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x1C];
+        packet.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        packet.extend_from_slice(&body);
+        packet
+    };
+
+    let valid = GuiAgentChatWorkingFolder {
+        kind: AgentWorkingFolderKind::Project,
+        label: b"Project \xc2\xb7 minga".to_vec(),
+        path: b"/Users/me/code/minga".to_vec(),
+        detail: Vec::new(),
+        can_move: 1,
+        remote_host: b"devbox".to_vec(),
+        remote_status: AgentRemoteConnectionStatus::Reconnecting,
+    };
+    let bytes = encode_cmd(&valid);
+    let (cmd, end) = decode_command(&bytes, 0).expect("valid working_folder section decodes");
+    assert_eq!(end, bytes.len());
+    match cmd {
+        Command::GuiAgentChat(chat) => assert_eq!(
+            chat.sections.last(),
+            Some(&AgentChatSection::WorkingFolder(valid.clone()))
+        ),
+        other => panic!("expected GuiAgentChat, got {other:?}"),
+    }
+
+    let mut bad = valid;
+    bad.can_move = 2;
+    let bad_bytes = encode_cmd(&bad);
+    let err = decode_command(&bad_bytes, 0).expect_err("can_move=2 must be rejected");
+    assert_eq!(err.kind, ErrorKind::UnknownEnumValue);
+}

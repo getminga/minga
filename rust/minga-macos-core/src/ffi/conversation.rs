@@ -204,6 +204,33 @@ pub struct MingaAgentChatPair {
     pub second: MingaBytes,
 }
 
+/// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaAgentWorkingFolder {
+    pub kind: u8,
+    pub label: MingaBytes,
+    pub path: MingaBytes,
+    pub detail: MingaBytes,
+    pub can_move: bool,
+    pub remote_host: MingaBytes,
+    pub remote_status: u8,
+}
+
+impl Default for MingaAgentWorkingFolder {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            label: NO_BYTES,
+            path: NO_BYTES,
+            detail: NO_BYTES,
+            can_move: false,
+            remote_host: NO_BYTES,
+            remote_status: 0,
+        }
+    }
+}
+
 /// Borrows the conversation behind a snapshot pointer, or `None` for NULL.
 ///
 /// # Safety
@@ -611,6 +638,32 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat_context_usage(
             Some(MingaAgentChatPair {
                 first: bytes(&usage.label),
                 second: bytes(&usage.detail),
+            })
+        })
+    }
+}
+
+/// Writes the working-folder and remote-host attribution (section 0x1C). Returns false when absent.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_conversation_snapshot_chat_working_folder(
+    snapshot: *const MingaConversationSnapshot,
+    out: *mut MingaAgentWorkingFolder,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_chat(snapshot, out, |chat| {
+            let folder = chat.working_folder.as_ref()?;
+            Some(MingaAgentWorkingFolder {
+                kind: folder.kind.to_wire(),
+                label: bytes(&folder.label),
+                path: bytes(&folder.path),
+                detail: bytes(&folder.detail),
+                can_move: folder.can_move != 0,
+                remote_host: bytes(&folder.remote_host),
+                remote_status: folder.remote_status.to_wire(),
             })
         })
     }
