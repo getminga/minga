@@ -176,8 +176,20 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
     assert folder.can_move? == false
   end
 
-  test "remote_attachment stores confirmed remote folder from snapshot and keeps nil when absent" do
+  test "remote_attachment stores confirmed remote folder from AttachResult snapshot and keeps nil when absent" do
     session = self()
+
+    with_result = %MingaAgent.RemoteAPI.AttachResult{
+      session_id: "remote-attach-1",
+      pid: session,
+      token: "tok-1",
+      role: :driver,
+      transcript: nil,
+      snapshot: %{working_folder: {:project, "/srv/devbox/minga"}},
+      metadata: nil,
+      events: [],
+      latest_event_id: 0
+    }
 
     {with_folder, _result} =
       MingaEditor.Agent.ConversationRestore.remote_attachment(
@@ -185,11 +197,7 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
         "devbox",
         session,
         0,
-        %{
-          events: [],
-          latest_event_id: 0,
-          snapshot: %{working_folder: {:project, "/srv/devbox/minga"}}
-        }
+        with_result
       )
 
     assert with_folder.working_folder == {:project, "/srv/devbox/minga"}
@@ -205,13 +213,25 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
     assert folder.remote_status == :connected
     assert folder.can_move? == false
 
+    without_result = %MingaAgent.RemoteAPI.AttachResult{
+      session_id: "remote-attach-2",
+      pid: session,
+      token: "tok-2",
+      role: :driver,
+      transcript: nil,
+      snapshot: %{},
+      metadata: nil,
+      events: [],
+      latest_event_id: 0
+    }
+
     {without_folder, _result} =
       MingaEditor.Agent.ConversationRestore.remote_attachment(
         "remote-attach-2",
         "devbox",
         session,
         0,
-        %{events: [], latest_event_id: 0, snapshot: %{}}
+        without_result
       )
 
     assert without_folder.working_folder == nil

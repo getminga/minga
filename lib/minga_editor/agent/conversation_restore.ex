@@ -560,7 +560,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
       RemoteSession.new(server, id, :connected, applied)
       |> RemoteSession.at(Atom.to_string(node(session)))
 
-    folder = snapshot_working_folder(result[:snapshot])
+    folder = Conversation.snapshot_working_folder(Map.get(result, :snapshot))
 
     attached =
       entry(id, session)
@@ -569,16 +569,6 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
     {attached, Map.take(result, [:transcript, :snapshot, :events, :latest_event_id])}
   end
-
-  @spec snapshot_working_folder(term()) :: WorkingFolder.t() | nil
-  defp snapshot_working_folder(%{working_folder: {kind, root} = folder})
-       when kind in [:project, :folder, :scratch] and is_binary(root) and root != "",
-       do: folder
-
-  defp snapshot_working_folder(%{working_folder: {:unavailable, _reason} = unavailable}),
-    do: unavailable
-
-  defp snapshot_working_folder(_snapshot), do: nil
 
   @spec entry(String.t(), pid()) :: Conversation.t()
   defp entry(id, session),

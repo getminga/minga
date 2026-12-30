@@ -27,6 +27,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Remote.SessionClient
+  alias MingaEditor.RenderPipeline.FrameIntent
   alias MingaEditor.Shell.Traditional
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.State.Conversations
@@ -643,6 +644,29 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
              await_conversation(ctx, prompt: "")
   end
 
+  test "selecting a background sub-agent seeds its working folder badge from its snapshot", %{
+    tmp_dir: dir
+  } do
+    scratch_path = Path.join(dir, "child-scratch")
+    ctx = open_editor(dir)
+    handle = announce_background_session(ctx, working_folder: {:scratch, scratch_path})
+    FakeTaskSession.start(ctx.editor, handle.task, :needs_you)
+    refute match?(%{visible?: true}, agent_chat(ctx))
+
+    sidebar = ctx |> send_keys_sync("<SPC>al") |> SessionsSidebarWorkflow.state()
+    opened = activate_sidebar_session(ctx, sidebar, handle.session_id)
+    assert Conversations.focused_id(opened) == handle.session_id
+
+    assert %{visible?: true, lifecycle: :conversation, prompt: ""} =
+             await_conversation(ctx, prompt: "")
+
+    state = editor_state(ctx)
+    folder = FrameIntent.from_editor_state(state).conversation_working_folder
+    assert folder.kind == :scratch
+    assert folder.label == "Scratch"
+    assert folder.path == scratch_path
+  end
+
   test "an authenticated remote arrival does not revive from queued events after disconnect", %{
     tmp_dir: dir
   } do
@@ -819,11 +843,14 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     opened
   end
 
-  defp announce_background_session(ctx) do
-    child =
-      start_supervised!(
-        {StubServer, messages: [{:user, "Inspect the file"}, {:assistant, "Child completed"}]}
+  defp announce_background_session(ctx, extra_opts \\ []) do
+    opts =
+      Keyword.merge(
+        [messages: [{:user, "Inspect the file"}, {:assistant, "Child completed"}]],
+        extra_opts
       )
+
+    child = start_supervised!({StubServer, opts})
 
     handle = Handle.new(session_id: "journey-child", pid: child, task: "Inspect the file")
     send(ctx.editor, {:minga_event, :background_subagent_started, handle})

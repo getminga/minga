@@ -1039,7 +1039,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
          Conversations.fetch(state, handle.session_id) == :error and Process.alive?(viewer) do
       next =
         state
-        |> install_subagent(handle, :ok)
+        |> install_subagent(handle, :ok, Conversation.snapshot_working_folder(snapshot))
         |> MingaEditor.Agent.TaskWorkflow.hydrate(handle.pid, snapshot)
 
       :ok = Viewer.commit(viewer)
@@ -1055,9 +1055,14 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     install_subagent(state, handle, error)
   end
 
-  defp install_subagent(state, handle, :ok) do
+  defp install_subagent(state, handle, result, working_folder \\ nil)
+
+  defp install_subagent(state, handle, :ok, working_folder) do
     conversation =
-      handle.session_id |> Conversation.new(UIState.new()) |> Conversation.attach(handle.pid)
+      handle.session_id
+      |> Conversation.new(UIState.new())
+      |> Conversation.attach(handle.pid)
+      |> Conversation.set_working_folder(working_folder)
 
     state
     |> Conversations.open(conversation)
@@ -1065,7 +1070,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     |> MingaEditor.schedule_render(16)
   end
 
-  defp install_subagent(state, handle, {:error, reason}) do
+  defp install_subagent(state, handle, {:error, reason}, _working_folder) do
     Minga.Log.warning(
       :agent,
       "[Agent] Ignored background sub-agent #{handle.session_id} (#{inspect(handle.pid)}): #{inspect(reason)}"

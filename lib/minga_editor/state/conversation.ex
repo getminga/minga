@@ -91,6 +91,17 @@ defmodule MingaEditor.State.Conversation do
   def set_working_folder(%__MODULE__{} = conversation, folder),
     do: %{conversation | working_folder: folder}
 
+  @doc "Extracts a validated working folder from an editor snapshot, or nil when absent."
+  @spec snapshot_working_folder(term()) :: WorkingFolder.t() | nil
+  def snapshot_working_folder(%{working_folder: {kind, root} = folder})
+      when kind in [:project, :folder, :scratch] and is_binary(root) and root != "",
+      do: folder
+
+  def snapshot_working_folder(%{working_folder: {:unavailable, _reason} = unavailable}),
+    do: unavailable
+
+  def snapshot_working_folder(_snapshot), do: nil
+
   @spec in_project(t(), String.t() | nil) :: t()
   def in_project(%__MODULE__{project_root: root} = conversation, root), do: conversation
 

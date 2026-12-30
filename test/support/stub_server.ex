@@ -179,7 +179,7 @@ defmodule Minga.Test.StubServer do
       active_tool_name: Map.get(state, :active_tool_name),
       connection: Map.get(state, :connection)
     }
-    |> Map.merge(Map.take(state, [:checklist, :pending_question, :stop_target]))
+    |> Map.merge(Map.take(state, [:checklist, :pending_question, :stop_target, :working_folder]))
   end
 
   @spec do_toggle_pin(map(), pos_integer()) :: map()
