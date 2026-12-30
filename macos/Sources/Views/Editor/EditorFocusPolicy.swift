@@ -42,6 +42,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private weak var editTimelinePanel: (any NativePanelFocusResponder)?
     private weak var agentChatPanel: (any NativePanelFocusResponder)?
     private weak var agentWorkingFolderPanel: (any NativePanelFocusResponder)?
+    private weak var subagentPeekPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
     private var applyingOwner = false
 
@@ -158,6 +159,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .editTimeline: editTimelinePanel = responder
         case .agentChat: agentChatPanel = responder
         case .agentWorkingFolder: agentWorkingFolderPanel = responder
+        case .subagentPeek: subagentPeekPanel = responder
         }
     }
 
@@ -175,6 +177,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .agentWorkingFolder:
             guard agentWorkingFolderPanel === responder else { return }
             agentWorkingFolderPanel = nil
+        case .subagentPeek:
+            guard subagentPeekPanel === responder else { return }
+            subagentPeekPanel = nil
         }
         if activeNativePanel == kind {
             activeNativePanel = nil
@@ -208,6 +213,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         if let workingFolder = agentWorkingFolderPanel, (workingFolder as? NSView)?.window === window, workingFolder.hasFocusableControls {
             stops.append(.agentWorkingFolder)
+        }
+        if let peek = subagentPeekPanel, (peek as? NSView)?.window === window, peek.hasFocusableControls {
+            stops.append(.subagentPeek)
         }
         guard stops.count > 1 else { return false }
 
@@ -254,6 +262,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .editTimeline: return editTimelinePanel
         case .agentChat: return agentChatPanel
         case .agentWorkingFolder: return agentWorkingFolderPanel
+        case .subagentPeek: return subagentPeekPanel
         }
     }
 

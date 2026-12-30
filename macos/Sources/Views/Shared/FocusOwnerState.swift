@@ -30,6 +30,7 @@ public enum NativePanelFocusKind: Equatable, Sendable {
     case editTimeline
     case agentChat
     case agentWorkingFolder
+    case subagentPeek
 }
 
 /// AppKit responder representing a mounted native sidebar or strip panel that handles its own keyboard traversal and activation.

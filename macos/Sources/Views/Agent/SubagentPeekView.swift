@@ -212,8 +212,10 @@ struct SubagentPeekView: View {
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     var resultScrollAttachment: AgentHelpScrollAttachment? = nil
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var focusPolicy
     @State private var draftScrollerStyle = NSScroller.preferredScrollerStyle
     @State private var assignmentExpanded = false
+    @State private var assignmentToggleFocused = false
 
     static let draftFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.emphasis.rawValue, weight: .regular)
     private static let draftLineHeight = ceil(NSLayoutManager().defaultLineHeight(for: draftFont))
@@ -392,13 +394,31 @@ struct SubagentPeekView: View {
                             .font(Typography.font(.small, weight: .medium))
                     }
                     .foregroundStyle(theme.roleColor(.focus))
+                    .padding(.horizontal, Spacing.xs)
+                    .padding(.vertical, Spacing.hairline)
+                    .background {
+                        if assignmentToggleFocused {
+                            RoundedRectangle(cornerRadius: Radius.sm)
+                                .strokeBorder(theme.roleColor(.focus), lineWidth: Spacing.pixel)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor()
+                .background {
+                    SubagentPeekTaskToggleKeyboardHost(
+                        enabled: hasLongAssignment,
+                        expanded: assignmentExpanded,
+                        focusPolicy: focusPolicy,
+                        onToggle: { assignmentExpanded.toggle() },
+                        onCollapse: { assignmentExpanded = false },
+                        onFocusChange: { assignmentToggleFocused = $0 }
+                    )
+                }
                 .accessibilityLabel("Full task assignment")
                 .accessibilityValue(assignmentExpanded ? "Expanded" : "Collapsed")
-                .help("Show or hide the full task assignment")
+                .help("Show or hide the full task assignment (F6 to focus)")
 
                 if assignmentExpanded {
                     ScrollView(.vertical) {
@@ -831,7 +851,7 @@ private struct SubagentPeekMarkdownBox: View {
                         .foregroundStyle(theme.agentMutedFg)
                 }
                 ScrollView(.horizontal) {
-                    markdownLines(block.lines, baseFontSize: Typography.Step.small.rawValue, monospaced: true, softenProse: false)
+                    markdownLines(block.lines, baseFontSize: Typography.Step.small.rawValue, monospaced: true, allowHorizontalScroll: false, softenProse: false)
                 }
                 .modernOverlayScrollbars()
             }
@@ -918,11 +938,134 @@ private struct SubagentPeekMarkdownBox: View {
         }
     }
 
-    private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool, softenProse: Bool) -> some View {
+    private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool, allowHorizontalScroll: Bool = true, softenProse: Bool) -> some View {
         VStack(alignment: .leading, spacing: monospaced ? Spacing.hairline : ConversationMetrics.proseLineSpacing) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, softenProse: softenProse)
+                AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll, softenProse: softenProse)
             }
         }
+    }
+}
+
+private struct SubagentPeekTaskToggleKeyboardHost: NSViewRepresentable {
+    let enabled: Bool
+    let expanded: Bool
+    let focusPolicy: (any EditorFocusControlling)?
+    let onToggle: @MainActor () -> Void
+    let onCollapse: @MainActor () -> Void
+    let onFocusChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> SubagentPeekTaskToggleKeyboardResponder {
+        let view = SubagentPeekTaskToggleKeyboardResponder()
+        view.configure(
+            enabled: enabled,
+            expanded: expanded,
+            focusPolicy: focusPolicy,
+            onToggle: onToggle,
+            onCollapse: onCollapse,
+            onFocusChange: onFocusChange
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: SubagentPeekTaskToggleKeyboardResponder, context: Context) {
+        nsView.configure(
+            enabled: enabled,
+            expanded: expanded,
+            focusPolicy: focusPolicy,
+            onToggle: onToggle,
+            onCollapse: onCollapse,
+            onFocusChange: onFocusChange
+        )
+    }
+
+    static func dismantleNSView(_ nsView: SubagentPeekTaskToggleKeyboardResponder, coordinator: ()) {
+        nsView.unregisterFromPolicy()
+    }
+}
+
+@MainActor
+package final class SubagentPeekTaskToggleKeyboardResponder: NSView, NativePanelFocusResponder {
+    private var enabled = false
+    private var expanded = false
+    private weak var focusPolicy: (any EditorFocusControlling)?
+    private var onToggle: (@MainActor () -> Void)?
+    private var onCollapse: (@MainActor () -> Void)?
+    private var onFocusChange: (@MainActor (Bool) -> Void)?
+
+    override package var acceptsFirstResponder: Bool { enabled }
+
+    package var hasFocusableControls: Bool { enabled }
+
+    func configure(
+        enabled: Bool,
+        expanded: Bool,
+        focusPolicy: (any EditorFocusControlling)?,
+        onToggle: @escaping @MainActor () -> Void,
+        onCollapse: @escaping @MainActor () -> Void,
+        onFocusChange: @escaping @MainActor (Bool) -> Void
+    ) {
+        if self.focusPolicy !== focusPolicy {
+            self.focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+        }
+        self.enabled = enabled
+        self.expanded = expanded
+        self.focusPolicy = focusPolicy
+        self.onToggle = onToggle
+        self.onCollapse = onCollapse
+        self.onFocusChange = onFocusChange
+        if enabled {
+            focusPolicy?.registerNativePanel(self, kind: .subagentPeek)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+            onFocusChange(false)
+        }
+    }
+
+    func unregisterFromPolicy() {
+        focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+        onFocusChange?(false)
+    }
+
+    package func enterPanelFocus(fromEnd: Bool) {
+        onFocusChange?(true)
+    }
+
+    package func exitPanelFocus() {
+        onFocusChange?(false)
+    }
+
+    override package func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, enabled {
+            focusPolicy?.registerNativePanel(self, kind: .subagentPeek)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .subagentPeek)
+            onFocusChange?(false)
+        }
+    }
+
+    override package func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if event.keyCode == 97, mods.intersection([.command, .control, .option]).isEmpty {
+            _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
+            return
+        }
+        if event.keyCode == 53, mods.isEmpty {
+            if expanded {
+                onCollapse?()
+            } else {
+                focusPolicy?.returnFocusFromNativePanel()
+            }
+            return
+        }
+        if enabled,
+           [36, 76, 49].contains(event.keyCode),
+           mods.intersection([.shift, .command, .control, .option]).isEmpty {
+            onToggle?()
+            return
+        }
+        super.keyDown(with: event)
     }
 }

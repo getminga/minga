@@ -124,4 +124,106 @@ struct SubagentPeekViewTests {
         #expect(legacyHeight - legacyScroller >= paddedLine)
         #expect(legacyHeight - overlayHeight == legacyScroller)
     }
+
+    @Test("Full task toggle keyboard responder cycles F6, toggles on Return/Space, collapses on Escape, and exits")
+    @MainActor func fullTaskKeyboardResponder() throws {
+        final class FakeFocusPolicy: EditorFocusControlling, @unchecked Sendable {
+            let focusOwnerState = FocusOwnerState()
+            var registeredKind: NativePanelFocusKind?
+            var cycledReverse: Bool?
+            var returnedCount = 0
+
+            func register(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {}
+            func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {}
+            func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {}
+            func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool) {}
+            func nativeLocalTextFieldDidAttach(_ responder: NSResponder) {}
+            func unregisterLocalTextField(_ responder: NSResponder) {}
+            func nativeTextEditingDidEnd() {}
+            func registerModalKeyHandler(_ id: UUID, accessibilityTarget: AnyObject?, handler: @escaping @MainActor (NSEvent) -> Bool) {}
+            func unregisterModalKeyHandler(_ id: UUID) {}
+            func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool { false }
+            func registerNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {
+                registeredKind = kind
+            }
+            func unregisterNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {
+                if registeredKind == kind { registeredKind = nil }
+            }
+            func cycleNativePanelFocus(reverse: Bool) -> Bool {
+                cycledReverse = reverse
+                return true
+            }
+            func returnFocusFromNativePanel() {
+                returnedCount += 1
+            }
+        }
+
+        let policy = FakeFocusPolicy()
+        let responder = SubagentPeekTaskToggleKeyboardResponder()
+        var toggled = 0
+        var collapsed = 0
+        var focused = false
+
+        responder.configure(
+            enabled: true,
+            expanded: false,
+            focusPolicy: policy,
+            onToggle: { toggled += 1 },
+            onCollapse: { collapsed += 1 },
+            onFocusChange: { focused = $0 }
+        )
+        #expect(policy.registeredKind == .subagentPeek)
+        #expect(responder.acceptsFirstResponder)
+
+        responder.enterPanelFocus(fromEnd: false)
+        #expect(focused)
+
+        func key(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode
+            ))
+        }
+
+        // Return toggles, Space toggles.
+        responder.keyDown(with: try key(36))
+        responder.keyDown(with: try key(49))
+        #expect(toggled == 2)
+
+        // Escape when expanded collapses first without exiting panel focus.
+        responder.configure(
+            enabled: true,
+            expanded: true,
+            focusPolicy: policy,
+            onToggle: { toggled += 1 },
+            onCollapse: { collapsed += 1 },
+            onFocusChange: { focused = $0 }
+        )
+        responder.keyDown(with: try key(53))
+        #expect(collapsed == 1)
+        #expect(policy.returnedCount == 0)
+
+        // Escape when collapsed returns focus.
+        responder.configure(
+            enabled: true,
+            expanded: false,
+            focusPolicy: policy,
+            onToggle: { toggled += 1 },
+            onCollapse: { collapsed += 1 },
+            onFocusChange: { focused = $0 }
+        )
+        responder.keyDown(with: try key(53))
+        #expect(policy.returnedCount == 1)
+
+        // F6 and Shift+F6 cycle native panels.
+        responder.keyDown(with: try key(97))
+        #expect(policy.cycledReverse == false)
+        responder.keyDown(with: try key(97, modifiers: [.shift]))
+        #expect(policy.cycledReverse == true)
+
+        responder.unregisterFromPolicy()
+        #expect(policy.registeredKind == nil)
+        #expect(!focused)
+    }
 }

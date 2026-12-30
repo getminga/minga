@@ -1288,8 +1288,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
          result: result
        })
        when is_binary(result) do
-    trimmed = String.trim(result)
-    trimmed != "" and trimmed != "No matches found."
+    matches = strip_partial_grep_prefix(result) |> String.trim()
+    matches != "" and matches != "No matches found."
   end
 
   defp partial_grep_with_matches?(%ToolCall{
@@ -1300,6 +1300,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   defp partial_grep_with_matches?(_tc), do: false
+
+  @spec strip_partial_grep_prefix(String.t()) :: String.t()
+  defp strip_partial_grep_prefix(@partial_grep_prefix <> matches), do: matches
+  defp strip_partial_grep_prefix(result), do: result
 
   @spec partial_grep_result(String.t()) :: String.t()
   defp partial_grep_result(@partial_grep_prefix <> matches),

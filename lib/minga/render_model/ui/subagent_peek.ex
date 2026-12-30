@@ -62,14 +62,16 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
             peek_rect: nil,
             transcript: nil
 
-  @assignment_heading ~r/^[ \t]*(?<hashes>[#]{1,6})[ \t]+(?:task|objective|goal)(?:[ \t]*:[ \t]*|[ \t]*(?=\r?$))/im
+  @assignment_heading ~r/^[ \t]*([#]{1,6})[ \t]+(?:task|objective|goal)(?:[ \t]*:[ \t]*|[ \t]*$)/i
+  @any_heading ~r/^[ \t]*([#]{1,6})[ \t]+\S/
+  @fence_open ~r/^[ \t]*(`{3,}|~{3,})/
 
   @doc "The first useful assignment line, without role setup or shared context."
   @spec task_summary(String.t()) :: String.t()
   def task_summary(brief) when is_binary(brief) do
     assignment =
       case split_assignment_section(brief) do
-        {_before, task, _after} -> task
+        {_before, _heading_line, task, _after} -> task
         nil -> brief
       end
 
@@ -85,7 +87,7 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
   @spec extract_assignment(String.t()) :: String.t()
   def extract_assignment(brief) when is_binary(brief) do
     case split_assignment_section(brief) do
-      {_before, body, _after} ->
+      {_before, _heading_line, body, _after} ->
         trimmed = String.trim(body)
         if trimmed == "", do: String.trim(brief), else: trimmed
 
@@ -94,64 +96,120 @@ defmodule Minga.RenderModel.UI.SubagentPeek do
     end
   end
 
-  @doc "Reorders a brief so its Task/Objective/Goal section appears before role setup or shared context while preserving all content."
+  @doc "Reorders a brief so its Task/Objective/Goal section appears before role setup or shared context while preserving all content and the original heading."
   @spec order_brief_assignment_first(String.t()) :: String.t()
   def order_brief_assignment_first(brief) when is_binary(brief) do
     case split_assignment_section(brief) do
-      {before_text, task_body, after_text} ->
-        before_trimmed = String.trim(before_text)
-        task_trimmed = String.trim(task_body)
-        after_trimmed = String.trim(after_text)
-
-        if before_trimmed == "" do
-          String.trim(brief)
-        else
-          sections =
-            [
-              if(task_trimmed != "", do: "## Task\n\n" <> task_trimmed),
-              before_trimmed,
-              if(after_trimmed != "", do: after_trimmed)
-            ]
-            |> Enum.reject(&is_nil/1)
-
-          Enum.join(sections, "\n\n")
-        end
+      {before_text, heading_line, task_body, after_text} ->
+        reorder_brief_sections(brief, before_text, heading_line, task_body, after_text)
 
       nil ->
         String.trim(brief)
     end
   end
 
-  @spec split_assignment_section(String.t()) :: {String.t(), String.t(), String.t()} | nil
-  defp split_assignment_section(brief) do
-    case Regex.run(@assignment_heading, brief, return: :index, capture: :all_names) do
-      [{hashes_start, hashes_len}] ->
-        [{match_start, match_len} | _] = Regex.run(@assignment_heading, brief, return: :index)
-        before_text = binary_part(brief, 0, match_start)
-        rest_start = match_start + match_len
-        rest = binary_part(brief, rest_start, byte_size(brief) - rest_start)
+  @spec reorder_brief_sections(String.t(), String.t(), String.t(), String.t(), String.t()) ::
+          String.t()
+  defp reorder_brief_sections(brief, before_text, heading_line, task_body, after_text) do
+    before_trimmed = String.trim(before_text)
 
-        {task_body, after_text} = split_until_next_heading(rest, hashes_len)
-        _ = hashes_start
-        {before_text, task_body, after_text}
+    if before_trimmed == "" do
+      String.trim(brief)
+    else
+      task_trimmed = String.trim(task_body)
+      after_trimmed = String.trim(after_text)
+      heading_trimmed = String.trim_trailing(heading_line)
 
-      _no_heading ->
-        nil
+      task_section =
+        if task_trimmed == "",
+          do: heading_trimmed,
+          else: heading_trimmed <> "\n\n" <> task_trimmed
+
+      [task_section, before_trimmed, if(after_trimmed != "", do: after_trimmed)]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n\n")
     end
   end
 
-  @spec split_until_next_heading(String.t(), pos_integer()) :: {String.t(), String.t()}
-  defp split_until_next_heading(text, level) do
-    pattern = ~r/^[ \t]*[#]{1,#{level}}[ \t]+\S/m
+  @spec split_assignment_section(String.t()) ::
+          {String.t(), String.t(), String.t(), String.t()} | nil
+  defp split_assignment_section(brief) do
+    lines = String.split(brief, ~r/\r\n|\n|\r/)
 
-    case Regex.run(pattern, text, return: :index) do
-      [{next_start, _len}] ->
-        {binary_part(text, 0, next_start),
-         binary_part(text, next_start, byte_size(text) - next_start)}
+    case find_assignment_heading(lines, nil, []) do
+      nil ->
+        nil
 
-      _none ->
-        {text, ""}
+      {before_lines, heading_line, level, rest_lines} ->
+        {task_lines, after_lines} = take_until_next_heading(rest_lines, level, nil, [])
+
+        {Enum.join(before_lines, "\n"), heading_line, Enum.join(task_lines, "\n"),
+         Enum.join(after_lines, "\n")}
     end
+  end
+
+  @spec find_assignment_heading([String.t()], {String.t(), pos_integer()} | nil, [String.t()]) ::
+          {[String.t()], String.t(), pos_integer(), [String.t()]} | nil
+  defp find_assignment_heading([], _fence, _before), do: nil
+
+  defp find_assignment_heading([line | rest], fence, before) do
+    case next_fence(line, fence) do
+      {:changed, new_fence} ->
+        find_assignment_heading(rest, new_fence, [line | before])
+
+      :unchanged when fence != nil ->
+        find_assignment_heading(rest, fence, [line | before])
+
+      :unchanged ->
+        case Regex.run(@assignment_heading, line) do
+          [_whole, hashes] ->
+            {Enum.reverse(before), line, byte_size(hashes), rest}
+
+          nil ->
+            find_assignment_heading(rest, nil, [line | before])
+        end
+    end
+  end
+
+  @spec take_until_next_heading(
+          [String.t()],
+          pos_integer(),
+          {String.t(), pos_integer()} | nil,
+          [String.t()]
+        ) :: {[String.t()], [String.t()]}
+  defp take_until_next_heading([], _level, _fence, acc), do: {Enum.reverse(acc), []}
+
+  defp take_until_next_heading([line | rest] = remaining, level, fence, acc) do
+    case next_fence(line, fence) do
+      {:changed, new_fence} ->
+        take_until_next_heading(rest, level, new_fence, [line | acc])
+
+      :unchanged when fence != nil ->
+        take_until_next_heading(rest, level, fence, [line | acc])
+
+      :unchanged ->
+        case Regex.run(@any_heading, line) do
+          [_whole, hashes] when byte_size(hashes) <= level ->
+            {Enum.reverse(acc), remaining}
+
+          _not_boundary ->
+            take_until_next_heading(rest, level, nil, [line | acc])
+        end
+    end
+  end
+
+  @spec next_fence(String.t(), {String.t(), pos_integer()} | nil) ::
+          :unchanged | {:changed, {String.t(), pos_integer()} | nil}
+  defp next_fence(line, nil) do
+    case Regex.run(@fence_open, line) do
+      [_whole, marker] -> {:changed, {String.first(marker), byte_size(marker)}}
+      nil -> :unchanged
+    end
+  end
+
+  defp next_fence(line, {char, min_len}) do
+    pattern = ~r/^[ \t]*#{Regex.escape(char)}{#{min_len},}[ \t]*$/
+    if Regex.match?(pattern, line), do: {:changed, nil}, else: :unchanged
   end
 
   @spec summary_sentence(String.t()) :: String.t() | nil

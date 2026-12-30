@@ -868,15 +868,15 @@ defmodule MingaEditor.Agent.Tasks.Entry do
            provider_thinking_level: level
          } = snapshot
        )
-       when is_binary(provider_id) and provider_id != "native" and is_binary(display_name) and
-              display_name != "" do
-    model = model_label || model_name || display_name
-
-    options =
-      MingaAgent.Session.ConnectionSnapshot.provider_thinking_options(snapshot)
-
+       when is_binary(provider_id) and provider_id != "native" do
+    model = model_label || model_name || non_empty_string(display_name)
+    options = MingaAgent.Session.ConnectionSnapshot.provider_thinking_options(snapshot)
     {model, level, options}
   end
 
   defp connection_model_facts(%MingaAgent.Session.ConnectionSnapshot{}), do: {nil, nil, nil}
+
+  @spec non_empty_string(String.t() | nil) :: String.t() | nil
+  defp non_empty_string(value) when is_binary(value) and value != "", do: value
+  defp non_empty_string(_value), do: nil
 end

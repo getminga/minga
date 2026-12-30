@@ -213,6 +213,58 @@ defmodule Minga.Frontend.Adapter.GUI.SubagentPeekEncoderTest do
     assert ordered =~ "## Constraints"
   end
 
+  test "SubagentPeek ignores headings inside fenced code blocks and preserves empty assignment headings" do
+    fenced = """
+    ## Setup
+
+    ```markdown
+    ## Task
+
+    Fake task inside a fence.
+    ```
+
+    ### Objective
+
+    Real assignment text.
+
+    ```sh
+    # Not a heading boundary
+    echo ok
+    ```
+
+    More real assignment text.
+
+    ### After
+
+    Trailing notes.
+    """
+
+    assert SubagentPeek.extract_assignment(fenced) ==
+             "Real assignment text.\n\n```sh\n# Not a heading boundary\necho ok\n```\n\nMore real assignment text."
+
+    ordered = SubagentPeek.order_brief_assignment_first(fenced)
+    assert String.starts_with?(ordered, "### Objective\n\nReal assignment text.")
+    assert ordered =~ "# Not a heading boundary"
+    assert ordered =~ "Fake task inside a fence."
+    assert ordered =~ "### After"
+
+    empty_heading = """
+    ## Context
+
+    Shared context before empty heading.
+
+    ## Goal
+
+    ## Notes
+
+    Follow-up notes.
+    """
+
+    reordered_empty = SubagentPeek.order_brief_assignment_first(empty_heading)
+    assert String.starts_with?(reordered_empty, "## Goal\n\n## Context")
+    assert reordered_empty =~ "## Notes"
+  end
+
   defp model(token, messages) do
     %SubagentPeek{pane: %{token: token}, transcript: {9, messages, false}}
   end

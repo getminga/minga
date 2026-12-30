@@ -201,9 +201,11 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
        when not is_binary(model) or model == "" or model == "unknown",
        do: {"", :unavailable}
 
+  # v155 requires non-empty model values to use :inherited or :explicit.
+  # When the parent model is nil it cannot be the source, so only a non-nil match marks :inherited.
   defp model_provenance(%Subagent{model: model}, %Entry{} = parent) do
     parent_model = parent.connection_model || parent.model
-    source = if model == parent_model, do: :inherited, else: :explicit
+    source = if is_binary(parent_model) and model == parent_model, do: :inherited, else: :explicit
     {model, source}
   end
 
@@ -217,7 +219,12 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
 
   defp thinking_provenance(%Subagent{thinking_level: level}, %Entry{} = parent) do
     label = ThinkingLevelSource.display_name(level)
-    source = if level == parent.thinking_level, do: :inherited, else: :explicit
+
+    source =
+      if is_binary(parent.thinking_level) and level == parent.thinking_level,
+        do: :inherited,
+        else: :explicit
+
     {label, source}
   end
 

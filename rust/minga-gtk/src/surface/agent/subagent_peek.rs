@@ -206,7 +206,7 @@ pub struct SubagentPeekSurface {
     last_pane: RefCell<Option<SubagentPeekPane>>,
     last_details: RefCell<Option<GuiSubagentPeekDetails>>,
     last_token: RefCell<Vec<u8>>,
-    assignment_open: RefCell<bool>,
+    assignment_open: Rc<RefCell<bool>>,
     draft_state: Rc<RefCell<DraftState>>,
 }
 
@@ -470,7 +470,7 @@ impl SubagentPeekSurface {
             last_pane: RefCell::new(None),
             last_details: RefCell::new(None),
             last_token: RefCell::new(Vec::new()),
-            assignment_open: RefCell::new(false),
+            assignment_open: Rc::new(RefCell::new(false)),
             draft_state,
         };
         surface.connect_so_far();
@@ -728,7 +728,7 @@ impl SubagentPeekSurface {
                 .css_classes(["minga-text-body", "minga-subagent-secondary"])
                 .build();
             let full_ref = full_lbl.clone();
-            let state_ref = self.assignment_open.clone();
+            let state_ref = Rc::clone(&self.assignment_open);
             let toggle_ref = toggle.clone();
             toggle.connect_toggled(move |btn| {
                 let open = btn.is_active();

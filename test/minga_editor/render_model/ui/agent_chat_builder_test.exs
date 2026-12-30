@@ -2408,6 +2408,29 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     refute view.result =~ "Search capture incomplete (capture_byte_limit)"
   end
 
+  test "zero-match incomplete grep with Output stays failed instead of partial results" do
+    session = fake_session_pid()
+    {:ok, range} = Range.new(:requested, :items, 0, 0, :unknown)
+    raw = "Search capture incomplete (capture_byte_limit). Retained prefix:\n"
+    {:ok, output} = Output.new(raw, {:incomplete, :capture_byte_limit}, range)
+
+    tc = %{
+      ToolCall.new("grep-4", "grep", %{"pattern" => "absent", "path" => "."})
+      | status: :error,
+        is_error: true,
+        collapsed: false,
+        result: raw,
+        output: output
+    }
+
+    panel = synced_panel([{:tool_call, tc}], styled_messages: [nil])
+    model = context(session, panel) |> AgentChatBuilder.build()
+    assert {1, {:tool_call, %ToolCallView{} = view}} = List.first(model.resident_messages)
+    assert view.step =~ "Could not search"
+    assert view.state == :failed
+    assert view.is_error
+  end
+
   test "genuine grep errors stay distinct and failed" do
     session = fake_session_pid()
 
