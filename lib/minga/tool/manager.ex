@@ -116,11 +116,20 @@ defmodule Minga.Tool.Manager do
   defmodule State do
     @moduledoc false
 
-    @enforce_keys [:table, :tools_dir, :events, :update_supervisor, :update_timeout, :epoch]
+    @enforce_keys [
+      :table,
+      :tools_dir,
+      :events,
+      :installer,
+      :update_supervisor,
+      :update_timeout,
+      :epoch
+    ]
     defstruct [
       :table,
       :tools_dir,
       :events,
+      :installer,
       :update_supervisor,
       :update_timeout,
       :output_owner,
@@ -143,6 +152,7 @@ defmodule Minga.Tool.Manager do
             table: Minga.Tool.Manager.table(),
             tools_dir: String.t(),
             events: Minga.Events.registry(),
+            installer: Installer.backend() | nil,
             update_supervisor: pid(),
             update_timeout: pos_integer(),
             output_owner: reference(),
@@ -328,6 +338,7 @@ defmodule Minga.Tool.Manager do
   - `:table`: ETS table name, defaults to `#{inspect(@table)}`
   - `:tools_dir`: tools directory, defaults to `tools_dir/0`
   - `:events_registry`: event bus registry, defaults to `Minga.Events.default_registry/0`
+  - `:installer`: trusted `{module, context}` backend for all recipe methods in this instance; defaults to selecting by recipe method
   - `:update_check_timeout`: per-tool update lookup timeout in milliseconds
   """
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -361,6 +372,7 @@ defmodule Minga.Tool.Manager do
       table: table,
       tools_dir: dir,
       events: events,
+      installer: Keyword.get(opts, :installer),
       update_supervisor: update_supervisor,
       update_timeout: Keyword.get(opts, :update_check_timeout, @default_update_check_timeout),
       output_owner: make_ref(),
@@ -741,11 +753,11 @@ defmodule Minga.Tool.Manager do
 
   @spec start_update_task(State.t(), Recipe.t(), Installation.t()) :: State.t()
   defp start_update_task(state, recipe, installation) do
-    installer = Installer.for_method(recipe.method)
+    {installer, context} = installer_for(recipe.method, state)
 
     task =
       Task.Supervisor.async_nolink(state.update_supervisor, fn ->
-        installer.latest_version(recipe)
+        installer.latest_version(recipe, context)
       end)
 
     timer = Process.send_after(self(), {:update_check_timeout, task.ref}, state.update_timeout)
@@ -956,12 +968,16 @@ defmodule Minga.Tool.Manager do
     end
   end
 
+  @spec installer_for(atom(), State.t()) :: Installer.backend()
+  defp installer_for(method, %State{installer: nil}), do: Installer.for_method(method)
+  defp installer_for(_method, %State{installer: installer}), do: installer
+
   @spec start_install_task(Recipe.t(), State.t()) :: State.t()
   defp start_install_task(recipe, state) do
     name = recipe.name
     dest_dir = Path.join(state.tools_dir, Atom.to_string(name))
     bin = Path.join(state.tools_dir, "bin")
-    installer = Installer.for_method(recipe.method)
+    {installer, context} = installer_for(recipe.method, state)
     manager_pid = self()
     attempt = next_output_attempt(state, name)
 
@@ -989,7 +1005,7 @@ defmodule Minga.Tool.Manager do
 
     task =
       Task.Supervisor.async_nolink(Minga.Eval.TaskSupervisor, fn ->
-        case installer.install(recipe, dest_dir, progress_fn) do
+        case installer.install(recipe, dest_dir, progress_fn, context) do
           {:ok, version} ->
             # Create symlinks into tools/bin/
             create_symlinks(recipe, dest_dir, bin)
@@ -1090,8 +1106,8 @@ defmodule Minga.Tool.Manager do
       File.rm(link_path)
     end
 
-    installer = Installer.for_method(recipe.method)
-    installer.uninstall(recipe, dest_dir)
+    {installer, context} = installer_for(recipe.method, state)
+    installer.uninstall(recipe, dest_dir, context)
   end
 
   @spec record_installation(Recipe.t(), String.t(), State.t()) :: :ok

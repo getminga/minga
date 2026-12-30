@@ -16,14 +16,19 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     table = :"tool_sub_table_#{id}"
     name = :"tool_sub_manager_#{id}"
     tools_dir = Minga.Test.TempDir.create!()
-
-    Stub.reset()
-    on_exit(fn -> Stub.reset() end)
+    stub = Stub.new()
 
     start_supervised!({Events, name: events}, id: {:events, id})
 
     child_spec =
-      {Manager, [name: name, table: table, tools_dir: tools_dir, events_registry: events]}
+      {Manager,
+       [
+         name: name,
+         table: table,
+         tools_dir: tools_dir,
+         events_registry: events,
+         installer: {Stub, stub}
+       ]}
 
     sup =
       start_supervised!(%{
@@ -31,7 +36,7 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
         start: {Supervisor, :start_link, [[child_spec], [strategy: :one_for_one]]}
       })
 
-    %{events: events, table: table, name: name, tools_dir: tools_dir, sup: sup}
+    %{events: events, table: table, name: name, tools_dir: tools_dir, sup: sup, stub: stub}
   end
 
   defp write_receipt(tools_dir, tool_name, version) do
@@ -68,6 +73,7 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     table = :"tool_delayed_table_#{id}"
     name = :"tool_delayed_mgr_#{id}"
     tools_dir = Minga.Test.TempDir.create!()
+    stub = Stub.new()
     write_receipt(tools_dir, :pyright, "1.0.0")
     start_supervised!({Events, name: events}, id: {:delayed_events, id})
 
@@ -77,7 +83,14 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     on_exit(fn -> RemoteAPI.unsubscribe_tool_manager(sub) end)
 
     start_supervised!(
-      {Manager, [name: name, table: table, tools_dir: tools_dir, events_registry: events]},
+      {Manager,
+       [
+         name: name,
+         table: table,
+         tools_dir: tools_dir,
+         events_registry: events,
+         installer: {Stub, stub}
+       ]},
       id: {:delayed_mgr, id}
     )
 
@@ -159,12 +172,14 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
   end
 
   test "streams first install failure transitions (:installing then :failed with reason)", ctx do
-    Stub.set_install_result({:error, "simulated failure"})
+    Stub.set_install_result(ctx.stub, {:error, "simulated failure"})
+    gate_ref = Stub.block_next_install(ctx.stub)
 
     assert {:ok, %{ref: ref} = sub, {epoch, 1, []}} = subscribe(ctx)
     on_exit(fn -> RemoteAPI.unsubscribe_tool_manager(sub) end)
 
     assert :ok = Manager.install(:gopls, ctx.name)
+    assert_receive {:install_blocked, ^gate_ref, installer_pid, :gopls}
 
     assert_receive {:remote_tool_manager_delta, ^ref,
                     {^epoch, rev_installing,
@@ -179,6 +194,7 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
 
     assert rev_installing > 1
     assert :ok = RemoteAPI.ack_tool_manager(sub, epoch, rev_installing)
+    Stub.release_install(installer_pid, gate_ref)
 
     assert_receive {:remote_tool_manager_delta, ^ref,
                     {^epoch, rev_failed,

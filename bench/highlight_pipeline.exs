@@ -619,7 +619,6 @@ defmodule Minga.Bench.HighlightPipeline.Editor do
   defp prepare_test_environment do
     Minga.Git.Stub.ensure_table()
     Minga.Test.ProjectSearchStub.ensure_table()
-    Minga.Tool.Installer.Stub.ensure_table()
   end
 
   defp test_module do

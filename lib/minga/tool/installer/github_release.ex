@@ -32,9 +32,9 @@ defmodule Minga.Tool.Installer.GitHubRelease do
   @github_api "https://api.github.com"
 
   @impl true
-  @spec install(Recipe.t(), String.t(), Minga.Tool.Installer.progress_callback()) ::
+  @spec install(Recipe.t(), String.t(), Installer.progress_callback(), term()) ::
           {:ok, String.t()} | {:error, term()}
-  def install(%Recipe{package: repo} = recipe, dest_dir, progress) do
+  def install(%Recipe{package: repo} = recipe, dest_dir, progress, _context) do
     progress.(:downloading, "Fetching latest release from #{repo}...")
 
     with {:ok, release} <- fetch_latest_release(repo),
@@ -59,24 +59,19 @@ defmodule Minga.Tool.Installer.GitHubRelease do
   end
 
   @impl true
-  @spec uninstall(Recipe.t(), String.t()) :: :ok | {:error, term()}
-  def uninstall(_recipe, dest_dir) do
-    case File.rm_rf(dest_dir) do
-      {:ok, _} -> :ok
-      {:error, reason, _} -> {:error, reason}
-    end
-  end
+  @spec uninstall(Recipe.t(), String.t(), term()) :: :ok | {:error, term()}
+  def uninstall(_recipe, dest_dir, _context), do: Installer.remove_installation(dest_dir)
 
   @impl true
-  @spec installed_version(Recipe.t(), String.t()) :: {:ok, String.t()} | nil
-  def installed_version(_recipe, _dest_dir) do
+  @spec installed_version(Recipe.t(), String.t(), term()) :: {:ok, String.t()} | nil
+  def installed_version(_recipe, _dest_dir, _context) do
     # Version is tracked by the receipt.json, not detectable from binaries
     nil
   end
 
   @impl true
-  @spec latest_version(Recipe.t()) :: {:ok, String.t()} | {:error, term()}
-  def latest_version(%Recipe{package: repo}) do
+  @spec latest_version(Recipe.t(), term()) :: {:ok, String.t()} | {:error, term()}
+  def latest_version(%Recipe{package: repo}, _context) do
     case fetch_latest_release(repo) do
       {:ok, release} -> extract_version(release)
       error -> error

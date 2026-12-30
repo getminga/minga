@@ -223,7 +223,6 @@ defmodule Minga.Bench.OpenFilePipeline.Editor do
   def run(fixtures, parser, options) do
     Minga.Git.Stub.ensure_table()
     Minga.Test.ProjectSearchStub.ensure_table()
-    Minga.Tool.Installer.Stub.ensure_table()
     {:ok, collector} = Agent.start_link(fn -> [] end)
 
     scenarios =

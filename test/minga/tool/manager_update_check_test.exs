@@ -2,7 +2,8 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
   @moduledoc """
   Lifecycle tests for Tool Manager update checks.
 
-  Each test starts a private Manager with its own ETS table, tools directory, and event registry, and uses recipes with unique names whose lookups are scripted per recipe. Lookups block on explicit gates, so no assertion depends on wall-clock timing.
+  Each test starts a private Manager with its own ETS table, tools directory, event registry, and
+  installer fixture. Lookups block on explicit gates, so no assertion depends on wall-clock timing.
   """
   use ExUnit.Case, async: true
 
@@ -36,6 +37,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       events: events,
       source: source,
       tools_dir: tmp_dir,
+      stub: Stub.new(),
       server: :"tool_manager_#{unique}",
       table: :"tool_manager_table_#{unique}"
     }
@@ -118,7 +120,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       assert %{errors: [{^a, reason}], updates: []} = await_complete(1)
       assert reason =~ "simulated crash"
 
-      Stub.script_latest_version(a, {:ok, "2.0.0"})
+      Stub.script_latest_version(ctx.stub, a, {:ok, "2.0.0"})
       :ok = Manager.check_updates(ctx.server)
       assert %{errors: [], updates: [{^a, "1.0.0", "2.0.0"}]} = await_complete(2)
     end
@@ -153,7 +155,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
 
       refute Manager.update_check_active?(ctx.server)
 
-      Stub.script_latest_version(a, {:ok, "2.0.0"})
+      Stub.script_latest_version(ctx.stub, a, {:ok, "2.0.0"})
       :ok = Manager.check_updates(ctx.server)
       assert %{updates: [{^a, "1.0.0", "2.0.0"}]} = await_complete(2)
       refute_received {:minga_event, :tool_update_check_complete, %{generation: 1}}
@@ -198,7 +200,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       assert_receive {:minga_event, :tool_update_check_cancelled,
                       %{generation: 1, reason: :requester_down}}
 
-      Stub.script_latest_version(a, {:ok, "2.0.0"})
+      Stub.script_latest_version(ctx.stub, a, {:ok, "2.0.0"})
       :ok = Manager.check_updates(ctx.server)
       assert %{updates: [{^a, "1.0.0", "2.0.0"}]} = await_complete(2)
     end
@@ -219,7 +221,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       refute Manager.update_check_active?(ctx.server)
       assert Manager.cached_updates(ctx.table) == []
 
-      for name <- names, do: Stub.script_latest_version(name, {:ok, "2.0.0"})
+      for name <- names, do: Stub.script_latest_version(ctx.stub, name, {:ok, "2.0.0"})
       :ok = Manager.check_updates(ctx.server)
       assert %{updates: updates, errors: []} = await_complete(1)
       assert updates == Enum.sort(for name <- names, do: {name, "1.0.0", "2.0.0"})
@@ -304,8 +306,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       for {suffix, version, script} <- tools do
         name = register_recipe(ctx, suffix)
         write_receipt(ctx, name, version)
-        Stub.script_latest_version(name, script_for(script))
-        on_exit(fn -> Stub.clear_latest_version_script(name) end)
+        Stub.script_latest_version(ctx.stub, name, script_for(script))
         name
       end
 
@@ -317,6 +318,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
            table: ctx.table,
            tools_dir: ctx.tools_dir,
            events_registry: ctx.events,
+           installer: {Stub, ctx.stub},
            update_check_timeout: 60_000
          ],
          opts

@@ -14,9 +14,9 @@ defmodule Minga.Tool.Installer.Cargo do
   alias Minga.Tool.Recipe
 
   @impl true
-  @spec install(Recipe.t(), String.t(), Minga.Tool.Installer.progress_callback()) ::
+  @spec install(Recipe.t(), String.t(), Installer.progress_callback(), term()) ::
           {:ok, String.t()} | {:error, term()}
-  def install(%Recipe{package: package} = _recipe, dest_dir, progress) do
+  def install(%Recipe{package: package} = _recipe, dest_dir, progress, _context) do
     progress.(:installing, "Installing #{package} via cargo...")
     File.mkdir_p!(dest_dir)
 
@@ -33,24 +33,19 @@ defmodule Minga.Tool.Installer.Cargo do
   end
 
   @impl true
-  @spec uninstall(Recipe.t(), String.t()) :: :ok | {:error, term()}
-  def uninstall(_recipe, dest_dir) do
-    case File.rm_rf(dest_dir) do
-      {:ok, _} -> :ok
-      {:error, reason, _} -> {:error, reason}
-    end
-  end
+  @spec uninstall(Recipe.t(), String.t(), term()) :: :ok | {:error, term()}
+  def uninstall(_recipe, dest_dir, _context), do: Installer.remove_installation(dest_dir)
 
   @impl true
-  @spec installed_version(Recipe.t(), String.t()) :: {:ok, String.t()} | nil
-  def installed_version(%Recipe{provides: [cmd | _]}, dest_dir) do
+  @spec installed_version(Recipe.t(), String.t(), term()) :: {:ok, String.t()} | nil
+  def installed_version(%Recipe{provides: [cmd | _]}, dest_dir, _context) do
     bin_path = Path.join([dest_dir, "bin", cmd])
     extract_binary_version(bin_path)
   end
 
   @impl true
-  @spec latest_version(Recipe.t()) :: {:ok, String.t()} | {:error, term()}
-  def latest_version(%Recipe{package: package}) do
+  @spec latest_version(Recipe.t(), term()) :: {:ok, String.t()} | {:error, term()}
+  def latest_version(%Recipe{package: package}, _context) do
     url = "https://crates.io/api/v1/crates/#{package}"
 
     args = ["-fsSL", "-H", "User-Agent: minga-tool-manager" | Installer.curl_timeout_args()]
