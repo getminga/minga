@@ -1451,8 +1451,11 @@ Markdown block payloads are BEAM-authored semantic structure. Frontends must ren
 - `0x05 rule`: no payload
 - `0x06 spacer`: `height(1)`
 - `0x07 code_block`: `language_len(2) + language + label_len(2) + label + target_path_len(2) + target_path + capability_flags(1) + line_count(2) + styled_lines`
+- `0x08 table`: `column_count(1) + alignments(column_count * 1) + header_cells(column_count * table_cell) + row_count(2) + rows(row_count * [column_count * table_cell])`
 
 For code blocks, block flag `0x01` means complete; absence means streaming or incomplete. Capability flags are `0x01=copy`, `0x02=open`, and `0x04=apply`; frontends should only expose actions they actually implement. `block_id` is stable for a message and block index so streaming updates preserve identity.
+
+For `0x08 table` (protocol 150, #6513), the block header is unchanged (`block_id(u32 BE) + kind(u8 = 0x08) + flags(u8 = 0)`), followed by `column_count(u8)` in `1..=64` (0 or `> 64` rejects with `ErrorKind::UnknownEnumValue`), `alignments(column_count * u8)` where `0=none`, `1=left`, `2=center`, `3=right` (`> 3` rejects with `ErrorKind::UnknownEnumValue`), `header_cells(column_count * table_cell)`, `row_count(u16 BE)` (`0` allowed for a header-only GFM table), and rectangular body `rows(row_count * [column_count * table_cell])`. Each `table_cell` is `run_count(u16 BE) + styled_runs` (reusing `styled_run`: `text(string16) + fg(u24 BE) + bg(u24 BE) + flags(u8) + [url(string16) if flags & 0x08 != 0]`) with no `line_count(u16)` wrapper around a cell. Total cells are capped at `1024` (`MAX_TABLE_CELLS = 1024`, `column_count * (1 + row_count) <= 1024`); exceeding the cap rejects on the wire with `ErrorKind::CountExceedsWindow` (checked overflow-safely as `row_count >= MAX_TABLE_CELLS || row_count + 1 > MAX_TABLE_CELLS / column_count`), raises `ArgumentError` in `AgentChatMessageCodec`, and falls back to readable paragraph lines with no padding in `MingaAgent.Markdown`.
 
 `auto_approved`: 0=not auto-approved, 1=session trust, 2=turn trust.
 

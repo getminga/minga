@@ -1176,6 +1176,8 @@ Version 132 (#6131, #6132) appends `generation(u32)` and `acknowledged_edit_seq(
 
 Version 131 (#6139) appends `font_selection_seq` (`u32`) to `gui_onboarding` (`0xBE`) and lets `surface_action_payload` (`0x8A`) on singleton surface `194` (`"set_font_family"`) carry the correlation sequence in `aux_id` (`0..0xFFFF_FFFF`, echoed back in `gui_onboarding.font_selection_seq`).
 
+Version 150 (#6513) adds markdown block kind `0x08` (`table`) on `gui_agent_transcript` (`0x86`) and `gui_subagent_peek_transcript` (`0xB0`), carrying `column_count(u8, 1..=64)`, `alignments(column_count * u8, 0..=3)`, `header_cells(column_count * table_cell)`, `row_count(u16 BE, 0 allowed for header-only GFM tables)`, and rectangular body `rows(row_count * [column_count * table_cell])` with a total cell cap of 1024 (`column_count * (1 + row_count) <= 1024`), where each `table_cell` is `run_count(u16 BE) + styled_runs`.
+
 Version 148 (#6474, #6526) adds optional sections `0x0C` (`item_columns`, carrying `item_index(u16)`, `primary(string16)`, `secondary(string16)`, and `tertiary(string16)`) and `0x0D` (`group_notices`, carrying `group(string16)`, `status(string16)`, `status_tone(u8)`, and `message(string16)`) on `gui_picker` (`0x77`). Both sections are omitted when empty, and `gui_picker_row_layout` is unchanged.
 
 Version 145 (#5300) adds the `drop_image_data` (`0xB1`) `gui_action` carrying raw image bytes with no backing file on disk, an advisory media type, an optional suggested filename, an optional source application label, and the same drop targets as `drop_files` (`0x84`), capped at 5 MB and answered by `gui_drop_result` (`0xB7`).
