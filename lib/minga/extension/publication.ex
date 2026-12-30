@@ -29,7 +29,10 @@ defmodule Minga.Extension.Publication do
            :panel | :sidebar | :sidebar_replacement | {:semantic, semantic_surface()}, term()}
   @type binding :: {key(), reference()}
   @type callback_identity ::
-          reference() | {:sidebar_action, reference(), reference()} | {:sidebar_open, reference()}
+          reference()
+          | {:sidebar_action, reference(), reference()}
+          | {:sidebar_open, reference()}
+          | {:sidebar_closed, reference()}
   @type callback_binding :: {key(), callback_identity()}
   @type command_bindings :: %{atom() => Minga.Command.Registry.registration_id()}
   @type slot :: %{
@@ -83,8 +86,13 @@ defmodule Minga.Extension.Publication do
     match?({^revision, ^advice_slot, _}, lookup_element(host, {:sidebar_action, key}, 2))
   end
 
-  @doc "Captures a sidebar callback's exact action revision and independent open lifetime."
-  @spec sidebar_callback_binding(slot()) :: callback_binding()
+  @doc "Captures the exact sidebar revision and, for open actions, its independent open lifetime."
+  @spec sidebar_callback_binding(slot() | {:closed, slot()}) :: callback_binding()
+  def sidebar_callback_binding(
+        {:closed, %{key: key, revision: revision, value: %{visible?: false}}}
+      ),
+      do: {key, {:sidebar_closed, revision}}
+
   def sidebar_callback_binding(%{key: key, revision: revision, sidebar_incarnation: incarnation}),
     do: {key, {:sidebar_action, revision, incarnation}}
 
@@ -261,6 +269,9 @@ defmodule Minga.Extension.Publication do
 
   def current?(host, key, {:sidebar_open, incarnation}),
     do: match?({_, _, ^incarnation}, lookup_element(host, {:sidebar_action, key}, 2))
+
+  def current?(host, key, {:sidebar_closed, revision}),
+    do: match?({^revision, _, nil}, lookup_element(host, {:sidebar_action, key}, 2))
 
   def current?(host, key, revision), do: lookup_element(host, {:revision, key}, 2) == revision
 
@@ -471,7 +482,8 @@ defmodule Minga.Extension.Publication do
   def handle_call({:mutate, origin, operation, mode}, {caller, _}, state) do
     with :ok <- admit_result_write(state, origin, caller, mode),
          :ok <- admit(state.host, origin, handler_modules(origin, operation)),
-         {:ok, slots} <- apply_operation(state, origin, operation) do
+         {:ok, slots} <- apply_operation(state, origin, operation),
+         :ok <- admit_result_transition(state, slots, mode) do
       {:reply, :ok, state |> mark_initialized(origin, operation) |> commit(slots, mode)}
     else
       {:error, _} = error -> {:reply, error, state}
@@ -558,10 +570,30 @@ defmodule Minga.Extension.Publication do
   defp admit_result_write(_state, _origin, _caller, :panel_result),
     do: {:error, :stale_contribution}
 
+  @spec admit_result_transition(state(), map(), :panel_result | nil) :: result()
+  defp admit_result_transition(
+         %{panel_result: {_, _, {key, {:sidebar_closed, _}}}},
+         slots,
+         :panel_result
+       ) do
+    case Map.get(slots, key) do
+      %{value: %{visible?: true}} -> {:error, :sidebar_hidden}
+      _hidden_or_removed -> :ok
+    end
+  end
+
+  defp admit_result_transition(_state, _slots, _mode), do: :ok
+
   @spec admit_result_slot(slot() | nil, callback_binding()) :: result()
   defp admit_result_slot(
          %{sidebar_incarnation: incarnation, value: %{visible?: true}},
          {_, {:sidebar_open, incarnation}}
+       ),
+       do: :ok
+
+  defp admit_result_slot(
+         %{revision: revision, value: %{visible?: false}},
+         {_, {:sidebar_closed, revision}}
        ),
        do: :ok
 

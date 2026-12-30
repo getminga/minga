@@ -69,6 +69,27 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     end
   end
 
+  defmodule CloseWorker do
+    @behaviour AsyncJob.Handler
+
+    @impl true
+    def run(observer), do: Worker.run(observer)
+
+    @impl true
+    def on_result(state, _outcome, encoded_observer) do
+      source = {:extension, :sidebar_publication_test}
+      id = "release_checks"
+
+      send(:erlang.binary_to_term(encoded_observer), {
+        :sidebar_cleanup_applied,
+        Sidebar.focus(source, id),
+        Sidebar.set_visible(source, id, true)
+      })
+
+      state
+    end
+  end
+
   @doc "Reports a sidebar action and applies the requested focus or visibility change."
   @spec report(MingaEditor.State.t(), String.t(), map(), pid()) :: MingaEditor.State.t()
   def report(state, action, context, observer) do
@@ -89,6 +110,13 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
   def start_work(state, "activate", context, observer) do
     :ok = Sidebar.focus(@source, @id)
     start_work(state, "background", context, observer)
+  end
+
+  def start_work(state, "close", _context, observer) do
+    {:ok, job} =
+      AsyncJob.propose(state, CloseWorker, :erlang.term_to_binary(observer), scope: :none)
+
+    {:schedule, state, job}
   end
 
   def start_work(state, "background", _context, observer) do
@@ -123,6 +151,50 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
 
       assert_sidebar_lifetime_ended(unquote(end_lifetime), state, host)
     end
+  end
+
+  test "native close schedules cleanup and its result cannot reopen the sidebar" do
+    ctx = start_editor("document")
+    host = editor_state(ctx).extension_surfaces.panel_publication
+    origin = activate(host, start_lease())
+    register_worker_sidebar(origin, "Review", true, true)
+
+    state = await_sidebar(ctx, "A")
+    {entry, _} = View.frame(state)
+    send_gui_action_sync(ctx, {:surface_action, 7, entry.offer, "close", 0})
+
+    assert %{visible?: false, focused?: false} = Sidebar.get(host, @id)
+    assert_receive {:sidebar_worker_started, worker}
+    send(worker, :finish)
+
+    assert_receive {:sidebar_cleanup_applied, {:error, :sidebar_hidden},
+                    {:error, :sidebar_hidden}}
+
+    assert %{visible?: false, focused?: false} = Sidebar.get(host, @id)
+  end
+
+  test "reopening a sidebar drops cleanup from its old native close" do
+    ctx = start_editor("document")
+    host = editor_state(ctx).extension_surfaces.panel_publication
+    origin = activate(host, start_lease())
+    register_worker_sidebar(origin, "Review", true, true)
+
+    state = await_sidebar(ctx, "A")
+    {entry, _} = View.frame(state)
+    send_gui_action_sync(ctx, {:surface_action, 7, entry.offer, "close", 0})
+    assert_receive {:sidebar_worker_started, worker}
+
+    in_context(origin, fn -> assert :ok = Sidebar.focus(@source, @id) end)
+    reopened = await_sidebar(ctx, "A")
+    assert %{focused?: true} = Sidebar.active_in_editor(reopened)
+
+    ref = Process.monitor(worker)
+    send(worker, :finish)
+    assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+    wait_until(ctx, &(not EffectScheduler.active_source?(&1.effect_scheduler, @source)))
+
+    refute_received {:sidebar_cleanup_applied, _, _}
+    assert %{visible?: true, focused?: true} = Sidebar.active_in_editor(editor_state(ctx))
   end
 
   test "native refresh delivers the result after publishing its own loading snapshot" do
@@ -757,7 +829,7 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     assert %{snapshot: %{rows: [%{text: "Replacement"}]}} = Sidebar.get(host, @id)
   end
 
-  defp register_worker_sidebar(origin, text, visible? \\ true) do
+  defp register_worker_sidebar(origin, text, visible? \\ true, notify_on_close? \\ false) do
     observer = self()
 
     in_context(origin, fn ->
@@ -766,6 +838,7 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
                  id: @id,
                  display_name: "Release checks",
                  visible?: visible?,
+                 notify_on_close?: notify_on_close?,
                  action_handler: {__MODULE__, :start_work, [observer]},
                  snapshot: %{
                    selected_id: "A",
@@ -825,9 +898,11 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
 
   defp activate(host, admission, source \\ @source) do
     {:ok, origin} =
-      CodeLease.prepare_publication(source, [__MODULE__, Worker], host, server: admission)
+      CodeLease.prepare_publication(source, [__MODULE__, Worker, CloseWorker], host,
+        server: admission
+      )
 
-    :ok = CodeLease.activate_source(source, [__MODULE__, Worker], server: admission)
+    :ok = CodeLease.activate_source(source, [__MODULE__, Worker, CloseWorker], server: admission)
     origin
   end
 

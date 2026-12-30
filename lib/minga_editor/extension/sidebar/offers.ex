@@ -494,7 +494,7 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
            &Entry.set_visible(&1, false)
          ) do
       {:ok, %{value: %{notify_on_close?: true}} = hidden} ->
-        state |> View.capture() |> invoke(hidden, "close", context)
+        state |> View.capture() |> invoke({:closed, hidden}, "close", context)
 
       {:ok, _hidden} ->
         View.capture(state)
@@ -504,7 +504,8 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
     end
   end
 
-  @spec invoke(State.t(), Publication.slot(), String.t(), map()) :: State.t()
+  @spec invoke(State.t(), Publication.slot() | {:closed, Publication.slot()}, String.t(), map()) ::
+          State.t()
   defp invoke(state, slot, action, context) do
     case Sidebar.invoke_bound(slot, state, action, context) do
       {:ok, changed} -> View.capture(changed)

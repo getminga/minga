@@ -610,27 +610,49 @@ defmodule MingaEditor.Extension.Sidebar do
   end
 
   @doc "Invokes the handler bound to a specific publication slot and revision."
-  @spec invoke_bound(Publication.slot(), State.t(), String.t(), map()) :: selection()
-  def invoke_bound(%{value: %{action_handler: nil}}, _state, _action, _context),
+  @spec invoke_bound(
+          Publication.slot() | {:closed, Publication.slot()},
+          State.t(),
+          String.t(),
+          map()
+        ) ::
+          selection()
+  def invoke_bound({:closed, slot} = closed, state, action, context),
+    do: invoke_slot(slot, state, action, context, closed)
+
+  def invoke_bound(slot, state, action, context),
+    do: invoke_slot(slot, state, action, context, slot)
+
+  @spec invoke_slot(
+          Publication.slot(),
+          State.t(),
+          String.t(),
+          map(),
+          Publication.slot() | {:closed, Publication.slot()}
+        ) ::
+          selection()
+  defp invoke_slot(%{value: %{action_handler: nil}}, _state, _action, _context, _binding_source),
     do: :no_action_handler
 
-  def invoke_bound(
-        %{origin: %{activation: :core} = origin, value: entry},
-        state,
-        action,
-        context
-      ),
-      do: invoke_core(entry, state, action, context, origin)
+  defp invoke_slot(
+         %{origin: %{activation: :core} = origin, value: entry},
+         state,
+         action,
+         context,
+         _binding_source
+       ),
+       do: invoke_core(entry, state, action, context, origin)
 
-  def invoke_bound(
-        %{origin: origin, value: entry} = slot,
-        state,
-        action,
-        context
-      ) do
+  defp invoke_slot(
+         %{origin: origin, value: entry},
+         state,
+         action,
+         context,
+         binding_source
+       ) do
     {module, function, extra} = mfa(entry.action_handler)
     context = Map.put(context, :sidebar_id, entry.id)
-    binding = Publication.sidebar_callback_binding(slot)
+    binding = Publication.sidebar_callback_binding(binding_source)
 
     InvocationContext.with_panel({origin, binding}, {:action, nil}, fn ->
       result =
