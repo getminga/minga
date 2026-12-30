@@ -51,6 +51,34 @@ fn read_agent_working_folder_kind(cursor: &mut Cursor<'_>) -> Result<AgentWorkin
     }
 }
 
+fn read_brief_markdown_block_kind(cursor: &mut Cursor<'_>) -> Result<BriefMarkdownBlockKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match BriefMarkdownBlockKind::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_brief_table_alignment(cursor: &mut Cursor<'_>) -> Result<BriefTableAlignment, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match BriefTableAlignment::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_completion_kind(cursor: &mut Cursor<'_>) -> Result<CompletionKind, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -583,6 +611,20 @@ fn read_structured_list_tone(cursor: &mut Cursor<'_>) -> Result<StructuredListTo
     }
 }
 
+fn read_subagent_setting_source(cursor: &mut Cursor<'_>) -> Result<SubagentSettingSource, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match SubagentSettingSource::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_task_review_field_role(cursor: &mut Cursor<'_>) -> Result<TaskReviewFieldRole, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -663,6 +705,86 @@ fn read_array_u16_annotation(cursor: &mut Cursor<'_>) -> Result<Vec<Annotation>,
     let mut index = 0;
     while index < count {
         match decode_annotation(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_brief_markdown_block(cursor: &mut Cursor<'_>) -> Result<Vec<BriefMarkdownBlock>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 24 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_brief_markdown_block(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_brief_styled_line(cursor: &mut Cursor<'_>) -> Result<Vec<BriefStyledLine>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 2 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_brief_styled_line(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_brief_styled_run(cursor: &mut Cursor<'_>) -> Result<Vec<BriefStyledRun>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 13 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_brief_styled_run(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_brief_table_row(cursor: &mut Cursor<'_>) -> Result<Vec<BriefTableRow>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 2 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_brief_table_row(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -1563,6 +1685,26 @@ fn read_array_u8_agent_queue_row(cursor: &mut Cursor<'_>) -> Result<Vec<AgentQue
     let mut index = 0;
     while index < count {
         match decode_agent_queue_row(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_brief_table_header_cell(cursor: &mut Cursor<'_>) -> Result<Vec<BriefTableHeaderCell>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 3 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_brief_table_header_cell(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -5707,6 +5849,136 @@ pub fn decode_message_image_entry(cursor: &mut Cursor<'_>) -> Result<MessageImag
     })
 }
 
+/// Decodes one `BriefStyledRun`.
+pub fn decode_brief_styled_run(cursor: &mut Cursor<'_>) -> Result<BriefStyledRun, ErrorKind> {
+    let f_text = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_fg = match cursor.read_u24() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_bg = match cursor.read_u24() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_url = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(BriefStyledRun {
+        text: f_text,
+        fg: f_fg,
+        bg: f_bg,
+        flags: f_flags,
+        url: f_url,
+    })
+}
+
+/// Decodes one `BriefStyledLine`.
+pub fn decode_brief_styled_line(cursor: &mut Cursor<'_>) -> Result<BriefStyledLine, ErrorKind> {
+    let f_runs = match read_array_u16_brief_styled_run(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(BriefStyledLine {
+        runs: f_runs,
+    })
+}
+
+/// Decodes one `BriefTableHeaderCell`.
+pub fn decode_brief_table_header_cell(cursor: &mut Cursor<'_>) -> Result<BriefTableHeaderCell, ErrorKind> {
+    let f_alignment = match read_brief_table_alignment(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_runs = match read_array_u16_brief_styled_run(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(BriefTableHeaderCell {
+        alignment: f_alignment,
+        runs: f_runs,
+    })
+}
+
+/// Decodes one `BriefTableRow`.
+pub fn decode_brief_table_row(cursor: &mut Cursor<'_>) -> Result<BriefTableRow, ErrorKind> {
+    let f_cells = match read_array_u16_brief_styled_line(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(BriefTableRow {
+        cells: f_cells,
+    })
+}
+
+/// Decodes one `BriefMarkdownBlock`.
+pub fn decode_brief_markdown_block(cursor: &mut Cursor<'_>) -> Result<BriefMarkdownBlock, ErrorKind> {
+    let f_block_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_kind = match read_brief_markdown_block_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_level = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_number = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_language = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_code = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_runs = match read_array_u16_brief_styled_run(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_lines = match read_array_u16_brief_styled_line(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_header_cells = match read_array_u8_brief_table_header_cell(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_rows = match read_array_u16_brief_table_row(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(BriefMarkdownBlock {
+        block_id: f_block_id,
+        kind: f_kind,
+        level: f_level,
+        flags: f_flags,
+        number: f_number,
+        language: f_language,
+        code: f_code,
+        runs: f_runs,
+        lines: f_lines,
+        header_cells: f_header_cells,
+        rows: f_rows,
+    })
+}
+
 /// Decodes one `GuiWindowContentHeader`.
 pub fn decode_gui_window_content_header(cursor: &mut Cursor<'_>) -> Result<GuiWindowContentHeader, ErrorKind> {
     let f_window_id = match cursor.read_u16() {
@@ -8554,6 +8826,52 @@ pub fn decode_gui_message_images(cursor: &mut Cursor<'_>) -> Result<GuiMessageIm
     Ok(GuiMessageImages {
         surface: f_surface,
         entries: f_entries,
+    })
+}
+
+/// Decodes one `GuiSubagentPeekDetails`.
+pub fn decode_gui_subagent_peek_details(cursor: &mut Cursor<'_>) -> Result<GuiSubagentPeekDetails, ErrorKind> {
+    let f_window_id = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_token = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_assignment = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_model = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_model_source = match read_subagent_setting_source(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_thinking_level = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_thinking_source = match read_subagent_setting_source(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_brief_blocks = match read_array_u16_brief_markdown_block(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiSubagentPeekDetails {
+        window_id: f_window_id,
+        token: f_token,
+        assignment: f_assignment,
+        model: f_model,
+        model_source: f_model_source,
+        thinking_level: f_thinking_level,
+        thinking_source: f_thinking_source,
+        brief_blocks: f_brief_blocks,
     })
 }
 

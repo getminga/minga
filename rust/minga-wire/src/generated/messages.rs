@@ -1057,6 +1057,51 @@ pub struct MessageImageEntry {
     pub images: Vec<MessageImage>,
 }
 
+/// The `brief_styled_run` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BriefStyledRun {
+    pub text: Vec<u8>,
+    pub fg: u32,
+    pub bg: u32,
+    pub flags: u8,
+    pub url: Vec<u8>,
+}
+
+/// The `brief_styled_line` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BriefStyledLine {
+    pub runs: Vec<BriefStyledRun>,
+}
+
+/// The `brief_table_header_cell` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BriefTableHeaderCell {
+    pub alignment: BriefTableAlignment,
+    pub runs: Vec<BriefStyledRun>,
+}
+
+/// The `brief_table_row` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BriefTableRow {
+    pub cells: Vec<BriefStyledLine>,
+}
+
+/// The `brief_markdown_block` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BriefMarkdownBlock {
+    pub block_id: u32,
+    pub kind: BriefMarkdownBlockKind,
+    pub level: u8,
+    pub flags: u8,
+    pub number: u32,
+    pub language: Vec<u8>,
+    pub code: Vec<u8>,
+    pub runs: Vec<BriefStyledRun>,
+    pub lines: Vec<BriefStyledLine>,
+    pub header_cells: Vec<BriefTableHeaderCell>,
+    pub rows: Vec<BriefTableRow>,
+}
+
 /// Section 1 (`header`) of `gui_window_content`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowContentHeader {
@@ -1956,6 +2001,19 @@ pub struct GuiInlineObjectPreview {
 pub struct GuiMessageImages {
     pub surface: u8,
     pub entries: Vec<MessageImageEntry>,
+}
+
+/// The `gui_subagent_peek_details` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiSubagentPeekDetails {
+    pub window_id: u16,
+    pub token: Vec<u8>,
+    pub assignment: Vec<u8>,
+    pub model: Vec<u8>,
+    pub model_source: SubagentSettingSource,
+    pub thinking_level: Vec<u8>,
+    pub thinking_source: SubagentSettingSource,
+    pub brief_blocks: Vec<BriefMarkdownBlock>,
 }
 
 /// The `reset_probe` command.

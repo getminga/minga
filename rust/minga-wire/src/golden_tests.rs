@@ -96,6 +96,7 @@ pub(crate) fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiTasksDrawer(m) => Some(golden::golden_gui_tasks_drawer(m)),
         Command::GuiAgentQueue(m) => Some(golden::golden_gui_agent_queue(m)),
         Command::GuiSubagentPeek(m) => Some(golden::golden_gui_subagent_peek(m)),
+        Command::GuiSubagentPeekDetails(m) => Some(golden::golden_gui_subagent_peek_details(m)),
         Command::GuiActMenu(m) => Some(golden::golden_gui_act_menu(m)),
         Command::GuiStructuredList(m) => Some(golden::golden_gui_structured_list(m)),
         Command::GuiPopoverCard(m) => Some(golden::golden_gui_popover_card(m)),

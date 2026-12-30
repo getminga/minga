@@ -2234,3 +2234,114 @@ impl AgentRemoteConnectionStatus {
     }
 }
 
+/// The `subagent_setting_source` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SubagentSettingSource {
+    #[default]
+    Unavailable,
+    Unsupported,
+    Inherited,
+    Explicit,
+}
+
+impl SubagentSettingSource {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<SubagentSettingSource> {
+        match raw {
+            0 => Some(SubagentSettingSource::Unavailable),
+            1 => Some(SubagentSettingSource::Unsupported),
+            2 => Some(SubagentSettingSource::Inherited),
+            3 => Some(SubagentSettingSource::Explicit),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            SubagentSettingSource::Unavailable => 0,
+            SubagentSettingSource::Unsupported => 1,
+            SubagentSettingSource::Inherited => 2,
+            SubagentSettingSource::Explicit => 3,
+        }
+    }
+}
+
+/// The `brief_markdown_block_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BriefMarkdownBlockKind {
+    #[default]
+    Paragraph,
+    Heading,
+    ListItem,
+    Blockquote,
+    Rule,
+    Spacer,
+    CodeBlock,
+    Table,
+}
+
+impl BriefMarkdownBlockKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<BriefMarkdownBlockKind> {
+        match raw {
+            1 => Some(BriefMarkdownBlockKind::Paragraph),
+            2 => Some(BriefMarkdownBlockKind::Heading),
+            3 => Some(BriefMarkdownBlockKind::ListItem),
+            4 => Some(BriefMarkdownBlockKind::Blockquote),
+            5 => Some(BriefMarkdownBlockKind::Rule),
+            6 => Some(BriefMarkdownBlockKind::Spacer),
+            7 => Some(BriefMarkdownBlockKind::CodeBlock),
+            8 => Some(BriefMarkdownBlockKind::Table),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            BriefMarkdownBlockKind::Paragraph => 1,
+            BriefMarkdownBlockKind::Heading => 2,
+            BriefMarkdownBlockKind::ListItem => 3,
+            BriefMarkdownBlockKind::Blockquote => 4,
+            BriefMarkdownBlockKind::Rule => 5,
+            BriefMarkdownBlockKind::Spacer => 6,
+            BriefMarkdownBlockKind::CodeBlock => 7,
+            BriefMarkdownBlockKind::Table => 8,
+        }
+    }
+}
+
+/// The `brief_table_alignment` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BriefTableAlignment {
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+impl BriefTableAlignment {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<BriefTableAlignment> {
+        match raw {
+            0 => Some(BriefTableAlignment::None),
+            1 => Some(BriefTableAlignment::Left),
+            2 => Some(BriefTableAlignment::Center),
+            3 => Some(BriefTableAlignment::Right),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            BriefTableAlignment::None => 0,
+            BriefTableAlignment::Left => 1,
+            BriefTableAlignment::Center => 2,
+            BriefTableAlignment::Right => 3,
+        }
+    }
+}
+

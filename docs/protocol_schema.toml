@@ -198,7 +198,8 @@ version = "2.0.0"
 # protocol_version 152 (GitExtended #4) reserves gui_gutter sections 0x0E and 0x0F for the resident blame column and surface_action surface 197 for its exact intents. Detail reuses the hover PopoverCard.
 # Version 152 also specifies an explicit zero-body pane_row_fit under the active native header rail, with unchanged framing and fields. Zero reporting and handling activate with blame.
 # protocol_version 154 (#6511) reserves a guarded gui_popover_card (0xBC) footer payload declaration on surface 131 using existing surface_action_payload (0x8A). The ordinary card body remains byte-for-byte unchanged when flags bit 7 is clear.
-protocol_version = 154
+# protocol_version 155 (#6521) adds gui_subagent_peek_details (0xC4, len32) carrying the selected child's assignment, effective model and thinking level with explicit source enums (subagent_setting_source), and structured assignment-first brief_blocks (brief_markdown_block_kind, including v150 GFM tables). gui_subagent_peek (0xAF) is unchanged. (Version 153 was skipped when #6585 landed at 154.)
+protocol_version = 155
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1402,6 +1403,16 @@ value = 0xC3
 direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; gui_message_images is a native GUI image capsule payload" }
+framing = "len32"
+
+# Window- and token-matched subagent peek detail payload carrying assignment, effective model/thinking metadata, and structured brief markdown blocks (#6521).
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_subagent_peek_details"
+value = 0xC4
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_subagent_peek_details is a native subagent peek detail payload" }
 framing = "len32"
 
 # Sub-opcodes inside gui_action (0x07).
@@ -5289,6 +5300,115 @@ opcode = "gui_message_images"
 fields = [
   { name = "surface", type = "u8" },
   { name = "entries", type = "counted_array", count_type = "u32", element = "message_image_entry" },
+]
+
+# Provenance of a subagent's displayed model or thinking level (protocol_version 155, #6521).
+[[enums]]
+name = "subagent_setting_source"
+repr = "u8"
+default = "unavailable"
+values = [
+  { name = "unavailable", value = 0 },
+  { name = "unsupported", value = 1 },
+  { name = "inherited", value = 2 },
+  { name = "explicit", value = 3 },
+]
+
+# Block kind inside gui_subagent_peek_details.brief_blocks (protocol_version 155, #6521). Matches the 0x86/0xB0 markdown block kind bytes 1:1.
+[[enums]]
+name = "brief_markdown_block_kind"
+repr = "u8"
+default = "paragraph"
+values = [
+  { name = "paragraph", value = 1 },
+  { name = "heading", value = 2 },
+  { name = "list_item", value = 3 },
+  { name = "blockquote", value = 4 },
+  { name = "rule", value = 5 },
+  { name = "spacer", value = 6 },
+  { name = "code_block", value = 7 },
+  { name = "table", value = 8 },
+]
+
+# Column alignment inside brief_table_header_cell (protocol_version 155, #6521). Matches v150 GFM table alignment bytes 0..=3.
+[[enums]]
+name = "brief_table_alignment"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "left", value = 1 },
+  { name = "center", value = 2 },
+  { name = "right", value = 3 },
+]
+
+# One styled inline run inside brief_markdown_block.
+# flags reuses the 0x86/0xB0 styled-run bits: 0x01 bold, 0x02 italic, 0x04 underline, 0x08 link URL present, 0x10 code run (monospaced, preserve whitespace; run-level hint only, never infers fenced block boundaries).
+# url is always present on the wire in this fixed struct (empty when flags & 0x08 == 0, link target when flags & 0x08 != 0).
+[[structures]]
+name = "brief_styled_run"
+fields = [
+  { name = "text", type = "string32" },
+  { name = "fg", type = "rgb" },
+  { name = "bg", type = "rgb" },
+  { name = "flags", type = "u8" },
+  { name = "url", type = "string16" },
+]
+
+[[structures]]
+name = "brief_styled_line"
+fields = [
+  { name = "runs", type = "counted_array", count_type = "u16", element = "brief_styled_run" },
+]
+
+# One table header cell pairing its v150 column alignment with its styled runs (min_size = 3).
+[[structures]]
+name = "brief_table_header_cell"
+fields = [
+  { name = "alignment", type = "enum", enum = "brief_table_alignment" },
+  { name = "runs", type = "counted_array", count_type = "u16", element = "brief_styled_run" },
+]
+
+# One table body row. Uses a u16 cell count so min_size is 2 for automatic WireRoundTripBase proofs; docs still enforce 1..=64 columns matching header_cells.len().
+[[structures]]
+name = "brief_table_row"
+fields = [
+  { name = "cells", type = "counted_array", count_type = "u16", element = "brief_styled_line" },
+]
+
+# Per-kind field semantics (matching 0x86/0xB0):
+# - level: heading level (1..=6) for heading, nesting/indent depth for list_item, height for spacer, 0 otherwise.
+# - flags: bit 0x01 means ordered for list_item and complete for code_block; 0 otherwise.
+# - number: ordinal (u32) for list_item, matching 0x86/0xB0; 0 otherwise.
+# - language, code, lines: for code_block, lines carries syntax-highlighted lines (authoritative for display when non-empty) while code carries raw literal source text for selection, copy, and fallback when lines is empty. For text blocks, lines is used when non-empty and runs otherwise.
+# - header_cells, rows: for table, each header_cell carries its brief_table_alignment (0 none, 1 left, 2 center, 3 right) and runs. Enforce column_count (header_cells.len()) in 1..=64, rectangular row.cells.len() == header_cells.len(), and MAX_TABLE_CELLS = 1024 (column_count * (1 + row_count) <= 1024); rows may be empty for header-only GFM tables.
+[[structures]]
+name = "brief_markdown_block"
+fields = [
+  { name = "block_id", type = "u32" },
+  { name = "kind", type = "enum", enum = "brief_markdown_block_kind" },
+  { name = "level", type = "u8" },
+  { name = "flags", type = "u8" },
+  { name = "number", type = "u32" },
+  { name = "language", type = "string16" },
+  { name = "code", type = "string32" },
+  { name = "runs", type = "counted_array", count_type = "u16", element = "brief_styled_run" },
+  { name = "lines", type = "counted_array", count_type = "u16", element = "brief_styled_line" },
+  { name = "header_cells", type = "counted_array", count_type = "u8", element = "brief_table_header_cell" },
+  { name = "rows", type = "counted_array", count_type = "u16", element = "brief_table_row" },
+]
+
+[[command_fields]]
+opcode = "gui_subagent_peek_details"
+fields = [
+  { name = "window_id", type = "u16" },
+  { name = "token", type = "string16" },
+  { name = "assignment", type = "string32" },
+  { name = "model", type = "string16" },
+  { name = "model_source", type = "enum", enum = "subagent_setting_source" },
+  { name = "thinking_level", type = "string16" },
+  { name = "thinking_source", type = "enum", enum = "subagent_setting_source" },
+  { name = "brief_blocks", type = "counted_array", count_type = "u16", element = "brief_markdown_block" },
 ]
 
 [[command_fields]]

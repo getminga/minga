@@ -58,6 +58,70 @@ fn write_array_u16_annotation(out: &mut Vec<u8>, items: &[Annotation]) -> Result
     Ok(())
 }
 
+fn write_array_u16_brief_markdown_block(out: &mut Vec<u8>, items: &[BriefMarkdownBlock]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_brief_markdown_block(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u16_brief_styled_line(out: &mut Vec<u8>, items: &[BriefStyledLine]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_brief_styled_line(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u16_brief_styled_run(out: &mut Vec<u8>, items: &[BriefStyledRun]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_brief_styled_run(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u16_brief_table_row(out: &mut Vec<u8>, items: &[BriefTableRow]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_brief_table_row(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_completion_item(out: &mut Vec<u8>, items: &[CompletionItem]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -770,6 +834,22 @@ fn write_array_u8_agent_queue_row(out: &mut Vec<u8>, items: &[AgentQueueRow]) ->
     let mut index = 0;
     while index < items.len() {
         match encode_agent_queue_row(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_brief_table_header_cell(out: &mut Vec<u8>, items: &[BriefTableHeaderCell]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_brief_table_header_cell(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -3551,6 +3631,90 @@ pub fn encode_message_image_entry(value: &MessageImageEntry, out: &mut Vec<u8>) 
     Ok(())
 }
 
+/// Encodes one `BriefStyledRun`.
+pub fn encode_brief_styled_run(value: &BriefStyledRun, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string32(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_u24(out, value.fg) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_u24(out, value.bg) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.flags);
+    match write_string16(out, &value.url) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `BriefStyledLine`.
+pub fn encode_brief_styled_line(value: &BriefStyledLine, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_array_u16_brief_styled_run(out, &value.runs) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `BriefTableHeaderCell`.
+pub fn encode_brief_table_header_cell(value: &BriefTableHeaderCell, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.alignment.to_wire());
+    match write_array_u16_brief_styled_run(out, &value.runs) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `BriefTableRow`.
+pub fn encode_brief_table_row(value: &BriefTableRow, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_array_u16_brief_styled_line(out, &value.cells) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `BriefMarkdownBlock`.
+pub fn encode_brief_markdown_block(value: &BriefMarkdownBlock, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.block_id);
+    out.push(value.kind.to_wire());
+    out.push(value.level);
+    out.push(value.flags);
+    write_u32(out, value.number);
+    match write_string16(out, &value.language) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string32(out, &value.code) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_brief_styled_run(out, &value.runs) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_brief_styled_line(out, &value.lines) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_brief_table_header_cell(out, &value.header_cells) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_brief_table_row(out, &value.rows) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiWindowContentHeader`.
 pub fn encode_gui_window_content_header(value: &GuiWindowContentHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -5050,6 +5214,34 @@ pub fn encode_gui_inline_object_preview(value: &GuiInlineObjectPreview, out: &mu
 pub fn encode_gui_message_images(value: &GuiMessageImages, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.surface);
     match write_array_u32_message_image_entry(out, &value.entries) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiSubagentPeekDetails`.
+pub fn encode_gui_subagent_peek_details(value: &GuiSubagentPeekDetails, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u16(out, value.window_id);
+    match write_string16(out, &value.token) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string32(out, &value.assignment) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.model) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.model_source.to_wire());
+    match write_string16(out, &value.thinking_level) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.thinking_source.to_wire());
+    match write_array_u16_brief_markdown_block(out, &value.brief_blocks) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

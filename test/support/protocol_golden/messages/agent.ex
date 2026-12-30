@@ -35,7 +35,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
     do:
       chat_fixtures() ++
         transcript_fixtures() ++
-        transcript_detail_fixtures() ++ subagent_fixtures() ++ help_fixtures()
+        transcript_detail_fixtures() ++
+        subagent_fixtures() ++ subagent_detail_fixtures() ++ help_fixtures()
 
   @spec encoded({binary() | nil, Caches.t()}) :: binary()
   defp encoded({bytes, _caches}) when is_binary(bytes), do: bytes
@@ -1137,6 +1138,116 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
           SubagentPeekTranscriptEncoder.encode(%{peek | transcript: {0, [], false}}, Caches.new())
         ),
         transcript_full(0, false, [])
+      )
+    ]
+  end
+
+  # ── gui_subagent_peek_details ─────────────────────────────────────────────
+
+  defp subagent_detail_fixtures do
+    empty_run = fn text, fg, bg, flags, url ->
+      %{text: text, fg: fg, bg: bg, flags: flags, url: url}
+    end
+
+    heading_block = %{
+      block_id: 1,
+      kind: 2,
+      level: 2,
+      flags: 0,
+      number: 0,
+      language: "",
+      code: "",
+      runs: [empty_run.("Audit subagent peek details", 0xECEFF4, 0x000000, 1, "")],
+      lines: [],
+      header_cells: [],
+      rows: []
+    }
+
+    paragraph_block = %{
+      block_id: 2,
+      kind: 1,
+      level: 0,
+      flags: 0,
+      number: 0,
+      language: "",
+      code: "",
+      runs: [
+        empty_run.("Check ", 0xD8DEE9, 0x000000, 0, ""),
+        empty_run.("docs/protocol_schema.toml", 0x88C0D0, 0x000000, 0x10, "")
+      ],
+      lines: [],
+      header_cells: [],
+      rows: []
+    }
+
+    list_block = %{
+      block_id: 3,
+      kind: 3,
+      level: 0,
+      flags: 1,
+      number: 1,
+      language: "",
+      code: "",
+      runs: [empty_run.("Verify token matching", 0xD8DEE9, 0x000000, 0, "")],
+      lines: [],
+      header_cells: [],
+      rows: []
+    }
+
+    code_block = %{
+      block_id: 4,
+      kind: 7,
+      level: 0,
+      flags: 1,
+      number: 0,
+      language: "elixir",
+      code: "IO.inspect(:ok)",
+      runs: [],
+      lines: [
+        %{runs: [empty_run.("IO.inspect(:ok)", 0xA3BE8C, 0x2E3440, 0x10, "")]}
+      ],
+      header_cells: [],
+      rows: []
+    }
+
+    table_block = %{
+      block_id: 5,
+      kind: 8,
+      level: 0,
+      flags: 0,
+      number: 0,
+      language: "",
+      code: "",
+      runs: [],
+      lines: [],
+      header_cells: [
+        %{alignment: 1, runs: [empty_run.("Field", 0xECEFF4, 0x000000, 1, "")]},
+        %{alignment: 3, runs: [empty_run.("Source", 0xECEFF4, 0x000000, 1, "")]}
+      ],
+      rows: [
+        %{
+          cells: [
+            %{runs: [empty_run.("model", 0xD8DEE9, 0x000000, 0, "")]},
+            %{runs: [empty_run.("explicit", 0xA3BE8C, 0x000000, 0, "")]}
+          ]
+        }
+      ]
+    }
+
+    [
+      Messages.documented_inbound(
+        "gui_subagent_peek_details",
+        "populated",
+        Schema.command_fields("gui_subagent_peek_details", %{
+          window_id: 7,
+          token: "child-42",
+          assignment: "Audit subagent peek details",
+          model: "claude-sonnet-4",
+          model_source: 3,
+          thinking_level: "high",
+          thinking_source: 3,
+          brief_blocks: [heading_block, paragraph_block, list_block, code_block, table_block]
+        })
       )
     ]
   end
