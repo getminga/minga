@@ -385,6 +385,85 @@ struct SemanticPopupViewTests {
         return packet
     }
 
+    @Test("The mounted extension panel activates its committed controls with F6, Tab, Return and Space")
+    @MainActor func mountedPanelFooterKeyboardActivation() throws {
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let surface = Wire.PopoverCardSurface.extensionPanel
+        let unicode = Wire.PopoverAction.Payload(rowID: 4, auxID: 5, bytes: Data("Cafe\u{301} 🧪".utf8))
+        let empty = Wire.PopoverAction.Payload(rowID: 6, auxID: 7, bytes: Data())
+        let card = Wire.PopoverCard(surface: surface, cardID: 71, offer: 84, actions: [
+            Wire.PopoverAction(actionID: "run", label: "Run"),
+            Wire.PopoverAction(actionID: "", label: "Disabled"),
+            Wire.PopoverAction(actionID: "details", label: "Run", payload: unicode),
+            Wire.PopoverAction(actionID: "empty", label: "Run", payload: empty),
+        ])
+        let sibling = Wire.PopoverCard(surface: surface, cardID: 72, offer: 85, actions: [Wire.PopoverAction(actionID: "run", label: "Run sibling")])
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.popoverCard(card) + CoreFrameHarness.popoverCard(sibling))
+
+        let spy = SpyEncoder()
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: font))
+        let editor = EditorNSView(encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: font)
+        let policy = editor.focusPolicy
+        var actions: [PopoverCardView.Action] = []
+        let host = NSHostingView(rootView: VStack {
+            ForEach(gui.extensionPanelsState.cards) { panel in
+                PopoverCardView(card: panel, sendAction: { actions.append($0) })
+            }
+        }
+        .environment(\.editorFocusPolicy, policy)
+        .environment(\.themeColors, ThemeColors()))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        host.frame = NSRect(x: 400, y: 0, width: 400, height: 600)
+        editor.frame = NSRect(x: 0, y: 0, width: 400, height: 600)
+        container.addSubview(editor)
+        container.addSubview(host)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        defer { policy.detach(); window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        func press(_ keyCode: UInt16, _ characters: String = "", mods: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+            ))
+            window.sendEvent(event)
+        }
+
+        #expect(window.firstResponder === editor)
+        try press(97) // F6
+        #expect(window.firstResponder is PopoverFooterKeyboardResponder)
+        try press(36, "\r")
+        try press(48, "\t")
+        try press(36, "\r")
+        try press(48, "\t")
+        try press(49, " ")
+        try press(97)
+        try press(36, "\r")
+        try press(53, "\u{1B}")
+        #expect(window.firstResponder === editor)
+
+        try press(97, mods: .shift)
+        #expect(window.firstResponder is PopoverFooterKeyboardResponder)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: Wire.FocusOwner.pickerSurface, windowID: 1, generation: 2))
+        #expect(!policy.cycleNativePanelFocus(reverse: false))
+        #expect(window.firstResponder === editor)
+
+        let expected: [PopoverCardView.Action] = [
+            .trigger(surface: surface, offer: 84, actionID: "run", rowID: 0),
+            .triggerPayload(surface: surface, offer: 84, actionID: "details", payload: unicode),
+            .triggerPayload(surface: surface, offer: 84, actionID: "empty", payload: empty),
+            .trigger(surface: surface, offer: 85, actionID: "run", rowID: 0),
+        ]
+        #expect(actions == expected)
+    }
+
     @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")
     @MainActor func focusedHoverControls() throws {
         for hasLinks in [false, true] {

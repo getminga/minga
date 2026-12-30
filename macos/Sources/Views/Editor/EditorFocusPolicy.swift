@@ -40,10 +40,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var modalKeyHandler: (@MainActor (NSEvent) -> Bool)?
     private weak var sidebarPanel: (any NativePanelFocusResponder)?
     private weak var editTimelinePanel: (any NativePanelFocusResponder)?
+    private var extensionPanels: [UInt64: WeakPanelResponder] = [:]
     private weak var agentChatPanel: (any NativePanelFocusResponder)?
     private weak var agentWorkingFolderPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
     private var applyingOwner = false
+
+    private struct WeakPanelResponder {
+        weak var responder: (any NativePanelFocusResponder)?
+    }
 
     package private(set) var agentOverlayVisible = false
     /// Counts deferred reclaims ever scheduled, so a waiter can tell whether new reclaim work arrived while it was settling.
@@ -156,6 +161,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         switch kind {
         case .sidebar: sidebarPanel = responder
         case .editTimeline: editTimelinePanel = responder
+        case .extensionPanel(let cardID): extensionPanels[cardID] = WeakPanelResponder(responder: responder)
         case .agentChat: agentChatPanel = responder
         case .agentWorkingFolder: agentWorkingFolderPanel = responder
         }
@@ -169,6 +175,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .editTimeline:
             guard editTimelinePanel === responder else { return }
             editTimelinePanel = nil
+        case .extensionPanel(let cardID):
+            guard extensionPanels[cardID]?.responder === responder else { return }
+            extensionPanels.removeValue(forKey: cardID)
         case .agentChat:
             guard agentChatPanel === responder else { return }
             agentChatPanel = nil
@@ -202,6 +211,11 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         if let timeline = editTimelinePanel, (timeline as? NSView)?.window === window, timeline.hasFocusableControls {
             stops.append(.editTimeline)
+        }
+        for cardID in extensionPanels.keys.sorted() {
+            if let panel = extensionPanels[cardID]?.responder, (panel as? NSView)?.window === window, panel.hasFocusableControls {
+                stops.append(.extensionPanel(cardID: cardID))
+            }
         }
         if let agentChat = agentChatPanel, (agentChat as? NSView)?.window === window, agentChat.hasFocusableControls {
             stops.append(.agentChat)
@@ -252,6 +266,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         switch kind {
         case .sidebar: return sidebarPanel
         case .editTimeline: return editTimelinePanel
+        case .extensionPanel(let cardID): return extensionPanels[cardID]?.responder
         case .agentChat: return agentChatPanel
         case .agentWorkingFolder: return agentWorkingFolderPanel
         }

@@ -85,7 +85,9 @@ public struct PopoverCardView: View {
     @Environment(\.themeColors) private var theme
     @Environment(\.anchoredOverlayContext) private var overlayContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.editorFocusPolicy) private var focusPolicy
     @AccessibilityFocusState(for: .voiceOver) private var accessibilityFocused: Bool
+    @State private var focusedFooterIndex: Int?
 
     private var resolvedMaxWidth: CGFloat {
         if let explicitMaxWidth { return explicitMaxWidth }
@@ -373,20 +375,24 @@ public struct PopoverCardView: View {
     }
 
     private var footerActionsView: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+        let intents: [Action?] = card.actions.map { action in
+            guard !action.actionID.isEmpty else { return nil }
+            if let payload = action.payload {
+                return .triggerPayload(surface: card.surface, offer: card.offer, actionID: action.actionID, payload: payload)
+            }
+            return .trigger(surface: card.surface, offer: card.offer, actionID: action.actionID, rowID: 0)
+        }
+        return HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Spacer(minLength: 0)
-            ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
-                let intent: Action = if let payload = action.payload {
-                    .triggerPayload(surface: card.surface, offer: card.offer, actionID: action.actionID, payload: payload)
-                } else {
-                    .trigger(surface: card.surface, offer: card.offer, actionID: action.actionID, rowID: 0)
-                }
+            ForEach(Array(card.actions.enumerated()), id: \.offset) { index, action in
+                let intent = intents[index]
                 PopoverFooterAction(
                     action: action,
                     surface: card.surface,
                     theme: theme,
+                    keyboardFocused: focusedFooterIndex == index,
                     onTrigger: {
-                        guard !action.actionID.isEmpty else { return }
+                        guard let intent else { return }
                         sendAction?(intent)
                     }
                 )
@@ -399,6 +405,15 @@ public struct PopoverCardView: View {
         .padding(.bottom, Spacing.md)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .background {
+            if card.surface == .extensionPanel, let focusPolicy, let sendAction {
+                PopoverFooterKeyboardHost(
+                    cardID: card.cardID, intents: intents, focusPolicy: focusPolicy, sendAction: sendAction,
+                    onFocusChange: { focusedFooterIndex = $0 }
+                )
+                .accessibilityHidden(true)
+            }
+        }
     }
 
     private var cardHasLinks: Bool {
@@ -606,6 +621,7 @@ private struct PopoverFooterAction: View {
     let action: Wire.PopoverAction
     let surface: Wire.PopoverCardSurface
     let theme: ThemeColors
+    let keyboardFocused: Bool
     let onTrigger: () -> Void
 
     @State private var isHovered = false
@@ -636,6 +652,12 @@ private struct PopoverFooterAction: View {
                         RoundedRectangle(cornerRadius: Radius.sm)
                             .fill(theme.accent.opacity(isHovered ? 0.14 : 0))
                     )
+                    .overlay {
+                        if keyboardFocused {
+                            RoundedRectangle(cornerRadius: Radius.sm)
+                                .strokeBorder(theme.accent, lineWidth: Spacing.pixel)
+                        }
+                    }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -651,6 +673,121 @@ private struct PopoverFooterAction: View {
                     .accessibilityHidden(true)
             }
         }
+    }
+}
+
+private struct PopoverFooterKeyboardHost: NSViewRepresentable {
+    let cardID: UInt64
+    let intents: [PopoverCardView.Action?]
+    let focusPolicy: any EditorFocusControlling
+    let sendAction: ViewActionHandler<PopoverCardView.Action>
+    let onFocusChange: @MainActor (Int?) -> Void
+
+    func makeNSView(context: Context) -> PopoverFooterKeyboardResponder {
+        let responder = PopoverFooterKeyboardResponder()
+        updateNSView(responder, context: context)
+        return responder
+    }
+
+    func updateNSView(_ responder: PopoverFooterKeyboardResponder, context: Context) {
+        responder.configure(cardID: cardID, intents: intents, focusPolicy: focusPolicy, sendAction: sendAction, onFocusChange: onFocusChange)
+    }
+
+    static func dismantleNSView(_ responder: PopoverFooterKeyboardResponder, coordinator: ()) {
+        responder.unregisterFromPolicy()
+    }
+}
+
+@MainActor
+final class PopoverFooterKeyboardResponder: NSView, NativePanelFocusResponder {
+    private weak var focusPolicy: (any EditorFocusControlling)?
+    private var kind: NativePanelFocusKind = .extensionPanel(cardID: 0)
+    private var intents: [PopoverCardView.Action?] = []
+    private var focusedIndex: Int?
+    private var sendAction: ViewActionHandler<PopoverCardView.Action>?
+    private var onFocusChange: (@MainActor (Int?) -> Void)?
+
+    override var acceptsFirstResponder: Bool { hasFocusableControls }
+    var hasFocusableControls: Bool { intents.contains { $0 != nil } }
+
+    func configure(
+        cardID: UInt64,
+        intents: [PopoverCardView.Action?],
+        focusPolicy: any EditorFocusControlling,
+        sendAction: @escaping ViewActionHandler<PopoverCardView.Action>,
+        onFocusChange: @escaping @MainActor (Int?) -> Void
+    ) {
+        let kind = NativePanelFocusKind.extensionPanel(cardID: cardID)
+        if self.kind != kind || self.intents != intents || self.focusPolicy !== focusPolicy {
+            unregisterFromPolicy()
+        }
+        self.kind = kind
+        self.intents = intents
+        self.focusPolicy = focusPolicy
+        self.sendAction = sendAction
+        self.onFocusChange = onFocusChange
+        if window != nil, hasFocusableControls {
+            focusPolicy.registerNativePanel(self, kind: kind)
+        }
+    }
+
+    func unregisterFromPolicy() {
+        focusPolicy?.unregisterNativePanel(self, kind: kind)
+        exitPanelFocus()
+    }
+
+    func enterPanelFocus(fromEnd: Bool) {
+        let index = fromEnd ? intents.lastIndex { $0 != nil } : intents.firstIndex { $0 != nil }
+        setFocus(index)
+        _ = scrollToVisible(bounds)
+    }
+
+    func exitPanelFocus() {
+        setFocus(nil)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, hasFocusableControls {
+            focusPolicy?.registerNativePanel(self, kind: kind)
+        } else {
+            unregisterFromPolicy()
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.shift, .command, .control, .option])
+        guard mods.subtracting(.shift).isEmpty else { return }
+        switch event.keyCode {
+        case 97: _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
+        case 53 where mods.isEmpty: focusPolicy?.returnFocusFromNativePanel()
+        case 48: moveFocus(reverse: mods.contains(.shift))
+        case 123, 126: moveFocus(reverse: true)
+        case 124, 125: moveFocus(reverse: false)
+        case 36, 49, 76:
+            if mods.isEmpty, !event.isARepeat, let focusedIndex, let intent = intents[focusedIndex] {
+                sendAction?(intent)
+            }
+        default: break
+        }
+    }
+
+    private func moveFocus(reverse: Bool) {
+        let enabled = intents.indices.filter { intents[$0] != nil }
+        guard let focusedIndex, let index = enabled.firstIndex(of: focusedIndex) else {
+            enterPanelFocus(fromEnd: reverse)
+            return
+        }
+        let step = reverse ? enabled.count - 1 : 1
+        setFocus(enabled[(index + step) % enabled.count])
+    }
+
+    private func setFocus(_ index: Int?) {
+        guard focusedIndex != index else { return }
+        focusedIndex = index
+        onFocusChange?(index)
     }
 }
 
