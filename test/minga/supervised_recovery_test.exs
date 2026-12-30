@@ -283,20 +283,20 @@ defmodule Minga.SupervisedRecoveryTest do
   defp acquire_mcp(ctx, registry) do
     signal = ProcessTreeSignal.open!(ctx.root)
 
-    # The subprocess speaks the handshake and one tool request. For "hold" it
+    # The subprocess answers discovery, listing, and one tool request. For "hold" it
     # reports admission on the FIFO, then keeps reading until stdin is closed.
     script =
       ProcessTreeSignal.shell_open(signal) <>
         "\n" <>
         """
-        IFS= read -r initialize || exit 1
-        printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
-        IFS= read -r initialized && IFS= read -r tools || exit 1
-        printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}'
+        IFS= read -r discover || exit 1
+        printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"public"}}'
+        IFS= read -r tools || exit 1
+        printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","tools":[{"name":"echo","inputSchema":{"type":"object"}}],"ttlMs":9007199254740991,"cacheScope":"public"}}'
         IFS= read -r tool || exit 0
         case "$tool" in
           *'"name":"hold"'*) printf 'held\\n' >&9 ;;
-          *'"name":"echo"'*) printf '%s\\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"fresh response"}]}}' ;;
+          *'"name":"echo"'*) printf '%s\\n' '{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","content":[{"type":"text","text":"fresh response"}]}}' ;;
           *) exit 1 ;;
         esac
         while IFS= read -r line; do :; done

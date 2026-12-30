@@ -40,7 +40,7 @@ site_only_changed() {
 
 rust_changed() {
   # Drain stdin instead of `grep -q` so large diffs do not trigger SIGPIPE under `set -o pipefail`.
-  grep -v -E '^rust/.*\.(md|txt)$' <<<"$1" | grep -E '^rust/|^docs/protocol_schema\.toml$|^docs/design_tokens\.toml$|^mix/protocol_generator|^mix/design_token_generator\.ex$' >/dev/null
+  grep -v -E '^rust/.*\.(md|txt)$' <<<"$1" | grep -E '^rust/|^lib/mcp/bridge\.json$|^docs/protocol_schema\.toml$|^docs/design_tokens\.toml$|^mix/protocol_generator|^mix/design_token_generator\.ex$' >/dev/null
 }
 
 macos_visual_changed() {

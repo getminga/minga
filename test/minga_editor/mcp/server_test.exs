@@ -422,7 +422,17 @@ defmodule MingaEditor.MCP.ServerTest do
       assert %{"type" => "tools_list", "id" => 2, "ok" => true, "tools" => ^tools} =
                recv_frame(sock)
 
-      assert [Lookup.descriptor()] == Enum.filter(tools, &(&1["name"] == "minga_help"))
+      help = Enum.find(tools, &(&1["name"] == "minga_help"))
+
+      for tool <- tools do
+        refute Map.has_key?(tool["inputSchema"]["properties"], "core_instance_id")
+        refute "core_instance_id" in Map.get(tool["inputSchema"], "required", [])
+      end
+
+      assert "query" in help["inputSchema"]["required"]
+
+      assert help["inputSchema"]["properties"]["query"] ==
+               Lookup.descriptor()["inputSchema"]["properties"]["query"]
 
       for query <- [
             "Minga.Config.command/3",

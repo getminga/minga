@@ -15,15 +15,15 @@ defmodule MingaAgent.MCP.ToolTest do
   end
 
   test "duplicate long names stay unique and within ReqLLM limits" do
+    schema = %{"type" => "object"}
+
     tools = [
-      %{"name" => String.duplicate("lookup-symbol-", 8)},
-      %{"name" => String.duplicate("lookup_symbol_", 8)}
+      %{"name" => String.duplicate("lookup-symbol-", 8), "inputSchema" => schema},
+      %{"name" => String.duplicate("lookup_symbol_", 8), "inputSchema" => schema}
     ]
 
-    names =
-      "workspace"
-      |> Tool.from_list(tools)
-      |> Enum.map(& &1.safe_name)
+    assert {:ok, listed} = Tool.from_list("workspace", tools)
+    names = Enum.map(listed, & &1.safe_name)
 
     assert Enum.count(names) == Enum.count(Enum.uniq(names))
     assert Enum.all?(names, &(String.length(&1) <= 64))

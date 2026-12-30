@@ -17,7 +17,12 @@ use crate::setup::{
 use crate::sys;
 
 /// Executes the `minga-mcp` CLI with the given arguments and I/O streams.
-pub fn run(args: &[String], input: impl Read, out: &mut dyn Write, err_out: &mut dyn Write) -> i32 {
+pub fn run(
+    args: &[String],
+    input: impl Read,
+    out: &mut (dyn Write + Send),
+    err_out: &mut dyn Write,
+) -> i32 {
     if let Some(first) = args.first() {
         match first.as_str() {
             "setup" => return run_setup(&args[1..], out, err_out, &Deps::default()),

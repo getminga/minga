@@ -414,7 +414,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: source/rust/target
-          key: &release-rust-target-key release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}-${{ hashFiles('source/rust/**', '!source/rust/target/**', 'source/config/language_aliases.json', 'source/priv/queries/**') }}
+          key: &release-rust-target-key release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}-${{ hashFiles('source/rust/**', '!source/rust/target/**', 'source/config/language_aliases.json', 'source/lib/mcp/bridge.json', 'source/priv/queries/**') }}
           restore-keys: |
             release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}-
             release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml') }}-

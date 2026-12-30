@@ -323,6 +323,40 @@ defmodule MingaAgent.Providers.NativeMCPTest do
            end)
   end
 
+  test "list_mcp_tools refreshes a stale catalog without reconnecting and reports refresh failures",
+       %{tmp_dir: dir} do
+    page = %{
+      "resultType" => "complete",
+      "ttlMs" => 0,
+      "cacheScope" => "public",
+      "tools" => [mcp_tool_def()]
+    }
+
+    {:ok, provider} =
+      start_provider(
+        tmp_dir: dir,
+        llm_client: fn _model, _messages, _opts -> raise "unexpected model request" end,
+        mcp_transport_opts: [list_results: %{nil => page}, test_pid: self()]
+      )
+
+    assert {:ok, [%{"name" => "echo-text"}]} = Call.call(provider, :list_mcp_tools)
+    assert_receive {:mcp_transport_started, "Local Tools", transport}
+
+    bad_page =
+      page |> Map.put("tools", [mcp_tool_def("unpublished")]) |> Map.put("nextCursor", nil)
+
+    FakeTransport.replace_list_results(transport, %{nil => bad_page})
+    assert {:error, reason} = Call.call(provider, :list_mcp_tools)
+    assert reason =~ "nextCursor"
+
+    FakeTransport.replace_list_results(transport, %{
+      nil => %{page | "tools" => [mcp_tool_def("new-tool")]}
+    })
+
+    assert {:ok, [%{"name" => "new-tool"}]} = Call.call(provider, :list_mcp_tools)
+    refute_received {:mcp_transport_started, "Local Tools", _other_transport}
+  end
+
   test "list_mcp_tools redacts secret-bearing tool descriptions", %{tmp_dir: dir} do
     secret = "ghp_supersecret123"
     call_count = :counters.new(1, [:atomics])
@@ -385,6 +419,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
           tools: [mcp_tool_def()],
           call_results: %{
             "echo-text" => %{
+              "resultType" => "complete",
               "content" => [%{"type" => "text", "text" => "API_TOKEN=#{secret}"}],
               "token" => secret
             }

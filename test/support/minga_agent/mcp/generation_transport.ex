@@ -25,19 +25,36 @@ defmodule MingaAgent.MCP.GenerationTransport do
     next = advance(transport)
 
     case method do
-      "initialize" -> {:ok, %{}, next}
-      "tools/list" -> {:ok, %{"tools" => []}, next}
-      "tools/call" -> {:error, :timeout, next}
+      "server/discover" ->
+        {:ok,
+         %{
+           "resultType" => "complete",
+           "supportedVersions" => ["2026-07-28"],
+           "capabilities" => %{"tools" => %{}},
+           "ttlMs" => 0,
+           "cacheScope" => "public"
+         }, next}
+
+      "tools/list" ->
+        {:ok,
+         %{
+           "resultType" => "complete",
+           "tools" => [],
+           "ttlMs" => 9_007_199_254_740_991,
+           "cacheScope" => "public"
+         }, next}
+
+      "tools/call" ->
+        {:error, :timeout, next}
     end
   end
 
   @impl MingaAgent.MCP.Transport
-  @spec notify(t(), map()) :: :ok
-  def notify(%__MODULE__{}, _message), do: :ok
-
-  @impl MingaAgent.MCP.Transport
   @spec stop(t()) :: :ok
-  def stop(%__MODULE__{}), do: :ok
+  def stop(%__MODULE__{} = transport) do
+    send(transport.test_pid, {:generation_transport_stopped, transport.generation})
+    :ok
+  end
 
   @impl MingaAgent.MCP.Transport
   @spec handle_transport_info(term(), t()) :: {:ok, t()}

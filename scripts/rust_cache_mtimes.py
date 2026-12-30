@@ -25,6 +25,7 @@ TRACKED_PATHS = (
     "rust",
     "priv/queries",
     "config/language_aliases.json",
+    "lib/mcp/bridge.json",
 )
 SKIP_DIRS = {
     ("rust", "target"),

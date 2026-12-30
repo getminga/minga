@@ -1712,51 +1712,67 @@ defmodule MingaAgent.Providers.Native do
   defp list_mcp_tools_for_agent(state) do
     {servers, failures, state} = ensure_all_mcp_servers(state)
 
-    tool_entries =
-      Enum.flat_map(servers, fn {server_name, client} ->
-        list_mcp_client_tools(server_name, client)
+    {tool_entries, list_failures} =
+      Enum.reduce(servers, {[], []}, fn {server_name, client}, {entries, errors} ->
+        case list_mcp_client_tools(server_name, client) do
+          {:ok, tools} -> {Enum.reverse(tools, entries), errors}
+          {:error, reason} -> {entries, [{server_name, reason} | errors]}
+        end
       end)
 
-    failure_entries =
-      Enum.map(failures, fn {server_name, reason} ->
-        %{"server" => server_name, "error" => reason}
-      end)
-
-    reply = list_mcp_tools_reply(tool_entries, failure_entries)
+    reply =
+      list_mcp_tools_reply(Enum.reverse(tool_entries), failures, Enum.reverse(list_failures))
 
     {reply, state}
   end
 
-  @spec list_mcp_tools_reply([map()], [map()]) :: {:ok, term()} | {:error, String.t()}
-  defp list_mcp_tools_reply([], []), do: {:ok, "No MCP tools are available."}
+  @spec list_mcp_tools_reply([map()], [{String.t(), String.t()}], [{String.t(), String.t()}]) ::
+          {:ok, term()} | {:error, String.t()}
+  defp list_mcp_tools_reply([], [], []), do: {:ok, "No MCP tools are available."}
 
-  defp list_mcp_tools_reply([], failures) do
-    message =
-      failures
-      |> Enum.map_join("; ", fn %{"server" => server_name, "error" => reason} ->
-        "#{server_name}: #{reason}"
-      end)
-
-    {:error, "MCP servers failed to start: #{message}"}
+  defp list_mcp_tools_reply([], start_failures, []) do
+    {:error, "MCP servers failed to start: #{format_mcp_failures(start_failures)}"}
   end
 
-  defp list_mcp_tools_reply(tools, failures), do: {:ok, failures ++ tools}
+  defp list_mcp_tools_reply([], start_failures, list_failures) do
+    {:error, "MCP tool discovery failed: #{format_mcp_failures(start_failures ++ list_failures)}"}
+  end
 
-  @spec list_mcp_client_tools(String.t(), pid()) :: [map()]
+  defp list_mcp_tools_reply(tools, start_failures, list_failures) do
+    failures =
+      for {server_name, reason} <- start_failures ++ list_failures do
+        %{"server" => server_name, "error" => reason}
+      end
+
+    {:ok, failures ++ tools}
+  end
+
+  @spec format_mcp_failures([{String.t(), String.t()}]) :: String.t()
+  defp format_mcp_failures(failures) do
+    Enum.map_join(failures, "; ", fn {server_name, reason} -> "#{server_name}: #{reason}" end)
+  end
+
+  @spec list_mcp_client_tools(String.t(), pid()) :: {:ok, [map()]} | {:error, String.t()}
   defp list_mcp_client_tools(server_name, client) do
     case MingaAgent.MCP.Client.list_tools(client) do
       {:ok, tools} ->
-        Enum.map(tools, fn tool ->
-          %{
-            "server" => server_name,
-            "name" => tool.name,
-            "description" =>
-              tool.description |> String.split("\n") |> List.first() |> redacted_mcp_description()
-          }
-        end)
+        entries =
+          Enum.map(tools, fn tool ->
+            %{
+              "server" => server_name,
+              "name" => tool.name,
+              "description" =>
+                tool.description
+                |> String.split("\n")
+                |> List.first()
+                |> redacted_mcp_description()
+            }
+          end)
+
+        {:ok, entries}
 
       {:error, reason} ->
-        [%{"server" => server_name, "error" => format_error(reason)}]
+        {:error, format_error(reason)}
     end
   end
 

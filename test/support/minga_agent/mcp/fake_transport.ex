@@ -8,10 +8,16 @@ defmodule MingaAgent.MCP.FakeTransport do
   alias Minga.Test.Call
   alias MingaAgent.MCP.ServerConfig
 
+  # Static catalogs stay fresh for the lifetime of any test. Expiry tests set TTL explicitly.
+  @static_ttl_ms 9_007_199_254_740_991
+
   @type state :: %{
           server_name: String.t(),
           owner: pid(),
-          tools: [map()],
+          owner_ref: reference(),
+          tools: term(),
+          discover_result: map() | (timeout() -> {:ok, map()} | {:error, term()}),
+          list_results: map(),
           call_results: map(),
           request_errors: map(),
           test_pid: pid() | nil
@@ -30,16 +36,10 @@ defmodule MingaAgent.MCP.FakeTransport do
   @impl MingaAgent.MCP.Transport
   @spec request(pid(), map(), timeout()) :: MingaAgent.MCP.Transport.request_result()
   def request(pid, message, timeout) when is_pid(pid) do
-    case GenServer.call(pid, {:request, message}, timeout) do
+    case GenServer.call(pid, {:request, message, timeout}, wait_timeout()) do
       {:ok, result} -> {:ok, result, pid}
       {:error, reason} -> {:error, reason, pid}
     end
-  end
-
-  @impl MingaAgent.MCP.Transport
-  @spec notify(pid(), map()) :: :ok
-  def notify(pid, message) when is_pid(pid) do
-    Call.call(pid, {:notify, message})
   end
 
   @impl MingaAgent.MCP.Transport
@@ -59,10 +59,23 @@ defmodule MingaAgent.MCP.FakeTransport do
   @spec crash(pid()) :: :ok
   def crash(pid), do: Call.call(pid, :crash)
 
+  @spec replace_list_results(pid(), map()) :: :ok
+  def replace_list_results(pid, results), do: Call.call(pid, {:replace_list_results, results})
+
   @impl GenServer
   @spec init({String.t(), pid(), keyword()}) :: {:ok, state()}
   def init({server_name, owner, opts}) do
+    owner_ref = Process.monitor(owner)
     tools = per_server(opts, :tools_by_server, server_name, Keyword.get(opts, :tools, []))
+
+    discover_result =
+      Keyword.get(opts, :discover_result, %{
+        "resultType" => "complete",
+        "supportedVersions" => ["2026-07-28"],
+        "capabilities" => %{"tools" => %{}},
+        "ttlMs" => @static_ttl_ms,
+        "cacheScope" => "public"
+      })
 
     call_results =
       per_server(
@@ -85,7 +98,10 @@ defmodule MingaAgent.MCP.FakeTransport do
     state = %{
       server_name: server_name,
       owner: owner,
+      owner_ref: owner_ref,
       tools: tools,
+      discover_result: discover_result,
+      list_results: Keyword.get(opts, :list_results, %{}),
       call_results: call_results,
       request_errors: request_errors,
       test_pid: test_pid
@@ -99,56 +115,18 @@ defmodule MingaAgent.MCP.FakeTransport do
   @impl GenServer
   @spec handle_call(term(), GenServer.from(), state()) ::
           {:reply, term(), state()} | {:stop, :normal, :ok, state()}
-  def handle_call({:request, %{"method" => "initialize"} = message}, _from, state) do
-    maybe_report(state, {:mcp_request, message})
-    maybe_report(state, {:mcp_request, state.server_name, message})
-
-    case request_error(state, "initialize") do
-      {:error, reason} -> {:reply, {:error, reason}, state}
-      :none -> {:reply, {:ok, %{"protocolVersion" => "2024-11-05", "capabilities" => %{}}}, state}
-    end
-  end
-
-  def handle_call({:request, %{"method" => "tools/list"} = message}, _from, state) do
-    maybe_report(state, {:mcp_request, message})
-    maybe_report(state, {:mcp_request, state.server_name, message})
-
-    case request_error(state, "tools/list") do
-      {:error, reason} -> {:reply, {:error, reason}, state}
-      :none -> {:reply, {:ok, %{"tools" => state.tools}}, state}
-    end
-  end
-
   def handle_call(
-        {:request, %{"method" => "tools/call", "params" => params} = message},
+        {:request, %{"method" => method, "params" => params} = message, timeout},
         _from,
         state
       ) do
     maybe_report(state, {:mcp_request, message})
     maybe_report(state, {:mcp_request, state.server_name, message})
-    name = params["name"]
-    args = params["arguments"] || %{}
-    maybe_report(state, {:mcp_tool_call, name, args})
-    maybe_report(state, {:mcp_tool_call, state.server_name, name, args})
-
-    case request_error(state, name) do
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-
-      :none ->
-        result =
-          Map.get(state.call_results, name, %{
-            "content" => [%{"type" => "text", "text" => "called #{name}"}]
-          })
-
-        {:reply, {:ok, result}, state}
-    end
+    {:reply, request_reply(method, params, state, timeout), state}
   end
 
-  def handle_call({:notify, message}, _from, state) do
-    maybe_report(state, {:mcp_notification, message})
-    maybe_report(state, {:mcp_notification, state.server_name, message})
-    {:reply, :ok, state}
+  def handle_call({:replace_list_results, results}, _from, state) do
+    {:reply, :ok, %{state | list_results: results}}
   end
 
   def handle_call(:crash, _from, state) do
@@ -162,12 +140,67 @@ defmodule MingaAgent.MCP.FakeTransport do
     {:stop, :normal, :ok, state}
   end
 
-  defp request_error(state, name) do
-    case Map.fetch(state.request_errors, name) do
+  @impl GenServer
+  @spec handle_info(term(), state()) :: {:stop, :normal, state()}
+  def handle_info(
+        {:DOWN, ref, :process, owner, _reason},
+        %{owner: owner, owner_ref: ref} = state
+      ),
+      do: {:stop, :normal, state}
+
+  defp request_reply("server/discover", _params, state, timeout) do
+    case Map.fetch(state.request_errors, "server/discover") do
       {:ok, reason} -> {:error, reason}
-      :error -> :none
+      :error -> result_reply(state.discover_result, timeout)
     end
   end
+
+  defp request_reply("tools/list", params, state, timeout) do
+    case Map.fetch(state.request_errors, "tools/list") do
+      {:ok, reason} ->
+        {:error, reason}
+
+      :error ->
+        result =
+          Map.get_lazy(state.list_results, params["cursor"], fn ->
+            %{
+              "resultType" => "complete",
+              "tools" => state.tools,
+              "ttlMs" => @static_ttl_ms,
+              "cacheScope" => "public"
+            }
+          end)
+
+        result_reply(result, timeout)
+    end
+  end
+
+  defp request_reply("tools/call", %{"name" => name, "arguments" => args}, state, _timeout) do
+    maybe_report(state, {:mcp_tool_call, name, args})
+    maybe_report(state, {:mcp_tool_call, state.server_name, name, args})
+
+    case Map.fetch(state.request_errors, name) do
+      {:ok, reason} ->
+        {:error, reason}
+
+      :error ->
+        result =
+          Map.get_lazy(state.call_results, name, fn ->
+            %{
+              "resultType" => "complete",
+              "content" => [%{"type" => "text", "text" => "called #{name}"}]
+            }
+          end)
+
+        {:ok, result}
+    end
+  end
+
+  defp request_reply(_method, _params, _state, _timeout),
+    do: {:error, %{"code" => -32601, "message" => "Method not found"}}
+
+  defp result_reply(reply, timeout) when is_function(reply, 1), do: reply.(timeout)
+  defp result_reply(result, _timeout), do: {:ok, result}
 
   defp per_server(opts, key, server_name, default) do
     case Keyword.get(opts, key) do

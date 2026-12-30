@@ -158,14 +158,12 @@ defmodule MingaEditor.MCP.Tools do
           optional(:messages_buffer) => pid() | nil
         }
 
-  @doc "Returns the MCP tool descriptors exposed by this server mode."
+  @doc "Returns the catalog accepted by the authenticated editor socket, without bridge routing fields."
   @spec tool_definitions(Identity.mode()) :: [map()]
-  def tool_definitions(mode \\ :read_only)
-
-  def tool_definitions(:read_only), do: read_only_tool_definitions() ++ control_tool_definitions()
-
-  def tool_definitions(:sessions),
-    do: read_only_tool_definitions() ++ session_tool_definitions() ++ control_tool_definitions()
+  def tool_definitions(mode \\ :read_only) do
+    sessions = if mode == :sessions, do: session_tool_definitions(), else: []
+    read_only_tool_definitions() ++ sessions ++ control_tool_definitions()
+  end
 
   # `read_screen` only reads. `run_command` is listed in every mode and refused until the user turns on
   # `:mcp_commands`, which can change while a client stays connected.

@@ -1,0 +1,571 @@
+[
+  {
+    "name": "launch",
+    "description": "Start an isolated Minga.app instance with its own profile and project copy, and wait for its first frame. Returns the instance id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "checkout": {
+          "type": "string",
+          "description": "The worktree whose debug build to run: an absolute path inside it, its branch name, or a ticket number in its branch or folder name. Default: the server's own checkout."
+        },
+        "copy": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Project path -> file or directory to copy there, relative to the checkout or absolute. Include a project marker such as mix.exs or .git so the file tree and picker see a project."
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Project path -> file contents."
+        },
+        "open": {
+          "type": "string",
+          "description": "Project path of the file to open; without it the instance opens the project directory."
+        },
+        "width": {
+          "type": "number",
+          "description": "Window content width in points, with height."
+        },
+        "height": {
+          "type": "number",
+          "description": "Window content height in points, with width."
+        },
+        "config": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lines for the instance's config.exs, such as \"set :lsp_auto_start, false\"."
+        },
+        "agent": {
+          "type": [
+            "array",
+            "string"
+          ],
+          "description": "A scripted stand-in agent for the instance's agent sessions: a list of turns, or the path of a JSON file holding one, relative to the checkout or absolute. Each turn answers one prompt: {\"reply\": text, \"edits\": [{\"create\"|\"write\": path, \"text\": ...} | {\"edit\": path, \"old\": ..., \"new\": ...} | {\"delete\": path}], \"done\": text}. The edits are real tool calls, so approvals and review behave as for a real model."
+        },
+        "realConfig": {
+          "type": "boolean",
+          "description": "Start from a copy of the owner's Minga config and extensions, with the real HOME so agent CLIs they are signed into work. The copy leaves out Minga's own OpenAI sign-in (oauth.json) and logs, and is deleted when the instance quits; the originals are never changed. Default false."
+        },
+        "dockEnvironment": {
+          "type": "boolean",
+          "description": "Start with the environment a Dock launch of the installed app gets: the launchd session's PATH, the login shell, the real HOME, and Minga reading PATH from the login shell, so program lookup behaves as it does for the installed app. Default false."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "quit",
+    "description": "Quit an instance and delete its profile and project copy. Its captures and logs stay in its output folder.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        }
+      },
+      "required": [
+        "instance"
+      ]
+    }
+  },
+  {
+    "name": "list_instances",
+    "description": "List the running instances with their checkout, project and output folders.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "list_targets",
+    "description": "List exact target names and frames for the current window, including reachable overlay controls and split dividers. Use `targetRef` as the `target` value when present. For a native Save As confirmation, read `nativePrompt` and use the Cancel or Replace reference from that listing; its plain name cannot confirm. On a which-key row, `keyHint` is the displayed key. `windows` lists overlays front to back. Re-list after the window changes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Also include covered targets for diagnosis. Entries marked `unreachable` cannot receive pointer input. Default: only reachable targets."
+        }
+      },
+      "required": [
+        "instance"
+      ]
+    }
+  },
+  {
+    "name": "activate",
+    "description": "Activate a native file-panel control from list_targets.nativeTargets. Use its targetRef when present, otherwise its exact name. Use Next page or Previous page to reach hidden files in List view, or Parent folder to go up. Re-list after navigating.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "target": {
+          "type": "string",
+          "description": "Native control reference or exact name returned by list_targets. Save As warning buttons require their targetRef."
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance",
+        "target"
+      ]
+    }
+  },
+  {
+    "name": "select",
+    "description": "Replace the native Open panel selection with one file (target) or several (targets). Use exact names from list_targets.nativeTargets where action is select. Re-list for the enabled Open button and activate it to open the selection.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "target": {
+          "type": "string",
+          "description": "Exact native file name returned by list_targets."
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "description": "Exact native file names, instead of target."
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance"
+      ]
+    }
+  },
+  {
+    "name": "set_filename",
+    "description": "Set a native Save As filename or New Folder name by exact field name from list_targets.nativeTargets where action is set_filename. This does not save or create anything.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "target": {
+          "type": "string",
+          "description": "Exact native filename field name returned by list_targets."
+        },
+        "filename": {
+          "type": "string",
+          "description": "File name only, not a path. Navigate the panel to choose a folder."
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance",
+        "target",
+        "filename"
+      ]
+    }
+  },
+  {
+    "name": "click",
+    "description": "Click a target, a window point or an editor cell with a real mouse event, through Minga's own hit testing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "target": {
+          "type": "string",
+          "description": "A name from list_targets, such as filetree/row:lib/ledger. Aims at the target's centre."
+        },
+        "x": {
+          "type": "number",
+          "description": "Window points from the left edge, with y; instead of target."
+        },
+        "y": {
+          "type": "number",
+          "description": "Window points from the top edge, with x."
+        },
+        "row": {
+          "type": "integer",
+          "description": "Text-area row of the active editor pane, counted from its top; instead of target."
+        },
+        "col": {
+          "type": "integer",
+          "description": "Display column in that row."
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "2 for a double click."
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "shift, control, option, command"
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance"
+      ]
+    }
+  },
+  {
+    "name": "hover",
+    "description": "Move the pointer onto a target, a window point or an editor cell without pressing a button. Pass modifiers to preview a Command-hover link; leave the text or hover without Command to clear it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "shift, control, option, command"
+        },
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "target": {
+          "type": "string",
+          "description": "A name from list_targets, such as filetree/row:lib/ledger. Aims at the target's centre."
+        },
+        "x": {
+          "type": "number",
+          "description": "Window points from the left edge, with y; instead of target."
+        },
+        "y": {
+          "type": "number",
+          "description": "Window points from the top edge, with x."
+        },
+        "row": {
+          "type": "integer",
+          "description": "Text-area row of the active editor pane, counted from its top; instead of target."
+        },
+        "col": {
+          "type": "integer",
+          "description": "Display column in that row."
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance"
+      ]
+    }
+  },
+  {
+    "name": "drag",
+    "description": "Drag with real mouse events through Minga's own hit testing. To resize a split, use its named divider as `from` and a relative offset in `by`. A vertical divider moves left or right: a negative dx makes the left pane narrower. A horizontal divider moves up or down: a negative dy makes the top pane shorter.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "from": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string",
+              "description": "A name from list_targets, such as filetree/row:lib/ledger. Aims at the target's centre."
+            },
+            "x": {
+              "type": "number",
+              "description": "Window points from the left edge, with y; instead of target."
+            },
+            "y": {
+              "type": "number",
+              "description": "Window points from the top edge, with x."
+            },
+            "row": {
+              "type": "integer",
+              "description": "Text-area row of the active editor pane, counted from its top; instead of target."
+            },
+            "col": {
+              "type": "integer",
+              "description": "Display column in that row."
+            }
+          },
+          "description": "Where the press lands: target, x and y, or row and col."
+        },
+        "to": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string",
+              "description": "A name from list_targets, such as filetree/row:lib/ledger. Aims at the target's centre."
+            },
+            "x": {
+              "type": "number",
+              "description": "Window points from the left edge, with y; instead of target."
+            },
+            "y": {
+              "type": "number",
+              "description": "Window points from the top edge, with x."
+            },
+            "row": {
+              "type": "integer",
+              "description": "Text-area row of the active editor pane, counted from its top; instead of target."
+            },
+            "col": {
+              "type": "integer",
+              "description": "Display column in that row."
+            }
+          },
+          "description": "Where the release lands, in the same forms; instead of by."
+        },
+        "by": {
+          "type": "object",
+          "properties": {
+            "dx": {
+              "type": "number",
+              "description": "Horizontal offset in window points. Negative moves left, positive moves right."
+            },
+            "dy": {
+              "type": "number",
+              "description": "Vertical offset in window points. Negative moves up, positive moves down."
+            }
+          },
+          "description": "Offset from the press, instead of `to`. Offsets are in window points, not text columns or rows. At the default editor font one column is about 8 points; allow for rounding and zoom."
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ]
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "shift, control, option, command"
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Mouse-dragged events along the way (default 10)."
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance",
+        "from"
+      ]
+    }
+  },
+  {
+    "name": "scroll",
+    "description": "Scroll by whole rows with a trackpad or mouse-wheel gesture over a target, a point or the active pane.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "target": {
+          "type": "string",
+          "description": "A name from list_targets, such as filetree/row:lib/ledger. Aims at the target's centre."
+        },
+        "x": {
+          "type": "number",
+          "description": "Window points from the left edge, with y; instead of target."
+        },
+        "y": {
+          "type": "number",
+          "description": "Window points from the top edge, with x."
+        },
+        "row": {
+          "type": "integer",
+          "description": "Text-area row of the active editor pane, counted from its top; instead of target."
+        },
+        "col": {
+          "type": "integer",
+          "description": "Display column in that row."
+        },
+        "lines": {
+          "type": "integer",
+          "description": "Rows to scroll; positive scrolls toward the end."
+        },
+        "device": {
+          "type": "string",
+          "enum": [
+            "trackpad",
+            "mouse"
+          ]
+        },
+        "momentumLines": {
+          "type": "integer",
+          "description": "Rows of trackpad momentum after the fingers lift."
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance",
+        "lines"
+      ]
+    }
+  },
+  {
+    "name": "act",
+    "description": "Send any minga-drive action and return its reply: key (keys in Vim notation such as \"<Space>ff\" or \"<C-u>\"; Command keys such as \"<D-q>\" go to the menu bar first), keyChord (hold one key while tapping another, e.g. {\"action\":\"keyChord\",\"hold\":\"<Space>\",\"tap\":\"w\"} for the CUA Space leader), text, wheel, scroll, click, hover, drag, resize, waitFrame or targets.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "action": {
+          "type": "object",
+          "description": "One action object, such as {\"action\": \"key\", \"keys\": \"gg\"}."
+        },
+        "settle": {
+          "type": "boolean",
+          "description": "Wait until the editor has handled the input and the frame is on screen before returning (default true)."
+        }
+      },
+      "required": [
+        "instance",
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "capture",
+    "description": "Capture what the window shows. Default full capture returns a PNG and detailed JSON. Use format: summary to verify the active buffer, pane sizes, cursor, scroll position, key-routing window and open overlays without an image or visible text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "name": {
+          "type": "string",
+          "description": "File name for the capture in the instance's output folder."
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "full",
+            "summary"
+          ],
+          "description": "Full (default) writes PNG and JSON files; summary returns only window and editor state."
+        }
+      },
+      "required": [
+        "instance"
+      ]
+    }
+  },
+  {
+    "name": "expect",
+    "description": "Check the presented editor without sending input. Use that=buffer or viewport.cols for the active pane, windows for overlays (value=[] means closed), or staysBehind for background placement. Without capture, reads the current summary. Returns passed plus the evidence and values.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The id launch returned."
+        },
+        "that": {
+          "type": "string",
+          "description": "Active-pane field path, windows, or staysBehind."
+        },
+        "capture": {
+          "type": "string",
+          "description": "Name of an earlier full capture in this instance, instead of the current summary."
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "==",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">="
+          ],
+          "description": "Comparison, defaults to ==."
+        },
+        "value": {
+          "description": "Expected JSON value, instead of baseline."
+        },
+        "baseline": {
+          "type": "string",
+          "description": "Use the same field from this earlier named full capture instead of a literal value."
+        },
+        "plus": {
+          "type": "number",
+          "description": "Add this amount to the expected value before comparing."
+        }
+      },
+      "required": [
+        "instance",
+        "that"
+      ]
+    }
+  }
+]

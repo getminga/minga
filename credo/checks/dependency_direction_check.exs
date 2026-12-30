@@ -89,6 +89,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
     "Minga.Editing.Model",
     "Minga.Editing.LineEdit",
     "Minga.Core",
+    "Minga.MCP.Protocol",
     "Minga.Mode",
     "Minga.RenderModel",
     "Minga.Diagnostics.Diagnostic",

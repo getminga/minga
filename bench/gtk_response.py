@@ -38,7 +38,6 @@ def main():
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
-    replay.DRIVE["install_exit_signals"]()
     out = args.out.resolve()
     out.mkdir(parents=True)
     revision = replay.revision()

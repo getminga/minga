@@ -2,7 +2,7 @@ defmodule MingaEditor.MCP.Connection do
   @moduledoc """
   Authenticated `{:packet, 4}` AF_UNIX connection handler for the BEAM MCP server.
 
-  Every connection must authenticate with a strict `"hello"` frame carrying the current generation's `core_instance_id` and bearer `token` before issuing `"ping"`, `"list_tools"`, or `"tool_call"` requests. All envelopes enforce `additionalProperties: false`, cap frames at 128 KiB (`131_072` bytes), and return closed-set error codes.
+  Direct callers authenticate with `"hello"` and stdio bridges with `"bridge_hello"`. Both carry the current generation's `core_instance_id` and bearer `token`. Only the bridge advertises routing fields, which it removes before forwarding calls. All envelopes enforce `additionalProperties: false`, cap frames at 128 KiB (`131_072` bytes), and return closed-set error codes.
   """
 
   alias MingaEditor.MCP.Identity
@@ -17,6 +17,7 @@ defmodule MingaEditor.MCP.Connection do
           required(:editor) => pid(),
           required(:revoked_flag) => :atomics.atomics_ref(),
           optional(:server) => pid(),
+          optional(:handshake) => String.t(),
           optional(:diagnostics_server) => GenServer.server(),
           optional(:messages_buffer) => pid() | nil
         }
@@ -54,9 +55,10 @@ defmodule MingaEditor.MCP.Connection do
   @spec authenticate_hello(port(), binary(), conn_ctx()) :: :ok
   defp authenticate_hello(socket, payload, ctx) do
     case decode_hello(payload) do
-      {:ok, instance_id, token} ->
+      {:ok, handshake, instance_id, token} ->
         if authenticate?(ctx.identity, instance_id, token) do
-          send_hello_ok(socket, ctx.identity)
+          ctx = Map.put(ctx, :handshake, handshake)
+          send_hello_ok(socket, ctx)
           announce_client(ctx)
           request_loop(socket, ctx)
         else
@@ -164,7 +166,7 @@ defmodule MingaEditor.MCP.Connection do
           "id" => id,
           "type" => "tools_list",
           "ok" => true,
-          "tools" => Tools.tool_definitions(ctx.identity.mode)
+          "tools" => catalog(ctx)
         })
 
       {:error, code} ->
@@ -299,22 +301,33 @@ defmodule MingaEditor.MCP.Connection do
     end
   end
 
-  @spec send_hello_ok(port(), Identity.t()) :: :ok
-  defp send_hello_ok(socket, %Identity{} = identity) do
+  @spec catalog(conn_ctx()) :: [map()]
+  defp catalog(%{identity: identity, handshake: handshake}) do
+    tools = Tools.tool_definitions(identity.mode)
+
+    case handshake do
+      "hello" -> tools
+      "bridge_hello" -> Enum.map(tools, &Minga.MCP.Protocol.editor_tool/1)
+    end
+  end
+
+  @spec send_hello_ok(port(), conn_ctx()) :: :ok
+  defp send_hello_ok(socket, %{identity: identity, handshake: handshake} = ctx) do
     send_json(socket, %{
       "version" => @protocol_version,
-      "type" => "hello_ok",
+      "type" => handshake <> "_ok",
       "ok" => true,
       "core_instance_id" => identity.core_instance_id,
       "mode" => Atom.to_string(identity.mode),
       "platform" => Atom.to_string(identity.platform),
       "workspace_root" => identity.workspace_root,
-      "tools" => Tools.tool_definitions(identity.mode)
+      "tools" => catalog(ctx)
     })
   end
 
   @spec decode_hello(binary()) ::
-          {:ok, String.t(), String.t()} | {:error, :frame_too_large | :invalid_request}
+          {:ok, String.t(), String.t(), String.t()}
+          | {:error, :frame_too_large | :invalid_request}
   defp decode_hello(payload) when byte_size(payload) > @max_frame, do: {:error, :frame_too_large}
 
   defp decode_hello(payload) do
@@ -322,13 +335,13 @@ defmodule MingaEditor.MCP.Connection do
       {:ok,
        %{
          "version" => @protocol_version,
-         "type" => "hello",
+         "type" => handshake,
          "core_instance_id" => id,
          "token" => token
        } = frame}
-      when is_binary(id) and is_binary(token) ->
+      when handshake in ["hello", "bridge_hello"] and is_binary(id) and is_binary(token) ->
         if allowed_keys?(frame, ["version", "type", "core_instance_id", "token"]) do
-          {:ok, id, token}
+          {:ok, handshake, id, token}
         else
           {:error, :invalid_request}
         end

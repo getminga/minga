@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufReader, Cursor};
+use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use minga_mcp::client::{Client, ConnectError, ToolDefinition, read_frame, write_frame};
+use minga_mcp::client::{Client, ConnectError, read_frame, write_frame};
 use minga_mcp::discovery::{
     Descriptor, MAX_DESCRIPTOR_BYTES, SelectOptions, canonical_path, discover,
     resolve_runtime_dir_with_env, select_startup, validate_and_read_descriptor,
 };
-use minga_mcp::server::{FramingMode, Options, Server, read_mcp_message_for_test};
+use minga_mcp::server::{Options, Server};
 use minga_mcp::sys;
 use serde_json::{Map, Value, json};
 
@@ -93,7 +93,7 @@ impl FakeBeamServer {
                             serve_beam_conn(stream, &id, &tok, &m, ws.as_deref(), &h, &st);
                         });
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                     }
                     Err(_) => break,
@@ -128,59 +128,27 @@ impl Drop for FakeBeamServer {
     }
 }
 
-fn tools_for_mode(mode: &str, instance_id: &str) -> Vec<ToolDefinition> {
-    let mut tools = vec![
-        ToolDefinition {
-            name: "get_context".to_string(),
-            description: "context".to_string(),
-            input_schema: json!({"type":"object"}),
-        },
-        ToolDefinition {
-            name: "read_buffer".to_string(),
-            description: "read".to_string(),
-            input_schema: json!({"type":"object"}),
-        },
-        ToolDefinition {
-            name: "list_diagnostics".to_string(),
-            description: "diags".to_string(),
-            input_schema: json!({"type":"object"}),
-        },
-        ToolDefinition {
-            name: "get_messages".to_string(),
-            description: "msgs".to_string(),
-            input_schema: json!({"type":"object"}),
-        },
-        ToolDefinition {
-            name: "open_location".to_string(),
-            description: "open".to_string(),
-            input_schema: json!({"type":"object"}),
-        },
-    ];
+fn tools_for_mode(mode: &str, instance_id: &str) -> Vec<Value> {
+    let mut names = vec!["get_context", "read_buffer", "extension.visit"];
     if instance_id.starts_with("help-build-") {
-        tools.push(ToolDefinition {
-            name: "minga_help".to_string(),
-            description: "installed Help fixture".to_string(),
-            input_schema: json!({"type":"object"}),
-        });
+        names.push("minga_help");
     }
     if mode == "sessions" {
-        for (name, desc) in [
-            ("start_session", "start"),
-            ("send_prompt", "prompt"),
-            ("read_turn", "turn"),
-            ("cancel_turn", "cancel"),
-            ("clear_session", "clear"),
-            ("close_session", "close"),
-            ("list_sessions", "list"),
-        ] {
-            tools.push(ToolDefinition {
-                name: name.to_string(),
-                description: desc.to_string(),
-                input_schema: json!({"type":"object"}),
-            });
-        }
+        names.push("start_session");
     }
-    tools
+    names
+        .into_iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "inputSchema": {"type":"object","required":["core_instance_id"],
+                    "properties":{"core_instance_id":{"type":"string"}}},
+                "outputSchema": {"type":"object"},
+                "annotations": {"readOnlyHint": false},
+                "_meta": {"example.com/edition": 7}
+            })
+        })
+        .collect()
 }
 
 fn serve_beam_conn(
@@ -198,7 +166,7 @@ fn serve_beam_conn(
     let Ok(Value::Object(hello)) = serde_json::from_slice::<Value>(&frame) else {
         return;
     };
-    if hello.get("type").and_then(Value::as_str) != Some("hello") || hello.len() != 4 {
+    if hello.get("type").and_then(Value::as_str) != Some("bridge_hello") || hello.len() != 4 {
         let reply = serde_json::to_vec(&json!({
             "version": 1,
             "type": "error",
@@ -230,7 +198,7 @@ fn serve_beam_conn(
 
     let hello_ok = serde_json::to_vec(&json!({
         "version": 1,
-        "type": "hello_ok",
+        "type": "bridge_hello_ok",
         "ok": true,
         "core_instance_id": instance_id,
         "mode": mode,
@@ -260,6 +228,9 @@ fn serve_beam_conn(
                 let _ = write_frame(&mut stream, &resp);
             }
             Some("list_tools") => {
+                if stop_after_one.swap(false, Ordering::SeqCst) {
+                    return;
+                }
                 let resp = serde_json::to_vec(&json!({
                     "version": 1, "id": req_id, "type": "tools_list", "ok": true, "tools": tools_for_mode(mode, instance_id)
                 }))
@@ -660,6 +631,394 @@ fn test_selection_precedence_and_strict_vs_unattached() {
     assert_eq!(inst.desc.core_instance_id, "inst-b");
 }
 
+fn request(id: u64, method: &str, mut params: Value) -> Value {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})
+}
+
+fn call(id: u64, name: &str, args: Value) -> Value {
+    request(id, "tools/call", json!({"name":name,"arguments":args}))
+}
+
+fn exchange(server: &Server, requests: &[Value]) -> Vec<Value> {
+    let mut input = Vec::new();
+    for request in requests {
+        serde_json::to_writer(&mut input, request).unwrap();
+        input.push(b'\n');
+    }
+    let mut output = Vec::new();
+    server.serve(Cursor::new(input), &mut output).unwrap();
+    String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn only_modern_requests_are_served_without_a_handshake() {
+    let server = Server::new(Options::default(), sys::current_euid());
+    let mut old = request(2, "tools/list", json!({}));
+    old["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
+    let mut missing = request(4, "tools/list", json!({}));
+    missing["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] = Value::Null;
+    let mut bad_identity = request(8, "tools/list", json!({}));
+    bad_identity["params"]["_meta"]["io.modelcontextprotocol/clientInfo"] =
+        json!({"name": "incomplete"});
+    let replies = exchange(
+        &server,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            old,
+            request(3, "server/discover", json!({})),
+            missing,
+            json!({"jsonrpc":"2.0","id":"no-meta","method":"tools/call","params":{"name":"list_instances"}}),
+            request(6, "ping", json!({})),
+            request(7, "tools/call", json!({"arguments":{}})),
+            bad_identity,
+            request(9, "initialize", json!({})),
+        ],
+    );
+    assert_eq!(replies.len(), 9);
+    assert_eq!(replies[0]["error"]["code"], -32602);
+    assert_eq!(replies[7]["error"]["code"], -32602);
+    assert_eq!(replies[8]["error"]["code"], -32601);
+    assert_eq!(replies[1]["error"]["code"], -32022);
+    assert_eq!(
+        replies[1]["error"]["data"],
+        json!({"supported":["2026-07-28"],"requested":"2025-11-25"})
+    );
+    let discovery = &replies[2]["result"];
+    assert_eq!(discovery["resultType"], "complete");
+    assert_eq!(discovery["supportedVersions"], json!(["2026-07-28"]));
+    assert_eq!(discovery["capabilities"], json!({"tools":{}}));
+    assert_eq!(discovery["ttlMs"], 0);
+    assert_eq!(discovery["cacheScope"], "private");
+    assert_eq!(replies[3]["error"]["code"], -32602);
+    assert_eq!(replies[4]["id"], "no-meta");
+    assert_eq!(replies[4]["error"]["code"], -32602);
+    assert_eq!(replies[5]["error"]["code"], -32601);
+    assert_eq!(replies[6]["error"]["code"], -32602);
+}
+
+#[test]
+fn malformed_envelopes_preserve_readable_ids() {
+    let server = Server::new(Options::default(), sys::current_euid());
+    let replies = exchange(
+        &server,
+        &[
+            json!({"jsonrpc": "2.0", "method": 1, "id": "trace"}),
+            json!({"jsonrpc": "1.0", "method": "tools/list", "id": 7}),
+        ],
+    );
+    assert_eq!(replies[0]["id"], "trace");
+    assert_eq!(replies[1]["id"], 7);
+    assert!(replies.iter().all(|r| r["error"]["code"] == -32600));
+}
+
+fn bridge_at(runtime: &Path) -> Server {
+    Server::new(
+        Options {
+            select: SelectOptions {
+                runtime_dir: runtime.to_string_lossy().into_owned(),
+                ..SelectOptions::default()
+            },
+            strict: false,
+        },
+        sys::current_euid(),
+    )
+}
+
+#[test]
+fn closed_startup_socket_fails_listing_then_reconnects() {
+    let base = TempDir::new("mmcp-recover");
+    let runtime = base.path().join("rt");
+    let backend = FakeBeamServer::start(&runtime, "recover", "sessions", None);
+    let server = bridge_at(&runtime);
+    server.init().unwrap();
+    backend.stop_after_one.store(true, Ordering::SeqCst);
+    let replies = exchange(
+        &server,
+        &[
+            request(1, "tools/list", json!({})),
+            request(2, "tools/list", json!({})),
+        ],
+    );
+    assert_eq!(replies[0]["error"]["code"], -32603);
+    assert!(
+        replies[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "start_session")
+    );
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+    let rejected = exchange(&server, &[request(3, "tools/list", json!({}))]);
+    assert_eq!(rejected[0]["error"]["code"], -32603);
+}
+
+#[test]
+fn missing_startup_descriptor_leaves_other_editors_discoverable() {
+    let base = TempDir::new("mmcp-missing");
+    let runtime = base.path().join("rt");
+    let _live = FakeBeamServer::start(&runtime, "live", "sessions", None);
+    let external = FakeBeamServer::start(&base.path().join("other"), "external", "read_only", None);
+    let server = Server::new(
+        Options {
+            select: SelectOptions {
+                runtime_dir: runtime.to_string_lossy().into_owned(),
+                descriptor_path: external.descriptor_path.to_string_lossy().into_owned(),
+                ..SelectOptions::default()
+            },
+            strict: false,
+        },
+        sys::current_euid(),
+    );
+    server.init().unwrap();
+    assert_eq!(server.attached_instance_id().as_deref(), Some("external"));
+    fs::remove_file(&external.descriptor_path).unwrap();
+    let replies = exchange(&server, &[request(1, "tools/list", json!({}))]);
+    assert_eq!(server.attached_instance_id(), None);
+    let tools = replies[0]["result"]["tools"].as_array().unwrap();
+    for name in [
+        "list_instances",
+        "select_instance",
+        "call_descriptor_tool",
+        "start_session",
+    ] {
+        assert!(tools.iter().any(|t| t["name"] == name));
+    }
+}
+
+#[test]
+fn external_descriptor_tools_are_callable_without_changing_the_catalog() {
+    let base = TempDir::new("mmcp-remote");
+    let backend =
+        FakeBeamServer::start(&base.path().join("external"), "external", "sessions", None);
+    let server = bridge_at(&base.path().join("empty"));
+    let replies = exchange(
+        &server,
+        &[
+            request(1, "tools/list", json!({})),
+            call(
+                2,
+                "select_instance",
+                json!({"descriptor":backend.descriptor_path}),
+            ),
+            request(3, "tools/list", json!({})),
+            call(
+                4,
+                "call_descriptor_tool",
+                json!({"name":"start_session","arguments":{"descriptor":backend.descriptor_path,
+            "core_instance_id":"external","label":"review"}}),
+            ),
+        ],
+    );
+    assert_eq!(replies[0]["result"], replies[2]["result"]);
+    let catalog = replies[0]["result"]["tools"].as_array().unwrap();
+    assert!(catalog.iter().any(|t| t["name"] == "call_descriptor_tool"));
+    assert!(!catalog.iter().any(|t| t["name"] == "start_session"));
+    let definitions = replies[1]["result"]["structuredContent"]["tool_definitions"]
+        .as_array()
+        .unwrap();
+    assert!(
+        definitions
+            .iter()
+            .any(|t| t["name"] == "start_session" && t["inputSchema"]["type"] == "object")
+    );
+    assert_eq!(
+        replies[3]["result"]["structuredContent"],
+        json!({"instance":"external","tool":"start_session","args":{"label":"review"}})
+    );
+}
+
+#[test]
+fn cancellation_interrupts_the_editor_even_when_the_queue_is_full() {
+    let base = TempDir::new("mmcp-busy");
+    let runtime = base.path().join("rt");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let (path, _guard) = make_short_socket_path(&runtime, "busy");
+    let listener = bind_unix_listener(&path);
+    write_descriptor_file(
+        &runtime.join("busy.json"),
+        &Descriptor {
+            version: 1,
+            core_instance_id: "busy".into(),
+            socket: path.to_string_lossy().into_owned(),
+            token: "test".into(),
+            mode: "sessions".into(),
+            workspace_root: None,
+            pid: i64::from(std::process::id()),
+            platform: "headless".into(),
+        },
+        0o600,
+    );
+    let server = bridge_at(&runtime);
+    let (input, mut writer) = UnixStream::pair().unwrap();
+    let worker = thread::spawn(move || {
+        let mut output = Vec::new();
+        server.serve(input, &mut output).unwrap();
+        output
+    });
+    writeln!(
+        writer,
+        "{}",
+        call(1, "start_session", json!({"core_instance_id":"busy"}))
+    )
+    .unwrap();
+    // Discovery may probe the socket before opening the authenticated connection.
+    let mut editor = loop {
+        let (mut peer, _) = listener.accept().unwrap();
+        if read_frame(&mut peer).is_ok() {
+            peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            break peer;
+        }
+    };
+    write_frame(
+        &mut editor,
+        br#"{"version":1,"type":"bridge_hello_ok","ok":true,"core_instance_id":"busy","tools":[]}"#,
+    )
+    .unwrap();
+    let action: Value = serde_json::from_slice(&read_frame(&mut editor).unwrap()).unwrap();
+    assert_eq!(action["tool"], "start_session");
+    for id in 2..=18 {
+        writeln!(writer, "{}", request(id, "server/discover", json!({}))).unwrap();
+    }
+    writeln!(
+        writer,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}})
+    )
+    .unwrap();
+    drop(writer);
+    assert_eq!(editor.read(&mut [0]).unwrap(), 0);
+    let output = worker.join().unwrap();
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(replies.len(), 17);
+    assert!(replies.iter().all(|reply| reply["id"] != 1));
+    assert!(
+        replies
+            .iter()
+            .any(|reply| reply["id"] == 18 && reply["error"]["code"] == 1)
+    );
+}
+
+#[test]
+fn queued_cancellation_prevents_dispatch_and_allows_id_reuse() {
+    // Hold the first reply until the reader has seen the entire batch, including cancellation.
+    let (release, wait) = std::sync::mpsc::channel();
+    struct Output(Vec<u8>, Option<std::sync::mpsc::Receiver<()>>);
+    impl Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if let Some(gate) = self.1.take() {
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    struct End(std::sync::mpsc::Sender<()>);
+    impl Read for End {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0.send(()).unwrap();
+            Ok(0)
+        }
+    }
+    let base = TempDir::new("mmcp-cancel");
+    let runtime = base.path().join("rt");
+    let backend = FakeBeamServer::start(&runtime, "cancel", "sessions", None);
+    let server = Server::new(
+        Options {
+            select: SelectOptions {
+                runtime_dir: runtime.to_string_lossy().into_owned(),
+                ..SelectOptions::default()
+            },
+            strict: false,
+        },
+        sys::current_euid(),
+    );
+    let mut batch = vec![
+        request(1, "server/discover", json!({})),
+        call(2, "start_session", json!({"core_instance_id": "cancel"})),
+    ];
+    batch.extend((3..=19).map(|id| request(id, "server/discover", json!({}))));
+    for id in [2, 3] {
+        batch.push(
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}}),
+        );
+    }
+    batch.push(request(2, "server/discover", json!({})));
+    let input = batch
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let mut output = Output(Vec::new(), Some(wait));
+    server
+        .serve(Cursor::new(input).chain(End(release)), &mut output)
+        .unwrap();
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output.0)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(backend.hello_count(), 0);
+    assert_eq!(replies.len(), 18);
+    assert!(
+        replies
+            .iter()
+            .any(|r| r["id"] == 19 && r["error"]["code"] == 1)
+    );
+    assert_eq!(replies.last().unwrap()["id"], 2);
+    assert_eq!(
+        replies.last().unwrap()["result"]["supportedVersions"],
+        json!(["2026-07-28"])
+    );
+}
+
+#[test]
+fn editor_defined_tool_round_trips_without_bridge_registration() {
+    let base = TempDir::new("mmcp-dynamic");
+    let runtime = base.path().join("rt");
+    let _backend = FakeBeamServer::start(&runtime, "extension", "read_only", None);
+    let server = bridge_at(&runtime);
+    let replies = exchange(
+        &server,
+        &[
+            request(1, "tools/list", json!({})),
+            call(
+                2,
+                "extension.visit",
+                json!({"core_instance_id":"extension","row":"exact"}),
+            ),
+        ],
+    );
+    let offered = tools_for_mode("read_only", "extension")
+        .into_iter()
+        .find(|tool| tool["name"] == "extension.visit")
+        .unwrap();
+    assert!(
+        replies[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&offered)
+    );
+    assert_eq!(
+        replies[1]["result"]["structuredContent"],
+        json!({"instance":"extension","tool":"extension.visit","args":{"row":"exact"}})
+    );
+}
+
 #[test]
 fn test_mcp_stdio_lifecycle_unattached_and_attached() {
     let euid = sys::current_euid();
@@ -688,73 +1047,76 @@ fn test_mcp_stdio_lifecycle_unattached_and_attached() {
     );
     srv.init().expect("non-strict Init should not fail");
 
-    let requests = [
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#.to_string(),
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.to_string(),
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#.to_string(),
-        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_context","arguments":{}}}"#.to_string(),
-        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_instances","arguments":{}}}"#.to_string(),
-        format!(
-            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"select_instance","arguments":{{"core_instance_id":{:?}}}}}}}"#,
-            srv_b.instance_id
-        ),
-        r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#.to_string(),
-        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"start_session","arguments":{"label":"review"}}}"#.to_string(),
-        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"read_buffer","arguments":{"path":"missing.ex"}}}"#.to_string(),
-    ]
-    .join("\n")
-        + "\n";
-
-    let mut out = Vec::new();
-    srv.serve(Cursor::new(requests.into_bytes()), &mut out)
-        .expect("serve");
-    srv.close();
-
-    let out_str = String::from_utf8(out).expect("utf8");
-    let lines: Vec<&str> = out_str.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 9, "expected 9 replies, got:\n{out_str}");
-
-    let r1: Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!(r1["result"]["protocolVersion"], "2025-11-25");
-
-    let r3: Value = serde_json::from_str(lines[2]).unwrap();
-    assert_eq!(r3["result"]["tools"].as_array().map(Vec::len), Some(2));
-
-    assert!(!lines[3].contains(&srv_b.token) && !lines[3].contains("secret"));
-    let r4: Value = serde_json::from_str(lines[3]).unwrap();
-    assert_eq!(r4["result"]["isError"], true);
-    let err4 = decode_text_payload(&r4["result"]);
-    assert_eq!(err4["code"], "instance_not_selected");
-    assert_eq!(err4["candidates"].as_array().map(Vec::len), Some(2));
-
-    assert!(!lines[4].contains(&srv_b.token) && !lines[4].contains("secret"));
-    let r5: Value = serde_json::from_str(lines[4]).unwrap();
-    assert_eq!(
-        r5["result"]["structuredContent"]["instances"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
+    let replies = exchange(
+        &srv,
+        &[
+            request(1, "tools/list", json!({})),
+            call(2, "list_instances", json!({})),
+            call(3, "select_instance", json!({"core_instance_id":"inst-b"})),
+            request(4, "tools/list", json!({})),
+            call(5, "get_context", json!({})),
+            call(
+                6,
+                "start_session",
+                json!({"core_instance_id":"inst-b","label":"review"}),
+            ),
+            call(
+                7,
+                "read_buffer",
+                json!({"core_instance_id":"inst-a","path":"missing.ex"}),
+            ),
+            call(8, "get_context", json!({"core_instance_id":"gone"})),
+        ],
     );
-
-    let r6: Value = serde_json::from_str(lines[5]).unwrap();
-    assert_eq!(r6["result"]["structuredContent"]["attached"], true);
+    assert_eq!(replies.len(), 8);
+    assert!(
+        !serde_json::to_string(&replies)
+            .unwrap()
+            .contains(&srv_b.token)
+    );
+    for reply in &replies {
+        assert_eq!(reply["result"]["resultType"], "complete");
+    }
+    let catalog = &replies[0]["result"];
+    assert_eq!(catalog, &replies[3]["result"]);
+    assert_eq!(catalog["cacheScope"], "private");
+    assert_eq!(catalog["ttlMs"], 0);
+    let tools = catalog["tools"].as_array().unwrap();
+    let start = tools
+        .iter()
+        .find(|tool| tool["name"] == "start_session")
+        .unwrap();
     assert_eq!(
-        r6["result"]["structuredContent"]["core_instance_id"],
+        start["inputSchema"]["required"],
+        json!(["core_instance_id"])
+    );
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        replies[2]["result"]["structuredContent"]["core_instance_id"],
         "inst-b"
     );
-
-    let r7: Value = serde_json::from_str(lines[6]).unwrap();
-    assert_eq!(r7["result"]["tools"].as_array().map(Vec::len), Some(14));
-
-    let r8: Value = serde_json::from_str(lines[7]).unwrap();
-    assert_eq!(r8["result"]["structuredContent"]["instance"], "inst-b");
-    assert_eq!(r8["result"]["structuredContent"]["tool"], "start_session");
-
-    let r9: Value = serde_json::from_str(lines[8]).unwrap();
-    assert_eq!(r9["result"]["isError"], true);
-    let err9 = decode_text_payload(&r9["result"]);
-    assert_eq!(err9["code"], "not_found");
+    let missing = decode_text_payload(&replies[4]["result"]);
+    assert_eq!(missing["code"], "instance_not_selected");
+    assert_eq!(missing["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        replies[5]["result"]["structuredContent"],
+        json!({"instance":"inst-b","tool":"start_session","args":{"label":"review"}})
+    );
+    assert_eq!(replies[6]["result"]["isError"], true);
+    assert_eq!(
+        decode_text_payload(&replies[6]["result"])["code"],
+        "not_found"
+    );
+    assert_eq!(
+        decode_text_payload(&replies[7]["result"])["code"],
+        "instance_not_found"
+    );
 }
 
 #[test]
@@ -778,87 +1140,50 @@ fn test_installed_help_follows_only_the_explicitly_selected_instance() {
     );
     server.init().unwrap();
 
-    let call = |id, name, args| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
-    let select = |id, instance| call(id, "select_instance", json!({"core_instance_id": instance}));
-    let help = |id| call(id, "minga_help", json!({"query": "Minga.Config.command/3"}));
-    let list = |id| json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
-
-    let requests = [
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-               "params": {"protocolVersion": "2025-11-25"}}),
-        help(2),
-        select(3, "older-host"),
-        list(4),
-        help(5),
-        select(6, "help-build-a"),
-        list(7),
-        help(8),
-        select(9, "help-build-b"),
-        help(10),
-    ];
-    let mut output = Vec::new();
-    let input = requests
-        .iter()
-        .map(Value::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    server.serve(Cursor::new(input), &mut output).unwrap();
-    let responses: Vec<Value> = String::from_utf8(output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-
-    assert_eq!(
-        decode_text_payload(&responses[1]["result"])["code"],
-        "instance_not_selected"
-    );
-    assert_eq!(
-        decode_text_payload(&responses[4]["result"])["code"],
-        "unknown_tool"
-    );
-    let tool_count = |index: usize| {
-        responses[index]["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|tool| tool["name"] == "minga_help")
-            .count()
+    let help = |id, instance: &str| {
+        call(
+            id,
+            "minga_help",
+            json!({"core_instance_id":instance,"query":"Minga.Config.command/3"}),
+        )
     };
-    assert_eq!(tool_count(3), 0);
-    assert_eq!(tool_count(6), 1);
+    let replies = exchange(
+        &server,
+        &[
+            help(1, "older-host"),
+            help(2, "help-build-a"),
+            help(3, "help-build-b"),
+            help(4, "help-build-a"),
+        ],
+    );
+    assert_eq!(replies[0]["error"]["code"], -32602);
     assert_eq!(
-        responses[7]["result"]["structuredContent"]["instance"],
+        replies[1]["result"]["structuredContent"]["instance"],
         "help-build-a"
     );
     assert_eq!(
-        responses[9]["result"]["structuredContent"]["instance"],
+        replies[2]["result"]["structuredContent"]["instance"],
         "help-build-b"
+    );
+    assert_eq!(
+        replies[3]["result"]["structuredContent"]["instance"],
+        "help-build-a"
     );
 
     b.stop_after_one.store(true, Ordering::SeqCst);
-    let input = format!("{}\n{}\n", help(11), help(12));
-    let mut output = Vec::new();
-    server.serve(Cursor::new(input), &mut output).unwrap();
-    let response: Vec<Value> = String::from_utf8(output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = exchange(&server, &[help(5, "help-build-b"), help(6, "help-build-a")]);
     assert_eq!(
-        decode_text_payload(&response[0]["result"])["code"],
+        decode_text_payload(&replies[0]["result"])["code"],
         "server_stopped"
     );
     assert_eq!(
-        decode_text_payload(&response[1]["result"])["code"],
-        "instance_not_selected"
+        replies[1]["result"]["structuredContent"]["instance"],
+        "help-build-a"
     );
-    server.close();
 }
 
 #[test]
-fn test_content_length_framing_and_server_stopped_detach() {
+fn stopped_startup_instance_is_not_retargeted() {
     let euid = sys::current_euid();
     let base = TempDir::new("mmcp-cl");
     let runtime_dir = base.path().join("rt");
@@ -879,34 +1204,65 @@ fn test_content_length_framing_and_server_stopped_detach() {
     );
     srv.init().expect("init");
 
-    let req1 = r#"{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"get_context","arguments":{}}}"#;
-    let req2 = r#"{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"get_context","arguments":{}}}"#;
-    let input = format!(
-        "Content-Length: {}\r\n\r\n{}Content-Length: {}\r\n\r\n{}",
-        req1.len(),
-        req1,
-        req2.len(),
-        req2
+    let replies = exchange(
+        &srv,
+        &[
+            call(1, "get_context", json!({"core_instance_id":"cl-inst"})),
+            call(2, "get_context", json!({})),
+        ],
     );
+    assert_eq!(
+        decode_text_payload(&replies[0]["result"])["code"],
+        "server_stopped"
+    );
+    assert_eq!(
+        decode_text_payload(&replies[1]["result"])["code"],
+        "instance_not_selected"
+    );
+    assert_eq!(srv.attached_instance_id(), None);
+}
 
-    let mut out = Vec::new();
-    srv.serve(Cursor::new(input.into_bytes()), &mut out)
-        .expect("serve");
-    srv.close();
+#[test]
+fn an_incompatible_editor_does_not_hide_other_editors_or_accept_calls() {
+    for response in [
+        r#"{"version":1,"type":"hello_ok","ok":true,"core_instance_id":"direct","tools":[{"name":"old_only"}]}"#,
+        r#"{"version":1,"type":"error","ok":false,"code":"invalid_request"}"#,
+    ] {
+        let base = TempDir::new("mmcp-direct");
+        let runtime = base.path().join("rt");
+        let _live = FakeBeamServer::start(&runtime, "live", "sessions", None);
+        let srv = FakeBeamServer::start(&runtime, "direct", "read_only", None);
+        srv.stop_accepting();
+        fs::remove_file(&srv.socket_path).unwrap();
+        let listener = bind_unix_listener(&srv.socket_path);
+        let peer = thread::spawn(move || {
+            let mut connections = listener.incoming().filter_map(|stream| {
+                let mut stream = stream.unwrap();
+                read_frame(&mut stream).ok().map(|_| stream)
+            });
+            for _ in 0..2 {
+                let mut stream = connections.next().unwrap();
+                write_frame(&mut stream, response.as_bytes()).unwrap();
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            }
+        });
 
-    let mut reader = BufReader::new(Cursor::new(out));
-    let (body1, mode1) = read_mcp_message_for_test(&mut reader).expect("reply 1");
-    assert_eq!(mode1, FramingMode::ContentLength);
-    let (body2, mode2) = read_mcp_message_for_test(&mut reader).expect("reply 2");
-    assert_eq!(mode2, FramingMode::ContentLength);
-
-    let r1: Value = serde_json::from_slice(&body1).unwrap();
-    let err1 = decode_text_payload(&r1["result"]);
-    assert_eq!(err1["code"], "server_stopped");
-
-    let r2: Value = serde_json::from_slice(&body2).unwrap();
-    let err2 = decode_text_payload(&r2["result"]);
-    assert_eq!(err2["code"], "instance_not_selected");
+        let replies = exchange(
+            &bridge_at(&runtime),
+            &[
+                request(1, "tools/list", json!({})),
+                call(2, "get_context", json!({"core_instance_id": "direct"})),
+            ],
+        );
+        let tools = replies[0]["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "list_instances"));
+        assert!(tools.iter().any(|t| t["name"] == "start_session"));
+        assert!(!tools.iter().any(|t| t["name"] == "old_only"));
+        let error = decode_text_payload(&replies[1]["result"]);
+        assert_eq!(error["code"], "connection_failed");
+        assert!(error["message"].as_str().unwrap().contains("restart"));
+        peer.join().unwrap();
+    }
 }
 
 #[test]

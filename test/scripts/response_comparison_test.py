@@ -122,6 +122,24 @@ def collection(out, controls):
 
 
 class PinnedComparisonTest(unittest.TestCase):
+    def test_peer_ruler_checks_the_elixir_launcher_without_the_old_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            peer = Path(tmp)
+            for name in ("bench", "macos"):
+                (peer / name).symlink_to(replay.ROOT / name, target_is_directory=True)
+            drive = peer / "scripts/drive"
+            drive.mkdir(parents=True)
+            for path in (replay.ROOT / "scripts/drive").glob("*.exs"):
+                (drive / path.name).write_bytes(path.read_bytes())
+            baseline = pairs.ruler(replay.ROOT)
+            self.assertEqual(pairs.ruler(peer), baseline)
+            for name in ("response.exs", "instance.exs", "profile.exs"):
+                path = drive / name
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n# Changed private launcher\n")
+                self.assertNotEqual(pairs.ruler(peer), baseline, name)
+                path.write_bytes(original)
+
     def test_delayed_insert_is_a_regression_with_unchanged_work_and_cadence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
