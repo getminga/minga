@@ -4,9 +4,13 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
 
   alias Minga.Project
   alias Minga.Project.Root
+  alias Minga.RenderModel.UI.StructuredList
   alias Minga.Test.EditorCase
+  alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
+  alias Minga.Test.Storyboard.Render
   alias Minga.Test.Storyboard.Session
+  alias Minga.Test.TempDir
 
   @moduletag :storyboard
   @moduletag timeout: 60_000
@@ -27,6 +31,33 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
     assert Project.root(project) == expected
     assert Project.root(global) == global_root
     assert Session.file_open?(session)
+  end
+
+  test "an aliased fixture keeps its Home path and can preview its project session" do
+    dir = TempDir.create!()
+    backing = Path.join(dir, "project")
+    root = Path.join(dir, "display-project")
+    File.mkdir!(backing)
+    File.ln_s!(backing, root)
+
+    home = Session.start(root: root)
+    assert Session.model(home).ui.empty_state.path == root
+    Session.stop(home)
+
+    themes = Render.themes()
+
+    for theme <- themes ++ Enum.reverse(themes) do
+      session = Registry.drive("minga.session_resume", root: root, theme: theme)
+      sidebar = session |> Session.model() |> Model.sessions_sidebar()
+
+      assert [%{id: id, title: "Audit Storyboard spacing on narrow splits"}] =
+               Enum.reject(sidebar.rows, fn row ->
+                 Bitwise.band(row.flags, StructuredList.row_section_header()) != 0
+               end)
+
+      assert sidebar.selected_id == id
+      Session.stop(session)
+    end
   end
 
   test "Home opens exact file and task destinations by key and pointer at both sizes" do
