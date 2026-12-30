@@ -1,5 +1,5 @@
 name: Prepare Release Candidate
-run-name: ${{ github.event_name == 'workflow_run' && format('Prepare Release Candidate from CI {0} attempt {1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) || 'Prepare Release Candidate' }}
+run-name: ${{ github.event_name == 'workflow_run' && format('Prepare Release Candidate from CI {0} attempt {1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) || inputs.publish && inputs.ci_run_id && format('Publish rolling release from CI {0} attempt {1}', inputs.ci_run_id, inputs.ci_attempt) || 'Prepare Release Candidate' }}
 
 on:
   workflow_run:
@@ -12,6 +12,12 @@ on:
         description: Full reviewed source SHA from protected main history (defaults to main HEAD)
         required: false
         default: ""
+        type: string
+      ci_run_id:
+        description: Qualifying CI run ID supplied by Cut Release (leave blank to resolve automatically)
+        type: string
+      ci_attempt:
+        description: Qualifying attempt supplied with the CI run ID
         type: string
       version:
         description: Exact source/app version from mix.exs (no v prefix; ignored when publish is true)
@@ -53,6 +59,7 @@ jobs:
       run_attempt: ${{ steps.source.outputs.run_attempt }}
       python_version: ${{ steps.source.outputs.python_version }}
       xcode_path: ${{ steps.source.outputs.xcode_path }}
+      macos_app: ${{ steps.source.outputs.macos_app }}
       toolchains: ${{ steps.source.outputs.toolchains }}
       matrix: ${{ steps.source.outputs.matrix }}
       has_gtk: ${{ steps.source.outputs.has_gtk }}
@@ -67,8 +74,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ inputs.source_sha || github.event.workflow_run.head_sha }}
-          CI_RUN_ID: ${{ github.event.workflow_run.id }}
-          CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id || inputs.ci_run_id }}
+          CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt || inputs.ci_attempt }}
           SOURCE_VERSION: ${{ inputs.version }}
           PUBLISH_RELEASE: ${{ inputs.publish }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -86,11 +93,14 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
             ci_run_event=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT" --jq .event)
             coverage_conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Release coverage")] | .[0].conclusion // ""')
-            if [ "$ci_run_event" = schedule ] && [ "$coverage_conclusion" = skipped ]; then
-              echo "Skipping release preparation for no-op scheduled CI run."
+            if [[ "$ci_run_event" =~ ^(schedule|workflow_dispatch)$ && "$coverage_conclusion" == skipped ]]; then
+              echo "Skipping release preparation for duplicate CI run."
               echo "should_run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
+          elif [[ -n "$CI_RUN_ID" || -n "$CI_ATTEMPT" ]]; then
+            [[ "$PUBLISH_RELEASE" == true && "$CI_RUN_ID" =~ ^[1-9][0-9]*$ && "$CI_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
             python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
           elif [ "${PUBLISH_RELEASE:-false}" = true ]; then
             ci_match=$(python3 scripts/release_ci_coverage.py --resolve-latest "$GITHUB_REPOSITORY" "$SOURCE_SHA")
@@ -151,8 +161,10 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/run.json"
           jq -e --arg sha "$WORKFLOW_SHA" --arg event "$GITHUB_EVENT_NAME" --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson number "$GITHUB_RUN_NUMBER" '.head_sha == $sha and .run_attempt == $attempt and .run_number == $number and .event == $event and .path == ".github/workflows/release.yml"' "$RUNNER_TEMP/run.json"
           context=$(jq -cn --arg repository "$GITHUB_REPOSITORY" --arg source_sha "$SOURCE_SHA" --arg version "$SOURCE_VERSION" --arg workflow_sha "$WORKFLOW_SHA" --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" --arg started "$(jq -r .run_started_at "$RUNNER_TEMP/run.json")" '{repository:$repository,source_sha:$source_sha,version:$version,workflow_path:".github/workflows/release.yml",workflow_sha:$workflow_sha,run_id:$run_id,run_attempt:$run_attempt,run_started_at:$started}')
+          macos_app=""
           if [ "$GITHUB_EVENT_NAME" = workflow_run ] || [ "${PUBLISH_RELEASE:-false}" = true ]; then
             context=$(jq -c --argjson ci_run "$CI_RUN_ID" --argjson ci_attempt "$CI_ATTEMPT" '. + {channel:"homebrew",coverage:{run_id:$ci_run,run_attempt:$ci_attempt}}' <<< "$context")
+            macos_app=$(python3 scripts/promote_macos_app.py resolve "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT")
           fi
           matrix=$(jq -c --arg rolling "$([ "$GITHUB_EVENT_NAME" = workflow_run ] || [ "${PUBLISH_RELEASE:-false}" = true ] && echo true || echo false)" '{include: (if $rolling == "true" then map(select((.os == "macos" and .arch == "aarch64") or .os == "linux")) else . end)}' .github/release-targets.json)
           {
@@ -165,7 +177,7 @@ jobs:
             fi
             printf 'source_sha=%s\nversion=%s\ncontext=%s\n' "$SOURCE_SHA" "$SOURCE_VERSION" "$context"
             printf 'run_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
-            printf 'python_version=%s\nxcode_path=%s\ntoolchains=%s\n' "$python_version" "$xcode_path" "$pins"
+            printf 'python_version=%s\nxcode_path=%s\ntoolchains=%s\nmacos_app=%s\n' "$python_version" "$xcode_path" "$pins" "$macos_app"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -327,6 +339,16 @@ jobs:
           python3 -c 'import os, platform, tarfile; assert platform.python_version() == os.environ["PYTHON_VERSION"]; assert callable(tarfile.data_filter)'
           jq --arg python "$(python3 -c 'import platform; print(platform.python_version())')" '. + {python:$python}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains.next.json"
           mv "$CANDIDATE_ROOT/toolchains.next.json" "$CANDIDATE_ROOT/toolchains.json"
+      - name: Restore the verified CI Release app
+        if: matrix.gui && fromJSON(needs.validate.outputs.context).channel == 'homebrew'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_MACOS_APP: ${{ needs.validate.outputs.macos_app }}
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/trusted/scripts/promote_macos_app.py" restore \
+            "$CI_MACOS_APP" "$CANDIDATE_ROOT/context.json" "$CANDIDATE_ROOT/ci-macos-app"
+          test "$(lipo -archs "$CANDIDATE_ROOT/ci-macos-app/Minga.app/Contents/MacOS/Minga")" = arm64
       - name: Install native Ubuntu build and packaging prerequisites
         if: matrix.os == 'linux'
         run: |
@@ -438,7 +460,7 @@ jobs:
           mix native.build.headless
           mix compile --warnings-as-errors
       - name: Restore Xcode compiler results
-        if: matrix.gui
+        if: matrix.gui && fromJSON(needs.validate.outputs.context).channel != 'homebrew'
         id: release-xcode-cas
         uses: actions/cache/restore@v6
         with:
@@ -446,7 +468,7 @@ jobs:
           key: &release-xcode-cas-key release-xcode-cas-v1-${{ runner.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/macos/**', '!source/macos/DerivedData/**', '!source/macos/.build/**', '!source/macos/Packages/*/.build/**', '!source/macos/Minga.xcodeproj/**', 'source/docs/protocol_schema.toml') }}
           restore-keys: release-xcode-cas-v1-${{ runner.arch }}-${{ steps.erts-env.outputs.env_key }}-
       - name: Restore SwiftPM packages
-        if: matrix.gui
+        if: matrix.gui && fromJSON(needs.validate.outputs.context).channel != 'homebrew'
         id: release-swiftpm-cache
         uses: actions/cache/restore@v6
         with:
@@ -454,7 +476,7 @@ jobs:
           key: &release-swiftpm-key release-swiftpm-v1-${{ runner.arch }}-${{ hashFiles('source/macos/project.yml', 'source/macos/Packages/MingaProtocol/Package.swift', 'source/macos/Packages/MingaRustCore/Package.swift', 'source/macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: release-swiftpm-v1-${{ runner.arch }}-
       - name: Configure Xcode compiler cache
-        if: matrix.gui
+        if: matrix.gui && fromJSON(needs.validate.outputs.context).channel != 'homebrew'
         run: |
           set -euo pipefail
           root=$(cd "$CANDIDATE_ROOT" && pwd -P)
@@ -470,19 +492,20 @@ jobs:
           COMPILER_INDEX_STORE_ENABLE = NO
           EOF
       - name: Install pinned XcodeGen
-        if: matrix.gui
+        if: matrix.gui && fromJSON(needs.validate.outputs.context).channel != 'homebrew'
         run: '"$GITHUB_WORKSPACE/trusted/scripts/install_xcodegen" "$CANDIDATE_ROOT/xcodegen" >> "$GITHUB_PATH"'
-      - name: Prebuild Rust macOS core static library
-        if: matrix.gui
-        run: (cd rust && cargo build --locked --release -p minga-macos-core)
-      - name: Assemble authoritative plain-release app product
+      - name: Assemble the Release app with the packaged BEAM runtime
         id: assemble
         if: matrix.gui
-        env:
-          XCODE_XCCONFIG_FILE: ${{ env.CANDIDATE_ROOT }}/release-swift-cache.xcconfig
         run: |
           set -euo pipefail
-          mix app.assemble --no-sign --output-path-file "$CANDIDATE_ROOT/app-path"
+          app_args=(--no-sign --output-path-file "$CANDIDATE_ROOT/app-path")
+          if [ "$(jq -er '.channel // "stable"' <<< "$CANDIDATE_CONTEXT")" = homebrew ]; then
+            app_args+=(--xcode-app "$CANDIDATE_ROOT/ci-macos-app/Minga.app")
+          else
+            export XCODE_XCCONFIG_FILE="$CANDIDATE_ROOT/release-swift-cache.xcconfig"
+          fi
+          mix app.assemble "${app_args[@]}"
           IFS= read -r app < "$CANDIDATE_ROOT/app-path"
           [[ "$app" = /*/Minga.app ]]
           if [ -n "${MINGA_ROLLING_VERSION:-}" ]; then
@@ -568,6 +591,8 @@ jobs:
           echo "Signing Minga.dmg"
           /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
           codesign --verify --strict "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+          # No packaged executable runs with the Developer ID identity available.
+          security delete-keychain "$keychain"
       - name: Submit DMG for notarization
         if: matrix.gui
         env:
@@ -684,13 +709,13 @@ jobs:
           path: source/rust/target
           key: *release-rust-target-key
       - name: Save SwiftPM packages
-        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && steps.release-swiftpm-cache.outcome == 'success' && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: *release-swiftpm-path
           key: *release-swiftpm-key
       - name: Save Xcode compiler results
-        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && steps.release-xcode-cas.outcome == 'success' && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
@@ -1164,7 +1189,7 @@ jobs:
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
           ci_attempt=$(jq -er '.coverage.run_attempt' <<< "$CANDIDATE_CONTEXT")
           python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
-      - name: Make the verified immutable prerelease available
+      - name: Publish verified prerelease v${{ needs.validate.outputs.version }}
         if: steps.tap.outputs.state != 'stale'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_RELEASE_TOKEN || github.token }}
@@ -1445,7 +1470,7 @@ jobs:
           if jq -e 'to_entries | any(.value.result == "failure")' <<< "$RESULTS" > /dev/null; then
             state=failure
             description="Failed: $(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<< "$RESULTS")"
-          elif jq -e 'to_entries | any(.value.result == "cancelled")' <<< "$RESULTS" > /dev/null; then
+          elif jq -e 'to_entries | any(.value.result == "cancelled" or .value.result == "abandoned")' <<< "$RESULTS" > /dev/null; then
             state=error
             description="Release preparation was cancelled"
           fi
