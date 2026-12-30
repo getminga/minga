@@ -2,6 +2,8 @@ defmodule MingaEditor.Input.Target do
   @moduledoc "The focus lineage and physical targets attached to deferred frontend input."
 
   alias Minga.Buffer
+  alias Minga.RenderModel.UI.FocusOwner, as: NativeFocusOwner
+  alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.Router
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
@@ -47,17 +49,25 @@ defmodule MingaEditor.Input.Target do
   @spec focus(State.t()) :: focus()
   def focus(state) do
     workspace = state.workspace
-    owner = FocusOwner.derive(state)
-    # Document completion can arrive during a wait. It does not create a new
-    # document owner; genuine prompts/pickers retain their own identities.
-    owner =
-      if owner.surface == :completion, do: %{owner | surface: :editor, generation: 0}, else: owner
-
+    owner = focus_identity(FocusOwner.derive(state), state.extension_surfaces.sidebar_view)
     tab = Runtime.active_tab(state.shell_runtime)
 
     {Runtime.identity(state.shell_runtime), tab && tab.id, pane(state, workspace.windows.active),
      workspace.buffers.active, workspace.keymap_scope, owner}
   end
+
+  @spec focus_identity(NativeFocusOwner.t(), View.t()) :: NativeFocusOwner.t()
+  defp focus_identity(%{surface: :completion} = owner, _view),
+    do: %{owner | surface: :editor, generation: 0}
+
+  # Sessions and extension sidebars share a native focus surface. Parked input needs the extension's lifetime identity.
+  defp focus_identity(
+         %{surface: :sessions_sidebar} = owner,
+         %View{entry: %{focused?: true}, slot: %{card_id: card_id}}
+       ),
+       do: %{owner | generation: card_id}
+
+  defp focus_identity(owner, _view), do: owner
 
   @doc "Captures fine-grained ownership around each step of a multi-key replay."
   @spec replay_owner(State.t()) :: replay_owner()

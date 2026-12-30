@@ -36,9 +36,9 @@ defmodule MingaEditor.Input.FileTreeHandler do
     if cleared.workspace.keymap_scope != :file_tree do
       {:passthrough, cleared}
     else
-      state
+      cleared
       |> file_tree_state()
-      |> handle_file_tree_scoped_key(state, cp, mods)
+      |> handle_file_tree_scoped_key(cleared, cp, mods)
     end
   end
 

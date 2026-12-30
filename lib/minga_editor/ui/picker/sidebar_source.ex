@@ -17,9 +17,7 @@ defmodule MingaEditor.UI.Picker.SidebarSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(%Context{picker_ui: %{context: %{sidebar_registry: registry}}}) do
-    entries = Sidebar.all(registry)
-    active = Sidebar.active_left(entries)
+  def candidates(%Context{picker_ui: %{context: %{entries: entries, active: active}}}) do
     Enum.map(entries, &item(&1, active))
   end
 

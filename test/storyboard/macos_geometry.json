@@ -21,6 +21,10 @@
           "cols": 147,
           "rows": 45
         },
+        "extension_sidebar": {
+          "cols": 147,
+          "rows": 45
+        },
         "sessions_sidebar+agent_chat": {
           "cols": 147,
           "rows": 45,

@@ -2205,6 +2205,129 @@ defmodule Minga.Config.LoaderTest do
       assert [] = SemanticUIRegistry.all(new_host)
     end
 
+    test "startup config can register, show and focus its sidebar in one load" do
+      alias MingaEditor.Extension.Sidebar
+
+      declaration = """
+      alias MingaEditor.Extension.Sidebar
+      :ok = Sidebar.register(:config, %{id: "config_outline", display_name: "Outline"})
+      :ok = Sidebar.set_visible(:config, "config_outline", true)
+      :ok = Sidebar.set_focused(:config, "config_outline", true)
+      """
+
+      {dir, config_home, cleanup} = make_config_dir(declaration)
+      on_exit(cleanup)
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      start_config_publication_generation(loader)
+      assert {:ok, host} = Publication.host()
+
+      assert {:ok, %{visible?: true, focused?: true}} =
+               Sidebar.state(host, :config, "config_outline")
+
+      rejected =
+        String.replace(
+          declaration,
+          "set_visible(:config, \"config_outline\", true)",
+          "set_visible(:config, \"config_outline\", false)"
+        )
+
+      File.write!(Path.join(dir, "config.exs"), rejected)
+      assert {:error, error} = Loader.reload(loader)
+      assert error =~ "sidebar_hidden"
+
+      assert {:ok, %{visible?: true, focused?: true}} =
+               Sidebar.state(host, :config, "config_outline")
+    end
+
+    test "config sidebar focus follows evaluation order and a later after.exs override" do
+      alias MingaEditor.Extension.Sidebar
+
+      declaration = """
+      alias MingaEditor.Extension.Sidebar
+      :ok = Sidebar.register(:config, %{id: "alpha_outline", display_name: "Outline", visible?: true})
+      :ok = Sidebar.register(:config, %{id: "zulu_tasks", display_name: "Tasks", visible?: true})
+      :ok = Sidebar.set_focused(:config, "zulu_tasks", true)
+      :ok = Sidebar.set_focused(:config, "alpha_outline", true)
+      """
+
+      {dir, config_home, cleanup} = make_config_dir(declaration)
+      on_exit(cleanup)
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      start_config_publication_generation(loader)
+      assert {:ok, host} = Publication.host()
+
+      assert {:ok, %{focused?: true}} = Sidebar.state(host, :config, "alpha_outline")
+
+      assert {:ok, %{visible?: true, focused?: false}} =
+               Sidebar.state(host, :config, "zulu_tasks")
+
+      File.write!(Path.join(dir, "after.exs"), """
+      :ok = MingaEditor.Extension.Sidebar.set_focused(:config, "zulu_tasks", true)
+      """)
+
+      assert :ok = Loader.reload(loader)
+      assert {:ok, %{focused?: true}} = Sidebar.state(host, :config, "zulu_tasks")
+
+      assert {:ok, %{visible?: true, focused?: false}} =
+               Sidebar.state(host, :config, "alpha_outline")
+
+      assert :ok = stop_supervised(GenerationSupervisor)
+      start_config_publication_generation(loader)
+      assert {:ok, replacement} = Publication.host()
+      assert {:ok, %{focused?: true}} = Sidebar.state(replacement, :config, "zulu_tasks")
+    end
+
+    test "installs sidebar replacements before providers start and replays only accepted config" do
+      alias Minga.Extension.Publication
+      alias MingaEditor.Extension.Sidebar
+      alias MingaEditor.GenerationSupervisor
+
+      declaration = ~S|:ok = MingaEditor.Extension.Sidebar.replace("sessions", "team_sessions")|
+      {dir, config_home, cleanup} = make_config_dir(declaration)
+      on_exit(cleanup)
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      start_config_publication_generation(loader)
+      {:ok, first} = Publication.host()
+
+      assert Publication.sidebar_replacement(first, :slot, "sessions") == "team_sessions"
+      assert Sidebar.replacement(first, "sessions") == nil
+
+      config_path = Path.join(dir, "config.exs")
+
+      File.write!(
+        config_path,
+        ~S|:ok = MingaEditor.Extension.Sidebar.replace("sessions", "other")| <>
+          "\n" <> ~S(raise "failed sidebar config")
+      )
+
+      assert {:error, error} = Loader.reload(loader)
+      assert error =~ "failed sidebar config"
+      assert Publication.sidebar_replacement(first, :slot, "sessions") == "team_sessions"
+
+      assert :ok = stop_supervised(GenerationSupervisor)
+      start_config_publication_generation(loader)
+      {:ok, replacement} = Publication.host()
+
+      assert replacement.epoch != first.epoch
+      assert Publication.sidebar_replacement(replacement, :slot, "sessions") == "team_sessions"
+
+      assert :ok =
+               Sidebar.register(replacement, :config, %{
+                 id: "team_sessions",
+                 display_name: "Team Sessions",
+                 visible?: true,
+                 action_handler: fn editor, _action, _context -> editor end
+               })
+
+      assert %{id: "team_sessions"} = Sidebar.replacement(replacement, "sessions")
+      File.write!(config_path, "")
+      assert :ok = Loader.reload(loader)
+      assert Publication.sidebar_replacement(replacement, :slot, "sessions") == nil
+      assert Sidebar.replacement(replacement, "sessions") == nil
+      assert Sidebar.active_left(replacement) == nil
+    end
+
     test "loads modeline_segment declarations from config" do
       {_dir, config_home, cleanup} =
         make_config_dir("""

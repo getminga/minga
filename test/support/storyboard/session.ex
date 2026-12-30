@@ -96,9 +96,11 @@ defmodule Minga.Test.Storyboard.Session do
           {:mouse, non_neg_integer(), non_neg_integer()}
           | {:gui_action, term()}
           | {:panel_action, String.t(), String.t()}
+          | {:extension_sidebar_action, String.t(), String.t() | nil}
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
           | {:sessions_row, String.t()}
+          | {:sessions_row, String.t(), String.t()}
           | {:picker_query, String.t()}
           | {:picker_item, String.t()}
           | {:queue_row, String.t()}
@@ -145,6 +147,8 @@ defmodule Minga.Test.Storyboard.Session do
   `:lsp_replies` supplies method-keyed language-server replies for the open start file. The isolated client receives the real request (including the synchronized document context for code actions) before returning its reply.
 
   `:extensions` declares the scenario config's extensions, in config order, as `{name, source}` pairs (`{:module, module}`, `:hex` or `{:git, url}`), in a private registry the editor lists them from. `:extension_installs` (`pending: names, script: reports`) starts a real `Minga.Extension.BackgroundInstall` for the pending ones, whose runner sends the scripted reports (`{:stage, names, stage}`, `{:output, names, text}`, `{:done, name, result}`) and then holds, so the scene keeps its stages.
+
+  `:fixture_extension` starts the named module from those declarations with the session's publication owner and a private code lease.
 
   `:recovery_problem` supplies a config failure, a failed config reload or a language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
@@ -265,7 +269,7 @@ defmodule Minga.Test.Storyboard.Session do
           Keyword.get(
             opts,
             :rendering,
-            if(Keyword.has_key?(opts, :panel_fixture), do: :enabled, else: :disabled)
+            if(opts[:panel_fixture] || opts[:fixture_extension], do: :enabled, else: :disabled)
           ),
         record_packets: Keyword.get(opts, :record_packets, false),
         parser_manager: parser
@@ -429,6 +433,7 @@ defmodule Minga.Test.Storyboard.Session do
     |> seed_recovery_problem(Keyword.get(opts, :recovery_problem))
     |> seed_extension_installs(Keyword.get(opts, :extension_installs, []))
     |> seed_panel_fixture(Keyword.get(opts, :panel_fixture))
+    |> seed_fixture_extension(Keyword.get(opts, :fixture_extension))
     |> seed_file_picker(project_opts[:project_server], inventory)
     |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
@@ -3224,13 +3229,28 @@ defmodule Minga.Test.Storyboard.Session do
   @spec seed_panel_fixture(t(), nil | :initial | :refreshed) :: t()
   defp seed_panel_fixture(session, nil), do: session
 
-  defp seed_panel_fixture(%__MODULE__{ctx: ctx, children: children} = session, variant) do
-    module = StoryboardBuildHealth
+  defp seed_panel_fixture(session, variant) do
+    session = seed_fixture_extension(session, StoryboardBuildHealth)
+
+    # The lifecycle event is delivered before start replies and the owner commits before notifying us.
+    :sys.get_state(MingaEditor.Agent.SemanticUI.Registry)
+
+    if variant == :refreshed do
+      click(session, {:panel_action, "Build health", "refresh"})
+    else
+      session
+    end
+  end
+
+  @spec seed_fixture_extension(t(), module() | nil) :: t()
+  defp seed_fixture_extension(session, nil), do: session
+
+  defp seed_fixture_extension(%__MODULE__{ctx: ctx, children: children} = session, module) do
     name = module.name()
     %{extension_surfaces: surfaces} = EditorCase.editor_state(ctx)
     registry = surfaces.extension_registry
-    root = Module.concat(registry, PanelFixtureRoot)
-    admission = Module.concat(registry, PanelFixtureCodeLease)
+    root = Module.concat(registry, FixtureRoot)
+    admission = Module.concat(registry, FixtureCodeLease)
 
     ExUnit.Callbacks.start_supervised!({Minga.Extension.CodeLease, name: admission},
       id: admission
@@ -3245,15 +3265,7 @@ defmodule Minga.Test.Storyboard.Session do
         code_lease: admission
       )
 
-    # The lifecycle event is delivered before start replies and the owner commits before notifying us.
-    :sys.get_state(MingaEditor.Agent.SemanticUI.Registry)
-    session = %{session | children: [root, admission | children]}
-
-    if variant == :refreshed do
-      click(session, {:panel_action, "Build health", "refresh"})
-    else
-      session
-    end
+    %{session | children: [root, admission | children]}
   end
 
   # A real background installer for the scenario's extensions, with a runner that reports the scripted steps and then holds, so the scene keeps its stages.
@@ -3798,15 +3810,44 @@ defmodule Minga.Test.Storyboard.Session do
     )
   end
 
-  def click(%__MODULE__{} = session, {:sessions_row, title}) do
-    sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(model(session))
-    row = sidebar && Enum.find(sidebar.rows, &(&1.title == title))
+  def click(%__MODULE__{} = session, {:sessions_row, title}),
+    do: click(session, {:sessions_row, title, "visit"})
 
-    unless sidebar && row do
+  def click(%__MODULE__{ctx: ctx} = session, {:sessions_row, title, action}) do
+    state =
+      EditorCase.wait_until(
+        ctx,
+        fn state ->
+          with %{provider: :sessions, offer: offer} <-
+                 state.extension_surfaces.displayed_sidebar_offer do
+            match?(%{offer: ^offer}, Model.sessions_sidebar(model(session, state)))
+          else
+            _other -> false
+          end
+        end,
+        message: "expected the frontend to acknowledge the displayed Sessions sidebar"
+      )
+
+    sidebar = Model.sessions_sidebar(model(session, state))
+    row = Enum.find(sidebar.rows, &(&1.title == title))
+
+    unless row do
       raise ExUnit.AssertionError, message: "No displayed sessions row titled #{inspect(title)}"
     end
 
-    click(session, {:gui_action, {:surface_action, 7, sidebar.offer, "visit", row.id}})
+    click(session, {:gui_action, {:surface_action, 7, sidebar.offer, action, row.id}})
+  end
+
+  def click(%__MODULE__{} = session, {:extension_sidebar_action, action, title}) do
+    sidebar = Minga.Test.Storyboard.Model.extension_sidebar(model(session))
+
+    row_id =
+      case title do
+        nil -> 0
+        title -> Enum.find(sidebar.rows, &(&1.title == title)).id
+      end
+
+    click(session, {:gui_action, {:surface_action, 7, sidebar.offer, action, row_id}})
   end
 
   def click(%__MODULE__{} = session, {:subagent_started, label}) do

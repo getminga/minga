@@ -3988,7 +3988,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       shell_identity: ShellRuntime.identity(shell_runtime),
       shell_state: ShellRuntime.state(shell_runtime),
       notifications: [],
-      sidebar_registry: extension_surfaces.sidebar_registry,
+      active_left_sidebar: nil,
       extension_surfaces: extension_surfaces,
       extension_panels: [],
       extension_panel_binding: nil,

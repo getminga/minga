@@ -337,6 +337,7 @@ defmodule MingaEditor do
       |> Keyword.put(:panel_owner_monitor, Process.monitor(panel_host.owner))
       |> Startup.build_initial_state()
       |> MingaEditor.Extension.PanelOffers.capture()
+      |> MingaEditor.Extension.Sidebar.View.capture()
 
     :ok = attach_effect_scheduler(state.effect_scheduler)
     :ok = SourceFinalizer.ensure_cleanup_registered()
@@ -692,6 +693,11 @@ defmodule MingaEditor do
 
   @impl true
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
+  def handle_call({:sidebar_focused?, key}, _from, state) do
+    state = MingaEditor.Extension.Sidebar.View.capture(state)
+    {:reply, state.extension_surfaces.sidebar_view.selected == key, state}
+  end
+
   def handle_call(
         {:read_attached_command_help, session, generation, worker, request},
         {worker, _tag},
@@ -1473,6 +1479,21 @@ defmodule MingaEditor do
   def handle_info({:minga_input, {:gui_action, action}}, state)
       when GuiActionHandler.is_service_action(action) do
     {:noreply, state |> dispatch_gui_input(action) |> observe_input_focus()}
+  end
+
+  def handle_info(
+        {:minga_input, {:gui_action, {:surface_action, 7, offer, id, row}} = event},
+        %{interaction: %{ordered_input: %{dispatching?: false}}} = state
+      ) do
+    {:noreply, admit_sidebar_input(state, event, {:simple, offer, id, row})}
+  end
+
+  def handle_info(
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 7, offer, id, row, aux, payload}} = event},
+        %{interaction: %{ordered_input: %{dispatching?: false}}} = state
+      ) do
+    {:noreply, admit_sidebar_input(state, event, {:payload, offer, id, row, aux, payload})}
   end
 
   def handle_info(
@@ -2623,7 +2644,13 @@ defmodule MingaEditor do
         {:extension_publication_changed, epoch},
         %{extension_surfaces: %{panel_publication: %{epoch: epoch}}} = state
       ),
-      do: {:noreply, state |> MingaEditor.Extension.PanelOffers.capture() |> schedule_render(0)}
+      do:
+        {:noreply,
+         state
+         |> MingaEditor.Extension.PanelOffers.capture()
+         |> MingaEditor.Extension.Sidebar.View.capture()
+         |> observe_input_focus()
+         |> schedule_render(0)}
 
   def handle_info({:extension_publication_changed, _epoch}, state), do: {:noreply, state}
 
@@ -2890,6 +2917,14 @@ defmodule MingaEditor do
     |> present_deferred_extension_confirmation()
   end
 
+  @spec admit_sidebar_input(state(), term(), MingaEditor.Extension.Sidebar.Offers.wire_action()) ::
+          state()
+  defp admit_sidebar_input(state, event, action) do
+    if MingaEditor.Extension.Sidebar.Offers.offered?(state, action),
+      do: enqueue_durable_input(state, event),
+      else: state
+  end
+
   @spec admit_panel_input(state(), term(), MingaEditor.Extension.PanelOffers.wire_action()) ::
           state()
   defp admit_panel_input(state, event, action) do
@@ -2922,6 +2957,10 @@ defmodule MingaEditor do
        do: new_state == state
 
   defp unchanged_geometry_report?(_tag, _state, _new_state), do: false
+
+  @doc "Reports whether the published sidebar owns keyboard focus in the Editor."
+  @spec sidebar_focused?(GenServer.server(), Minga.Extension.Publication.key()) :: boolean()
+  def sidebar_focused?(server, key), do: GenServer.call(server, {:sidebar_focused?, key})
 
   @spec observe_input_focus(state()) :: state()
   defp observe_input_focus(state) do
@@ -3726,6 +3765,7 @@ defmodule MingaEditor do
   @spec dispatch_command(state(), Mode.command()) :: state()
   defdelegate dispatch_command(state, cmd), to: KeyDispatch
 
+  @doc "Returns the resolved root for the current project, if available."
   @spec resolve_git_root() :: String.t() | nil
   def resolve_git_root do
     resolve_git_root(Minga.Project.resolve_root())

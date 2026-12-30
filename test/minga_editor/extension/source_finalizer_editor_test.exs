@@ -193,6 +193,8 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   end
 
   test "root extension callback attributes a differently nested picker and unload quiesces it" do
+    ctx = start_editor("scratch", name: MingaEditor)
+    host = Call.state(ctx.editor).extension_surfaces.panel_publication
     :ok = ExtensionRegistry.register_module(:finalized_picker, RootPickerExtension, [])
     {:ok, entry} = ExtensionRegistry.get(:finalized_picker)
 
@@ -202,12 +204,11 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
                ExtensionRegistry,
                :finalized_picker,
                entry,
+               publication_owner: host,
                runtime_owned_modules: callback_modules()
              )
 
     runtime_monitor = Process.monitor(runtime)
-
-    ctx = start_editor("scratch", name: MingaEditor)
 
     Call.replace_state(ctx.editor, fn state ->
       MingaEditor.State.apply_theme(state, MingaEditor.UI.Theme.get!(:catppuccin_latte))
@@ -294,6 +295,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
                ExtensionRegistry,
                :finalized_picker,
                entry,
+               publication_owner: Call.state(ctx.editor).extension_surfaces.panel_publication,
                runtime_owned_modules: callback_modules()
              )
 
@@ -339,49 +341,40 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     _barrier = Call.state(ctx.editor)
   end
 
-  test "sidebar callback attributes nested picker work and unload cancels it" do
-    {runtime, runtime_monitor} = start_picker_extension()
-
+  test "sidebar callback attributes nested picker work and unload removes its contribution" do
     ctx = start_editor("scratch", name: MingaEditor)
-
+    host = Call.state(ctx.editor).extension_surfaces.panel_publication
+    {runtime, runtime_monitor} = start_picker_extension(publication_owner: host)
     source = {:extension, :finalized_picker}
-    table = ctx.sidebar_registry
+    assert {:ok, origin} = CodeLease.publication_origin(source, host)
 
     assert :ok =
-             Sidebar.register(table, source, %{
-               id: "owned_picker_sidebar",
-               display_name: "Owned picker",
-               action_handler: {SidebarCallback, :open}
-             })
+             Minga.Extension.InvocationContext.with_publication(source, origin, fn ->
+               Sidebar.register(source, %{
+                 id: "owned_picker_sidebar",
+                 display_name: "Owned picker",
+                 visible?: true,
+                 action_handler: {SidebarCallback, :open}
+               })
+             end)
 
     Call.replace_state(ctx.editor, fn state ->
-      Sidebar.dispatch_action(table, state, "owned_picker_sidebar", "open", %{})
+      state
+      |> Sidebar.View.capture()
+      |> then(&Sidebar.dispatch_action(host, &1, "owned_picker_sidebar", "open", %{}))
     end)
 
     {scheduler, picker_worker, picker_monitor} = assert_owned_picker(ctx, source)
 
-    callbacks =
-      ContributionCleanup.merge_callbacks(%{
-        editor_sidebars: fn owner -> Sidebar.unregister_source(table, owner) end
-      })
+    stop_picker_extension(runtime, runtime_monitor, picker_worker, picker_monitor, scheduler, ctx)
 
-    stop_picker_extension(
-      runtime,
-      runtime_monitor,
-      picker_worker,
-      picker_monitor,
-      scheduler,
-      ctx,
-      callbacks: callbacks
-    )
-
-    assert Sidebar.get(table, "owned_picker_sidebar") == nil
+    assert Sidebar.get(host, "owned_picker_sidebar") == nil
   end
 
   test "input-event callback preserves its source for nested picker work and unload cancels it" do
-    {runtime, runtime_monitor} = start_picker_extension()
-
     ctx = start_editor("scratch", name: MingaEditor)
+    host = Call.state(ctx.editor).extension_surfaces.panel_publication
+    {runtime, runtime_monitor} = start_picker_extension(publication_owner: host)
 
     source = {:extension, :finalized_picker}
 
@@ -428,8 +421,8 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     ]
   end
 
-  @spec start_picker_extension() :: {pid(), reference()}
-  defp start_picker_extension do
+  @spec start_picker_extension(keyword()) :: {pid(), reference()}
+  defp start_picker_extension(opts) do
     :ok = ExtensionRegistry.register_module(:finalized_picker, RootPickerExtension, [])
     {:ok, entry} = ExtensionRegistry.get(:finalized_picker)
 
@@ -439,7 +432,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
                ExtensionRegistry,
                :finalized_picker,
                entry,
-               runtime_owned_modules: callback_modules()
+               Keyword.put(opts, :runtime_owned_modules, callback_modules())
              )
 
     {runtime, Process.monitor(runtime)}
@@ -509,15 +502,6 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     :ok = ExtensionRegistry.register_module(:finalized_picker, RootPickerExtension, [])
     {:ok, entry} = ExtensionRegistry.get(:finalized_picker)
 
-    {:ok, _extension} =
-      ExtensionSupervisor.start_extension(
-        ExtensionSupervisor,
-        ExtensionRegistry,
-        :finalized_picker,
-        entry,
-        runtime_owned_modules: callback_modules()
-      )
-
     :ok =
       ContributionCleanup.register(:zz_source_finalizer_boundary_test, fn source ->
         send(test_pid, {:cleanup_reached, source})
@@ -534,6 +518,16 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
       end)
 
     ctx = start_editor("scratch", name: MingaEditor)
+
+    {:ok, _extension} =
+      ExtensionSupervisor.start_extension(
+        ExtensionSupervisor,
+        ExtensionRegistry,
+        :finalized_picker,
+        entry,
+        publication_owner: Call.state(ctx.editor).extension_surfaces.panel_publication,
+        runtime_owned_modules: callback_modules()
+      )
 
     source = {:extension, :finalized_picker}
     other_source = {:extension, :unrelated_effect}

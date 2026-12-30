@@ -17,6 +17,7 @@ defmodule Minga.Extension.InvocationContext do
   @context_key {__MODULE__, :source}
   @publication_key {__MODULE__, :publication}
   @panel_key {__MODULE__, :panel}
+  @sidebar_selection_key {__MODULE__, :sidebar_selection}
   @worker_key {__MODULE__, :worker}
   @missing {__MODULE__, :missing}
 
@@ -87,7 +88,7 @@ defmodule Minga.Extension.InvocationContext do
     unless Process.get(@worker_key), do: Process.get(@publication_key)
   end
 
-  @type panel_scope :: {Publication.origin(), Publication.binding()}
+  @type panel_scope :: {Publication.origin(), Publication.callback_binding()}
   @type registration ::
           {Minga.Command.Registry.server(), atom(), Minga.Command.Registry.registration_id()}
   @type panel_phase :: {:action, registration() | nil} | :worker | :result
@@ -99,6 +100,22 @@ defmodule Minga.Extension.InvocationContext do
   @doc "Returns the panel binding for an action or a result callback."
   @spec current_panel() :: {panel_phase(), panel_scope()} | nil
   def current_panel, do: Process.get(@panel_key)
+
+  @doc "Pins the Editor’s selected sidebar for the duration of a synchronous callback."
+  @spec with_sidebar_selection(Publication.t(), Publication.key() | nil, (-> result)) ::
+          result
+        when result: var
+  def with_sidebar_selection(host, selected, fun),
+    do: scoped(@sidebar_selection_key, {host, selected}, fun)
+
+  @doc "Returns callback-local keyboard selection on the same publication host."
+  @spec sidebar_selection(Publication.t()) :: {:ok, Publication.key() | nil} | :none
+  def sidebar_selection(host) do
+    case Process.get(@sidebar_selection_key) do
+      {^host, selected} -> {:ok, selected}
+      _other -> :none
+    end
+  end
 
   @doc "Executes background work without publication authority, including nested callbacks."
   @spec without_publication((-> result)) :: result when result: var

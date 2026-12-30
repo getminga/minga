@@ -97,7 +97,10 @@ defmodule MingaEditor.Commands.UI do
   command(:sidebar_picker, "Open or close a registered sidebar",
     requires_buffer: false,
     execute: fn state ->
-      PickerUI.open(state, SidebarSource, %{sidebar_registry: Sidebar.table_for(state)})
+      PickerUI.open(state, SidebarSource, %{
+        entries: Sidebar.all(state),
+        active: Sidebar.active_in_editor(state)
+      })
     end
   )
 

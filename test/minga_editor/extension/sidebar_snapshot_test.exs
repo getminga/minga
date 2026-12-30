@@ -56,15 +56,20 @@ defmodule MingaEditor.Extension.Sidebar.SnapshotTest do
     assert with_subtitle.structural_fingerprint != with_meta.structural_fingerprint
   end
 
-  test "nil, empty, non-binary, and missing subtitle and meta share the same structural fingerprint" do
+  test "nil, empty, and missing subtitle and meta share the same structural fingerprint" do
     missing = Snapshot.new(rows: [%{id: "a", text: "alpha"}])
     nil_fields = Snapshot.new(rows: [%{id: "a", text: "alpha", subtitle: nil, meta: nil}])
     empty_fields = Snapshot.new(rows: [%{id: "a", text: "alpha", subtitle: "", meta: ""}])
-    non_binary = Snapshot.new(rows: [%{id: "a", text: "alpha", subtitle: 123, meta: :ok}])
 
     assert Snapshot.same_structure?(missing, nil_fields)
     assert Snapshot.same_structure?(missing, empty_fields)
     assert Snapshot.same_structure?(nil_fields, empty_fields)
-    assert Snapshot.same_structure?(missing, non_binary)
+  end
+
+  test "rejects non-text subtitle and meta before publication" do
+    for {field, value} <- [subtitle: 123, meta: :ok] do
+      row = Map.put(%{id: "a", text: "alpha"}, field, value)
+      assert {:error, {:invalid, ^field}} = Snapshot.cast(rows: [row])
+    end
   end
 end

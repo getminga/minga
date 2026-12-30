@@ -337,6 +337,8 @@ defmodule MingaEditor.MCP.CommandsTest do
                  rows: [heading, first, %{id: second.id}]
                )
 
+      opened = MingaEditor.Extension.Sidebar.View.capture(opened)
+
       assert [%{"index" => 1, "label" => "Session", "offer" => new_offer}] =
                sessions_on_screen(opened, bodies: false)
 

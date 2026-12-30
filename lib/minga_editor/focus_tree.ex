@@ -244,12 +244,13 @@ defmodule MingaEditor.FocusTree do
           focusable?: true
         )
 
-      %{id: id, input_handler: handler, source: source} ->
+      %{id: id, input_handler: handler, source: source, revision: revision} ->
         TreeNode.new({:custom, :sidebar}, rect,
           id: {:sidebar, id},
           ref: id,
           handler: handler || Input.Sidebar,
           source: source,
+          target_version: revision,
           scrollable?: true,
           focusable?: true
         )
@@ -264,8 +265,9 @@ defmodule MingaEditor.FocusTree do
   end
 
   @spec active_left_sidebar(map() | nil) :: Sidebar.entry() | nil
-  defp active_left_sidebar(nil), do: nil
-  defp active_left_sidebar(state), do: Sidebar.active_left(Sidebar.table_for(state))
+  defp active_left_sidebar(%MingaEditor.State{} = state), do: Sidebar.active_in_editor(state)
+  defp active_left_sidebar(%RenderInput{} = input), do: Sidebar.active_in_frame(input)
+  defp active_left_sidebar(_state), do: nil
 
   @spec agent_panel_node(Layout.rect()) :: TreeNode.t()
   defp agent_panel_node(rect) do

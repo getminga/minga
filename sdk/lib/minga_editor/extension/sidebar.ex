@@ -2,7 +2,7 @@ defmodule MingaEditor.Extension.Sidebar do
   @moduledoc """
   Compile-time SDK stub for source-owned sidebar contributions.
 
-  At runtime, Minga provides the real registry. Extensions use this module to register sidebar metadata, publish cached snapshots, and route semantic sidebar actions through the editor action pipeline.
+  Use this module to register sidebar metadata, publish snapshots and request focus in the editor that activated your extension.
   """
 
   @type source :: :builtin | :config | {:extension, atom()}
@@ -16,13 +16,9 @@ defmodule MingaEditor.Extension.Sidebar do
   @typedoc """
   Registration attributes for `register/2`.
 
-  Action handlers return `state` or `{:schedule, state, async_job}` to run work
-  off the editor process via `MingaEditor.Extension.AsyncJob`. A replacement can
-  return `:unhandled` to let the stock implementation handle a logical action.
+  Action handlers receive the editor state, an action string and a context map. Return the updated state or `{:schedule, state, async_job}`. A replacement can return `:unhandled` so the built-in implementation handles the logical action.
 
-  Optional `:notify_on_close?` (boolean, default `false`) opts an entry with an
-  `:action_handler` into receiving `"close"` with `%{row_id: 0}` after the host
-  closes the sidebar via `close_by_offer`.
+  Set `:notify_on_close?` to receive `"close"` with `%{row_id: 0}` once after the editor hides and unfocuses the sidebar. Work proposed while an earlier offer was visible cannot reopen that sidebar after it closes.
   """
   @type register_attrs :: map() | keyword()
 
@@ -32,12 +28,15 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec unregister(source(), String.t()) :: :ok | {:error, term()}
   def unregister(_source, _id), do: raise("minga_sdk is compile-time only")
 
+  @doc "Publishes cached rows for this activation. Rejected input leaves the last valid snapshot in place."
   @spec publish_snapshot(source(), String.t(), snapshot()) :: :ok | {:error, term()}
   def publish_snapshot(_source, _id, _snapshot), do: raise("minga_sdk is compile-time only")
 
+  @doc "Shows or hides an owned sidebar. Hiding also releases keyboard focus."
   @spec set_visible(source(), String.t(), boolean()) :: :ok | {:error, term()}
   def set_visible(_source, _id, _visible?), do: raise("minga_sdk is compile-time only")
 
+  @doc "Requests focus on an already visible sidebar or releases its keyboard focus."
   @spec set_focused(source(), String.t(), boolean()) :: :ok | {:error, term()}
   def set_focused(_source, _id, _focused?), do: raise("minga_sdk is compile-time only")
 
@@ -45,12 +44,14 @@ defmodule MingaEditor.Extension.Sidebar do
   def state(_source, _id), do: raise("minga_sdk is compile-time only")
 
   @doc """
-  Makes an owned left-rail sidebar visible and focused while clearing focus on other left-rail entries.
-
-  Updates the sidebar registry only; it does not clear `state.workspace.file_tree.focused?` or `keymap_scope`, so callers holding `EditorState` should update those if needed.
+  Shows the sidebar and requests keyboard focus from its Editor. Minga updates the rail, File Tree focus and keymap scope together. When a modal is open, it still owns keyboard input until it closes.
   """
   @spec focus(source(), String.t()) :: :ok | {:error, term()}
   def focus(_source, _id), do: raise("minga_sdk is compile-time only")
+
+  @doc "Configures a sidebar replacement from trusted config. Pass nil to restore the built-in sidebar."
+  @spec replace(String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def replace(_slot, _provider), do: raise("minga_sdk is compile-time only")
 
   @spec set_badge_count(source(), String.t(), non_neg_integer() | nil) :: :ok | {:error, term()}
   def set_badge_count(_source, _id, _badge_count), do: raise("minga_sdk is compile-time only")

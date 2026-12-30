@@ -20,7 +20,6 @@ defmodule MingaEditor.Startup do
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.FileTree.Feature, as: FileTreeFeature
   alias MingaEditor.Shell.Runtime, as: ShellRuntime
-  alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.ExtensionSurfaces
@@ -129,9 +128,6 @@ defmodule MingaEditor.Startup do
     keymap_server = Keyword.get(opts, :keymap_server, Minga.Keymap.default_server())
     events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
 
-    sidebar_registry =
-      Keyword.get(opts, :sidebar_registry, MingaEditor.Extension.Sidebar.default_table())
-
     options_server =
       case Keyword.get(opts, :options_server, Options.default_server()) do
         nil -> Options.default_server()
@@ -170,7 +166,7 @@ defmodule MingaEditor.Startup do
       workspace_activated?: workspace_activated_at_startup?(project_root, active_root)
     }
 
-    register_sidebar_contributions(file_tree, sidebar_registry)
+    :ok = FileTreeFeature.register_contributions()
 
     editing_model =
       Keyword.get_lazy(opts, :editing_model, fn ->
@@ -265,7 +261,7 @@ defmodule MingaEditor.Startup do
       extension_surfaces:
         ExtensionSurfaces.new(
           events_registry: events_registry,
-          sidebar_registry: sidebar_registry,
+          sidebar_registry: Keyword.get(opts, :sidebar_registry),
           panel_publication: Keyword.get(opts, :panel_publication),
           panel_owner_monitor: Keyword.get(opts, :panel_owner_monitor),
           extension_registry: Keyword.get(opts, :extension_registry, Minga.Extension.Registry),
@@ -407,29 +403,6 @@ defmodule MingaEditor.Startup do
       end
 
     TabBar.new(Tab.new_file(1, file_label))
-  end
-
-  @spec register_sidebar_contributions(
-          MingaEditor.State.FileTree.t(),
-          MingaEditor.Extension.Sidebar.table()
-        ) :: :ok
-  defp register_sidebar_contributions(file_tree, sidebar_registry) do
-    log_contribution_registration(
-      FileTreeFeature.register_contributions(file_tree, sidebar_registry),
-      "FileTree contribution registration failed"
-    )
-
-    log_contribution_registration(
-      BuiltinSurfaces.register_contributions(sidebar_registry),
-      "Built-in sidebar contribution registration failed"
-    )
-  end
-
-  @spec log_contribution_registration(:ok | {:error, term()}, String.t()) :: :ok
-  defp log_contribution_registration(:ok, _message), do: :ok
-
-  defp log_contribution_registration({:error, reason}, message) do
-    Log.warning(:editor, "#{message}: #{inspect(reason)}")
   end
 
   # A start without a file opens the project; a file argument opens only that file.

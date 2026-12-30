@@ -34,25 +34,22 @@ defmodule MingaEditor.Extension.Sidebar.Dispatch do
   @spec invoke_provider(Entry.t(), State.t(), String.t(), map(), operation(), operation()) ::
           State.t()
   defp invoke_provider(provider, editor, action, context, stock, retire_stock) do
-    table = Sidebar.table_for(editor)
-
     case Sidebar.invoke(provider, editor, action, context) do
       {:ok, next} ->
-        next |> retire_stock.() |> Sidebar.clear_file_tree_focus_if_superseded(table)
+        next |> retire_stock.() |> Sidebar.clear_file_tree_focus_if_superseded()
 
       _unhandled ->
-        hide_unhandled_provider(table, provider, action)
+        hide_unhandled_provider(editor, provider, action)
         stock.(editor)
     end
   end
 
-  @spec hide_unhandled_provider(Sidebar.table(), Entry.t(), String.t()) :: :ok
-  defp hide_unhandled_provider(table, provider, action)
+  @spec hide_unhandled_provider(State.t(), Entry.t(), String.t()) :: :ok
+  defp hide_unhandled_provider(editor, provider, action)
        when action in ["activate", "toggle", "reveal"] do
-    Sidebar.set_focused(table, provider.source, provider.id, false)
-    Sidebar.set_visible(table, provider.source, provider.id, false)
+    Sidebar.hide_unhandled(editor, provider.id)
     :ok
   end
 
-  defp hide_unhandled_provider(_table, _provider, _action), do: :ok
+  defp hide_unhandled_provider(_editor, _provider, _action), do: :ok
 end

@@ -139,7 +139,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     }
 
     synthetic_state
-    |> build(sidebar, focused?, now, saved, remote_sessions)
+    |> build(sidebar, focused?, now, saved, remote_sessions, true)
     |> Map.put(:dep_key, Map.get(slice, :dep_key))
   end
 
@@ -319,9 +319,17 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec needs_you_count(EditorState.t()) :: non_neg_integer()
   def needs_you_count(%EditorState{} = state), do: WorkspaceStatus.needs_you_count(state)
 
-  @spec build(EditorState.t(), SessionsSidebar.t(), boolean(), integer(), [map()], [map()]) ::
+  @spec build(
+          EditorState.t(),
+          SessionsSidebar.t(),
+          boolean(),
+          integer(),
+          [map()],
+          [map()],
+          boolean()
+        ) ::
           StructuredList.t()
-  defp build(state, sidebar, focused?, now, saved_sessions, remote_sessions) do
+  defp build(state, sidebar, focused?, now, saved_sessions, remote_sessions, bind? \\ false) do
     project_root = current_project_root(state)
     idx = index(state, sidebar, now, saved_sessions, remote_sessions)
     selected_key = resolve_selected_key(sidebar.selected_key, idx)
@@ -341,7 +349,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     empty = build_empty(idx, sidebar)
     banner = peek_banner(state, sidebar, idx) || remote_banner(remote_sessions)
 
-    %StructuredList{
+    model = %StructuredList{
       surface_id: :extension_sidebar,
       instance_id: @instance_id,
       placement: :sidebar,
@@ -359,6 +367,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       empty: empty,
       rows: rows
     }
+
+    if bind? do
+      %{
+        model
+        | native_binding: MingaEditor.Extension.Sidebar.Offers.bind_sessions(model, idx.by_id)
+      }
+    else
+      model
+    end
   end
 
   @spec build_controls(SessionsSidebar.t(), index(), row_entry() | nil) :: [Control.t()]

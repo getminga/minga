@@ -379,7 +379,7 @@ public struct StructuredListView: View {
                                 .overlay {
                                     RoundedRectangle(cornerRadius: Radius.md)
                                         .strokeBorder(
-                                            isFocused(rowID: 0, actionID: control.actionID)
+                                            isFocused(rowID: targetRowID, actionID: control.actionID)
                                                 ? theme.roleColor(.focus)
                                                 : theme.treeSeparatorFg.opacity(0.28),
                                             lineWidth: Spacing.pixel
@@ -393,7 +393,7 @@ public struct StructuredListView: View {
                                     .padding(.horizontal, Spacing.xs)
                                     .padding(.vertical, Spacing.pixel)
                                     .overlay {
-                                        if isFocused(rowID: 0, actionID: control.actionID) {
+                                        if isFocused(rowID: targetRowID, actionID: control.actionID) {
                                             RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                                         }
                                     }
@@ -3226,7 +3226,7 @@ extension StructuredListView {
                 targets.append(StructuredListKeyboardTarget(
                     stableID: "footer:\(control.actionID)",
                     actionID: control.actionID,
-                    rowID: 0,
+                    rowID: control.actionID == "open_split_menu" ? list.selectedID : 0,
                     accessibilityLabel: control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
                 ))
             }

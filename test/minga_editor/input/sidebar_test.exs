@@ -15,40 +15,40 @@ defmodule MingaEditor.Input.SidebarTest do
     {:ok, table: table, state: TestHelpers.base_state(sidebar_registry: table)}
   end
 
-  defp register(table, attrs) do
+  defp register(%{table: table, state: state}, attrs) do
     base = %{id: "outline", display_name: "Outline", placement: :left}
-    assert :ok = Sidebar.register(table, {:extension, :outline}, Map.merge(base, attrs))
+    assert :ok = Sidebar.register(table, :config, Map.merge(base, attrs))
+    Sidebar.View.capture(state)
   end
 
   test "a visible, focused left sidebar without its own handler takes the key", context do
-    register(context.table, %{visible?: true, focused?: true})
+    state = register(context, %{visible?: true, focused?: true})
 
-    assert {:handled, _state} = SidebarInput.handle_key(context.state, @enter, 0)
-    assert {:handled, _state} = SidebarInput.handle_paste(context.state, "text")
+    assert {:handled, _state} = SidebarInput.handle_key(state, @enter, 0)
+    assert {:handled, _state} = SidebarInput.handle_paste(state, "text")
   end
 
-  test "a sidebar that is not on screen takes no key, even if it is still marked focused",
+  test "hiding a sidebar clears keyboard focus",
        context do
-    # Hiding a sidebar leaves its focus mark alone, so the handler must not go by the mark.
-    register(context.table, %{visible?: true, focused?: true})
-    assert :ok = Sidebar.set_visible(context.table, {:extension, :outline}, "outline", false)
-    assert %{visible?: false, focused?: true} = Sidebar.get(context.table, "outline")
+    state = register(context, %{visible?: true, focused?: true})
+    assert :ok = Sidebar.set_visible(context.table, :config, "outline", false)
+    state = Sidebar.View.capture(state)
+    assert %{visible?: false, focused?: false} = Sidebar.get(context.table, "outline")
 
-    assert {:passthrough, state} = SidebarInput.handle_key(context.state, @enter, 0)
-    assert state == context.state
-    assert {:passthrough, _state} = SidebarInput.handle_paste(context.state, "text")
+    assert {:passthrough, ^state} = SidebarInput.handle_key(state, @enter, 0)
+    assert {:passthrough, _state} = SidebarInput.handle_paste(state, "text")
   end
 
   test "a visible sidebar without focus takes no key", context do
-    register(context.table, %{visible?: true, focused?: false})
+    state = register(context, %{visible?: true, focused?: false})
 
-    assert {:passthrough, _state} = SidebarInput.handle_key(context.state, @enter, 0)
+    assert {:passthrough, _state} = SidebarInput.handle_key(state, @enter, 0)
   end
 
   test "a focused sidebar with its own input handler is left to that handler", context do
-    register(context.table, %{visible?: true, focused?: true, input_handler: __MODULE__})
+    state = register(context, %{visible?: true, focused?: true, input_handler: __MODULE__})
 
-    assert {:passthrough, _state} = SidebarInput.handle_key(context.state, @enter, 0)
+    assert {:passthrough, _state} = SidebarInput.handle_key(state, @enter, 0)
   end
 
   test "no sidebar at all takes no key", context do

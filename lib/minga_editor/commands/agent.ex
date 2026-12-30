@@ -2321,12 +2321,16 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Unfocuses the input field and transitions to normal mode."
   @spec scope_unfocus_input(state()) :: state()
   def scope_unfocus_input(state) do
-    state =
-      update_agent_ui(state, fn ui ->
-        ui |> PromptBuffer.set_input_focused(false) |> UIState.blur_transcript()
-      end)
-
+    state = blur_input(state)
     %{state | workspace: MingaEditor.Session.State.leave_conversation_mode(state.workspace)}
+  end
+
+  @doc "Blurs the composer and transcript while preserving the draft and current editing mode."
+  @spec blur_input(state()) :: state()
+  def blur_input(state) do
+    update_agent_ui(state, fn ui ->
+      ui |> PromptBuffer.set_input_focused(false) |> UIState.blur_transcript()
+    end)
   end
 
   @doc "Leaves the composer into transcript navigation, focusing the latest item when pinned or the item currently in view when scrolled up."

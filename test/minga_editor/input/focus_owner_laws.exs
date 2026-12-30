@@ -44,6 +44,7 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
     cutoff(String)
     # The states below always have a menu or a quit prompt, so these lower
     # owner branches are unreachable.
+    cutoff(&MingaEditor.Extension.Sidebar.active_in_editor/1)
     cutoff(&MingaEditor.Input.InlineEdit.spec/0)
     cutoff(&MingaEditor.Input.InlineAsk.spec/1)
     cutoff(&MingaEditor.Layout.GUI.diagnostics_available?/1)

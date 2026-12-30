@@ -65,7 +65,7 @@ defmodule MingaEditor.Commands.FileTree do
 
   @spec focus_visible_tree(state()) :: state()
   defp focus_visible_tree(state) do
-    state |> focus_tree() |> SidebarWorkflow.select("file_tree") |> Layout.invalidate()
+    state |> focus_tree() |> Layout.invalidate()
   end
 
   @doc """
@@ -76,7 +76,11 @@ defmodule MingaEditor.Commands.FileTree do
   @spec focus_tree(state()) :: state()
   def focus_tree(state) do
     state = state |> update_file_tree(&FileTreeState.focus/1) |> leave_text_entry()
-    %{state | workspace: State.set_keymap_scope(state.workspace, :file_tree)}
+
+    SidebarWorkflow.select(
+      %{state | workspace: State.set_keymap_scope(state.workspace, :file_tree)},
+      "file_tree"
+    )
   end
 
   @doc """

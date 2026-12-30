@@ -199,7 +199,10 @@ defmodule MingaEditor.Frontend.Emit do
             MingaEditor.Frontend.send_render_commands(
               port_manager,
               commands,
-              ctx.intent.frame.extension_panel_binding
+              MingaEditor.Extension.PanelOffers.with_sessions_binding(
+                ctx.intent.frame.extension_panel_binding,
+                render_model.ui.structured_lists
+              )
             )
 
           caches = record_emitted_frame(caches, adapter_caches, ctx, frame_seq, keyframe?)

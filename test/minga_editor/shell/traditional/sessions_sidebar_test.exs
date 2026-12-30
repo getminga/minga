@@ -15,9 +15,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias MingaAgent.{Session, SessionManager, SessionStore}
   alias MingaAgent.ToolApproval.{Offer, Preview, Public, Target}
   alias MingaEditor.Agent.Tasks.Entry
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{PanelOffers, Sidebar}
+  alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.FocusOwner
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
+  alias MingaEditor.RenderPipeline.FrameIntent
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
@@ -36,6 +38,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     ctx =
       start_editor("hello world",
         project_server: project_server,
+        rendering: Map.get(tags, :rendering, :disabled),
         agent_provider_module: Map.get(tags, :agent_provider_module)
       )
 
@@ -58,6 +61,29 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     end)
   end
 
+  defp await_sessions_ack(ctx) do
+    wait_until(ctx, fn state ->
+      case state.extension_surfaces.displayed_sidebar_offer do
+        %{provider: :sessions, offer: offer} ->
+          SessionsSidebarWorkflow.state(state).offer == offer
+
+        _pending ->
+          false
+      end
+    end)
+  end
+
+  defp acknowledge_sessions_projection(state, now) do
+    model =
+      state
+      |> FrameIntent.from_editor_state(nil, now)
+      |> Map.fetch!(:sessions_sidebar_slice)
+      |> SessionsSidebarBuilder.build_from_slice(saved_sessions: [])
+
+    binding = PanelOffers.with_sessions_binding(PanelOffers.frame_binding(state), [model])
+    PanelOffers.frame_applied(state, binding)
+  end
+
   defp sidebar_row(%StructuredList{rows: rows}, title) do
     Enum.reduce_while(rows, nil, fn row, section ->
       cond do
@@ -70,13 +96,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
   defp sidebar_state do
     table = __MODULE__.SidebarFixture
-    start_supervised!({Sidebar, name: table, notify: false})
-    MingaEditor.Sidebar.BuiltinSurfaces.register_contributions(table)
+    owner = start_supervised!({Sidebar, name: table, notify: false})
+    {:ok, host} = Minga.Extension.Publication.host(owner)
 
     %MingaEditor.State{
       workspace: %MingaEditor.Session.State{},
-      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(panel_publication: host)
     }
+  end
+
+  defp display_extension_sidebar(state) do
+    state = View.capture(state)
+    {_entry, target} = View.frame(state)
+    PanelOffers.frame_applied(state, PanelOffers.frame_binding(state, target))
   end
 
   defp put_fake_entry(%MingaEditor.State{} = state, pid, %Entry{} = entry) do
@@ -175,9 +207,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   end
 
   test "SPC a l toggles and focuses the Sessions sidebar via BuiltinSurfaces", ctx do
-    state0 = editor_state(ctx)
-    table = Sidebar.table_for(state0)
-
     # Opening via SPC a l focuses the sidebar and claims keyboard ownership.
     _ = StoryboardSession.press(session(ctx), "SPC a l")
     state1 = editor_state(ctx)
@@ -186,7 +215,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert FocusOwner.derive(state1).surface == :sessions_sidebar
     assert FocusOwner.buffer_edit_target(state1) == :none
 
-    entry = Sidebar.get(table, "sessions")
+    entry = Sidebar.get(state1, "sessions")
     assert entry.semantic_kind == "structured_list"
     assert entry.preferred_width == 36
     assert entry.visible?
@@ -533,9 +562,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert Enum.any?(expanded_list.rows, &(&1.title == "Older session 1"))
   end
 
+  @tag rendering: :enabled
   test "surface_action and surface_action_payload reject stale offers and filter/scope when current",
        ctx do
     _ = StoryboardSession.press(session(ctx), "SPC a l")
+    await_sessions_ack(ctx)
     list = sessions_model(ctx)
     assert list.offer > 0
 
@@ -547,7 +578,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     send_gui_action_sync(ctx, {:surface_action, 7, list.offer, "toggle_projects", 0})
     assert SessionsSidebarWorkflow.state(editor_state(ctx)).project_scope == :all
 
-    # Live query update via surface_action_payload (0x8A).
+    # Open the native query field before sending its text input.
+    await_sessions_ack(ctx)
+    list2 = sessions_model(ctx)
+    send_gui_action_sync(ctx, {:surface_action, 7, list2.offer, "toggle_filter", 0})
+    await_sessions_ack(ctx)
     list2 = sessions_model(ctx)
 
     send_gui_action_sync(
@@ -781,6 +816,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute SessionsSidebarWorkflow.focused?(opened)
   end
 
+  @tag rendering: :enabled
   @tag agent_provider_module: Minga.Test.SessionMockProvider
   test "visiting Yesterday and Earlier preserves age until their restored transcripts change",
        ctx do
@@ -821,6 +857,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     [{earlier, earlier_title}, {yesterday, yesterday_title}] =
       Enum.map(sessions, fn {id, section, age, title} ->
+        await_sessions_ack(ctx)
         list = sessions_model(ctx)
         assert {^section, %{id: row_id, meta: ^age}} = sidebar_row(list, title)
 
@@ -1096,9 +1133,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
              })
 
     assert :ok = Sidebar.replace(table, "sessions", "project_sessions")
-    replacement = GuiActionHandler.dispatch(stock, {:agent_notification_open, alert})
+
+    replacement =
+      stock
+      |> GuiActionHandler.dispatch({:agent_notification_open, alert})
+      |> display_extension_sidebar()
+
     assert_received {:advised, "reveal", "session:needs-review"}
-    assert %{id: "project_sessions", offer: offer} = Sidebar.active_left(table)
+    assert {%{id: "project_sessions", offer: offer}, _} = View.frame(replacement)
     refute SessionsSidebarWorkflow.state(replacement).visible?
 
     assert GuiActionHandler.dispatch(
@@ -1123,9 +1165,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert_received {:advised, "view_diff", "session:needs-review"}
 
     refreshed =
-      SessionsSidebarWorkflow.on_tasks_changed(changed, replacement.agent_connection.tasks)
+      changed
+      |> SessionsSidebarWorkflow.on_tasks_changed(replacement.agent_connection.tasks)
+      |> display_extension_sidebar()
 
-    assert %{offer: refreshed_offer} = Sidebar.active_left(table)
+    assert {%{offer: refreshed_offer}, _} = View.frame(refreshed)
     assert refreshed_offer != offer
 
     assert GuiActionHandler.dispatch(refreshed, {:surface_action, 7, offer, "view_diff", 1}) ==
@@ -2471,7 +2515,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     refute SessionsSidebarWorkflow.focused?(switched)
     assert FocusOwner.derive(switched).surface == :file_tree
-    assert Sidebar.get(Sidebar.table_for(switched), "sessions").focused? == false
+    assert Sidebar.get(switched, "sessions").focused? == false
 
     # Input.SessionsSidebar yields j/k when File Tree owns focus, so Sessions selection does not move.
     assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(switched, ?j, 0)
@@ -2511,7 +2555,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     # First edit + immediate finish_filter on the same offer through GuiActionHandler.dispatch/2.
     after_q1 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        filtering1,
+        acknowledge_sessions_projection(filtering1, now),
         {:surface_action_payload, 7, offer1, "set_query", 0, 0, "first"}
       )
 
@@ -2531,7 +2575,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q2 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        filtering2,
+        acknowledge_sessions_projection(filtering2, now),
         {:surface_action_payload, 7, offer2, "set_query", 0, 0, "gu"}
       )
 
@@ -2540,7 +2584,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q3 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        after_q2,
+        acknowledge_sessions_projection(after_q2, now),
         {:surface_action_payload, 7, offer3, "set_query", 0, 0, "gui"}
       )
 
@@ -2556,7 +2600,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         {:surface_action, 7, offer3, "approve_once", row_id}
       )
 
-    refute_receive {:approval_decision, _, _}, 50
+    refute_received {:approval_decision, _, _}
 
     finished3 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
@@ -2573,7 +2617,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q4 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        filtering3,
+        acknowledge_sessions_projection(filtering3, now),
         {:surface_action_payload, 7, offer4, "set_query", 0, 0, "x"}
       )
 
@@ -2581,7 +2625,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     after_q5 =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
-        after_q4,
+        acknowledge_sessions_projection(after_q4, now),
         {:surface_action_payload, 7, offer5, "set_query", 0, 0, "xy"}
       )
 

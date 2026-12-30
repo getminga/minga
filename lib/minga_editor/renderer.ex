@@ -47,7 +47,11 @@ defmodule MingaEditor.Renderer do
   def render(%EditorState{frontend: %{rendering: :disabled}} = state), do: state
 
   def render(state) do
-    state = MingaEditor.Shell.Workflow.ensure_available(state)
+    state =
+      state
+      |> MingaEditor.Extension.Sidebar.View.capture()
+      |> MingaEditor.Shell.Workflow.ensure_available()
+
     MingaEditor.Shell.Runtime.module(state.shell_runtime).render(state)
   end
 
@@ -65,7 +69,11 @@ defmodule MingaEditor.Renderer do
       do: state
 
   def render_or_async(state) do
-    state = state |> MingaEditor.HighlightSync.sync_visible() |> sync_lsp_visibility()
+    state =
+      state
+      |> MingaEditor.Extension.Sidebar.View.capture()
+      |> MingaEditor.HighlightSync.sync_visible()
+      |> sync_lsp_visibility()
 
     cond do
       InFileReview.rejecting_visible_file?(state) ->
@@ -116,7 +124,10 @@ defmodule MingaEditor.Renderer do
   defp submit_frame(%EditorState{frontend: %{backend: :headless}} = state), do: render(state)
 
   defp submit_frame(%EditorState{render: %{renderer: pid}} = state) when is_pid(pid) do
-    state = MingaEditor.Shell.Workflow.ensure_available(state)
+    state =
+      state
+      |> MingaEditor.Extension.Sidebar.View.capture()
+      |> MingaEditor.Shell.Workflow.ensure_available()
 
     if async_render?(state) do
       {state, revision} = EditorState.submit_render_intent(state)
@@ -169,7 +180,10 @@ defmodule MingaEditor.Renderer do
 
   defp submit_ready_frame(%EditorState{render: %{renderer: pid}} = state, origin)
        when is_pid(pid) do
-    state = MingaEditor.Shell.Workflow.ensure_available(state)
+    state =
+      state
+      |> MingaEditor.Extension.Sidebar.View.capture()
+      |> MingaEditor.Shell.Workflow.ensure_available()
 
     if origin == :in_place_reset or async_render?(state) do
       {state, revision} = EditorState.submit_render_intent(state)

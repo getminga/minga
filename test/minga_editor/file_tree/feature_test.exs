@@ -15,13 +15,6 @@ defmodule MingaEditor.FileTree.FeatureTest do
 
   @op_file_tree Opcodes.gui_file_tree()
 
-  setup do
-    table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
-    start_supervised!({Sidebar, name: table, notify: false})
-
-    %{sidebar_registry: table}
-  end
-
   test "FileTree state is stored as a direct workspace field" do
     workspace = %MingaEditor.Session.State{}
     file_tree = %FileTreeState{project_root: "/tmp/project"}
@@ -33,10 +26,8 @@ defmodule MingaEditor.FileTree.FeatureTest do
     assert MingaEditor.Session.State.get_feature_state(workspace, :builtin, :file_tree) == nil
   end
 
-  test "native File Tree publishes its width on open and clears visibility on close", %{
-    sidebar_registry: table
-  } do
-    state = gui_state(sidebar_registry: table)
+  test "native File Tree publishes its width on open and clears visibility on close" do
+    state = gui_state()
     tree = FileTree.new(File.cwd!(), width: 26)
     file_tree = FileTreeState.open(%FileTreeState{}, tree, nil)
 
@@ -54,8 +45,6 @@ defmodule MingaEditor.FileTree.FeatureTest do
   end
 
   defp file_tree_command(state, file_tree, caches) do
-    :ok = MingaEditor.FileTree.Feature.sync_sidebar(file_tree, Sidebar.table_for(state))
-
     updated = %{
       state
       | workspace: MingaEditor.Session.State.set_file_tree(state.workspace, file_tree)
@@ -66,29 +55,22 @@ defmodule MingaEditor.FileTree.FeatureTest do
     {Enum.find(commands, &match?(<<@op_file_tree, _::binary>>, &1)), caches}
   end
 
-  test "workspace replacement re-syncs the active FileTree sidebar", %{sidebar_registry: table} do
-    state = base_state(cols: 80, rows: 24, sidebar_registry: table)
-    open_tree = %FileTreeState{} |> FileTreeState.open(FileTree.new(File.cwd!(), width: 24), nil)
+  test "the active File Tree follows workspace replacement" do
+    state = base_state(cols: 80, rows: 24)
+    open_tree = FileTreeState.open(%FileTreeState{}, FileTree.new(File.cwd!(), width: 24), nil)
     open_workspace = MingaEditor.Session.State.set_file_tree(state.workspace, open_tree)
 
-    state = then(state, fn state -> %{state | workspace: open_workspace} end)
-    :ok = MingaEditor.FileTree.Feature.sync_sidebar(open_tree, table)
-
     assert %{id: "file_tree", visible?: true, preferred_width: 24} =
-             Sidebar.get(table, "file_tree")
+             Sidebar.active_left(%{state | workspace: open_workspace})
 
     closed_workspace =
-      MingaEditor.Session.State.set_file_tree(state.workspace, FileTreeState.close(open_tree))
+      MingaEditor.Session.State.set_file_tree(open_workspace, FileTreeState.close(open_tree))
 
-    _state = then(state, fn state -> %{state | workspace: closed_workspace} end)
-    :ok = MingaEditor.FileTree.Feature.sync_sidebar(FileTreeState.close(open_tree), table)
-    assert %{id: "file_tree", visible?: false} = Sidebar.get(table, "file_tree")
+    assert Sidebar.active_left(%{state | workspace: closed_workspace}) == nil
   end
 
-  test "dropping FileTree feature state is safe and toggle recreates it", %{
-    sidebar_registry: table
-  } do
-    state = base_state(cols: 80, rows: 24, sidebar_registry: table)
+  test "dropping FileTree feature state is safe and toggle recreates it" do
+    state = base_state(cols: 80, rows: 24)
 
     state =
       then(state, fn state ->

@@ -2,7 +2,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   @moduledoc """
   Compile-time SDK struct for cached sidebar snapshots.
 
-  Runtime Minga uses the matching module to derive structural and selection fingerprints. Extension code can construct this struct when publishing sidebar content.
+  Build snapshots with `new/1` or publish a map of snapshot attributes. Minga derives the fingerprints and uses a separate identifier for each row in the displayed snapshot.
   """
 
   @typedoc "Control rendered on a sidebar header or row."
@@ -11,9 +11,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   @typedoc """
   Semantic row rendered by generic sidebar surfaces.
 
-  Optional keys include `:id`, `:text`, `:subtitle`, `:meta`, `:icon`, `:indent`, `:selected?`,
-  `:active?`, `:section_header?`, `:actions` (list of `control()`), `:badge`, `:git_status`, and
-  `:diagnostic_count`.
+  Optional keys include `:id`, `:text`, `:subtitle`, `:meta`, `:icon`, `:indent`, `:selected?`, `:active?`, `:section_header?`, `:actions`, `:badge`, `:git_status`, and `:diagnostic_count`. Use unique string IDs to receive `context.item_id` on native row actions. A row without an ID still has a `context.row_id` within that displayed offer. Duplicate logical IDs cannot authorize row actions.
   """
   @type row :: map()
   @type status :: :ready | :loading | :error | :empty

@@ -343,7 +343,7 @@ fn match_row_focus_target<'a>(
     }
     if count == 1
         && let Some((idx, row)) = matched
-        && row_has_enabled_focus_target(row, focus)
+        && row_has_enabled_focus_target(surface, row, focus)
     {
         Some((focus.with_row_id(row.id), idx))
     } else {
@@ -397,12 +397,21 @@ fn try_restore_pending_focus(
     false
 }
 
-fn row_has_enabled_focus_target(row: &StructuredListRow, focus: &DrawerFocus) -> bool {
+fn is_row_control(kind: StructuredListControlKind, is_extension_sidebar: bool) -> bool {
+    kind == StructuredListControlKind::RowAction
+        || (is_extension_sidebar && kind == StructuredListControlKind::Toolbar)
+}
+
+fn row_has_enabled_focus_target(
+    surface: StructuredListSurface,
+    row: &StructuredListRow,
+    focus: &DrawerFocus,
+) -> bool {
     match focus {
         DrawerFocus::RowChevron(_) => row.flags & ROW_EXPANDABLE != 0,
         DrawerFocus::RowPrimary(_) => row.flags & ROW_SECTION_HEADER == 0,
         DrawerFocus::RowAction(_, action_id) => row.actions.iter().any(|c| {
-            c.kind == StructuredListControlKind::RowAction
+            is_row_control(c.kind, surface == StructuredListSurface::ExtensionSidebar)
                 && c.action_id == *action_id
                 && c.flags & CONTROL_DISABLED == 0
         }),
@@ -826,7 +835,7 @@ impl RowWidgets {
                 self.actions_box.remove(&child);
             }
             for control in &row.actions {
-                if control.kind != StructuredListControlKind::RowAction {
+                if !is_row_control(control.kind, state.is_extension_sidebar) {
                     continue;
                 }
                 let btn_label = if control.label == b"info.circle" {
@@ -884,7 +893,7 @@ impl RowWidgets {
             }
             *self.last_row_actions.borrow_mut() = row.actions.clone();
         } else {
-            self.sync_row_action_sensitivity(row, state.allows_hits);
+            self.sync_row_action_sensitivity(row, state);
         }
         let desired_parent = if state.is_extension_sidebar {
             &self.outer
@@ -1025,16 +1034,16 @@ impl RowWidgets {
         self.apply_dynamic_state(state);
     }
 
-    fn sync_row_action_sensitivity(&self, row: &StructuredListRow, allows_hits: bool) {
+    fn sync_row_action_sensitivity(&self, row: &StructuredListRow, state: RowViewState) {
         let mut child = self.actions_box.first_child();
         for control in row
             .actions
             .iter()
-            .filter(|c| c.kind == StructuredListControlKind::RowAction)
+            .filter(|c| is_row_control(c.kind, state.is_extension_sidebar))
         {
             let Some(widget) = child else { break };
             let disabled = control.flags & CONTROL_DISABLED != 0;
-            widget.set_sensitive(allows_hits && !disabled);
+            widget.set_sensitive(state.allows_hits && !disabled);
             child = widget.next_sibling();
         }
     }
@@ -1120,7 +1129,7 @@ impl RowWidgets {
         self.chevron.set_sensitive(state.allows_hits);
         self.visit_button.set_sensitive(state.allows_hits);
         self.trace_button.set_sensitive(state.allows_hits);
-        self.sync_row_action_sensitivity(row, state.allows_hits);
+        self.sync_row_action_sensitivity(row, state);
         if is_section {
             self.button
                 .set_accessible_role(gtk::AccessibleRole::Heading);
@@ -3334,6 +3343,34 @@ pub fn route_query_entry_key_press(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_row_toolbar_controls_are_available_to_row_focus() {
+        let row = StructuredListRow {
+            id: 2,
+            actions: vec![StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                action_id: b"inspect".to_vec(),
+                ..StructuredListControl::default()
+            }],
+            ..StructuredListRow::default()
+        };
+        let focus = DrawerFocus::RowAction(
+            RowFocusKey::from_row(StructuredListSurface::ExtensionSidebar, &row),
+            b"inspect".to_vec(),
+        );
+
+        assert!(row_has_enabled_focus_target(
+            StructuredListSurface::ExtensionSidebar,
+            &row,
+            &focus,
+        ));
+        assert!(!row_has_enabled_focus_target(
+            StructuredListSurface::Diagnostics,
+            &row,
+            &focus,
+        ));
+    }
 
     #[test]
     fn accessible_label_includes_severity_badge_and_meta_for_diagnostics() {

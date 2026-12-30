@@ -999,6 +999,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.session_resume",
         start: [
+          rendering: :enabled,
           conversation: [
             prompt: "Audit Storyboard spacing on narrow splits",
             open?: false,
@@ -1193,7 +1194,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.question",
-        start: [conversation: QuestionProvider.conversation(:single)],
+        start: [rendering: :enabled, conversation: QuestionProvider.conversation(:single)],
         reach: "esc esc",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},

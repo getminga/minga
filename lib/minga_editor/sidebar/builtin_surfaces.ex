@@ -1,8 +1,6 @@
 defmodule MingaEditor.Sidebar.BuiltinSurfaces do
   @moduledoc """
-  Registers built-in editor features as sidebar surfaces.
-
-  The feature modules still own their domain state and content payloads. This module projects that state into the shared `MingaEditor.Extension.Sidebar` registry so GUI and TUI chrome have one source of truth for sidebar identity, visibility, focus, width, and action routing.
+  Projects Editor-owned built-in features into sidebar metadata and picker actions.
   """
 
   alias MingaEditor.Commands
@@ -18,43 +16,50 @@ defmodule MingaEditor.Sidebar.BuiltinSurfaces do
   @observatory_id "observatory"
   @sessions_id "sessions"
 
-  @doc "Registers built-in sidebar surfaces that do not have their own feature adapter."
-  @spec register_contributions(Sidebar.table()) :: :ok | {:error, term()}
-  def register_contributions(sidebar_registry \\ Sidebar.default_table()) do
-    _ = sync_sessions(false, false, nil, sidebar_registry)
-    sync_observatory(false, sidebar_registry)
+  @doc "Returns built-in sidebar entries derived from the Editor’s feature state."
+  @spec all(EditorState.t()) :: [Sidebar.entry()]
+  def all(state), do: Enum.map(["file_tree", @sessions_id, @observatory_id], &get(state, &1))
+
+  @doc "Projects the requested built-in sidebar, including hidden picker entries."
+  @spec get(EditorState.t(), String.t()) :: Sidebar.entry()
+  def get(state, "file_tree"), do: MingaEditor.FileTree.Feature.sidebar(state.workspace.file_tree)
+
+  def get(state, @sessions_id) do
+    sidebar = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+
+    %Sidebar.Entry{
+      source: @builtin_source,
+      id: @sessions_id,
+      display_name: "Sessions",
+      description: "Agent sessions",
+      priority: 20,
+      preferred_width: 36,
+      visible?: sidebar.visible?,
+      focused?: sidebar.focused?,
+      semantic_kind: "structured_list",
+      icon: "folder",
+      input_handler: MingaEditor.Input.SessionsSidebar,
+      action_handler: {__MODULE__, :handle_sessions_action}
+    }
   end
 
-  @doc "Synchronizes Sessions sidebar surface metadata from shell visibility and attention count."
-  @spec sync_sessions(boolean(), boolean(), non_neg_integer() | nil, Sidebar.table()) ::
-          :ok | {:error, term()}
-  def sync_sessions(
-        visible?,
-        focused?,
-        badge_count \\ nil,
-        sidebar_registry \\ Sidebar.default_table()
-      )
-      when is_boolean(visible?) and is_boolean(focused?) do
-    badge = if is_integer(badge_count) and badge_count > 0, do: badge_count, else: nil
+  def get(state, @observatory_id) do
+    visible? = SidebarWorkflow.observatory_visible?(state)
 
-    result =
-      Sidebar.register(sidebar_registry, @builtin_source, %{
-        id: @sessions_id,
-        display_name: "Sessions",
-        description: "Agent sessions",
-        placement: :left,
-        priority: 20,
-        preferred_width: 36,
-        visible?: visible?,
-        focused?: visible? and focused?,
-        semantic_kind: "structured_list",
-        icon: "folder",
-        input_handler: MingaEditor.Input.SessionsSidebar,
-        action_handler: {__MODULE__, :handle_sessions_action},
-        badge_count: badge
-      })
-
-    focus_if_visible(result, visible? and focused?, @sessions_id, sidebar_registry)
+    %Sidebar.Entry{
+      source: @builtin_source,
+      id: @observatory_id,
+      display_name: "BEAM Observatory",
+      description: "Runtime process tree",
+      priority: 30,
+      preferred_width: 52,
+      visible?: visible?,
+      focused?: visible? and SidebarWorkflow.active_id(state) == @observatory_id,
+      semantic_kind: "observatory",
+      icon: "network",
+      offer: 0,
+      action_handler: {__MODULE__, :handle_observatory_action}
+    }
   end
 
   @doc "Handles native sidebar actions for the Sessions surface."
@@ -66,28 +71,6 @@ defmodule MingaEditor.Sidebar.BuiltinSurfaces do
     do: KeyDispatch.dispatch_command(state, :agent_session_history)
 
   def handle_sessions_action(%EditorState{} = state, _action, _context), do: state
-
-  @doc "Synchronizes BEAM Observatory sidebar surface metadata from shell visibility state."
-  @spec sync_observatory(boolean(), Sidebar.table()) :: :ok | {:error, term()}
-  def sync_observatory(visible?, sidebar_registry \\ Sidebar.default_table())
-      when is_boolean(visible?) do
-    result =
-      Sidebar.register(sidebar_registry, @builtin_source, %{
-        id: @observatory_id,
-        display_name: "BEAM Observatory",
-        description: "Runtime process tree",
-        placement: :left,
-        priority: 30,
-        preferred_width: 52,
-        visible?: visible?,
-        focused?: visible?,
-        semantic_kind: "observatory",
-        icon: "network",
-        action_handler: {__MODULE__, :handle_observatory_action}
-      })
-
-    focus_if_visible(result, visible?, @observatory_id, sidebar_registry)
-  end
 
   @doc "Handles native sidebar actions for the BEAM Observatory surface."
   @spec handle_observatory_action(EditorState.t(), String.t(), map()) :: EditorState.t()
@@ -108,14 +91,6 @@ defmodule MingaEditor.Sidebar.BuiltinSurfaces do
   end
 
   def handle_observatory_action(%EditorState{} = state, _action, _context), do: state
-
-  @spec focus_if_visible(:ok | {:error, term()}, boolean(), String.t(), Sidebar.table()) ::
-          :ok | {:error, term()}
-  defp focus_if_visible(:ok, true, id, sidebar_registry),
-    do: Sidebar.focus_left(sidebar_registry, id)
-
-  defp focus_if_visible(:ok, false, _id, _sidebar_registry), do: :ok
-  defp focus_if_visible({:error, _reason} = error, _visible?, _id, _sidebar_registry), do: error
 
   @spec focus_observatory(EditorState.t()) :: EditorState.t()
   defp focus_observatory(state) do

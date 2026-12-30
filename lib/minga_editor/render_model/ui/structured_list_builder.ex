@@ -1081,73 +1081,48 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp quickfix_subtitle(%Quickfix{origin: origin} = list),
     do: "#{Quickfix.size(list)} · from #{origin}"
 
-  @doc "Builds the effective offer token for BEAM Observatory, combining state offer and registry winner offer."
-  @spec observatory_offer(ObservatoryState.t() | nil, Sidebar.table() | nil) :: non_neg_integer()
-  def observatory_offer(obs, sidebar_table \\ nil)
+  @doc "Returns the Editor-owned offer for the current Observatory presentation."
+  @spec observatory_offer(ObservatoryState.t() | nil) :: non_neg_integer()
+  def observatory_offer(nil), do: 0
 
-  def observatory_offer(nil, _sidebar_table), do: 0
-
-  def observatory_offer(%ObservatoryState{} = obs, sidebar_table) do
-    if ObservatoryState.visible?(obs) do
-      obs_offer = max(ObservatoryState.offer_id(obs), 1)
-      reg_offer = registry_observatory_offer(sidebar_table)
-
-      if reg_offer > 0 do
-        Bitwise.bor(Bitwise.bsl(reg_offer, 32), Bitwise.band(obs_offer, 0xFFFF_FFFF))
-      else
-        obs_offer
-      end
-    else
-      0
-    end
-  end
-
-  @spec registry_observatory_offer(Sidebar.table() | nil) :: non_neg_integer()
-  defp registry_observatory_offer(nil), do: 0
-
-  defp registry_observatory_offer(sidebar_table) do
-    case Sidebar.get(sidebar_table, "observatory") do
-      %Sidebar.Entry{offer: o} when is_integer(o) and o > 0 -> o
-      _ -> 0
-    end
+  def observatory_offer(%ObservatoryState{} = obs) do
+    if ObservatoryState.visible?(obs), do: max(ObservatoryState.offer_id(obs), 1), else: 0
   end
 
   @doc "Returns a compact dependency key for the BEAM Observatory structured list, or `:hidden`."
-  @spec observatory_dep_key(term(), boolean(), Sidebar.table() | nil) :: term()
-  def observatory_dep_key(%TraditionalState{} = shell_state, focused?, sidebar_table) do
+  @spec observatory_dep_key(term(), boolean()) :: term()
+  def observatory_dep_key(%TraditionalState{} = shell_state, focused?) do
     obs = TraditionalState.observatory(shell_state)
 
     if ObservatoryState.visible?(obs) do
-      {:observatory, focused?, observatory_offer(obs, sidebar_table), obs.data,
-       obs.collapsed_pids, obs.selected_pid, obs.inspection, obs.phase}
+      {:observatory, focused?, observatory_offer(obs), obs.data, obs.collapsed_pids,
+       obs.selected_pid, obs.inspection, obs.phase}
     else
       :hidden
     end
   end
 
-  def observatory_dep_key(_shell_state, _focused?, _sidebar_table), do: :hidden
+  def observatory_dep_key(_shell_state, _focused?), do: :hidden
 
   @doc "Builds the BEAM Observatory structured list (`surface_id = :observatory`, `placement = :sidebar`)."
-  @spec build_observatory(term(), boolean(), Sidebar.table() | nil) :: StructuredList.t()
-  def build_observatory(shell_state, focused?, sidebar_table \\ nil)
-
-  def build_observatory(%TraditionalState{} = shell_state, focused?, sidebar_table) do
+  @spec build_observatory(term(), boolean()) :: StructuredList.t()
+  def build_observatory(%TraditionalState{} = shell_state, focused?) do
     obs = TraditionalState.observatory(shell_state)
 
     if ObservatoryState.visible?(obs) do
-      build_visible_observatory(obs, focused?, sidebar_table)
+      build_visible_observatory(obs, focused?)
     else
       StructuredList.hidden(:observatory, :sidebar)
     end
   end
 
-  def build_observatory(_shell_state, _focused?, _sidebar_table),
+  def build_observatory(_shell_state, _focused?),
     do: StructuredList.hidden(:observatory, :sidebar)
 
-  @spec build_visible_observatory(ObservatoryState.t(), boolean(), Sidebar.table() | nil) ::
+  @spec build_visible_observatory(ObservatoryState.t(), boolean()) ::
           StructuredList.t()
-  defp build_visible_observatory(%ObservatoryState{data: nil} = obs, focused?, sidebar_table) do
-    offer = observatory_offer(obs, sidebar_table)
+  defp build_visible_observatory(%ObservatoryState{data: nil} = obs, focused?) do
+    offer = observatory_offer(obs)
 
     %StructuredList{
       surface_id: :observatory,
@@ -1165,10 +1140,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
   defp build_visible_observatory(
          %ObservatoryState{data: %ObservatoryData{} = data} = obs,
-         focused?,
-         sidebar_table
+         focused?
        ) do
-    offer = observatory_offer(obs, sidebar_table)
+    offer = observatory_offer(obs)
     all_nodes = TreeNode.flatten(data.tree)
     total_count = length(all_nodes)
     total_memory = Enum.reduce(all_nodes, 0, &(&1.snapshot.memory + &2))
@@ -1287,16 +1261,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
   defp format_bytes(bytes) when bytes >= 1024, do: "#{Float.round(bytes / 1024.0, 1)} KB"
   defp format_bytes(bytes), do: "#{bytes} B"
-
-  @doc "Returns true when Observatory is eligible to be displayed given the sidebar registry winner."
-  @spec observatory_displayed?(Sidebar.table()) :: boolean()
-  def observatory_displayed?(sidebar_table) do
-    case Sidebar.active_left(sidebar_table) do
-      nil -> true
-      %Sidebar.Entry{id: "observatory"} -> true
-      %Sidebar.Entry{} -> false
-    end
-  end
 
   @doc "Returns true when Edit Timeline has entries and the active window mounts the Agent Chat strip."
   @spec edit_timeline_visible?(map(), term()) :: boolean()
@@ -1428,35 +1392,42 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @doc "Returns a compact dependency key for an extension sidebar entry."
   @spec extension_sidebar_dep_key(Sidebar.entry()) :: term()
   def extension_sidebar_dep_key(%Sidebar.Entry{} = entry) do
-    {:extension_sidebar, entry.id, entry.offer, entry.focused?, entry.display_name,
-     entry.description, entry.badge_count, entry.snapshot.status, entry.snapshot.message,
-     entry.snapshot.structural_fingerprint, entry.snapshot.selection_fingerprint}
+    {:extension_sidebar, entry.id, entry.offer, entry.revision, entry.focused?}
   end
 
   @doc "Projects a single active extension sidebar entry into a `StructuredList`."
-  @spec build_extension_sidebar(Sidebar.entry()) :: StructuredList.t()
-  def build_extension_sidebar(%Sidebar.Entry{} = entry), do: project_extension_sidebar(entry)
+  @spec build_extension_sidebar(Sidebar.entry(), [Row.t()] | nil) :: StructuredList.t()
+  def build_extension_sidebar(%Sidebar.Entry{} = entry, rows \\ nil),
+    do: project_extension_sidebar(entry, rows || extension_sidebar_rows(entry))
 
-  @doc "Builds structured list models for the active extension sidebar chosen by `Sidebar.active_left/1`."
+  @doc "Projects the immutable row portion of an extension sidebar."
+  @spec extension_sidebar_rows(Sidebar.entry()) :: [Row.t()]
+  def extension_sidebar_rows(%Sidebar.Entry{snapshot: snapshot}) do
+    snapshot.rows
+    |> Enum.with_index(1)
+    |> Enum.map(&project_sidebar_row/1)
+  end
+
+  @doc "Builds structured list models for the active extension sidebar pinned to the frame."
   @spec build_extension_sidebars(Context.t()) :: [StructuredList.t()]
   def build_extension_sidebars(%Context{} = ctx) do
     ctx
-    |> Sidebar.table_for()
-    |> Sidebar.active_left()
+    |> Sidebar.active_in_frame()
     |> case do
       %Sidebar.Entry{id: id} = active
       when id not in ["file_tree", "git_status", "observatory", "sessions"] ->
-        [project_extension_sidebar(active)]
+        [build_extension_sidebar(active)]
 
       _ ->
         []
     end
   end
 
-  @spec project_extension_sidebar(Sidebar.entry()) :: StructuredList.t()
-  defp project_extension_sidebar(entry) do
+  @spec project_extension_sidebar(Sidebar.entry(), [Row.t()]) :: StructuredList.t()
+  defp project_extension_sidebar(entry, rows) do
     snapshot = entry.snapshot
-    {rows, selected_id, current_id} = project_sidebar_rows(snapshot)
+    {selected_id, current_id} = entry.selection || Sidebar.Snapshot.selection(snapshot)
+    empty = extension_sidebar_empty(snapshot)
 
     status_label =
       if entry.badge_count && entry.badge_count > 0,
@@ -1475,7 +1446,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       current_id: current_id,
       title: entry.display_name,
       subtitle: entry.description,
-      footer_caption: snapshot.message || "",
+      footer_caption: if(empty, do: "", else: snapshot.message || ""),
+      empty: empty,
       hints: [
         %Hint{
           key: "q",
@@ -1489,27 +1461,25 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
-  @spec project_sidebar_rows(MingaEditor.Extension.Sidebar.Snapshot.t()) ::
-          {[Row.t()], non_neg_integer(), non_neg_integer()}
-  defp project_sidebar_rows(snapshot) do
-    {rows, selected_id, current_id} =
-      snapshot.rows
-      |> Enum.with_index(1)
-      |> Enum.reduce({[], 0, 0}, &accumulate_sidebar_row(&1, &2, snapshot))
+  @spec extension_sidebar_empty(Sidebar.Snapshot.t()) :: EmptyList.t() | nil
+  defp extension_sidebar_empty(%Sidebar.Snapshot{rows: [], status: status, message: message})
+       when status in [:empty, :error, :loading] do
+    title =
+      if status == :empty,
+        do: "No items",
+        else: if(status == :error, do: "Could not load items", else: "Loading")
 
-    {Enum.reverse(rows), selected_id, current_id}
+    %EmptyList{title: title, why: message || ""}
   end
 
-  @spec accumulate_sidebar_row(
-          {map(), pos_integer()},
-          {[Row.t()], non_neg_integer(), non_neg_integer()},
-          MingaEditor.Extension.Sidebar.Snapshot.t()
-        ) :: {[Row.t()], non_neg_integer(), non_neg_integer()}
-  defp accumulate_sidebar_row({raw, id}, {acc, sel, cur}, snapshot) do
+  defp extension_sidebar_empty(_snapshot), do: nil
+
+  @spec project_sidebar_row({map(), pos_integer()}) :: Row.t()
+  defp project_sidebar_row({raw, id}) do
     section_header? = Map.get(raw, :section_header?, false) == true
     {glyph, tone} = sidebar_git_glyph_and_tone(Map.get(raw, :git_status))
 
-    row = %Row{
+    %Row{
       id: id,
       depth: min(Map.get(raw, :indent, 0), 255),
       glyph: glyph,
@@ -1526,28 +1496,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       meta: optional_string(raw, :meta),
       actions: if(section_header?, do: [], else: Map.get(raw, :actions, []))
     }
-
-    next_sel = pick_sidebar_id(sel, id, section_header?, raw, :selected?, snapshot.selected_id)
-    next_cur = pick_sidebar_id(cur, id, section_header?, raw, :active?, snapshot.active_id)
-    {[row | acc], next_sel, next_cur}
-  end
-
-  @spec pick_sidebar_id(
-          non_neg_integer(),
-          pos_integer(),
-          boolean(),
-          map(),
-          atom(),
-          String.t() | nil
-        ) :: non_neg_integer()
-  defp pick_sidebar_id(existing, _id, _section?, _raw, _flag, _snapshot_id) when existing != 0,
-    do: existing
-
-  defp pick_sidebar_id(0, _id, true, _raw, _flag, _snapshot_id), do: 0
-
-  defp pick_sidebar_id(0, id, false, raw, flag, snapshot_id) do
-    matches_snapshot? = not is_nil(snapshot_id) and Map.get(raw, :id) == snapshot_id
-    if Map.get(raw, flag, false) or matches_snapshot?, do: id, else: 0
   end
 
   @spec optional_string(map(), atom()) :: String.t()

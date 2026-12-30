@@ -43,7 +43,6 @@ defmodule Minga.Application do
       │   │   ├── Minga.Command.Registry
       │   │   └── Minga.Diagnostics
       │   ├── Minga.Extension.Registry
-      │   ├── MingaEditor.Extension.Sidebar
       │   ├── Minga.Extension.ArtifactGenerationState
       │   ├── Minga.Extension.ArtifactAdmission
       │   ├── Minga.Extension.CodeLease

@@ -13,9 +13,11 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
-  alias MingaEditor.Sidebar.BuiltinSurfaces
 
   @moduletag :tmp_dir
 
@@ -128,11 +130,54 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
     tmp_dir: dir
   } do
     ctx = cua_gui_editor(dir)
-    :ok = BuiltinSurfaces.sync_observatory(true, ctx.sidebar_registry)
-    assert %{input_handler: nil, focused?: true} = Sidebar.active_left(ctx.sidebar_registry)
+    Call.replace_state(ctx.editor, &SidebarWorkflow.open_observatory(&1, nil))
+    assert %{id: "observatory", focused?: true} = Sidebar.active_left(editor_state(ctx))
 
     held_space_then(ctx, ?f)
 
+    assert buffer_content(ctx) == "focus"
+  end
+
+  test "holding Space then f f opens Find File from a focused generic extension sidebar", %{
+    tmp_dir: dir
+  } do
+    ctx = cua_gui_editor(dir)
+    host = Sidebar.table_for(editor_state(ctx))
+
+    assert :ok =
+             Sidebar.register(host, :config, %{
+               id: "review_outline",
+               display_name: "Review outline",
+               visible?: true,
+               focused?: true
+             })
+
+    Call.replace_state(ctx.editor, &View.capture/1)
+    assert %{id: "review_outline", focused?: true} = Sidebar.active_left(editor_state(ctx))
+    assert %{surface: :sessions_sidebar} = FocusOwner.derive(editor_state(ctx))
+
+    held_space_then(ctx, ?f)
+    send_keys_sync(ctx, "f")
+
+    assert picker_open?(ctx)
+    assert buffer_content(ctx) == "focus"
+  end
+
+  test "holding Space then f edits the stock Sessions filter instead of opening a leader chord",
+       %{tmp_dir: dir} do
+    ctx = cua_gui_editor(dir)
+
+    Call.replace_state(ctx.editor, fn state ->
+      state
+      |> SessionsSidebarWorkflow.open(config_dir: dir)
+      |> SessionsSidebarWorkflow.append_filter_char("", config_dir: dir)
+    end)
+
+    held_space_then(ctx, ?f)
+
+    assert SessionsSidebarWorkflow.state(editor_state(ctx)).query == " f"
+    refute leader_prefix_open?(ctx)
+    refute picker_open?(ctx)
     assert buffer_content(ctx) == "focus"
   end
 
