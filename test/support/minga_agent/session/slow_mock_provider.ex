@@ -33,6 +33,9 @@ defmodule Minga.Test.SessionSlowMockProvider do
   @spec proceed(GenServer.server()) :: :ok
   def proceed(pid), do: GenServer.cast(pid, :proceed)
 
+  @spec proceed(GenServer.server(), String.t()) :: :ok
+  def proceed(pid, text) when is_binary(text), do: GenServer.cast(pid, {:proceed, text})
+
   @impl GenServer
   def init(opts) do
     subscriber = Keyword.fetch!(opts, :subscriber)
@@ -55,7 +58,10 @@ defmodule Minga.Test.SessionSlowMockProvider do
     {:noreply, %{state | pending: request}}
   end
 
-  def handle_cast(:proceed, state) do
+  def handle_cast(:proceed, state),
+    do: handle_cast({:proceed, ProviderRequest.text(state.pending)}, state)
+
+  def handle_cast({:proceed, text}, state) do
     usage = %MingaAgent.TurnUsage{
       input: 10,
       output: 5,
@@ -64,13 +70,7 @@ defmodule Minga.Test.SessionSlowMockProvider do
       cost: 0.001
     }
 
-    ProviderRequest.complete(
-      state.subscriber,
-      state.pending,
-      ProviderRequest.text(state.pending),
-      usage
-    )
-
+    ProviderRequest.complete(state.subscriber, state.pending, text, usage)
     {:noreply, %{state | pending: nil}}
   end
 

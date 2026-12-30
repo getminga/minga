@@ -124,6 +124,22 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
     do: MarkdownBlock.spacer(id, height)
 
   defp render_block(
+         %{kind: :table, alignments: alignments, header: header, rows: rows},
+         id,
+         context
+       ) do
+    theme_syntax = context.theme_syntax
+    rendered_header = Enum.map(header, &heading_line_to_runs(&1, theme_syntax))
+
+    rendered_rows =
+      Enum.map(rows, fn row ->
+        Enum.map(row, &inline_line_to_runs(&1, theme_syntax))
+      end)
+
+    MarkdownBlock.table(id, alignments, rendered_header, rendered_rows)
+  end
+
+  defp render_block(
          %{
            kind: :code_block,
            language: language,

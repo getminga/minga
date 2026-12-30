@@ -209,7 +209,43 @@ pub struct MarkdownBlock {
     pub content: MarkdownContent,
 }
 
-/// A markdown block's payload, one variant per kind byte (0x01 to 0x07).
+/// Maximum number of columns a GFM markdown table block may carry on the wire.
+pub const MAX_TABLE_COLUMNS: usize = 64;
+
+/// Maximum total cells (header + body) a GFM markdown table block may carry on the wire.
+pub const MAX_TABLE_CELLS: usize = 1024;
+
+/// Column alignment for a GFM markdown table block (0x08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableAlignment {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+impl TableAlignment {
+    pub fn from_wire(raw: u8) -> Option<TableAlignment> {
+        match raw {
+            0 => Some(TableAlignment::None),
+            1 => Some(TableAlignment::Left),
+            2 => Some(TableAlignment::Center),
+            3 => Some(TableAlignment::Right),
+            _ => None,
+        }
+    }
+
+    pub fn to_wire(self) -> u8 {
+        match self {
+            TableAlignment::None => 0,
+            TableAlignment::Left => 1,
+            TableAlignment::Center => 2,
+            TableAlignment::Right => 3,
+        }
+    }
+}
+
+/// A markdown block's payload, one variant per kind byte (0x01 to 0x08).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkdownContent {
     Paragraph {
@@ -239,6 +275,11 @@ pub enum MarkdownContent {
         /// 0x01 copy, 0x02 open, 0x04 apply.
         capability_flags: u8,
         lines: Vec<StyledLine>,
+    },
+    Table {
+        alignments: Vec<TableAlignment>,
+        header: Vec<StyledLine>,
+        rows: Vec<Vec<StyledLine>>,
     },
 }
 
@@ -394,6 +435,7 @@ impl MarkdownContent {
             MarkdownContent::Rule => 0x05,
             MarkdownContent::Spacer { .. } => 0x06,
             MarkdownContent::CodeBlock { .. } => 0x07,
+            MarkdownContent::Table { .. } => 0x08,
         }
     }
 }
@@ -1167,6 +1209,10 @@ fn read_markdown_block(cursor: &mut Cursor<'_>) -> Result<MarkdownBlock, ErrorKi
             Ok(v) => v,
             Err(e) => return Err(e),
         },
+        0x08 => match read_table(cursor) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        },
         _ => return Err(ErrorKind::UnknownEnumValue),
     };
     Ok(MarkdownBlock {
@@ -1238,6 +1284,113 @@ fn read_code_block(cursor: &mut Cursor<'_>) -> Result<MarkdownContent, ErrorKind
         }),
         Err(e) => Err(e),
     }
+}
+
+fn read_table(cursor: &mut Cursor<'_>) -> Result<MarkdownContent, ErrorKind> {
+    let column_count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if column_count == 0 || column_count > MAX_TABLE_COLUMNS {
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    let alignments = match read_table_alignments(cursor, column_count) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let header = match read_table_row(cursor, column_count) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let row_count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if row_count >= MAX_TABLE_CELLS || row_count + 1 > MAX_TABLE_CELLS / column_count {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    match read_table_rows(cursor, row_count, column_count) {
+        Ok(rows) => Ok(MarkdownContent::Table {
+            alignments,
+            header,
+            rows,
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_table_alignments(
+    cursor: &mut Cursor<'_>,
+    column_count: usize,
+) -> Result<Vec<TableAlignment>, ErrorKind> {
+    if column_count > cursor.remaining() {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut alignments = Vec::new();
+    let mut index = 0;
+    while index < column_count {
+        match read_table_alignment(cursor) {
+            Ok(v) => alignments.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(alignments)
+}
+
+fn read_table_alignment(cursor: &mut Cursor<'_>) -> Result<TableAlignment, ErrorKind> {
+    match cursor.read_u8() {
+        Ok(raw) => match TableAlignment::from_wire(raw) {
+            Some(v) => Ok(v),
+            None => Err(ErrorKind::UnknownEnumValue),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+fn read_table_row(
+    cursor: &mut Cursor<'_>,
+    column_count: usize,
+) -> Result<Vec<StyledLine>, ErrorKind> {
+    // Each cell is at least run_count: u16 (2 bytes).
+    if column_count > cursor.remaining() / 2 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut cells = Vec::new();
+    let mut index = 0;
+    while index < column_count {
+        match read_styled_line(cursor) {
+            Ok(v) => cells.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(cells)
+}
+
+fn read_table_rows(
+    cursor: &mut Cursor<'_>,
+    row_count: usize,
+    column_count: usize,
+) -> Result<Vec<Vec<StyledLine>>, ErrorKind> {
+    if column_count == 0 || column_count > MAX_TABLE_COLUMNS {
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    // Check `row_count * column_count * 2 <= remaining` without multiplying:
+    // `column_count` is guaranteed in 1..=64 here so the Lean totality proof holds locally.
+    if row_count > (cursor.remaining() / 2) / column_count {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut rows = Vec::new();
+    let mut index = 0;
+    while index < row_count {
+        match read_table_row(cursor, column_count) {
+            Ok(v) => rows.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -1504,6 +1657,23 @@ pub(crate) mod golden {
                 fields.push(("TargetPath", bytes(target_path)));
                 fields.push(("CapabilityFlags", int(*capability_flags)));
                 fields.push(("Lines", styled_lines(lines)));
+            }
+            MarkdownContent::Table {
+                alignments,
+                header,
+                rows,
+            } => {
+                fields.push(("ColumnCount", int(alignments.len() as u64)));
+                fields.push((
+                    "Alignments",
+                    GoldenValue::List(alignments.iter().map(|a| int(a.to_wire())).collect()),
+                ));
+                fields.push(("HeaderCells", styled_lines(header)));
+                fields.push(("RowCount", int(rows.len() as u64)));
+                fields.push((
+                    "Rows",
+                    GoldenValue::List(rows.iter().map(|row| styled_lines(row)).collect()),
+                ));
             }
         }
         GoldenValue::Map(fields)

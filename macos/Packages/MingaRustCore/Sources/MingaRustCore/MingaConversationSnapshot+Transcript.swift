@@ -182,6 +182,16 @@ public struct MingaTranscriptMessage: Sendable, Equatable {
         }
     }
 
+    private static func tableCell(_ message: OpaquePointer, _ block: Int, isHeader: Bool, row: Int, column: Int) -> [MingaTranscriptRun] {
+        var count = 0
+        guard minga_transcript_message_markdown_table_cell(message, block, isHeader, row, column, &count) else { return [] }
+        return (0..<count).compactMap { index in
+            var run = CMingaMacosCore.MingaTranscriptRun()
+            guard minga_transcript_message_markdown_table_cell_run(message, block, isHeader, row, column, index, &run) else { return nil }
+            return Self.run(run)
+        }
+    }
+
     private static func markdownBlock(_ message: OpaquePointer, _ block: Int) -> MingaMarkdownBlock? {
         var raw = CMingaMacosCore.MingaTranscriptMarkdownBlock()
         guard minga_transcript_message_markdown_block(message, block, &raw) else { return nil }
@@ -194,11 +204,30 @@ public struct MingaTranscriptMessage: Sendable, Equatable {
                 return Self.run(run)
             }
         }
+        var tableAlignments: [UInt8] = []
+        var tableHeaderCells: [[MingaTranscriptRun]] = []
+        var tableRows: [[[MingaTranscriptRun]]] = []
+        if raw.kind == 0x08 {
+            tableAlignments = (0..<raw.table_column_count).map { column in
+                var alignment: UInt8 = 0
+                guard minga_transcript_message_markdown_table_alignment(message, block, column, &alignment) else { return 0 }
+                return alignment
+            }
+            tableHeaderCells = (0..<raw.table_column_count).map { column in
+                tableCell(message, block, isHeader: true, row: 0, column: column)
+            }
+            tableRows = (0..<raw.table_row_count).map { row in
+                (0..<raw.table_column_count).map { column in
+                    tableCell(message, block, isHeader: false, row: row, column: column)
+                }
+            }
+        }
         return MingaMarkdownBlock(
             id: raw.block_id, kind: raw.kind, flags: raw.flags, lines: lines, level: raw.level, indent: raw.indent,
             ordered: raw.ordered, ordinal: raw.ordinal, height: raw.height, language: MingaUTF8.string(raw.language),
             label: MingaUTF8.string(raw.label), targetPath: MingaUTF8.string(raw.target_path),
-            capabilityFlags: raw.capability_flags
+            capabilityFlags: raw.capability_flags, tableAlignments: tableAlignments,
+            tableHeaderCells: tableHeaderCells, tableRows: tableRows
         )
     }
 
@@ -271,7 +300,7 @@ public struct MingaTranscriptRun: Sendable, Equatable {
     public let url: String?
 }
 
-/// One assistant markdown block. `kind` is the kind byte (0x01 paragraph, 0x02 heading, 0x03 list item, 0x04 blockquote, 0x05 rule, 0x06 spacer, 0x07 code block); each kind's own fields are set and the others zero or empty.
+/// One assistant markdown block. `kind` is the kind byte (0x01 paragraph, 0x02 heading, 0x03 list item, 0x04 blockquote, 0x05 rule, 0x06 spacer, 0x07 code block, 0x08 table); each kind's own fields are set and the others zero or empty.
 public struct MingaMarkdownBlock: Sendable, Equatable {
     public let id: UInt32
     public let kind: UInt8
@@ -286,6 +315,45 @@ public struct MingaMarkdownBlock: Sendable, Equatable {
     public let label: String
     public let targetPath: String
     public let capabilityFlags: UInt8
+    public let tableAlignments: [UInt8]
+    public let tableHeaderCells: [[MingaTranscriptRun]]
+    public let tableRows: [[[MingaTranscriptRun]]]
+
+    public init(
+        id: UInt32,
+        kind: UInt8,
+        flags: UInt8,
+        lines: [[MingaTranscriptRun]],
+        level: UInt8,
+        indent: UInt8,
+        ordered: Bool,
+        ordinal: UInt32,
+        height: UInt8,
+        language: String,
+        label: String,
+        targetPath: String,
+        capabilityFlags: UInt8,
+        tableAlignments: [UInt8] = [],
+        tableHeaderCells: [[MingaTranscriptRun]] = [],
+        tableRows: [[[MingaTranscriptRun]]] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.flags = flags
+        self.lines = lines
+        self.level = level
+        self.indent = indent
+        self.ordered = ordered
+        self.ordinal = ordinal
+        self.height = height
+        self.language = language
+        self.label = label
+        self.targetPath = targetPath
+        self.capabilityFlags = capabilityFlags
+        self.tableAlignments = tableAlignments
+        self.tableHeaderCells = tableHeaderCells
+        self.tableRows = tableRows
+    }
 }
 
 /// A 16-byte opaque offer, as two big-endian halves.

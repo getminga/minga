@@ -1526,6 +1526,33 @@ fn agent_conversation() -> String {
 
 .minga-agent-md-blockquote {{ padding-left: {md}px; border-left: {hairline}px solid alpha(@minga_border, 0.35); }}
 .minga-agent-md-rule {{ min-height: 1px; background-color: alpha(@minga_border, 0.35); margin: {xs}px 0; }}
+.minga-agent-md-table-scroll {{
+  border-radius: {radius_lg}px;
+  border: 1px solid alpha(@minga_text, 0.12);
+  background-color: @minga_surface_bar;
+}}
+.minga-agent-md-table {{
+  background-color: transparent;
+}}
+.minga-agent-md-table-cell {{
+  padding: {sm}px {lg}px;
+  border-right: 1px solid alpha(@minga_text, 0.08);
+  border-bottom: 1px solid alpha(@minga_text, 0.08);
+}}
+.minga-agent-md-table-header-cell {{
+  background-color: alpha(@minga_text, 0.05);
+  border-bottom: 1px solid alpha(@minga_text, 0.16);
+  font-weight: 600;
+}}
+.minga-agent-md-table-cell-alt {{
+  background-color: alpha(@minga_text, 0.025);
+}}
+.minga-agent-md-table-cell-last {{
+  border-right: none;
+}}
+.minga-agent-md-table-row-last {{
+  border-bottom: none;
+}}
 .minga-agent-code-card {{
   padding: {pad10}px {lg}px;
   border-radius: {radius_lg}px;

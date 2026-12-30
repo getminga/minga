@@ -782,4 +782,75 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
       assert ids(decode(transcript)) == [1, 2]
     end
   end
+
+  describe "markdown table block encoding (0x08)" do
+    test "encodes alignments, header cells, and rectangular body rows" do
+      table =
+        MarkdownBlock.table(
+          42,
+          [:left, :center, :right],
+          [
+            [{"Name", 0, 0, 0x01}],
+            [{"Code", 0, 0, 0x01}],
+            [{"Link", 0, 0, 0x01}]
+          ],
+          [
+            [
+              [{"Local", 0, 0, 0}],
+              [{"mix test", 0x98BE65, 0, 0x10}],
+              [{"docs", 0x61AFEF, 0, 0x0C, "https://example.com"}]
+            ]
+          ]
+        )
+
+      body = Codec.encode_message_body({:assistant_markdown, [table]})
+
+      assert <<0x0A, 1::16, 42::32, 0x08, 0, 3, 1, 2, 3, rest::binary>> = body
+
+      # 3 header cells
+      assert <<1::16, 4::16, "Name", 0::24, 0::24, 0x01, 1::16, 4::16, "Code", 0::24, 0::24, 0x01,
+               1::16, 4::16, "Link", 0::24, 0::24, 0x01, 1::16, body_rest::binary>> = rest
+
+      # 1 body row of 3 cells
+      assert <<1::16, 5::16, "Local", 0::24, 0::24, 0x00, 1::16, 8::16, "mix test", 0x98BE65::24,
+               0::24, 0x10, 1::16, 4::16, "docs", 0x61AFEF::24, 0::24, 0x0C, 19::16,
+               "https://example.com">> = body_rest
+    end
+
+    test "encodes a header-only table with zero body rows" do
+      table = MarkdownBlock.table(7, [:none], [[{"Only", 0, 0, 0x01}]], [])
+      body = Codec.encode_message_body({:assistant_markdown, [table]})
+
+      assert <<0x0A, 1::16, 7::32, 0x08, 0, 1, 0, 1::16, 4::16, "Only", 0::24, 0::24, 0x01,
+               0::16>> =
+               body
+    end
+
+    test "rejects invalid column counts and non-rectangular rows" do
+      assert_raise ArgumentError, fn ->
+        Codec.encode_message_body({:assistant_markdown, [MarkdownBlock.table(1, [], [], [])]})
+      end
+
+      assert_raise ArgumentError, fn ->
+        Codec.encode_message_body(
+          {:assistant_markdown,
+           [
+             MarkdownBlock.table(1, [:left, :right], [[{"A", 0, 0, 0}], [{"B", 0, 0, 0}]], [
+               [[{"x", 0, 0, 0}]]
+             ])
+           ]}
+        )
+      end
+
+      assert_raise ArgumentError, fn ->
+        header = List.duplicate([{"H", 0, 0, 0}], 4)
+        rows = List.duplicate(List.duplicate([{"x", 0, 0, 0}], 4), 256)
+
+        Codec.encode_message_body(
+          {:assistant_markdown,
+           [MarkdownBlock.table(1, [:none, :none, :none, :none], header, rows)]}
+        )
+      end
+    end
+  end
 end

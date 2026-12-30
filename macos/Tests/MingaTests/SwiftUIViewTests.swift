@@ -4171,6 +4171,11 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .codeBlock) == Spacing.lg)
         #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .blockquote) == Spacing.lg)
         #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .rule) == Spacing.lg)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .table) == Spacing.lg)
+        #expect(AgentConversationList.tableColumnAlignment(.none) == .leading)
+        #expect(AgentConversationList.tableColumnAlignment(.left) == .leading)
+        #expect(AgentConversationList.tableColumnAlignment(.center) == .center)
+        #expect(AgentConversationList.tableColumnAlignment(.right) == .trailing)
 
         #expect(AgentConversationList.headingFontSize(for: 1) == Typography.Step.heading.rawValue)
         #expect(AgentConversationList.headingFontSize(for: 2) == Typography.Step.toolbar.rawValue)

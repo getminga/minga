@@ -288,22 +288,26 @@ enum TranscriptWire {
         for line in lines { appendString16(line, to: &out) }
     }
 
+    private static func appendStyledLine(_ line: [Wire.StyledTextRun], to out: inout Data) {
+        appendU16(UInt16(line.count), to: &out)
+        for run in line {
+            appendString16(run.text, to: &out)
+            out.append(contentsOf: [run.fgR, run.fgG, run.fgB, run.bgR, run.bgG, run.bgB])
+            var flags: UInt8 = 0
+            if run.bold { flags |= 0x01 }
+            if run.italic { flags |= 0x02 }
+            if run.underline { flags |= 0x04 }
+            if run.linkURL != nil { flags |= 0x08 }
+            if run.code { flags |= 0x10 }
+            out.append(flags)
+            if let url = run.linkURL { appendString16(url, to: &out) }
+        }
+    }
+
     private static func appendStyledLines(_ lines: [[Wire.StyledTextRun]], to out: inout Data) {
         appendU16(UInt16(lines.count), to: &out)
         for line in lines {
-            appendU16(UInt16(line.count), to: &out)
-            for run in line {
-                appendString16(run.text, to: &out)
-                out.append(contentsOf: [run.fgR, run.fgG, run.fgB, run.bgR, run.bgG, run.bgB])
-                var flags: UInt8 = 0
-                if run.bold { flags |= 0x01 }
-                if run.italic { flags |= 0x02 }
-                if run.underline { flags |= 0x04 }
-                if run.linkURL != nil { flags |= 0x08 }
-                if run.code { flags |= 0x10 }
-                out.append(flags)
-                if let url = run.linkURL { appendString16(url, to: &out) }
-            }
+            appendStyledLine(line, to: &out)
         }
     }
 
@@ -332,6 +336,20 @@ enum TranscriptWire {
             appendString16(block.targetPath, to: &out)
             out.append(block.capabilityFlags)
             appendStyledLines(block.lines, to: &out)
+        case .table:
+            out.append(UInt8(block.tableAlignments.count))
+            for alignment in block.tableAlignments {
+                out.append(alignment.rawValue)
+            }
+            for cell in block.tableHeaderCells {
+                appendStyledLine(cell, to: &out)
+            }
+            appendU16(UInt16(block.tableRows.count), to: &out)
+            for row in block.tableRows {
+                for cell in row {
+                    appendStyledLine(cell, to: &out)
+                }
+            }
         }
     }
 

@@ -339,5 +339,39 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
                ]
              ] = code_link_item.lines
     end
+
+    test "renders GFM table blocks with styled header and body cells" do
+      text = """
+      | Situation | What to show | Link |
+      | :--- | :---: | ---: |
+      | Local | **bold** and `inline code` and *it* | [docs](https://example.com) |
+      """
+
+      [block] =
+        MarkdownHighlight.render_blocks(String.trim_trailing(text, "\n"), @theme_syntax, 7)
+
+      assert block.kind == :table
+      assert block.alignments == [:left, :center, :right]
+
+      assert [
+               [{"Situation", 0, 0, 0x01}],
+               [{"What to show", 0, 0, 0x01}],
+               [{"Link", 0, 0, 0x01}]
+             ] = block.header_cells
+
+      assert [
+               [
+                 [{"Local", 0, 0, 0}],
+                 [
+                   {"bold", 0, 0, 0x01},
+                   {" and ", 0, 0, 0},
+                   {"inline code", 0x98BE65, 0, 0x10},
+                   {" and ", 0, 0, 0},
+                   {"it", 0, 0, 0x02}
+                 ],
+                 [{"docs", 0x61AFEF, 0, 0x0C, "https://example.com"}]
+               ]
+             ] = block.rows
+    end
   end
 end

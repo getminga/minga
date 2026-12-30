@@ -818,6 +818,7 @@ defmodule Minga.Test.Storyboard.Session do
           prompt: String.t(),
           turn: :idle | :working | :stopped | :completed,
           turn_events: [MingaAgent.Event.t()],
+          reply: String.t() | nil,
           queue: [String.t()],
           draft: String.t() | [draft_piece()],
           images?: boolean() | nil,
@@ -1125,6 +1126,7 @@ defmodule Minga.Test.Storyboard.Session do
         prompt: nil,
         turn: :idle,
         turn_events: [],
+        reply: nil,
         queue: [],
         draft: "",
         images?: nil,
@@ -2819,7 +2821,7 @@ defmodule Minga.Test.Storyboard.Session do
           {:queued, :follow_up} = MingaAgent.Session.queue_follow_up(session, text)
         end
 
-        if turn == :completed, do: finish_turn!(ctx, session), else: :ok
+        if turn == :completed, do: finish_turn!(ctx, session, conversation[:reply]), else: :ok
     end
   end
 
@@ -2839,9 +2841,27 @@ defmodule Minga.Test.Storyboard.Session do
     :ok
   end
 
-  @spec finish_turn!(EditorCase.editor_ctx(), pid()) :: :ok
-  defp finish_turn!(ctx, session) do
+  @spec finish_turn!(EditorCase.editor_ctx(), pid(), String.t() | nil) :: :ok
+  defp finish_turn!(ctx, session, nil) do
     :ok = Minga.Test.SessionSlowMockProvider.proceed(MingaAgent.Session.get_provider(session))
+
+    EditorCase.wait_until(ctx, &(agent_status(&1) == :idle),
+      message: "expected the storyboard conversation to finish its turn"
+    )
+
+    :ok
+  end
+
+  defp finish_turn!(ctx, session, reply) when is_binary(reply) do
+    %{stop_target: {_, request}} = MingaAgent.Session.editor_snapshot(session)
+
+    send(
+      session,
+      {:agent_provider_event, request, %MingaAgent.Event.TextDelta{delta: "\n\n" <> reply}}
+    )
+
+    :ok =
+      Minga.Test.SessionSlowMockProvider.proceed(MingaAgent.Session.get_provider(session), reply)
 
     EditorCase.wait_until(ctx, &(agent_status(&1) == :idle),
       message: "expected the storyboard conversation to finish its turn"

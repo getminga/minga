@@ -219,7 +219,7 @@ impl Default for MingaTranscriptRun {
     }
 }
 
-/// One assistant markdown block. `kind` is the kind byte (0x01 paragraph, 0x02 heading, 0x03 list item, 0x04 blockquote, 0x05 rule, 0x06 spacer, 0x07 code block); each kind's own fields are set and the others zero or empty. Its styled lines are read by index.
+/// One assistant markdown block. `kind` is the kind byte (0x01 paragraph, 0x02 heading, 0x03 list item, 0x04 blockquote, 0x05 rule, 0x06 spacer, 0x07 code block, 0x08 table); each kind's own fields are set and the others zero or empty. Its styled lines (or table rows/cells) are read by index.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MingaTranscriptMarkdownBlock {
@@ -236,6 +236,8 @@ pub struct MingaTranscriptMarkdownBlock {
     pub target_path: MingaBytes,
     pub capability_flags: u8,
     pub line_count: usize,
+    pub table_column_count: usize,
+    pub table_row_count: usize,
 }
 
 impl Default for MingaTranscriptMarkdownBlock {
@@ -254,6 +256,8 @@ impl Default for MingaTranscriptMarkdownBlock {
             target_path: NO_BYTES,
             capability_flags: 0,
             line_count: 0,
+            table_column_count: 0,
+            table_row_count: 0,
         }
     }
 }
@@ -380,7 +384,25 @@ fn markdown_lines(block: &MarkdownBlock) -> &[StyledLine] {
         | MarkdownContent::ListItem { lines, .. }
         | MarkdownContent::Blockquote { lines }
         | MarkdownContent::CodeBlock { lines, .. } => lines,
-        MarkdownContent::Rule | MarkdownContent::Spacer { .. } => &[],
+        MarkdownContent::Rule | MarkdownContent::Spacer { .. } | MarkdownContent::Table { .. } => {
+            &[]
+        }
+    }
+}
+
+fn table_cell(
+    block: &MarkdownBlock,
+    is_header: bool,
+    row: usize,
+    column: usize,
+) -> Option<&StyledLine> {
+    let MarkdownContent::Table { header, rows, .. } = &block.content else {
+        return None;
+    };
+    if is_header {
+        if row == 0 { header.get(column) } else { None }
+    } else {
+        rows.get(row)?.get(column)
     }
 }
 
@@ -1024,6 +1046,12 @@ pub unsafe extern "C" fn minga_transcript_message_markdown_block(
                     out.target_path = bytes(target_path);
                     out.capability_flags = *capability_flags;
                 }
+                MarkdownContent::Table {
+                    alignments, rows, ..
+                } => {
+                    out.table_column_count = alignments.len();
+                    out.table_row_count = rows.len();
+                }
                 MarkdownContent::Paragraph { .. }
                 | MarkdownContent::Blockquote { .. }
                 | MarkdownContent::Rule => {}
@@ -1070,6 +1098,76 @@ pub unsafe extern "C" fn minga_transcript_message_markdown_run(
         read_message(message, out, |m| {
             let block = markdown_blocks(&m.body)?.get(block)?;
             Some(run(markdown_lines(block).get(line)?.runs.get(run_index)?))
+        })
+    }
+}
+
+/// Writes the alignment byte (0 none, 1 left, 2 center, 3 right) for column `column` of markdown table block `block`. Returns false when there is no such table or column.
+///
+/// # Safety
+/// As `minga_transcript_message_header`; `out_alignment` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_transcript_message_markdown_table_alignment(
+    message: *const MingaTranscriptMessage,
+    block: usize,
+    column: usize,
+    out_alignment: *mut u8,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_message(message, out_alignment, |m| {
+            let block = markdown_blocks(&m.body)?.get(block)?;
+            let MarkdownContent::Table { alignments, .. } = &block.content else {
+                return None;
+            };
+            Some(alignments.get(column)?.to_wire())
+        })
+    }
+}
+
+/// Writes how many runs cell `(is_header, row, column)` of markdown table block `block` has. For header cells `is_header` is true and `row` must be 0. Returns false when there is no such table or cell.
+///
+/// # Safety
+/// As `minga_transcript_message_header`; `out_run_count` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_transcript_message_markdown_table_cell(
+    message: *const MingaTranscriptMessage,
+    block: usize,
+    is_header: bool,
+    row: usize,
+    column: usize,
+    out_run_count: *mut usize,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_message(message, out_run_count, |m| {
+            let block = markdown_blocks(&m.body)?.get(block)?;
+            Some(table_cell(block, is_header, row, column)?.runs.len())
+        })
+    }
+}
+
+/// Writes run `run_index` of cell `(is_header, row, column)` of markdown table block `block`. Returns false when there is no such table, cell, or run.
+///
+/// # Safety
+/// As `minga_transcript_message_header`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_transcript_message_markdown_table_cell_run(
+    message: *const MingaTranscriptMessage,
+    block: usize,
+    is_header: bool,
+    row: usize,
+    column: usize,
+    run_index: usize,
+    out: *mut MingaTranscriptRun,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_message(message, out, |m| {
+            let block = markdown_blocks(&m.body)?.get(block)?;
+            Some(run(table_cell(block, is_header, row, column)?
+                .runs
+                .get(run_index)?))
         })
     }
 }

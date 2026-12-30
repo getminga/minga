@@ -428,7 +428,7 @@ defmodule MingaEditor.Control.Screen do
     do: text_message("assistant", styled_text(lines))
 
   defp message({:assistant_markdown, blocks}) do
-    text = Enum.map_join(blocks, "\n", fn %MarkdownBlock{lines: lines} -> styled_text(lines) end)
+    text = Enum.map_join(blocks, "\n", &markdown_block_text/1)
     text_message("assistant", text)
   end
 
@@ -461,6 +461,16 @@ defmodule MingaEditor.Control.Screen do
 
   @spec text_message(String.t(), String.t()) :: map()
   defp text_message(role, text), do: %{"role" => role, "text" => bounded(text, @max_text_bytes)}
+
+  @spec markdown_block_text(MarkdownBlock.t()) :: String.t()
+  defp markdown_block_text(%MarkdownBlock{kind: :table, header_cells: header, rows: rows}) do
+    [header | rows]
+    |> Enum.map_join("\n", fn row ->
+      Enum.map_join(row, " | ", fn runs -> Enum.map_join(runs, "", &elem(&1, 0)) end)
+    end)
+  end
+
+  defp markdown_block_text(%MarkdownBlock{lines: lines}), do: styled_text(lines)
 
   @spec styled_text([AgentChat.styled_line()]) :: String.t()
   defp styled_text(lines) do

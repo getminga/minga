@@ -154,7 +154,21 @@ fn block_is_utf8(content: &MarkdownContent) -> bool {
                 && is_utf8(target_path)
                 && styled_lines_are_utf8(lines)
         }
+        MarkdownContent::Table { header, rows, .. } => {
+            styled_lines_are_utf8(header) && table_rows_are_utf8(rows)
+        }
     }
+}
+
+fn table_rows_are_utf8(rows: &[Vec<StyledLine>]) -> bool {
+    let mut index = 0;
+    while index < rows.len() {
+        if !styled_lines_are_utf8(&rows[index]) {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 fn approval_is_utf8(card: &ApprovalCard) -> bool {

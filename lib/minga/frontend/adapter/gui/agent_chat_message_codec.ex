@@ -19,6 +19,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
 
   @command :gui_agent_chat_message
   @max_run_text_bytes 65_535
+  @max_table_cells 1_024
 
   @doc "Stable uint32 id for a message, or 0 for a bare (unwrapped) body."
   @spec message_id(AgentChat.message()) :: non_neg_integer()
@@ -377,6 +378,47 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     |> Writer.append(encode_styled_lines(block.lines))
     |> Writer.finish()
   end
+
+  defp encode_markdown_block(%MarkdownBlock{kind: :table} = block) do
+    col_count = length(block.alignments)
+    row_count = length(block.rows)
+
+    if col_count < 1 or col_count > 64 do
+      raise ArgumentError, "table column_count must be in 1..64, got #{col_count}"
+    end
+
+    if col_count * (1 + row_count) > @max_table_cells do
+      raise ArgumentError,
+            "table total cell count #{col_count * (1 + row_count)} exceeds maximum #{@max_table_cells}"
+    end
+
+    if length(block.header_cells) != col_count do
+      raise ArgumentError,
+            "table header_cells count #{length(block.header_cells)} does not match column_count #{col_count}"
+    end
+
+    Enum.each(block.rows, fn row ->
+      if length(row) != col_count do
+        raise ArgumentError,
+              "table row cell count #{length(row)} does not match column_count #{col_count}"
+      end
+    end)
+
+    Writer.new(@command)
+    |> Writer.append(encode_block_header(block, 0x08))
+    |> Writer.uint8(:table_column_count, col_count)
+    |> Writer.append(Enum.map(block.alignments, &table_alignment_byte/1))
+    |> Writer.append(Enum.map(block.header_cells, &encode_styled_line/1))
+    |> Writer.uint16(:table_row_count, row_count)
+    |> Writer.append(Enum.map(block.rows, &Enum.map(&1, fn cell -> encode_styled_line(cell) end)))
+    |> Writer.finish()
+  end
+
+  @spec table_alignment_byte(MarkdownBlock.table_alignment()) :: 0..3
+  defp table_alignment_byte(:none), do: 0
+  defp table_alignment_byte(:left), do: 1
+  defp table_alignment_byte(:center), do: 2
+  defp table_alignment_byte(:right), do: 3
 
   @spec encode_block_header(MarkdownBlock.t(), non_neg_integer()) :: binary()
   defp encode_block_header(%MarkdownBlock{} = block, kind) do

@@ -278,11 +278,15 @@ private extension Wire.AgentMarkdownBlock {
     /// The block the core holds. A kind byte this shell does not know is left out. A spacer's height is as sent; every other kind keeps height 1, as the protocol reads it.
     init?(_ block: MingaMarkdownBlock) {
         guard let kind = Wire.AgentMarkdownBlockKind(rawValue: block.kind) else { return nil }
+        let alignments = block.tableAlignments.compactMap(Wire.AgentMarkdownTableAlignment.init(rawValue:))
         self.init(
             id: block.id, kind: kind, flags: block.flags, lines: block.lines.map(Wire.StyledTextRun.line),
             level: block.level, indent: block.indent, ordered: block.ordered, ordinal: block.ordinal,
             height: kind == .spacer ? block.height : 1, language: block.language, label: block.label,
-            targetPath: block.targetPath, capabilityFlags: block.capabilityFlags
+            targetPath: block.targetPath, capabilityFlags: block.capabilityFlags,
+            tableAlignments: alignments,
+            tableHeaderCells: block.tableHeaderCells.map(Wire.StyledTextRun.line),
+            tableRows: block.tableRows.map { $0.map(Wire.StyledTextRun.line) }
         )
     }
 }

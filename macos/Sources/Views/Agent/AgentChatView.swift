@@ -1435,7 +1435,7 @@ struct AgentConversationList: View {
             return ConversationMetrics.listBeforeGap
         case (.listItem, _):
             return ConversationMetrics.listAfterGap
-        case (_, .codeBlock), (_, .blockquote), (_, .rule):
+        case (_, .codeBlock), (_, .blockquote), (_, .rule), (_, .table):
             return Spacing.lg
         default:
             return ConversationMetrics.paragraphGap
@@ -1551,6 +1551,113 @@ struct AgentConversationList: View {
                 }
             }
             .id(codeBlockIndex.map { "code-\(entryID)-\($0)" } ?? "code-\(entryID)-unknown")
+        case .table:
+            markdownTableView(block)
+        }
+    }
+
+    static func tableColumnAlignment(_ alignment: Wire.AgentMarkdownTableAlignment) -> Alignment {
+        switch alignment {
+        case .center: .center
+        case .right: .trailing
+        case .none, .left: .leading
+        }
+    }
+
+    private func markdownTableView(_ block: Wire.AgentMarkdownBlock) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.lg)
+        let colCount = block.tableAlignments.count
+        let rowCount = block.tableRows.count
+        let headerIsLastRow = rowCount == 0
+        return ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(0..<colCount, id: \.self) { colIdx in
+                        let cell = colIdx < block.tableHeaderCells.count ? block.tableHeaderCells[colIdx] : []
+                        let align = Self.tableColumnAlignment(block.tableAlignments[colIdx])
+                        let isLastCol = colIdx + 1 == colCount
+                        markdownTableCell(
+                            cell,
+                            alignment: align,
+                            isHeader: true,
+                            isLastColumn: isLastCol,
+                            isLastRow: headerIsLastRow,
+                            isAltRow: false
+                        )
+                    }
+                }
+                ForEach(0..<rowCount, id: \.self) { rowIdx in
+                    let row = block.tableRows[rowIdx]
+                    let isLastRow = rowIdx + 1 == rowCount
+                    let isAltRow = rowIdx % 2 == 1
+                    GridRow {
+                        ForEach(0..<colCount, id: \.self) { colIdx in
+                            let cell = colIdx < row.count ? row[colIdx] : []
+                            let align = Self.tableColumnAlignment(block.tableAlignments[colIdx])
+                            let isLastCol = colIdx + 1 == colCount
+                            markdownTableCell(
+                                cell,
+                                alignment: align,
+                                isHeader: false,
+                                isLastColumn: isLastCol,
+                                isLastRow: isLastRow,
+                                isAltRow: isAltRow
+                            )
+                        }
+                    }
+                }
+            }
+            .modernOverlayScrollbars()
+            .background(shape.fill(theme.agentCodeBg))
+            .overlay(shape.strokeBorder(theme.agentTextFg.opacity(0.12), lineWidth: Spacing.pixel))
+            .clipShape(shape)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Table, \(colCount) columns, \(rowCount) rows")
+        .accessibilityHint("Horizontally scrolls table content.")
+    }
+
+    private func markdownTableCell(
+        _ runs: [Wire.StyledTextRun],
+        alignment: Alignment,
+        isHeader: Bool,
+        isLastColumn: Bool,
+        isLastRow: Bool,
+        isAltRow: Bool
+    ) -> some View {
+        let cellBackground: Color = if isHeader {
+            theme.agentTextFg.opacity(0.05)
+        } else if isAltRow {
+            theme.agentTextFg.opacity(0.025)
+        } else {
+            .clear
+        }
+        let bottomBorderOpacity: Double = isHeader ? 0.16 : 0.08
+        return styledLineView(
+            runs,
+            baseFontSize: ConversationMetrics.proseFontSize,
+            monospaced: false,
+            allowHorizontalScroll: false,
+            softenProse: !isHeader
+        )
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, Spacing.lg)
+        .padding(.vertical, Spacing.sm)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        .background(cellBackground)
+        .overlay(alignment: .trailing) {
+            if !isLastColumn {
+                Rectangle()
+                    .fill(theme.agentTextFg.opacity(0.08))
+                    .frame(width: Spacing.pixel)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if !isLastRow {
+                Rectangle()
+                    .fill(theme.agentTextFg.opacity(bottomBorderOpacity))
+                    .frame(height: Spacing.pixel)
+            }
         }
     }
 

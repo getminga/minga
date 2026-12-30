@@ -102,6 +102,30 @@ defmodule Minga.Frontend.Adapter.GUI.SubagentPeekEncoderTest do
              payload
   end
 
+  test "peek child transcript encodes markdown table blocks identically to main transcript" do
+    alias Minga.RenderModel.UI.AgentChat.MarkdownBlock
+
+    table =
+      MarkdownBlock.table(
+        99,
+        [:left, :right],
+        [[{"Col", 0, 0, 0x01}], [{"Val", 0, 0, 0x01}]],
+        [[[{"ok", 0, 0, 0}], [{"1", 0, 0, 0x10}]]]
+      )
+
+    peek = model("child-table", [{10, {:assistant_markdown, [table]}}])
+    {child, _caches} = SubagentPeekTranscriptEncoder.encode(peek, Caches.new())
+    peek_op = Opcodes.gui_subagent_peek_transcript()
+
+    assert <<^peek_op, size::32, payload::binary-size(size)>> = child
+    assert <<1, 0, 9::32, 0, 1::32, 10::32, body_len::32, body::binary-size(body_len)>> = payload
+
+    assert body ==
+             Minga.Frontend.Adapter.GUI.AgentChatMessageCodec.encode_message_body(
+               {:assistant_markdown, [table]}
+             )
+  end
+
   defp model(token, messages) do
     %SubagentPeek{pane: %{token: token}, transcript: {9, messages, false}}
   end

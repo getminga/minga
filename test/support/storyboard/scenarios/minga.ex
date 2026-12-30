@@ -994,7 +994,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           conversation: [
             prompt: "Audit Storyboard spacing on narrow splits",
             open?: false,
-            turn: :completed
+            turn: :completed,
+            reply:
+              "Audit summary:\n\n| Issue | Status |\n| :--- | ---: |\n#123 | **ready** with `inline code`\n"
           ]
         ],
         reach: "SPC a a o",
@@ -1003,7 +1005,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &sessions_sidebar_previewing?/1,
         checks: [
           Check.new(
-            "the Sessions sidebar opens beside a live read-only chat preview",
+            "the Sessions sidebar opens beside a live read-only chat preview with formatted markdown tables",
             fn model ->
               sidebar = Model.sessions_sidebar(model)
               assert sidebar != nil
@@ -1014,6 +1016,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert model.ui.agent_chat.visible?
               assert model.ui.agent_chat.lifecycle == :conversation
               assert Enum.any?(sidebar.rows, &(&1.title =~ "Audit Storyboard spacing"))
+
+              assert Enum.any?(model.ui.agent_chat.resident_messages, fn
+                       {_id, {:assistant_markdown, blocks}} ->
+                         Enum.any?(blocks, &(&1.kind == :table))
+
+                       {_id, {:assistant_markdown, blocks}, _pres} ->
+                         Enum.any?(blocks, &(&1.kind == :table))
+
+                       _ ->
+                         false
+                     end)
+
               model
             end
           )

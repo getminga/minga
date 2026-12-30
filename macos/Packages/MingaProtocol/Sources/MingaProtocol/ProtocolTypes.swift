@@ -2372,6 +2372,14 @@ public enum Wire {
         }
     }
 
+    /// Column alignment for a GFM markdown table block.
+    public enum AgentMarkdownTableAlignment: UInt8, Sendable, Equatable {
+        case none = 0
+        case left = 1
+        case center = 2
+        case right = 3
+    }
+
     /// Semantic markdown block kind from gui_agent_chat assistant_markdown messages.
     public enum AgentMarkdownBlockKind: UInt8, Sendable {
         case paragraph = 0x01
@@ -2381,6 +2389,7 @@ public enum Wire {
         case rule = 0x05
         case spacer = 0x06
         case codeBlock = 0x07
+        case table = 0x08
     }
 
     /// BEAM-authored semantic markdown block. Frontends render this structure directly and never infer block semantics from styled-run flags.
@@ -2398,10 +2407,30 @@ public enum Wire {
         public let label: String
         public let targetPath: String
         public let capabilityFlags: UInt8
+        public let tableAlignments: [AgentMarkdownTableAlignment]
+        public let tableHeaderCells: [[StyledTextRun]]
+        public let tableRows: [[[StyledTextRun]]]
 
         public var isComplete: Bool { flags & 0x01 != 0 }
 
-        public init(id: UInt32, kind: AgentMarkdownBlockKind, flags: UInt8, lines: [[StyledTextRun]], level: UInt8, indent: UInt8, ordered: Bool, ordinal: UInt32, height: UInt8, language: String, label: String, targetPath: String, capabilityFlags: UInt8) {
+        public init(
+            id: UInt32,
+            kind: AgentMarkdownBlockKind,
+            flags: UInt8,
+            lines: [[StyledTextRun]],
+            level: UInt8,
+            indent: UInt8,
+            ordered: Bool,
+            ordinal: UInt32,
+            height: UInt8,
+            language: String,
+            label: String,
+            targetPath: String,
+            capabilityFlags: UInt8,
+            tableAlignments: [AgentMarkdownTableAlignment] = [],
+            tableHeaderCells: [[StyledTextRun]] = [],
+            tableRows: [[[StyledTextRun]]] = []
+        ) {
             self.id = id
             self.kind = kind
             self.flags = flags
@@ -2415,6 +2444,9 @@ public enum Wire {
             self.label = label
             self.targetPath = targetPath
             self.capabilityFlags = capabilityFlags
+            self.tableAlignments = tableAlignments
+            self.tableHeaderCells = tableHeaderCells
+            self.tableRows = tableRows
         }
     }
 

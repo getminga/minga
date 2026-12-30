@@ -8,7 +8,18 @@ defmodule Minga.RenderModel.UI.AgentChat.MarkdownBlock do
   import Bitwise
 
   @typedoc "Markdown block kind encoded on the gui_agent_chat wire."
-  @type kind :: :paragraph | :heading | :list_item | :blockquote | :rule | :spacer | :code_block
+  @type kind ::
+          :paragraph
+          | :heading
+          | :list_item
+          | :blockquote
+          | :rule
+          | :spacer
+          | :code_block
+          | :table
+
+  @typedoc "Column alignment for a GFM pipe table."
+  @type table_alignment :: :none | :left | :center | :right
 
   @typedoc "A styled text run: {text, fg_rgb, bg_rgb, flags} or with a trailing url."
   @type styled_run ::
@@ -31,7 +42,10 @@ defmodule Minga.RenderModel.UI.AgentChat.MarkdownBlock do
           language: String.t(),
           label: String.t(),
           target_path: String.t(),
-          capability_flags: non_neg_integer()
+          capability_flags: non_neg_integer(),
+          alignments: [table_alignment()],
+          header_cells: [styled_line()],
+          rows: [[styled_line()]]
         }
 
   @enforce_keys [:id, :kind]
@@ -47,7 +61,10 @@ defmodule Minga.RenderModel.UI.AgentChat.MarkdownBlock do
             language: "",
             label: "",
             target_path: "",
-            capability_flags: 0
+            capability_flags: 0,
+            alignments: [],
+            header_cells: [],
+            rows: []
 
   @complete_flag 0x01
   @copy_capability 0x01
@@ -95,6 +112,17 @@ defmodule Minga.RenderModel.UI.AgentChat.MarkdownBlock do
       label: label || "Code",
       target_path: target_path || "",
       capability_flags: @copy_capability
+    }
+  end
+
+  @spec table(non_neg_integer(), [table_alignment()], [styled_line()], [[styled_line()]]) :: t()
+  def table(id, alignments, header_cells, rows) do
+    %__MODULE__{
+      id: id,
+      kind: :table,
+      alignments: alignments,
+      header_cells: header_cells,
+      rows: rows
     }
   end
 

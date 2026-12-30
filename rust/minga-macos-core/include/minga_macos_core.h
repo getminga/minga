@@ -2268,7 +2268,7 @@ typedef struct MingaTranscriptRun {
     MingaBytes url;
 } MingaTranscriptRun;
 
-/** One assistant markdown block; `kind` is the kind byte (0x01 to 0x07) and only its own fields are set. Its lines are read by index. */
+/** One assistant markdown block; `kind` is the kind byte (0x01 to 0x08) and only its own fields are set. Its lines (or table rows/cells) are read by index. */
 typedef struct MingaTranscriptMarkdownBlock {
     uint32_t block_id;
     uint8_t kind;
@@ -2283,6 +2283,8 @@ typedef struct MingaTranscriptMarkdownBlock {
     MingaBytes target_path;
     uint8_t capability_flags;
     size_t line_count;
+    size_t table_column_count;
+    size_t table_row_count;
 } MingaTranscriptMarkdownBlock;
 
 /** The details a gui_agent_transcript_details (0xB9) gave one message. `has_diff` is the wire flag 1; the filename and Stop key are held as sent and may not be UTF-8; empty or 0 means absent. */
@@ -2335,6 +2337,9 @@ bool minga_transcript_message_approval_action(const MingaTranscriptMessage *mess
 bool minga_transcript_message_markdown_block(const MingaTranscriptMessage *message, size_t block, MingaTranscriptMarkdownBlock *out);
 bool minga_transcript_message_markdown_line(const MingaTranscriptMessage *message, size_t block, size_t line, size_t *out_run_count);
 bool minga_transcript_message_markdown_run(const MingaTranscriptMessage *message, size_t block, size_t line, size_t run, MingaTranscriptRun *out);
+bool minga_transcript_message_markdown_table_alignment(const MingaTranscriptMessage *message, size_t block, size_t column, uint8_t *out_alignment);
+bool minga_transcript_message_markdown_table_cell(const MingaTranscriptMessage *message, size_t block, bool is_header, size_t row, size_t column, size_t *out_run_count);
+bool minga_transcript_message_markdown_table_cell_run(const MingaTranscriptMessage *message, size_t block, bool is_header, size_t row, size_t column, size_t run, MingaTranscriptRun *out);
 
 /* --- Subagent peek metadata (gui_subagent_peek 0xAF) --- */
 
