@@ -3,27 +3,19 @@ defmodule Minga.Config.FormatBufferAdviceDocTest do
   # through the same advice chain the editor uses, with real editor state.
   use ExUnit.Case, async: true
 
-  alias Minga.Buffer
-  alias Minga.Buffer.Process, as: BufferProcess
+  import MingaEditor.RenderPipeline.TestHelpers, only: [base_state: 1]
+
   alias Minga.Config.Advice
-  alias Minga.Config.Options
-  alias Minga.Diagnostics
-  alias Minga.Events
   alias MingaEditor.Extension.EditorAPI
-  alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Shell.Runtime
-  alias MingaEditor.Shell.Traditional.State, as: ShellState
-  alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.Buffers
-  alias MingaEditor.State.Frontend
 
   # Copied from the "Command advice" example in docs/CONFIGURATION.md.
-  # The only difference from the example is the explicitly supplied diagnostics store.
-  defp documented_advice(diagnostics) do
+  # If the doc changes, update this copy.
+  defp documented_advice do
     fn execute, state ->
       errors =
-        diagnostics
-        |> Diagnostics.for_buffer(EditorAPI.active_buffer(state))
+        state
+        |> EditorAPI.active_buffer()
+        |> Minga.Diagnostics.for_buffer()
         |> Enum.count(fn d -> d.severity == :error end)
 
       if errors == 0 do
@@ -35,12 +27,9 @@ defmodule Minga.Config.FormatBufferAdviceDocTest do
   end
 
   setup do
-    table = __MODULE__
-    registry = Module.concat(__MODULE__, Events)
-    start_supervised!({Advice, name: table})
-    start_supervised!({Events, name: registry})
-    options = start_supervised!({Options, name: nil, events_registry: registry})
-    diagnostics = start_supervised!({Diagnostics, name: nil, events_registry: registry})
+    table = :"format_buffer_doc_advice_#{System.unique_integer([:positive])}"
+    :ets.new(table, [:named_table, :set, :public, read_concurrency: true])
+    :ok = Advice.register(table, :around, :format_buffer, documented_advice())
 
     test_pid = self()
 
@@ -49,70 +38,51 @@ defmodule Minga.Config.FormatBufferAdviceDocTest do
       state
     end
 
-    %{
-      table: table,
-      registry: registry,
-      options: options,
-      diagnostics: diagnostics,
-      execute: execute
-    }
+    %{wrapped: Advice.wrap(table, :format_buffer, execute)}
   end
 
-  test "documented snippet runs the command for a scratch buffer", ctx do
-    state = editor_with_buffer(ctx, content: "scratch text")
+  test "documented snippet runs the command for a scratch buffer", %{wrapped: wrapped} do
+    state = base_state(content: "scratch text")
 
-    assert wrap_documented_advice(ctx).(state) == state
+    assert wrapped.(state) == state
     assert_received :format_ran
   end
 
-  @tag :tmp_dir
-  test "documented snippet runs the command for a file-backed buffer with no diagnostics", ctx do
-    path = Path.join(ctx.tmp_dir, "clean.ex")
+  test "documented snippet runs the command for a file-backed buffer with no diagnostics", %{
+    wrapped: wrapped
+  } do
+    path = Path.join(System.tmp_dir!(), "format_doc_#{System.unique_integer([:positive])}.ex")
     File.write!(path, "defmodule Clean do\nend\n")
-    state = editor_with_buffer(ctx, file_path: path, allow_missing: false)
+    on_exit(fn -> File.rm(path) end)
 
-    assert Buffer.file_path(EditorAPI.active_buffer(state)) == path
-    assert wrap_documented_advice(ctx).(state) == state
+    state = base_state(content: "original") |> EditorAPI.open_file(path)
+
+    assert wrapped.(state) == state
     assert_received :format_ran
   end
 
-  test "documented :override snippet replaces format_buffer and reports it", ctx do
+  test "documented :override snippet replaces format_buffer and reports it" do
+    table = :"format_buffer_doc_override_#{System.unique_integer([:positive])}"
+    :ets.new(table, [:named_table, :set, :public, read_concurrency: true])
+
     # Copied from the `:override` example in docs/CONFIGURATION.md.
     :ok =
-      Advice.register(ctx.table, :override, :format_buffer, fn state ->
+      Advice.register(table, :override, :format_buffer, fn state ->
         MingaEditor.Extension.EditorAPI.notice(state, "Formatting is off in this project")
       end)
 
-    state = editor_with_buffer(ctx, content: "scratch text")
+    test_pid = self()
 
-    assert Advice.wrap(ctx.table, :format_buffer, ctx.execute).(state) ==
+    original = fn state ->
+      send(test_pid, :format_ran)
+      state
+    end
+
+    state = base_state(content: "scratch text")
+
+    assert Advice.wrap(table, :format_buffer, original).(state) ==
              EditorAPI.notice(state, "Formatting is off in this project")
 
     refute_received :format_ran
-  end
-
-  defp wrap_documented_advice(ctx) do
-    :ok = Advice.register(ctx.table, :around, :format_buffer, documented_advice(ctx.diagnostics))
-    Advice.wrap(ctx.table, :format_buffer, ctx.execute)
-  end
-
-  defp editor_with_buffer(ctx, opts) do
-    buffer =
-      start_supervised!(
-        {BufferProcess,
-         opts ++
-           [
-             events_registry: ctx.registry,
-             options_server: ctx.options,
-             filetype: :elixir,
-             swap_dir: nil
-           ]}
-      )
-
-    %EditorState{
-      workspace: %SessionState{buffers: %Buffers{active: buffer, list: [buffer], active_index: 0}},
-      frontend: Frontend.new(backend: :headless),
-      shell_runtime: Runtime.new(Runtime.default_entry(), %ShellState{})
-    }
   end
 end

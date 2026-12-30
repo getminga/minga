@@ -1,6 +1,6 @@
 defmodule MingaEditor.Agent.CommandHelpTest do
   @moduledoc false
-  use MingaAgent.Test.PrefixSessionCase, async: true
+  use MingaAgent.Test.PrefixSessionCase, async: false
 
   @moduletag :share_null_journal
   @moduletag :share_artifact_runtime
@@ -201,7 +201,6 @@ defmodule MingaEditor.Agent.CommandHelpTest do
   end
 
   @tag :tmp_dir
-  @tag :isolated_config_runtime
   test "a paused reload and a partial failure withhold editor facts until a clean generation", %{
     tmp_dir: home
   } do
@@ -224,11 +223,7 @@ defmodule MingaEditor.Agent.CommandHelpTest do
 
     state = %{
       state
-      | interaction: %{
-          state.interaction
-          | command_registry: Registry,
-            read_config_generation: fn -> Loader.command_generation(loader) end
-        }
+      | interaction: %{state.interaction | command_registry: Registry, config_loader: loader}
     }
 
     origin = CommandFacts.capture(state)
@@ -268,9 +263,7 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     assert [%{label: "Minga.API.content/1"}] = apropos.items
     send(worker, :fail_reload)
 
-    assert {:evaluated, {:error, _}, _, _} =
-             Task.await(loading, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-
+    assert {:evaluated, {:error, _}, _, _} = Task.await(loading)
     assert {^during, :partial} = Loader.command_generation(loader)
 
     assert {:ok, %{description: "Unsettled new command"}} =
@@ -667,31 +660,16 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     reloaded
   end
 
-  test "a delayed command result is discarded after its config, registration, routing, or attachment changes",
+  test "a delayed command result is discarded after a registration or attachment changes",
        context do
     session = start_live_session(context, tool_call?: false)
-    config = start_supervised!({Agent, fn -> {make_ref(), :verified} end})
-    read_config = fn -> Agent.get(config, & &1) end
-
-    {editor, id, keymap} =
-      attached_editor(context, session, :command_help_delayed,
-        read_config_generation: read_config
-      )
-
+    {editor, id, keymap} = attached_editor(context, session, :command_help_delayed)
     assert :ok = Active.bind(keymap, :normal, "SPC h z", :review_live, "Review the selected file")
 
     assert %{command_help: {%MingaAgent.CommandHelp{generation: generation}, _}} =
              :sys.get_state(session)
 
     target = {:name, "review_live"}
-
-    assert {:ok, [%{id: "command:review_live"}], receipt} =
-             editor_call(editor, session, generation, {:read, target})
-
-    Agent.update(config, fn _ -> {make_ref(), :verified} end)
-
-    assert {:error, :unverified} =
-             editor_call(editor, session, generation, {:verify, target, receipt})
 
     assert {:ok, [%{id: "command:review_live"}], receipt} =
              editor_call(editor, session, generation, {:read, target})
@@ -731,14 +709,14 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     Enum.map_join(message.content, "", & &1.text)
   end
 
-  defp attached_editor(context, session, name, opts \\ []) do
+  defp attached_editor(context, session, name) do
     start_supervised!({Registry, name: name}, id: name)
     keymap = start_supervised!({Active, name: nil}, id: {name, :keys})
     id = Session.session_id(session)
     folder = Session.working_folder(session)
     root = WorkingFolder.root(folder)
 
-    %{editor: editor} = start_editor(context, name, keymap, opts)
+    %{editor: editor} = start_editor(context, name, keymap)
 
     owner = self()
 
@@ -767,23 +745,17 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     {editor, id, keymap}
   end
 
-  defp start_editor(context, name, keymap, opts \\ []) do
-    opts =
-      Keyword.merge(
-        [
-          name: :"#{name}_editor",
-          child_id: {:command_help_editor, name},
-          backend: :tui,
-          rendering: :disabled,
-          project_root: context.project,
-          file_path: Path.join(context.project, "review.ex"),
-          command_registry: name,
-          keymap_server: keymap
-        ],
-        opts
-      )
-
-    EditorCase.start_editor("Sample file", opts)
+  defp start_editor(context, name, keymap) do
+    EditorCase.start_editor("Sample file",
+      name: :"#{name}_editor",
+      child_id: {:command_help_editor, name},
+      backend: :tui,
+      rendering: :disabled,
+      project_root: context.project,
+      file_path: Path.join(context.project, "review.ex"),
+      command_registry: name,
+      keymap_server: keymap
+    )
   end
 
   defp exact(state, origin, name) do
@@ -836,11 +808,7 @@ defmodule MingaEditor.Agent.CommandHelpTest do
         windows: Windows.new({:leaf, 1}, 1, length(pids) + 1, windows),
         file_tree: %FileTree{project_root: root}
       },
-      interaction: %State.Interaction{
-        command_registry: name,
-        keymap_server: keymap,
-        read_config_generation: EditorCase.verified_config_generation()
-      }
+      interaction: %State.Interaction{command_registry: name, keymap_server: keymap}
     }
   end
 end

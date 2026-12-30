@@ -3,9 +3,7 @@ defmodule MingaEditor.UI.Picker.CommandHelpSourceTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
-  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Keymap.Active, as: ActiveKeymap
-  alias Minga.Test.EditorCase
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Commands.Help
   alias MingaEditor.State.Buffers
@@ -16,21 +14,18 @@ defmodule MingaEditor.UI.Picker.CommandHelpSourceTest do
   alias MingaEditor.UI.Picker.Item
 
   defp build_state do
-    buf = start_supervised!({BufferProcess, content: "", buffer_name: "test.txt"})
-    keymap = start_supervised!({ActiveKeymap, name: nil})
-    options = start_supervised!({Minga.Config.Options, name: nil})
-    registry = :"command_help_picker_#{System.unique_integer([:positive])}"
-    start_supervised!({CommandRegistry, name: registry}, id: registry)
-    :sys.get_state(registry)
+    {:ok, buf} =
+      DynamicSupervisor.start_child(
+        Minga.Buffer.Supervisor,
+        {BufferProcess, content: "", buffer_name: "test.txt"}
+      )
+
+    {:ok, keymap} = ActiveKeymap.start_link(name: nil)
+    {:ok, options} = Minga.Config.Options.start_link(name: nil)
 
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: nil},
-      interaction: %MingaEditor.State.Interaction{
-        keymap_server: keymap,
-        options_server: options,
-        command_registry: registry,
-        read_config_generation: EditorCase.verified_config_generation()
-      },
+      interaction: %MingaEditor.State.Interaction{keymap_server: keymap, options_server: options},
       workspace: %MingaEditor.Session.State{
         windows: Windows.new({:leaf, 1}, 1, 2, %{1 => Window.new(1, buf, 30, 100)}),
         buffers: %Buffers{active: buf, list: [buf]}

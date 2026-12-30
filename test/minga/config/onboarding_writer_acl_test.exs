@@ -3,12 +3,10 @@ defmodule Minga.Config.OnboardingWriterAclTest do
   use ExUnit.Case, async: false
 
   @moduletag :tmp_dir
-  @moduletag timeout: 30_000
 
   if :os.type() == {:unix, :darwin} do
     alias Minga.Config.OnboardingWriter
     alias Minga.Config.Writer
-    alias Minga.Config.WriterHistory
 
     test "declines config.exs and gui_settings.exs targets with unsupported macOS ACLs", %{
       tmp_dir: tmp_dir
@@ -27,7 +25,7 @@ defmodule Minga.Config.OnboardingWriterAclTest do
       File.write!(gui_path, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
       assert {_, 0} = System.cmd("/bin/chmod", ["+a", "everyone allow read", gui_path])
 
-      writer = start_writer(gui_path, config_path)
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
       assert {:error, :unsupported_acl} = Writer.clear_options(writer, [:theme])
       assert File.read!(gui_path) =~ "set :theme, :catppuccin_latte"
     end
@@ -46,7 +44,7 @@ defmodule Minga.Config.OnboardingWriterAclTest do
       File.chmod!(gui_path, 0o600)
       assert {_, 0} = System.cmd("/bin/chmod", ["+a", "everyone allow read", gui_path])
 
-      writer = start_writer(gui_path, config_path)
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
 
       effect =
         MingaEditor.Effects.OnboardingSave.request(
@@ -76,7 +74,7 @@ defmodule Minga.Config.OnboardingWriterAclTest do
       missing_sub = Path.join(acl_ancestor, "missing_sub")
       gui_path = Path.join(missing_sub, "gui_settings.exs")
 
-      writer = start_writer(gui_path, config_path)
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
       assert :ok = Writer.persist(writer, :wrap, true)
       assert {_, 0} = System.cmd("/bin/chmod", ["+a", "everyone allow read", acl_ancestor])
 
@@ -93,18 +91,6 @@ defmodule Minga.Config.OnboardingWriterAclTest do
       assert File.stat!(config_path).inode == original_inode
       assert File.read!(config_path) == original_config
       refute File.exists?(missing_sub)
-    end
-
-    defp start_writer(gui_path, config_path) do
-      start_supervised!(
-        {Writer,
-         name: nil,
-         path: gui_path,
-         config_path: config_path,
-         config_loader: nil,
-         history_ledger: WriterHistory.create_ledger(),
-         debounce_ms: 10_000}
-      )
     end
   end
 end

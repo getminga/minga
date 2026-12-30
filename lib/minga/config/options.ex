@@ -35,8 +35,6 @@ defmodule Minga.Config.Options do
 
   use GenServer
 
-  alias Minga.Config.ThemeRegistry
-
   @typedoc "Valid option names."
   @type option_name ::
           :editing_model
@@ -544,33 +542,32 @@ defmodule Minga.Config.Options do
   @doc """
   Starts the options registry and creates the backing ETS table.
 
-  Pass `name: nil` to start anonymously (no registered name, unnamed ETS table). A separate runtime can supply its own `:theme_registry` for theme validation.
+  Pass `name: nil` to start anonymously (no registered name, unnamed ETS
+  table). Useful for isolated test fixtures: pass the returned pid to
+  server-aware functions instead of generating per-test atoms.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []) do
-    name = Keyword.get(opts, :name, @default_server)
-    GenServer.start_link(__MODULE__, opts, if(name, do: [name: name], else: []))
-  end
+  def start_link(opts \\ []), do: Minga.EtsTableRegistry.start_server(__MODULE__, opts)
 
   @impl GenServer
-  def init(opts) do
-    {table, source} =
-      case Keyword.get(opts, :name, @default_server) do
-        nil ->
-          {:ets.new(:config_options, [:set, :public, read_concurrency: true]), self()}
-
-        name ->
-          {:ets.new(table_name(name), [:set, :public, :named_table, read_concurrency: true]),
-           name}
-      end
-
-    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
-    themes = Keyword.get(opts, :theme_registry, ThemeRegistry)
-
+  def init({:anonymous, events_registry}) do
+    # The first arg to :ets.new/2 is a tag, not a table identity, when
+    # :named_table is omitted. Do NOT add :named_table here — multiple
+    # anonymous Options servers may run concurrently (per-test isolation),
+    # and a named ETS table can only exist once per BEAM node.
+    table = :ets.new(:config_options, [:set, :public, read_concurrency: true])
     seed_defaults(table)
-    seed_runtime_metadata(table, source, events_registry, themes)
+    seed_runtime_metadata(table, self(), events_registry)
     :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
-    {:ok, %{table: table, source: source, events_registry: events_registry}}
+    {:ok, %{table: table, source: self(), events_registry: events_registry}}
+  end
+
+  def init({name, events_registry}) do
+    table = :ets.new(table_name(name), [:set, :public, :named_table, read_concurrency: true])
+    seed_defaults(table)
+    seed_runtime_metadata(table, name, events_registry)
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
+    {:ok, %{table: table, source: name, events_registry: events_registry}}
   end
 
   # ── Extension Option Registration ──────────────────────────────────────────
@@ -804,7 +801,7 @@ defmodule Minga.Config.Options do
   def set(server \\ @default_server, name, value) when is_atom(name) do
     table = table_name(server)
 
-    case validate_for_table(name, value, table) do
+    case validate(name, value) do
       :ok ->
         :ets.insert(table, [
           option_row(name, value),
@@ -898,11 +895,9 @@ defmodule Minga.Config.Options do
           {:ok, term()} | {:error, String.t()}
   def set_for_filetype(server \\ @default_server, filetype, name, value)
       when is_atom(filetype) and is_atom(name) do
-    table = table_name(server)
-
-    case validate_for_table(name, value, table) do
+    case validate(name, value) do
       :ok ->
-        :ets.insert(table, {{:filetype, filetype, name}, value})
+        :ets.insert(table_name(server), {{:filetype, filetype, name}, value})
         {:ok, value}
 
       {:error, _} = err ->
@@ -1061,10 +1056,9 @@ defmodule Minga.Config.Options do
 
   @spec reset_table(:ets.table(), server(), Minga.Events.registry()) :: true
   defp reset_table(table, source, events_registry) do
-    themes = theme_registry(table)
     :ets.delete_all_objects(table)
     seed_defaults(table)
-    seed_runtime_metadata(table, source, events_registry, themes)
+    seed_runtime_metadata(table, source, events_registry)
   end
 
   @spec global_revisions(:ets.table()) :: %{option_name() => reference()}
@@ -1193,35 +1187,19 @@ defmodule Minga.Config.Options do
   or the value has the wrong type. Used by `Buffer.set_option/3`
   to validate buffer-local option overrides.
   """
-  @spec validate_option(atom(), term(), ThemeRegistry.registry()) :: :ok | {:error, String.t()}
-  def validate_option(name, value, themes \\ ThemeRegistry)
+  @spec validate_option(atom(), term()) :: :ok | {:error, String.t()}
+  def validate_option(name, value), do: validate(name, value)
 
-  def validate_option(:theme, value, themes) when is_atom(value) do
-    available = ThemeRegistry.available(themes)
-
-    if value in available do
-      :ok
-    else
-      {:error, "theme must be one of #{inspect(available)}, got: #{inspect(value)}"}
-    end
-  end
-
-  def validate_option(:theme, value, _themes) do
-    {:error, "theme must be a theme name atom, got: #{inspect(value)}"}
-  end
-
-  def validate_option(name, value, _themes) do
+  @spec validate(atom(), term()) :: :ok | {:error, String.t()}
+  defp validate(name, value) do
     case Map.fetch(@types, name) do
-      {:ok, type} -> validate_type(type, name, value)
-      :error -> {:error, "unknown option: #{inspect(name)}"}
+      {:ok, type} ->
+        validate_type(type, name, value)
+
+      :error ->
+        {:error, "unknown option: #{inspect(name)}"}
     end
   end
-
-  @spec validate_for_table(atom(), term(), :ets.table()) :: :ok | {:error, String.t()}
-  defp validate_for_table(:theme, value, table),
-    do: validate_option(:theme, value, theme_registry(table))
-
-  defp validate_for_table(name, value, _table), do: validate_option(name, value)
 
   @spec validate_type(type_descriptor(), atom(), term()) :: :ok | {:error, String.t()}
   defp validate_type(:pos_integer, _name, value) when is_integer(value) and value > 0, do: :ok
@@ -1367,6 +1345,20 @@ defmodule Minga.Config.Options do
   # it because they are normalized by MingaAgent.Config into typed structs.
   defp validate_type(:any, _name, _value), do: :ok
 
+  defp validate_type(:theme_atom, _name, value) when is_atom(value) do
+    available = Minga.Config.ThemeRegistry.available()
+
+    if value in available do
+      :ok
+    else
+      {:error, "theme must be one of #{inspect(available)}, got: #{inspect(value)}"}
+    end
+  end
+
+  defp validate_type(:theme_atom, _name, value) do
+    {:error, "theme must be a theme name atom, got: #{inspect(value)}"}
+  end
+
   # ── Private helpers ─────────────────────────────────────────────────────────
 
   @spec maybe_append([String.t()], boolean(), String.t()) :: [String.t()]
@@ -1454,24 +1446,12 @@ defmodule Minga.Config.Options do
   @spec option_row(atom(), term()) :: {atom(), term(), reference()}
   defp option_row(name, value), do: {name, value, make_ref()}
 
-  @spec seed_runtime_metadata(
-          :ets.table(),
-          server(),
-          Minga.Events.registry(),
-          ThemeRegistry.registry()
-        ) ::
-          true
-  defp seed_runtime_metadata(table, source, events_registry, themes) do
+  @spec seed_runtime_metadata(:ets.table(), server(), Minga.Events.registry()) :: true
+  defp seed_runtime_metadata(table, source, events_registry) do
     :ets.insert(table, [
       {{:__metadata__, :source}, source},
-      {{:__metadata__, :events_registry}, events_registry},
-      {{:__metadata__, :theme_registry}, themes}
+      {{:__metadata__, :events_registry}, events_registry}
     ])
-  end
-
-  @spec theme_registry(:ets.table()) :: ThemeRegistry.registry()
-  defp theme_registry(table) do
-    :ets.lookup_element(table, {:__metadata__, :theme_registry}, 2, ThemeRegistry)
   end
 
   @spec option_source(:ets.table(), server()) :: server()

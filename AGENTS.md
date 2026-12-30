@@ -114,8 +114,6 @@ Verify all required hosted checks on the current PR head before merging. Read th
 
 ### Elixir Testing
 
-**Tests must not depend on mutable global state.** Inject dependencies, including those used indirectly by a test fixture: pass a test-owned process, ETS table, directory, clock, or function. Use an Elixir `@behaviour` when a dependency has several operations or implementations. Wire singleton defaults at the application boundary, never by changing global application config, environment variables, registered processes, or persisted state in a shared test VM. `async: false` is not isolation. If the behavior under test is itself VM-wide, exercise it in a dedicated BEAM with its own state and environment.
-
 Read the [testing guide](docs/agents/testing.md) before adding or restructuring tests. Test the public promise at the cheapest layer that proves it. Start with `mix test.debug path/to/test.exs` for a focused test and use `mix test.quick` when the change affects a broader area.
 
 ### Logging, telemetry, and benchmarks

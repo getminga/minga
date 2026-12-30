@@ -12,7 +12,6 @@ defmodule Minga.Config.Writer do
   alias Minga.Buffer.Persistence.NativeAtomicSave
   alias Minga.Config.Loader
   alias Minga.Config.Options
-  alias Minga.Config.ThemeRegistry
   alias Minga.Config.WriterHistory
   alias Minga.Core.FileIdentity
   alias Minga.Project.WriteTarget
@@ -80,7 +79,6 @@ defmodule Minga.Config.Writer do
           history_scope: WriterHistory.scope() | nil
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
-  @typep config_loader :: GenServer.server() | nil
   @type loaded_revision ::
           {WriteTarget.stamp(), binary(), non_neg_integer()} | :missing | nil
   @type state :: %{
@@ -92,8 +90,6 @@ defmodule Minga.Config.Writer do
           loaded_target_path: String.t() | nil,
           loaded_identity: FileIdentity.t() | nil,
           overlay_repair_pending?: boolean(),
-          config_loader: config_loader(),
-          theme_registry: ThemeRegistry.registry(),
           blocked_config_paths: MapSet.t(String.t()),
           pending_options: %{Options.server() => %{option_name() => term()}},
           writer_instance: pos_integer(),
@@ -108,15 +104,7 @@ defmodule Minga.Config.Writer do
           dirty?: boolean()
         }
 
-  @doc """
-  Starts the GUI settings writer.
-
-  `:config_loader` supplies the current config target to protect and, unless
-  `:path` is given, the overlay path. With an explicit overlay path, pass `nil`
-  to use only the protected paths supplied in `:config_path` and `:blocked_config_paths`.
-
-  `:theme_registry` supplies the available themes for overlay validation.
-  """
+  @doc "Starts the GUI settings writer."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     case Keyword.pop(opts, :name, __MODULE__) do
@@ -319,15 +307,13 @@ defmodule Minga.Config.Writer do
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
     Process.flag(:trap_exit, true)
-    config_loader = Keyword.get(opts, :config_loader, Loader)
-    themes = Keyword.get(opts, :theme_registry, ThemeRegistry)
-    path = Keyword.get_lazy(opts, :path, fn -> Loader.gui_settings_path(config_loader) end)
+    path = Keyword.get_lazy(opts, :path, &Loader.gui_settings_path/0)
     debounce_ms = Keyword.get(opts, :debounce_ms, @debounce_ms)
     history_ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
     history_scope = Keyword.get(opts, :history_scope, abs_without_collapse(path))
 
     {values, load_error, loaded_revision, disk_identity} =
-      case load_existing_values(path, themes) do
+      case load_existing_values(path) do
         {:ok, loaded, revision, identity} -> {loaded, nil, revision, identity}
         {:error, reason} -> {%{}, reason, nil, nil}
       end
@@ -368,8 +354,6 @@ defmodule Minga.Config.Writer do
       loaded_target_path: loaded_target_path,
       loaded_identity: disk_identity,
       overlay_repair_pending?: load_error != nil or unwritable_loaded_revision?(loaded_revision),
-      config_loader: config_loader,
-      theme_registry: themes,
       blocked_config_paths: blocked_config_paths,
       pending_options: %{},
       writer_instance: System.unique_integer([:monotonic, :positive]),
@@ -558,11 +542,12 @@ defmodule Minga.Config.Writer do
         :before_commit,
         :stamp_fn
       ])
-      |> protect_config_targets(state)
+      |> Keyword.put(:blocked_config_paths, state.blocked_config_paths)
+      |> Keyword.put(:reject_shared_config_target?, true)
 
     with :ok <- verify_expected_writer_instance(state.writer_instance, expected_writer_instance),
          :ok <- verify_loaded_overlay(state.load_error),
-         :ok <- verify_not_shared_config_target(state),
+         :ok <- verify_not_shared_config_target(state.path, state.blocked_config_paths),
          {:ok, target_info} <- inspect_target(state.path),
          {:ok, current_stamp, current_hash, original_bytes} <-
            capture_target_revision_with_bytes(target_info),
@@ -634,7 +619,7 @@ defmodule Minga.Config.Writer do
   def handle_call({:disarm_if_shared_target, config_paths}, _from, state) do
     state = merge_blocked_config_paths(state, blocked_config_paths: config_paths)
 
-    case verify_not_shared_config_target(state) do
+    case verify_not_shared_config_target(state.path, state.blocked_config_paths) do
       :ok ->
         {:reply, :ok, state}
 
@@ -778,7 +763,6 @@ defmodule Minga.Config.Writer do
            dirty_values: dirty_values,
            load_error: load_error,
            loaded_revision: loaded_revision,
-           config_loader: config_loader,
            blocked_config_paths: blocked_config_paths,
            queue_versions: queue_versions
          } = state
@@ -787,12 +771,7 @@ defmodule Minga.Config.Writer do
 
     with :ok <- verify_loaded_overlay(load_error),
          {:ok, target_info} <- inspect_target(path),
-         :ok <-
-           verify_target_not_shared_config_target(
-             target_info,
-             blocked_config_paths,
-             config_loader
-           ),
+         :ok <- verify_target_not_shared_config_target(target_info, blocked_config_paths),
          {:ok, next_revision, next_values, target_path, imported_keys} <-
            write_or_rebase_values(target_info, values, dirty_values, loaded_revision, state) do
       key_versions = record_flush_history(state, target_path, next_values, imported_keys)
@@ -912,7 +891,7 @@ defmodule Minga.Config.Writer do
        ) do
     case verify_loaded_revision(target_info, current_stamp, current_hash, loaded_revision) do
       :ok ->
-        write_verified_values(target_info, values, loaded_revision, state)
+        write_verified_values(target_info, values, loaded_revision, state.blocked_config_paths)
 
       {:error, :write_target_changed} ->
         rebase_onto_target(target_info, current_stamp, current_hash, dirty_values, state)
@@ -923,15 +902,16 @@ defmodule Minga.Config.Writer do
           target_info(),
           %{option_name() => term()},
           loaded_revision(),
-          state()
+          MapSet.t(String.t())
         ) ::
           {:ok, loaded_revision(), %{option_name() => term()}, [option_name()]}
           | {:error, term()}
-  defp write_verified_values(target_info, values, loaded_revision, state) do
+  defp write_verified_values(target_info, values, loaded_revision, blocked_config_paths) do
     native_opts =
       target_info
       |> loaded_revision_write_opts(loaded_revision)
-      |> protect_config_targets(state)
+      |> Keyword.put(:blocked_config_paths, blocked_config_paths)
+      |> Keyword.put(:reject_shared_config_target?, true)
 
     with {:ok, next_revision} <- write_target_values(target_info, values, native_opts) do
       {:ok, next_revision, values, []}
@@ -949,19 +929,14 @@ defmodule Minga.Config.Writer do
           | {:error, term()}
   defp rebase_onto_target(target_info, current_stamp, current_hash, dirty_values, state) do
     with {:ok, disk_revision, disk_values} <-
-           read_disk_overlay_for_rebase(
-             target_info,
-             current_stamp,
-             current_hash,
-             state.theme_registry
-           ),
+           read_disk_overlay_for_rebase(target_info, current_stamp, current_hash),
          {:ok, next_revision, rebased_values} <-
            commit_rebased_values(
              target_info,
              disk_revision,
              disk_values,
              dirty_values,
-             state
+             state.blocked_config_paths
            ) do
       imported_keys =
         imported_keys_on_rebase(target_info.target_path, disk_values, dirty_values, state)
@@ -996,14 +971,14 @@ defmodule Minga.Config.Writer do
           loaded_revision(),
           %{option_name() => term()},
           %{option_name() => term()},
-          state()
+          MapSet.t(String.t())
         ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
   defp commit_rebased_values(
          _target_info,
          disk_revision,
          disk_values,
          dirty_values,
-         _state
+         _blocked_config_paths
        )
        when dirty_values == %{} do
     {:ok, disk_revision, disk_values}
@@ -1014,40 +989,36 @@ defmodule Minga.Config.Writer do
          disk_revision,
          disk_values,
          dirty_values,
-         state
+         blocked_config_paths
        ) do
     rebased_values = Map.merge(disk_values, dirty_values)
 
     native_opts =
       target_info
       |> loaded_revision_write_opts(disk_revision)
-      |> protect_config_targets(state)
+      |> Keyword.put(:blocked_config_paths, blocked_config_paths)
+      |> Keyword.put(:reject_shared_config_target?, true)
 
     with {:ok, next_revision} <- write_target_values(target_info, rebased_values, native_opts) do
       {:ok, next_revision, rebased_values}
     end
   end
 
-  @spec read_disk_overlay_for_rebase(
-          target_info(),
-          WriteTarget.stamp() | nil,
-          binary() | nil,
-          ThemeRegistry.registry()
-        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
-  defp read_disk_overlay_for_rebase(%{exists?: false}, _current_stamp, _current_hash, _themes) do
+  @spec read_disk_overlay_for_rebase(target_info(), WriteTarget.stamp() | nil, binary() | nil) ::
+          {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+  defp read_disk_overlay_for_rebase(%{exists?: false}, _current_stamp, _current_hash) do
     {:ok, :missing, %{}}
   end
 
   defp read_disk_overlay_for_rebase(
          %{exists?: true, target_path: target_path, stat: %File.Stat{mode: mode}},
          current_stamp,
-         current_hash,
-         themes
+         current_hash
        )
        when is_tuple(current_stamp) and is_binary(current_hash) do
     with {:ok, content} <- File.read(target_path),
          {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path),
-         {:ok, disk_values} <- parse_verified_overlay_for_rebase(content, current_hash, themes) do
+         {:ok, disk_values} <- parse_verified_overlay_for_rebase(content, current_hash) do
       {:ok, {current_stamp, current_hash, band(mode, 0o7777)}, disk_values}
     else
       {:ok, _changed} -> {:error, :write_target_changed}
@@ -1055,14 +1026,14 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  defp read_disk_overlay_for_rebase(_target_info, _current_stamp, _current_hash, _themes),
+  defp read_disk_overlay_for_rebase(_target_info, _current_stamp, _current_hash),
     do: {:error, :write_target_changed}
 
-  @spec parse_verified_overlay_for_rebase(binary(), binary(), ThemeRegistry.registry()) ::
+  @spec parse_verified_overlay_for_rebase(binary(), binary()) ::
           {:ok, %{option_name() => term()}} | {:error, :write_target_changed}
-  defp parse_verified_overlay_for_rebase(content, expected_hash, themes) do
+  defp parse_verified_overlay_for_rebase(content, expected_hash) do
     if :crypto.hash(:sha256, content) == expected_hash do
-      parse_strict_overlay_values(content, :write_target_changed, themes)
+      parse_strict_overlay_values(content)
     else
       {:error, :write_target_changed}
     end
@@ -1706,18 +1677,20 @@ defmodule Minga.Config.Writer do
       )
       when is_binary(target_path) and is_binary(bytes) and is_list(opts) do
     stage_name = unique_stage_name(target_path)
+    sync = Application.get_env(:minga, :storage_default_synchronous, :full)
 
     with :ok <- ensure_writable_parent(target_info) do
-      commit_native_save(target_info, stage_name, bytes, opts)
+      commit_native_save(target_info, stage_name, bytes, sync, opts)
     end
   end
 
-  @spec commit_native_save(target_info(), String.t(), binary(), keyword()) ::
+  @spec commit_native_save(target_info(), String.t(), binary(), :full | :off, keyword()) ::
           :ok | {:error, term()}
   defp commit_native_save(
          %{target_path: target_path} = target_info,
          stage_name,
          bytes,
+         sync,
          opts
        ) do
     staged_data_path = Path.join([Path.dirname(target_path), stage_name, "data"])
@@ -1742,7 +1715,7 @@ defmodule Minga.Config.Writer do
            stage_name,
            bytes,
            :replace,
-           native_opts,
+           Keyword.put_new(native_opts, :synchronous, sync),
            check_fn
          ) do
       {:ok, :verified, :ok} ->
@@ -2331,7 +2304,7 @@ defmodule Minga.Config.Writer do
            staged_check
          ) do
       {:ok, new_revision} ->
-        disk_values = parse_existing_values(expected_bytes, state.theme_registry)
+        disk_values = parse_existing_values(expected_bytes)
         clear_seq = get_in(preflight, [:clear_intent, :clear_seq])
 
         effective_names =
@@ -2547,7 +2520,6 @@ defmodule Minga.Config.Writer do
   defp handle_overlay_restore_call(clear_receipt, opts, same_target?, state) do
     disk_opts =
       opts
-      |> protect_config_targets(state)
       |> Keyword.put_new(:history_ledger, state.history_ledger)
       |> Keyword.put(:record_restored_snapshot?, same_target?)
 
@@ -2611,7 +2583,7 @@ defmodule Minga.Config.Writer do
   @spec import_active_target_before_requeue(state(), clear_receipt()) ::
           {:ok, state()} | {:error, term()}
   defp import_active_target_before_requeue(state, clear_receipt) do
-    with :ok <- verify_not_shared_config_target(state),
+    with :ok <- verify_not_shared_config_target(state.path, state.blocked_config_paths),
          {:ok, target_info} <- inspect_target(state.path),
          {:ok, current_stamp, current_hash} <- capture_target_revision(target_info) do
       case verify_loaded_revision(target_info, current_stamp, current_hash, state.loaded_revision) do
@@ -2661,7 +2633,7 @@ defmodule Minga.Config.Writer do
   @spec handle_recover_uncommitted_edits(state(), map()) ::
           {:ok | {:error, term()}, state()}
   defp handle_recover_uncommitted_edits(state, clear_intent) do
-    case verify_not_shared_config_target(state) do
+    case verify_not_shared_config_target(state.path, state.blocked_config_paths) do
       :ok ->
         replay_uncommitted_edits(state, clear_intent)
 
@@ -2701,12 +2673,7 @@ defmodule Minga.Config.Writer do
           clear_receipt()
         ) :: {:ok, state()} | {:error, term()}
   defp import_disk_target_state(target_info, current_stamp, current_hash, state, clear_receipt) do
-    case read_disk_overlay_for_rebase(
-           target_info,
-           current_stamp,
-           current_hash,
-           state.theme_registry
-         ) do
+    case read_disk_overlay_for_rebase(target_info, current_stamp, current_hash) do
       {:ok, disk_revision, disk_values} ->
         imported_keys =
           imported_keys_on_rebase(target_info.target_path, disk_values, state.dirty_values, state)
@@ -2750,7 +2717,7 @@ defmodule Minga.Config.Writer do
   defp reconcile_synced_overlay(state, %{noop?: true}, _opts), do: {:ok, state}
 
   defp reconcile_synced_overlay(state, %{target_path: target_path} = clear_receipt, opts) do
-    case verify_not_shared_config_target(state) do
+    case verify_not_shared_config_target(state.path, state.blocked_config_paths) do
       :ok ->
         same_target? = writer_targets_path?(state.path, target_path)
         direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
@@ -2853,12 +2820,11 @@ defmodule Minga.Config.Writer do
          opts
        ) do
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
-    blocked = Keyword.get(opts, :blocked_config_paths, [])
-    config_loader = Keyword.get(opts, :config_loader, Loader)
+    blocked = opts |> Keyword.get(:blocked_config_paths, []) |> MapSet.new()
 
     # shortcut: pure Elixir cannot unlink by inode/fd, upgrade if minga-atomic-save grows conditional remove
     with {:ok, current} <- inspect_target(target_path),
-         :ok <- verify_target_not_shared_config_target(current, blocked, config_loader) do
+         :ok <- verify_target_not_shared_config_target(current, blocked) do
       leave_created_overlay_in_place(current, direct_receipt, clear_receipt, opts)
     end
   end
@@ -2880,14 +2846,12 @@ defmodule Minga.Config.Writer do
 
     with {:ok, %{exists?: true} = current} <- inspect_target(target_path),
          :ok <- check_clear_receipt_on_disk(current, direct_receipt) do
-      restored_values =
-        parse_existing_values(original_bytes, Keyword.get(opts, :theme_registry, ThemeRegistry))
-
+      restored_values = parse_existing_values(original_bytes)
       record_pending_restore(clear_receipt, restored_values, opts)
 
       restore_opts =
         opts
-        |> Keyword.take([:commit_observer, :before_commit, :blocked_config_paths, :config_loader])
+        |> Keyword.take([:commit_observer, :before_commit, :blocked_config_paths])
         |> Keyword.merge(
           reject_shared_config_target?: true,
           expected_stamp: clear_stamp,
@@ -3044,7 +3008,7 @@ defmodule Minga.Config.Writer do
            clear_receipt
        )
        when is_binary(original_bytes) do
-    case parse_strict_overlay_values(original_bytes, :write_target_changed, state.theme_registry) do
+    case parse_strict_overlay_values(original_bytes) do
       {:ok, disk_values} ->
         WriterHistory.record_snapshot(
           state.history_ledger,
@@ -3328,11 +3292,13 @@ defmodule Minga.Config.Writer do
   defp recover_startup_queued_edits(
          %{
            load_error: nil,
-           loaded_revision: loaded_revision
+           loaded_revision: loaded_revision,
+           path: path,
+           blocked_config_paths: blocked_config_paths
          } = state
        ) do
     if not unwritable_loaded_revision?(loaded_revision) and
-         verify_not_shared_config_target(state) == :ok do
+         verify_not_shared_config_target(path, blocked_config_paths) == :ok do
       do_recover_startup_queued_edits(state)
     else
       state
@@ -3631,13 +3597,14 @@ defmodule Minga.Config.Writer do
   @spec run_native_preflight_probe(String.t(), binary()) :: :ok | {:error, term()}
   defp run_native_preflight_probe(target_path, bytes) do
     stage_name = unique_stage_name(target_path)
+    sync = Application.get_env(:minga, :storage_default_synchronous, :full)
 
     case NativeAtomicSave.write(
            target_path,
            stage_name,
            bytes,
            :replace,
-           [],
+           [synchronous: sync],
            fn -> {:error, :preflight_ok} end
          ) do
       {:error, :preflight_ok} -> :ok
@@ -3959,13 +3926,13 @@ defmodule Minga.Config.Writer do
     end)
   end
 
-  @spec load_existing_values(String.t(), ThemeRegistry.registry()) ::
+  @spec load_existing_values(String.t()) ::
           {:ok, %{option_name() => term()}, loaded_revision(), FileIdentity.t() | nil}
           | {:error, term()}
-  defp load_existing_values(path, themes) do
+  defp load_existing_values(path) do
     case File.stat(path, time: :posix) do
       {:ok, %File.Stat{type: :regular} = stat} ->
-        read_coherent_loaded_values(path, stat, themes)
+        read_coherent_loaded_values(path, stat)
 
       {:ok, %File.Stat{type: :directory}} ->
         {:error, :eisdir}
@@ -3981,15 +3948,15 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec read_coherent_loaded_values(String.t(), File.Stat.t(), ThemeRegistry.registry()) ::
+  @spec read_coherent_loaded_values(String.t(), File.Stat.t()) ::
           {:ok, %{option_name() => term()}, loaded_revision(), FileIdentity.t() | nil}
           | {:error, term()}
-  defp read_coherent_loaded_values(path, stat, themes) do
+  defp read_coherent_loaded_values(path, stat) do
     stamp = WriteTarget.regular_stamp(stat)
 
     with {:ok, content} <- File.read(path),
          {:ok, %File.Stat{type: :regular} = post_stat} <- File.stat(path, time: :posix),
-         {:ok, values} <- parse_strict_overlay_values(content, :unsupported_overlay, themes) do
+         {:ok, values} <- parse_strict_overlay_values(content, :unsupported_overlay) do
       {revision, disk_identity} =
         if WriteTarget.regular_stamp(post_stat) == stamp do
           rev = {stamp, :crypto.hash(:sha256, content), band(post_stat.mode, 0o7777)}
@@ -4168,8 +4135,7 @@ defmodule Minga.Config.Writer do
   @spec reload_validated_target(state(), target_info()) ::
           {:ok, state()} | {:error, term(), state()}
   defp reload_validated_target(state, target_info) do
-    with {:ok, loaded, revision, disk_identity} <-
-           load_existing_values(state.path, state.theme_registry),
+    with {:ok, loaded, revision, disk_identity} <- load_existing_values(state.path),
          :ok <- verify_reloaded_revision(target_info, revision) do
       reload_seq = System.unique_integer([:monotonic, :positive])
 
@@ -4319,44 +4285,36 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec protect_config_targets(keyword(), state()) :: keyword()
-  defp protect_config_targets(opts, state) do
-    Keyword.merge(opts,
-      blocked_config_paths: state.blocked_config_paths,
-      config_loader: state.config_loader,
-      theme_registry: state.theme_registry,
-      reject_shared_config_target?: true
-    )
-  end
-
-  @spec verify_not_shared_config_target(state()) :: :ok | {:error, :shared_config_target}
-  defp verify_not_shared_config_target(state) do
-    candidates = all_blocked_config_paths(state.blocked_config_paths, state.config_loader)
+  @spec verify_not_shared_config_target(String.t(), MapSet.t(String.t())) ::
+          :ok | {:error, :shared_config_target}
+  defp verify_not_shared_config_target(gui_path, blocked_config_paths) do
+    candidates = all_blocked_config_paths(blocked_config_paths)
 
     if candidates == [] do
       :ok
     else
-      check_shared_candidates(state.path, candidates)
+      check_shared_candidates(gui_path, candidates)
     end
   end
 
-  @spec all_blocked_config_paths(Enumerable.t(), config_loader()) :: [String.t()]
-  defp all_blocked_config_paths(blocked_config_paths, config_loader) do
-    paths = Enum.filter(blocked_config_paths, &is_binary/1)
+  @spec all_blocked_config_paths(Enumerable.t()) :: [String.t()]
+  defp all_blocked_config_paths(blocked_config_paths) do
+    loader_paths =
+      case Process.whereis(Loader) do
+        nil ->
+          []
 
-    case loader_config_path(config_loader) do
-      path when is_binary(path) -> [path | paths]
-      _missing -> paths
-    end
-  end
+        _pid ->
+          try do
+            [Loader.config_path()]
+          catch
+            :exit, _ -> []
+          end
+      end
 
-  @spec loader_config_path(config_loader()) :: String.t() | nil
-  defp loader_config_path(nil), do: nil
-
-  defp loader_config_path(loader) do
-    Loader.config_path(loader)
-  catch
-    :exit, _ -> nil
+    (Enum.to_list(blocked_config_paths) ++ loader_paths)
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
   end
 
   @spec check_shared_candidates(String.t(), [String.t()]) ::
@@ -4381,10 +4339,10 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec verify_target_not_shared_config_target(target_info(), Enumerable.t(), config_loader()) ::
+  @spec verify_target_not_shared_config_target(target_info(), MapSet.t(String.t())) ::
           :ok | {:error, :shared_config_target}
-  defp verify_target_not_shared_config_target(target_info, blocked_config_paths, config_loader) do
-    candidates = all_blocked_config_paths(blocked_config_paths, config_loader)
+  defp verify_target_not_shared_config_target(target_info, blocked_config_paths) do
+    candidates = all_blocked_config_paths(blocked_config_paths)
 
     if candidates == [] do
       :ok
@@ -4398,10 +4356,9 @@ defmodule Minga.Config.Writer do
   defp verify_commit_not_shared_config_target(target_info, opts) do
     if Keyword.get(opts, :reject_shared_config_target?, false) do
       candidates =
-        all_blocked_config_paths(
-          Keyword.get(opts, :blocked_config_paths, []),
-          Keyword.get(opts, :config_loader, Loader)
-        )
+        opts
+        |> Keyword.get(:blocked_config_paths, MapSet.new())
+        |> all_blocked_config_paths()
 
       verify_candidates_not_shared(target_info, candidates)
     else
@@ -4446,53 +4403,49 @@ defmodule Minga.Config.Writer do
     cancel_timer(state)
   end
 
-  @spec parse_strict_overlay_values(String.t(), atom(), ThemeRegistry.registry()) ::
+  @spec parse_strict_overlay_values(String.t(), atom()) ::
           {:ok, %{option_name() => term()}} | {:error, atom()}
-  defp parse_strict_overlay_values(content, error_reason, themes) do
+  defp parse_strict_overlay_values(content, error_reason \\ :write_target_changed) do
     if String.valid?(content) do
-      parse_valid_overlay_lines(content, error_reason, themes)
+      parse_valid_overlay_lines(content, error_reason)
     else
       {:error, error_reason}
     end
   end
 
-  @spec parse_valid_overlay_lines(String.t(), atom(), ThemeRegistry.registry()) ::
+  @spec parse_valid_overlay_lines(String.t(), atom()) ::
           {:ok, %{option_name() => term()}} | {:error, atom()}
-  defp parse_valid_overlay_lines(content, error_reason, themes) do
+  defp parse_valid_overlay_lines(content, error_reason) do
     content
     |> String.split(~r/\r?\n/)
     |> Enum.reduce_while({:ok, %{}}, fn line, {:ok, acc} ->
-      case parse_strict_overlay_line(line, acc, themes) do
+      case parse_strict_overlay_line(line, acc) do
         {:ok, next_acc} -> {:cont, {:ok, next_acc}}
         :error -> {:halt, {:error, error_reason}}
       end
     end)
   end
 
-  @spec parse_strict_overlay_line(
-          String.t(),
-          %{option_name() => term()},
-          ThemeRegistry.registry()
-        ) ::
+  @spec parse_strict_overlay_line(String.t(), %{option_name() => term()}) ::
           {:ok, %{option_name() => term()}} | :error
-  defp parse_strict_overlay_line(line, acc, themes) do
+  defp parse_strict_overlay_line(line, acc) do
     trimmed = String.trim(line)
 
     if trimmed == "" or String.starts_with?(trimmed, "#") or trimmed == "use Minga.Config" do
       {:ok, acc}
     else
-      parse_strict_set_line(trimmed, acc, themes)
+      parse_strict_set_line(trimmed, acc)
     end
   end
 
-  @spec parse_strict_set_line(String.t(), %{option_name() => term()}, ThemeRegistry.registry()) ::
+  @spec parse_strict_set_line(String.t(), %{option_name() => term()}) ::
           {:ok, %{option_name() => term()}} | :error
-  defp parse_strict_set_line(trimmed, acc, themes) do
+  defp parse_strict_set_line(trimmed, acc) do
     with {:ok, {:set, _meta, [name, value_ast]}} when is_atom(name) <-
            Code.string_to_quoted(trimmed, existing_atoms_only: true),
          :ok <- verify_valid_option_name(name),
          {:ok, value} <- literal_value(value_ast),
-         :ok <- Options.validate_option(name, value, themes) do
+         :ok <- Options.validate_option(name, value) do
       {:ok, Map.put(acc, name, value)}
     else
       _invalid -> :error
@@ -4553,9 +4506,9 @@ defmodule Minga.Config.Writer do
 
   defp literal_map(_unsupported, _acc), do: :error
 
-  @spec parse_existing_values(String.t(), ThemeRegistry.registry()) :: %{option_name() => term()}
-  defp parse_existing_values(content, themes) do
-    case parse_strict_overlay_values(content, :unsupported_overlay, themes) do
+  @spec parse_existing_values(String.t()) :: %{option_name() => term()}
+  defp parse_existing_values(content) do
+    case parse_strict_overlay_values(content, :unsupported_overlay) do
       {:ok, values} -> values
       {:error, _reason} -> %{}
     end

@@ -140,42 +140,39 @@ defmodule MingaAgent.Config do
   @doc """
   Builds a `%Config{}` from `Options` with struct defaults as fallbacks.
 
-  A caller with its own runtime can supply `:read_option`, `:find_default_model`, and `:read_extension_hooks` instead of reading the running application's options, model catalog, and hook registry.
+  Safe to call before the Options ETS table exists (e.g., in tests or
+  standalone usage). When Options is unavailable, all fields use their
+  struct defaults.
   """
-  @spec resolve(keyword()) :: t()
-  def resolve(opts \\ []) do
-    read = Keyword.get(opts, :read_option, &get/2)
-    find_default = Keyword.get(opts, :find_default_model, &first_available_model/0)
-    read_hooks = Keyword.get(opts, :read_extension_hooks, &HookRegistry.all/0)
-    configured = configured_model_value(read.(:agent_model, nil))
-
+  @spec resolve() :: t()
+  def resolve do
     %__MODULE__{
-      provider: read.(:agent_provider, :auto),
-      model: configured || find_default.() || @unconfigured_model,
-      selection_intent: if(configured, do: %{"model" => configured}),
-      model_favorites: read.(:agent_model_favorites, []),
-      models: read.(:agent_models, []),
-      max_tokens: read.(:agent_max_tokens, 16_384),
-      prompt_cache: read.(:agent_prompt_cache, true),
-      max_turns: read.(:agent_max_turns, 100),
-      max_retries: read.(:agent_max_retries, 3),
-      max_cost: read.(:agent_max_cost, nil),
-      tool_approval: read.(:agent_tool_approval, :none),
-      destructive_tools: read.(:agent_destructive_tools, @default_destructive_tools),
-      tool_permissions: read.(:agent_tool_permissions, nil),
-      agent_hooks: merged_agent_hooks(read.(:agent_hooks, []), read_hooks),
-      system_prompt: read.(:agent_system_prompt, ""),
-      append_system_prompt: read.(:agent_append_system_prompt, ""),
-      mcp_servers: read.(:agent_mcp_servers, []),
-      approval_timeout_ms: read.(:agent_approval_timeout, 300_000),
-      subagent_timeout_ms: read.(:agent_subagent_timeout, 300_000),
-      max_file_size: read.(:agent_mention_max_file_size, 256 * 1024),
-      notifications: read.(:agent_notifications, true),
-      notify_terminal: read.(:agent_notify_terminal, :off),
-      panel_split: read.(:agent_panel_split, 65),
-      diff_size_threshold: read.(:agent_diff_size_threshold, 1_048_576),
-      session_retention_days: read.(:agent_session_retention_days, 30),
-      auto_context: read.(:agent_auto_context, true)
+      provider: get(:agent_provider, :auto),
+      model: resolve_model(),
+      selection_intent: configured_selection_intent(),
+      model_favorites: get(:agent_model_favorites, []),
+      models: get(:agent_models, []),
+      max_tokens: get(:agent_max_tokens, 16_384),
+      prompt_cache: get(:agent_prompt_cache, true),
+      max_turns: get(:agent_max_turns, 100),
+      max_retries: get(:agent_max_retries, 3),
+      max_cost: get(:agent_max_cost, nil),
+      tool_approval: get(:agent_tool_approval, :none),
+      destructive_tools: get(:agent_destructive_tools, @default_destructive_tools),
+      tool_permissions: get(:agent_tool_permissions, nil),
+      agent_hooks: agent_hooks(),
+      system_prompt: get(:agent_system_prompt, ""),
+      append_system_prompt: get(:agent_append_system_prompt, ""),
+      mcp_servers: get(:agent_mcp_servers, []),
+      approval_timeout_ms: get(:agent_approval_timeout, 300_000),
+      subagent_timeout_ms: get(:agent_subagent_timeout, 300_000),
+      max_file_size: get(:agent_mention_max_file_size, 256 * 1024),
+      notifications: get(:agent_notifications, true),
+      notify_terminal: get(:agent_notify_terminal, :off),
+      panel_split: get(:agent_panel_split, 65),
+      diff_size_threshold: get(:agent_diff_size_threshold, 1_048_576),
+      session_retention_days: get(:agent_session_retention_days, 30),
+      auto_context: get(:agent_auto_context, true)
     }
   end
 
@@ -244,11 +241,11 @@ defmodule MingaAgent.Config do
   @spec without_hooks(t()) :: t()
   def without_hooks(%__MODULE__{} = config), do: %{config | agent_hooks: []}
 
-  @spec merged_agent_hooks(term(), (-> [Hook.t()])) :: [Hook.t()]
-  defp merged_agent_hooks(raw_hooks, read_extension_hooks \\ &HookRegistry.all/0) do
+  @spec merged_agent_hooks(term()) :: [Hook.t()]
+  defp merged_agent_hooks(raw_hooks) do
     raw_hooks
     |> normalize_hooks()
-    |> Kernel.++(read_extension_hooks.())
+    |> Kernel.++(HookRegistry.all())
     |> Enum.uniq_by(&hook_key/1)
   end
 
@@ -295,17 +292,23 @@ defmodule MingaAgent.Config do
 
   @doc "Returns the explicitly configured model, or nil when the user has not chosen one."
   @spec configured_model() :: String.t() | nil
-  def configured_model, do: configured_model_value(get(:agent_model, nil))
+  def configured_model do
+    case get(:agent_model, nil) do
+      model when is_binary(model) and model != "" -> model
+      model when model != nil -> to_string(model)
+      _other -> nil
+    end
+  end
 
   @doc "Returns the explicitly configured model from a specific options server, or nil when unset."
   @spec configured_model(Minga.Config.Options.server()) :: String.t() | nil
-  def configured_model(options_server),
-    do: configured_model_value(get(options_server, :agent_model, nil))
-
-  @spec configured_model_value(term()) :: String.t() | nil
-  defp configured_model_value(nil), do: nil
-  defp configured_model_value(model) when is_binary(model), do: model
-  defp configured_model_value(model), do: to_string(model)
+  def configured_model(options_server) do
+    case get(options_server, :agent_model, nil) do
+      model when is_binary(model) and model != "" -> model
+      model when model != nil -> to_string(model)
+      _other -> nil
+    end
+  end
 
   @doc "Returns the remembered thinking level from a specific options server."
   @spec configured_thinking_level(Minga.Config.Options.server()) :: String.t() | nil

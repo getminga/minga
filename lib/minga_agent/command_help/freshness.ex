@@ -8,7 +8,7 @@ defmodule MingaAgent.CommandHelp.Freshness do
 
   @enforce_keys [
     :pane_revision,
-    :read_config_generation,
+    :loader,
     :config,
     :keymap,
     :routing,
@@ -23,7 +23,7 @@ defmodule MingaAgent.CommandHelp.Freshness do
 
   @type t :: %__MODULE__{
           pane_revision: non_neg_integer(),
-          read_config_generation: (-> Loader.command_generation()),
+          loader: GenServer.server(),
           config: reference(),
           keymap: GenServer.server(),
           routing: Active.routing_revision(),
@@ -37,13 +37,13 @@ defmodule MingaAgent.CommandHelp.Freshness do
   @doc "Checks that each observed owner still has the same facts."
   @spec current?(t(), non_neg_integer()) :: boolean()
   def current?(%__MODULE__{pane_revision: revision} = witness, revision) do
-    witness.read_config_generation.() == {witness.config, :verified} and
+    Loader.command_generation(witness.loader) == {witness.config, :verified} and
       Active.routing_revision(witness.keymap) == {:ok, witness.routing} and
       current_filetype?(witness.filetype) and Registry.available?(witness.registry) and
       Registry.visible_registrations(witness.registry, witness.subject, witness.selection) ==
         witness.registrations and current_filetype?(witness.filetype) and
       Active.routing_revision(witness.keymap) == {:ok, witness.routing} and
-      witness.read_config_generation.() == {witness.config, :verified}
+      Loader.command_generation(witness.loader) == {witness.config, :verified}
   rescue
     ArgumentError -> false
   catch
