@@ -1,105 +1,44 @@
 defmodule Minga.Tool.Installer.Stub do
   @moduledoc """
-  Stub installer for tests. Configurable per-test via ETS.
+  Test installer with optional test-owned scripts and call history.
 
-  ## Usage in tests
-
-      setup do
-        Minga.Tool.Installer.Stub.reset()
-        :ok
-      end
-
-      test "install succeeds" do
-        Stub.set_install_result({:ok, "1.0.0"})
-        # ... test code that triggers install ...
-      end
-
-      test "install fails" do
-        Stub.set_install_result({:error, "simulated failure"})
-        # ... test code that triggers install ...
-      end
-
-  ## Latest-version gating
-
-  `gate_latest_versions/1` activates a gate: every `latest_version/1` call
-  blocks and sends `{:latest_version_blocked, ref, worker_pid}` to the
-  test process. Release individual workers with `release_latest_version/2`.
-
-  ## Per-recipe scripts
-
-  `script_latest_version/2` sets the `latest_version/1` behavior for one recipe name and takes precedence over the global settings. Tests that use unique recipe names can script their lookups without affecting other tests, so they can run with `async: true`.
+  Create a handle with `new/0` and start the Manager with `installer: {Stub, table}`.
+  A `nil` context uses the fixed default results with no gating or history.
   """
 
   @behaviour Minga.Tool.Installer
 
   alias Minga.Tool.Recipe
 
-  @table __MODULE__
+  @typedoc "Unnamed ETS handle owned by the test process."
+  @type table :: :ets.tid()
 
-  # ── Setup ───────────────────────────────────────────────────────────────────
+  @typedoc """
+  Scripted `latest_version/2` behavior for one recipe.
 
-  @doc """
-  Creates the ETS table if it doesn't exist. Call once from test_helper.exs
-  so the table is owned by the long-lived test coordinator process and
-  survives across individual test processes.
+  `{:gate, test_pid}` blocks the lookup, sends `{:latest_version_blocked, name, worker_pid}`
+  to `test_pid`, and returns the result passed to `release_scripted/2`.
   """
-  @spec ensure_table() :: :ok
-  def ensure_table do
-    if :ets.whereis(@table) == :undefined do
-      :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
-    end
+  @type latest_version_script :: {:ok, String.t()} | {:error, term()} | :crash | {:gate, pid()}
 
+  @doc "Creates an unnamed table that is discarded when the calling test process exits."
+  @spec new() :: table()
+  def new do
+    :ets.new(__MODULE__, [:public, :ordered_set])
+  end
+
+  @doc "Sets the result that `install/4` will return."
+  @spec set_install_result(table(), {:ok, String.t()} | {:error, term()}) :: :ok
+  def set_install_result(table, result) do
+    :ets.insert(table, {:install_result, result})
     :ok
   end
 
-  @doc "Resets the stub to default (successful) behavior. Table must already exist."
-  @spec reset() :: :ok
-  def reset do
-    :ets.insert(@table, {:install_result, {:ok, "1.0.0-stub"}})
-    :ets.insert(@table, {:uninstall_result, :ok})
-    :ets.insert(@table, {:installed_version, {:ok, "1.0.0-stub"}})
-    :ets.insert(@table, {:latest_version, {:ok, "2.0.0-stub"}})
-    :ets.insert(@table, {:install_gate, nil})
-    :ets.insert(@table, {:latest_version_gate, nil})
-    :ets.insert(@table, {:latest_version_crash, false})
-    :ets.insert(@table, {:installs, []})
-    :ets.insert(@table, {:uninstalls, []})
-    :ok
-  end
-
-  @doc "Sets the result that `install/3` will return."
-  @spec set_install_result({:ok, String.t()} | {:error, term()}) :: :ok
-  def set_install_result(result) do
-    :ets.insert(@table, {:install_result, result})
-    :ok
-  end
-
-  @doc "Sets the result that `uninstall/2` will return."
-  @spec set_uninstall_result(:ok | {:error, term()}) :: :ok
-  def set_uninstall_result(result) do
-    :ets.insert(@table, {:uninstall_result, result})
-    :ok
-  end
-
-  @doc "Sets the result that `installed_version/2` will return."
-  @spec set_installed_version({:ok, String.t()} | nil) :: :ok
-  def set_installed_version(result) do
-    :ets.insert(@table, {:installed_version, result})
-    :ok
-  end
-
-  @doc "Sets the result that `latest_version/1` will return."
-  @spec set_latest_version({:ok, String.t()} | {:error, term()}) :: :ok
-  def set_latest_version(result) do
-    :ets.insert(@table, {:latest_version, result})
-    :ok
-  end
-
-  @doc "Blocks the next install until the test releases it."
-  @spec block_next_install(pid()) :: reference()
-  def block_next_install(test_pid \\ self()) when is_pid(test_pid) do
+  @doc "Blocks the next install until the calling test releases it."
+  @spec block_next_install(table()) :: reference()
+  def block_next_install(table) do
     ref = make_ref()
-    :ets.insert(@table, {:install_gate, {test_pid, ref}})
+    :ets.insert(table, {:install_gate, self(), ref})
     ref
   end
 
@@ -110,50 +49,10 @@ defmodule Minga.Tool.Installer.Stub do
     :ok
   end
 
-  @doc """
-  Activates a gate on `latest_version/1`. Every subsequent call blocks
-  and sends `{:latest_version_blocked, ref, worker_pid}` to `test_pid`.
-  Release individual workers with `release_latest_version/2`.
-  """
-  @spec gate_latest_versions(pid()) :: reference()
-  def gate_latest_versions(test_pid \\ self()) when is_pid(test_pid) do
-    ref = make_ref()
-    :ets.insert(@table, {:latest_version_gate, {:active, test_pid, ref}})
-    ref
-  end
-
-  @doc "Deactivates the latest-version gate. Already-blocked workers stay blocked."
-  @spec ungate_latest_versions() :: :ok
-  def ungate_latest_versions do
-    :ets.insert(@table, {:latest_version_gate, nil})
-    :ok
-  end
-
-  @doc "Releases a single blocked `latest_version` worker."
-  @spec release_latest_version(pid(), reference()) :: :ok
-  def release_latest_version(worker_pid, ref) when is_pid(worker_pid) and is_reference(ref) do
-    send(worker_pid, {:latest_version_release, ref})
-    :ok
-  end
-
-  @typedoc """
-  Scripted `latest_version/1` behavior for one recipe.
-
-  `{:gate, test_pid}` blocks the lookup, sends `{:latest_version_blocked, name, worker_pid}` to `test_pid`, and returns the result passed to `release_scripted/2`.
-  """
-  @type latest_version_script :: {:ok, String.t()} | {:error, term()} | :crash | {:gate, pid()}
-
-  @doc "Scripts `latest_version/1` for one recipe name."
-  @spec script_latest_version(atom(), latest_version_script()) :: :ok
-  def script_latest_version(name, script) when is_atom(name) do
-    :ets.insert(@table, {{:latest_version_script, name}, script})
-    :ok
-  end
-
-  @doc "Removes the script for one recipe name."
-  @spec clear_latest_version_script(atom()) :: :ok
-  def clear_latest_version_script(name) when is_atom(name) do
-    :ets.delete(@table, {:latest_version_script, name})
+  @doc "Scripts `latest_version/2` for one recipe name."
+  @spec script_latest_version(table(), atom(), latest_version_script()) :: :ok
+  def script_latest_version(table, name, script) when is_atom(name) do
+    :ets.insert(table, {{:latest_version_script, name}, script})
     :ok
   end
 
@@ -164,76 +63,46 @@ defmodule Minga.Tool.Installer.Stub do
     :ok
   end
 
-  @doc "When true, `latest_version/1` raises instead of returning a result."
-  @spec set_latest_version_crash(boolean()) :: :ok
-  def set_latest_version_crash(crash?) when is_boolean(crash?) do
-    :ets.insert(@table, {:latest_version_crash, crash?})
-    :ok
-  end
+  @doc "Returns tool names for install attempts, in attempt order."
+  @spec installs(table()) :: [atom()]
+  def installs(table), do: history(table, :install)
 
-  @doc "Returns the list of tools that were installed (name atoms)."
-  @spec installs() :: [atom()]
-  def installs do
-    case :ets.lookup(@table, :installs) do
-      [{:installs, list}] -> list
-      [] -> []
-    end
-  end
-
-  @doc "Returns the list of tools that were uninstalled (name atoms)."
-  @spec uninstalls() :: [atom()]
-  def uninstalls do
-    case :ets.lookup(@table, :uninstalls) do
-      [{:uninstalls, list}] -> list
-      [] -> []
-    end
-  end
-
-  # ── Behaviour callbacks ────────────────────────────────────────────────────
+  @doc "Returns tool names for uninstall attempts, in attempt order."
+  @spec uninstalls(table()) :: [atom()]
+  def uninstalls(table), do: history(table, :uninstall)
 
   @impl true
-  @spec install(Recipe.t(), String.t(), Minga.Tool.Installer.progress_callback()) ::
+  @spec install(Recipe.t(), String.t(), Minga.Tool.Installer.progress_callback(), table() | nil) ::
           {:ok, String.t()} | {:error, term()}
-  def install(%Recipe{name: name} = _recipe, dest_dir, progress) do
-    # Record the install attempt
-    current = installs()
-    :ets.insert(@table, {:installs, current ++ [name]})
+  def install(%Recipe{name: name}, dest_dir, progress, table) do
+    record_attempt(table, :install, name)
 
-    # Create the directory structure so Manager can create symlinks
-    bin_dir = Path.join(dest_dir, "bin")
-    File.mkdir_p!(bin_dir)
+    # Create the directory structure so Manager can create symlinks.
+    File.mkdir_p!(Path.join(dest_dir, "bin"))
 
     progress.(:installing, "Stub installing #{name}...")
 
-    maybe_gate_install(name)
-
-    progress.(:verifying, "Stub verifying #{name}...")
-
-    get_value(:install_result, {:ok, "1.0.0-stub"})
-  end
-
-  @impl true
-  @spec uninstall(Recipe.t(), String.t()) :: :ok | {:error, term()}
-  def uninstall(%Recipe{name: name} = _recipe, _dest_dir) do
-    current = uninstalls()
-    :ets.insert(@table, {:uninstalls, current ++ [name]})
-
-    get_value(:uninstall_result, :ok)
-  end
-
-  @impl true
-  @spec installed_version(Recipe.t(), String.t()) :: {:ok, String.t()} | nil
-  def installed_version(_recipe, _dest_dir) do
-    get_value(:installed_version, {:ok, "1.0.0-stub"})
-  end
-
-  @impl true
-  @spec latest_version(Recipe.t()) :: {:ok, String.t()} | {:error, term()}
-  def latest_version(%Recipe{name: name}) do
-    case get_value({:latest_version_script, name}, nil) do
-      nil -> unscripted_latest_version()
-      script -> run_latest_version_script(name, script)
+    with :ok <- maybe_gate_install(table, name) do
+      progress.(:verifying, "Stub verifying #{name}...")
+      get_value(table, :install_result, {:ok, "1.0.0-stub"})
     end
+  end
+
+  @impl true
+  @spec uninstall(Recipe.t(), String.t(), table() | nil) :: :ok
+  def uninstall(%Recipe{name: name}, _dest_dir, table) do
+    record_attempt(table, :uninstall, name)
+  end
+
+  @impl true
+  @spec installed_version(Recipe.t(), String.t(), table() | nil) :: {:ok, String.t()}
+  def installed_version(_recipe, _dest_dir, _table), do: {:ok, "1.0.0-stub"}
+
+  @impl true
+  @spec latest_version(Recipe.t(), table() | nil) :: {:ok, String.t()} | {:error, term()}
+  def latest_version(%Recipe{name: name}, table) do
+    script = get_value(table, {:latest_version_script, name}, {:ok, "2.0.0-stub"})
+    run_latest_version_script(name, script)
   end
 
   @spec run_latest_version_script(atom(), latest_version_script()) ::
@@ -250,23 +119,12 @@ defmodule Minga.Tool.Installer.Stub do
 
   defp run_latest_version_script(_name, result), do: result
 
-  @spec unscripted_latest_version() :: {:ok, String.t()} | {:error, term()}
-  defp unscripted_latest_version do
-    if get_value(:latest_version_crash, false) do
-      raise "simulated crash in latest_version"
-    end
+  @spec maybe_gate_install(table() | nil, atom()) :: :ok | {:error, :installer_fixture_owner_down}
+  defp maybe_gate_install(nil, _name), do: :ok
 
-    maybe_gate_latest_version()
-    get_value(:latest_version, {:ok, "2.0.0-stub"})
-  end
-
-  # ── Private ─────────────────────────────────────────────────────────────────
-
-  @spec maybe_gate_install(atom()) :: :ok
-  defp maybe_gate_install(name) do
-    case get_value(:install_gate, nil) do
-      {test_pid, ref} when is_pid(test_pid) and is_reference(ref) ->
-        :ets.insert(@table, {:install_gate, nil})
+  defp maybe_gate_install(table, name) do
+    case :ets.take(table, :install_gate) do
+      [{:install_gate, test_pid, ref}] ->
         monitor_ref = Process.monitor(test_pid)
         send(test_pid, {:install_blocked, ref, self(), name})
 
@@ -276,40 +134,29 @@ defmodule Minga.Tool.Installer.Stub do
             :ok
 
           {:DOWN, ^monitor_ref, :process, ^test_pid, _reason} ->
-            :ok
+            {:error, :installer_fixture_owner_down}
         end
 
-      _ ->
+      [] ->
         :ok
     end
   end
 
-  @spec maybe_gate_latest_version() :: :ok
-  defp maybe_gate_latest_version do
-    case get_value(:latest_version_gate, nil) do
-      {:active, test_pid, ref} when is_pid(test_pid) and is_reference(ref) ->
-        monitor_ref = Process.monitor(test_pid)
-        send(test_pid, {:latest_version_blocked, ref, self()})
+  @spec record_attempt(table() | nil, :install | :uninstall, atom()) :: :ok
+  defp record_attempt(nil, _operation, _name), do: :ok
 
-        receive do
-          {:latest_version_release, ^ref} ->
-            Process.demonitor(monitor_ref, [:flush])
-            :ok
-
-          {:DOWN, ^monitor_ref, :process, ^test_pid, _reason} ->
-            :ok
-        end
-
-      _ ->
-        :ok
-    end
+  defp record_attempt(table, operation, name) do
+    seq = System.unique_integer([:monotonic])
+    :ets.insert(table, {{operation, seq}, name})
+    :ok
   end
 
-  @spec get_value(term(), term()) :: term()
-  defp get_value(key, default) do
-    case :ets.lookup(@table, key) do
-      [{^key, value}] -> value
-      [] -> default
-    end
+  @spec history(table(), :install | :uninstall) :: [atom()]
+  defp history(table, operation) do
+    :ets.select(table, [{{{operation, :_}, :"$1"}, [], [:"$1"]}])
   end
+
+  @spec get_value(table() | nil, term(), term()) :: term()
+  defp get_value(nil, _key, default), do: default
+  defp get_value(table, key, default), do: :ets.lookup_element(table, key, 2, default)
 end

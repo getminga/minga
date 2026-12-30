@@ -15,9 +15,9 @@ defmodule Minga.Tool.Installer.Npm do
   alias Minga.Tool.Recipe
 
   @impl true
-  @spec install(Recipe.t(), String.t(), Minga.Tool.Installer.progress_callback()) ::
+  @spec install(Recipe.t(), String.t(), Installer.progress_callback(), term()) ::
           {:ok, String.t()} | {:error, term()}
-  def install(%Recipe{package: package} = _recipe, dest_dir, progress) do
+  def install(%Recipe{package: package} = _recipe, dest_dir, progress, _context) do
     progress.(:installing, "Installing #{package} via npm...")
     File.mkdir_p!(dest_dir)
 
@@ -39,8 +39,8 @@ defmodule Minga.Tool.Installer.Npm do
   end
 
   @impl true
-  @spec uninstall(Recipe.t(), String.t()) :: :ok | {:error, term()}
-  def uninstall(_recipe, dest_dir) do
+  @spec uninstall(Recipe.t(), String.t(), term()) :: :ok | {:error, term()}
+  def uninstall(_recipe, dest_dir, _context) do
     case File.rm_rf(dest_dir) do
       {:ok, _} -> :ok
       {:error, reason, _} -> {:error, reason}
@@ -48,14 +48,14 @@ defmodule Minga.Tool.Installer.Npm do
   end
 
   @impl true
-  @spec installed_version(Recipe.t(), String.t()) :: {:ok, String.t()} | nil
-  def installed_version(%Recipe{package: package}, dest_dir) do
+  @spec installed_version(Recipe.t(), String.t(), term()) :: {:ok, String.t()} | nil
+  def installed_version(%Recipe{package: package}, dest_dir, _context) do
     detect_version(dest_dir, package)
   end
 
   @impl true
-  @spec latest_version(Recipe.t()) :: {:ok, String.t()} | {:error, term()}
-  def latest_version(%Recipe{package: package}) do
+  @spec latest_version(Recipe.t(), term()) :: {:ok, String.t()} | {:error, term()}
+  def latest_version(%Recipe{package: package}, _context) do
     timeout_ms = Integer.to_string(Installer.latest_version_timeout_seconds() * 1_000)
     args = ["view", package, "version", "--fetch-timeout=#{timeout_ms}", "--fetch-retries=0"]
 

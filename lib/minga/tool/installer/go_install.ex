@@ -14,9 +14,9 @@ defmodule Minga.Tool.Installer.GoInstall do
   alias Minga.Tool.Recipe
 
   @impl true
-  @spec install(Recipe.t(), String.t(), Minga.Tool.Installer.progress_callback()) ::
+  @spec install(Recipe.t(), String.t(), Installer.progress_callback(), term()) ::
           {:ok, String.t()} | {:error, term()}
-  def install(%Recipe{package: package} = _recipe, dest_dir, progress) do
+  def install(%Recipe{package: package} = _recipe, dest_dir, progress, _context) do
     progress.(:installing, "Installing #{package} via go install...")
     bin_dir = Path.join(dest_dir, "bin")
     File.mkdir_p!(bin_dir)
@@ -35,8 +35,8 @@ defmodule Minga.Tool.Installer.GoInstall do
   end
 
   @impl true
-  @spec uninstall(Recipe.t(), String.t()) :: :ok | {:error, term()}
-  def uninstall(_recipe, dest_dir) do
+  @spec uninstall(Recipe.t(), String.t(), term()) :: :ok | {:error, term()}
+  def uninstall(_recipe, dest_dir, _context) do
     case File.rm_rf(dest_dir) do
       {:ok, _} -> :ok
       {:error, reason, _} -> {:error, reason}
@@ -44,15 +44,15 @@ defmodule Minga.Tool.Installer.GoInstall do
   end
 
   @impl true
-  @spec installed_version(Recipe.t(), String.t()) :: {:ok, String.t()} | nil
-  def installed_version(%Recipe{provides: [cmd | _]}, dest_dir) do
+  @spec installed_version(Recipe.t(), String.t(), term()) :: {:ok, String.t()} | nil
+  def installed_version(%Recipe{provides: [cmd | _]}, dest_dir, _context) do
     bin_path = Path.join([dest_dir, "bin", cmd])
     extract_binary_version(bin_path, ["version"])
   end
 
   @impl true
-  @spec latest_version(Recipe.t()) :: {:ok, String.t()} | {:error, term()}
-  def latest_version(%Recipe{package: package}) do
+  @spec latest_version(Recipe.t(), term()) :: {:ok, String.t()} | {:error, term()}
+  def latest_version(%Recipe{package: package}, _context) do
     # Go proxy API for version info
     pkg = String.downcase(package)
     url = "https://proxy.golang.org/#{pkg}/@latest"

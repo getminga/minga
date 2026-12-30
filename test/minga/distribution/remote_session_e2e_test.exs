@@ -112,10 +112,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       [{"XDG_CONFIG_HOME", config_home}, {"XDG_DATA_HOME", Path.join(config_home, "data")}]
     ])
 
-    # The peer never ran test_helper.exs, so seed the ETS stub tables the boot
-    # path touches and silence noisy background work.
+    # The peer never ran test_helper.exs, so initialize the Git stub its boot path uses.
     :erpc.call(peer.node, Minga.Git.Stub, :ensure_table, [])
-    :erpc.call(peer.node, Minga.Tool.Installer.Stub, :ensure_table, [])
 
     # Boot the full app under the application master (durable, unlike a
     # Supervisor.start_link owned by the ephemeral erpc caller). In the test

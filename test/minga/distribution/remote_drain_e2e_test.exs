@@ -61,7 +61,6 @@ defmodule Minga.Distribution.RemoteDrainE2ETest do
     ])
 
     :erpc.call(peer.node, Minga.Git.Stub, :ensure_table, [])
-    :erpc.call(peer.node, Minga.Tool.Installer.Stub, :ensure_table, [])
     {:ok, _started} = :erpc.call(peer.node, Application, :ensure_all_started, [:minga])
 
     # Verify RemoteAPI.remote_api_version/0 and RemoteAPI.status/0 on the headless peer.
