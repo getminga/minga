@@ -75,7 +75,8 @@ defmodule Minga.Test.ProtocolGolden do
       [Surfaces.snapshot_drawer_focus_owner_wire_fixture()] ++
       queue_fixtures() ++
       surface_layout_fixtures() ++
-      theme_fixtures()
+      theme_fixtures() ++
+      working_folder_fixtures()
   end
 
   @doc """
@@ -1005,6 +1006,70 @@ defmodule Minga.Test.ProtocolGolden do
         expected: boundary
       }
     ]
+  end
+
+  # ── Fixtures: gui_agent_chat working_folder (GuiAgentChatWorkingFolder) ────
+
+  @spec working_folder_fixtures() :: [fixture()]
+  defp working_folder_fixtures do
+    scratch = %{
+      kind: :scratch,
+      label: "Scratch",
+      path: "/Users/example/.local/share/minga/scratch/chat-42",
+      detail: "Isolated scratch folder for this chat.",
+      can_move: 1,
+      remote_host: "",
+      remote_status: :local
+    }
+
+    remote_project = %{
+      kind: :project,
+      label: "Project · minga",
+      path: "/srv/minga",
+      detail: "",
+      can_move: 0,
+      remote_host: "devbox",
+      remote_status: :reconnecting
+    }
+
+    [
+      %{
+        name: "gui_agent_chat_working_folder.scratch",
+        decoder: "GuiAgentChatWorkingFolder",
+        payload: working_folder_payload(scratch),
+        expected: %{
+          kind: Encode.encode_agent_working_folder_kind(scratch.kind),
+          label: scratch.label,
+          path: scratch.path,
+          detail: scratch.detail,
+          can_move: scratch.can_move,
+          remote_host: scratch.remote_host,
+          remote_status: Encode.encode_agent_remote_connection_status(scratch.remote_status)
+        }
+      },
+      %{
+        name: "gui_agent_chat_working_folder.remote_project",
+        decoder: "GuiAgentChatWorkingFolder",
+        payload: working_folder_payload(remote_project),
+        expected: %{
+          kind: Encode.encode_agent_working_folder_kind(remote_project.kind),
+          label: remote_project.label,
+          path: remote_project.path,
+          detail: remote_project.detail,
+          can_move: remote_project.can_move,
+          remote_host: remote_project.remote_host,
+          remote_status:
+            Encode.encode_agent_remote_connection_status(remote_project.remote_status)
+        }
+      }
+    ]
+  end
+
+  @spec working_folder_payload(map()) :: binary()
+  defp working_folder_payload(model) do
+    model
+    |> Encode.encode_gui_agent_chat_working_folder()
+    |> IO.iodata_to_binary()
   end
 
   # gui_theme is a header-only command_fields unit (only color_count is modeled

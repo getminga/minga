@@ -507,6 +507,22 @@ defmodule Minga.Protocol.Encode do
   def encode_gui_picker_label_style(:monospaced), do: 1
   def encode_gui_picker_label_style(_), do: 0
 
+  @spec encode_agent_working_folder_kind(atom()) :: non_neg_integer()
+  def encode_agent_working_folder_kind(:unavailable), do: 0
+  def encode_agent_working_folder_kind(:scratch), do: 1
+  def encode_agent_working_folder_kind(:project), do: 2
+  def encode_agent_working_folder_kind(:folder), do: 3
+  def encode_agent_working_folder_kind(_), do: 0
+
+  @spec encode_agent_remote_connection_status(atom()) :: non_neg_integer()
+  def encode_agent_remote_connection_status(:local), do: 0
+  def encode_agent_remote_connection_status(:connected), do: 1
+  def encode_agent_remote_connection_status(:reconnecting), do: 2
+  def encode_agent_remote_connection_status(:disconnected), do: 3
+  def encode_agent_remote_connection_status(:ended), do: 4
+  def encode_agent_remote_connection_status(:unavailable), do: 5
+  def encode_agent_remote_connection_status(_), do: 0
+
   @spec encode_thinking_option(map()) :: iodata()
   def encode_thinking_option(model), do: encode_thinking_option(model, :thinking_option, [])
 
@@ -3033,6 +3049,22 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:rail_toggle_gen | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :rail_toggle_gen)),
       (fn value -> validate_uint!(command, [:scroll_cmd | path], value, 255); <<value::8>> end).(Map.fetch!(model, :scroll_cmd)),
       (fn value -> validate_uint!(command, [:scroll_gen | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :scroll_gen)),
+    ]
+  end
+
+  @spec encode_gui_agent_chat_working_folder(map()) :: iodata()
+  def encode_gui_agent_chat_working_folder(model), do: encode_gui_agent_chat_working_folder(model, :gui_agent_chat, [:working_folder])
+
+  @spec encode_gui_agent_chat_working_folder(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_working_folder(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(encode_agent_working_folder_kind(Map.fetch!(model, :kind))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:path | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :path)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:detail | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :detail)),
+      (fn value -> validate_uint!(command, [:can_move | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_move)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:remote_host | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :remote_host)),
+      (fn value -> validate_uint!(command, [:remote_status | path], value, 255); <<value::8>> end).(encode_agent_remote_connection_status(Map.fetch!(model, :remote_status))),
     ]
   end
 

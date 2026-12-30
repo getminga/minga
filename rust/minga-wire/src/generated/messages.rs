@@ -1578,6 +1578,18 @@ pub struct GuiAgentChatTranscriptFocus {
     pub scroll_gen: u32,
 }
 
+/// Section 28 (`working_folder`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatWorkingFolder {
+    pub kind: AgentWorkingFolderKind,
+    pub label: Vec<u8>,
+    pub path: Vec<u8>,
+    pub detail: Vec<u8>,
+    pub can_move: u8,
+    pub remote_host: Vec<u8>,
+    pub remote_status: AgentRemoteConnectionStatus,
+}
+
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {

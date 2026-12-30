@@ -194,7 +194,8 @@ version = "2.0.0"
 # protocol_version 149 (#6507) reserves exact Remote Hosts withdrawal receipts on plain
 # surface_action (0x89) for snapshot drawer 8. No wire layout changes; #6446 owns activation.
 # protocol_version 150 (#6513) adds markdown block kind 0x08 (table) on gui_agent_transcript (0x86) and gui_subagent_peek_transcript (0xB0) with column_count(u8, 1..=64), alignments(column_count * u8, 0..=3), header_cells(column_count * table_cell), row_count(u16, 0 allowed for header-only GFM tables), and rectangular rows(row_count * [column_count * table_cell]), capping total cells at 1024 (column_count * (1 + row_count) <= 1024) where table_cell is run_count(u16) + styled_runs.
-protocol_version = 150
+# protocol_version 151 (#6524) reserves optional gui_agent_chat (0x78) section 0x1C (working_folder) with enums agent_working_folder_kind and agent_remote_connection_status so chats can display their working folder and remote connection attribution.
+protocol_version = 151
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -4764,6 +4765,47 @@ fields = [
   { name = "rail_toggle_gen", type = "u32" },
   { name = "scroll_cmd", type = "u8" },
   { name = "scroll_gen", type = "u32" },
+]
+
+# Working folder classification for a conversation's gui_agent_chat header badge (protocol_version 151, #6524).
+[[enums]]
+name = "agent_working_folder_kind"
+repr = "u8"
+default = "unavailable"
+values = [
+  { name = "unavailable", value = 0 },
+  { name = "scratch", value = 1 },
+  { name = "project", value = 2 },
+  { name = "folder", value = 3 },
+]
+
+# Remote connection status attributed to a conversation's working folder badge (protocol_version 151, #6524).
+[[enums]]
+name = "agent_remote_connection_status"
+repr = "u8"
+default = "local"
+values = [
+  { name = "local", value = 0 },
+  { name = "connected", value = 1 },
+  { name = "reconnecting", value = 2 },
+  { name = "disconnected", value = 3 },
+  { name = "ended", value = 4 },
+  { name = "unavailable", value = 5 },
+]
+
+# Optional working folder badge and remote host attribution for a conversation. Omitting section 0x1C clears the badge and remote attribution.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1C
+name = "working_folder"
+fields = [
+  { name = "kind", type = "enum", enum = "agent_working_folder_kind" },
+  { name = "label", type = "string16" },
+  { name = "path", type = "string16" },
+  { name = "detail", type = "string16" },
+  { name = "can_move", type = "u8" },
+  { name = "remote_host", type = "string16" },
+  { name = "remote_status", type = "enum", enum = "agent_remote_connection_status" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

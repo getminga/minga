@@ -1592,6 +1592,18 @@ pub fn golden_gui_agent_chat_transcript_focus(value: &GuiAgentChatTranscriptFocu
     ])
 }
 
+pub fn golden_gui_agent_chat_working_folder(value: &GuiAgentChatWorkingFolder) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Path", GoldenValue::Bytes(value.path.clone())),
+        ("Detail", GoldenValue::Bytes(value.detail.clone())),
+        ("CanMove", GoldenValue::Int(u64::from(value.can_move))),
+        ("RemoteHost", GoldenValue::Bytes(value.remote_host.clone())),
+        ("RemoteStatus", GoldenValue::Int(u64::from(value.remote_status.to_wire()))),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -2043,6 +2055,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatStopKeyHint" => decode_gui_agent_chat_stop_key_hint(&mut cursor).map(|v| golden_gui_agent_chat_stop_key_hint(&v)),
         "GuiAgentChatThinkingOptions" => decode_gui_agent_chat_thinking_options(&mut cursor).map(|v| golden_gui_agent_chat_thinking_options(&v)),
         "GuiAgentChatTranscriptFocus" => decode_gui_agent_chat_transcript_focus(&mut cursor).map(|v| golden_gui_agent_chat_transcript_focus(&v)),
+        "GuiAgentChatWorkingFolder" => decode_gui_agent_chat_working_folder(&mut cursor).map(|v| golden_gui_agent_chat_working_folder(&v)),
         "GuiAgentQueueFields" => decode_gui_agent_queue(&mut cursor).map(|v| golden_gui_agent_queue(&v)),
         "GuiAgentTranscriptDetailsFields" => decode_gui_agent_transcript_details(&mut cursor).map(|v| golden_gui_agent_transcript_details(&v)),
         "GuiCompletionFields" => decode_gui_completion(&mut cursor).map(|v| golden_gui_completion(&v)),
@@ -2392,6 +2405,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_transcript_focus(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatWorkingFolder" => Some(match decode_gui_agent_chat_working_folder(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_working_folder(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_working_folder(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
