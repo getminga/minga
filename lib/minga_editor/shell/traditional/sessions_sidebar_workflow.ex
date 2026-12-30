@@ -43,6 +43,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     ActMenu,
     ActMenuWorkflow,
     NoticeWorkflow,
+    SidebarWorkflow,
     TaskReviewWorkflow,
     TasksDrawerWorkflow
   }
@@ -414,7 +415,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec do_open(EditorState.t(), keyword()) :: EditorState.t()
   defp do_open(%EditorState{} = editor, opts) do
-    editor = leave_text_entry(editor)
+    editor = editor |> leave_text_entry() |> SidebarWorkflow.apply_selection(@slot)
     current = state(editor)
     bucket = offer_minute_bucket(editor, opts)
     now = Keyword.get_lazy(opts, :now, fn -> bucket * 60_000 end)
@@ -701,6 +702,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       end
 
     editor
+    |> release_selection()
     |> update(&SessionsSidebar.close/1)
     |> sync_registry_only()
     |> Layout.invalidate()
@@ -721,10 +723,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     if focused?(editor) do
       editor
       |> update(&SessionsSidebar.release_focus/1)
+      |> release_selection()
       |> sync_registry(opts)
     else
       editor
     end
+  end
+
+  @spec release_selection(EditorState.t()) :: EditorState.t()
+  defp release_selection(editor) do
+    if SidebarWorkflow.active_id(editor) == @slot,
+      do: SidebarWorkflow.apply_selection(editor, nil),
+      else: editor
   end
 
   @doc "Dispatches a keymap command inside `:sessions_sidebar`."
@@ -900,17 +910,25 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           if action == "toggle" and target.item_id != nil, do: "toggle_expand", else: action
 
         Dispatch.run(editor, @slot, advised, context, fn current ->
-          case Offers.sessions_action(current, event) do
-            {:ok, ^action, ^target, exact_context} ->
-              run_acknowledged(current, action, target, exact_context)
-
-            _stale ->
-              current
-          end
+          run_current_acknowledged(current, event, action, target)
         end)
 
       :error ->
         editor
+    end
+  end
+
+  @spec run_current_acknowledged(
+          EditorState.t(),
+          Offers.wire_action(),
+          String.t(),
+          Offers.stock_action()
+        ) ::
+          EditorState.t()
+  defp run_current_acknowledged(editor, event, action, target) do
+    case Offers.sessions_action(editor, event) do
+      {:ok, ^action, ^target, context} -> run_acknowledged(editor, action, target, context)
+      _stale -> editor
     end
   end
 

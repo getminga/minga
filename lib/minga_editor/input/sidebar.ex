@@ -67,7 +67,7 @@ defmodule MingaEditor.Input.Sidebar do
         ) :: MingaEditor.Input.Handler.result()
   def handle_mouse_at_node(
         state,
-        %Node{ref: sidebar_id, rect: {top, left, _width, _height}},
+        %Node{ref: sidebar_id, rect: {top, left, _width, _height}, target_version: revision},
         row,
         col,
         button,
@@ -90,19 +90,25 @@ defmodule MingaEditor.Input.Sidebar do
         do: Sidebar.pointer_focus(state, sidebar_id),
         else: state
 
-    {:handled,
-     Sidebar.dispatch_action(
-       Sidebar.table_for(state),
-       state,
-       sidebar_id,
-       "mouse",
-       context
-     )}
+    {:handled, dispatch_mouse(state, sidebar_id, revision, context)}
   end
 
   def handle_mouse_at_node(state, _node, _row, _col, _button, _mods, _event_type, _click_count) do
     {:passthrough, state}
   end
+
+  @spec dispatch_mouse(EditorState.t(), String.t(), reference() | nil, map()) :: EditorState.t()
+  defp dispatch_mouse(state, id, revision, context) when is_reference(revision) do
+    with %{id: ^id, revision: ^revision} <- Sidebar.active_in_editor(state),
+         %{value: %{revision: ^revision}} = slot <- state.extension_surfaces.sidebar_view.slot do
+      Sidebar.dispatch_bound_action(state, slot, "mouse", context)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_mouse(state, id, _revision, context),
+    do: Sidebar.dispatch_action(Sidebar.table_for(state), state, id, "mouse", context)
 
   @spec active_sidebar(EditorState.t()) :: Sidebar.entry() | nil
   defp active_sidebar(state) do

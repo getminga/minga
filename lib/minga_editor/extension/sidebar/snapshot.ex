@@ -123,7 +123,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
     end
   end
 
-  @doc false
+  @doc "Converts plain map or keyword attributes to a map, or reports the invalid field."
   @spec attributes(term(), atom()) :: {:ok, map()} | {:error, term()}
   def attributes(attrs, _field) when is_map(attrs) and not is_struct(attrs), do: {:ok, attrs}
 
@@ -133,21 +133,23 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
 
   def attributes(_attrs, field), do: {:error, {:invalid, field}}
 
-  @doc false
+  @doc "Validates present fields in order and reports the first invalid field."
   @spec fields(map(), [{atom(), (term() -> boolean())}]) :: :ok | {:error, term()}
   def fields(attrs, validators) do
     Enum.reduce_while(validators, :ok, fn {field, valid?}, :ok ->
-      case Map.fetch(attrs, field) do
-        {:ok, value} ->
-          if valid?.(value), do: {:cont, :ok}, else: {:halt, {:error, {:invalid, field}}}
-
-        :error ->
-          {:cont, :ok}
-      end
+      validate_field(Map.fetch(attrs, field), field, valid?)
     end)
   end
 
-  @doc false
+  @spec validate_field({:ok, term()} | :error, atom(), (term() -> boolean())) ::
+          {:cont, :ok} | {:halt, {:error, {:invalid, atom()}}}
+  defp validate_field(:error, _field, _valid?), do: {:cont, :ok}
+
+  defp validate_field({:ok, value}, field, valid?) do
+    if valid?.(value), do: {:cont, :ok}, else: {:halt, {:error, {:invalid, field}}}
+  end
+
+  @doc "Checks whether a nonempty title fits the sidebar title's wire limit."
   @spec title?(term()) :: boolean()
   def title?(value), do: value != "" and PublicationValidation.text?(value, @max_title)
 
@@ -167,7 +169,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
       same_rows?(a, b)
   end
 
-  @doc false
+  @doc "Compares normalized row content independently of selection and focus."
   @spec same_rows?(t(), t()) :: boolean()
   def same_rows?(%__MODULE__{} = a, %__MODULE__{} = b),
     do: Enum.map(a.rows, &structural_row/1) == Enum.map(b.rows, &structural_row/1)
@@ -191,14 +193,16 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
         else: []
 
     case matching do
-      [{_row, position}] ->
-        position
+      [{_row, position}] -> position
+      _absent_or_ambiguous -> flagged_position(rows, flag)
+    end
+  end
 
-      _absent_or_ambiguous ->
-        case Enum.filter(rows, fn {row, _position} -> Map.get(row, flag, false) end) do
-          [{_row, position}] -> position
-          _no_unique_selection -> 0
-        end
+  @spec flagged_position([{row(), pos_integer()}], atom()) :: non_neg_integer()
+  defp flagged_position(rows, flag) do
+    case Enum.filter(rows, fn {row, _position} -> Map.get(row, flag, false) end) do
+      [{_row, position}] -> position
+      _no_unique_selection -> 0
     end
   end
 

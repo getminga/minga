@@ -49,7 +49,7 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     end
   end
 
-  @doc false
+  @doc "Reports a sidebar action and applies the requested focus or visibility change."
   @spec report(MingaEditor.State.t(), String.t(), map(), pid()) :: MingaEditor.State.t()
   def report(state, action, context, observer) do
     send(observer, {:sidebar_action, action, context})
@@ -63,7 +63,7 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     state
   end
 
-  @doc false
+  @doc "Proposes a sidebar job that waits for the test to let it finish."
   @spec start_work(MingaEditor.State.t(), String.t(), map(), pid()) ::
           {:schedule, MingaEditor.State.t(), AsyncJob.t()}
   def start_work(state, "background", _context, observer) do
@@ -372,6 +372,15 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
       assert %{input_focused: false} = after_key.workspace.agent_ui.panel
       assert editor_mode(ctx) == :normal
       assert PromptBuffer.input_text(after_key.workspace.agent_ui) == "unsent words"
+
+      in_context(origin, fn -> assert :ok = Sidebar.set_visible(@source, @id, false) end)
+      released = wait_until(ctx, &(SidebarWorkflow.active_id(&1) == nil))
+      assert released.workspace.keymap_scope == :agent
+      assert %{surface: :agent} = FocusOwner.derive(released)
+
+      reopened = send_keys_sync(ctx, "i")
+      assert %{input_focused: true} = reopened.workspace.agent_ui.panel
+      assert PromptBuffer.input_text(reopened.workspace.agent_ui) == "unsent words"
     end
   end
 
@@ -530,9 +539,9 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     assert %{status: :error, footer_caption: "Refresh failed", rows: rows, controls: controls} =
              StructuredListBuilder.build_extension_sidebar(entry)
 
-    assert length(controls) == 255
-    assert length(rows) == 4096
-    assert List.last(rows).id == 4096
+    assert Enum.count_until(controls, 256) == 255
+    assert Enum.count_until(rows, 4097) == 4096
+    assert %{id: 4096} = Enum.at(rows, 4095)
   end
 
   test "enforces inclusive wire and snapshot limits before publication" do
@@ -579,19 +588,15 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
         assert {:error, {:invalid, _field}} = Sidebar.publish_snapshot(@source, @id, malformed)
       end
 
-      base = %{rows: List.duplicate(%{text: long}, 15) ++ [%{text: ""}]}
-      remaining = 1_048_576 - :erlang.external_size(base)
+      rows = List.duplicate(%{text: long}, 15)
+      remaining = 1_048_576 - :erlang.external_size(%{rows: [%{text: ""} | rows]})
 
-      boundary = %{
-        rows: List.replace_at(base.rows, -1, %{text: String.duplicate("x", remaining)})
-      }
+      boundary = %{rows: [%{text: String.duplicate("x", remaining)} | rows]}
 
       assert :erlang.external_size(boundary) == 1_048_576
       assert :ok = Sidebar.publish_snapshot(@source, @id, boundary)
 
-      above = %{
-        rows: List.replace_at(base.rows, -1, %{text: String.duplicate("x", remaining + 1)})
-      }
+      above = %{rows: [%{text: String.duplicate("x", remaining + 1)} | rows]}
 
       assert {:error, :publication_too_large} = Sidebar.publish_snapshot(@source, @id, above)
     end)

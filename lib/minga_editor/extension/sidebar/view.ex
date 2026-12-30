@@ -22,9 +22,8 @@ defmodule MingaEditor.Extension.Sidebar.View do
   @doc "Applies newly published focus requests and captures a single immutable sidebar view."
   @spec capture(State.t()) :: State.t()
   def capture(%State{extension_surfaces: %{sidebar_view: prior}} = state) do
-    with {:ok, host} <- Publication.host(Sidebar.table_for(state)) do
-      capture_host(state, prior, host, Publication.sidebar_head(host))
-    else
+    case Publication.host(Sidebar.table_for(state)) do
+      {:ok, host} -> capture_host(state, prior, host, Publication.sidebar_head(host))
       {:error, _unavailable} -> state
     end
   end
@@ -39,46 +38,15 @@ defmodule MingaEditor.Extension.Sidebar.View do
     requested = if new_request?, do: Sidebar.requested_slot(host, request)
     id = if requested, do: elem(requested.key, 3), else: active_id
 
-    selected =
-      cond do
-        requested ->
-          requested
-
-        id in [nil, "file_tree", "observatory", "sessions"] ->
-          nil
-
-        head == prior.head and prior.selected != nil and elem(prior.selected, 3) == id ->
-          prior.slot
-
-        true ->
-          Publication.sidebar(host, id)
-      end
+    selected = requested || selected_slot(prior, host, head, id)
 
     selected =
       if new_request? and request != nil and is_nil(requested),
         do: nil,
         else: admit_selection(selected, prior, id, new_request? and requested != nil)
 
-    slot =
-      cond do
-        selected ->
-          selected
-
-        fallback == nil ->
-          nil
-
-        head == prior.head and prior.slot != nil and elem(prior.slot.key, 3) == fallback ->
-          prior.slot
-
-        true ->
-          Publication.sidebar(host, fallback)
-      end
-
-    advice_slot =
-      if slot do
-        local_id = elem(slot.key, 3)
-        Publication.sidebar_replacement(host, :provider, local_id) || local_id
-      end
+    slot = selected || fallback_slot(prior, host, head, fallback)
+    advice_slot = advice_slot(host, slot)
 
     if Publication.sidebar_head(host) == head do
       install(state, prior, head, requested, id, selected, slot, advice_slot)
@@ -90,6 +58,33 @@ defmodule MingaEditor.Extension.Sidebar.View do
   end
 
   defp capture_host(state, _prior, _host, nil), do: state
+
+  @spec selected_slot(t(), Publication.t(), Publication.sidebar_head(), String.t() | nil) ::
+          Publication.slot() | nil
+  defp selected_slot(_prior, _host, _head, id)
+       when id in [nil, "file_tree", "observatory", "sessions"],
+       do: nil
+
+  defp selected_slot(%{head: head, selected: {_, _, _, id}, slot: slot}, _host, head, id),
+    do: slot
+
+  defp selected_slot(_prior, host, _head, id), do: Publication.sidebar(host, id)
+
+  @spec fallback_slot(t(), Publication.t(), Publication.sidebar_head(), String.t() | nil) ::
+          Publication.slot() | nil
+  defp fallback_slot(_prior, _host, _head, nil), do: nil
+
+  defp fallback_slot(%{head: head, slot: %{key: {_, _, _, id}} = slot}, _host, head, id),
+    do: slot
+
+  defp fallback_slot(_prior, host, _head, id), do: Publication.sidebar(host, id)
+
+  @spec advice_slot(Publication.t(), Publication.slot() | nil) :: String.t() | nil
+  defp advice_slot(_host, nil), do: nil
+
+  defp advice_slot(host, %{key: {_, _, _, id}}) do
+    Publication.sidebar_replacement(host, :provider, id) || id
+  end
 
   @spec admit_selection(Publication.slot() | nil, t(), String.t() | nil, boolean()) ::
           Publication.slot() | nil
@@ -133,20 +128,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
           String.t() | nil
         ) :: State.t()
   defp install(state, prior, head, requested, id, selected, slot, advice_slot) do
-    state =
-      cond do
-        requested && selected ->
-          state
-          |> SidebarWorkflow.apply_selection(id)
-          |> SessionsSidebarWorkflow.sidebar_focused(id)
-
-        id not in [nil, "file_tree", "observatory", "sessions"] and selected == nil ->
-          SidebarWorkflow.apply_selection(state, nil)
-
-        true ->
-          state
-      end
-
+    state = install_selection(state, requested, selected, id)
     entry = if slot, do: Entry.set_focused(slot.value, selected != nil)
 
     view = %__MODULE__{
@@ -174,6 +156,28 @@ defmodule MingaEditor.Extension.Sidebar.View do
       State.install_sidebar_view(state, %{view | offer: offer, offered: offered})
     else
       state
+    end
+  end
+
+  @spec install_selection(
+          State.t(),
+          Publication.slot() | nil,
+          Publication.slot() | nil,
+          String.t() | nil
+        ) ::
+          State.t()
+  defp install_selection(state, requested, selected, id) do
+    cond do
+      requested && selected ->
+        state
+        |> SidebarWorkflow.apply_selection(id)
+        |> SessionsSidebarWorkflow.sidebar_focused(id)
+
+      id not in [nil, "file_tree", "observatory", "sessions"] and selected == nil ->
+        SidebarWorkflow.apply_selection(state, nil)
+
+      true ->
+        state
     end
   end
 

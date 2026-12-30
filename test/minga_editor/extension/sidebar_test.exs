@@ -149,7 +149,7 @@ defmodule MingaEditor.Extension.SidebarTest do
                Sidebar.register(@source, %{id: "bad", display_name: <<"bad", 255>>})
 
       assert {:error, {:invalid, :preferred_width}} =
-               Sidebar.register(@source, %{id: "bad", display_name: "OK", preferred_width: 65536})
+               Sidebar.register(@source, %{id: "bad", display_name: "OK", preferred_width: 65_536})
 
       callback = fn state, _action, _context -> state end
 
@@ -171,7 +171,7 @@ defmodule MingaEditor.Extension.SidebarTest do
                Sidebar.register(@source, %{
                  id: "legacy",
                  display_name: "Legacy",
-                 preferred_width: 65535
+                 preferred_width: 65_535
                })
 
       snapshot = Snapshot.new(rows: [%{id: "a", text: "A"}]) |> Map.delete(:controls)

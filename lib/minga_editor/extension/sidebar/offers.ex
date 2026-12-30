@@ -223,22 +223,27 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
         slot = target.advice_slot
 
         Dispatch.run(state, slot, action, context, fn editor ->
-          case resolve(editor, event) do
-            {:extension, exact, "close", %{row_id: 0} = context} ->
-              close(editor, exact, context)
-
-            {:extension, exact, ^action, context} ->
-              editor |> Sidebar.pointer_focus(id) |> invoke(exact.slot, action, context)
-
-            _stale ->
-              editor
-          end
+          dispatch_extension(editor, event, action, id)
         end)
 
       {:sessions, _action, _target, _context} ->
         SessionsSidebarWorkflow.dispatch_acknowledged(state, event)
 
       :error ->
+        state
+    end
+  end
+
+  @spec dispatch_extension(State.t(), wire_action(), String.t(), String.t()) :: State.t()
+  defp dispatch_extension(state, event, action, id) do
+    case resolve(state, event) do
+      {:extension, exact, "close", %{row_id: 0} = context} ->
+        close(state, exact, context)
+
+      {:extension, exact, ^action, context} ->
+        state |> Sidebar.pointer_focus(id) |> invoke(exact.slot, action, context)
+
+      _stale ->
         state
     end
   end

@@ -2958,7 +2958,7 @@ defmodule MingaEditor do
 
   defp unchanged_geometry_report?(_tag, _state, _new_state), do: false
 
-  @doc false
+  @doc "Reports whether the published sidebar owns keyboard focus in the Editor."
   @spec sidebar_focused?(GenServer.server(), Minga.Extension.Publication.key()) :: boolean()
   def sidebar_focused?(server, key), do: GenServer.call(server, {:sidebar_focused?, key})
 
@@ -3755,6 +3755,7 @@ defmodule MingaEditor do
   @spec dispatch_command(state(), Mode.command()) :: state()
   defdelegate dispatch_command(state, cmd), to: KeyDispatch
 
+  @doc "Returns the resolved root for the current project, if available."
   @spec resolve_git_root() :: String.t() | nil
   def resolve_git_root do
     resolve_git_root(Minga.Project.resolve_root())

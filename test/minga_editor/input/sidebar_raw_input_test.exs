@@ -96,6 +96,64 @@ defmodule MingaEditor.Input.SidebarRawInputTest do
     refute_received {:sidebar_press, _, _}
   end
 
+  test "generic mouse input drops old coordinates when pointer focus captures reordered rows" do
+    host = start_host()
+
+    assert :ok =
+             Sidebar.register(host, :config, %{
+               id: @id,
+               display_name: "Input probe",
+               visible?: true,
+               snapshot: %{rows: [%{id: "a", text: "A"}, %{id: "b", text: "B"}]},
+               action_handler: fn state, "mouse", context ->
+                 send(self(), {:generic_mouse, context})
+                 state
+               end
+             })
+
+    state = host |> fixture() |> pin_cell_sidebar()
+    old = Publication.sidebar(host, @id)
+
+    node =
+      Node.new({:custom, :sidebar}, {0, 0, 30, 10}, ref: @id, target_version: old.value.revision)
+
+    assert :ok =
+             Sidebar.publish_snapshot(host, :config, @id, %{
+               rows: [%{id: "b", text: "B"}, %{id: "a", text: "A"}]
+             })
+
+    assert {:handled, focused} =
+             MingaEditor.Input.Sidebar.handle_mouse_at_node(
+               state,
+               node,
+               1,
+               0,
+               :left,
+               0,
+               :press,
+               1
+             )
+
+    refute_received {:generic_mouse, _}
+
+    current = Publication.sidebar(host, @id)
+    node = %{node | target_version: current.value.revision}
+
+    assert {:handled, _} =
+             MingaEditor.Input.Sidebar.handle_mouse_at_node(
+               focused,
+               node,
+               1,
+               0,
+               :left,
+               0,
+               :press,
+               1
+             )
+
+    assert_received {:generic_mouse, %{row: 1, col: 0}}
+  end
+
   test "the SDK reads the Editor’s current selection from inside a sidebar callback" do
     host = start_host()
 

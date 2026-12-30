@@ -589,9 +589,8 @@ defmodule Minga.Extension.Publication do
   defp transition(slots, origin, {:config_ui, semantic, commands, sidebar}) do
     with {:ok, slots} <-
            transition(slots, origin, {:publish, :semantic, semantic, :replace, commands}),
-         {:ok, slots} <- config_sidebars(slots, origin, sidebar.entries),
-         {:ok, slots} <- config_replacements(slots, origin, sidebar.replacements) do
-      {:ok, slots}
+         {:ok, slots} <- config_sidebars(slots, origin, sidebar.entries) do
+      config_replacements(slots, origin, sidebar.replacements)
     end
   end
 
@@ -969,14 +968,7 @@ defmodule Minga.Extension.Publication do
 
       focus =
         Enum.reduce(sidebars, focus, fn {_, slot}, requested ->
-          case slot.value.focus_request do
-            {_, true} = request ->
-              prior = get_in(previous, [slot.key, :value, Access.key(:focus_request)])
-              if prior == request, do: requested, else: {slot.key, elem(request, 0)}
-
-            _other ->
-              requested
-          end
+          update_sidebar_focus(slot, previous, requested)
         end)
 
       fallback =
@@ -998,6 +990,19 @@ defmodule Minga.Extension.Publication do
          {:sidebar_head, head},
          {:sidebar_ids, Enum.map(sidebars, &elem(&1, 0))} | Map.to_list(indexes) ++ tombstones
        ]}
+    end
+  end
+
+  @spec update_sidebar_focus(slot(), map(), {key(), reference()} | nil) ::
+          {key(), reference()} | nil
+  defp update_sidebar_focus(slot, previous, requested) do
+    case slot.value.focus_request do
+      {ref, true} = request ->
+        prior = get_in(previous, [slot.key, :value, Access.key(:focus_request)])
+        if prior == request, do: requested, else: {slot.key, ref}
+
+      _other ->
+        requested
     end
   end
 

@@ -253,7 +253,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
 
     assert populated.status == :ready
     assert populated.status_label == "2"
-    assert length(populated.rows) == 2
     assert [sup_row, child_row] = populated.rows
     assert sup_row.glyph == :supervisor
     assert sup_row.tone == :success
@@ -271,8 +270,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
         true
       )
 
-    assert length(collapsed.rows) == 1
-    assert Bitwise.band(hd(collapsed.rows).flags, StructuredList.row_expanded()) == 0
+    assert [collapsed_row] = collapsed.rows
+    assert Bitwise.band(collapsed_row.flags, StructuredList.row_expanded()) == 0
   end
 
   test "build_extension_sidebars projects sections, secondary actions, and only the active_left winner" do

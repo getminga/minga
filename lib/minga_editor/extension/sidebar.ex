@@ -33,7 +33,7 @@ defmodule MingaEditor.Extension.Sidebar do
   def child_spec(opts),
     do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
 
-  @doc false
+  @doc "Returns the default sidebar publication host."
   @spec default_table() :: table()
   def default_table, do: @default
 
@@ -48,15 +48,13 @@ defmodule MingaEditor.Extension.Sidebar do
   def register(source, attrs), do: register(@default, source, attrs)
 
   def register(@default, :config, attrs) do
-    with :ok <- trusted_config() do
-      case Loader.stage_sidebar(fn declared ->
-             with {:ok, entry} <- build_entry(:config, attrs),
-                  do: {:ok, %{declared | entries: Map.put(declared.entries, entry.id, entry)}}
-           end) do
-        :not_collecting -> register_at_host(@default, :config, attrs)
-        result -> result
-      end
-    end
+    stage_config(
+      fn declared ->
+        with {:ok, entry} <- build_entry(:config, attrs),
+             do: {:ok, %{declared | entries: Map.put(declared.entries, entry.id, entry)}}
+      end,
+      fn -> register_at_host(@default, :config, attrs) end
+    )
   end
 
   def register(table, source, attrs), do: register_at_host(table, source, attrs)
@@ -76,14 +74,10 @@ defmodule MingaEditor.Extension.Sidebar do
   def unregister(source, id), do: unregister(@default, source, id)
 
   def unregister(@default, :config, id) do
-    with :ok <- trusted_config() do
-      case Loader.stage_sidebar(fn declared ->
-             {:ok, %{declared | entries: Map.delete(declared.entries, id)}}
-           end) do
-        :not_collecting -> unregister_at_host(@default, :config, id)
-        result -> result
-      end
-    end
+    stage_config(
+      fn declared -> {:ok, %{declared | entries: Map.delete(declared.entries, id)}} end,
+      fn -> unregister_at_host(@default, :config, id) end
+    )
   end
 
   def unregister(table, source, id), do: unregister_at_host(table, source, id)
@@ -93,7 +87,7 @@ defmodule MingaEditor.Extension.Sidebar do
     with_live_origin(table, source, [], &Publication.remove(&1, :sidebar, id))
   end
 
-  @doc false
+  @doc "Withdraws all sidebars owned by the source."
   @spec unregister_source(source()) :: Publication.result()
   @spec unregister_source(table(), source()) :: Publication.result()
   def unregister_source(source), do: unregister_source(@default, source)
@@ -223,12 +217,7 @@ defmodule MingaEditor.Extension.Sidebar do
   def replace(table \\ @default, slot, id)
 
   def replace(@default, slot, id) do
-    with :ok <- trusted_config() do
-      case Loader.stage_sidebar(&stage_replacement(&1, slot, id)) do
-        :not_collecting -> replace_at_host(@default, slot, id)
-        result -> result
-      end
-    end
+    stage_config(&stage_replacement(&1, slot, id), fn -> replace_at_host(@default, slot, id) end)
   end
 
   def replace(table, slot, id), do: replace_at_host(table, slot, id)
@@ -308,18 +297,20 @@ defmodule MingaEditor.Extension.Sidebar do
   def all(%State{} = state), do: sort(BuiltinSurfaces.all(state) ++ all(table_for(state)))
 
   def all(table) do
-    with {:ok, host} <- Publication.host(table) do
-      host
-      |> Publication.sidebar_ids()
-      |> Enum.map(&get(host, &1))
-      |> Enum.reject(&is_nil/1)
-      |> sort()
-    else
-      {:error, _reason} -> []
+    case Publication.host(table) do
+      {:ok, host} ->
+        host
+        |> Publication.sidebar_ids()
+        |> Enum.map(&get(host, &1))
+        |> Enum.reject(&is_nil/1)
+        |> sort()
+
+      {:error, _reason} ->
+        []
     end
   end
 
-  @doc false
+  @doc "Lists visible sidebar registrations in priority order."
   @spec visible(table() | State.t()) :: [entry()]
   @spec visible() :: [entry()]
   def visible(table \\ @default), do: Enum.filter(all(table), & &1.visible?)
@@ -379,7 +370,7 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec sort([entry()]) :: [entry()]
   defp sort(entries), do: Enum.sort_by(entries, &{&1.priority, &1.id})
 
-  @doc false
+  @doc "Returns the visible sidebar slot if it still owns the given focus request."
   @spec requested_slot(Publication.t(), {Publication.key(), reference()} | nil) ::
           Publication.slot() | nil
   def requested_slot(host, {key, ref}) do
@@ -429,11 +420,11 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
-  @doc false
+  @doc "Refreshes sidebar selection after a publication may have taken focus from File Tree."
   @spec clear_file_tree_focus_if_superseded(State.t()) :: State.t()
   def clear_file_tree_focus_if_superseded(state), do: __MODULE__.View.capture(state)
 
-  @doc false
+  @doc "Hides a published sidebar whose provider left its close action unhandled."
   @spec hide_unhandled(State.t(), String.t()) :: Publication.result()
   def hide_unhandled(state, id) do
     with {:ok, host} <- Publication.host(table_for(state)),
@@ -465,6 +456,35 @@ defmodule MingaEditor.Extension.Sidebar do
       {:ok, new_state} -> clear_file_tree_focus_if_superseded(new_state)
       :unavailable -> state
       :no_action_handler -> report_missing_handler(state, entry.id, action)
+    end
+  end
+
+  @doc "Dispatches an action through the exact slot captured for the displayed sidebar."
+  @spec dispatch_bound_action(State.t(), Publication.slot(), String.t(), map()) :: State.t()
+  def dispatch_bound_action(state, %{value: entry} = slot, action, context) do
+    execute = fn _entry, editor, action, context ->
+      invoke_current_slot(slot, editor, action, context)
+    end
+
+    case dispatch_entry_action(entry, state, action, context, execute) do
+      {:ok, updated} -> clear_file_tree_focus_if_superseded(updated)
+      :unavailable -> state
+      :no_action_handler -> report_missing_handler(state, entry.id, action)
+    end
+  end
+
+  @spec invoke_current_slot(Publication.slot(), State.t(), String.t(), map()) :: State.t()
+  defp invoke_current_slot(
+         %{origin: origin, key: key, revision: revision} = slot,
+         state,
+         action,
+         context
+       ) do
+    with true <- Publication.current?(origin.host, key, revision),
+         {:ok, updated} <- invoke_bound(slot, state, action, context) do
+      updated
+    else
+      _stale_or_unhandled -> state
     end
   end
 
@@ -589,7 +609,7 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
-  @doc false
+  @doc "Invokes the handler bound to a specific publication slot and revision."
   @spec invoke_bound(Publication.slot(), State.t(), String.t(), map()) :: selection()
   def invoke_bound(%{value: %{action_handler: nil}}, _state, _action, _context),
     do: :no_action_handler
@@ -625,29 +645,41 @@ defmodule MingaEditor.Extension.Sidebar do
           )
         end)
 
-      case result do
-        {:ok, %State{} = updated} ->
-          {:ok, updated}
-
-        {:ok, {:schedule, %State{} = updated, proposal} = returned} ->
-          case AsyncJob.cast(proposal) do
-            {:ok, job} -> {:ok, AsyncJob.submit(updated, origin.source, job)}
-            :error -> invalid_return(origin.source, module, function, state, returned)
-          end
-
-        {:ok, :unhandled} ->
-          :unavailable
-
-        {:ok, other} ->
-          invalid_return(origin.source, module, function, state, other)
-
-        {:error, {:source_unavailable, _, _, _, _}} ->
-          :unavailable
-
-        {:error, _failure} ->
-          {:ok, state}
-      end
+      finish_bound_action(result, origin.source, module, function, state)
     end)
+  end
+
+  @spec finish_bound_action(
+          {:ok, term()} | {:error, term()},
+          source(),
+          module(),
+          atom(),
+          State.t()
+        ) ::
+          selection()
+  defp finish_bound_action(result, source, module, function, state) do
+    case result do
+      {:ok, %State{} = updated} ->
+        {:ok, updated}
+
+      {:ok, {:schedule, %State{} = updated, proposal} = returned} ->
+        case AsyncJob.cast(proposal) do
+          {:ok, job} -> {:ok, AsyncJob.submit(updated, source, job)}
+          :error -> invalid_return(source, module, function, state, returned)
+        end
+
+      {:ok, :unhandled} ->
+        :unavailable
+
+      {:ok, other} ->
+        invalid_return(source, module, function, state, other)
+
+      {:error, {:source_unavailable, _, _, _, _}} ->
+        :unavailable
+
+      {:error, _failure} ->
+        {:ok, state}
+    end
   end
 
   @spec invoke_core(entry(), State.t(), String.t(), map(), Publication.origin() | nil) ::
@@ -658,14 +690,7 @@ defmodule MingaEditor.Extension.Sidebar do
     result =
       with_editor_selection(state, fn ->
         InvocationContext.with_publication(entry.source, origin, fn ->
-          case entry.action_handler do
-            fun when is_function(fun, 3) ->
-              apply(fun, args)
-
-            mfa ->
-              {module, function, extra} = mfa(mfa)
-              apply(module, function, args ++ extra)
-          end
+          apply_core_handler(entry.action_handler, args)
         end)
       end)
 
@@ -679,6 +704,14 @@ defmodule MingaEditor.Extension.Sidebar do
       {:schedule, %State{} = next, proposal} ->
         {:ok, AsyncJob.submit(next, entry.source, proposal)}
     end
+  end
+
+  @spec apply_core_handler(action_handler(), [term()]) :: term()
+  defp apply_core_handler(fun, args) when is_function(fun, 3), do: apply(fun, args)
+
+  defp apply_core_handler(handler, args) do
+    {module, function, extra} = mfa(handler)
+    apply(module, function, args ++ extra)
   end
 
   @spec mfa(tuple()) :: {module(), atom(), list()}
@@ -703,20 +736,18 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec update(table(), source(), String.t(), (entry() -> entry())) :: Publication.result()
   defp update(@default, :config, id, transform) do
-    with :ok <- trusted_config() do
-      case Loader.stage_sidebar(fn declared ->
-             case Map.fetch(declared.entries, id) do
-               {:ok, entry} ->
-                 {:ok, %{declared | entries: Map.put(declared.entries, id, transform.(entry))}}
+    stage_config(
+      fn declared ->
+        case Map.fetch(declared.entries, id) do
+          {:ok, entry} ->
+            {:ok, %{declared | entries: Map.put(declared.entries, id, transform.(entry))}}
 
-               :error ->
-                 {:error, :not_found}
-             end
-           end) do
-        :not_collecting -> update_at_host(@default, :config, id, transform)
-        result -> result
-      end
-    end
+          :error ->
+            {:error, :not_found}
+        end
+      end,
+      fn -> update_at_host(@default, :config, id, transform) end
+    )
   end
 
   defp update(table, source, id, transform), do: update_at_host(table, source, id, transform)
@@ -767,13 +798,30 @@ defmodule MingaEditor.Extension.Sidebar do
   defp origin(_table, :builtin), do: {:error, :requires_editor}
 
   defp origin(table, source) do
-    with :ok <- trusted_config() do
-      case InvocationContext.current_publication() do
-        %{source: ^source} = origin when table in [@default, origin.host] ->
-          {:ok, origin}
+    with :ok <- trusted_config(), do: config_origin(table, source)
+  end
 
-        _core ->
-          with {:ok, host} <- Publication.host(table), do: Publication.origin(host, source)
+  @spec config_origin(table(), source()) :: {:ok, Publication.origin()} | {:error, term()}
+  defp config_origin(table, source) do
+    case InvocationContext.current_publication() do
+      %{source: ^source} = origin when table in [@default, origin.host] ->
+        {:ok, origin}
+
+      _core ->
+        with {:ok, host} <- Publication.host(table), do: Publication.origin(host, source)
+    end
+  end
+
+  @spec stage_config(
+          (Loader.sidebar_declarations() ->
+             {:ok, Loader.sidebar_declarations()} | {:error, term()}),
+          (-> Publication.result())
+        ) :: Publication.result()
+  defp stage_config(change, publish) do
+    with :ok <- trusted_config() do
+      case Loader.stage_sidebar(change) do
+        :not_collecting -> publish.()
+        result -> result
       end
     end
   end

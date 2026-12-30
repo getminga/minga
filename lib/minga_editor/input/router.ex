@@ -755,18 +755,8 @@ defmodule MingaEditor.Input.Router do
          state
        ) do
     result =
-      InvocationContext.with_panel({origin, {key, revision}}, {:action, nil}, fn ->
-        Sidebar.with_editor_selection(focused, fn ->
-          CallbackInvoker.invoke_in_activation(
-            origin.source,
-            origin.activation,
-            handler,
-            function,
-            arguments,
-            :sidebar_mouse,
-            origin.admission
-          )
-        end)
+      Sidebar.with_editor_selection(focused, fn ->
+        invoke_sidebar_mouse(origin, {key, revision}, handler, function, arguments)
       end)
 
     case result do
@@ -780,6 +770,27 @@ defmodule MingaEditor.Input.Router do
       {:error, _reason} ->
         {:handled, state}
     end
+  end
+
+  @spec invoke_sidebar_mouse(
+          Publication.origin(),
+          {Publication.key(), reference()},
+          module(),
+          atom(),
+          list()
+        ) :: {:ok, term()} | {:error, term()}
+  defp invoke_sidebar_mouse(origin, binding, handler, function, arguments) do
+    InvocationContext.with_panel({origin, binding}, {:action, nil}, fn ->
+      CallbackInvoker.invoke_in_activation(
+        origin.source,
+        origin.activation,
+        handler,
+        function,
+        arguments,
+        :sidebar_mouse,
+        origin.admission
+      )
+    end)
   end
 
   @spec dispatch_mouse_handler(FocusNode.t(), EditorState.t(), mouse_event()) ::

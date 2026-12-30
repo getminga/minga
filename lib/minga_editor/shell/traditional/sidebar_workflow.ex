@@ -9,6 +9,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   alias MingaEditor.Commands.{Agent, FileTree}
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Layout
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
@@ -29,7 +30,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
     state |> apply_selection(id) |> MingaEditor.Extension.Sidebar.View.capture()
   end
 
-  @doc false
+  @doc "Applies the rail selection and focus while the current sidebar frame is being assembled."
   @spec apply_selection(state(), String.t() | nil) :: state()
   def apply_selection(
         %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = state,
@@ -53,6 +54,15 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
 
   @spec transfer_keyboard_focus(state(), String.t() | nil) :: state()
   defp transfer_keyboard_focus(state, "file_tree"), do: state
+
+  defp transfer_keyboard_focus(%{workspace: %{keymap_scope: :editor} = workspace} = state, nil) do
+    if active_id(state) do
+      EditorState.focus_keymap_scope(state, SessionState.scope_for_active_window(workspace))
+    else
+      state
+    end
+  end
+
   defp transfer_keyboard_focus(state, nil), do: FileTree.leave_focus(state)
 
   defp transfer_keyboard_focus(state, _id) do
@@ -104,7 +114,9 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       nil -> :ok
     end
 
-    state |> FileTree.leave_focus() |> update(&TraditionalState.open_observatory(&1, timer))
+    state
+    |> transfer_keyboard_focus("observatory")
+    |> update(&TraditionalState.open_observatory(&1, timer))
   end
 
   @doc "Closes Observatory, cancelling its timer, unsubscribing from SystemObserver, and invalidating in-flight work."
@@ -116,6 +128,10 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
     end
 
     unsubscribe_observatory()
+
+    state =
+      if active_id(state) == "observatory", do: transfer_keyboard_focus(state, nil), else: state
+
     update(state, &TraditionalState.close_observatory/1)
   end
 
