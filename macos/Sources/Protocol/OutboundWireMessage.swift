@@ -109,10 +109,6 @@ extension OutboundAction {
             return MingaOutboundMessage(opcode: OP_LOG_MESSAGE, u8s: [level], bytes: [Data(message.utf8)])
         case .emptyStateActivate(let id):
             return .guiAction(GUI_ACTION_EMPTY_STATE_ACTIVATE, bytes: [Data(id.utf8)])
-        case .onboardingToggleAiPlugin(let pluginID, let selected):
-            return .guiAction(GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN, flags: [selected], bytes: [Data(pluginID.utf8)])
-        case .onboardingSetAppleIntelligence(let selected):
-            return .guiAction(GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE, flags: [selected])
         case .onboardingOAuthStart:
             return .guiAction(GUI_ACTION_ONBOARDING_OAUTH_START)
         case .onboardingOAuthCancel:
@@ -123,8 +119,6 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_ONBOARDING_API_KEY_SAVE, bytes: [Data(providerID.utf8), Data(apiKey.utf8)])
         case .onboardingApiKeyDelete(let providerID):
             return .guiAction(GUI_ACTION_ONBOARDING_API_KEY_DELETE, bytes: [Data(providerID.utf8)])
-        case .onboardingGatewayToggle(let expanded):
-            return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE, flags: [expanded])
         case .onboardingGatewayUpdate(let update):
             switch update {
             case .setName(let name):
@@ -146,10 +140,6 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_DISCARD_DRAFT)
         case .onboardingAiInputFocus(let focused):
             return .guiAction(GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS, flags: [focused])
-        case .onboardingRetryFailed:
-            return .guiAction(GUI_ACTION_ONBOARDING_RETRY_FAILED)
-        case .onboardingOpenHome:
-            return .guiAction(GUI_ACTION_ONBOARDING_OPEN_HOME)
         case .tasksDrawerAction(let rowID, let action, let offer, let targetVisible):
             return .guiAction(GUI_ACTION_TASKS_DRAWER_ACTION, kind: 0, flags: [targetVisible], u64s: [offer], bytes: [Data(rowID.utf8), Data(action.utf8)])
         case .tasksDrawerKey(let codepoint, let modifiers, let offer, let targetVisible):

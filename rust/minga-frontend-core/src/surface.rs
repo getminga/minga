@@ -5,7 +5,6 @@ use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_minibuffer::GuiMinibuffer;
-use minga_wire::hand::gui_which_key::GuiWhichKey;
 
 /// Every surface the BEAM can send, in the order their placeholders stack (later is on top).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -59,7 +58,7 @@ pub enum SurfaceKind {
     ActMenu = 22,
     /// The picker (`gui_picker`, `gui_picker_preview`, `gui_picker_selection`).
     Picker = 23,
-    /// Which-key (`gui_which_key_panel`, `gui_which_key`).
+    /// Which-key (`gui_which_key_panel`).
     WhichKey = 24,
     /// The command line and prompts (`gui_minibuffer`).
     Minibuffer = 25,
@@ -117,7 +116,6 @@ impl SurfaceKind {
             | Command::GuiResidentSemantics(_)
             | Command::GuiSplitSeparators(_)
             | Command::GuiGutterSep(_)
-            | Command::GuiCursorline(_)
             | Command::GuiSurfaceLayout(_)
             | Command::SetCursorShape(_) => (K::Editor, None),
             Command::GuiStatusBar(_) | Command::GuiSearchState(_) => (K::Modeline, None),
@@ -199,7 +197,6 @@ impl SurfaceKind {
                 )),
             ),
             Command::GuiPickerPreview(_) | Command::GuiPickerSelection(_) => (K::Picker, None),
-            Command::GuiWhichKey(w) => (K::WhichKey, Some(!matches!(w, GuiWhichKey::Hidden))),
             Command::GuiWhichKeyPanel(w) => (K::WhichKey, Some(w.visible != 0)),
             Command::GuiMinibuffer(m) => (K::Minibuffer, Some(!matches!(m, GuiMinibuffer::Hidden))),
             _ => return None,
@@ -250,12 +247,6 @@ mod tests {
 
     #[test]
     fn a_visible_panel_opens_and_a_hidden_one_closes() {
-        assert_eq!(
-            SurfaceKind::of(&Command::GuiWhichKey(GuiWhichKey::Visible(
-                Default::default()
-            ))),
-            Some((SurfaceKind::WhichKey, Some(true)))
-        );
         assert_eq!(
             SurfaceKind::of(&Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
                 visible: 1,

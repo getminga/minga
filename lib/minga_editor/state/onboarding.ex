@@ -986,7 +986,7 @@ defmodule MingaEditor.State.Onboarding do
           t()
   defp do_toggle_ai_plugin(state, plugin_id, selected?) do
     case OnboardingExtensions.fetch(plugin_id) do
-      {:ok, %{id: id}} ->
+      {:ok, %{group: :ai, id: id}} ->
         next_selected =
           if selected?,
             do: MapSet.put(state.selected_plugins, id),
@@ -994,7 +994,7 @@ defmodule MingaEditor.State.Onboarding do
 
         %{state | selected_plugins: next_selected}
 
-      :error ->
+      _not_ai_plugin ->
         state
     end
   end

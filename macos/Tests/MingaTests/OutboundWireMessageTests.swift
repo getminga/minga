@@ -23,9 +23,9 @@ struct OutboundWireMessageTests {
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
         case paste, textCommit, log, emptyStateActivate
-        case onboardingToggleAiPlugin, onboardingSetAppleIntelligence, onboardingOAuthStart, onboardingOAuthCancel, onboardingOAuthSignOut
-        case onboardingApiKeySave, onboardingApiKeyDelete, onboardingGatewayToggle, onboardingGatewayUpdate
-        case onboardingGatewayVerify, onboardingGatewayDiscardDraft, onboardingAiInputFocus, onboardingRetryFailed, onboardingOpenHome
+        case onboardingOAuthStart, onboardingOAuthCancel, onboardingOAuthSignOut
+        case onboardingApiKeySave, onboardingApiKeyDelete, onboardingGatewayUpdate
+        case onboardingGatewayVerify, onboardingGatewayDiscardDraft, onboardingAiInputFocus
         case tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
         case agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
@@ -68,20 +68,15 @@ struct OutboundWireMessageTests {
             case .textCommit: self = .textCommit
             case .log: self = .log
             case .emptyStateActivate: self = .emptyStateActivate
-            case .onboardingToggleAiPlugin: self = .onboardingToggleAiPlugin
-            case .onboardingSetAppleIntelligence: self = .onboardingSetAppleIntelligence
             case .onboardingOAuthStart: self = .onboardingOAuthStart
             case .onboardingOAuthCancel: self = .onboardingOAuthCancel
             case .onboardingOAuthSignOut: self = .onboardingOAuthSignOut
             case .onboardingApiKeySave: self = .onboardingApiKeySave
             case .onboardingApiKeyDelete: self = .onboardingApiKeyDelete
-            case .onboardingGatewayToggle: self = .onboardingGatewayToggle
             case .onboardingGatewayUpdate: self = .onboardingGatewayUpdate
             case .onboardingGatewayVerify: self = .onboardingGatewayVerify
             case .onboardingGatewayDiscardDraft: self = .onboardingGatewayDiscardDraft
             case .onboardingAiInputFocus: self = .onboardingAiInputFocus
-            case .onboardingRetryFailed: self = .onboardingRetryFailed
-            case .onboardingOpenHome: self = .onboardingOpenHome
             case .tasksDrawerAction: self = .tasksDrawerAction
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
@@ -239,17 +234,23 @@ struct OutboundWireMessageTests {
         (.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "toggle_mcp_harness", rowID: 0, auxID: 0, payload: "cursor"), .payload(Self.surfaceActionPayloadBytes(194, 1, "toggle_mcp_harness", 0, 0, "cursor"))),
         (.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "remote_host_change", rowID: 0, auxID: 0, payload: "dev@box:2222"), .payload(Self.surfaceActionPayloadBytes(194, 1, "remote_host_change", 0, 0, "dev@box:2222"))),
         (.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "remote_host_remove", rowID: 0, auxID: 0, payload: "dev@box:22"), .payload(Self.surfaceActionPayloadBytes(194, 1, "remote_host_remove", 0, 0, "dev@box:22"))),
-        (.onboardingToggleAiPlugin(pluginID: "claude_bridge", selected: true), .fixture("gui_action.onboarding_toggle_ai_plugin.add")),
-        (.onboardingToggleAiPlugin(pluginID: "minga_antigravity", selected: false), .fixture("gui_action.onboarding_toggle_ai_plugin.remove")),
-        (.onboardingSetAppleIntelligence(selected: false), .fixture("gui_action.onboarding_set_apple_intelligence.off")),
-        (.onboardingSetAppleIntelligence(selected: true), .fixture("gui_action.onboarding_set_apple_intelligence.on")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0)), .fixture("gui_action.surface_action.onboarding_font_size_decrease")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(1)), .fixture("gui_action.surface_action.onboarding_font_size_increase")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.toggleAiPlugin(pluginID: "claude_bridge", selected: true)), .fixture("gui_action.surface_action_payload.onboarding_ai_plugin_select")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.toggleAiPlugin(pluginID: "claude_bridge", selected: false)), .fixture("gui_action.surface_action_payload.onboarding_ai_plugin_deselect")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.setAppleIntelligence(false)), .fixture("gui_action.surface_action.onboarding_apple_intelligence_off")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.setAppleIntelligence(true)), .fixture("gui_action.surface_action.onboarding_apple_intelligence_on")),
+        (FrontendActionComposition.outbound(EmptyStateView.Action.activateItem(id: "action-project_find_file")), .fixture("gui_action.surface_action_payload.home_activate_quick_action")),
+        (FrontendActionComposition.outbound(EmptyStateView.Action.activateItem(id: "action-project_add")), .fixture("gui_action.surface_action_payload.home_activate_add_project")),
+        (FrontendActionComposition.outbound(EmptyStateView.Action.activateItem(id: "action-agent_session_history")), .fixture("gui_action.surface_action_payload.home_activate_all_sessions")),
+        (FrontendActionComposition.outbound(EmptyStateView.Action.activateItem(id: "task-7b0d6c47")), .fixture("gui_action.surface_action_payload.home_activate_chat")),
         (.onboardingOAuthStart, .fixture("gui_action.onboarding_oauth_start.empty")),
         (.onboardingOAuthCancel, .fixture("gui_action.onboarding_oauth_cancel.empty")),
         (.onboardingOAuthSignOut, .fixture("gui_action.onboarding_oauth_sign_out.empty")),
         (.onboardingApiKeySave(providerID: "anthropic", apiKey: "demo-placeholder-key"), .fixture("gui_action.onboarding_api_key_save.typical")),
         (.onboardingApiKeyDelete(providerID: "anthropic"), .fixture("gui_action.onboarding_api_key_delete.typical")),
-        (.onboardingGatewayToggle(expanded: false), .fixture("gui_action.onboarding_gateway_toggle.collapse")),
-        (.onboardingGatewayToggle(expanded: true), .fixture("gui_action.onboarding_gateway_toggle.expand")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.gatewayToggle(expanded: false)), .fixture("gui_action.surface_action.onboarding_gateway_collapse")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.gatewayToggle(expanded: true)), .fixture("gui_action.surface_action.onboarding_gateway_expand")),
         (.onboardingGatewayUpdate(.setName("acme")), .fixture("gui_action.onboarding_gateway_update.set_name")),
         (.onboardingGatewayUpdate(.setBaseURL("https://llm.acme.internal/v1")), .fixture("gui_action.onboarding_gateway_update.set_base_url")),
         (.onboardingGatewayUpdate(.setToken("demo-bearer-token")), .fixture("gui_action.onboarding_gateway_update.set_token")),
@@ -261,8 +262,8 @@ struct OutboundWireMessageTests {
         (.onboardingGatewayDiscardDraft, .fixture("gui_action.onboarding_gateway_discard_draft.empty")),
         (.onboardingAiInputFocus(focused: false), .fixture("gui_action.onboarding_ai_input_focus.blur")),
         (.onboardingAiInputFocus(focused: true), .fixture("gui_action.onboarding_ai_input_focus.focus")),
-        (.onboardingRetryFailed, .fixture("gui_action.onboarding_retry_failed.empty")),
-        (.onboardingOpenHome, .fixture("gui_action.onboarding_open_home.empty")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.retryFailed), .fixture("gui_action.surface_action.onboarding_retry_failed")),
+        (FrontendActionComposition.outbound(OnboardingView.Action.openHome), .fixture("gui_action.surface_action.onboarding_open_home")),
         (.tasksDrawerAction(rowID: "task-1", action: "select", offer: 5), .fixture("gui_action.tasks_drawer_action.click")),
         (.tasksDrawerAction(rowID: "", action: "empty:agent_new", offer: 5, targetVisible: true), .fixture("gui_action.tasks_drawer_action.click_visible_empty_row")),
         (.tasksDrawerKey(codepoint: 121, modifiers: 0, offer: 5), .fixture("gui_action.tasks_drawer_action.key")),

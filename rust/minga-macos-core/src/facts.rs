@@ -20,7 +20,7 @@ pub struct FrameFacts {
     pub rows_changed: Vec<u16>,
     /// Windows whose rows, overlays or viewport the frame changed; a window whose resident semantics alone changed keeps its render state. Ascending.
     pub state_changed: Vec<u16>,
-    /// The frame sent an editor-wide command the editor draws: cursor shape, link cursor, presentation target, gutter separator, cursorline, split separators, cursor animation, line spacing or a registered font.
+    /// The frame sent an editor-wide command the editor draws: cursor shape, link cursor, presentation target, gutter separator, split separators, cursor animation, line spacing or a registered font.
     pub editor_changed: bool,
     /// The frame sent a command that changes how the editor's text lays out: line spacing or a registered font.
     pub text_metrics_changed: bool,
@@ -116,7 +116,6 @@ impl FrameFacts {
                 | Command::SetLinkCursor(_)
                 | Command::PresentationTarget(_)
                 | Command::GuiGutterSep(_)
-                | Command::GuiCursorline(_)
                 | Command::GuiSplitSeparators(_) => facts.editor_changed = true,
                 Command::GuiCursorAnimation(animation) => {
                     facts.editor_changed = true;
@@ -174,8 +173,8 @@ mod tests {
     use super::{FrameFacts, presentation_target};
     use minga_wire::Command;
     use minga_wire::generated::messages::{
-        GuiCursorline, GuiGutter, GuiGutterWindow, GuiWindowContentHeader,
-        GuiWindowRowsDeltaHeader, GuiWindowViewportDeltaHeader,
+        GuiGutter, GuiGutterWindow, GuiWindowContentHeader, GuiWindowRowsDeltaHeader,
+        GuiWindowViewportDeltaHeader,
     };
     use minga_wire::hand::gui_cursor_animation::GuiCursorAnimation;
     use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
@@ -301,8 +300,6 @@ mod tests {
         assert!(facts.editor_changed && facts.text_metrics_changed);
         assert!(!facts.windows_changed());
 
-        let cursorline = FrameFacts::of(false, &[Command::GuiCursorline(GuiCursorline::default())]);
-        assert!(cursorline.editor_changed && !cursorline.text_metrics_changed);
         let font = FrameFacts::of(
             false,
             &[Command::RegisterFont(RegisterFont {

@@ -23,13 +23,15 @@ fn unit<T>(result: Result<T, ErrorKind>) -> Result<(), ErrorKind> {
     result.map(|_| ())
 }
 
+// #6449 removes this case and the hand decoder after #6454 retires the opcode.
+const LEGACY_WHICH_KEY: Case = Case {
+    message: "gui_which_key",
+    header: 1,
+    custom: true,
+    decode: |c| unit(hand::gui_which_key::decode(c)),
+};
+
 const CASES: &[Case] = &[
-    Case {
-        message: "gui_which_key",
-        header: 1,
-        custom: true,
-        decode: |c| unit(hand::gui_which_key::decode(c)),
-    },
     Case {
         message: "gui_minibuffer",
         header: 1,
@@ -49,6 +51,13 @@ const CASES: &[Case] = &[
         decode: |c| unit(decode::decode_gui_extension_overlay(c)),
     },
 ];
+
+fn cases() -> impl Iterator<Item = &'static Case> {
+    let legacy = crate::generated::opcodes::BEAM_TO_FRONTEND
+        .contains(&0x72)
+        .then_some(&LEGACY_WHICH_KEY);
+    CASES.iter().chain(legacy)
+}
 
 fn fixtures() -> Vec<(String, String, Vec<u8>)> {
     let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
@@ -75,7 +84,7 @@ fn fixtures() -> Vec<(String, String, Vec<u8>)> {
 fn every_cut_of_every_panel_fixture_is_a_decode_error() {
     let fixtures = fixtures();
     let mut problems = Vec::new();
-    for case in CASES {
+    for case in cases() {
         let mine: Vec<_> = fixtures.iter().filter(|f| f.0 == case.message).collect();
         assert!(!mine.is_empty(), "no fixtures for {}", case.message);
         for (_, name, payload) in mine {
@@ -110,7 +119,7 @@ fn every_cut_of_every_panel_fixture_is_a_decode_error() {
 #[test]
 fn every_panel_fixture_body_decodes_to_its_end_and_splits_as_one_command() {
     let fixtures = fixtures();
-    for case in CASES {
+    for case in cases() {
         for (_, name, payload) in fixtures.iter().filter(|f| f.0 == case.message) {
             let mut cursor = Cursor {
                 bytes: payload,

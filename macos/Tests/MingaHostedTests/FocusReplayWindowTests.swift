@@ -1499,20 +1499,6 @@ struct FocusReplayWindowTests {
             }
         }
 
-        func fontSizeAdjustActions() -> [UInt8] {
-            actions.snapshot().compactMap {
-                if case .fontSizeAdjust(let direction) = $0 { return direction }
-                return nil
-            }
-        }
-
-        func absoluteFontSizeActions() -> [UInt8] {
-            actions.snapshot().compactMap {
-                if case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let size) = $0 { return UInt8(size) }
-                return nil
-            }
-        }
-
         func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
             for _ in 0..<timeoutIterations {
                 host.layoutSubtreeIfNeeded()
@@ -1564,8 +1550,9 @@ struct FocusReplayWindowTests {
         sendKey(keyCode: 48, chars: "\t") // fontSizeDecrease
         sendKey(keyCode: 126, chars: "\u{F700}")
         sendKey(keyCode: 126, chars: "\u{F700}")
-        try await waitUntil("rapid font size Up/Up; adjusts=\(fontSizeAdjustActions())") {
-            fontSizeAdjustActions() == [0x01, 0x01] && absoluteFontSizeActions().isEmpty
+        let stepUp = onboardingFontAction("adjust_font_size", rowID: 1)
+        try await waitUntil("rapid font size Up/Up sent two onboarding stepper actions") {
+            actions.fontSizeEdits() == [stepUp, stepUp]
         }
 
         // 5. Tab to Skip: Return forwards to BEAM (Finish) instead of cancelling/skipping.
@@ -1595,8 +1582,7 @@ struct FocusReplayWindowTests {
             returnCount() == 3
         }
         // Tabbing through untouched fontSizeField must NOT emit an absolute size override.
-        #expect(fontSizeAdjustActions() == [0x01, 0x01])
-        #expect(absoluteFontSizeActions().isEmpty)
+        #expect(actions.fontSizeEdits() == [stepUp, stepUp])
         #expect(!actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "skip", rowID: 0)))
         #expect(!actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "cancel", rowID: 0)))
 
@@ -1720,9 +1706,9 @@ struct FocusReplayWindowTests {
         }
         sendKey(keyCode: 49, chars: " ")
         sendKey(keyCode: 49, chars: " ")
-        try await waitUntil("consecutive + stepper increments without echo; adjusts=\(fontSizeAdjustActions())") {
-            guard fontSizeAdjustActions() == [0x01, 0x01],
-                  absoluteFontSizeActions().isEmpty,
+        let stepUp = onboardingFontAction("adjust_font_size", rowID: 1)
+        try await waitUntil("consecutive + stepper increments without echo") {
+            guard actions.fontSizeEdits() == [stepUp, stepUp],
                   let field = findField(in: host, identifier: "onboarding.fontSize") else { return false }
             return field.stringValue == "13"
         }
@@ -1794,13 +1780,6 @@ struct FocusReplayWindowTests {
             }
         }
 
-        func adjustActions() -> [UInt8] {
-            actions.snapshot().compactMap {
-                if case .fontSizeAdjust(let dir) = $0 { return dir }
-                return nil
-            }
-        }
-
         func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
             for _ in 0..<timeoutIterations {
                 host.layoutSubtreeIfNeeded()
@@ -1857,8 +1836,11 @@ struct FocusReplayWindowTests {
             fontFamily: "Menlo",
             fontSize: 71
         ))
-        try await waitUntil("stepper stayed at 71 with [0x01, 0x00]; adjusts=\(adjustActions())") {
-            adjustActions() == [0x01, 0x00]
+        let stepUp = onboardingFontAction("adjust_font_size", rowID: 1)
+        let menuDown = OutboundAction.fontSizeAdjust(direction: 0x00)
+        let oppositeEdits = [stepUp, menuDown]
+        try await waitUntil("stepper stayed at 71 after the onboarding increment and View-menu decrement") {
+            actions.fontSizeEdits() == oppositeEdits
                 && findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "71"
         }
 
@@ -1880,8 +1862,9 @@ struct FocusReplayWindowTests {
             !(window.firstResponder is NSTextView)
         }
         sendKey(keyCode: 49, chars: " ")
-        try await waitUntil("subsequent + Space emitted third adjust; adjusts=\(adjustActions())") {
-            adjustActions() == [0x01, 0x00, 0x01]
+        let editsAfterSecondStep = oppositeEdits + [stepUp]
+        try await waitUntil("subsequent + Space emitted a second onboarding increment") {
+            actions.fontSizeEdits() == editsAfterSecondStep
         }
 
         // Case 2: At 13 pt, type 14 + Return, then ⌘- before any 14 pt frame; only coalesced 13 pt arrives.
@@ -1919,16 +1902,11 @@ struct FocusReplayWindowTests {
         sendKey(keyCode: 36, chars: "\r")
         #expect(menu.performKeyEquivalent(with: cmdMinus))
 
-        try await waitUntil("typed 14 and ⌘- sent; actions=\(actions.snapshot())") {
-            let relevant = actions.snapshot().filter {
-                switch $0 {
-                case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 14): return true
-                case .fontSizeAdjust(let d) where d == 0x00: return true
-                default: return false
-                }
-            }
-            return relevant.contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 14))
-                && relevant.filter { $0 == .fontSizeAdjust(direction: 0x00) }.count >= 2
+        try await waitUntil("typed 14 and ⌘- sent in order without an intermediate echo") {
+            actions.fontSizeEdits() == editsAfterSecondStep + [
+                onboardingFontAction("set_font_size", rowID: 14),
+                menuDown,
+            ]
         }
 
         // Present only the final coalesced 13 pt snapshot.
@@ -2044,36 +2022,23 @@ struct FocusReplayWindowTests {
         sendKey(keyCode: 49, chars: " ")
         sendKey(keyCode: 36, chars: "\r")
 
-        try await waitUntil("two relative increments and Return sent; actions=\(actions.snapshot())") {
-            let snap = actions.snapshot()
-            let adjusts = snap.compactMap { action -> UInt8? in
-                if case .fontSizeAdjust(let dir) = action { return dir }
-                return nil
+        let expectedEdits: [OutboundAction] = [
+            .fontSizeAdjust(direction: 0x01),
+            onboardingFontAction("adjust_font_size", rowID: 1),
+        ]
+        try await waitUntil("View-menu increment, onboarding increment, then unmodified Return sent") {
+            let relevant = actions.snapshot().filter {
+                if case .keyPress(let codepoint, let modifiers, _, _) = $0 {
+                    return codepoint == 13 && modifiers == 0
+                }
+                return $0.isFontSizeEdit
             }
-            let returns = snap.filter {
-                if case .keyPress(let cp, let mods, _, _) = $0 { return cp == 13 && mods == 0 }
-                return false
-            }.count
-            return adjusts == [0x01, 0x01] && returns == 1
+            guard case .keyPress? = relevant.last else { return false }
+            return relevant.dropLast().elementsEqual(expectedEdits)
         }
 
-        // Replay the exact outbound stream through BEAM semantics and verify Finish saves 15 pt.
-        var replayedSize = Int(initialSize)
-        for action in actions.snapshot() {
-            switch action {
-            case .fontSizeAdjust(let dir):
-                if dir == 0x01 {
-                    replayedSize = min(OnboardingView.maxFontSize, replayedSize + 1)
-                } else if dir == 0x00 {
-                    replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
-                }
-            case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let absolute):
-                replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
-            default:
-                break
-            }
-        }
-        #expect(replayedSize == 15)
+        // Apply both recorded relative routes in order to the draft Finish would save.
+        #expect(replayedFontSize(initialSize, edits: actions.fontSizeEdits()) == 15)
     }
 
     @Test("Explicitly submitting the displayed font size after ⌘+ sends an absolute override")
@@ -2197,33 +2162,14 @@ struct FocusReplayWindowTests {
         sendKey(keyCode: 36, chars: "\r")
 
         try await waitUntil("explicit 13 submitted after ⌘+; actions=\(actions.snapshot())") {
-            let relevant = actions.snapshot().filter {
-                switch $0 {
-                case .fontSizeAdjust: return true
-                case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: _): return true
-                default: return false
-                }
-            }
-            return relevant == [.fontSizeAdjust(direction: 0x01), .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 13)]
+            actions.fontSizeEdits() == [
+                .fontSizeAdjust(direction: 0x01),
+                onboardingFontAction("set_font_size", rowID: 13),
+            ]
         }
 
         // Replay outbound actions: final saved size must be 13, not 14.
-        var replayedSize = Int(initialSize)
-        for action in actions.snapshot() {
-            switch action {
-            case .fontSizeAdjust(let dir):
-                if dir == 0x01 {
-                    replayedSize = min(OnboardingView.maxFontSize, replayedSize + 1)
-                } else if dir == 0x00 {
-                    replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
-                }
-            case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let absolute):
-                replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
-            default:
-                break
-            }
-        }
-        #expect(replayedSize == 13)
+        #expect(replayedFontSize(initialSize, edits: actions.fontSizeEdits()) == 13)
     }
 
     @Test("Onboarding ⌘+ and ⌘- view menu zoom updates the stepper and code sample")
@@ -3020,6 +2966,42 @@ private struct FocusReplayEditorSurface: NSViewRepresentable {
     func updateNSView(_ nsView: EditorNSView, context: Context) { nsView.swiftUIUpdateDidOccur() }
 }
 
+private func onboardingFontAction(_ actionID: String, rowID: UInt64) -> OutboundAction {
+    .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: actionID, rowID: rowID)
+}
+
+private extension OutboundAction {
+    var isFontSizeEdit: Bool {
+        switch self {
+        case .fontSizeAdjust:
+            true
+        case .surfaceAction(_, _, let id, _), .surfaceActionPayload(_, _, let id, _, _, _):
+            id == "adjust_font_size" || id == "set_font_size"
+        default:
+            false
+        }
+    }
+}
+
+private func replayedFontSize(_ initialSize: UInt8, edits: [OutboundAction]) -> Int {
+    var size = Int(initialSize)
+    for edit in edits {
+        switch edit {
+        case .fontSizeAdjust(direction: 0x01),
+             .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "adjust_font_size", rowID: 1):
+            size = min(OnboardingView.maxFontSize, size + 1)
+        case .fontSizeAdjust(direction: 0x00),
+             .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "adjust_font_size", rowID: 0):
+            size = max(OnboardingView.minFontSize, size - 1)
+        case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let absolute):
+            size = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
+        default:
+            break
+        }
+    }
+    return size
+}
+
 private final class RecordedOutboundActions: @unchecked Sendable {
     private let lock = NSLock()
     private var actions: [OutboundAction] = []
@@ -3034,5 +3016,9 @@ private final class RecordedOutboundActions: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return actions
+    }
+
+    func fontSizeEdits() -> [OutboundAction] {
+        snapshot().filter(\.isFontSizeEdit)
     }
 }

@@ -1283,15 +1283,15 @@ extension CoreCommittedStateTests {
     }
 
     private static let overlayMessages: Set<String> = [
-        "gui_which_key", "gui_which_key_panel", "gui_minibuffer", "gui_act_menu",
+        "gui_which_key_panel", "gui_minibuffer", "gui_act_menu",
         "gui_picker", "gui_picker_preview", "gui_picker_selection",
     ]
 
-    private static func loadOverlayGoldens() throws -> [OverlayGolden] {
+    private static func loadOverlayGoldens(messages: Set<String> = overlayMessages) throws -> [OverlayGolden] {
         let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
         let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
         return fixtures.compactMap { fixture in
-            guard let message = fixture["message"] as? String, overlayMessages.contains(message),
+            guard let message = fixture["message"] as? String, messages.contains(message),
                   let name = fixture["name"] as? String,
                   let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
                   let expected = fixture["expected"] as? [String: Any] else { return nil }
@@ -1344,7 +1344,7 @@ extension CoreCommittedStateTests {
         value as? [String: Any]
     }
 
-    private static func expectWhichKey(_ panel: MingaWhichKeyPanel?, _ expected: [String: Any], hasIcons: Bool, _ label: String) throws {
+    private static func expectWhichKey(_ panel: MingaWhichKeyPanel?, _ expected: [String: Any], _ label: String) throws {
         guard number(expected["Visible"]) == 1 else {
             #expect(panel == nil, "\(label): hidden")
             return
@@ -1377,7 +1377,7 @@ extension CoreCommittedStateTests {
             expectText(entry.section, want["Section"], "\(label) entry section")
             expectText(entry.count, want["Count"], "\(label) entry count")
             expectText(entry.platformKey, want["PlatformKey"], "\(label) entry platform key")
-            expectText(entry.icon, hasIcons ? want["Icon"] : nil, "\(label) entry icon")
+            expectText(entry.icon, want["Icon"], "\(label) entry icon")
         }
     }
 
@@ -1536,10 +1536,8 @@ extension CoreCommittedStateTests {
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
-            case "gui_which_key":
-                try Self.expectWhichKey(snapshot.whichKey, golden.expected, hasIcons: false, golden.name)
             case "gui_which_key_panel":
-                try Self.expectWhichKey(snapshot.whichKey, golden.expected, hasIcons: true, golden.name)
+                try Self.expectWhichKey(snapshot.whichKey, golden.expected, golden.name)
             case "gui_minibuffer":
                 try Self.expectMinibuffer(snapshot.minibuffer, golden.expected, golden.name)
             case "gui_act_menu":
@@ -1555,6 +1553,38 @@ extension CoreCommittedStateTests {
                 ), "\(golden.name)")
             }
         }
+    }
+
+    @Test("Legacy which-key can be framed but cannot open, replace, or resurrect the committed panel")
+    func legacyWhichKeyDoesNotPresent() throws {
+        // #6454 takes these legacy bytes out of the corpus. #6449 removes this transition check.
+        let legacy = try Self.loadOverlayGoldens(messages: ["gui_which_key"])
+        guard !legacy.isEmpty else { return }
+        let legacyVisible = try Self.golden("gui_which_key.typical", in: legacy)
+        let legacyHidden = try Self.golden("gui_which_key.hidden", in: legacy)
+        let panels = try Self.loadOverlayGoldens(messages: ["gui_which_key_panel"])
+        let visible = try Self.golden("gui_which_key_panel.typical", in: panels)
+        let hidden = try Self.golden("gui_which_key_panel.hidden", in: panels)
+
+        var session = MingaCoreSession()
+        #expect(session.feedData(Self.packet4(Self.overlayKeyframe([legacyVisible]))).framesCommitted == 1)
+        #expect(session.chromeSnapshot().whichKey == nil)
+
+        #expect(session.feedData(Self.packet4(Self.overlayKeyframe([visible], seq: 2))).framesCommitted == 1)
+        let shown = session.chromeSnapshot()
+        #expect(shown.whichKey?.entries.contains { !$0.icon.isEmpty } == true)
+
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            return session.feedData(Self.packet4(frame))
+        }
+
+        #expect(delta(3, [legacyHidden]).framesCommitted == 1)
+        #expect(session.chromeSnapshot().hasSameWhichKey(as: shown))
+        #expect(delta(4, [hidden, legacyVisible]).framesCommitted == 1)
+        #expect(session.chromeSnapshot().whichKey == nil)
     }
 
     private static func golden(_ name: String, in goldens: [OverlayGolden]) throws -> Data {

@@ -12,7 +12,9 @@ defmodule MingaEditor.OnboardingStep3Test do
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ModelGateway
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+  alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
   alias MingaEditor.Onboarding.FinishRunner
   alias MingaEditor.Onboarding.OAuthOwner
@@ -44,6 +46,169 @@ defmodule MingaEditor.OnboardingStep3Test do
     assert_receive {:onboarding_finish_result, ^ref, {:error, result, _reason}, nil}
     assert result.phase == :failed
     assert result.recovery_text =~ "path is a directory"
+  end
+
+  describe "native shared clicks on the wire" do
+    test "appearance adjustment is relative and scoped; View Reset still restores the wizard snapshot" do
+      state = open_step3(step3_state())
+      plus = onboarding_click("adjust_font_size", 1)
+      minus = onboarding_click("adjust_font_size", 0)
+
+      assert GuiActionHandler.dispatch(state, plus) == state
+
+      appearance = OnboardingCommands.select_step(state, "appearance")
+      draft_size = current_onboarding(appearance).font_size
+
+      incremented = GuiActionHandler.dispatch(appearance, plus)
+      assert current_onboarding(incremented).font_size == draft_size + 1
+
+      decremented = GuiActionHandler.dispatch(incremented, minus)
+      assert current_onboarding(decremented).font_size == draft_size
+
+      # The View menu's legacy Reset also works away from the Appearance step.
+      {:ok, {:gui_action, reset}} = Protocol.decode_event(<<0x07, 0x4E, 2>>)
+      ai = OnboardingCommands.select_step(incremented, "ai")
+      assert GuiActionHandler.dispatch(ai, plus) == ai
+      reset_state = GuiActionHandler.dispatch(ai, reset)
+      assert current_onboarding(reset_state).font_size == draft_size
+      assert reset_state.appearance.font_size_override == draft_size
+    end
+
+    test "AI actions resolve the current catalog and platform and never alias credential writes" do
+      options = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(options, :agent_model, "anthropic:claude-sonnet-4")
+      initial = step3_state()
+      initial = %{initial | interaction: %{initial.interaction | options_server: options}}
+      keys = open_step3(initial, platform: :macos)
+      select = onboarding_payload("set_ai_plugin_selected", 1, "claude_bridge")
+      deselect = onboarding_payload("set_ai_plugin_selected", 0, "claude_bridge")
+      assert GuiActionHandler.dispatch(keys, select) == keys
+
+      ai = OnboardingCommands.select_step(keys, "ai")
+      selected = GuiActionHandler.dispatch(ai, select)
+      assert :claude_bridge in current_onboarding(selected).selected_plugins
+      assert GuiActionHandler.dispatch(selected, select) == selected
+
+      deselected = GuiActionHandler.dispatch(selected, deselect)
+      refute :claude_bridge in current_onboarding(deselected).selected_plugins
+
+      apple_select = onboarding_click("set_apple_intelligence", 1)
+      linux = step3_state() |> open_step3(platform: :gtk4) |> OnboardingCommands.select_step("ai")
+      assert GuiActionHandler.dispatch(linux, apple_select) == linux
+
+      probe = make_ref()
+      probing = %{current_onboarding(deselected) | apple_probe_ref: probe}
+
+      available =
+        deselected
+        |> put_onboarding(probing)
+        |> OnboardingCommands.handle_apple_probe(probe, {:ok, 4096})
+
+      apple = GuiActionHandler.dispatch(available, apple_select)
+      assert Onboarding.draft_options(current_onboarding(apple)).agent_model == "apple:system"
+      restored = GuiActionHandler.dispatch(apple, onboarding_click("set_apple_intelligence", 0))
+
+      assert Onboarding.draft_options(current_onboarding(restored)).agent_model ==
+               "anthropic:claude-sonnet-4"
+
+      expanded = GuiActionHandler.dispatch(restored, onboarding_click("set_gateway_expanded", 1))
+      assert current_onboarding(expanded).gateway_expanded?
+      ref = make_ref()
+
+      verifying =
+        put_onboarding(expanded, %{
+          current_onboarding(expanded)
+          | gateway_verify_ref: ref,
+            gateway_verify_status: :verifying
+        })
+
+      collapsed =
+        GuiActionHandler.dispatch(verifying, onboarding_click("set_gateway_expanded", 0))
+
+      refute current_onboarding(collapsed).gateway_expanded?
+      assert current_onboarding(collapsed).gateway_verify_ref == nil
+      assert current_onboarding(collapsed).gateway_verify_status == :idle
+
+      for action <- ["onboarding_api_key_save", "onboarding_gateway_update", "set_token"] do
+        assert GuiActionHandler.dispatch(
+                 collapsed,
+                 onboarding_payload(action, 0, "demo-value")
+               ) == collapsed
+      end
+    end
+
+    test "the AI plugin click cannot add or remove an extension offered only on Extras" do
+      ai = step3_state() |> open_step3() |> OnboardingCommands.select_step("ai")
+      extra_id = "git_extended"
+      extra_select = onboarding_payload("set_ai_plugin_selected", 1, extra_id)
+      extra_deselect = onboarding_payload("set_ai_plugin_selected", 0, extra_id)
+
+      refute :minga_git_extended in current_onboarding(ai).selected_plugins
+      assert GuiActionHandler.dispatch(ai, extra_select) == ai
+
+      extras = OnboardingCommands.select_step(ai, "extras")
+      extra_toggle = onboarding_payload("toggle_extension", 0, extra_id)
+      with_extra = GuiActionHandler.dispatch(extras, extra_toggle)
+      assert :minga_git_extended in current_onboarding(with_extra).selected_plugins
+
+      ai_with_extra = OnboardingCommands.select_step(with_extra, "ai")
+      assert GuiActionHandler.dispatch(ai_with_extra, extra_deselect) == ai_with_extra
+    end
+
+    test "a Finish result can authorize one asynchronous retry or a Home transition from Appearance" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      File.mkdir!(config_path)
+
+      state =
+        step3_state()
+        |> open_step3(config_path: config_path)
+        |> OnboardingCommands.select_step("appearance")
+        |> OnboardingCommands.set_font_size(16)
+
+      open_home = onboarding_click("open_home", 0)
+      retry = onboarding_click("retry_failed", 0)
+      assert GuiActionHandler.dispatch(state, retry) == state
+      assert GuiActionHandler.dispatch(state, open_home) == state
+
+      failed = OnboardingCommands.finish(state, async?: false)
+      assert current_onboarding(failed).active_step == :appearance
+      assert current_onboarding(failed).finish.can_retry?
+      assert GuiActionHandler.dispatch(failed, open_home) == failed
+
+      retrying = GuiActionHandler.dispatch(failed, retry)
+      assert GuiActionHandler.dispatch(retrying, retry) == retrying
+      assert_failed_finish_worker(retrying)
+
+      for result <- [
+            %FinishResult{phase: :completed, apply_outcome: :applied, can_open_home?: true},
+            %FinishResult{phase: :failed, can_continue_to_home?: true}
+          ] do
+        eligible =
+          put_onboarding(failed, Onboarding.set_finish_result(current_onboarding(failed), result))
+
+        assert eligible
+               |> GuiActionHandler.dispatch(open_home)
+               |> MingaEditor.Input.EmptyState.showing_home?()
+      end
+    end
+  end
+
+  defp onboarding_click(id, row) do
+    {:ok, {:gui_action, action}} =
+      Protocol.decode_event(<<0x07, 0x89, 194, 1::64, byte_size(id), id::binary, row::64>>)
+
+    action
+  end
+
+  defp onboarding_payload(id, row, payload) do
+    {:ok, {:gui_action, action}} =
+      Protocol.decode_event(
+        <<0x07, 0x8A, 194, 1::64, byte_size(id), id::binary, row::64, 0::64,
+          byte_size(payload)::16, payload::binary>>
+      )
+
+    action
   end
 
   describe "per-platform step gating (AC 1)" do
@@ -1035,9 +1200,9 @@ defmodule MingaEditor.OnboardingStep3Test do
         })
 
       st_retry =
-        MingaEditor.Handlers.GuiActionHandler.dispatch(
+        GuiActionHandler.dispatch(
           put_onboarding(st, failed_onb),
-          :onboarding_retry_failed
+          onboarding_click("retry_failed", 0)
         )
 
       assert_failed_finish_worker(st_retry)
