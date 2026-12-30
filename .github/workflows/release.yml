@@ -98,12 +98,12 @@ jobs:
               echo "should_run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
+            python3 .github/scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
           elif [[ -n "$CI_RUN_ID" || -n "$CI_ATTEMPT" ]]; then
             [[ "$PUBLISH_RELEASE" == true && "$CI_RUN_ID" =~ ^[1-9][0-9]*$ && "$CI_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
-            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
+            python3 .github/scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
           elif [ "${PUBLISH_RELEASE:-false}" = true ]; then
-            ci_match=$(python3 scripts/release_ci_coverage.py --resolve-latest "$GITHUB_REPOSITORY" "$SOURCE_SHA")
+            ci_match=$(python3 .github/scripts/release_ci_coverage.py --resolve-latest "$GITHUB_REPOSITORY" "$SOURCE_SHA")
             CI_RUN_ID=$(jq -er .id <<< "$ci_match")
             CI_ATTEMPT=$(jq -er .run_attempt <<< "$ci_match")
           fi
@@ -142,7 +142,7 @@ jobs:
           )
           SOURCE_VERSION=$(python3 - <<'PY'
           import os, pathlib, re, sys
-          sys.path.insert(0, "scripts")
+          sys.path.insert(0, ".github/scripts")
           from release_ci_coverage import rolling_generation
           source = pathlib.Path(os.environ['RUNNER_TEMP'], 'source-mix.exs').read_text()
           versions = re.findall(r'^\s*@version "([^"]+)"', source, re.M)
@@ -164,7 +164,7 @@ jobs:
           macos_app=""
           if [ "$GITHUB_EVENT_NAME" = workflow_run ] || [ "${PUBLISH_RELEASE:-false}" = true ]; then
             context=$(jq -c --argjson ci_run "$CI_RUN_ID" --argjson ci_attempt "$CI_ATTEMPT" '. + {channel:"homebrew",coverage:{run_id:$ci_run,run_attempt:$ci_attempt}}' <<< "$context")
-            macos_app=$(python3 scripts/promote_macos_app.py resolve "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT")
+            macos_app=$(python3 .github/scripts/promote_macos_app.py resolve "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT")
           fi
           matrix=$(jq -c --arg rolling "$([ "$GITHUB_EVENT_NAME" = workflow_run ] || [ "${PUBLISH_RELEASE:-false}" = true ] && echo true || echo false)" '{include: (if $rolling == "true" then map(select((.os == "macos" and .arch == "aarch64") or .os == "linux")) else . end)}' .github/release-targets.json)
           {
@@ -209,6 +209,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: trusted
           sparse-checkout: |
+            .github/scripts
             scripts
             packaging
           persist-credentials: false
@@ -222,7 +223,7 @@ jobs:
           set -euo pipefail
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
           ci_attempt=$(jq -er '.coverage.run_attempt' <<< "$CANDIDATE_CONTEXT")
-          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
+          python3 .github/scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.source_sha }}
@@ -346,7 +347,7 @@ jobs:
           CI_MACOS_APP: ${{ needs.validate.outputs.macos_app }}
         run: |
           set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/trusted/scripts/promote_macos_app.py" restore \
+          python3 "$GITHUB_WORKSPACE/trusted/.github/scripts/promote_macos_app.py" restore \
             "$CI_MACOS_APP" "$CANDIDATE_ROOT/context.json" "$CANDIDATE_ROOT/ci-macos-app"
           test "$(lipo -archs "$CANDIDATE_ROOT/ci-macos-app/Minga.app/Contents/MacOS/Minga")" = arm64
       - name: Install native Ubuntu build and packaging prerequisites
@@ -953,7 +954,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
-          sparse-checkout: scripts
+          sparse-checkout: |
+            .github/scripts
+            scripts
           persist-credentials: false
       - name: Download actual immutable payload archives
         shell: bash
@@ -991,7 +994,7 @@ jobs:
         run: |
           set -euo pipefail
           # The artifacts API can return 404 for an artifact uploaded under a second ago; the helper retries only that.
-          scripts/fetch-run-artifact "$CHECKSUM_ID" checksum-artifact.json "downloads/$CHECKSUM_ID.zip"
+          .github/scripts/fetch-run-artifact "$CHECKSUM_ID" checksum-artifact.json "downloads/$CHECKSUM_ID.zip"
           jq --slurpfile artifact checksum-artifact.json '. + $artifact' artifacts.json > artifacts.next.json
           mv artifacts.next.json artifacts.json
           python3 scripts/release_candidate.py create --context context.json --artifacts artifacts.json --downloads downloads --source-tool-versions source.tool-versions --source-runtime-pins source.runtime-pins.json --output manifest.json
@@ -1013,7 +1016,7 @@ jobs:
           set -euo pipefail
           manifest_sha=$(sha256sum manifest.json | cut -d ' ' -f 1)
           # The artifacts API can return 404 for an artifact uploaded under a second ago; the helper retries only that.
-          scripts/fetch-run-artifact "$MANIFEST_ID" manifest-artifact.json "downloads/$MANIFEST_ID.zip"
+          .github/scripts/fetch-run-artifact "$MANIFEST_ID" manifest-artifact.json "downloads/$MANIFEST_ID.zip"
           jq --slurpfile artifact manifest-artifact.json '. + $artifact' artifacts.json > artifacts.next.json
           mv artifacts.next.json artifacts.json
           python3 scripts/release_candidate.py verify --context context.json --artifacts artifacts.json --downloads downloads --source-tool-versions source.tool-versions --source-runtime-pins source.runtime-pins.json --manifest-artifact-id "$MANIFEST_ID" --manifest-sha256 "$manifest_sha" --receipt preparation-receipt.json
@@ -1188,7 +1191,7 @@ jobs:
           set -euo pipefail
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
           ci_attempt=$(jq -er '.coverage.run_attempt' <<< "$CANDIDATE_CONTEXT")
-          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
+          python3 .github/scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
       - name: Publish verified prerelease v${{ needs.validate.outputs.version }}
         if: steps.tap.outputs.state != 'stale'
         env:

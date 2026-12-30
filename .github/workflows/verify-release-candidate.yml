@@ -50,7 +50,7 @@ jobs:
           fetch-depth: 0
           sparse-checkout: |
             scripts/release_candidate.py
-            scripts/release_ci_coverage.py
+            .github/scripts/release_ci_coverage.py
           sparse-checkout-cone-mode: false
 
       - name: Acquire immutable API context and raw ZIP bytes
@@ -76,7 +76,7 @@ jobs:
           import subprocess
           from pathlib import Path
           import sys
-          sys.path.insert(0, "scripts")
+          sys.path[:0] = ["scripts", ".github/scripts"]
           import release_candidate
           import release_ci_coverage
 

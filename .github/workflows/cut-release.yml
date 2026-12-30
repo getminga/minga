@@ -44,4 +44,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESUME: ${{ inputs.resume }}
           FAILED_RUN: ${{ github.event.workflow_run.id }}
-        run: python3 -u scripts/cut_release.py "$GITHUB_REPOSITORY" --resume "$RESUME" --recover "$FAILED_RUN" --summary-file "$GITHUB_STEP_SUMMARY"
+        run: python3 -u .github/scripts/cut_release.py "$GITHUB_REPOSITORY" --resume "$RESUME" --recover "$FAILED_RUN" --summary-file "$GITHUB_STEP_SUMMARY"

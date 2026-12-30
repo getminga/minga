@@ -76,7 +76,7 @@ jobs:
                   out.write(f"should_run=true\ndraft_pr={draft_pr}\n")
               raise SystemExit(0)
 
-          sys.path.insert(0, "scripts")
+          sys.path.insert(0, ".github/scripts")
           from release_ci_coverage import needs_main_ci
 
           sha = os.environ["TARGET_SHA"]
@@ -376,7 +376,11 @@ jobs:
               "scripts/prune_gh_caches.py",
               "scripts/rust_cache_mtimes.py",
               "scripts/release_candidate.py",
-              "scripts/release_ci_coverage.py",
+              ".github/scripts/release_ci_coverage.py",
+              ".github/scripts/cut_release.py",
+              ".github/scripts/runner_acquisition.py",
+              ".github/scripts/promote_macos_app.py",
+              ".github/scripts/fetch-run-artifact",
               "scripts/check-release-contents",
               "scripts/build-linux-packages",
               "scripts/build-package-repos",
@@ -392,10 +396,6 @@ jobs:
               "scripts/publish-homebrew-tap",
               "scripts/stage-homebrew-publication.py",
               "scripts/qualify-homebrew-upgrade",
-              "scripts/cut_release.py",
-              "scripts/runner_acquisition.py",
-              "scripts/promote_macos_app.py",
-              "scripts/fetch-run-artifact",
               "scripts/linux-packaging-toolchain",
               # Only Python test files covered by lint or release-scripts (never ExUnit .exs suites or tests whose only runner is an Elixir wrapper).
               "test/scripts/ci_classify_test.py",
@@ -409,11 +409,7 @@ jobs:
               "test/scripts/release_erts_producer_test.py",
               "test/scripts/release_contents_test.py",
               "test/scripts/release_candidate_test.py",
-              "test/scripts/release_ci_coverage_test.py",
-              "test/scripts/cut_release_test.py",
-              "test/scripts/runner_acquisition_test.py",
-              "test/scripts/promote_macos_app_test.py",
-              "test/scripts/fetch_run_artifact_test.py",
+              ".github/scripts/*_test.py",
               "test/scripts/render_tui_formula_test.py",
               "test/scripts/render_aur_pkgbuild_test.py",
               "test/scripts/upload_package_repos_test.py",
@@ -606,6 +602,12 @@ jobs:
         run: |
           python3 test/scripts/ci_classify_test.py
           python3 test/scripts/ci_conformance_beam_test.py
+
+      - name: Check GitHub workflow helpers
+        if: github.event_name == 'pull_request'
+        run: &check-github-scripts |
+          bash -n .github/scripts/fetch-run-artifact
+          python3 -B -m unittest discover -s .github/scripts -p '*_test.py'
 
       - name: Check native result classification and document types
         run: |
@@ -1285,7 +1287,7 @@ jobs:
           (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         shell: bash
         run: |
-          python3 scripts/promote_macos_app.py record \
+          python3 .github/scripts/promote_macos_app.py record \
             "$RUNNER_TEMP/minga-release-derived-data/Build/Products/Release/Minga.app" \
             "$RUNNER_TEMP/macos-release-input"
       - name: Upload the optimized Release app for promotion
@@ -1456,6 +1458,10 @@ jobs:
           python3 -B test/scripts/release_contents_test.py
           python3 -B test/scripts/build_linux_packages_test.py
 
+      - name: Check GitHub workflow helpers
+        if: needs.changes.outputs.full_suite == 'true'
+        run: *check-github-scripts
+
       - name: Run remaining release script unit tests and syntax checks
         if: needs.changes.outputs.full_suite == 'true'
         shell: bash
@@ -1463,20 +1469,15 @@ jobs:
           set -euo pipefail
           python3 test/scripts/release_erts_producer_test.py
           python3 test/scripts/release_candidate_test.py
-          python3 test/scripts/release_ci_coverage_test.py
           python3 -B test/scripts/rust_cache_mtimes_test.py
           python3 -B test/scripts/find_macho_files_test.py
           python3 -B test/scripts/prune_gh_caches_test.py
-          python3 -B test/scripts/cut_release_test.py
-          python3 -B test/scripts/runner_acquisition_test.py
-          python3 -B test/scripts/promote_macos_app_test.py
-          python3 -B test/scripts/fetch_run_artifact_test.py
           python3 -B test/scripts/render_tui_formula_test.py
           python3 -B test/scripts/render_aur_pkgbuild_test.py
           python3 -B test/scripts/upload_package_repos_test.py
           python3 -B test/scripts/frontend_launcher_test.py
           python3 -B -m unittest discover -s test/scripts -p '*homebrew*test.py'
-          bash -n scripts/qualify-homebrew-upgrade scripts/fetch-run-artifact scripts/smoke-linux-packages scripts/smoke-linux-gtk-package scripts/smoke-fedora-gtk-package scripts/smoke-installed-linux-gtk scripts/linux-packaging-toolchain scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
+          bash -n scripts/qualify-homebrew-upgrade scripts/smoke-linux-packages scripts/smoke-linux-gtk-package scripts/smoke-fedora-gtk-package scripts/smoke-installed-linux-gtk scripts/linux-packaging-toolchain scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
 
       - name: Record successful release script checks
         if: needs.changes.outputs.full_suite == 'true'

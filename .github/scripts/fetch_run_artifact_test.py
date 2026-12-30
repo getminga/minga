@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts/fetch-run-artifact"
+SCRIPT = Path(__file__).resolve().with_name("fetch-run-artifact")
 METADATA = "repos/owner/repo/actions/artifacts/42"
 ZIP = "repos/owner/repo/actions/artifacts/42/zip"
 

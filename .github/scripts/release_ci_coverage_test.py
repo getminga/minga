@@ -1,7 +1,6 @@
 """Protected push coverage is bound to the GitHub run and attempt that passed."""
 
 from contextlib import chdir
-import importlib.util
 import os
 import subprocess
 import tempfile
@@ -9,10 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts/release_ci_coverage.py"
-SPEC = importlib.util.spec_from_file_location("release_ci_coverage", SCRIPT)
-coverage = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(coverage)
+import release_ci_coverage as coverage
+
 REPO = "getminga/minga"
 SOURCE = "a" * 40
 ROOT = f"repos/{REPO}/actions"

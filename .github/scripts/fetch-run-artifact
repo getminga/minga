@@ -3,7 +3,7 @@
 #
 # The GitHub artifacts API lags behind actions/upload-artifact: a lookup made under a second after the upload finalized can return HTTP 404 for an artifact that exists. Only HTTP 404 is retried, with a bounded backoff; any other failure stops at once. Each output file is written only after its request succeeds, so an error body never stands in for an artifact.
 #
-# Usage: scripts/fetch-run-artifact ARTIFACT_ID METADATA_OUTPUT ZIP_OUTPUT
+# Usage: .github/scripts/fetch-run-artifact ARTIFACT_ID METADATA_OUTPUT ZIP_OUTPUT
 # Requires gh, GH_TOKEN and GITHUB_REPOSITORY. FETCH_RUN_ARTIFACT_DELAYS lists the waits in seconds between attempts (default "1 2 4 8 15 30", about one minute in total).
 set -euo pipefail
 
