@@ -2966,9 +2966,12 @@ button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{ background-color: al
     )
 }
 
-/// Shared structured list bottom drawer (Diagnostics, Quickfix, Output, and Install Output, `gui_structured_list`, 0xBB).
+/// Shared structured list drawers and sidebars (`gui_structured_list`, 0xBB).
 fn structured_list_drawer() -> String {
-    use metrics::list_drawer as drawer;
+    use metrics::{list_drawer as drawer, pane_header};
+    let sidebar_header_height = pane_header::HEIGHT_PX;
+    let sidebar_header_tint = pane_header::FOCUSED_SURFACE_BAR_TINT_OPACITY;
+    let sidebar_header_focus = pane_header::FOCUS_UNDERLINE_HEIGHT_PX;
     let (pixel, hairline, xs, sm, lg, xl) = (
         spacing::PIXEL,
         spacing::HAIRLINE,
@@ -2987,7 +2990,7 @@ fn structured_list_drawer() -> String {
     format!(
         "
 minga-structured-list-drawer {{ background-color: @minga_surface; box-shadow: inset 0 {pixel}px @minga_border; }}
-.minga-structured-list-focused {{ box-shadow: inset 0 {pixel}px @minga_focus; }}
+.minga-structured-list-focused:not(.minga-structured-list-sidebar) {{ box-shadow: inset 0 {pixel}px @minga_focus; }}
 .minga-structured-list-divider {{ box-shadow: inset 0 {pixel}px @minga_border; }}
 .minga-structured-list-focused .minga-structured-list-divider {{ box-shadow: inset 0 {pixel}px @minga_focus; }}
 .minga-structured-list-focused:backdrop .minga-structured-list-divider {{ box-shadow: inset 0 {pixel}px @minga_border; }}
@@ -3192,6 +3195,40 @@ button.minga-structured-list-footer-action:disabled {{
     background-color: @minga_surface_bar;
     box-shadow: inset -{pixel}px 0 @minga_border;
 }}
+.minga-structured-list-sidebar .minga-structured-list-header {{
+    min-height: {sidebar_header_height}px;
+    padding: 0 {sm}px 0 {lg}px;
+    background-color: @minga_surface_bar;
+    box-shadow: inset 0 -{pixel}px alpha(@minga_border, 0.35);
+}}
+.minga-structured-list-sidebar.minga-structured-list-focused:not(:backdrop) .minga-structured-list-header,
+.minga-structured-list-sidebar.minga-structured-list-native-focus:not(:backdrop) .minga-structured-list-header {{
+    background-color: mix(@minga_surface, @minga_surface_bar, {sidebar_header_tint});
+    box-shadow: inset 0 -{sidebar_header_focus}px @minga_focus;
+}}
+.minga-structured-list-extension-sidebar.minga-structured-list-focused:not(:backdrop) .minga-structured-list-header,
+.minga-structured-list-extension-sidebar.minga-structured-list-native-focus:not(:backdrop) .minga-structured-list-header {{
+    box-shadow: inset 0 -{sidebar_header_focus}px @minga_minga;
+}}
+.minga-structured-list-header button.minga-structured-list-header-icon {{
+    min-width: 24px;
+    min-height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: {sm_radius}px;
+    background-color: transparent;
+    color: @minga_text_muted;
+}}
+.minga-structured-list-header button.minga-structured-list-header-icon:hover {{
+    background-color: alpha(@minga_text, 0.08);
+    color: @minga_text;
+}}
+.minga-structured-list-header button.minga-structured-list-header-icon.minga-structured-list-pill-active {{
+    color: @minga_focus;
+}}
+.minga-structured-list-header-icon image,
+.minga-structured-list-header-project {{ -gtk-icon-size: {body}px; }}
+.minga-structured-list-header-project {{ color: @minga_focus; }}
 .minga-sidebar-divider {{ background-color: transparent; }}
 .minga-sidebar-divider:hover {{ box-shadow: inset -{pixel}px 0 @minga_focus; }}
 .minga-structured-list-strip {{
@@ -3224,14 +3261,52 @@ button.minga-structured-list-row-action {{
 }}
 button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_text, 0.08); color: @minga_text; }}
 .minga-structured-list-extension-tabs {{
-    padding: {xs}px {sm}px;
-    border-bottom: {pixel}px solid alpha(@minga_border, 0.35);
+    padding: 0 {lg}px;
+    box-shadow: inset 0 -{pixel}px alpha(@minga_border, 0.35);
+}}
+.minga-structured-list-extension-tabs button.minga-structured-list-pill {{
+    min-height: 28px;
+    padding: 0 {xs}px;
+    border: none;
+    border-radius: 0;
+    color: @minga_text_muted;
+    background-color: transparent;
+}}
+.minga-structured-list-extension-tabs button.minga-structured-list-pill:hover {{
+    background-color: alpha(@minga_text, 0.08);
+}}
+.minga-structured-list-extension-tabs button.minga-structured-list-pill-active {{
+    color: @minga_text;
+    font-weight: 600;
+    box-shadow: inset 0 -{hairline}px alpha(@minga_text, 0.65);
+}}
+.minga-structured-list-extension-row {{
+    margin: 0 {xs}px;
+    border-radius: {radius_md}px;
+}}
+.minga-structured-list-extension-row button.minga-structured-list-row {{
+    padding: {sm}px {md}px;
+    border-radius: {radius_md}px;
+}}
+.minga-structured-list-extension-row .minga-structured-list-row-subtitle,
+.minga-structured-list-extension-row .minga-structured-list-meta {{
+    font-size: {small}px;
+}}
+.minga-structured-list-extension-row.minga-structured-list-tinted.minga-structured-list-tone-warning {{
+    background-color: alpha(@minga_needs_you, {tint_fill});
+    box-shadow: inset {edge}px 0 @minga_needs_you;
+}}
+.minga-structured-list-extension-row.minga-structured-list-tinted.minga-structured-list-tone-warning.minga-structured-list-selected {{
+    box-shadow: inset {edge}px 0 @minga_needs_you, inset 0 0 0 {pixel}px alpha(@minga_focus, 0.65);
 }}
 .minga-structured-list-extension-actions {{
-    padding: {md}px {lg}px 0 {lg}px;
+    padding: {hairline}px {md}px {sm}px {lg}px;
 }}
 .minga-structured-list-extension-actions button.minga-structured-list-row-action {{
+    min-height: 22px;
+    margin: 0;
     padding: 0 {md}px;
+    font-size: {body}px;
     border-radius: {radius_md}px;
     background: alpha(@minga_text, 0.06);
     border: {pixel}px solid alpha(@minga_border, 0.28);
@@ -3273,10 +3348,12 @@ button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_
   background-color: alpha(@minga_focus, 0.14);
 }}
 .minga-structured-list-codebox {{
-    background-color: shade(@minga_surface_bar, 0.94);
+    margin-top: {xs}px;
+    background-color: shade(@minga_surface_bar, 0.96);
     border-radius: {radius_md}px;
     padding: {sm}px {md}px;
     font-family: monospace;
+    font-size: {small}px;
     color: @minga_text;
 }}
 .minga-structured-list-query {{
@@ -3307,6 +3384,15 @@ button.minga-structured-list-banner {{
     color: @minga_text;
 }}
 .minga-structured-list-banner-action {{ color: @minga_needs_you; font-weight: 600; }}
+button.minga-agent-peek-footer {{
+    margin: {sm}px 0 {lg}px;
+    padding: {md}px {lg}px;
+    background-color: @minga_surface_bar;
+    border-color: alpha(@minga_border, 0.35);
+    font-size: {body}px;
+}}
+button.minga-agent-peek-footer .minga-structured-list-banner-action {{ color: @minga_focus; }}
+button.minga-agent-peek-footer:hover {{ background-color: @minga_surface_raised; }}
 .minga-structured-list-sparkline.minga-structured-list-tone-success {{ color: @minga_done; }}
 .minga-structured-list-sparkline.minga-structured-list-tone-warning {{ color: @minga_warning; }}
 .minga-structured-list-sparkline.minga-structured-list-tone-error {{ color: @minga_failure; }}

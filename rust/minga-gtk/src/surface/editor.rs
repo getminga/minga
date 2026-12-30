@@ -295,6 +295,21 @@ impl EditorSurface {
         state.panes.get(&active).map(|p| p.view.clone())
     }
 
+    /// Asks the BEAM to return keyboard focus from chrome to the active file pane.
+    pub fn request_active_focus(&self) -> bool {
+        let state = self.state.borrow();
+        let Some((window_id, pane)) = state
+            .active
+            .and_then(|id| state.panes.get(&id).map(|p| (id, p)))
+        else {
+            return false;
+        };
+        self.sink.action(GuiAction::FocusWindow {
+            window_id,
+            generation: pane.accessibility_generation,
+        })
+    }
+
     /// Drops local files onto editor pane `window_id` at widget point `(x, y)`, sending `drop_files`
     /// with target `0` (`DropTarget::Text`) so the BEAM opens them as buffers (#5300 AC 5).
     pub fn drop_files_on_pane(&self, window_id: u16, x: f64, y: f64, paths: &[&Path]) -> bool {

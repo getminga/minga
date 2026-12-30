@@ -2,8 +2,11 @@
 //!
 //! The BEAM owns all titles, row text, glyphs, tones, flags, hints, controls, empty-state remedies, selection, marked and current markers; GTK draws them natively inside a virtualized `gtk::ListView` and emits `GuiAction::SurfaceAction` (0x89) and `GuiAction::SurfaceActionPayload` (0x8A) echoing the displayed `surface_id` and `offer`.
 
+mod banner;
 mod frame;
 mod viewport;
+
+pub(super) use banner::{ListBanner, conversation_banner};
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -21,8 +24,7 @@ use minga_wire::generated::enums::{
     StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiStructuredList, StructuredListBanner, StructuredListControl, StructuredListHint,
-    StructuredListRow,
+    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
 };
 use minga_wire::outbound::GuiAction;
 
@@ -426,6 +428,42 @@ fn row_stable_key(surface: StructuredListSurface, row: &StructuredListRow) -> St
     }
 }
 
+enum RowActions {
+    Inline(gtk::Box),
+    Wrapped(gtk::FlowBox),
+}
+
+impl RowActions {
+    fn widget(&self) -> &gtk::Widget {
+        match self {
+            Self::Inline(row) => row.upcast_ref(),
+            Self::Wrapped(flow) => flow.upcast_ref(),
+        }
+    }
+
+    fn clear(&self) {
+        while let Some(child) = self.widget().first_child() {
+            match self {
+                Self::Inline(row) => row.remove(&child),
+                Self::Wrapped(flow) => flow.remove(&child),
+            }
+        }
+    }
+
+    fn append(&self, button: &gtk::Button) {
+        match self {
+            Self::Inline(row) => row.append(button),
+            Self::Wrapped(flow) => {
+                let child = gtk::FlowBoxChild::builder()
+                    .focusable(false)
+                    .child(button)
+                    .build();
+                flow.insert(&child, -1);
+            }
+        }
+    }
+}
+
 struct RowWidgets {
     outer: gtk::Box,
     main_row: gtk::Box,
@@ -441,9 +479,10 @@ struct RowWidgets {
     sparkline: gtk::DrawingArea,
     sparkline_data: Rc<RefCell<Vec<u16>>>,
     badge: gtk::Label,
+    detail: Option<gtk::Label>,
     meta: gtk::Label,
     visit_button: gtk::Button,
-    actions_box: gtk::Box,
+    actions_box: RowActions,
     action_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     last_row_actions: RefCell<Vec<StructuredListControl>>,
     trace_button: gtk::Button,
@@ -452,7 +491,7 @@ struct RowWidgets {
 }
 
 impl RowWidgets {
-    fn new() -> Self {
+    fn new(is_extension_sidebar: bool) -> Self {
         let outer = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
@@ -572,13 +611,43 @@ impl RowWidgets {
         progress_track.append(&progress_thumb);
 
         line.append(&lead);
-        line.append(&title);
-        line.append(&progress_track);
-        line.append(&subtitle);
-        line.append(&spacer);
-        line.append(&sparkline);
-        line.append(&badge);
-        line.append(&meta);
+        let detail = if is_extension_sidebar {
+            let detail = gtk::Label::builder()
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(pango::WrapMode::WordChar)
+                .visible(false)
+                .css_classes(["minga-structured-list-codebox"])
+                .build();
+            let metadata = gtk::Box::new(gtk::Orientation::Horizontal, spacing::SM as i32);
+            badge.set_ellipsize(pango::EllipsizeMode::End);
+            metadata.append(&subtitle);
+            metadata.append(&spacer);
+            metadata.append(&sparkline);
+            metadata.append(&badge);
+            metadata.append(&meta);
+            let body = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(spacing::HAIRLINE as i32)
+                .hexpand(true)
+                .build();
+            body.append(&title);
+            body.append(&metadata);
+            body.append(&detail);
+            line.set_spacing(spacing::SM as i32);
+            line.append(&body);
+            outer.add_css_class("minga-structured-list-extension-row");
+            Some(detail)
+        } else {
+            line.append(&title);
+            line.append(&progress_track);
+            line.append(&subtitle);
+            line.append(&spacer);
+            line.append(&sparkline);
+            line.append(&badge);
+            line.append(&meta);
+            None
+        };
 
         let chevron = gtk::Button::builder()
             .label("▾")
@@ -607,12 +676,27 @@ impl RowWidgets {
             .build();
         visit_button.update_property(&[gtk::accessible::Property::Label("Open location")]);
 
-        let actions_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(spacing::XS as i32)
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .build();
+        let actions_box = if is_extension_sidebar {
+            RowActions::Wrapped(
+                gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .focusable(false)
+                    .column_spacing(spacing::SM)
+                    .row_spacing(spacing::XS)
+                    .visible(false)
+                    .css_classes(["minga-structured-list-extension-actions"])
+                    .build(),
+            )
+        } else {
+            RowActions::Inline(
+                gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(spacing::XS as i32)
+                    .valign(gtk::Align::Center)
+                    .visible(false)
+                    .build(),
+            )
+        };
 
         let main_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -621,7 +705,9 @@ impl RowWidgets {
         main_row.append(&chevron);
         main_row.append(&button);
         main_row.append(&visit_button);
-        main_row.append(&actions_box);
+        if !is_extension_sidebar {
+            main_row.append(actions_box.widget());
+        }
 
         let trace_label = gtk::Label::builder()
             .xalign(0.0)
@@ -640,6 +726,9 @@ impl RowWidgets {
 
         outer.append(&main_row);
         outer.append(&trace_button);
+        if is_extension_sidebar {
+            outer.append(actions_box.widget());
+        }
 
         let bound: RefCell<Option<ListRow>> = RefCell::new(None);
         Self {
@@ -657,6 +746,7 @@ impl RowWidgets {
             sparkline,
             sparkline_data,
             badge,
+            detail,
             meta,
             visit_button,
             actions_box,
@@ -831,9 +921,7 @@ impl RowWidgets {
         let actions_changed = *self.last_row_actions.borrow() != row.actions;
         if actions_changed {
             self.action_buttons.borrow_mut().clear();
-            while let Some(child) = self.actions_box.first_child() {
-                self.actions_box.remove(&child);
-            }
+            self.actions_box.clear();
             for control in &row.actions {
                 if !is_row_control(control.kind, state.is_extension_sidebar) {
                     continue;
@@ -875,6 +963,7 @@ impl RowWidgets {
                     btn.set_child(Some(&inner));
                 }
                 if state.is_extension_sidebar {
+                    btn.set_halign(gtk::Align::Start);
                     btn.add_css_class(tone_class(control.tone));
                 }
                 btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
@@ -895,28 +984,8 @@ impl RowWidgets {
         } else {
             self.sync_row_action_sensitivity(row, state);
         }
-        let desired_parent = if state.is_extension_sidebar {
-            &self.outer
-        } else {
-            &self.main_row
-        };
-        if self.actions_box.parent().as_ref() != Some(desired_parent.upcast_ref::<gtk::Widget>()) {
-            if self.actions_box.parent().as_ref() == Some(self.main_row.upcast_ref::<gtk::Widget>())
-            {
-                self.main_row.remove(&self.actions_box);
-            } else if self.actions_box.parent().as_ref()
-                == Some(self.outer.upcast_ref::<gtk::Widget>())
-            {
-                self.outer.remove(&self.actions_box);
-            }
-            desired_parent.append(&self.actions_box);
-        }
-        toggle_class(
-            &self.actions_box,
-            "minga-structured-list-extension-actions",
-            state.is_extension_sidebar,
-        );
         self.actions_box
+            .widget()
             .set_visible(!row.actions.is_empty() && !state.is_output);
 
         toggle_class(
@@ -956,18 +1025,17 @@ impl RowWidgets {
             }
         }
 
-        if row.badge.is_empty() {
-            self.badge.set_visible(false);
-            self.badge.set_label("");
-            self.badge.remove_css_class("minga-structured-list-codebox");
-        } else {
+        let show_detail = self.detail.is_some() && row.flags & ROW_TINTED != 0;
+        if let Some(detail) = &self.detail {
+            detail.set_visible(show_detail && !row.badge.is_empty());
+            if show_detail {
+                detail.set_label(safe_text(&row.badge).as_ref());
+            }
+        }
+        self.badge
+            .set_visible(!show_detail && !row.badge.is_empty());
+        if !show_detail {
             self.badge.set_label(safe_text(&row.badge).as_ref());
-            toggle_class(
-                &self.badge,
-                "minga-structured-list-codebox",
-                state.is_extension_sidebar && (row.flags & ROW_TINTED != 0),
-            );
-            self.badge.set_visible(true);
         }
 
         if row.meta.is_empty() {
@@ -1012,7 +1080,7 @@ impl RowWidgets {
                 .reorder_child_after(&self.subtitle, Some(&self.progress_track));
             self.meta.set_xalign(0.0);
             set_tone_class(&self.meta, row.tone);
-        } else {
+        } else if !state.is_extension_sidebar {
             self.line
                 .reorder_child_after(&self.subtitle, Some(&self.title));
             self.line.reorder_child_after(&self.meta, Some(&self.badge));
@@ -1035,16 +1103,14 @@ impl RowWidgets {
     }
 
     fn sync_row_action_sensitivity(&self, row: &StructuredListRow, state: RowViewState) {
-        let mut child = self.actions_box.first_child();
-        for control in row
-            .actions
-            .iter()
-            .filter(|c| is_row_control(c.kind, state.is_extension_sidebar))
-        {
-            let Some(widget) = child else { break };
+        let buttons = self.action_buttons.borrow();
+        for ((_, button), control) in buttons.iter().zip(
+            row.actions
+                .iter()
+                .filter(|c| is_row_control(c.kind, state.is_extension_sidebar)),
+        ) {
             let disabled = control.flags & CONTROL_DISABLED != 0;
-            widget.set_sensitive(state.allows_hits && !disabled);
-            child = widget.next_sibling();
+            button.set_sensitive(state.allows_hits && !disabled);
         }
     }
 
@@ -1176,6 +1242,9 @@ impl RowWidgets {
             }
             if let Some(next) = state {
                 let widget = build_state_mark(next, MARK_SIZE_PX);
+                if self.detail.is_some() {
+                    widget.set_valign(gtk::Align::Start);
+                }
                 self.line.prepend(&widget);
                 self.lead.set_visible(false);
                 *mark = Some((next, widget));
@@ -1193,6 +1262,11 @@ impl RowWidgets {
     ) {
         let mark = match row.glyph {
             _ if show_current_arrow => None,
+            StructuredListGlyph::Waiting
+                if self.detail.is_some() && row.tone == StructuredListTone::Warning =>
+            {
+                Some(SpineState::NeedsYou)
+            }
             StructuredListGlyph::Working => Some(SpineState::Working),
             StructuredListGlyph::Failed => Some(SpineState::Failed),
             _ => None,
@@ -1255,6 +1329,7 @@ struct ControlPill {
 
 struct HeaderFit {
     header: gtk::Box,
+    gap: i32,
     pills: RefCell<Vec<ControlPill>>,
     full_width: Cell<i32>,
     width: Cell<i32>,
@@ -1265,7 +1340,7 @@ impl HeaderFit {
         self.width.set(width);
         let compact = width > 0 && width < self.full_width.get();
         self.header.remove_css_class("minga-structured-list-tight");
-        self.header.set_spacing(metrics::HEADER_GAP_PX as i32);
+        self.header.set_spacing(self.gap);
         for pill in self.pills.borrow().iter() {
             if compact {
                 if let Some(short) = &pill.compact_label {
@@ -1292,7 +1367,7 @@ impl HeaderFit {
 
     fn measure_full(&self) {
         self.header.remove_css_class("minga-structured-list-tight");
-        self.header.set_spacing(metrics::HEADER_GAP_PX as i32);
+        self.header.set_spacing(self.gap);
         for pill in self.pills.borrow().iter() {
             pill.words.set_label(&pill.full_label);
             pill.words.set_visible(true);
@@ -1324,11 +1399,7 @@ pub struct StructuredListDrawer {
     suppress_query: Rc<Cell<bool>>,
     pending_query: Rc<RefCell<Option<String>>>,
     last_sent_query_offer: Rc<Cell<u64>>,
-    banner_btn: gtk::Button,
-    banner_label: gtk::Label,
-    banner_action: gtk::Label,
-    banner_id: Rc<Cell<u64>>,
-    banner_action_id: Rc<RefCell<Vec<u8>>>,
+    banner: ListBanner,
     scroller: gtk::ScrolledWindow,
     list_view: gtk::ListView,
     empty_scroller: gtk::ScrolledWindow,
@@ -1438,7 +1509,11 @@ impl StructuredListDrawer {
         };
         let toolbar_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::HEADER_GAP_PX as i32)
+            .spacing(if is_extension_sidebar {
+                spacing::HAIRLINE as i32
+            } else {
+                metrics::HEADER_GAP_PX as i32
+            })
             .valign(gtk::Align::Center)
             .build();
         let hints_box = gtk::Box::builder()
@@ -1448,11 +1523,22 @@ impl StructuredListDrawer {
             .build();
         let spacer = gtk::Box::builder().hexpand(true).build();
         spacer.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let header_gap = if sidebar_mode {
+            spacing::XS as i32
+        } else {
+            metrics::HEADER_GAP_PX as i32
+        };
         let header = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::HEADER_GAP_PX as i32)
+            .spacing(header_gap)
             .css_classes(["minga-structured-list-header"])
             .build();
+        if is_extension_sidebar {
+            let icon = gtk::Image::from_icon_name("folder-symbolic");
+            icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+            icon.add_css_class("minga-structured-list-header-project");
+            header.append(&icon);
+        }
         header.append(&title);
         header.append(&subtitle);
         header.append(&status_mark);
@@ -1486,7 +1572,7 @@ impl StructuredListDrawer {
             item.set_selectable(false);
             item.set_activatable(false);
             item.set_focusable(false);
-            let row_widgets = RowWidgets::new();
+            let row_widgets = RowWidgets::new(is_extension_sidebar);
             let slot = Rc::new(RefCell::new(None));
             row_widgets.wire_actions(&setup_actions, Rc::clone(&slot), Rc::clone(&setup_state));
             item.set_child(Some(&row_widgets.outer));
@@ -1833,38 +1919,7 @@ impl StructuredListDrawer {
         query_wrap.append(&query_entry);
         query_wrap.append(&query_clear);
 
-        let banner_label = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(pango::EllipsizeMode::End)
-            .build();
-        let banner_action = gtk::Label::builder()
-            .css_classes(["minga-structured-list-banner-action"])
-            .build();
-        let banner_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(spacing::SM as i32)
-            .build();
-        banner_row.append(&banner_label);
-        banner_row.append(&banner_action);
-        let banner_btn = gtk::Button::builder()
-            .child(&banner_row)
-            .visible(false)
-            .focus_on_click(false)
-            .css_classes(["minga-structured-list-banner"])
-            .build();
-        let banner_id = Rc::new(Cell::new(0u64));
-        let banner_action_id = Rc::new(RefCell::new(Vec::<u8>::new()));
-        {
-            let actions_send = Rc::clone(&actions);
-            let act_ref = Rc::clone(&banner_action_id);
-            banner_btn.connect_clicked(move |_| {
-                let act = act_ref.borrow().clone();
-                if !act.is_empty() {
-                    actions_send.send_for_offer(actions_send.offer.get(), act, 0);
-                }
-            });
-        }
+        let banner = ListBanner::new(actions.sink.clone(), sidebar_mode);
 
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1875,7 +1930,7 @@ impl StructuredListDrawer {
             column.append(tabs);
         }
         column.append(&query_wrap);
-        column.append(&banner_btn);
+        column.append(&banner.button);
         column.append(&scroller);
         column.append(&empty_scroller);
         column.append(&output_empty);
@@ -1905,11 +1960,25 @@ impl StructuredListDrawer {
         frame.set_sidebar_mode(sidebar_mode);
         if sidebar_mode {
             frame.add_css_class("minga-structured-list-sidebar");
+            if is_extension_sidebar {
+                frame.add_css_class("minga-structured-list-extension-sidebar");
+            }
         }
         frame.set_visible(false);
         frame::wire_resize(&frame, &divider, &actions);
         *frame_weak.borrow_mut() = Some(frame.upcast_ref::<gtk::Widget>().downgrade());
         let focus_ctrl = gtk::EventControllerFocus::new();
+        if sidebar_mode {
+            focus_ctrl.connect_contains_focus_notify(|controller| {
+                if let Some(widget) = controller.widget() {
+                    toggle_class(
+                        &widget,
+                        "minga-structured-list-native-focus",
+                        controller.contains_focus(),
+                    );
+                }
+            });
+        }
         let leave_frame = frame.upcast_ref::<gtk::Widget>().downgrade();
         let leave_pending = Rc::clone(&pending_focus);
         focus_ctrl.connect_leave(move |_| {
@@ -1944,6 +2013,7 @@ impl StructuredListDrawer {
 
         let header_fit = Rc::new(HeaderFit {
             header,
+            gap: header_gap,
             pills: RefCell::new(Vec::new()),
             full_width: Cell::new(0),
             width: Cell::new(0),
@@ -1978,11 +2048,7 @@ impl StructuredListDrawer {
             suppress_query,
             pending_query,
             last_sent_query_offer,
-            banner_btn,
-            banner_label,
-            banner_action,
-            banner_id,
-            banner_action_id,
+            banner,
             scroller,
             list_view,
             empty_scroller,
@@ -2022,7 +2088,15 @@ impl StructuredListDrawer {
 
     /// Presents an already-selected `StructuredListChrome` (used by sidebar hosts).
     pub fn present_chrome(&self, next: Option<&StructuredListChrome>) {
-        self.present_drawer(next);
+        self.present_drawer(next, false);
+    }
+
+    pub(super) fn present_extension(&self, list: &StructuredListChrome, model: Presented<'_>) {
+        self.present_drawer(
+            Some(list),
+            conversation_banner(model)
+                .is_some_and(|drawer| drawer.instance_id == list.drawer.instance_id),
+        );
     }
 
     /// Returns true while a refreshed row is waiting for `ListView` bind to restore keyboard focus.
@@ -2146,8 +2220,14 @@ impl StructuredListDrawer {
         None
     }
 
-    fn present_drawer(&self, next: Option<&StructuredListChrome>) {
-        let Some(next) = next.filter(|held| held.visible()) else {
+    fn present_drawer(&self, next: Option<&StructuredListChrome>, banner_in_chat: bool) {
+        let next = next.filter(|held| held.visible());
+        self.banner.present(if banner_in_chat {
+            None
+        } else {
+            next.map(|list| &list.drawer)
+        });
+        let Some(next) = next else {
             *self.current.borrow_mut() = None;
             *self.last_hints.borrow_mut() = None;
             *self.last_controls.borrow_mut() = None;
@@ -2172,9 +2252,6 @@ impl StructuredListDrawer {
             self.query_active.set(false);
             *self.pending_query.borrow_mut() = None;
             self.last_sent_query_offer.set(0);
-            self.banner_btn.set_visible(false);
-            self.banner_id.set(0);
-            self.banner_action_id.borrow_mut().clear();
             self.frame.set_can_target(false);
             self.frame.set_visible(false);
             return;
@@ -2262,7 +2339,7 @@ impl StructuredListDrawer {
         }
 
         self.present_header(drawer, next_state.allows_hits);
-        self.present_query_and_banner(drawer);
+        self.present_query(drawer);
         self.present_footer(drawer, next_state.allows_hits);
         toggle_class(
             &self.frame,
@@ -2618,7 +2695,12 @@ impl StructuredListDrawer {
                             .borrow_mut()
                             .push((control.action_id.clone(), pill.button.clone()));
                         self.toolbar_box.append(&pill.button);
-                        pills.push(pill);
+                        if !pill
+                            .button
+                            .has_css_class("minga-structured-list-header-icon")
+                        {
+                            pills.push(pill);
+                        }
                     }
                     StructuredListControlKind::Footer => {
                         let btn = build_footer_control(
@@ -2644,7 +2726,7 @@ impl StructuredListDrawer {
         }
     }
 
-    fn present_query_and_banner(&self, drawer: &GuiStructuredList) {
+    fn present_query(&self, drawer: &GuiStructuredList) {
         let query_ctrl = drawer
             .controls
             .iter()
@@ -2709,23 +2791,6 @@ impl StructuredListDrawer {
             *self.pending_query.borrow_mut() = None;
             self.last_sent_query_offer.set(0);
         }
-        self.present_banner(&drawer.banner);
-    }
-
-    fn present_banner(&self, banner: &StructuredListBanner) {
-        if banner.id == 0 {
-            self.banner_btn.set_visible(false);
-            self.banner_id.set(0);
-            self.banner_action_id.borrow_mut().clear();
-            return;
-        }
-        self.banner_id.set(banner.id);
-        *self.banner_action_id.borrow_mut() = banner.action_id.clone();
-        self.banner_label
-            .set_label(safe_text(&banner.message).as_ref());
-        self.banner_action
-            .set_label(safe_text(&banner.action_label).as_ref());
-        self.banner_btn.set_visible(true);
     }
 
     fn present_footer(&self, drawer: &GuiStructuredList, _allows_hits: bool) {
@@ -3076,9 +3141,26 @@ fn build_control_pill(
         label_text.clone().into_owned()
     };
 
-    let has_icon = control_icon(&control.action_id).is_some();
+    let icon = control_icon(&control.action_id);
+    let sidebar_icon = if actions.surface == StructuredListSurface::ExtensionSidebar
+        && control.kind == StructuredListControlKind::Toolbar
+    {
+        match control.action_id.as_slice() {
+            b"toggle_filter" => Some("system-search-symbolic"),
+            b"toggle_projects" => Some("view-grid-symbolic"),
+            b"new_session" => Some("list-add-symbolic"),
+            b"close" => Some("window-close-symbolic"),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
-    if let Some(icon_str) = control_icon(&control.action_id) {
+    if let Some(name) = sidebar_icon {
+        let image = gtk::Image::from_icon_name(name);
+        image.set_accessible_role(gtk::AccessibleRole::Presentation);
+        content.append(&image);
+    } else if let Some(icon_str) = icon {
         let icon_text =
             if control.action_id == b"follow_latest" && (control.flags & CONTROL_ACTIVE != 0) {
                 "◇"
@@ -3097,8 +3179,12 @@ fn build_control_pill(
         .ellipsize(pango::EllipsizeMode::End)
         .max_width_chars(22)
         .build();
-    content.append(&words);
-    if !key_text.is_empty() {
+    if sidebar_icon.is_none() {
+        content.append(&words);
+    }
+    let sidebar_tab = actions.surface == StructuredListSurface::ExtensionSidebar
+        && control.kind == StructuredListControlKind::Filter;
+    if sidebar_icon.is_none() && !sidebar_tab && !key_text.is_empty() {
         let key = gtk::Label::builder()
             .label(key_text.as_ref())
             .css_classes(["minga-structured-list-key"])
@@ -3125,6 +3211,9 @@ fn build_control_pill(
         })
         .css_classes(["minga-structured-list-pill"])
         .build();
+    if sidebar_icon.is_some() {
+        button.add_css_class("minga-structured-list-header-icon");
+    }
     if control.flags & CONTROL_ACTIVE != 0 {
         button.add_css_class("minga-structured-list-pill-active");
     }
@@ -3140,7 +3229,7 @@ fn build_control_pill(
         move || (presented_offer != 0).then_some((presented_offer, 0)),
         move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
     );
-    let compact_label = if has_icon || !key_text.is_empty() {
+    let compact_label = if icon.is_some() || !key_text.is_empty() {
         None
     } else {
         Some(short_compact_label(&display))
@@ -3303,7 +3392,7 @@ impl Surface for Rc<StructuredListDrawer> {
     }
 
     fn present(&self, model: Presented<'_>) {
-        self.present_drawer(model.chrome.structured_list(self.surface));
+        self.present_drawer(model.chrome.structured_list(self.surface), false);
     }
 }
 
