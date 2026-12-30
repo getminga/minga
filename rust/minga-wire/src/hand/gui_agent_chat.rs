@@ -519,6 +519,8 @@ fn read_working_folder(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatWorkingFol
 // The generated decoder reads the bytes; v157 structural invariants are enforced here:
 // message_id != 0, offer != 0, kind in 1..=4 (rejecting None), action_label non-empty, pending in 0..=1.
 // UTF-8 validity of action_label is enforced in minga-model (`pure::conversation_text`) so minga-wire stays free of `core::str::from_utf8` for Aeneas.
+// Match `raw.kind` explicitly and check `len() == 0` because Aeneas translates `Vec::len` as pure, whereas `Vec::is_empty` and derived `PartialEq::eq` are unproved monadic calls in `minga-wire`.
+#[allow(clippy::len_zero)]
 fn read_send_error_recovery(
     cursor: &mut Cursor<'_>,
 ) -> Result<GuiAgentChatSendErrorRecovery, ErrorKind> {
@@ -527,12 +529,17 @@ fn read_send_error_recovery(
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    if raw.message_id == 0
-        || raw.offer == 0
-        || raw.kind == AgentSendErrorRecoveryKind::None
-        || raw.action_label.is_empty()
-        || raw.pending > 1
-    {
+    match raw.kind {
+        AgentSendErrorRecoveryKind::None => {
+            cursor.pos = start;
+            return Err(ErrorKind::UnknownEnumValue);
+        }
+        AgentSendErrorRecoveryKind::Retry
+        | AgentSendErrorRecoveryKind::SignIn
+        | AgentSendErrorRecoveryKind::ChooseModel
+        | AgentSendErrorRecoveryKind::OpenMessages => {}
+    }
+    if raw.message_id == 0 || raw.offer == 0 || raw.action_label.len() == 0 || raw.pending > 1 {
         cursor.pos = start;
         return Err(ErrorKind::UnknownEnumValue);
     }
