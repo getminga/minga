@@ -200,7 +200,8 @@ version = "2.0.0"
 # protocol_version 154 (#6511) reserves a guarded gui_popover_card (0xBC) footer payload declaration on surface 131 using existing surface_action_payload (0x8A). The ordinary card body remains byte-for-byte unchanged when flags bit 7 is clear.
 # protocol_version 155 (#6521) adds gui_subagent_peek_details (0xC4, len32) carrying the selected child's assignment, effective model and thinking level with explicit source enums (subagent_setting_source), and structured assignment-first brief_blocks (brief_markdown_block_kind, including v150 GFM tables). gui_subagent_peek (0xAF) is unchanged. (Version 153 was skipped when #6585 landed at 154.)
 # protocol_version 156 (#6454) retires BEAM-to-frontend 0x72 and 0x7A and gui_action sub-opcodes 0xA3, 0xA4, 0xAA, 0xAF, and 0xB0. The opposite-direction actions 0x72 and 0x7A remain live.
-protocol_version = 156
+# protocol_version 157 (#6515) reserves optional gui_agent_chat (0x78) section 0x1D (send_error_recovery) with enum agent_send_error_recovery_kind and outbound surface_action (0x89) singleton surface_id 198 (SURFACE_AGENT_ERROR_RECOVERY) for recoverable model-provider error actions in chat.
+protocol_version = 157
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -4861,6 +4862,34 @@ fields = [
   { name = "can_move", type = "u8" },
   { name = "remote_host", type = "string16" },
   { name = "remote_status", type = "enum", enum = "agent_remote_connection_status" },
+]
+
+# Recovery action classification for a recoverable model-provider error row in gui_agent_transcript (protocol_version 157, #6515).
+[[enums]]
+name = "agent_send_error_recovery_kind"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "retry", value = 1 },
+  { name = "sign_in", value = 2 },
+  { name = "choose_model", value = 3 },
+  { name = "open_messages", value = 4 },
+]
+
+# Optional inline recovery offer attached to a gui_agent_transcript error row (0x05, level = 1). Omitting section 0x1D clears any active recovery offer.
+# When present: message_id != 0, offer != 0 (opaque token, never constant 1), kind in 1..=4 (0 rejected), action_label is non-empty valid UTF-8 BEAM-authored copy, and pending is in 0..=1 (> 1 rejected).
+# Clicking the action sends surface_action (0x89) on singleton surface_id 198 (SURFACE_AGENT_ERROR_RECOVERY) with offer = section_0x1D.offer, action_id in {"retry", "sign_in", "choose_model", "open_messages"}, and row_id = u64(message_id). Zero new gui_action opcodes.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1D
+name = "send_error_recovery"
+fields = [
+  { name = "message_id", type = "u32" },
+  { name = "offer", type = "u64" },
+  { name = "kind", type = "enum", enum = "agent_send_error_recovery_kind" },
+  { name = "action_label", type = "string16" },
+  { name = "pending", type = "u8" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

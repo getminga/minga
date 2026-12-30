@@ -37,6 +37,20 @@ fn read_agent_remote_connection_status(cursor: &mut Cursor<'_>) -> Result<AgentR
     }
 }
 
+fn read_agent_send_error_recovery_kind(cursor: &mut Cursor<'_>) -> Result<AgentSendErrorRecoveryKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match AgentSendErrorRecoveryKind::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_agent_working_folder_kind(cursor: &mut Cursor<'_>) -> Result<AgentWorkingFolderKind, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -7649,6 +7663,37 @@ pub fn decode_gui_agent_chat_working_folder(cursor: &mut Cursor<'_>) -> Result<G
         can_move: f_can_move,
         remote_host: f_remote_host,
         remote_status: f_remote_status,
+    })
+}
+
+/// Decodes one `GuiAgentChatSendErrorRecovery`.
+pub fn decode_gui_agent_chat_send_error_recovery(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatSendErrorRecovery, ErrorKind> {
+    let f_message_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_kind = match read_agent_send_error_recovery_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_action_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_pending = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatSendErrorRecovery {
+        message_id: f_message_id,
+        offer: f_offer,
+        kind: f_kind,
+        action_label: f_action_label,
+        pending: f_pending,
     })
 }
 

@@ -4609,6 +4609,19 @@ pub fn encode_gui_agent_chat_working_folder(value: &GuiAgentChatWorkingFolder, o
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatSendErrorRecovery`.
+pub fn encode_gui_agent_chat_send_error_recovery(value: &GuiAgentChatSendErrorRecovery, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.message_id);
+    write_u64(out, value.offer);
+    out.push(value.kind.to_wire());
+    match write_string16(out, &value.action_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.pending);
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);

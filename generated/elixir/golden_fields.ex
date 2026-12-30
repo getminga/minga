@@ -23,6 +23,7 @@ defmodule Minga.Protocol.GoldenFields do
     "GuiAgentChatPromptPresentation" => [{"generation", "Generation", :scalar}],
     "GuiAgentChatQueueTarget" => [{"session_id", "SessionID", :string}, {"request_id", "RequestID", :string}, {"sequence", "Sequence", :scalar}],
     "GuiAgentChatReplyChrome" => [{"session_started_at_unix_ms", "SessionStartedAtUnixMs", :scalar}, {"review_key", "ReviewKey", :string}],
+    "GuiAgentChatSendErrorRecovery" => [{"message_id", "MessageID", :scalar}, {"offer", "Offer", :scalar}, {"kind", "Kind", :scalar}, {"action_label", "ActionLabel", :string}, {"pending", "Pending", :scalar}],
     "GuiAgentChatStopKeyHint" => [{"key", "Key", :string}],
     "GuiAgentChatThinkingOptions" => [{"options", "Options", {:array, {:struct, [{"level", "Level", :string}, {"label", "Label", :string}]}}}],
     "GuiAgentChatTranscriptFocus" => [{"focused_entry_id", "FocusedEntryID", :scalar}, {"focused_block_index", "FocusedBlockIndex", :scalar}, {"rail_toggle_entry_id", "RailToggleEntryID", :scalar}, {"rail_toggle_gen", "RailToggleGen", :scalar}, {"scroll_cmd", "ScrollCmd", :scalar}, {"scroll_gen", "ScrollGen", :scalar}],

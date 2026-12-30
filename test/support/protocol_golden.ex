@@ -81,7 +81,8 @@ defmodule Minga.Test.ProtocolGolden do
       queue_fixtures() ++
       surface_layout_fixtures() ++
       theme_fixtures() ++
-      working_folder_fixtures()
+      working_folder_fixtures() ++
+      send_error_recovery_fixtures()
   end
 
   @doc """
@@ -1074,6 +1075,61 @@ defmodule Minga.Test.ProtocolGolden do
   defp working_folder_payload(model) do
     model
     |> Encode.encode_gui_agent_chat_working_folder()
+    |> IO.iodata_to_binary()
+  end
+
+  # ── Fixtures: gui_agent_chat send_error_recovery (GuiAgentChatSendErrorRecovery) ────
+
+  @spec send_error_recovery_fixtures() :: [fixture()]
+  defp send_error_recovery_fixtures do
+    retry_idle = %{
+      message_id: 42,
+      offer: 0x0000_0001_0000_002A,
+      kind: :retry,
+      action_label: "Retry",
+      pending: 0
+    }
+
+    retry_pending = %{
+      message_id: 42,
+      offer: 0x0000_0001_0000_002B,
+      kind: :retry,
+      action_label: "Retrying…",
+      pending: 1
+    }
+
+    [
+      %{
+        name: "gui_agent_chat_send_error_recovery.retry_idle",
+        decoder: "GuiAgentChatSendErrorRecovery",
+        payload: send_error_recovery_payload(retry_idle),
+        expected: %{
+          message_id: retry_idle.message_id,
+          offer: retry_idle.offer,
+          kind: Encode.encode_agent_send_error_recovery_kind(retry_idle.kind),
+          action_label: retry_idle.action_label,
+          pending: retry_idle.pending
+        }
+      },
+      %{
+        name: "gui_agent_chat_send_error_recovery.retry_pending",
+        decoder: "GuiAgentChatSendErrorRecovery",
+        payload: send_error_recovery_payload(retry_pending),
+        expected: %{
+          message_id: retry_pending.message_id,
+          offer: retry_pending.offer,
+          kind: Encode.encode_agent_send_error_recovery_kind(retry_pending.kind),
+          action_label: retry_pending.action_label,
+          pending: retry_pending.pending
+        }
+      }
+    ]
+  end
+
+  @spec send_error_recovery_payload(map()) :: binary()
+  defp send_error_recovery_payload(model) do
+    model
+    |> Encode.encode_gui_agent_chat_send_error_recovery()
     |> IO.iodata_to_binary()
   end
 
