@@ -455,6 +455,19 @@ bind.(:normal, "SPC X", :quick_capture, "Quick capture")
 
 **Filetype scoping** is the key feature here. Without it, your org-mode bindings would shadow global bindings for every file. With `filetype: :org`, they only exist in the org context.
 
+Use `default: true` when an extension key should yield to the same key in the user's config. The command still registers and can be invoked from Help or bound to another key.
+
+Use `native_gui_group:` when a global Normal-mode leader command needs a group of related choices on native GUIs. The following declares `SPC V` as a command in the terminal and as the View group on native GUIs. The short keys in the group are relative to `SPC V`. A key users bind explicitly inside the group keeps its binding.
+
+```elixir
+keybind :normal, "SPC V", :viewer_open, "Open viewer",
+  default: true,
+  native_gui_group: {"View", [
+    {"f", :viewer_open, "Open viewer"},
+    {"s", :viewer_toggle_split, "Toggle split"}
+  ]}
+```
+
 ---
 
 ## Config Advice

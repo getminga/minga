@@ -1,6 +1,7 @@
 defmodule Minga.Mode.NormalTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
   alias Minga.Mode
   alias Minga.Mode.Normal
@@ -54,6 +55,27 @@ defmodule Minga.Mode.NormalTest do
   end
 
   describe "normal commands" do
+    test "a scoped single-key command does not hide the shared Normal prefix or its children" do
+      for {prefix, child, command, built_in_child, built_in} <- [
+            {?g, ?x, :move_down, ?g, :move_to_document_start},
+            {?], ?d, :move_down, ?e, :next_diagnostic},
+            {?], ?c, :next_git_hunk, ?e, :next_diagnostic}
+          ] do
+        root = {prefix, 0}
+
+        trie =
+          Bindings.new()
+          |> Bindings.bind([root], :move_up, "Move up")
+          |> Bindings.bind([root, {child, 0}], command, "Configured command")
+
+        state = %{fresh_state() | mode_trie: Minga.Keymap.NormalPrefixes.with_overrides(trie)}
+
+        assert {:continue, pending} = handle(root, state)
+        assert {:execute, ^command, _, :discard_count} = handle({child, 0}, pending)
+        assert {:execute, ^built_in, _, :discard_count} = handle({built_in_child, 0}, pending)
+      end
+    end
+
     test "movement, paste, scrolling, undo, redo, and dot-repeat keys execute commands" do
       cases = [
         {{?h, 0}, :move_left},

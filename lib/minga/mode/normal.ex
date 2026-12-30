@@ -163,6 +163,14 @@ defmodule Minga.Mode.Normal do
     end
   end
 
+  def handle_key({key, 0} = chord, %ModeState{describe_key: %DescribeKey{} = describe} = state)
+      when key in [?g, ?z, ?], ?[] do
+    {:prefix, node} = Bindings.lookup(state.mode_trie || @prefix_trie, chord)
+
+    {:continue,
+     %{state | describe_key: %{describe | leader_node: node, keys: [Bindings.format_key(chord)]}}}
+  end
+
   # Any other key while in describe-key (not leader) → look up in normal bindings
   def handle_key(key, %ModeState{describe_key: %DescribeKey{}} = state) do
     formatted = Bindings.format_key(key)
@@ -405,10 +413,9 @@ defmodule Minga.Mode.Normal do
   # Trigger keys: start walking the prefix trie.
   def handle_key({key, 0}, %ModeState{prefix_node: nil} = state)
       when key in [?g, ?z, ?], ?[] do
-    case Bindings.lookup(@prefix_trie, {key, 0}) do
-      {:prefix, sub_node} ->
-        formatted = Bindings.format_key({key, 0})
-        {:continue, %{state | prefix_node: sub_node, prefix_keys: [formatted]}}
+    case Bindings.lookup(state.mode_trie || @prefix_trie, {key, 0}) do
+      {:prefix, node} ->
+        {:continue, %{state | prefix_node: node, prefix_keys: [Bindings.format_key({key, 0})]}}
 
       {:command, command} ->
         dispatch_prefix_command(command, state)

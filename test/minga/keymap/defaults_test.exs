@@ -204,10 +204,6 @@ defmodule Minga.Keymap.DefaultsTest do
       for {keys, command} <- [
             {~k(] e), :next_diagnostic},
             {~k([ e), :prev_diagnostic},
-            {~k(] d), :next_git_hunk},
-            {~k([ d), :prev_git_hunk},
-            {~k(] c), :next_git_hunk},
-            {~k([ c), :prev_git_hunk},
             {~k(] h), :next_minga_change},
             {~k([ h), :prev_minga_change},
             {~k(] n), :nav_next_sibling},
@@ -217,6 +213,14 @@ defmodule Minga.Keymap.DefaultsTest do
           ] do
         assert {:command, ^command, _} = Bindings.lookup_sequence(trie, keys),
                "#{Bindings.format_sequence(keys)} should run #{command}"
+      end
+    end
+
+    test "Git hunk and conflict jumps are not bound without the extension" do
+      trie = NormalPrefixes.trie()
+
+      for keys <- [~k(] d), ~k([ d), ~k(] c), ~k([ c), ~k(] x), ~k([ x)] do
+        assert :not_found = Bindings.lookup_sequence(trie, keys)
       end
     end
 

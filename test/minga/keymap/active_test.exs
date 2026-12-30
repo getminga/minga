@@ -35,6 +35,51 @@ defmodule Minga.Keymap.ActiveTest do
     end
   end
 
+  describe "native GUI leader groups" do
+    test "the base command stays direct and the GUI group respects user bindings and unload", %{
+      store: store
+    } do
+      source = {:extension, :viewer}
+      group = {"View", [{"f", :open_view, "Open view"}, {"s", :switch_layout, "Switch layout"}]}
+      parent = [{?V, 0}]
+      open = [{?V, 0}, {?f, 0}]
+      layout = [{?V, 0}, {?s, 0}]
+
+      assert :ok =
+               Active.bind(store, :normal, "SPC V", :open_view, "Open view",
+                 source: source,
+                 native_gui_group: group
+               )
+
+      assert {:command, :open_view, "Open view"} =
+               Bindings.lookup_sequence(Active.leader_trie(store), parent)
+
+      gui = Active.leader_trie(store, :native_gui)
+      assert {:prefix, %{description: "View"}} = Bindings.lookup_sequence(gui, parent)
+      assert {:command, :switch_layout, "Switch layout"} = Bindings.lookup_sequence(gui, layout)
+
+      assert :ok = Active.bind(store, :normal, "SPC V f", :find_file, "Find file")
+      assert :ok = Active.unbind(store, :normal, "SPC V s")
+      gui = Active.leader_trie(store, :native_gui)
+      assert {:command, :find_file, "Find file"} = Bindings.lookup_sequence(gui, open)
+      assert :not_found = Bindings.lookup_sequence(gui, layout)
+
+      assert :ok = Active.unregister_source(store, source)
+      gui = Active.leader_trie(store, :native_gui)
+      assert {:command, :find_file, "Find file"} = Bindings.lookup_sequence(gui, open)
+      assert :not_found = Bindings.lookup_sequence(gui, layout)
+    end
+
+    test "rejects duplicate keys without binding the base sequence", %{store: store} do
+      assert {:error, _reason} =
+               Active.bind(store, :normal, "SPC V", :open_view, "Open view",
+                 native_gui_group: {"View", [{"f", :open_view, "Open"}, {"f", :other, "Other"}]}
+               )
+
+      assert :not_found = Bindings.lookup_sequence(Active.leader_trie(store), [{?V, 0}])
+    end
+  end
+
   describe "leader index" do
     test "answers what a leader sequence runs and a command's shortest sequence, like the trie",
          %{
@@ -182,6 +227,27 @@ defmodule Minga.Keymap.ActiveTest do
       assert {:command, :next_line} = Bindings.lookup(trie, {?j, 0x02})
       assert {:command, :prev_line} = Bindings.lookup(trie, {?k, 0x02})
     end
+  end
+
+  test "unloading an extension removes its Normal prefix binding without removing built-ins", %{
+    store: s
+  } do
+    source = {:extension, :test_prefix}
+    bracket = {?], 0}
+
+    assert :ok =
+             Active.bind(s, {:editor, :normal}, "] c", :next_diff_hunk, "Next hunk",
+               source: source
+             )
+
+    assert {:prefix, node} = Bindings.lookup(Active.normal_prefix_trie(s), bracket)
+    assert {:command, :next_diff_hunk} = Bindings.lookup(node, {?c, 0})
+
+    assert :ok = Active.unregister_source(s, source)
+
+    assert {:prefix, node} = Bindings.lookup(Active.normal_prefix_trie(s), bracket)
+    assert :not_found = Bindings.lookup(node, {?c, 0})
+    assert {:command, :next_diagnostic} = Bindings.lookup(node, {?e, 0})
   end
 
   describe "bind/5 visual mode" do

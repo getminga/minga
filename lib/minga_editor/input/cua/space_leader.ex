@@ -8,7 +8,6 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
   """
 
   alias Minga.Buffer
-  alias Minga.Keymap
   alias MingaEditor.Commands
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.AgentHelp
@@ -114,7 +113,7 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
   defp resolve(state, %{phase: :pending} = held, :tap), do: type_space(state, held)
 
   defp resolve(state, %{phase: :pending, leader?: true} = held, {:chord, codepoint, modifiers}) do
-    trie = leader_trie(state)
+    trie = MingaEditor.KeyDispatch.leader_trie(state)
 
     case Map.get(trie.children, {codepoint, modifiers}) do
       nil -> replay(state, held, codepoint, modifiers)
@@ -190,12 +189,4 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
 
   defp hold_space(%EditorState{} = state, target),
     do: %{state | interaction: Interaction.put_native_space(state.interaction, target)}
-
-  defp leader_trie(state) do
-    Keymap.leader_trie(state.interaction.keymap_server)
-  catch
-    :exit, _ ->
-      Minga.Log.warning(:config, "leader_trie unavailable; SPC bindings disabled this frame")
-      Minga.Keymap.Bindings.new()
-  end
 end
