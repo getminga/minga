@@ -1071,6 +1071,51 @@ pub fn golden_message_image_entry(value: &MessageImageEntry) -> GoldenValue {
     ])
 }
 
+pub fn golden_brief_styled_run(value: &BriefStyledRun) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Text", GoldenValue::Bytes(value.text.clone())),
+        ("FG", GoldenValue::Int(u64::from(value.fg))),
+        ("BG", GoldenValue::Int(u64::from(value.bg))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("URL", GoldenValue::Bytes(value.url.clone())),
+    ])
+}
+
+pub fn golden_brief_styled_line(value: &BriefStyledLine) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Runs", GoldenValue::List(value.runs.iter().map(golden_brief_styled_run).collect())),
+    ])
+}
+
+pub fn golden_brief_table_header_cell(value: &BriefTableHeaderCell) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Alignment", GoldenValue::Int(u64::from(value.alignment.to_wire()))),
+        ("Runs", GoldenValue::List(value.runs.iter().map(golden_brief_styled_run).collect())),
+    ])
+}
+
+pub fn golden_brief_table_row(value: &BriefTableRow) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Cells", GoldenValue::List(value.cells.iter().map(golden_brief_styled_line).collect())),
+    ])
+}
+
+pub fn golden_brief_markdown_block(value: &BriefMarkdownBlock) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("BlockID", GoldenValue::Int(u64::from(value.block_id))),
+        ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
+        ("Level", GoldenValue::Int(u64::from(value.level))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("Number", GoldenValue::Int(u64::from(value.number))),
+        ("Language", GoldenValue::Bytes(value.language.clone())),
+        ("Code", GoldenValue::Bytes(value.code.clone())),
+        ("Runs", GoldenValue::List(value.runs.iter().map(golden_brief_styled_run).collect())),
+        ("Lines", GoldenValue::List(value.lines.iter().map(golden_brief_styled_line).collect())),
+        ("HeaderCells", GoldenValue::List(value.header_cells.iter().map(golden_brief_table_header_cell).collect())),
+        ("Rows", GoldenValue::List(value.rows.iter().map(golden_brief_table_row).collect())),
+    ])
+}
+
 pub fn golden_gui_window_content_header(value: &GuiWindowContentHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1972,6 +2017,19 @@ pub fn golden_gui_message_images(value: &GuiMessageImages) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_subagent_peek_details(value: &GuiSubagentPeekDetails) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
+        ("Token", GoldenValue::Bytes(value.token.clone())),
+        ("Assignment", GoldenValue::Bytes(value.assignment.clone())),
+        ("Model", GoldenValue::Bytes(value.model.clone())),
+        ("ModelSource", GoldenValue::Int(u64::from(value.model_source.to_wire()))),
+        ("ThinkingLevel", GoldenValue::Bytes(value.thinking_level.clone())),
+        ("ThinkingSource", GoldenValue::Int(u64::from(value.thinking_source.to_wire()))),
+        ("BriefBlocks", GoldenValue::List(value.brief_blocks.iter().map(golden_brief_markdown_block).collect())),
+    ])
+}
+
 pub fn golden_reset_probe(value: &ResetProbe) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Epoch", GoldenValue::Int(u64::from(value.epoch))),
@@ -2166,6 +2224,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiStatusBarReview" => decode_gui_status_bar_review(&mut cursor).map(|v| golden_gui_status_bar_review(&v)),
         "GuiStatusBarSelection" => decode_gui_status_bar_selection(&mut cursor).map(|v| golden_gui_status_bar_selection(&v)),
         "GuiStructuredListFields" => decode_gui_structured_list(&mut cursor).map(|v| golden_gui_structured_list(&v)),
+        "GuiSubagentPeekDetailsFields" => decode_gui_subagent_peek_details(&mut cursor).map(|v| golden_gui_subagent_peek_details(&v)),
         "GuiSubagentPeekFields" => decode_gui_subagent_peek(&mut cursor).map(|v| golden_gui_subagent_peek(&v)),
         "GuiSurfaceLayoutPlacements" => decode_gui_surface_layout_placements(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_surface_placement).collect())),
         "GuiTaskReviewFields" => decode_gui_task_review(&mut cursor).map(|v| golden_gui_task_review(&v)),
@@ -3200,6 +3259,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_structured_list(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiSubagentPeekDetailsFields" => Some(match decode_gui_subagent_peek_details(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_subagent_peek_details(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_subagent_peek_details(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

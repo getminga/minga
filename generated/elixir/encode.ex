@@ -538,6 +538,31 @@ defmodule Minga.Protocol.Encode do
   def encode_agent_remote_connection_status(:unavailable), do: 5
   def encode_agent_remote_connection_status(_), do: 0
 
+  @spec encode_subagent_setting_source(atom()) :: non_neg_integer()
+  def encode_subagent_setting_source(:unavailable), do: 0
+  def encode_subagent_setting_source(:unsupported), do: 1
+  def encode_subagent_setting_source(:inherited), do: 2
+  def encode_subagent_setting_source(:explicit), do: 3
+  def encode_subagent_setting_source(_), do: 0
+
+  @spec encode_brief_markdown_block_kind(atom()) :: non_neg_integer()
+  def encode_brief_markdown_block_kind(:paragraph), do: 1
+  def encode_brief_markdown_block_kind(:heading), do: 2
+  def encode_brief_markdown_block_kind(:list_item), do: 3
+  def encode_brief_markdown_block_kind(:blockquote), do: 4
+  def encode_brief_markdown_block_kind(:rule), do: 5
+  def encode_brief_markdown_block_kind(:spacer), do: 6
+  def encode_brief_markdown_block_kind(:code_block), do: 7
+  def encode_brief_markdown_block_kind(:table), do: 8
+  def encode_brief_markdown_block_kind(_), do: 1
+
+  @spec encode_brief_table_alignment(atom()) :: non_neg_integer()
+  def encode_brief_table_alignment(:none), do: 0
+  def encode_brief_table_alignment(:left), do: 1
+  def encode_brief_table_alignment(:center), do: 2
+  def encode_brief_table_alignment(:right), do: 3
+  def encode_brief_table_alignment(_), do: 0
+
   @spec encode_thinking_option(map()) :: iodata()
   def encode_thinking_option(model), do: encode_thinking_option(model, :thinking_option, [])
 
@@ -2001,6 +2026,71 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> validate_uint!(command, [:message_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :message_id)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:images | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_message_image(value, command, [index | [:images | path]]) end)] end).(Map.fetch!(model, :images)),
+    ]
+  end
+
+  @spec encode_brief_styled_run(map()) :: iodata()
+  def encode_brief_styled_run(model), do: encode_brief_styled_run(model, :brief_styled_run, [])
+
+  @spec encode_brief_styled_run(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_brief_styled_run(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :text)),
+      (fn value -> validate_uint!(command, [:fg | path], value, 16777215); <<value::24>> end).(Map.fetch!(model, :fg)),
+      (fn value -> validate_uint!(command, [:bg | path], value, 16777215); <<value::24>> end).(Map.fetch!(model, :bg)),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:url | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :url)),
+    ]
+  end
+
+  @spec encode_brief_styled_line(map()) :: iodata()
+  def encode_brief_styled_line(model), do: encode_brief_styled_line(model, :brief_styled_line, [])
+
+  @spec encode_brief_styled_line(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_brief_styled_line(model, command, path) do
+    [
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:runs | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_styled_run(value, command, [index | [:runs | path]]) end)] end).(Map.fetch!(model, :runs)),
+    ]
+  end
+
+  @spec encode_brief_table_header_cell(map()) :: iodata()
+  def encode_brief_table_header_cell(model), do: encode_brief_table_header_cell(model, :brief_table_header_cell, [])
+
+  @spec encode_brief_table_header_cell(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_brief_table_header_cell(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:alignment | path], value, 255); <<value::8>> end).(encode_brief_table_alignment(Map.fetch!(model, :alignment))),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:runs | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_styled_run(value, command, [index | [:runs | path]]) end)] end).(Map.fetch!(model, :runs)),
+    ]
+  end
+
+  @spec encode_brief_table_row(map()) :: iodata()
+  def encode_brief_table_row(model), do: encode_brief_table_row(model, :brief_table_row, [])
+
+  @spec encode_brief_table_row(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_brief_table_row(model, command, path) do
+    [
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:cells | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_styled_line(value, command, [index | [:cells | path]]) end)] end).(Map.fetch!(model, :cells)),
+    ]
+  end
+
+  @spec encode_brief_markdown_block(map()) :: iodata()
+  def encode_brief_markdown_block(model), do: encode_brief_markdown_block(model, :brief_markdown_block, [])
+
+  @spec encode_brief_markdown_block(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_brief_markdown_block(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:block_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :block_id)),
+      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(encode_brief_markdown_block_kind(Map.fetch!(model, :kind))),
+      (fn value -> validate_uint!(command, [:level | path], value, 255); <<value::8>> end).(Map.fetch!(model, :level)),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> validate_uint!(command, [:number | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :number)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:language | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :language)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:code | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :code)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:runs | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_styled_run(value, command, [index | [:runs | path]]) end)] end).(Map.fetch!(model, :runs)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:lines | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_styled_line(value, command, [index | [:lines | path]]) end)] end).(Map.fetch!(model, :lines)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:header_cells | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_table_header_cell(value, command, [index | [:header_cells | path]]) end)] end).(Map.fetch!(model, :header_cells)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:rows | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_table_row(value, command, [index | [:rows | path]]) end)] end).(Map.fetch!(model, :rows)),
     ]
   end
 
@@ -3620,6 +3710,23 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> validate_uint!(command, [:surface | path], value, 255); <<value::8>> end).(Map.fetch!(model, :surface)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:entries | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_message_image_entry(value, command, [index | [:entries | path]]) end)] end).(Map.fetch!(model, :entries)),
+    ]
+  end
+
+  @spec encode_gui_subagent_peek_details(map()) :: iodata()
+  def encode_gui_subagent_peek_details(model), do: encode_gui_subagent_peek_details(model, :gui_subagent_peek_details, [])
+
+  @spec encode_gui_subagent_peek_details(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_subagent_peek_details(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:window_id | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :window_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:token | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :token)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:assignment | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :assignment)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:model | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :model)),
+      (fn value -> validate_uint!(command, [:model_source | path], value, 255); <<value::8>> end).(encode_subagent_setting_source(Map.fetch!(model, :model_source))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:thinking_level | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :thinking_level)),
+      (fn value -> validate_uint!(command, [:thinking_source | path], value, 255); <<value::8>> end).(encode_subagent_setting_source(Map.fetch!(model, :thinking_source))),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:brief_blocks | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_brief_markdown_block(value, command, [index | [:brief_blocks | path]]) end)] end).(Map.fetch!(model, :brief_blocks)),
     ]
   end
 

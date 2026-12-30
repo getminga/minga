@@ -210,7 +210,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       asset_release: 0xC0,
       gui_inline_object_assets: 0xC1,
       gui_inline_object_preview: 0xC2,
-      gui_message_images: 0xC3
+      gui_message_images: 0xC3,
+      gui_subagent_peek_details: 0xC4
     )
   end
 

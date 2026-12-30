@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 154;
+pub const PROTOCOL_VERSION: u16 = 155;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -279,6 +279,8 @@ pub const GUI_INLINE_OBJECT_ASSETS: u8 = 0xC1;
 pub const GUI_INLINE_OBJECT_PREVIEW: u8 = 0xC2;
 /// `gui_message_images`, beam_to_frontend.
 pub const GUI_MESSAGE_IMAGES: u8 = 0xC3;
+/// `gui_subagent_peek_details`, beam_to_frontend.
+pub const GUI_SUBAGENT_PEEK_DETAILS: u8 = 0xC4;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -454,7 +456,7 @@ pub const GUI_ACTION_ONBOARDING_OPEN_HOME: u8 = 0xB0;
 pub const GUI_ACTION_DROP_IMAGE_DATA: u8 = 0xB1;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 73] = [
+pub const BEAM_TO_FRONTEND: [u8; 74] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -528,6 +530,7 @@ pub const BEAM_TO_FRONTEND: [u8; 73] = [
     GUI_INLINE_OBJECT_ASSETS,
     GUI_INLINE_OBJECT_PREVIEW,
     GUI_MESSAGE_IMAGES,
+    GUI_SUBAGENT_PEEK_DETAILS,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
@@ -656,6 +659,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_INLINE_OBJECT_ASSETS => Some("gui_inline_object_assets"),
         GUI_INLINE_OBJECT_PREVIEW => Some("gui_inline_object_preview"),
         GUI_MESSAGE_IMAGES => Some("gui_message_images"),
+        GUI_SUBAGENT_PEEK_DETAILS => Some("gui_subagent_peek_details"),
         _ => None,
     }
 }
@@ -736,6 +740,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_INLINE_OBJECT_ASSETS => Some(Framing::Len16),
         GUI_INLINE_OBJECT_PREVIEW => Some(Framing::Len16),
         GUI_MESSAGE_IMAGES => Some(Framing::Len32),
+        GUI_SUBAGENT_PEEK_DETAILS => Some(Framing::Len32),
         _ => None,
     }
 }
