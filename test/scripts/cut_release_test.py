@@ -54,6 +54,14 @@ def make_coverage_job(run_id, sha, *, conclusion="success", attempt=1):
     }
 
 
+def run_response(status, body):
+    return subprocess.CompletedProcess(
+        ["gh", "api"], 0 if status == 200 else 1,
+        stdout=f"HTTP/2.0 {status}\nContent-Type: application/json\n\n{json.dumps(body)}",
+        stderr="" if status == 200 else f"gh: {body['message']} (HTTP {status})",
+    )
+
+
 class CutReleaseTest(unittest.TestCase):
     def setUp(self):
         patch.object(cut_release.time, "sleep", return_value=None).start()
@@ -87,7 +95,7 @@ class CutReleaseTest(unittest.TestCase):
 
             self.assertEqual(result, (101, MAIN_SHA, 202))
             dispatch.assert_called_once_with(REPO, "release.yml", source_sha=MAIN_SHA, publish=True, ci_run_id="101", ci_attempt="1")
-            watch.assert_called_once_with(REPO, 202, ci=ci_run)
+            watch.assert_called_once_with(REPO, 202, ci=ci_run, just_dispatched=True)
             summary = summary_path.read_text(encoding="utf-8")
             self.assertIn(MAIN_SHA, summary)
             self.assertIn("actions/runs/101", summary)
@@ -123,10 +131,13 @@ class CutReleaseTest(unittest.TestCase):
 
         self.assertEqual(result, (101, MAIN_SHA, 205))
         dispatch.assert_not_called()
-        self.assertEqual(watch.call_args_list, [call(REPO, 101, attempt=2), call(REPO, 205, ci=completed_ci)])
+        self.assertEqual(watch.call_args_list, [call(REPO, 101, attempt=2), call(REPO, 205, ci=completed_ci, just_dispatched=False)])
 
-    def test_dispatches_ci_then_uses_dispatched_sha_for_release(self):
+    def test_both_dispatches_survive_initial_404s_without_repeating_either_post(self):
         completed_ci = make_ci_run(105, MOVED_SHA, event="workflow_dispatch")
+        release = dict(completed_ci, id=210, path=".github/workflows/release.yml",
+                       display_title="Publish rolling release from CI 105 attempt 1")
+        missing = run_response(404, {"message": "Not Found"})
 
         def fake_api(path):
             if path == f"repos/{REPO}/commits/main":
@@ -157,13 +168,20 @@ class CutReleaseTest(unittest.TestCase):
 
         with (
             patch.object(cut_release.coverage, "api", side_effect=fake_api),
-            patch.object(subprocess, "check_output", side_effect=fake_dispatch_api),
-            patch.object(cut_release, "watch_run", side_effect=[completed_ci, {"id": 210}]) as watch,
+            patch.object(subprocess, "check_output", side_effect=fake_dispatch_api) as dispatch,
+            patch.object(subprocess, "run", side_effect=[
+                missing, run_response(200, completed_ci),
+                missing, missing, run_response(200, release),
+            ]) as lookup,
         ):
             result = cut_release.cut_release(REPO)
 
         self.assertEqual(result, (105, MOVED_SHA, 210))
-        self.assertEqual(watch.call_args_list, [call(REPO, 105), call(REPO, 210, ci=completed_ci)])
+        self.assertEqual(dispatch.call_count, 2)
+        self.assertEqual([request.args[0] for request in lookup.call_args_list], [
+            ["gh", "api", f"repos/{REPO}/actions/runs/{run_id}", "--include"]
+            for run_id in (105, 105, 210, 210, 210)
+        ])
 
     def test_aborts_before_release_when_ci_fails(self):
         def fake_api(path):
@@ -182,7 +200,7 @@ class CutReleaseTest(unittest.TestCase):
             cut_release.cut_release(REPO)
 
         dispatch.assert_called_once_with(REPO, "ci.yml")
-        watch.assert_called_once_with(REPO, 105)
+        watch.assert_called_once_with(REPO, 105, just_dispatched=True)
 
     def test_waits_for_ci_that_supersedes_the_watched_run(self):
         cases = (
@@ -285,7 +303,7 @@ class CutReleaseTest(unittest.TestCase):
 
         self.assertEqual(result, (101, MAIN_SHA, 202))
         dispatch.assert_called_once_with(REPO, "release.yml", source_sha=MAIN_SHA, publish=True, ci_run_id="101", ci_attempt="1")
-        watch.assert_called_once_with(REPO, 202, ci=passing_ci)
+        watch.assert_called_once_with(REPO, 202, ci=passing_ci, just_dispatched=True)
 
 
 class RetryTest(unittest.TestCase):
@@ -301,6 +319,38 @@ class RetryTest(unittest.TestCase):
         self.publisher = {"name": "Publish the rolling release and Homebrew packages", "conclusion": "success",
                           "steps": [{"name": "Publish verified prerelease v0.1.0-dev.99", "conclusion": "success"}]}
         self.jobs = {"total_count": 1, "jobs": [self.publisher]}
+
+    def test_permanent_dispatch_404_stops_after_bounded_backoff(self):
+        self.dispatch.return_value = 222
+        with (patch.object(cut_release, "find_release", return_value=None),
+              patch.object(subprocess, "run", return_value=run_response(404, {"message": "Not Found"})),
+              self.assertRaisesRegex(ValueError, "runs/222 still returned HTTP 404")):
+            cut_release.trigger_and_watch_release(REPO, self.ci, check_workflow_run=False)
+        self.assertEqual(self.sleep.call_args_list, [call(n) for n in (1, 2, 4, 8, 15, 30)])
+        self.dispatch.assert_called_once()
+        self.rerun.assert_not_called()
+
+    def test_other_http_errors_do_not_retry_even_if_body_mentions_404(self):
+        for status in (403, 429, 500):
+            with (self.subTest(status=status),
+                  patch.object(subprocess, "run", return_value=run_response(status, {"message": "not HTTP 404"})),
+                  self.assertRaisesRegex(ValueError, f"HTTP {status}")):
+                cut_release.watch_run(REPO, 111, just_dispatched=True)
+        self.sleep.assert_not_called()
+        self.rerun.assert_not_called()
+
+    def test_visibility_retry_ends_at_first_read_and_preserves_identity_checks(self):
+        queued = dict(self.ci, status="queued", conclusion=None)
+        with patch.object(subprocess, "run", return_value=run_response(200, queued)) as lookup:
+            self.api.side_effect = subprocess.CalledProcessError(1, ["gh", "api"], stderr="gh: Not Found (HTTP 404)")
+            with self.assertRaises(subprocess.CalledProcessError):
+                cut_release.watch_run(REPO, 111, just_dispatched=True)
+            lookup.assert_called_once()
+        with (patch.object(subprocess, "run", side_effect=[
+                  run_response(404, {"message": "Not Found"}), run_response(200, dict(self.ci, id=112))]),
+              self.assertRaisesRegex(ValueError, "unexpected workflow run")):
+            cut_release.watch_run(REPO, 111, just_dispatched=True)
+        self.rerun.assert_not_called()
 
     def test_repeated_misses_wait_for_new_attempt_and_rerun_only_the_missing_job(self):
         runs = []
