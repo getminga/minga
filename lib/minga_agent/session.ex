@@ -1826,7 +1826,17 @@ defmodule MingaAgent.Session do
            ]}
           | {:error, :unsupported}
   def inference_route_display_setups(session) when is_pid(session) do
-    :erpc.call(node(session), __MODULE__, :inference_route_display_setups_local, [session], 5_000)
+    if node(session) == node() do
+      inference_route_display_setups_local(session)
+    else
+      :erpc.call(
+        node(session),
+        __MODULE__,
+        :inference_route_display_setups_local,
+        [session],
+        5_000
+      )
+    end
   catch
     :error, {:erpc, _reason} -> {:error, :unsupported}
     :exit, _reason -> {:ok, []}
