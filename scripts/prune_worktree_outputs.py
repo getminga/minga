@@ -500,12 +500,25 @@ class KeepWorktree(Exception):
     """The exact checkout does not qualify for removal."""
 
 
-def file_identity(path):
-    info = path.lstat()
+def file_identity(info):
     return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
-def exact_candidate(path, head, cwd):
+def regular_file_info(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info if stat.S_ISREG(info.st_mode) else None
+
+
+def verify_registration(registration, marker, backlink):
+    if (marker is None or backlink is None
+            or f"{marker.st_dev}:{marker.st_ino}:{backlink.st_dev}:{backlink.st_ino}" != registration):
+        raise KeepWorktree("worktree registration differs from --expected-registration")
+
+
+def exact_candidate(path, head, cwd, registration):
     trees = dict(worktrees())
     primary = next(iter(trees), None)
     if (primary is None or trees[primary].get("branch") != "refs/heads/main"
@@ -533,17 +546,24 @@ def exact_candidate(path, head, cwd):
         raise KeepWorktree("worktree has no checked-out local branch or is marked prunable")
     if fields.get("HEAD") != head:
         raise KeepWorktree("checked-out HEAD differs from --expected-head")
+    if not stat.S_ISDIR(info.st_mode):
+        raise KeepWorktree("path is not a linked worktree directory")
     marker = tree / ".git"
-    if not stat.S_ISDIR(info.st_mode) or marker.is_symlink() or not marker.is_file():
+    marker_info = regular_file_info(marker)
+    if marker_info is None:
         raise KeepWorktree("path is not a linked worktree directory")
     gitdir = Path(os.fsdecode(git(tree, "rev-parse", "--absolute-git-dir"))[:-1])
     common = primary / ".git"
+    if gitdir.parent != common / "worktrees" or gitdir.resolve() != gitdir or not gitdir.is_dir():
+        raise KeepWorktree("linked worktree or Git registration does not match the path")
     backlink = gitdir / "gitdir"
-    if (gitdir.parent != common / "worktrees" or gitdir.resolve() != gitdir
-            or not gitdir.is_dir() or backlink.is_symlink() or not backlink.is_file()
+    backlink_info = regular_file_info(backlink)
+    if (backlink_info is None
             or (gitdir / os.fsdecode(backlink.read_bytes()).rstrip("\n")).resolve() != marker
             or not linked_to_primary(tree, primary)):
         raise KeepWorktree("linked worktree or Git registration does not match the path")
+    if registration:
+        verify_registration(registration, marker_info, backlink_info)
     if git(tree, "rev-parse", "--verify", "HEAD").strip() != head.encode():
         raise KeepWorktree("checked-out HEAD differs from --expected-head")
     ref_format = git(tree, "rev-parse", "--show-ref-format").strip()
@@ -554,8 +574,8 @@ def exact_candidate(path, head, cwd):
         raise ValueError("could not verify Git ref storage format")
     if git_operation_in_progress(gitdir):
         raise KeepWorktree("Git operation in progress")
-    return (primary, tree, gitdir, fields, file_identity(tree), file_identity(marker),
-            file_identity(gitdir), file_identity(backlink))
+    return (primary, tree, gitdir, fields, file_identity(info), file_identity(marker_info),
+            file_identity(gitdir.lstat()), file_identity(backlink_info))
 
 
 def full_oid(value):
@@ -730,12 +750,18 @@ def verify_exact_tree(primary, tree, gitdir, head, git_config):
         raise KeepWorktree(reason)
 
 
-def exact_retirement(path, pr, head, dry_run):
+def exact_retirement(path, pr, head, registration, dry_run):
     if (not re.fullmatch(r"[1-9][0-9]{0,9}", pr) or int(pr) > 2147483647
             or not full_oid(head)):
         print("--pr requires a positive PR number and --expected-head a full lowercase Git object ID.",
               file=sys.stderr)
         return 64
+    if registration:
+        if not re.fullmatch(r"[0-9]+:0*[1-9][0-9]*:[0-9]+:0*[1-9][0-9]*", registration):
+            print("--expected-registration requires MARKER_DEV:MARKER_INO:BACKLINK_DEV:BACKLINK_INO "
+                  "in decimal, with positive inode numbers.", file=sys.stderr)
+            return 64
+        registration = ":".join(part.lstrip("0") or "0" for part in registration.split(":"))
     number = int(pr)
     try:
         if any(key in os.environ for key in (
@@ -744,13 +770,13 @@ def exact_retirement(path, pr, head, dry_run):
             raise ValueError("Git worktree, index or command configuration is overridden")
         cwd = Path.cwd()
         target = cwd / path
-        candidate = exact_candidate(target, head, cwd)
+        candidate = exact_candidate(target, head, cwd, registration)
         if candidate is None:
             print("already-absent: no checkout or registration at the requested path")
             return 0
 
         verify_merged_pr(number, head)
-        if exact_candidate(target, head, cwd) != candidate:
+        if exact_candidate(target, head, cwd, registration) != candidate:
             raise KeepWorktree("checkout identity changed during verification")
         primary, tree, gitdir, *_ = candidate
         safe_config = exact_git_config(tree)
@@ -758,7 +784,7 @@ def exact_retirement(path, pr, head, dry_run):
         if git(tree, *safe_config, "status", "--porcelain=v1", "-z", "--untracked-files=all",
                "--ignore-submodules=none"):
             raise KeepWorktree("checkout has uncommitted or untracked files")
-        if exact_candidate(target, head, cwd) != candidate:
+        if exact_candidate(target, head, cwd, registration) != candidate:
             raise KeepWorktree("checkout identity changed during verification")
         safe_config = exact_git_config(tree)
         verify_exact_tree(primary, tree, gitdir, head, safe_config)
@@ -766,6 +792,11 @@ def exact_retirement(path, pr, head, dry_run):
             raise KeepWorktree("Git filter configuration changed during verification")
         if exact_mounts(primary.parent / "minga-worktrees", tree, gitdir):
             raise KeepWorktree("checkout or its Git metadata has an unsafe filesystem boundary")
+        if registration:
+            # Git removes by path, not inode. Recheck after the final scan,
+            # before reporting success or handing the path to Git.
+            verify_registration(registration, regular_file_info(tree / ".git"),
+                                regular_file_info(gitdir / "gitdir"))
         if not dry_run:
             try:
                 git(primary, *safe_config, "worktree", "remove", "--", tree)
@@ -786,8 +817,8 @@ def exact_retirement(path, pr, head, dry_run):
 
 if __name__ == "__main__":
     if sys.argv[1] == "merged-worktree":
-        path, pr, head, dry_run = sys.argv[2:]
-        sys.exit(exact_retirement(path, pr, head, dry_run == "1"))
+        path, pr, head, registration, dry_run = sys.argv[2:]
+        sys.exit(exact_retirement(path, pr, head, registration, dry_run == "1"))
     if any(os.environ.get(key) for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")):
         sys.exit("Refusing cleanup with an overridden Git worktree or index.")
     mode, days, *args = sys.argv[1:]
