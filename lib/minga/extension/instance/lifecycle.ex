@@ -2,11 +2,13 @@ defmodule Minga.Extension.Instance.Lifecycle do
   @moduledoc "Shared lifecycle operations used by Instance transition handlers."
 
   alias Minga.Extension.CodeLease
+  alias Minga.Extension.Instance.Artifact
   alias Minga.Extension.Instance.PhaseFailure
   alias Minga.Extension.Instance.Runtime
   alias Minga.Extension.Instance.State
   alias Minga.Extension.Instance.StopContext
   alias Minga.Extension.InstanceRegistry
+  alias Minga.Extension.Publication
 
   @doc "Applies a declaration update and preserves the current state on rejection."
   @spec declare(State.t(), Minga.Extension.Entry.t(), GenServer.server(), keyword()) ::
@@ -126,6 +128,8 @@ defmodule Minga.Extension.Instance.Lifecycle do
 
   @spec broadcast_started(State.t(), boolean()) :: :ok
   def broadcast_started(%State{artifact: {:prepared, artifact}} = state, new_activation?) do
+    server = Keyword.get(state.collaborators, :code_lease, CodeLease)
+
     event = %{
       source: artifact.source,
       module: artifact.module,
@@ -134,38 +138,34 @@ defmodule Minga.Extension.Instance.Lifecycle do
     }
 
     event =
-      if new_activation? do
-        server = Keyword.get(state.collaborators, :code_lease, CodeLease)
-
-        case generation_publication(server, artifact) do
-          {:ok, origin} -> Map.put(event, :publication, origin)
-          :unavailable -> event
-        end
-      else
-        event
+      case generation_publication(server, artifact, new_activation?) do
+        {:ok, origin} -> Map.put(event, :publication, origin)
+        _no_publication -> event
       end
 
     Minga.Events.broadcast(:extension_agent_contributions_started, event)
   end
 
-  @spec generation_publication(GenServer.server(), Minga.Extension.Instance.Artifact.t()) ::
-          {:ok, Minga.Extension.Publication.origin()} | :unavailable
-  defp generation_publication(server, artifact) do
+  @spec generation_publication(GenServer.server(), Artifact.t(), boolean()) ::
+          {:ok, Publication.origin()} | :unchanged | :unavailable
+  defp generation_publication(server, artifact, new_activation?) do
     case CodeLease.publication_origin(artifact.source, :bound, server: server) do
       {:ok, %{host: %{owner: owner}} = origin} ->
-        if Process.alive?(owner),
-          do: {:ok, origin},
-          else: rebind_primary_publication(server, artifact)
+        cond do
+          not Process.alive?(owner) -> rebind_primary_publication(server, artifact)
+          new_activation? -> {:ok, origin}
+          true -> :unchanged
+        end
 
       {:error, _unbound} ->
         rebind_primary_publication(server, artifact)
     end
   end
 
-  @spec rebind_primary_publication(GenServer.server(), Minga.Extension.Instance.Artifact.t()) ::
-          {:ok, Minga.Extension.Publication.origin()} | :unavailable
+  @spec rebind_primary_publication(GenServer.server(), Artifact.t()) ::
+          {:ok, Publication.origin()} | :unavailable
   defp rebind_primary_publication(server, artifact) do
-    case Minga.Extension.Publication.host() do
+    case Publication.host() do
       {:ok, host} -> CodeLease.rebind_publication(server, artifact.source, artifact.module, host)
       {:error, :publication_host_unavailable} -> :unavailable
     end

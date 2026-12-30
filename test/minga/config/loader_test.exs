@@ -12,10 +12,15 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Extension.ArtifactAdmission
+  alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CodeLease
   alias Minga.Extension.CompileCache
   alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.Instance
   alias Minga.Extension.InstanceRegistry
+  alias Minga.Extension.InvocationContext
+  alias Minga.Extension.Panel
+  alias Minga.Extension.Publication
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.RootSupervisor
   alias Minga.Extension.RuntimeSupervisor
@@ -24,10 +29,13 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Language
   alias Minga.Language.Registry, as: LanguageRegistry
   alias Minga.LSP.ServerConfig
+  alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
   alias Minga.Test.EditorCase
   alias Minga.Test.ExtensionFixture
   alias Minga.Tool.Recipe
   alias Minga.Tool.Recipe.Registry, as: RecipeRegistry
+  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
+  alias MingaEditor.GenerationSupervisor
   alias MingaEditor.UI.Theme
 
   setup do
@@ -90,48 +98,19 @@ defmodule Minga.Config.LoaderTest do
         end
         """)
 
-      {_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
-        extension #{inspect(module)}
-        """)
-
-      on_exit(fn ->
-        case ExtRegistry.get(name) do
-          {:ok, entry} -> ExtSupervisor.stop_extension(ExtSupervisor, ExtRegistry, name, entry)
-          :error -> :ok
-        end
-
-        ExtRegistry.unregister(ExtRegistry, name)
-        cleanup.()
-      end)
-
-      loader =
-        start_supervised_loader(
-          name: :"generation_publication_loader_#{suffix}",
-          config_home: config_home,
-          load_extensions: true,
-          defer_extension_start: true
-        )
+      loader = start_publication_loader(name, module)
 
       assert {:ok, %{pid: nil}} = ExtRegistry.get(name)
       assert Agent.get(counter, & &1) == 0
 
-      generation =
-        start_supervised!(
-          {MingaEditor.GenerationSupervisor,
-           boot_publication: true,
-           publication_loader: loader,
-           mcp_server: :off,
-           editor: {MingaEditor, [backend: :headless, rendering: :disabled]}}
-        )
+      generation = start_publication_generation(loader)
 
       assert Loader.load_error(loader) == nil
       assert {:ok, %{pid: runtime}} = ExtRegistry.get(name)
       assert is_pid(runtime)
       assert Agent.get(counter, & &1) == 1
 
-      assert {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
+      assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
       initial = :sys.get_state(editor)
       old_host = initial.extension_surfaces.panel_publication
       assert {:ok, old_origin} = CodeLease.publication_origin({:extension, name}, old_host)
@@ -143,7 +122,7 @@ defmodule Minga.Config.LoaderTest do
       Process.exit(GenServer.whereis(initial.effect_scheduler), :kill)
       assert_receive {:DOWN, ^host_ref, :process, _, _}
 
-      assert {:ok, replacement} = MingaEditor.GenerationSupervisor.editor_owner(generation)
+      assert {:ok, replacement} = GenerationSupervisor.editor_owner(generation)
       current = :sys.get_state(replacement)
       new_host = current.extension_surfaces.panel_publication
       assert new_host.epoch != old_host.epoch
@@ -164,6 +143,69 @@ defmodule Minga.Config.LoaderTest do
                    Minga.Extension.Panel.set(name, "old", %{title: "Old"})
                  end
                )
+    end
+
+    test "a child restarting across Editor generations binds to the fresh publication" do
+      ensure_extension_runtime()
+      suffix = System.unique_integer([:positive])
+      name = :"generation_restart_#{suffix}"
+      source = {:extension, name}
+      module = generation_restart_extension(name, suffix)
+      generation = name |> start_publication_loader(module) |> start_publication_generation()
+
+      assert {:ok, old_host} = Publication.host()
+      assert {:ok, old_origin} = CodeLease.publication_origin(source, old_host)
+      assert %{payload: [%Text{text: "Manifest"}]} = SemanticUIRegistry.get(old_host, "manifest")
+      assert {:ok, %{pid: runtime}} = ExtRegistry.get(name)
+      assert {:ok, :ok} = CallbackInvoker.invoke(source, module, :publish_panel, ["Live"], :panel)
+      original_panels = Publication.visible_panels(old_host)
+      assert :ok = Minga.Events.subscribe(:extension_agent_contributions_started)
+
+      Process.exit(runtime, :kill)
+      assert_receive {:runtime_starting, same_host_runtime}
+      send(same_host_runtime, :finish_start)
+
+      assert_receive {:minga_event, :extension_agent_contributions_started,
+                      %{source: ^source} = same_host_started}
+
+      refute Map.has_key?(same_host_started, :publication)
+      assert {:ok, ^old_origin} = CodeLease.publication_origin(source, old_host)
+      assert Publication.visible_panels(old_host) == original_panels
+
+      Process.exit(same_host_runtime, :kill)
+      assert_receive {:runtime_starting, cross_host_runtime}
+      host_ref = Process.monitor(old_host.owner)
+      Process.exit(GenServer.whereis(MingaEditor.EffectScheduler), :kill)
+      assert_receive {:DOWN, ^host_ref, :process, _, _}
+      assert {:ok, _new_editor} = GenerationSupervisor.editor_owner(generation)
+      assert {:ok, new_host} = Publication.host()
+      assert new_host.epoch != old_host.epoch
+      assert SemanticUIRegistry.get(new_host, "manifest") == nil
+
+      send(cross_host_runtime, :finish_start)
+
+      assert_receive {:minga_event, :extension_agent_contributions_started,
+                      %{source: ^source} = cross_host_started}
+
+      assert {:ok, new_origin} = CodeLease.publication_origin(source, new_host)
+      assert new_origin.activation == old_origin.activation
+      assert cross_host_started.publication == new_origin
+
+      instance = InstanceRegistry.whereis(InstanceRegistry, :instance, name)
+      assert {:running, %{pid: ^cross_host_runtime}} = Instance.phase(instance)
+      :sys.get_state(SemanticUIRegistry)
+      assert %{payload: [%Text{text: "Manifest"}]} = SemanticUIRegistry.get(new_host, "manifest")
+
+      assert {:ok, :ok} =
+               CallbackInvoker.invoke(source, module, :publish_panel, ["Fresh"], :panel)
+
+      assert {:error, :publication_host_unavailable} =
+               InvocationContext.with_publication(source, old_origin, fn ->
+                 Panel.set(name, "live", %{title: "Stale"})
+               end)
+
+      assert {_, panels} = Publication.visible_panels(new_host)
+      assert Enum.any?(panels, &match?(%{value: %{panel: %{title: "Fresh"}}}, &1))
     end
 
     test "loaded command advice applies to an editor using the application table" do
@@ -3769,6 +3811,87 @@ defmodule Minga.Config.LoaderTest do
     Minga.Events.subscribe(:option_changed, registry)
     Process.put(:minga_config_options, options)
     options
+  end
+
+  @spec start_publication_loader(atom(), module()) :: pid()
+  defp start_publication_loader(name, module) do
+    {_dir, config_home, cleanup} =
+      make_config_dir("use Minga.Config\nextension #{inspect(module)}\n")
+
+    on_exit(fn ->
+      case ExtRegistry.get(name) do
+        {:ok, entry} -> ExtSupervisor.stop_extension(ExtSupervisor, ExtRegistry, name, entry)
+        :error -> :ok
+      end
+
+      ExtRegistry.unregister(ExtRegistry, name)
+      cleanup.()
+    end)
+
+    start_supervised_loader(
+      name: :"#{name}_loader",
+      config_home: config_home,
+      load_extensions: true,
+      defer_extension_start: true
+    )
+  end
+
+  @spec start_publication_generation(pid()) :: pid()
+  defp start_publication_generation(loader) do
+    start_supervised!(
+      {GenerationSupervisor,
+       boot_publication: true,
+       publication_loader: loader,
+       mcp_server: :off,
+       editor: {MingaEditor, [backend: :headless, rendering: :disabled]}}
+    )
+  end
+
+  @spec generation_restart_extension(atom(), pos_integer()) :: module()
+  defp generation_restart_extension(name, suffix) do
+    observer = :erlang.pid_to_list(self())
+    started = start_supervised!({Agent, fn -> false end}) |> :erlang.pid_to_list()
+
+    ExtensionFixture.resident!("""
+    defmodule Minga.TestExtensions.GenerationRestart#{suffix} do
+      use Minga.Extension.Agent
+
+      agent_ui id: "manifest", surface: :dashboard_section,
+               payload: [%Minga.RenderModel.UI.ExtensionPanel.Content.Text{text: "Manifest"}]
+
+      @impl true
+      def name, do: #{inspect(name)}
+      @impl true
+      def description, do: "Generation restart fixture"
+      @impl true
+      def version, do: "1.0.0"
+      @impl true
+      def init(_opts), do: {:ok, %{}}
+      @impl true
+      def child_spec(opts), do: %{super(opts) | start: {__MODULE__, :start_child, []}}
+
+      def start_child do
+        Agent.start_link(fn ->
+          started = :erlang.list_to_pid(~c"#{started}")
+
+          if Agent.get_and_update(started, &{&1, true}) do
+            observer = :erlang.list_to_pid(~c"#{observer}")
+            monitor = Process.monitor(observer)
+            send(observer, {:runtime_starting, self()})
+
+            receive do
+              :finish_start -> Process.demonitor(monitor, [:flush])
+              {:DOWN, ^monitor, :process, ^observer, _} -> exit(:shutdown)
+            end
+          end
+
+          :ok
+        end)
+      end
+
+      def publish_panel(title), do: Minga.Extension.Panel.set(name(), "live", %{title: title})
+    end
+    """)
   end
 
   @spec ensure_extension_runtime() :: :ok
