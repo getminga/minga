@@ -10,6 +10,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
+import unicodedata
+
+from worktree_fs import directory, identity, open_child, same_directory
 
 
 # Deliberately exclude deps, SourcePackages, local profiles, .env and snapshots.
@@ -19,6 +23,14 @@ OUTPUTS = (
     "macos/DerivedData/Index.noindex", "macos/DerivedData/ModuleCache.noindex",
     "macos/DerivedData/CompilationCache.noindex",
 )
+
+LEAN_ROOT = "rust/proofs/aeneas/lean"
+MATHLIB_ROOT = f"{LEAN_ROOT}/.lake/packages/mathlib"
+LAKE_BUILD = ".lake/build"
+MATHLIB_BUILD = f"{MATHLIB_ROOT}/{LAKE_BUILD}"
+# The additions are disposable only in artifact mode. Do not broaden the
+# ignored-file allowlist used to retire entire checkouts.
+ARTIFACT_OUTPUTS = OUTPUTS + ("rust/proofs/fuzz/target", f"{LEAN_ROOT}/{LAKE_BUILD}", MATHLIB_BUILD)
 
 
 def git(tree, *args, env=None):
@@ -60,12 +72,13 @@ def crosses_mount(tree, folder):
     return False
 
 
-def snapshot(folder, device, cutoff):
+def snapshot(folder, device, cutoff, *, artifact=False):
     """Account for old directories with recently written files. Never follow links."""
     root = folder.lstat()
     pending = [folder]
     blocks = 0
     newest = 0
+    head_name = "head" if artifact else "HEAD"
     while pending:
         path = pending.pop()
         info = path.lstat()
@@ -75,9 +88,13 @@ def snapshot(folder, device, cutoff):
         blocks += info.st_blocks
         if stat.S_ISDIR(info.st_mode):
             for child in path.iterdir():
-                if child.name == ".git" and (path != folder or child.is_dir()):
+                name = child.name
+                if artifact and len(name) == 4:
+                    # Git markers can have mixed case on a case-insensitive volume.
+                    name = name.lower()
+                if name == ".git" and (artifact or path != folder or child.is_dir()):
                     return None
-                if child.name == "HEAD" and ((path / "commondir").is_file() or (
+                if name == head_name and ((path / "commondir").is_file() or (
                         (path / "objects").is_dir() and
                         ((path / "refs").is_dir() or (path / "reftable").is_dir()))):
                     return None
@@ -87,35 +104,244 @@ def snapshot(folder, device, cutoff):
     return root.st_ino, newest, blocks * 512
 
 
-def output_state(tree, rel, cutoff):
-    path = tree / rel
-    if not path.is_dir() or path.resolve() != path or crosses_mount(tree, path):
-        return None
-    if (path / ".git").exists() or (path / ".git").is_symlink():
-        return None
+def owned_path(path, rel):
     # A nested checkout gives a shorter prefix. A bare repository isn't a worktree.
-    if git(path, "rev-parse", "--is-inside-work-tree", "--show-prefix") != b"true\n" + os.fsencode(rel) + b"/\n":
+    return (git(path, "rev-parse", "--is-inside-work-tree", "--show-prefix")
+            == b"true\n" + os.fsencode(rel) + b"/\n")
+
+
+def artifact_spelling(path):
+    # Git pathspecs are byte-sensitive. Keep ambiguous case and Unicode aliases
+    # even on a case-sensitive volume, where they would happen to be distinct.
+    normalized = unicodedata.normalize("NFKC", os.fsdecode(path)).casefold()
+    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Cf")
+
+
+def tracked_overlap(tree, rel):
+    # Include paths staged for deletion. Do not restrict by a bytewise pathspec:
+    # an ancestor, gitlink or case alias may still overlap on disk.
+    paths = git(tree, "ls-files", "-z", "--cached", "--with-tree=HEAD", "--", ".")
+    rel = rel.lower()
+    prefix = rel + "/"
+    for path in paths.split(b"\0"):
+        if path:
+            name = os.fsdecode(path).lower() if path.isascii() else artifact_spelling(path)
+            if name == rel or name.startswith(prefix) or rel.startswith(name + "/"):
+                return True
+    return False
+
+
+def output_state(tree, rel, cutoff):
+    path = tree
+    device = tree.stat().st_dev
+    for part in Path(rel).parts:
+        path /= part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
+            return None
+    if crosses_mount(tree, path) or os.path.lexists(path / ".git"):
         return None
-    # Check both HEAD and the index, including paths staged for deletion.
-    if git(tree, "ls-tree", "-z", "HEAD", "--", rel):
+
+    if not artifact_git_allows(tree, rel):
         return None
-    if git(tree, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel):
-        return None
-    ignored = subprocess.run(["git", "-C", tree, "check-ignore", "-q", "--", rel + "/"])
+    return snapshot(path, device, cutoff, artifact=True)
+
+
+def artifact_git_allows(tree, rel):
+    owner, owner_rel = tree, rel
+    if rel == MATHLIB_BUILD:
+        owner, owner_rel = tree / MATHLIB_ROOT, LAKE_BUILD
+        if (not owned_path(owner.parent, str(Path(MATHLIB_ROOT).parent))
+                or (owner / ".git").is_symlink() or tracked_overlap(tree, rel)):
+            return False
+    if not owned_path(tree / rel, owner_rel) or tracked_overlap(owner, owner_rel):
+        return False
+    ignored = subprocess.run(["git", "-C", owner, "check-ignore", "-q", "--", owner_rel + "/"])
     if ignored.returncode == 1:
-        return None
+        return False
     ignored.check_returncode()
-    return snapshot(path, tree.stat().st_dev, cutoff)
+    return not git(owner, "ls-files", "-z", "--others", "--exclude-standard", "--", owner_rel)
+
+
+def directory_mount(fd, device):
+    if sys.platform == "linux":
+        # A new bind mount may have the same device and inode as the directory
+        # it covers. The ID belongs to the mount we actually opened.
+        info = Path(f"/proc/self/fdinfo/{fd}").read_bytes()
+        match = re.search(rb"^mnt_id:[ \t]*([0-9]+)$", info, re.MULTILINE)
+        if match is None:
+            raise OSError("Cannot verify artifact mount identity")
+        return device, int(match[1])
+    return device, None
+
+
+class ApprovedDirectory(NamedTuple):
+    key: tuple
+    children: dict
+
+
+def artifact_key(info):
+    mode = stat.S_IFMT(info.st_mode)
+    key = (info.st_dev, info.st_ino, mode)
+    return key if mode == stat.S_IFDIR else (*key, info.st_mtime_ns, info.st_size)
+
+
+def require_artifact_entry(parent, name, key):
+    if artifact_key(os.stat(name, dir_fd=parent, follow_symlinks=False)) != key:
+        raise OSError(f"Artifact entry changed before removal: {name!r}")
+
+
+def check_open_artifact(fd, name, key, mount):
+    info = os.fstat(fd)
+    if artifact_key(info) != key:
+        raise OSError(f"Artifact directory changed before removal: {name!r}")
+    if directory_mount(fd, info.st_dev) != mount:
+        raise OSError(f"Artifact directory is on a different mount: {name!r}")
+    return info
+
+
+def artifact_manifest(parent, name, fd, key, mount, cutoff):
+    """Freeze names and metadata from one safe, pinned walk, not from deletion."""
+    newest = blocks = 0
+
+    def account(info, name):
+        nonlocal newest, blocks
+        if info.st_dev != mount[0] or info.st_mtime_ns > cutoff:
+            raise OSError(f"Artifact entry is on another volume or was recently modified: {name!r}")
+        newest = max(newest, info.st_mtime_ns)
+        blocks += info.st_blocks
+
+    def scan(parent, name, fd, key):
+        account(check_open_artifact(fd, name, key, mount), name)
+        require_artifact_entry(parent, name, key)
+        children = {}
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                entry_key = artifact_key(info)
+                if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                    account(info, entry.name)
+                elif not stat.S_ISDIR(info.st_mode):
+                    raise OSError(f"Artifact entry has an unsupported file type: {entry.name!r}")
+                children[entry.name] = entry_key
+        # Look for Git metadata before visiting any child directory. A bare
+        # repository may use symlinks for its metadata; don't follow them.
+        git_names = {child.lower() for child in children if len(child) in (4, 7, 8, 9)}
+        if (".git" in git_names or ("head" in git_names and (
+                "commondir" in git_names or ("objects" in git_names and
+                                           ("refs" in git_names or "reftable" in git_names))))):
+            raise OSError(f"Artifact directory contains a Git repository: {name!r}")
+        for child, entry_key in children.items():
+            if entry_key[2] == stat.S_IFDIR:
+                opened = open_child(fd, child)
+                try:
+                    children[child] = scan(fd, child, opened, entry_key)
+                finally:
+                    os.close(opened)
+        return ApprovedDirectory(key, children)
+
+    manifest = scan(parent, name, fd, key)
+    return manifest, (key[1], newest, blocks * 512)
+
+
+def require_artifact_children(fd, name, approved):
+    missing = set(approved.children)
+    # Re-enumerate the pinned directory with a fresh cursor, not a cached
+    # enumeration stream retained from approval.
+    scan = open_child(fd, ".")
+    try:
+        with os.scandir(scan) as entries:
+            for entry in entries:
+                if entry.name not in missing:
+                    raise OSError(f"Artifact entry changed before removal: {entry.name!r}")
+                expected = approved.children[entry.name]
+                if isinstance(expected, ApprovedDirectory):
+                    expected = expected.key
+                if artifact_key(entry.stat(follow_symlinks=False)) != expected:
+                    raise OSError(f"Artifact entry changed before removal: {entry.name!r}")
+                missing.remove(entry.name)
+    finally:
+        os.close(scan)
+    if missing:
+        raise OSError(f"Artifact entries went missing from {name!r}")
+
+
+def remove_open_output(parent, name, fd, approved, mount):
+    removed = 0
+
+    def remove(parent, name, fd, approved):
+        nonlocal removed
+        check_open_artifact(fd, name, approved.key, mount)
+        require_artifact_entry(parent, name, approved.key)
+        require_artifact_children(fd, name, approved)
+        require_artifact_entry(parent, name, approved.key)
+        for child, expected in approved.children.items():
+            if isinstance(expected, ApprovedDirectory):
+                opened = open_child(fd, child)
+                try:
+                    remove(fd, child, opened, expected)
+                finally:
+                    os.close(opened)
+            else:
+                require_artifact_entry(fd, child, expected)
+                os.unlink(child, dir_fd=fd)
+                removed += 1
+        require_artifact_entry(parent, name, approved.key)
+        os.rmdir(name, dir_fd=parent)
+        removed += 1
+
+    try:
+        remove(parent, name, fd, approved)
+    except OSError as error:
+        if removed:
+            raise OSError(f"Partial cleanup (approved entries removed: {removed}): {error}") from error
+        raise
+
+
+def remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, expected_chain, expected):
+    path = tree / rel
+    try:
+        with directory(path.parent) as (parent, chain):
+            if chain != expected_chain:
+                return False
+            fd = open_child(parent, path.name)
+            try:
+                info = os.fstat(fd)
+                if identity(info) != expected or crosses_mount(tree, path) or not artifact_git_allows(tree, rel):
+                    return False
+                mount = directory_mount(parent, chain[-1][0])
+                approved, final_state = artifact_manifest(parent, path.name, fd, artifact_key(info), mount, cutoff)
+                if final_state != state:
+                    return False
+                # Repeat ownership/index/ignore checks after the scan, when a new
+                # index entry or worktree lock can still protect the candidate.
+                if (not artifact_git_allows(tree, rel) or not eligible(tree, fields, primary, cwd)
+                        or dict(worktrees()).get(tree) != fields or not same_directory(path.parent, chain)
+                        or crosses_mount(tree, path)):
+                    return False
+                remove_open_output(parent, path.name, fd, approved, mount)
+            finally:
+                os.close(fd)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def artifacts(days, apply, quiet):
+    if apply and sys.platform not in ("darwin", "linux"):
+        sys.exit("Artifact cleanup requires descriptor-relative filesystem operations on macOS or Linux.")
     checkouts = dict(worktrees())
     primary = next(iter(checkouts))
     base = primary.parent / "minga-worktrees"
     cwd = Path.cwd()
     cutoff = time.time_ns() - days * 86400 * 10**9
-    before = shutil.disk_usage(primary).free
+    volume = base if base.is_dir() else primary.parent
+    volumes = {volume.stat().st_dev: (volume, shutil.disk_usage(volume).free)}
     count = total = failed = 0
+    candidates = []
     if not quiet and base.is_dir() and not base.is_symlink():
         for item in sorted(base.iterdir()):
             if item not in checkouts and item.is_dir():
@@ -125,31 +351,48 @@ def artifacts(days, apply, quiet):
         try:
             if not eligible(tree, fields, primary, cwd):
                 continue
-            for rel in OUTPUTS:
+            for rel in ARTIFACT_OUTPUTS:
                 state = output_state(tree, rel, cutoff)
                 if state is None:
                     continue
-                if apply:
-                    # Re-read registration, lock, Git status and file timestamps before removal.
-                    if (dict(worktrees()).get(tree) != fields or not eligible(tree, fields, primary, cwd)
-                            or output_state(tree, rel, cutoff) != state
-                            or crosses_mount(tree, tree / rel)):
-                        print(f"keep    {tree / rel}: changed during scan")
+                path = tree / rel
+                with directory(path) as (_, chain):
+                    device, inode = chain[-1]
+                    if inode != state[0]:
                         continue
-                    shutil.rmtree(tree / rel)
-                count += 1
-                total += state[2]
-                if apply or not quiet:
-                    action = "removed" if apply else "would remove"
-                    print(f"{action} {str((tree / rel).relative_to(base))!r} ({state[2] / 2**20:.1f} MiB)")
+                    if device not in volumes:
+                        volumes[device] = (tree, shutil.disk_usage(tree).free)
+                    candidates.append((tree, fields, rel, state, chain))
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"failed  {tree}: {error}", file=sys.stderr)
             failed += 1
+    # Establish every volume's baseline before the first deletion, even when
+    # another output lives in a worktree under a different mounted directory.
+    for tree, fields, rel, state, chain in candidates:
+        if apply:
+            try:
+                if not remove_artifact(tree, fields, primary, cwd, rel, cutoff, state, chain[:-1], chain[-1]):
+                    print(f"keep    {tree / rel}: changed during scan")
+                    continue
+            except (OSError, subprocess.CalledProcessError) as error:
+                print(f"failed  {tree / rel}: {error}", file=sys.stderr)
+                failed += 1
+                continue
+        count += 1
+        total += state[2]
+        if apply or not quiet:
+            action = "removed" if apply else "would remove"
+            print(f"{action} {str((tree / rel).relative_to(base))!r} ({state[2] / 2**20:.1f} MiB)")
     if count or not quiet:
         print(f"{'Removed' if apply else 'Dry run:'} {count} output directories, "
               f"{total / 2**30:.2f} GiB counted (shared blocks may overlap).")
-        if apply:
-            print(f"Free space changed by {(shutil.disk_usage(primary).free - before) / 2**20:.1f} MiB.")
+        for path, before in volumes.values():
+            space = f"{before / 2**30:.2f} GiB available"
+            if apply:
+                space += f" before, {shutil.disk_usage(path).free / 2**30:.2f} GiB after"
+            print(f"Volume at {path}: {space}.")
+        if not apply:
+            print("A preview does not prove a checkout is idle. Stop builds and agents before using --yes.")
     return int(failed != 0)
 
 
