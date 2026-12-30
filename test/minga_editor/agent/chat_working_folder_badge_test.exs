@@ -388,8 +388,34 @@ defmodule MingaEditor.Agent.ChatWorkingFolderBadgeTest do
 
     assert opened.workspace.agent_ui.chat_lifecycle == {:conversation, child}
     assert opened.remote.pending_attachments == %{}
+    assert %{session: ^child} = opened.agent_connection.transcript_sync
 
-    folder = captured_folder(opened)
+    # Drain the transcript reply requested on open without emitting any new session event.
+    synced =
+      Enum.reduce_while(1..5, opened, fn _, current ->
+        reply =
+          receive do
+            msg -> msg
+          after
+            2_000 -> flunk("no transcript reply")
+          end
+
+        case MingaEditor.Agent.TranscriptSync.response(current, reply) do
+          {:handled, updated} -> {:halt, updated}
+          :unrelated -> {:cont, current}
+        end
+      end)
+
+    items =
+      MingaEditor.Agent.UIState.TranscriptProjection.presentation(
+        synced.workspace.agent_ui.panel.transcript
+      )
+
+    assert Enum.any?(items, fn {_id, message, _meta} ->
+             match?({:assistant, "Working remotely"}, message)
+           end)
+
+    folder = captured_folder(synced)
     assert folder.kind == :project
     assert folder.path == "/srv/devbox/minga"
     assert folder.remote_host == "devbox"

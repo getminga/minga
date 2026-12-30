@@ -159,7 +159,9 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
           state
 
         viewer_remote?(remote, driver, session) ->
-          AgentLifecycle.rebuild_agent_from_session(state, session)
+          state
+          |> AgentLifecycle.rebuild_agent_from_session(session)
+          |> AgentLifecycle.sync_transcript()
 
         remote != nil ->
           ConversationRestore.refresh(state, remote)
