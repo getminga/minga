@@ -193,7 +193,9 @@ impl SubagentPeekFrame {
 pub struct SubagentPeekSurface {
     frame: SubagentPeekFrame,
     body_box: gtk::Box,
-    header_box: gtk::Box,
+    header_top_box: gtk::Box,
+    disclosure_box: gtk::Box,
+    header_meta_box: gtk::Box,
     brief_box: gtk::Box,
     so_far_btn: gtk::Button,
     transcript: Rc<TranscriptView>,
@@ -207,8 +209,14 @@ pub struct SubagentPeekSurface {
     last_details: RefCell<Option<GuiSubagentPeekDetails>>,
     last_token: RefCell<Vec<u8>>,
     assignment_open: Rc<RefCell<bool>>,
-    full_task_toggle: RefCell<Option<gtk::ToggleButton>>,
+    full_task_disclosure: RefCell<Option<FullTaskDisclosure>>,
     draft_state: Rc<RefCell<DraftState>>,
+}
+
+struct FullTaskDisclosure {
+    text: String,
+    toggle: gtk::ToggleButton,
+    label: gtk::Label,
 }
 
 #[derive(Default)]
@@ -337,6 +345,25 @@ impl SubagentPeekSurface {
             .hexpand(true)
             .css_classes(["minga-subagent-header"])
             .build();
+        let header_top_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .build();
+        let disclosure_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let header_meta_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .build();
+        header_box.append(&header_top_box);
+        header_box.append(&disclosure_box);
+        header_box.append(&header_meta_box);
         body_box.append(&header_box);
 
         let top_sep = gtk::Separator::builder()
@@ -458,7 +485,9 @@ impl SubagentPeekSurface {
         let surface = SubagentPeekSurface {
             frame,
             body_box,
-            header_box,
+            header_top_box,
+            disclosure_box,
+            header_meta_box,
             brief_box,
             so_far_btn,
             transcript,
@@ -472,7 +501,7 @@ impl SubagentPeekSurface {
             last_details: RefCell::new(None),
             last_token: RefCell::new(Vec::new()),
             assignment_open: Rc::new(RefCell::new(false)),
-            full_task_toggle: RefCell::new(None),
+            full_task_disclosure: RefCell::new(None),
             draft_state,
         };
         surface.connect_so_far();
@@ -545,9 +574,10 @@ impl SubagentPeekSurface {
 
     /// Returns the mounted "Full task" toggle button when visible and sensitive for F6 panel cycling.
     pub fn full_task_button(&self) -> Option<gtk::ToggleButton> {
-        self.full_task_toggle
+        self.full_task_disclosure
             .borrow()
             .as_ref()
+            .map(|d| &d.toggle)
             .filter(|b| b.is_visible() && b.is_sensitive())
             .cloned()
     }
@@ -586,7 +616,9 @@ impl SubagentPeekSurface {
                 *self.last_pane.borrow_mut() = None;
                 *self.last_details.borrow_mut() = None;
                 *self.assignment_open.borrow_mut() = false;
-                *self.full_task_toggle.borrow_mut() = None;
+                *self.full_task_disclosure.borrow_mut() = None;
+                clear_box(&self.disclosure_box);
+                self.disclosure_box.set_visible(false);
                 self.last_token.borrow_mut().clear();
                 self.transcript.clear();
             }
@@ -631,12 +663,6 @@ impl SubagentPeekSurface {
     ) {
         let flags = PaneFlags::from_wire(pane.flags);
         let inspecting = flags.inspecting();
-        let restore_full_task_focus = same_child
-            && self
-                .full_task_toggle
-                .borrow()
-                .as_ref()
-                .is_some_and(|b| b.has_focus());
 
         if flags.focused {
             self.body_box
@@ -655,8 +681,8 @@ impl SubagentPeekSurface {
                 "Subagent peek: {title_text}"
             ))]);
 
-        // Header
-        clear_box(&self.header_box);
+        // Header top row and title
+        clear_box(&self.header_top_box);
 
         let top_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -718,71 +744,95 @@ impl SubagentPeekSurface {
             });
         }
         top_row.append(&close_btn);
-        self.header_box.append(&top_row);
-        self.header_box.append(&title_lbl);
+        self.header_top_box.append(&top_row);
+        self.header_top_box.append(&title_lbl);
 
         // Full assignment disclosure (reachable by keyboard F6/Return/Space/Escape, pointer, and AT-SPI).
         // Keep visible whenever an assignment exists because a narrow header can clip even titles below 160 chars.
+        // Reuse the mounted widgets across same-child refreshes so focus, scroll offset, and selection survive.
         let assignment_text = details
             .map(|d| checked_text(&d.assignment).into_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| checked_text(&pane.brief).into_owned());
-        if !assignment_text.is_empty() {
-            let expanded = *self.assignment_open.borrow();
-            let toggle = gtk::ToggleButton::builder()
-                .label(if expanded {
-                    "Hide full task"
-                } else {
-                    "Full task"
-                })
-                .active(expanded)
-                .halign(gtk::Align::Start)
-                .can_focus(true)
-                .css_classes(["minga-subagent-section-btn", "minga-text-small"])
-                .build();
-            toggle.set_cursor_from_name(Some("pointer"));
-            toggle.set_tooltip_text(Some("Show or hide the full task assignment (F6 to focus)"));
-            toggle.update_property(&[gtk::accessible::Property::Label("Full task assignment")]);
-            toggle.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
-            let full_lbl = gtk::Label::builder()
-                .label(&assignment_text)
-                .xalign(0.0)
-                .yalign(0.0)
-                .hexpand(true)
-                .wrap(true)
-                .wrap_mode(pango::WrapMode::WordChar)
-                .selectable(true)
-                .css_classes(["minga-text-body", "minga-subagent-secondary"])
-                .build();
-            let full_scroll = gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .vscrollbar_policy(gtk::PolicyType::Automatic)
-                .propagate_natural_height(true)
-                .max_content_height(DETAIL_MAX_HEIGHT_PX)
-                .hexpand(true)
-                .visible(expanded)
-                .child(&full_lbl)
-                .build();
-            let scroll_ref = full_scroll.clone();
-            let state_ref = Rc::clone(&self.assignment_open);
-            toggle.connect_toggled(move |btn| {
-                let open = btn.is_active();
-                if let Ok(mut guard) = state_ref.try_borrow_mut() {
-                    *guard = open;
-                }
-                scroll_ref.set_visible(open);
-                btn.set_label(if open { "Hide full task" } else { "Full task" });
-                btn.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
-            });
-            *self.full_task_toggle.borrow_mut() = Some(toggle.clone());
-            self.header_box.append(&toggle);
-            self.header_box.append(&full_scroll);
-            if restore_full_task_focus {
-                let _ = toggle.grab_focus();
-            }
+        if assignment_text.is_empty() {
+            *self.full_task_disclosure.borrow_mut() = None;
+            clear_box(&self.disclosure_box);
+            self.disclosure_box.set_visible(false);
         } else {
-            *self.full_task_toggle.borrow_mut() = None;
+            let reused = same_child
+                && self
+                    .full_task_disclosure
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|disclosure| {
+                        if disclosure.text != assignment_text {
+                            disclosure.label.set_label(&assignment_text);
+                            disclosure.text = assignment_text.clone();
+                        }
+                        true
+                    });
+            if !reused {
+                clear_box(&self.disclosure_box);
+                let expanded = *self.assignment_open.borrow();
+                let toggle = gtk::ToggleButton::builder()
+                    .label(if expanded {
+                        "Hide full task"
+                    } else {
+                        "Full task"
+                    })
+                    .active(expanded)
+                    .halign(gtk::Align::Start)
+                    .can_focus(true)
+                    .css_classes(["minga-subagent-section-btn", "minga-text-small"])
+                    .build();
+                toggle.set_cursor_from_name(Some("pointer"));
+                toggle
+                    .set_tooltip_text(Some("Show or hide the full task assignment (F6 to focus)"));
+                toggle.update_property(&[gtk::accessible::Property::Label("Full task assignment")]);
+                toggle.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+                let full_lbl = gtk::Label::builder()
+                    .label(&assignment_text)
+                    .xalign(0.0)
+                    .yalign(0.0)
+                    .hexpand(true)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .css_classes(["minga-text-body", "minga-subagent-secondary"])
+                    .build();
+                let full_scroll = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .vscrollbar_policy(gtk::PolicyType::Automatic)
+                    .propagate_natural_height(true)
+                    .max_content_height(DETAIL_MAX_HEIGHT_PX)
+                    .hexpand(true)
+                    .visible(expanded)
+                    .child(&full_lbl)
+                    .build();
+                let scroll_ref = full_scroll.clone();
+                let state_ref = Rc::clone(&self.assignment_open);
+                toggle.connect_toggled(move |btn| {
+                    let open = btn.is_active();
+                    if let Ok(mut guard) = state_ref.try_borrow_mut() {
+                        *guard = open;
+                    }
+                    scroll_ref.set_visible(open);
+                    btn.set_label(if open { "Hide full task" } else { "Full task" });
+                    btn.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+                });
+                self.disclosure_box.append(&toggle);
+                self.disclosure_box.append(&full_scroll);
+                self.disclosure_box.set_visible(true);
+                *self.full_task_disclosure.borrow_mut() = Some(FullTaskDisclosure {
+                    text: assignment_text,
+                    toggle,
+                    label: full_lbl,
+                });
+            }
         }
+
+        // Header status, metadata, and siblings
+        clear_box(&self.header_meta_box);
 
         // State and elapsed are separate so a long remote host cannot hide the outcome.
         let status_row = gtk::Box::builder()
@@ -810,7 +860,7 @@ impl SubagentPeekSurface {
                 status_row.append(&elapsed_lbl);
             }
         }
-        self.header_box.append(&status_row);
+        self.header_meta_box.append(&status_row);
 
         // Child model and resolved thinking level metadata (never parent fallback).
         if let Some(meta_text) = details.and_then(format_setting_metadata) {
@@ -824,12 +874,13 @@ impl SubagentPeekSurface {
                 .css_classes(["minga-text-small", "minga-muted"])
                 .build();
             meta_lbl.set_tooltip_text(Some(&meta_text));
-            self.header_box.append(&meta_lbl);
+            self.header_meta_box.append(&meta_lbl);
         }
 
         // Sibling strip
         if pane.siblings.len() > 1 {
-            self.header_box.append(&self.sibling_row(pane, inspecting));
+            self.header_meta_box
+                .append(&self.sibling_row(pane, inspecting));
         }
 
         // Brief
