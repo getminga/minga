@@ -1,0 +1,21 @@
+# Regression check for #6531: clicking Jump to prompt while following holds reading position until Follow output resumes.
+{"action":"launch","copy":{"mix.exs":"test/drive/fixtures/mix.exs.fixture"},"files":{"lib/m01.ex":"defmodule M01 do\n  def v, do: 1\nend\n"},"open":"lib/m01.ex","config":["set :lsp_auto_start, false","set :agent_tool_approval, :none"],"agent":[{"reply":"Paragraph 01.\n\nParagraph 02.\n\nParagraph 03.\n\nParagraph 04.\n\nParagraph 05.\n\nParagraph 06.\n\nParagraph 07.\n\nParagraph 08.\n\nParagraph 09.\n\nParagraph 10.\n\nParagraph 11.\n\nParagraph 12.\n\nParagraph 13.\n\nParagraph 14.\n\nParagraph 15.\n\nParagraph 16.\n\nParagraph 17.\n\nParagraph 18.\n\nParagraph 19.\n\nParagraph 20.\n\nParagraph 21.\n\nParagraph 22.\n\nParagraph 23.\n\nParagraph 24.\n\nParagraph 25.\n\nParagraph 26.\n\nParagraph 27.\n\nParagraph 28.\n\nParagraph 29.\n\nParagraph 30.\n\nParagraph 31.\n\nParagraph 32.\n\nParagraph 33.\n\nParagraph 34.\n\nParagraph 35.\n\nParagraph 36.\n\nParagraph 37.\n\nParagraph 38.\n\nParagraph 39.\n\nParagraph 40.\n\nParagraph 41.\n\nParagraph 42.","done":"Reply complete."}],"width":1100,"height":760}
+{"action":"key","keys":"<Space>av"}
+{"action":"waitFrame","quietMs":1500,"timeoutMs":60000}
+{"action":"text","text":"Long prompt for jump check"}
+{"action":"key","keys":"<Esc><CR>"}
+{"action":"waitFrame","quietMs":1500,"timeoutMs":30000}
+{"action":"capture","name":"at-bottom"}
+{"action":"assert","capture":"at-bottom","that":"accessibilityElement","op":"!=","value":{"role":"AXButton","label":"Follow output"},"message":"starts following at the bottom without Follow output"}
+{"action":"assert","capture":"at-bottom","that":"accessibilityElement","value":{"role":"AXButton","label":"Jump to prompt: Long prompt for jump check"},"message":"sticky Jump to prompt bar is visible at the bottom of a long reply"}
+{"action":"click","target":"window/button:Jump to prompt: Long prompt for jump check"}
+{"action":"waitFrame","quietMs":1200,"timeoutMs":15000}
+{"action":"capture","name":"jumped"}
+{"action":"assert","capture":"jumped","that":"accessibilityElement","value":{"role":"AXButton","label":"Follow output"},"message":"Jump to prompt holds reading position and shows Follow output"}
+{"action":"assert","capture":"jumped","that":"accessibilityElement","value":{"role":"AXStaticText","value":"Long prompt for jump check"},"message":"jumped prompt remains visible"}
+{"action":"click","target":"window/button:Follow output"}
+{"action":"waitFrame","quietMs":800,"timeoutMs":15000}
+{"action":"capture","name":"resumed"}
+{"action":"assert","capture":"resumed","that":"accessibilityElement","op":"!=","value":{"role":"AXButton","label":"Follow output"},"message":"Follow output hides after resuming at the bottom"}
+{"action":"assert","capture":"resumed","that":"accessibilityElement","value":{"role":"AXStaticText","value":"Paragraph 42.Reply complete."},"message":"resuming returns to the latest reply"}
+{"action":"quit"}

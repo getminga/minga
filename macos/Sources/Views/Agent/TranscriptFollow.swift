@@ -33,19 +33,29 @@ enum TranscriptFollow {
     ///   - following: whether the view followed before this change.
     ///   - turnActive: whether Minga is working, so growth of the conversation is output.
     ///   - jumpingToBottom: whether an explicit resume-follow jump is materializing skipped lazy rows toward the bottom.
+    ///   - allowUpwardHold: whether an upward offset change represents deliberate user scroll input rather than a layout-driven adjustment.
+    ///   - holdingForNavigation: whether a deliberate programmatic jump away from the bottom (such as Jump to prompt) is still settling and must hold even while crossing bottom slack.
     static func decide(
         following: Bool,
         turnActive: Bool,
         jumpingToBottom: Bool = false,
+        allowUpwardHold: Bool = true,
+        holdingForNavigation: Bool = false,
         from old: TranscriptScrollGeometry,
         to new: TranscriptScrollGeometry
     ) -> Decision {
+        if holdingForNavigation { return .holding }
         if following && new.contentHeight > new.visibleHeight && new.distanceFromBottom < -bottomSlack {
+            return .following(catchUp: true)
+        }
+        if following && (new.visibleHeight < old.visibleHeight || new.rowCount > old.rowCount) && new.distanceFromBottom > 0 && (!allowUpwardHold || old.offsetY - new.offsetY < scrollEpsilon) {
             return .following(catchUp: true)
         }
         if new.distanceFromBottom <= bottomSlack { return .following(catchUp: false) }
         guard following else { return .holding }
-        if old.offsetY - new.offsetY >= scrollEpsilon { return .holding }
+        if old.offsetY - new.offsetY >= scrollEpsilon {
+            return allowUpwardHold ? .holding : .following(catchUp: true)
+        }
         if new.visibleHeight < old.visibleHeight { return .following(catchUp: true) }
         guard new.contentHeight > old.contentHeight else { return .following(catchUp: false) }
         let outputArrived = turnActive
@@ -53,5 +63,116 @@ enum TranscriptFollow {
             || new.rowCount > old.rowCount
             || (new.offsetY - old.offsetY >= scrollEpsilon)
         return outputArrived ? .following(catchUp: true) : .holding
+    }
+}
+
+/// Separates deliberate pointer movement over settled transcript rows from rows moving under a stationary pointer during automatic scroll or layout shifts.
+struct TranscriptHoverGate<ID: Hashable & Sendable>: Equatable, Sendable {
+    /// Minimum pointer movement in stationary window points before suppressed hover metadata can appear again.
+    static var movementEpsilon: CGFloat { 1 }
+
+    /// Latest user card reported under the pointer by SwiftUI `onHover`.
+    private(set) var trackedUserID: ID?
+    /// Latest reply segments mapped to their reply group ID, as reported by SwiftUI `onHover`.
+    private(set) var trackedReplySegments: [ID: ID] = [:]
+
+    /// User card allowed to show its mouse-only hover metadata pill right now.
+    private(set) var displayedUserID: ID?
+    /// Reply group IDs allowed to show their mouse-only hover metadata pill right now.
+    private(set) var displayedReplyGroupIDs: Set<ID> = []
+
+    /// When true, mouse-only hover pills stay hidden until the pointer actually moves again or leaves and re-enters the transcript.
+    private(set) var isSuppressed: Bool = false
+
+    /// Last pointer coordinate seen in the stationary window coordinate space.
+    private(set) var lastPointerLocation: CGPoint?
+
+    /// Records a user card hover transition from SwiftUI `onHover`.
+    /// Returns `true` when the displayed hover metadata state changed.
+    mutating func setUserHovered(_ id: ID, hovering: Bool) -> Bool {
+        if hovering {
+            trackedUserID = id
+        } else if trackedUserID == id {
+            trackedUserID = nil
+        }
+        guard !isSuppressed else { return false }
+        return syncDisplayed()
+    }
+
+    /// Records a reply segment hover transition from SwiftUI `onHover`.
+    /// Returns `true` when the displayed hover metadata state changed.
+    mutating func setReplySegmentHovered(_ segmentID: ID, groupID: ID, hovering: Bool) -> Bool {
+        if hovering {
+            trackedReplySegments[segmentID] = groupID
+        } else {
+            trackedReplySegments.removeValue(forKey: segmentID)
+        }
+        guard !isSuppressed else { return false }
+        return syncDisplayed()
+    }
+
+    /// Clears and suppresses mouse-only hover metadata when the transcript moves automatically (auto-scroll, content growth, or viewport resize while following).
+    /// Returns `true` when the displayed hover metadata state changed.
+    mutating func suppressForAutomaticMovement() -> Bool {
+        isSuppressed = true
+        return clearDisplayed()
+    }
+
+    /// Handles pointer motion in the stationary window coordinate space.
+    /// Returns `true` when the displayed hover metadata state changed.
+    mutating func pointerMoved(to location: CGPoint) -> Bool {
+        let moved: Bool
+        if let previous = lastPointerLocation {
+            moved = abs(location.x - previous.x) >= Self.movementEpsilon
+                || abs(location.y - previous.y) >= Self.movementEpsilon
+        } else {
+            moved = true
+        }
+        guard moved else { return false }
+        lastPointerLocation = location
+        if isSuppressed {
+            isSuppressed = false
+        }
+        return syncDisplayed()
+    }
+
+    /// Handles the pointer leaving the transcript viewport.
+    /// Returns `true` when the displayed hover metadata state changed.
+    mutating func pointerExited() -> Bool {
+        lastPointerLocation = nil
+        trackedUserID = nil
+        trackedReplySegments.removeAll()
+        isSuppressed = false
+        return clearDisplayed()
+    }
+
+    /// Clears displayed and tracked hover state when the transcript switches epoch or hides.
+    /// Returns `true` when the displayed hover metadata state changed.
+    mutating func reset() -> Bool {
+        lastPointerLocation = nil
+        trackedUserID = nil
+        trackedReplySegments.removeAll()
+        isSuppressed = false
+        return clearDisplayed()
+    }
+
+    private mutating func syncDisplayed() -> Bool {
+        let nextUser = trackedUserID
+        let nextGroups = Set(trackedReplySegments.values)
+        guard nextUser != displayedUserID || nextGroups != displayedReplyGroupIDs else {
+            return false
+        }
+        displayedUserID = nextUser
+        displayedReplyGroupIDs = nextGroups
+        return true
+    }
+
+    private mutating func clearDisplayed() -> Bool {
+        guard displayedUserID != nil || !displayedReplyGroupIDs.isEmpty else {
+            return false
+        }
+        displayedUserID = nil
+        displayedReplyGroupIDs.removeAll()
+        return true
     }
 }
