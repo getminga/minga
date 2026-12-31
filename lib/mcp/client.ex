@@ -14,6 +14,8 @@ defmodule Minga.MCP.Client do
   @default_timeout 5_000
   @protocol_version Protocol.version()
   @max_tool_pages 256
+  @validation_timeout 1_000
+  @validation_heap_words 2_000_000
 
   @typep catalog :: %{tools: [Tool.t()], expires_at: integer()}
   @typep deadline :: integer() | :infinity
@@ -136,13 +138,11 @@ defmodule Minga.MCP.Client do
   end
 
   def handle_call({:call_tool, name, args}, _from, state) do
-    params = %{"name" => name, "arguments" => args}
+    case refresh_catalog(state) do
+      {:ok, state} ->
+        tool = Enum.find(state.catalog.tools, &(&1.name == name))
+        call_remote_tool(state, tool, name, args)
 
-    with {:ok, state} <- refresh_catalog(state),
-         {:ok, result, state} <- send_request(state, "tools/call", params, state.request_timeout) do
-      tool = Enum.find(state.catalog.tools, &(&1.name == name))
-      {:reply, Response.tool_call(result, tool), state}
-    else
       {:error, reason, state} ->
         {:reply, {:error, reason}, maybe_mark_transport_down(state, reason)}
     end
@@ -327,6 +327,68 @@ defmodule Minga.MCP.Client do
       {:ok, result, transport} -> {:ok, result, %{state | transport: transport}}
       {:error, reason, transport} -> {:error, reason, %{state | transport: transport}}
     end
+  end
+
+  @spec call_remote_tool(state(), Tool.t() | nil, String.t(), map()) :: {:reply, term(), state()}
+  defp call_remote_tool(state, tool, name, args) do
+    with :ok <- validate_tool_arguments(tool, args),
+         params = %{"name" => name, "arguments" => args},
+         {:ok, result, state} <- send_request(state, "tools/call", params, state.request_timeout) do
+      {:reply, Response.tool_call(result, tool), state}
+    else
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+
+      {:error, reason, state} ->
+        {:reply, {:error, reason}, maybe_mark_transport_down(state, reason)}
+    end
+  end
+
+  @spec validate_tool_arguments(Tool.t() | nil, map()) :: :ok | {:error, String.t()}
+  defp validate_tool_arguments(nil, _args), do: :ok
+
+  defp validate_tool_arguments(%Tool{input_validator: :limit}, _args),
+    do: {:error, "MCP tool inputSchema exceeds the size or nesting limit"}
+
+  defp validate_tool_arguments(%Tool{input_validator: validator}, args) do
+    with :ok <- Tool.check_argument_size(args), do: run_validation(validator, args)
+  end
+
+  @spec run_validation(JSV.Root.t(), map()) :: :ok | {:error, String.t()}
+  defp run_validation(validator, args) do
+    # The client traps exits. Link so an in-flight validation also stops if the client is killed.
+    pid =
+      :erlang.spawn_opt(fn -> exit({:mcp_validation, validation_result(validator, args)}) end, [
+        :link,
+        {:max_heap_size, %{size: @validation_heap_words, kill: true, error_logger: false}}
+      ])
+
+    receive do
+      {:EXIT, ^pid, {:mcp_validation, result}} ->
+        result
+
+      {:EXIT, ^pid, :killed} ->
+        {:error, "MCP tool inputSchema validation exceeded its memory limit"}
+    after
+      @validation_timeout ->
+        Process.unlink(pid)
+        Process.exit(pid, :kill)
+
+        receive do
+          {:EXIT, ^pid, _reason} -> :ok
+        after
+          0 -> :ok
+        end
+
+        {:error, "MCP tool inputSchema validation timed out"}
+    end
+  end
+
+  @spec validation_result(JSV.Root.t(), map()) :: :ok | {:error, String.t()}
+  defp validation_result(validator, args) do
+    Tool.validate_arguments(validator, args)
+  rescue
+    _error -> {:error, "MCP tool inputSchema could not be validated"}
   end
 
   @spec listed_tools(:unsupported | catalog()) :: [Tool.t()]

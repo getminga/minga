@@ -79,9 +79,107 @@ defmodule Minga.MCP.ClientTest do
     refute_received {:mcp_transport_started, _other_transport}
   end
 
-  test "a direct call refreshes an expired output schema before executing once" do
+  test "rejects invalid calls locally and sends corrected arguments unchanged" do
+    tool = put_in(tool_def(), ["inputSchema", "additionalProperties"], %{"type" => "string"})
+
+    closed =
+      put_in(%{tool_def() | "name" => "closed"}, ["inputSchema", "additionalProperties"], false)
+
+    client = start_client(tools: [tool, closed], test_pid: self())
+
+    assert_request(1, "server/discover", %{})
+    assert_request(2, "tools/list", %{})
+
+    assert {:error, missing} = Client.call_tool(client, "echo-text", %{})
+    assert missing =~ "missing required fields text"
+
+    assert {:error, wrong_type} =
+             Client.call_tool(client, "echo-text", %{"text" => "hi", "private-key" => 42_706})
+
+    assert wrong_type =~ "expected a value of type string"
+    refute wrong_type =~ "42706"
+    refute wrong_type =~ "private-key"
+
+    assert {:error, extra_field} =
+             Client.call_tool(client, "closed", %{
+               "text" => "hi",
+               "private-key" => "private-value"
+             })
+
+    assert extra_field =~ "additional fields are not allowed"
+    refute extra_field =~ "private-key"
+    refute extra_field =~ "private-value"
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+
+    args = %{"text" => "  café  "}
+    assert {:ok, _result} = Client.call_tool(client, "echo-text", args)
+    assert_request(3, "tools/call", %{"name" => "echo-text", "arguments" => args})
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+  end
+
+  test "explains numeric schema failures without changing valid numbers on the wire" do
+    properties = %{
+      "text" => %{"type" => "string"},
+      "limit" => %{"type" => "integer", "minimum" => 1},
+      "ids" => %{"type" => "array", "items" => %{"type" => "number"}, "uniqueItems" => true}
+    }
+
+    tool = put_in(tool_def(), ["inputSchema", "properties"], properties)
+    client = start_client(tools: [tool], test_pid: self())
+
+    assert_request(1, "server/discover", %{})
+    assert_request(2, "tools/list", %{})
+
+    assert {:error, range} =
+             Client.call_tool(client, "echo-text", %{"text" => "hi", "limit" => 0})
+
+    assert range =~ ~s("limit": expected a value of at least 1)
+
+    assert {:error, duplicates} =
+             Client.call_tool(client, "echo-text", %{"text" => "hi", "ids" => [1, 1.0]})
+
+    assert duplicates =~ "uniqueItems"
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+
+    args = %{"text" => "hi", "ids" => [1.0, 2]}
+    assert {:ok, _result} = Client.call_tool(client, "echo-text", args)
+    assert_request(3, "tools/call", %{"name" => "echo-text", "arguments" => args})
+  end
+
+  test "rejects oversized argument trees without calling the server" do
+    client = start_client(tools: [tool_def()], test_pid: self())
+
+    assert_request(1, "server/discover", %{})
+    assert_request(2, "tools/list", %{})
+
+    deeply_nested = Enum.reduce(1..33, nil, fn _, inner -> [inner] end)
+
+    for value <- [deeply_nested, List.duplicate(nil, 8_192)] do
+      assert {:error, message} =
+               Client.call_tool(client, "echo-text", %{"text" => "hi", "data" => value})
+
+      assert message =~ "arguments exceed the size or nesting limit"
+    end
+
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+  end
+
+  test "a direct call uses refreshed input and output schemas" do
     first = Map.put(tool_def(), "outputSchema", %{"type" => "integer"})
-    replacement = Map.put(first, "outputSchema", %{"type" => "string"})
+
+    input_schema = %{
+      "$schema" => "http://json-schema.org/draft-07/schema#",
+      "type" => "object",
+      "required" => ["text"],
+      "properties" => %{"text" => %{"type" => "integer"}}
+    }
+
+    replacement = %{
+      first
+      | "inputSchema" => input_schema,
+        "outputSchema" => %{"type" => "string"}
+    }
+
     result = %{"resultType" => "complete", "content" => [], "structuredContent" => "updated"}
 
     client =
@@ -93,11 +191,17 @@ defmodule Minga.MCP.ClientTest do
 
     assert_receive {:mcp_transport_started, transport}
     FakeTransport.replace_list_results(transport, %{nil => page([replacement])})
-    assert {:ok, ^result} = Client.call_tool(client, "echo-text", %{})
+
+    assert {:error, message} = Client.call_tool(client, "echo-text", %{"text" => "old schema"})
+    assert message =~ "expected a value of type integer"
     assert_request(1, "server/discover", %{})
     assert_request(2, "tools/list", %{})
     assert_request(3, "tools/list", %{})
-    assert_request(4, "tools/call", %{"name" => "echo-text", "arguments" => %{}})
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+
+    args = %{"text" => 42}
+    assert {:ok, ^result} = Client.call_tool(client, "echo-text", args)
+    assert_request(4, "tools/call", %{"name" => "echo-text", "arguments" => args})
     refute_received {:mcp_request, _other}
   end
 
@@ -266,8 +370,9 @@ defmodule Minga.MCP.ClientTest do
 
     results = Map.new(tools_and_results, fn {name, _schema, response} -> {name, response} end)
     client = start_client(tools: tools, call_results: results)
+    args = %{"text" => "hi"}
 
-    assert {:error, message} = Client.call_tool(client, "echo-text", %{})
+    assert {:error, message} = Client.call_tool(client, "echo-text", args)
     assert message =~ "does not match outputSchema"
 
     for {name, value} <- [
@@ -276,12 +381,36 @@ defmodule Minga.MCP.ClientTest do
           {"array", [1, nil]},
           {"nullable", nil}
         ] do
-      assert {:ok, %{"structuredContent" => ^value}} = Client.call_tool(client, name, %{})
+      assert {:ok, %{"structuredContent" => ^value}} = Client.call_tool(client, name, args)
     end
 
-    assert {:error, message} = Client.call_tool(client, "missing", %{})
+    assert {:error, message} = Client.call_tool(client, "missing", args)
     assert message =~ "must include structuredContent"
-    assert {:error, %{"isError" => true}} = Client.call_tool(client, "tool-error", %{})
+    assert {:error, %{"isError" => true}} = Client.call_tool(client, "tool-error", args)
+  end
+
+  test "a tool with an oversized schema does not block other tools on the server" do
+    nested = Enum.reduce(1..33, %{}, fn _, inner -> %{"type" => "array", "items" => inner} end)
+    many = Map.new(1..8_192, fn index -> {Integer.to_string(index), %{}} end)
+
+    deep =
+      put_in(%{tool_def() | "name" => "deep"}, ["inputSchema", "properties"], %{"n" => nested})
+
+    wide = put_in(%{tool_def() | "name" => "wide"}, ["inputSchema", "properties"], many)
+    client = start_client(tools: [deep, wide, tool_def()], test_pid: self())
+
+    assert_request(1, "server/discover", %{})
+    assert_request(2, "tools/list", %{})
+
+    for name <- ["deep", "wide"] do
+      assert {:error, reason} = Client.call_tool(client, name, %{"text" => "hi"})
+      assert reason =~ "inputSchema exceeds the size or nesting limit"
+    end
+
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+    args = %{"text" => "hi"}
+    assert {:ok, _result} = Client.call_tool(client, "echo-text", args)
+    assert_request(3, "tools/call", %{"name" => "echo-text", "arguments" => args})
   end
 
   test "rejects invalid schemas and unsupported schema dialects during discovery" do
