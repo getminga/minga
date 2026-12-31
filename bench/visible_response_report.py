@@ -908,6 +908,10 @@ class PixelStreamServer:
             raise RuntimeError("Pixel capture enabled but renderer never connected to pixel stream")
         try:
             observer_failure = self.observer.finish(self.out, ring=self.ring)
+        except Exception as exc:
+            diagnostic = self.ring.save(self.out / "diagnostics", reason=f"Finalization error: {exc}")
+            self._update_capture_json(diagnostic)
+            raise
         finally:
             if hasattr(self.observer, "close"):
                 self.observer.close()

@@ -830,6 +830,43 @@ class StreamingObserverTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timeline mismatch"):
             response.verify_observations([captures[1], captures[0]], captures)
 
+    def test_finalization_error_persists_buffered_diagnostic_frames_before_raising(self):
+        base = self._base_window()
+        bgra = self._to_bgra(base)
+        geom = self._geometry()
+        plan = [dict(action="key", case="isolated", keys="j", run=0, row=1, col=0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "numbered"
+            out.mkdir()
+            (out / "window.json").write_text(json.dumps(geom))
+            (out / "plan.json").write_text(json.dumps(plan))
+            (out / "capture.json").write_text(json.dumps(dict(
+                mode="stream", rawRecording=False, continuous=False,
+                bufferBudgetBytes=response.DEFAULT_HANDOFF_BUDGET_BYTES,
+                peakBufferedBytes=len(bgra), acceptedSamples=1, acceptedImages=1,
+                bytesStreamed=len(bgra), rawBytesWritten=0,
+            )))
+            server = response.PixelStreamServer(
+                out,
+                lambda window, ring: response.VisibleResponseObserver(window, plan, wrapped=False, ring=ring),
+                diagnostic_budget_bytes=len(bgra) * 2,
+            )
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.socket_path))
+            # Send one complete frame without any input marker so observer.finish() fails at finalization.
+            client.sendall(response.STREAM_HEADER.pack(0, 0, 960, 680, 960 * 4, 0, len(bgra), 0, 0.98, 0.981))
+            client.sendall(bgra)
+            client.close()
+            with self.assertRaisesRegex(ValueError, "No usable window sample"):
+                server.finish()
+            manifest = json.loads((out / "diagnostics" / "manifest.json").read_text())
+            self.assertEqual([s["id"] for s in manifest["samples"]], [0])
+            self.assertEqual(manifest["retained_bytes"], len(bgra))
+            self.assertIn("Finalization error", manifest["reason"])
+            cap = json.loads((out / "capture.json").read_text())
+            self.assertTrue(cap["diagnosticFrames"]["retained"])
+            self.assertEqual(cap["diagnosticFrames"]["sample_indices"], [0])
+
 
 class BuildReceiptTest(unittest.TestCase):
     def test_a_changed_embedded_framework_invalidates_reuse_with_the_same_launcher(self):

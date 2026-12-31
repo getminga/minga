@@ -215,11 +215,22 @@ def read_run(folder, settings, previous, periods):
             "Missing compiled dev BEAM identity; run --prepare")
     for field in ("model", "chip", "macOS", "build", "config", "input", "fixtures"):
         require(settings.setdefault(field, info[field]) == info[field], f"Incompatible {field}")
+    expected_mode = None
+    if "raw" in settings:
+        raw = settings["raw"]
+        expected_mode = "raw" if raw else "stream"
+        require(info.get("pixelMode") == expected_mode and info.get("rawRecording") is raw,
+                f"Incompatible capture mode in {folder.name}")
     summary = json.loads((folder / "summary.json").read_text())
     measurements, counters = {}, {}
     for name in response_pairs.FIXTURES:
         directory = folder / name
         wrapped = name == "wrapped"
+        if expected_mode is not None:
+            evidence = summary[name].get("evidence")
+            require(isinstance(evidence, dict) and evidence.get("mode") == expected_mode
+                    and evidence.get("raw_recording") is settings["raw"],
+                    f"Mismatched {name} evidence mode in {folder.name}")
         plan = json.loads((directory / "plan.json").read_text())
         pair = int(folder.name.split("-")[1])
         require(plan == list(replay.paired_plan(wrapped, pair)) and info["fixtures"][name] == hashlib.sha256(replay.fixture(wrapped).encode()).hexdigest(),
@@ -268,7 +279,9 @@ def read_pairs(path, controls):
             "Different display, probe or control role")
     order = list(response_pairs.schedule(manifest["pairs"]))
     require(list(manifest["runs"]) == order, "Expected complete alternating AB/BA pairs")
-    settings = dict(displays=manifest["displays"], pairs=manifest["pairs"], ruler=manifest["ruler"])
+    raw = manifest.get("raw")
+    require(isinstance(raw, bool), "Missing capture mode in pairs manifest")
+    settings = dict(displays=manifest["displays"], pairs=manifest["pairs"], ruler=manifest["ruler"], raw=raw)
     builds, runs, counters, periods = {}, {}, {}, []
     previous = 0
     for name in order:

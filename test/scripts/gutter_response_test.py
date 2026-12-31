@@ -253,3 +253,61 @@ class GutterResponseTests(unittest.TestCase):
         self.assertEqual([timeline[i]["top"] for i in (4, 5, 6)], [1, 1, 1])
         visible = probe.observe(1.016, timeline[3], timeline[4:], lambda c: c["top"] == 1, 16)
         self.assertEqual(visible["status"], "matched")
+
+    def test_gutter_missing_callback_before_t0_keeps_prior_calibration_image_and_gap(self):
+        width, height = 320, 400
+        window = dict(origin=[56, 28], cell=[4.25, 9], width=width, height=height,
+                      rows=40, totalLines=10_000, visualRows=10_000, foreground=True,
+                      font="Menlo", fontSize=7, scale=2, hostMinusCASeconds=[0, 0])
+        initial = np.random.default_rng(23).integers(40, 220, (height, width, 3), dtype=np.uint8)
+        down = np.roll(initial, -9, axis=0)
+        actions = [dict(action="scroll", case="scroll", run=0, lines=1, intervalMs=16, pause=140)]
+        captures = [
+            dict(id=0, image=0, idle=False, missing=False, time=0.90, callback=0.901, status=0),
+            dict(id=1, image=None, idle=False, missing=True, time=0.95, callback=0.951, status=-1),
+            dict(id=2, image=1, idle=False, missing=False, time=1.010, callback=1.011, status=0),
+            dict(id=3, image=2, idle=False, missing=False, time=1.032, callback=1.033, status=0),
+            dict(id=4, image=2, idle=True, missing=False, time=1.048, callback=1.049, status=1),
+            dict(id=5, image=2, idle=True, missing=False, time=1.064, callback=1.065, status=1),
+        ]
+        images = np.stack([initial, initial, down])
+        raw_timeline = list(gutter.ranks(images, captures, window, 1.00, density=1))
+        observer = gutter.GutterObserver(window, actions, density=1, continuous=False)
+        observer.on_sample(captures[0], initial)
+        observer.on_sample(captures[1], None)
+        observer.on_input(0, 0, 1.00)
+        observer.on_input(0, 1, 1.016)
+        observer.on_input(0, 2, 1.032)
+        observer.on_sample(captures[2], initial)
+        observer.on_sample(captures[3], down)
+        observer.on_sample(captures[4], None)
+        observer.on_sample(captures[5], None)
+        stream_timeline = observer.finalize()
+        self.assertEqual([c.get("missing") for c in stream_timeline], [c.get("missing") for c in raw_timeline])
+        self.assertEqual([c.get("top") for c in stream_timeline], [c.get("top") for c in raw_timeline])
+        self.assertEqual([c.get("same_as_previous") for c in stream_timeline], [c.get("same_as_previous") for c in raw_timeline])
+        visible = probe.observe(1.016, stream_timeline[2], stream_timeline[3:], lambda c: c["top"] == 1, 16)
+        self.assertEqual(visible["status"], "matched")
+
+        # Pre-t0 complete -> missing -> idle and post-t0 missing -> idle must also match raw ranks().
+        idle_captures = [
+            dict(id=0, image=0, idle=False, missing=False, time=0.90, callback=0.901, status=0),
+            dict(id=1, image=None, idle=False, missing=True, time=0.94, callback=0.941, status=-1),
+            dict(id=2, image=0, idle=True, missing=False, time=0.98, callback=0.981, status=1),
+            dict(id=3, image=None, idle=False, missing=True, time=1.010, callback=1.011, status=-1),
+            dict(id=4, image=0, idle=True, missing=False, time=1.024, callback=1.025, status=1),
+            dict(id=5, image=1, idle=False, missing=False, time=1.040, callback=1.041, status=0),
+        ]
+        raw_idle = list(gutter.ranks(np.stack([initial, down]), idle_captures, window, 1.00, density=1))
+        obs_idle = gutter.GutterObserver(window, actions, density=1, continuous=False)
+        obs_idle.on_sample(idle_captures[0], initial)
+        obs_idle.on_sample(idle_captures[1], None)
+        obs_idle.on_sample(idle_captures[2], None)
+        obs_idle.on_input(0, 0, 1.00)
+        obs_idle.on_input(0, 1, 1.016)
+        obs_idle.on_input(0, 2, 1.032)
+        obs_idle.on_sample(idle_captures[3], None)
+        obs_idle.on_sample(idle_captures[4], None)
+        obs_idle.on_sample(idle_captures[5], down)
+        stream_idle = obs_idle.finalize()
+        self.assertEqual(stream_idle, raw_idle)

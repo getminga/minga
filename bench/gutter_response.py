@@ -107,6 +107,7 @@ class GutterMatcher:
         self.digits = x - 20 * density
         require(self.digits > 0 and np.ptp(self.reference[:, :, :self.digits]) > 20, "Blank number column")
         self.previous = None
+        self._last_aperture = None
         self.top = None
         self.at_rest = False
         self.mixed = False
@@ -115,6 +116,9 @@ class GutterMatcher:
         if capture["missing"]:
             self.previous = None
             return dict(capture)
+        if capture["idle"] and self.previous is None and image is None and self._last_aperture is not None:
+            self.previous = self._last_aperture.copy()
+            return dict(capture, top=self.top, at_rest=self.at_rest, mixed=self.mixed, same_as_previous=True)
         if not capture["idle"] or self.previous is None:
             strip = image[:, self.columns, 1]
             aperture = strip[self.lines[0] - self.reach:self.lines[-1] + self.reach + 1]
@@ -124,6 +128,7 @@ class GutterMatcher:
             if same and self.previous is not None and np.array_equal(self.previous, aperture):
                 return dict(capture, top=self.top, at_rest=self.at_rest, mixed=self.mixed, same_as_previous=True)
             self.previous = aperture.copy()
+            self._last_aperture = self.previous
             if self.density == 2:
                 match = native_position(self.native, strip[self.lines], self.digits)
             else:
@@ -174,11 +179,14 @@ class GutterObserver:
         self.inputs = {}
         self.matcher = None
         self.observations = []
-        self.last_pre_sample = None
-        self.last_pre_image = None
+        self.calibration_sample = None
+        self.calibration_image = None
+        self.pre_after_cal = []
+        self.max_pre_id = -1
         self.deferred_after_t0 = []
         self.strips = [None, None, None]
         self.last_crop = None
+        self.last_complete_crop = None
         self.beacon_min = None
         self.beacon_max = None
         self.beacon_prev = None
@@ -207,16 +215,26 @@ class GutterObserver:
         self.beacon_prev = value
 
     def _calibrate(self):
-        if self.last_pre_sample is None or self.last_pre_sample["missing"] or self.last_pre_image is None:
+        if self.calibration_sample is None or self.calibration_image is None:
             raise ValueError("No usable window sample preceding the first input")
-        self.matcher = GutterMatcher(self.last_pre_image, self.window, density=self.density)
-        self.strips[0] = self._crop(self.last_pre_image)
+        self.matcher = GutterMatcher(self.calibration_image, self.window, density=self.density)
+        self.strips[0] = self._crop(self.calibration_image)
+        self.last_complete_crop = self.strips[0]
         self.last_crop = self.strips[0]
-        obs = self.matcher.step(self.last_pre_sample, self.last_pre_image)
-        self.observations[self.last_pre_sample["id"]] = obs
-        self.last_pre_image = None
+        obs = self.matcher.step(self.calibration_sample, self.calibration_image)
+        self.observations[self.calibration_sample["id"]] = obs
+        for pre in self.pre_after_cal:
+            if pre["missing"]:
+                self.matcher.step(pre, None)
+                self.last_crop = None
+            else:
+                self.observations[pre["id"]] = self.matcher.step(pre, None)
+                if self.last_crop is None:
+                    self.last_crop = self.last_complete_crop
+        self.calibration_image = None
+        self.pre_after_cal.clear()
         for missing_sample in self.deferred_after_t0:
-            if missing_sample["id"] > self.last_pre_sample["id"]:
+            if missing_sample["id"] > self.max_pre_id:
                 self._apply_missing(missing_sample, append=False)
         self.deferred_after_t0.clear()
 
@@ -283,20 +301,27 @@ class GutterObserver:
                     self.missing_count += len(self.deferred_after_t0)
                     self.deferred_after_t0.clear()
                 self.observations.append(dict(sample))
-                self.last_pre_sample = dict(sample)
+                self.max_pre_id = sample["id"]
                 if sample["missing"]:
-                    self.last_pre_image = None
                     self.missing_count += 1
-                elif not sample["idle"]:
-                    self.last_pre_image = rgb.copy()
+                    if self.calibration_sample is not None:
+                        self.pre_after_cal.append(dict(sample))
+                elif sample["idle"]:
+                    if self.calibration_sample is not None:
+                        self.pre_after_cal.append(dict(sample))
+                else:
+                    self.calibration_sample = dict(sample)
+                    self.calibration_image = rgb.copy()
+                    self.pre_after_cal = []
                 return
         if sample["missing"]:
             self._apply_missing(sample, append=True)
-        elif sample["idle"] and self.matcher.previous is None:
-            self._apply_missing(dict(sample, missing=True, image=None), append=True)
         else:
             if not sample["idle"]:
-                self.last_crop = self._crop(rgb)
+                self.last_complete_crop = self._crop(rgb)
+                self.last_crop = self.last_complete_crop
+            elif self.last_crop is None:
+                self.last_crop = self.last_complete_crop
             self.observations.append(self.matcher.step(sample, rgb))
         t = sample["time"]
         if t:
