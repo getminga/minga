@@ -48,42 +48,65 @@ defmodule MingaEditor.Input.SnapshotDrawer do
   defp native_key(state, _cp, _mods, :unowned), do: {:passthrough, state}
 
   defp native_key(state, cp, mods, %KeyBinding{} = witness) do
+    case focused_drawer(state) do
+      %SnapshotDrawer{data: %{query_active?: true}} ->
+        act(state, KeyBinding.filter_key(witness, cp, mods))
+
+      %SnapshotDrawer{} = drawer ->
+        presented_key(state, drawer, witness, cp, mods)
+
+      nil ->
+        retired_key(state, witness, cp, mods)
+    end
+  end
+
+  @spec presented_key(
+          State.t(),
+          SnapshotDrawer.t(),
+          KeyBinding.t(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
+          Handler.result()
+  defp presented_key(state, drawer, witness, cp, mods) do
     intent =
       if GroupedDrawer.awaited_key(state),
         do: :same_selection,
         else: KeyBinding.intent(witness, cp, mods)
 
     case intent do
-      {:action, offer, action, row} ->
-        if FocusOwner.derive(state).surface == :snapshot_drawer,
-          do: {:handled, SnapshotDrawer.click(state, offer, action, row)},
-          else: {:handled, state}
-
-      :same_selection ->
-        route_same_presentation(state, witness, cp, mods)
-
-      :miss ->
-        {:handled, state}
+      :same_selection -> route_same_presentation(state, drawer, witness, cp, mods)
+      action -> act(state, action)
     end
   end
 
-  @spec route_same_presentation(State.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
-          Handler.result()
-  defp route_same_presentation(state, witness, cp, mods) do
-    case SnapshotDrawer.shown(state) do
-      %SnapshotDrawer{model: %{offer: offer, selected_id: selected}, data: data}
-      when offer == witness.offer ->
-        if FocusOwner.derive(state).surface == :snapshot_drawer and
-             not Map.get(data, :query_active?, false) and
-             (selected == witness.selected_id or KeyBinding.navigation?(cp, mods)) do
-          handle_key(state, cp, mods)
-        else
-          {:handled, state}
-        end
+  @spec act(State.t(), KeyBinding.executable_intent()) :: Handler.result()
+  defp act(state, {:action, offer, action, row}),
+    do: {:handled, SnapshotDrawer.click(state, offer, action, row)}
 
-      _retired ->
-        if KeyBinding.ambiguous?(cp, mods), do: {:handled, state}, else: {:passthrough, state}
+  defp act(state, :miss), do: {:handled, state}
+
+  @spec route_same_presentation(
+          State.t(),
+          SnapshotDrawer.t(),
+          KeyBinding.t(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
+          Handler.result()
+  defp route_same_presentation(state, drawer, witness, cp, mods) do
+    if drawer.model.offer == witness.offer and
+         (drawer.model.selected_id == witness.selected_id or KeyBinding.navigation?(cp, mods)) do
+      drawer.descriptor.input_handler().handle_key(state, cp, mods)
+    else
+      retired_key(state, witness, cp, mods)
     end
+  end
+
+  @spec retired_key(State.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
+          Handler.result()
+  defp retired_key(state, witness, cp, mods) do
+    if KeyBinding.owns_key?(witness, cp, mods), do: {:handled, state}, else: {:passthrough, state}
   end
 
   @impl true
@@ -97,9 +120,17 @@ defmodule MingaEditor.Input.SnapshotDrawer do
 
   @spec focused_handler(State.t()) :: module() | nil
   defp focused_handler(state) do
-    with %SnapshotDrawer{descriptor: descriptor} <- SnapshotDrawer.shown(state),
+    case focused_drawer(state) do
+      %SnapshotDrawer{descriptor: descriptor} -> descriptor.input_handler()
+      nil -> nil
+    end
+  end
+
+  @spec focused_drawer(State.t()) :: SnapshotDrawer.t() | nil
+  defp focused_drawer(state) do
+    with %SnapshotDrawer{} = drawer <- SnapshotDrawer.shown(state),
          %{surface: :snapshot_drawer} <- FocusOwner.derive(state) do
-      descriptor.input_handler()
+      drawer
     else
       _unfocused -> nil
     end

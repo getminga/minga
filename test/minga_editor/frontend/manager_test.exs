@@ -2907,7 +2907,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
           ]
         }
       ],
-      {:first_action, %{}}
+      {:first_action, %{}},
+      :normal
     )
   end
 

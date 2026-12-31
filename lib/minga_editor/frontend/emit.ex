@@ -205,7 +205,8 @@ defmodule MingaEditor.Frontend.Emit do
               ),
               MingaEditor.Input.SnapshotDrawer.KeyBinding.project(
                 render_model.ui.structured_lists,
-                ctx.intent.frame.snapshot_key_policy
+                ctx.intent.frame.snapshot_key_policy,
+                ctx.intent.frame.snapshot_key_mode
               )
             )
 

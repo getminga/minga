@@ -12,6 +12,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.HostsDrawer
   alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.SnapshotDrawer
@@ -232,6 +233,58 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
 
     Router.dispatch(state, ?\s, 0, :unknown)
     assert buffer_content(ctx) == "source "
+  end
+
+  test "Escape from the last displayed filter cannot clear its replacement at the same row offer" do
+    ctx = start_editor("source", editing_model: :vim)
+
+    filtered =
+      ctx
+      |> open_drawer()
+      |> HostsDrawerWorkflow.focus_query()
+      |> HostsDrawerWorkflow.set_query("studio")
+      |> HostsDrawerWorkflow.finish_filter()
+
+    first = SnapshotDrawer.shown(filtered)
+    held = displayed_keys(filtered)
+    assert {:action, offer, "clear_filter", 0} = KeyBinding.intent(held, 27, 0)
+    assert offer == first.filter_offer
+
+    refocused =
+      filtered
+      |> blur()
+      |> GroupedDrawer.update_traditional_state(&ShellState.focus_drawer/1)
+      |> SnapshotDrawer.synchronize_filter()
+
+    current = SnapshotDrawer.shown(refocused)
+    refute current.filter_offer == first.filter_offer
+    assert current.model.offer == first.model.offer
+    assert current.model.selected_id == first.model.selected_id
+
+    delayed = Router.dispatch(refocused, 27, 0, held)
+    assert HostsDrawerWorkflow.shown(delayed).query == "studio"
+    assert SnapshotDrawer.shown(delayed).filter_offer == current.filter_offer
+
+    cleared = Router.dispatch(delayed, 27, 0, displayed_keys(delayed))
+    assert HostsDrawerWorkflow.shown(cleared).query == ""
+    assert HostsDrawerWorkflow.focused?(cleared)
+
+    closed = Router.dispatch(cleared, 27, 0, displayed_keys(cleared))
+    assert HostsDrawerWorkflow.shown(closed) == nil
+  end
+
+  test "a known retired drawer's unbound D does not edit the document" do
+    ctx = start_editor("source", editing_model: :vim)
+    state = open_drawer(ctx)
+    held = displayed_keys(state)
+    closed = Router.dispatch(state, ?q, 0, held)
+    refute HostsDrawerWorkflow.focused?(closed)
+
+    after_delayed = Router.dispatch(closed, ?D, 0, held)
+    assert buffer_content(ctx) == "source"
+
+    Router.dispatch(after_delayed, ?D, 0, :unowned)
+    assert buffer_content(ctx) == ""
   end
 
   test "Return on an online row disconnects only the selected host and leaves the drawer open" do
@@ -482,7 +535,12 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
 
   defp displayed_keys(state) do
     presented = SnapshotDrawer.present(SnapshotDrawer.shown(state), true)
-    KeyBinding.project([presented], SnapshotDrawer.key_policy(state))
+
+    KeyBinding.project(
+      [presented],
+      SnapshotDrawer.key_policy(state),
+      Minga.Editing.binding_state(state)
+    )
   end
 
   defp reset_frontend(state, origin) do

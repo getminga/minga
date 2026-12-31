@@ -4,7 +4,7 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   alias Minga.RenderModel.UI.StructuredList
   alias Minga.RenderModel.UI.StructuredList.{Control, Row}
 
-  @enforce_keys [:offer, :selected_id, :row, :controls, :empty, :policy]
+  @enforce_keys [:offer, :selected_id, :row, :controls, :empty, :policy, :mode]
   defstruct @enforce_keys
 
   @type policy :: {:visit | :first_action, %{non_neg_integer() => String.t()}}
@@ -14,16 +14,17 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
           row: Row.t() | nil,
           controls: [Control.t()],
           empty: Minga.RenderModel.UI.EmptyList.t() | nil,
-          policy: policy()
+          policy: policy(),
+          mode: atom()
         }
   @type frame_binding :: t() | :unowned | :unchanged
   @type displayed :: t() | :unowned | :unknown | :legacy
-  @type intent ::
-          {:action, pos_integer(), String.t(), non_neg_integer()} | :same_selection | :miss
+  @type executable_intent :: {:action, pos_integer(), String.t(), non_neg_integer()} | :miss
+  @type intent :: executable_intent() | :same_selection
 
   @doc "Captures the selected row and offered controls in the actual frame, not a later Editor state."
-  @spec project([StructuredList.t()] | nil, policy()) :: frame_binding()
-  def project(lists, policy) do
+  @spec project([StructuredList.t()] | nil, policy(), atom()) :: frame_binding()
+  def project(lists, policy, mode) do
     case Enum.find(lists || [], &(&1.surface_id == :snapshot_drawer and &1.focused?)) do
       %StructuredList{offer: offer} = list when offer > 0 ->
         %__MODULE__{
@@ -32,7 +33,8 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
           row: Enum.find(list.rows, &(&1.id == list.selected_id)),
           controls: list.controls,
           empty: list.empty,
-          policy: policy
+          policy: policy,
+          mode: mode
         }
 
       _unowned ->
@@ -56,6 +58,20 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   def navigation?(cp, 0x02), do: cp in [?j, ?k, ?n, ?p]
   def navigation?(_cp, _mods), do: false
 
+  @doc "Whether the known displayed drawer would consume a key even without an action."
+  @spec owns_key?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
+  def owns_key?(binding, cp, mods) do
+    active_filter?(binding.controls) or navigation?(cp, mods) or
+      binding.mode not in [:normal, :cua] or
+      (mods == 0 and cp != ?\s and (cp != ?: or binding.mode != :normal))
+  end
+
+  @doc "Allows ordered filter completion only with the archived field's own offer."
+  @spec filter_key(t(), non_neg_integer(), non_neg_integer()) :: executable_intent()
+  def filter_key(binding, 13, 0), do: filter_action(binding, "finish_filter")
+  def filter_key(binding, 27, 0), do: filter_action(binding, "clear_filter")
+  def filter_key(_binding, _cp, _mods), do: :miss
+
   @doc "Resolves a key from an archived projection; failed owned lookups never try a live row."
   @spec intent(t(), non_neg_integer(), non_neg_integer()) :: intent()
   def intent(binding, cp, mods) do
@@ -64,6 +80,17 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
 
   @spec resolve(t(), non_neg_integer(), non_neg_integer()) :: intent()
   defp resolve(binding, 13, 0), do: primary(binding)
+
+  defp resolve(binding, 27, 0) do
+    if clear_offered?(binding) do
+      filter_key(binding, 27, 0)
+    else
+      case Enum.find(binding.controls, &(&1.action_id == "close")) do
+        nil -> :miss
+        close -> offered(binding.offer, close, 0)
+      end
+    end
+  end
 
   defp resolve(binding, cp, 0) when cp in 32..126 do
     label = <<cp>>
@@ -79,11 +106,7 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
 
   @spec primary(t()) :: intent()
   defp primary(%__MODULE__{empty: %{actions: actions, selected: selected}} = binding) do
-    case Enum.at(actions, selected) do
-      %{id: "clear_filter"} -> filter_clear(binding)
-      %{id: id} -> {:action, binding.offer, id, 0}
-      nil -> :miss
-    end
+    empty_action(binding, Enum.at(actions, selected))
   end
 
   defp primary(
@@ -120,9 +143,9 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
 
   defp keyed_row_or_empty(%__MODULE__{empty: %{actions: actions}} = binding, key, shortcut) do
     case Enum.find(actions, &(&1.key == key)) do
-      %{id: id} -> {:action, binding.offer, id, 0}
       nil when is_binary(shortcut) -> :miss
       nil -> :unbound
+      action -> empty_action(binding, action)
     end
   end
 
@@ -144,11 +167,23 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
     end)
   end
 
-  @spec filter_clear(t()) :: intent()
-  defp filter_clear(binding) do
+  @spec clear_offered?(t()) :: boolean()
+  defp clear_offered?(binding) do
+    Enum.any?(binding.controls, &(&1.action_id == "set_query" and &1.value != "")) or
+      (binding.empty != nil and
+         Enum.any?(binding.empty.actions, &(&1.id == "clear_filter" and &1.key == "Esc")))
+  end
+
+  @spec empty_action(t(), Minga.RenderModel.UI.EmptyList.Action.t() | nil) :: executable_intent()
+  defp empty_action(binding, %{id: "clear_filter"}), do: filter_action(binding, "clear_filter")
+  defp empty_action(binding, %{id: id}), do: {:action, binding.offer, id, 0}
+  defp empty_action(_binding, nil), do: :miss
+
+  @spec filter_action(t(), String.t()) :: executable_intent()
+  defp filter_action(binding, action) do
     with %{value: value} <- Enum.find(binding.controls, &(&1.action_id == "filter_offer")),
          {offer, ""} when offer > 0 <- Integer.parse(value) do
-      {:action, offer, "clear_filter", 0}
+      {:action, offer, action, 0}
     else
       _absent -> :miss
     end

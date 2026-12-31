@@ -96,6 +96,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     tasks_drawer_slice: nil,
     structured_lists: nil,
     snapshot_key_policy: {:visit, %{}},
+    snapshot_key_mode: :normal,
     sessions_sidebar_slice: nil,
     quit_prompt: nil,
     git_clean_tree: nil,
@@ -202,6 +203,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           tasks_drawer_slice: map() | nil,
           structured_lists: [Minga.RenderModel.UI.StructuredList.t()] | nil,
           snapshot_key_policy: MingaEditor.Input.SnapshotDrawer.KeyBinding.policy(),
+          snapshot_key_mode: atom(),
           sessions_sidebar_slice: map() | nil,
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil,
           store_versions: store_versions(),
@@ -401,6 +403,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         snapshot_drawer_list(state, focus_owner.surface == :snapshot_drawer)
       ],
       snapshot_key_policy: MingaEditor.Shell.Traditional.SnapshotDrawer.key_policy(state),
+      snapshot_key_mode:
+        if(focus_owner.surface == :snapshot_drawer,
+          do: Minga.Editing.binding_state(state),
+          else: :normal
+        ),
       sessions_sidebar_slice:
         if(match?(%{id: "sessions"}, active_sidebar),
           do:

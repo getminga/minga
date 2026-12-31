@@ -7,6 +7,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
   alias Minga.Tool.Recipe
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Input.Router
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
   alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Drawers
@@ -237,6 +239,42 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
     # Closing returns focus to the editor.
     closed = SnapshotDrawer.click(state, offer, "close", 0)
     refute ToolsDrawerWorkflow.focused?(closed)
+  end
+
+  test "an ordered Return immediately after slash finishes the filter instead of visiting the painted row" do
+    ctx = start_editor("source")
+
+    listed =
+      ctx
+      |> editor_state()
+      |> ToolsDrawerWorkflow.open(:all, statuses: sample_statuses(), check_updates?: false)
+
+    first = SnapshotDrawer.shown(listed)
+
+    painted =
+      KeyBinding.project(
+        [SnapshotDrawer.present(first, true)],
+        SnapshotDrawer.key_policy(listed),
+        Minga.Editing.binding_state(listed)
+      )
+
+    assert {:action, offer, "visit", row} = KeyBinding.intent(painted, 13, 0)
+    assert offer == first.model.offer
+    assert row == first.model.selected_id
+
+    editing = Router.dispatch(listed, ?/, 0, painted)
+
+    assert %{data: %{query_active?: true}, model: %{offer: ^offer}} =
+             SnapshotDrawer.shown(editing)
+
+    assert SnapshotDrawer.shown(editing).filter_offer == first.filter_offer
+
+    finished = Router.dispatch(editing, 13, 0, painted)
+
+    assert %{descriptor: ToolsDrawerWorkflow, data: %{query_active?: false}} =
+             SnapshotDrawer.shown(finished)
+
+    assert FocusOwner.derive(finished).surface == :snapshot_drawer
   end
 
   test "a native Space chord survives a row refresh after the Tools filter returns focus" do
