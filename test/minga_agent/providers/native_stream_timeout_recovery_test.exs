@@ -637,6 +637,11 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
 
       emit_event(session, request.request_id, %Event.TextDelta{delta: "First half"})
 
+      emit_event(session, request.request_id, %Event.SystemMessage{
+        message: "Thinking level low at the next model request.",
+        level: :info
+      })
+
       emit_event(session, request.request_id, %Event.Error{
         kind: :timeout,
         recovery: :continue,

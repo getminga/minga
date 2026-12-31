@@ -18159,6 +18159,7 @@ defmodule MingaAgent.Session do
       {:assistant, text}, acc when is_binary(text) -> {:cont, [text | acc]}
       {:thinking, _text}, acc -> {:cont, acc}
       {:usage, _usage}, acc -> {:cont, acc}
+      {:system, _text, :info}, acc -> {:cont, acc}
       _boundary, acc -> {:halt, acc}
     end)
     |> IO.iodata_to_binary()
