@@ -402,6 +402,57 @@ class RetryTest(unittest.TestCase):
         self.rerun.assert_called_once_with(["gh", "api", "--method", "POST", f"repos/{REPO}/actions/jobs/71/rerun"])
         self.dispatch.assert_not_called()
 
+    def test_draft_denial_after_runner_retry_qualifies_new_main_before_publishing(self):
+        failed = dict(self.release, conclusion="failure", run_attempt=2)
+        newer = make_ci_run(333, MOVED_SHA, event="workflow_dispatch")
+        replacement = dict(self.release, id=444, event="workflow_dispatch",
+                           display_title="Publish rolling release from CI 333 attempt 1")
+        public = dict(draft=False, target_commitish=MOVED_SHA, published_at="2026-12-31", tag_name="v0.1.0-dev.99")
+        diff = {"status": "ahead", "base_commit": {"sha": MAIN_SHA},
+                "files": [{"status": "modified", "filename": ".github/workflows/ci.yml"}]}
+        self.api.side_effect = [self.ci, failed, {"sha": MOVED_SHA}, diff, failed, {"workflow_runs": []}, self.jobs, public]
+        self.latest.return_value = None
+        self.dispatch.side_effect = [333, 444]
+        with (patch.object(cut_release, "next_retry", return_value=cut_release.DraftDenied(MAIN_SHA)),
+              patch.object(cut_release, "read_dispatched_run", side_effect=[newer, replacement]),
+              patch.object(cut_release.coverage, "is_noop_run", return_value=False),
+              patch.object(cut_release.coverage, "require_coverage") as qualify):
+            result = cut_release.cut_release(REPO, resume="111:3:222:2")
+        self.assertEqual(result, (333, MOVED_SHA, 444))
+        qualify.assert_called_with(REPO, MOVED_SHA, 333, 1, latest=True)
+        self.assertEqual(self.dispatch.call_args_list, [
+            call(REPO, "ci.yml"),
+            call(REPO, "release.yml", source_sha=MOVED_SHA, publish=True, ci_run_id="333", ci_attempt="1"),
+        ])
+        self.rerun.assert_not_called()
+
+    def test_draft_denial_needs_workflow_changes_on_a_newer_main_for_this_source(self):
+        failed = dict(self.release, conclusion="failure")
+        for source, head, status, files in (
+            (MOVED_SHA, MOVED_SHA, "ahead", []),
+            (MAIN_SHA, MAIN_SHA, "identical", []),
+            (MAIN_SHA, MOVED_SHA, "ahead", [{"status": "modified", "filename": "lib/minga.ex"}]),
+            (MAIN_SHA, MOVED_SHA, "diverged", [{"status": "modified", "filename": ".github/workflows/ci.yml"}]),
+        ):
+            diff = {"status": status, "base_commit": {"sha": MAIN_SHA}, "files": files}
+            self.api.side_effect = [failed, {"sha": head}, diff]
+            with (self.subTest(source=source, head=head, status=status),
+                  patch.object(cut_release, "next_retry", return_value=cut_release.DraftDenied(source)),
+                  self.assertRaisesRegex(ValueError, "draft (denial|creation)")):
+                cut_release.watch_run(REPO, 222, ci=self.ci)
+        self.rerun.assert_not_called()
+        self.dispatch.assert_not_called()
+
+    def test_maintainer_rerun_during_workflow_comparison_keeps_the_same_source(self):
+        failed = dict(self.release, conclusion="failure")
+        diff = {"status": "ahead", "base_commit": {"sha": MAIN_SHA},
+                "files": [{"status": "removed", "filename": ".github/workflows/old.yml"}]}
+        recovered = dict(self.release, run_attempt=2)
+        self.api.side_effect = [failed, {"sha": MOVED_SHA}, diff, recovered, recovered]
+        with patch.object(cut_release, "next_retry", return_value=cut_release.DraftDenied(MAIN_SHA)):
+            self.assertEqual(cut_release.watch_run(REPO, 222, ci=self.ci), recovered)
+        self.dispatch.assert_not_called()
+
     def test_no_success_for_draft_unrelated_or_stable_publication(self):
         public = dict(draft=False, target_commitish=MAIN_SHA, published_at="2026-12-30", tag_name="v0.1.0-dev.99")
         for release in (dict(public, draft=True), dict(public, target_commitish=MOVED_SHA), dict(public, tag_name="v0.1.0"),

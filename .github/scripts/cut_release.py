@@ -9,7 +9,7 @@ import subprocess
 import time
 
 import release_ci_coverage as coverage
-from runner_acquisition import next_retry
+from runner_acquisition import DraftDenied, PUBLISHER, PUBLISH_STEP, next_retry
 
 CI_WORKFLOW = "ci.yml"
 RELEASE_WORKFLOW = "release.yml"
@@ -21,6 +21,14 @@ HANDOFF_AT = time.monotonic() + 5 * 3600
 
 class ReleaseTitleMismatch(ValueError):
     """A newly dispatched run can briefly show the workflow name instead of its requested title."""
+
+
+class RequalifyMain(Exception):
+    """The built-in token cannot create a release for the older workflow files."""
+
+    def __init__(self, head):
+        super().__init__(head)
+        self.head = head
 
 
 class Continued(Exception):
@@ -43,6 +51,29 @@ def read_dispatched_run(endpoint):
             raise ValueError(f"Missing HTTP headers for {endpoint}")
         return json.loads(body)
     raise ValueError(f"GET {endpoint} still returned HTTP 404 after one minute; the workflow was not dispatched again")
+
+
+def main_head(repo):
+    sha = coverage.api(f"repos/{repo}/commits/main")["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError(f"unexpected main SHA: {sha}")
+    return sha
+
+
+def workflows_changed(repo, source, head):
+    # Compare the tested source, not the release workflow checkout. GitHub checks which workflows
+    # creating a tag at the older source would add or modify relative to today's default branch.
+    if source == head:
+        return False
+    diff = coverage.api(f"repos/{repo}/compare/{source}...{head}?per_page=1")
+    if diff["status"] != "ahead" or diff["base_commit"]["sha"] != source:
+        return False
+    for change in diff["files"]:
+        if change["status"] in ("modified", "removed", "renamed", "changed"):
+            old_path = change["previous_filename"] if change["status"] == "renamed" else change["filename"]
+            if old_path.startswith(".github/workflows/"):
+                return True
+    return False
 
 
 def watch_run(repo, run_id, *, ci=None, attempt=1, just_dispatched=False):
@@ -77,8 +108,19 @@ def watch_run(repo, run_id, *, ci=None, attempt=1, just_dispatched=False):
             if run["conclusion"] == "success":
                 return run
             job = next_retry(repo, run)
+            if isinstance(job, DraftDenied):
+                if ci is None or job.source_sha != ci["head_sha"]:
+                    raise ValueError(f"{url} draft denial does not match the qualified source")
+                head = main_head(repo)
+                if not workflows_changed(repo, job.source_sha, head):
+                    raise ValueError(f"{url} draft creation denied without a confirmed workflow change on main")
+                current = coverage.api(endpoint)
+                if current["run_attempt"] != run["run_attempt"] or current["status"] != "completed":
+                    continue  # A maintainer already reran it.
+                print(f"::warning::{url} could not publish {job.source_sha} after workflow changes. Qualifying main {head}.")
+                raise RequalifyMain(head)
             if job is None:
-                raise ValueError(f"{url} ended with {run['conclusion']}; not a confirmed runner shortage")
+                raise ValueError(f"{url} ended with {run['conclusion']}; not a confirmed recoverable failure")
             if run["run_attempt"] >= 51:
                 raise ValueError(f"{url} reached GitHub's limit of 50 reruns. No other jobs or revisions were started.")
             delay = min(60 * 2 ** (run["run_attempt"] - 1), 600)
@@ -198,11 +240,11 @@ def published_tag(repo, sha, release_run_id):
     # A stale candidate skips the publish step and can still have a green workflow.
     # The publisher job also covers the tap update. Use its latest execution, including inherited success.
     data = coverage.api(f"repos/{repo}/actions/runs/{release_run_id}/jobs?filter=latest&per_page=100")
-    publishers = [job for job in data["jobs"] if job["name"] == "Publish the rolling release and Homebrew packages"]
+    publishers = [job for job in data["jobs"] if job["name"] == PUBLISHER]
     if data["total_count"] != len(data["jobs"]) or len(publishers) != 1 or publishers[0]["conclusion"] != "success":
         raise ValueError(f"No successful publisher for release run {release_run_id}")
     tags = [match[1] for step in publishers[0]["steps"] if step["conclusion"] == "success"
-            and (match := re.fullmatch(r"Publish verified prerelease (v\d+\.\d+\.\d+-dev\.\d+)", step["name"]))]
+            and (match := PUBLISH_STEP.fullmatch(step["name"]))]
     if len(tags) != 1:
         raise ValueError(f"No published candidate for run {release_run_id}; check for a stale or skipped release")
     release = coverage.api(f"repos/{repo}/releases/tags/{tags[0]}")
@@ -225,7 +267,7 @@ def write_summary(summary_file, repo, ci_sha, ci_run_id, release_run_id):
 
 
 def scheduled_recovery(repo, run_id):
-    """Attach only to the first proven shortage on the automatic scheduled path."""
+    """Attach only to a recoverable first failure on the automatic scheduled path."""
     endpoint = f"repos/{repo}/actions/runs"
     run = coverage.api(f"{endpoint}/{int(run_id)}")
     if run["run_attempt"] != 1 or run["conclusion"] != "failure":
@@ -248,24 +290,27 @@ def scheduled_recovery(repo, run_id):
 
 
 def cut_release(repo, *, summary_file=None, resume=""):
+    state = None
     if resume:
         if not re.fullmatch(r"[1-9]\d*:[1-9]\d*(?::[1-9]\d*:[1-9]\d*)?", resume):
             raise ValueError("invalid Cut Release continuation")
         state = tuple(map(int, resume.split(":")))
-        if len(state) == 4:
-            ci_id, attempt, release_id, release_attempt = state
-            ci_run = coverage.api(f"repos/{repo}/actions/runs/{ci_id}/attempts/{attempt}")
-            coverage.require_latest_for_release(repo, ci_run["head_sha"], ci_id, attempt)
-            release_run_id = watch_run(repo, release_id, ci=ci_run, attempt=release_attempt)["id"]
-        else:
-            ci_run, check = ensure_ci_passes(repo, None, resume=state)
-            release_run_id = trigger_and_watch_release(repo, ci_run, check_workflow_run=check)
-    else:
-        main_sha = coverage.api(f"repos/{repo}/commits/main")["sha"]
-        if not re.fullmatch(r"[0-9a-f]{40}", main_sha):
-            raise ValueError(f"unexpected main SHA: {main_sha}")
-        ci_run, check = ensure_ci_passes(repo, main_sha)
-        release_run_id = trigger_and_watch_release(repo, ci_run, check_workflow_run=check)
+    main_sha = None if state else main_head(repo)
+    while True:
+        try:
+            if state and len(state) == 4:
+                ci_id, attempt, release_id, release_attempt = state
+                ci_run = coverage.api(f"repos/{repo}/actions/runs/{ci_id}/attempts/{attempt}")
+                coverage.require_latest_for_release(repo, ci_run["head_sha"], ci_id, attempt)
+                release_run_id = watch_run(repo, release_id, ci=ci_run, attempt=release_attempt)["id"]
+            else:
+                ci_run, check = ensure_ci_passes(repo, main_sha, resume=state)
+                release_run_id = trigger_and_watch_release(repo, ci_run, check_workflow_run=check)
+            break
+        except RequalifyMain as change:
+            # Never attach the old CI attempt, release ID or verified artifacts to another SHA.
+            state = None
+            main_sha = change.head
     tag = published_tag(repo, ci_run["head_sha"], release_run_id)
     print(f"Published https://github.com/{repo}/releases/tag/{tag}")
     write_summary(summary_file, repo, ci_run["head_sha"], ci_run["id"], release_run_id)
@@ -283,7 +328,7 @@ def main():
         if args.recover:
             args.resume = scheduled_recovery(args.repo, args.recover)
             if not args.resume:
-                print("No unhandled scheduled runner shortage.")
+                print("No recoverable scheduled failure.")
                 return
         cut_release(args.repo, summary_file=args.summary_file, resume=args.resume)
     except Continued as continuation:

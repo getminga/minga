@@ -80,6 +80,9 @@ def _fixture_gh_locked(args, state_path):
 
     if args[:2] == ["release", "create"]:
         event("create-draft")
+        if "create_error" in state:
+            state_path.write_text(json.dumps(state))
+            sys.exit(state["create_error"])
         assert args[2] == TAG
         assert args[args.index("--repo") + 1] == f"github.com/{REPO}"
         assert args[args.index("--target") + 1] == SHA
@@ -203,6 +206,24 @@ class PublishHomebrewReleaseTest(unittest.TestCase):
         self.assertEqual(repeated.returncode, 0, repeated.stderr)
         self.assertEqual(self.mutations(), ["create-draft", *UPLOADS, "publish"])
 
+    def test_only_builtin_token_draft_denials_report_the_blocked_source(self):
+        endpoint = f"https://api.github.com/{RELEASES}"
+        forbidden = f"HTTP 403: Resource not accessible by integration ({endpoint})"
+        for error, builtin, signal in (
+            (forbidden, "true", True),
+            (f"HTTP 404: Not Found ({endpoint})", "true", True),
+            (forbidden, "false", False),
+            (f"HTTP 403: API rate limit exceeded ({endpoint})", "true", False),
+            (f"HTTP 404: Not Found ({endpoint}/generate-notes)", "true", False),
+        ):
+            with self.subTest(error=error, builtin=builtin):
+                self.seed(create_error=error)
+                result = self.run_publisher(MINGA_BUILTIN_RELEASE_TOKEN=builtin)
+                self.assert_failure(result, error)
+                self.assertEqual(result.stdout.strip(), f"::error::GitHub denied draft creation for {SHA} with the built-in token." if signal else "")
+                self.assertEqual(self.mutations(), ["create-draft"])
+                self.assertIsNone(self.state()["release"])
+
     def test_parallel_upload_uploads_every_asset_and_publishes(self):
         result = self.run_publisher(MINGA_RELEASE_UPLOAD_WORKERS="4")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -292,7 +313,9 @@ class PublishHomebrewReleaseTest(unittest.TestCase):
 
     def test_failed_publication_leaves_complete_draft_without_success(self):
         self.seed(fail={"publish": 403})
-        self.assert_failure(self.run_publisher(), "HTTP 403")
+        result = self.run_publisher(MINGA_BUILTIN_RELEASE_TOKEN="true")
+        self.assert_failure(result, "HTTP 403")
+        self.assertNotIn("::error::", result.stdout)
         state = self.state()
         self.assertTrue(state["release"]["draft"])
         self.assertEqual(state["assets"], [asset(name) for name in ALL])

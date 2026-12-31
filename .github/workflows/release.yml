@@ -1196,6 +1196,7 @@ jobs:
         if: steps.tap.outputs.state != 'stale'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_RELEASE_TOKEN || github.token }}
+          MINGA_BUILTIN_RELEASE_TOKEN: ${{ secrets.HOMEBREW_RELEASE_TOKEN == '' }}
           MINGA_RELEASE_WITH_GTK: ${{ needs.validate.outputs.has_gtk }}
         run: |
           args=()
