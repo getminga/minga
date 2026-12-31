@@ -34,7 +34,17 @@ jobs:
       changed_tests: ${{ steps.classify.outputs.changed_tests }}
       native_detection: ${{ steps.classify.outcome }}
       full_suite: ${{ steps.classify.outputs.full_suite }}
+      lint: ${{ steps.classify.outputs.lint }}
+      site_copy: ${{ steps.classify.outputs.site_copy }}
+      guides: ${{ steps.classify.outputs.guides }}
+      worktrees: ${{ steps.classify.outputs.worktrees }}
+      lint_tools: ${{ steps.classify.outputs.lint_tools }}
+      github_helpers: ${{ steps.classify.outputs.github_helpers }}
+      driver: ${{ steps.classify.outputs.driver }}
       linux_packages: ${{ steps.classify.outputs.linux_packages }}
+      release_tools: ${{ steps.classify.outputs.release_tools }}
+      elixir_runtime: ${{ steps.classify.outputs.elixir_runtime }}
+      neovim: ${{ steps.classify.outputs.neovim }}
       swift: ${{ steps.classify.outputs.swift }}
       swift_release_link: ${{ steps.classify.outputs.swift_release_link }}
       macos_core_sources: ${{ steps.classify.outputs.macos_core_sources }}
@@ -107,6 +117,53 @@ jobs:
 
           # fnmatch's "*" also matches "/", so "dir/**" covers every file below dir.
           ALWAYS = [".github/workflows/ci.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
+
+          SITE_COPY = ["site/**", "docs/design/**", "design/tools/site_*", "test/scripts/site_check_test.py",
+                       "lib/**", "macos/Sources/**", ".github/workflows/ci.yml"]
+          GUIDES = ["AGENTS.md", "docs/agents/*.md"]
+          WORKTREES = [
+              "scripts/create_worktree", "scripts/clone_worktree_cache.py", "scripts/worktree_fs.py",
+              "scripts/prune_worktrees", "scripts/prune_worktree_outputs.py",
+              "test/scripts/create_worktree_test.py", "test/scripts/prune_worktrees_test.py",
+              "test/scripts/prune_merged_worktree_test.py",
+          ]
+          LINT_TOOLS = [
+              ".github/workflows/ci.yml", "scripts/ci_conformance_beam.py",
+              "scripts/collect_rejection_sessions.py", "scripts/dev_profile.py", "bin/minga",
+              "scripts/test_macos_unit", "scripts/xcode_build_settings.py", "scripts/install_xcodegen", ".xcodegen-version",
+              "design/tools/storyboard/renders.py", "design/tools/storyboard/selection.py",
+              "test/fixtures/native_approval_geometry_observer.py",
+              "test/scripts/ci_classify_test.py", "test/scripts/ci_conformance_beam_test.py",
+              "test/scripts/collect_rejection_sessions_test.py", "test/scripts/dev_profile_test.py",
+              "test/scripts/macos_unit_results_test.py", "test/scripts/macos_document_types_test.py",
+              "test/scripts/xcode_build_settings_test.py", "test/scripts/install_xcodegen_test.py",
+              "macos/Info.plist", "macos/project.yml",
+          ]
+          GITHUB_HELPERS = [".github/scripts/**", ".github/workflows/ci.yml",
+                            ".github/workflows/cut-release.yml", ".github/workflows/release.yml",
+                            ".github/workflows/verify-release-candidate.yml"]
+          DRIVER = [".github/workflows/ci.yml", ".tool-versions", "lib/mcp/**", "lib/minga_editor/mcp/bridge.json",
+                    "scripts/minga-drive", "scripts/drive/**", "bench/target_discovery*",
+                    "test/scripts/drive_test.exs", "test/scripts/drive/**"]
+          # The standalone release-tool unit tests do not build packages. Their inputs are not a reason to install the packaging toolchain.
+          RELEASE_TOOLS = [
+              ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/verify-release-candidate.yml",
+              "scripts/release_erts_sources.json", "scripts/build-release-erts.py", "scripts/release_candidate.py",
+              "scripts/prune_gh_caches.py", "scripts/rust_cache_mtimes.py", "scripts/find_macho_files.py",
+              "scripts/build-package-repos", "scripts/test-package-repos", "scripts/upload-package-repos",
+              "scripts/smoke-linux-packages", "scripts/smoke-linux-gtk-package", "scripts/smoke-fedora-gtk-package",
+              "scripts/smoke-installed-linux-gtk", "scripts/linux-packaging-toolchain", "test/scripts/package_repos_e2e.sh",
+              "scripts/render-tui-formula", "scripts/render-aur-pkgbuild", "scripts/publish-homebrew-release",
+              "scripts/publish-homebrew-tap", "scripts/stage-homebrew-publication.py", "scripts/qualify-homebrew-upgrade",
+              "bin/minga", "bin/minga-dev", "bin/lib/minga", "bin/lib/minga-dev", "bin/lib/erl-flags.sh",
+              "bin/lib/source-cli.sh", "bin/lib/frontend.sh", "scripts/dev_profile.py",
+              "macos/Resources/bin/minga", "macos/Resources/bin/minga-headless", "test/scripts/frontend_launcher_test.py",
+              "test/scripts/release_erts_producer_test.py", "test/scripts/release_candidate_test.py",
+              "test/scripts/rust_cache_mtimes_test.py", "test/scripts/find_macho_files_test.py",
+              "test/scripts/prune_gh_caches_test.py", "test/scripts/render_tui_formula_test.py",
+              "test/scripts/render_aur_pkgbuild_test.py", "test/scripts/upload_package_repos_test.py",
+              "test/scripts/*homebrew*test.py",
+          ]
 
           # Archive assembly, source-sensitive checks, and the files used to build the Debian/RPM fixtures.
           LINUX_PACKAGES = [
@@ -184,6 +241,7 @@ jobs:
               "test/fixtures/picker_query_echo.tsv",
               "test/fixtures/unicode/display_columns.tsv",
               "macos/**",
+              "scripts/release_erts_sources.json",
               "docs/protocol_schema.toml",
               "generated/**",
               "mix/compiler_manifest.ex",
@@ -228,6 +286,7 @@ jobs:
               "macos/project.yml",
               "macos/Entitlements.plist",
               "macos/Info.plist",
+              "scripts/release_erts_sources.json",
               "scripts/check_macos_release_optimization",
               "scripts/xcode_build_settings.py",
               *MACOS_CORE,
@@ -339,7 +398,7 @@ jobs:
               "test/fixtures/unicode/display_columns.tsv",
           ]
 
-          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, native Elixir/macOS helpers come from rust/minga-helpers, and the macOS app links the core static library, so every MACOS_CORE input runs the macOS checks, which need elixir-conformance.
+          # Rust-only PRs can skip the general Elixir lanes, except when Elixir or macOS reads the changed Rust input. Per-domain checks still use their own selectors.
           RUST_ONLY = ["rust/**"]
           RUST_ONLY_EXCEPT = [
               "rust/*/src/generated/**",
@@ -361,9 +420,15 @@ jobs:
           # (frontend_token_guardrails_test.exs and picker_hint_literals_test.exs) and
           # agents_md_test.exs also run in elixir-render-gates, which stays enabled
           # whenever Swift checks run.
-          NON_ELIXIR_ONLY = [
+          NON_ELIXIR_ONLY = WORKTREES + RELEASE_TOOLS + [
               "macos/**",
-              ".github/workflows/release.yml",
+              "site/**", "docs/*.md", "docs/images/**", "docs/exdoc/**",
+              "design/boards/**", "design/tools/site_*",
+              "AGENTS.md", "README.md", "CONTRIBUTING.md", "CHANGELOG.md", "assets/**", "wrangler.jsonc",
+              ".github/workflows/site-*.yml", "scripts/build_site.sh", "scripts/check_site_links.py",
+              "test/scripts/site_check_test.py", "test/scripts/check_site_links_test.py",
+              ".github/workflows/release.yml", ".github/workflows/cut-release.yml",
+              ".github/workflows/verify-release-candidate.yml", ".github/scripts/**",
               ".github/actions/swift-correctness/**",
               ".github/actions/swift-performance/**",
               ".github/actions/setup-macos-beam/**",
@@ -372,59 +437,32 @@ jobs:
               "specs/**",
               "scripts/install_xcodegen",
               "scripts/check_macos_bundle_linkage",
-              "scripts/find_macho_files.py",
-              "scripts/prune_gh_caches.py",
-              "scripts/rust_cache_mtimes.py",
-              "scripts/release_candidate.py",
-              ".github/scripts/release_ci_coverage.py",
-              ".github/scripts/cut_release.py",
-              ".github/scripts/runner_acquisition.py",
-              ".github/scripts/promote_macos_app.py",
-              ".github/scripts/fetch-run-artifact",
               "scripts/check-release-contents",
               "scripts/build-linux-packages",
-              "scripts/build-package-repos",
-              "scripts/test-package-repos",
-              "scripts/upload-package-repos",
-              "scripts/smoke-linux-packages",
-              "scripts/smoke-linux-gtk-package",
-              "scripts/smoke-fedora-gtk-package",
-              "scripts/smoke-installed-linux-gtk",
-              "scripts/render-tui-formula",
-              "scripts/render-aur-pkgbuild",
-              "scripts/publish-homebrew-release",
-              "scripts/publish-homebrew-tap",
-              "scripts/stage-homebrew-publication.py",
-              "scripts/qualify-homebrew-upgrade",
-              "scripts/linux-packaging-toolchain",
               # Only Python test files covered by lint or release-scripts (never ExUnit .exs suites or tests whose only runner is an Elixir wrapper).
               "test/scripts/ci_classify_test.py",
               "test/scripts/macos_unit_results_test.py",
               "test/scripts/macos_document_types_test.py",
               "test/scripts/xcode_build_settings_test.py",
               "test/scripts/install_xcodegen_test.py",
-              "test/scripts/find_macho_files_test.py",
-              "test/scripts/prune_gh_caches_test.py",
-              "test/scripts/rust_cache_mtimes_test.py",
-              "test/scripts/release_erts_producer_test.py",
               "test/scripts/release_contents_test.py",
-              "test/scripts/release_candidate_test.py",
-              ".github/scripts/*_test.py",
-              "test/scripts/render_tui_formula_test.py",
-              "test/scripts/render_aur_pkgbuild_test.py",
-              "test/scripts/upload_package_repos_test.py",
               "test/scripts/build_linux_packages_test.py",
-              "test/scripts/frontend_launcher_test.py",
-              "test/scripts/*homebrew*test.py",
           ]
-          # Files under macos/ that Elixir tests read directly (launcher_test.exs and agents_md_test.exs).
+          # Elixir tests also read these inputs. Other guide prose gets a focused lint check.
           NON_ELIXIR_ONLY_EXCEPT = [
               "macos/Resources/bin/**",
               "macos/AGENTS.md",
+              "docs/agents/code-organization.md",
+              "docs/agents/elixir-style.md",
+              "docs/CONFIGURATION.md", "docs/EXTENSION_API.md",
+              ".github/workflows/ci.yml",
+              "scripts/release_erts_sources.json",
+              "scripts/build-release-erts.py",
+              "bin/**", "scripts/dev_profile.py",
           ]
 
           def needs_elixir(paths):
-              if paths is None or not paths:
+              if paths is None:
                   return True
               return not all(
                   (affected([path], NON_ELIXIR_ONLY) and not affected([path], NON_ELIXIR_ONLY_EXCEPT))
@@ -512,9 +550,27 @@ jobs:
           # Re-enable the dedicated Swift benchmarks after the Spine migration (#4027).
           swift_performance_enabled = False
           recovery = required(RECOVERY)
+          elixir = needs_elixir(changed)
+          # Test cases and the API reference assertion do not change the shipping code tested by the runtime lanes.
+          elixir_runtime = changed is None or any(
+              not affected([path], ["test/*_test.exs", "docs/EXTENSION_API.md"]) and needs_elixir([path]) for path in changed
+          )
+          lint_parts = {
+              "site_copy": required(SITE_COPY),
+              "guides": required(GUIDES),
+              "worktrees": required(WORKTREES),
+              "lint_tools": required(LINT_TOOLS),
+              "github_helpers": required(GITHUB_HELPERS),
+              "driver": required(DRIVER),
+          }
           decisions = {
               "full_suite": changed is None,
+              **lint_parts,
+              "lint": elixir or any(lint_parts.values()),
               "linux_packages": required(LINUX_PACKAGES),
+              "release_tools": required(RELEASE_TOOLS),
+              "elixir_runtime": elixir_runtime,
+              "neovim": elixir_runtime or required(["test/conformance/**"]),
               "swift": recovery or required_without_rust_generators(SWIFT),
               "macos_core_sources": macos_core_sources,
               "swift_release_link": (
@@ -530,7 +586,7 @@ jobs:
               "rust": required(RUST),
               "rust_loom": required(RUST_LOOM),
               "rust_only": changed is not None and only_rust(changed),
-              "elixir": needs_elixir(changed),
+              "elixir": elixir,
           }
 
           # Space-separated model names, "all", or empty when no model is affected.
@@ -561,20 +617,56 @@ jobs:
   lint:
     name: Lint & Format
     needs: changes
-    # A Rust-only pull request cannot affect this job. If path detection fails, the job runs.
-    if: &not-rust-only ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.lint == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      SKIP_LINUX_DEPS_CACHE: ${{ needs.changes.outputs.elixir != 'true' && needs.changes.outputs.guides != 'true' }}
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check worktree creation, cleanup, and retirement
+        if: needs.changes.outputs.worktrees == 'true'
+        run: |
+          python3 -B test/scripts/create_worktree_test.py
+          python3 -B test/scripts/prune_worktrees_test.py
+          python3 -B test/scripts/prune_merged_worktree_test.py
+
+      - name: Check GitHub workflow helpers
+        if: needs.changes.outputs.github_helpers == 'true' && github.event_name == 'pull_request'
+        run: &check-github-scripts |
+          bash -n .github/scripts/fetch-run-artifact
+          python3 -B -m unittest discover -s .github/scripts -p '*_test.py'
+
+      - name: Check site copy against the keymap and design docs
+        if: needs.changes.outputs.site_copy == 'true'
+        run: python3 design/tools/site_check.py
+
+      - name: Check CI and development tooling
+        if: needs.changes.outputs.lint_tools == 'true'
+        run: |
+          python3 -m unittest discover -s test/scripts -p collect_rejection_sessions_test.py
+          python3 -m unittest discover -s test/scripts -p dev_profile_test.py
+          python3 test/scripts/ci_classify_test.py
+          python3 test/scripts/ci_conformance_beam_test.py
+          python3 -m unittest discover -s test/scripts -p macos_unit_results_test.py
+          python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
+          python3 -m unittest discover -s test/scripts -p xcode_build_settings_test.py
+          python3 -m unittest discover -s test/scripts -p install_xcodegen_test.py
+
       - uses: erlef/setup-beam@v1
+        if: needs.changes.outputs.elixir == 'true' || needs.changes.outputs.guides == 'true' || needs.changes.outputs.driver == 'true'
         with:
           version-file: .tool-versions
           version-type: strict
 
+      - name: Check the debug driver and target discovery benchmark
+        if: needs.changes.outputs.driver == 'true'
+        run: elixir test/scripts/drive_test.exs
+
       - &linux-deps-platform
         name: Identify Linux dependency cache platform
         id: linux-deps-platform
+        if: env.SKIP_LINUX_DEPS_CACHE != 'true'
         run: |
           . /etc/os-release
           printf 'image=%s-%s\n' "$ID" "$VERSION_ID" >> "$GITHUB_OUTPUT"
@@ -582,6 +674,7 @@ jobs:
       - &restore-linux-test-deps
         name: Restore compiled Linux test dependencies
         id: linux-test-deps
+        if: env.SKIP_LINUX_DEPS_CACHE != 'true'
         uses: actions/cache/restore@v6
         with: &linux-test-deps-cache
           path: |
@@ -589,41 +682,17 @@ jobs:
             _build/test/lib
           key: beam-test-deps-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**/*.exs') }}
 
-      - name: Check real-session evidence integrity
-        run: python3 -m unittest discover -s test/scripts -p collect_rejection_sessions_test.py
-
-      - name: Check development profile isolation
-        run: python3 -m unittest discover -s test/scripts -p dev_profile_test.py
-
-      - name: Check the debug driver and target discovery benchmark
-        run: elixir test/scripts/drive_test.exs
-
-      - name: Check changed-path classification and conformance build reuse
-        run: |
-          python3 test/scripts/ci_classify_test.py
-          python3 test/scripts/ci_conformance_beam_test.py
-
-      - name: Check GitHub workflow helpers
-        if: github.event_name == 'pull_request'
-        run: &check-github-scripts |
-          bash -n .github/scripts/fetch-run-artifact
-          python3 -B -m unittest discover -s .github/scripts -p '*_test.py'
-
-      - name: Check native result classification and document types
-        run: |
-          python3 -m unittest discover -s test/scripts -p macos_unit_results_test.py
-          python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
-          python3 -m unittest discover -s test/scripts -p xcode_build_settings_test.py
-          python3 -m unittest discover -s test/scripts -p install_xcodegen_test.py
-
-      # site_check.py reads lib/, macos/Sources, and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
-      - name: Check site copy against the keymap and design docs
-        run: python3 design/tools/site_check.py
-
-      - run: mix deps.get
-      - run: mix format --check-formatted
-      - run: mix compile --warnings-as-errors
+      - if: needs.changes.outputs.elixir == 'true' || needs.changes.outputs.guides == 'true'
+        run: mix deps.get
+      - if: needs.changes.outputs.elixir == 'true'
+        run: mix format --check-formatted
+      - if: needs.changes.outputs.elixir == 'true' || needs.changes.outputs.guides == 'true'
+        run: mix compile --warnings-as-errors
+      - name: Check the agent guides without running the editor test suite
+        if: needs.changes.outputs.guides == 'true' && (needs.changes.outputs.elixir == 'false' || needs.changes.outputs.draft_pr == 'true')
+        run: mix run --no-start --no-compile -e 'ExUnit.start(); Code.require_file("test/minga/docs/agents_md_test.exs")'
       - name: Run Credo, ExDNA, and Architecture checks in parallel
+        if: needs.changes.outputs.elixir == 'true'
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
@@ -953,7 +1022,7 @@ jobs:
   test-extensions:
     name: Test (Extension SDK and GitExtended)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.elixir_runtime == 'true' }}
     runs-on: ubuntu-latest
     steps:
       # Keep the workspace root free of mix.exs while setup-beam installs Hex.
@@ -1064,7 +1133,7 @@ jobs:
   conformance:
     name: Neovim Conformance
     needs: [changes, elixir-native-support]
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.elixir-native-support.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.neovim == 'true' && needs.elixir-native-support.result == 'success' }}
     runs-on: *linux-elixir-build-image
     steps:
       - uses: actions/checkout@v7
@@ -1323,7 +1392,7 @@ jobs:
   dialyzer:
     name: Dialyzer
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.elixir_runtime == 'true' }}
     runs-on: ubuntu-latest
     # Incremental runs finish in about 1 minute; cold start builds the dependency PLTs once. The bound turns a hang into an explicit timeout.
     timeout-minutes: 40
@@ -1407,12 +1476,12 @@ jobs:
           path: _build/dev/dialyzer_incremental
           key: *dialyzer-inc-key
 
-  # Validate the Linux package contract on relevant PRs. Full CI also checks the other release scripts.
+  # Build package fixtures and check release tooling independently. Full main CI requires both.
   release-scripts:
     name: Release script checks
     # Rerunning an unassigned Swift job must also produce a fresh release-script attestation for that attempt.
     needs: [changes, swift-tests]
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.swift-tests.result == 'success') && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.linux_packages == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.swift-tests.result == 'success') && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && (needs.changes.outputs.linux_packages == 'true' || needs.changes.outputs.release_tools == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1438,6 +1507,7 @@ jobs:
           python-version: ${{ steps.inputs.outputs.python_version }}
 
       - name: Install Linux packaging tools
+        if: needs.changes.outputs.linux_packages == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1445,6 +1515,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio desktop-file-utils
 
       - name: Verify release contents and build Linux test packages
+        if: needs.changes.outputs.linux_packages == 'true'
         env:
           PYTHON_VERSION: ${{ steps.inputs.outputs.python_version }}
         shell: bash
@@ -1462,8 +1533,8 @@ jobs:
         if: needs.changes.outputs.full_suite == 'true'
         run: *check-github-scripts
 
-      - name: Run remaining release script unit tests and syntax checks
-        if: needs.changes.outputs.full_suite == 'true'
+      - name: Run standalone release script unit tests
+        if: needs.changes.outputs.release_tools == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1477,7 +1548,24 @@ jobs:
           python3 -B test/scripts/upload_package_repos_test.py
           python3 -B test/scripts/frontend_launcher_test.py
           python3 -B -m unittest discover -s test/scripts -p '*homebrew*test.py'
-          bash -n scripts/qualify-homebrew-upgrade scripts/smoke-linux-packages scripts/smoke-linux-gtk-package scripts/smoke-fedora-gtk-package scripts/smoke-installed-linux-gtk scripts/linux-packaging-toolchain scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
+ 
+      - name: Check each release wrapper's shell syntax
+        if: needs.changes.outputs.release_tools == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in \
+            scripts/qualify-homebrew-upgrade \
+            scripts/smoke-linux-packages \
+            scripts/smoke-linux-gtk-package \
+            scripts/smoke-fedora-gtk-package \
+            scripts/smoke-installed-linux-gtk \
+            scripts/linux-packaging-toolchain \
+            scripts/build-package-repos \
+            scripts/test-package-repos \
+            test/scripts/package_repos_e2e.sh; do
+            bash -n "$script"
+          done
 
       - name: Record successful release script checks
         if: needs.changes.outputs.full_suite == 'true'
@@ -1968,25 +2056,26 @@ jobs:
           rust_only = native_valid and decisions.get("rust_only") == "true"
           no_elixir = native_valid and decisions.get("elixir") == "false"
           no_conformance = rust_only or (no_elixir and no_swift)
-          elixir_skips = (
-              "test", "test-extensions", "conformance", "dialyzer",
-          )
+          no_elixir_runtime = native_valid and decisions.get("elixir_runtime") == "false"
           skippable = {
-              # Rust-only PRs skip lint and elixir-conformance, so the dependent Swift jobs also skip.
+              # Rust-only PRs don't need the Elixir preparation job that Swift depends on.
               "swift-tests": no_swift or (event == "pull_request" and rust_only),
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               "keystroke-latency-baseline": (native_valid and decisions.get("keystroke") == "false") or rust_only,
-              "release-scripts": event == "pull_request" and native_valid and decisions.get("linux_packages") == "false",
+              "release-scripts": event == "pull_request" and native_valid and decisions.get("linux_packages") == "false" and decisions.get("release_tools") == "false",
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
               "rust-wire-fuzz": no_rust_fuzz,
               "test-rust": no_rust,
-              "lint": rust_only,
+              "lint": native_valid and decisions.get("lint") == "false",
               "elixir-conformance": no_conformance,
               "elixir-render-gates": no_conformance,
-              **dict.fromkeys(elixir_skips, rust_only or no_elixir),
+              "test": rust_only or no_elixir,
+              "test-extensions": no_elixir_runtime,
+              "conformance": native_valid and decisions.get("neovim") == "false",
+              "dialyzer": no_elixir_runtime,
           }
           failed = {
               job: details.get("result")

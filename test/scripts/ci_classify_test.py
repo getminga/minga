@@ -3,6 +3,7 @@
 Each test commits a change on top of this checkout's HEAD, builds the two-parent merge commit a pull request run checks out, and runs the step's script there, so the decisions come from the real workflow and the real crate manifests.
 """
 
+import itertools
 import json
 import os
 import subprocess
@@ -237,6 +238,90 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         self.assertEqual(decisions["swift"], "true")
         self.assertEqual(decisions["recovery"], "true")
 
+    def test_site_copy_and_worktree_tools_do_not_build_the_editor(self):
+        for path, selected in (
+            ("site/index.html", "site_copy"),
+            ("scripts/create_worktree", "worktrees"),
+            ("docs/agents/validation.md", "guides"),
+            ("docs/agents/protocol-models.md", "guides"),
+            (".github/scripts/cut_release.py", "github_helpers"),
+        ):
+            with self.subTest(path=path):
+                decisions = self.classify(path)
+                for job in ("elixir", "elixir_runtime", "neovim", "swift", "rust", "linux_packages", "release_tools"):
+                    self.assertEqual(decisions[job], "false", job)
+                self.assertEqual(decisions["lint"], "true")
+                self.assertEqual(decisions[selected], "true")
+
+    def test_markdown_does_not_add_editor_checks_to_a_model_pr(self):
+        decisions = self.classify("docs/agents/protocol-models.md", "specs/scroll/Scroll.tla")
+        self.assertEqual(decisions["elixir"], "false")
+        self.assertEqual(decisions["tla_models"], "scroll")
+
+    def test_design_and_protocol_inputs_are_not_classified_as_prose(self):
+        for path in ("docs/protocol_schema.toml", "docs/design_tokens.toml", "docs/design/scenarios.toml", "docs/agents/elixir-style.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.classify(path)["elixir"], "true")
+
+    def test_unit_test_only_pr_does_not_need_runtime_checks(self):
+        decisions = self.classify("test/minga/buffer/document_test.exs")
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["elixir_runtime"], "false")
+        self.assertEqual(decisions["neovim"], "false")
+
+    def test_neovim_test_only_pr_keeps_neovim_conformance(self):
+        decisions = self.classify("test/conformance/motion_test.exs")
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["elixir_runtime"], "false")
+        self.assertEqual(decisions["neovim"], "true")
+
+    def test_mixed_pr_keeps_runtime_and_tooling_checks(self):
+        decisions = self.classify("scripts/prune_worktrees", "lib/minga.ex")
+        for job in ("worktrees", "elixir", "elixir_runtime", "neovim"):
+            self.assertEqual(decisions[job], "true", job)
+
+    def test_release_tool_change_needs_its_unit_tests_not_package_fixtures(self):
+        for path in ("scripts/release_candidate.py", "test/scripts/release_candidate_test.py"):
+            with self.subTest(path=path):
+                decisions = self.classify(path)
+                self.assertEqual(decisions["release_tools"], "true")
+                self.assertEqual(decisions["linux_packages"], "false")
+                self.assertEqual(decisions["elixir"], "false")
+
+    def test_xcode_pin_change_runs_swift_correctness_and_release_link(self):
+        decisions = self.classify("scripts/release_erts_sources.json")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["swift_release_link"], "true")
+        self.assertEqual(decisions["linux_packages"], "true")
+
+    def test_elixir_compile_and_sdk_test_inputs_are_not_classified_as_prose(self):
+        configuration = self.classify("docs/CONFIGURATION.md")
+        sdk_reference = self.classify("docs/EXTENSION_API.md")
+        self.assertEqual(configuration["elixir"], "true")
+        self.assertEqual(configuration["elixir_runtime"], "true")
+        self.assertEqual(sdk_reference["elixir"], "true")
+        self.assertEqual(sdk_reference["elixir_runtime"], "false")
+
+    def test_lint_tool_tests_run_when_their_inputs_change(self):
+        for path in ("bin/minga", ".xcodegen-version", "test/fixtures/native_approval_geometry_observer.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.classify(path)["lint_tools"], "true")
+
+    def test_storyboard_arguments_are_checked_without_a_macos_runner(self):
+        for path in ("design/tools/storyboard/renders.py", "design/tools/storyboard/selection.py"):
+            with self.subTest(path=path):
+                decisions = self.classify(path)
+                self.assertEqual(decisions["lint"], "true")
+                self.assertEqual(decisions["lint_tools"], "true")
+                self.assertEqual(decisions["swift"], "false")
+
+    def test_launcher_changes_run_launcher_tests_without_building_linux_packages(self):
+        for path in ("bin/lib/source-cli.sh", "macos/Resources/bin/minga"):
+            with self.subTest(path=path):
+                decisions = self.classify(path)
+                self.assertEqual(decisions["release_tools"], "true")
+                self.assertEqual(decisions["linux_packages"], "false")
+
     def test_paths_read_by_elixir_tests_keep_elixir_enabled(self):
         for path in (
             "macos/Resources/bin/minga",
@@ -254,41 +339,53 @@ class ClassifyChangedPathsTest(unittest.TestCase):
                 self.assertEqual(self.classify(path)["elixir"], "true")
 
 
-class ReleaseScriptsGateTest(unittest.TestCase):
-    def test_only_unaffected_pull_requests_may_skip_release_scripts(self):
-        script = workflow_step_script("Require every substantive job to succeed")
-        for event, detection, package_checks, result, attestation, passes in (
-            ("pull_request", "success", "false", "skipped", None, True),
-            ("pull_request", "success", "true", "success", None, True),
-            ("pull_request", "success", "true", "skipped", None, False),
-            ("pull_request", "success", "true", "failure", None, False),
-            ("pull_request", "success", None, "skipped", None, False),
-            ("pull_request", "failure", "false", "skipped", None, False),
-            ("workflow_dispatch", "success", "true", "success", "2", True),
-            ("workflow_dispatch", "success", "true", "success", "1", False),
+class CiGateTest(unittest.TestCase):
+    def gate(self, event, detection, decisions, results):
+        needs = {
+            "changes": {"result": detection, "outputs": {"native_detection": detection, **decisions}},
+            **results,
+        }
+        return subprocess.run(
+            [sys.executable, "-"],
+            input=workflow_step_script("Require every substantive job to succeed"),
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "NEEDS_JSON": json.dumps(needs),
+                "GITHUB_EVENT_NAME": event,
+                "GITHUB_RUN_ATTEMPT": "2",
+            },
+        )
+
+    def test_release_scripts_skip_only_when_both_inputs_are_proven_unaffected(self):
+        for package, tools, result in itertools.product(
+            (None, "false", "true"), (None, "false", "true"), ("success", "skipped", "failure", "cancelled")
         ):
-            with self.subTest(event=event, detection=detection, selection=package_checks, result=result, attestation=attestation):
-                needs = {
-                    "changes": {"result": detection, "outputs": {"native_detection": detection}},
-                    "release-scripts": {"result": result, "outputs": {"run_attempt": attestation}},
-                }
-                if package_checks is not None:
-                    needs["changes"]["outputs"]["linux_packages"] = package_checks
-                gate = subprocess.run(
-                    [sys.executable, "-"],
-                    input=script,
-                    capture_output=True,
-                    text=True,
-                    env={
-                        **os.environ,
-                        "NEEDS_JSON": json.dumps(needs),
-                        "GITHUB_EVENT_NAME": event,
-                        "GITHUB_RUN_ATTEMPT": "2",
-                    },
-                )
-                self.assertEqual(gate.returncode, 0 if passes else 1, gate.stderr or gate.stdout)
-                if not passes:
-                    self.assertIn('"release-scripts"', gate.stdout)
+            with self.subTest(package=package, tools=tools, result=result):
+                decisions = {key: value for key, value in (("linux_packages", package), ("release_tools", tools)) if value is not None}
+                gate = self.gate("pull_request", "success", decisions, {"release-scripts": {"result": result}})
+                valid_skip = result == "skipped" and package == tools == "false"
+                self.assertEqual(gate.returncode, 0 if result == "success" or valid_skip else 1, gate.stdout)
+
+    def test_only_explicit_deselection_allows_a_skipped_job_after_successful_detection(self):
+        for job, flag in (("lint", "lint"), ("conformance", "neovim"),
+                          ("dialyzer", "elixir_runtime"), ("test-extensions", "elixir_runtime")):
+            for selection, detection, result in itertools.product(
+                (None, "true", "false"), ("success", "failure"), ("success", "skipped", "failure", "cancelled")
+            ):
+                with self.subTest(job=job, selection=selection, detection=detection, result=result):
+                    decisions = {} if selection is None else {flag: selection}
+                    gate = self.gate("pull_request", detection, decisions, {job: {"result": result}})
+                    valid_job = result == "success" or (result == "skipped" and selection == "false")
+                    self.assertEqual(gate.returncode, 0 if detection == "success" and valid_job else 1, gate.stdout)
+
+    def test_full_main_run_requires_current_release_script_attestation(self):
+        for attempt in ("1", "2"):
+            with self.subTest(attempt=attempt):
+                gate = self.gate("workflow_dispatch", "success", {"linux_packages": "true", "release_tools": "true"},
+                                 {"release-scripts": {"result": "success", "outputs": {"run_attempt": attempt}}})
+                self.assertEqual(gate.returncode, 0 if attempt == "2" else 1, gate.stdout)
 
 
 if __name__ == "__main__":
