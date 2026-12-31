@@ -1873,7 +1873,14 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Deletes the last character from the agent prompt."
   @spec input_backspace(state()) :: state()
   def input_backspace(state) do
-    update_agent_ui(state, &PromptBuffer.delete_char/1)
+    was_completing? = state.workspace.agent_ui.panel.mention_completion != nil
+    state = update_agent_ui(state, &PromptBuffer.delete_char/1)
+
+    if was_completing? do
+      state
+    else
+      AgentSubStates.refresh_composer_completion(state, nil)
+    end
   end
 
   @doc "Cycles the thinking level (off → low → medium → high)."

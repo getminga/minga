@@ -360,6 +360,8 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
   describe "agent scope — mention completion sub-state" do
     setup do
       state = base_state(keymap_scope: :agent, agentic_active: true, input_focused: true)
+      ui = PromptBuffer.insert_char(state.workspace.agent_ui, "@")
+      state = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
 
       completion =
         MingaEditor.Agent.MentionCompletion.new(
@@ -387,12 +389,15 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert [%{expanded: false}] = updated.workspace.agent_ui.panel.pasted_blocks
     end
 
-    test "Tab selects the highlighted file: it goes into the draft and the list closes", %{
-      state: state
-    } do
+    test "Tab selects the highlighted file: it goes into the draft as a locked pill and the list closes",
+         %{
+           state: state
+         } do
       assert {:handled, updated} = walk_surface_handlers(state, 9, 0)
       assert updated.workspace.agent_ui.panel.mention_completion == nil
-      assert PromptBuffer.input_text(updated.workspace.agent_ui) == "@lib/test.ex "
+      raw = PromptBuffer.input_text(updated.workspace.agent_ui)
+      assert MingaAgent.DraftFileMentions.markers?(raw)
+      assert PromptBuffer.expand_text(updated.workspace.agent_ui, raw) == "@lib/test.ex "
     end
 
     test "Up and Down move the highlight", %{state: state} do
@@ -413,11 +418,13 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       # The prompt buffer is a process, so the rejected click runs first.
       stale = MingaEditor.Handlers.GuiActionHandler.dispatch(state, %{click | item_id: "gone.ex"})
       assert stale.workspace.agent_ui.panel.mention_completion != nil
-      assert PromptBuffer.input_text(stale.workspace.agent_ui) == ""
+      assert PromptBuffer.input_text(stale.workspace.agent_ui) == "@"
 
       clicked = MingaEditor.Handlers.GuiActionHandler.dispatch(state, click)
       assert clicked.workspace.agent_ui.panel.mention_completion == nil
-      assert PromptBuffer.input_text(clicked.workspace.agent_ui) == "@lib/foo.ex "
+      raw = PromptBuffer.input_text(clicked.workspace.agent_ui)
+      assert MingaAgent.DraftFileMentions.markers?(raw)
+      assert PromptBuffer.expand_text(clicked.workspace.agent_ui, raw) == "@lib/foo.ex "
     end
 
     test "Enter and Escape clear mention completion", %{state: state} do
@@ -448,7 +455,9 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert comp.candidates == ["lib/test.ex", "lib/foo.ex"]
 
       {:handled, state} = walk_surface_handlers(state, 13, 0)
-      assert PromptBuffer.input_text(state.workspace.agent_ui) == "@lib/test.ex "
+      raw = PromptBuffer.input_text(state.workspace.agent_ui)
+      assert MingaAgent.DraftFileMentions.markers?(raw)
+      assert PromptBuffer.expand_text(state.workspace.agent_ui, raw) == "@lib/test.ex "
       assert state.workspace.agent_ui.panel.mention_completion == nil
     end
 
@@ -1536,6 +1545,191 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
     test "mention completion intercepts keys in editor panel too", %{state: state} do
       {:handled, new_state} = walk_surface_handlers(state, 27, 0)
       assert new_state.workspace.agent_ui.panel.mention_completion == nil
+    end
+  end
+
+  describe "composer file mentions (#6702)" do
+    defp project_state(tmp_dir, files) do
+      project = start_supervised!({Minga.Project, name: nil})
+      {:ok, root} = Minga.Project.Root.directory(tmp_dir)
+
+      snapshot =
+        root
+        |> Minga.Project.WorkspaceSnapshot.activate()
+        |> Minga.Project.WorkspaceSnapshot.complete_rebuild(files)
+
+      :sys.replace_state(project, fn s -> %{s | workspace: snapshot} end)
+
+      state = base_state(keymap_scope: :agent, agentic_active: true, input_focused: true)
+
+      conv =
+        state.conversations
+        |> Map.fetch!("fixture-agent")
+        |> Map.merge(%{project_root: root.path, working_folder: {:project, root.path}})
+
+      %{
+        state
+        | interaction: %{state.interaction | project_server: project},
+          workspace: %{state.workspace | editing: %{state.workspace.editing | mode: :insert}},
+          conversations: Map.put(state.conversations, "fixture-agent", conv)
+      }
+    end
+
+    defp reset_composer(state) do
+      buf = state.workspace.agent_ui.panel.prompt_buffer
+      Minga.Buffer.replace_content(buf, "")
+      Minga.Buffer.move_to(buf, {0, 0})
+
+      MingaEditor.Shell.Traditional.Workflow.install_agent_panel(
+        state,
+        %{state.workspace.agent_ui.panel | mention_completion: nil}
+      )
+    end
+
+    defp type_text(state, text) do
+      Enum.reduce(String.to_charlist(text), state, fn cp, acc ->
+        {:handled, next} = walk_surface_handlers(acc, cp, 0)
+        next
+      end)
+    end
+
+    test "backticks and fenced code do not open mention completion, while closed spans allow it",
+         %{
+           tmp_dir: dir
+         } do
+      state = project_state(dir, ["lib/minga/buffer/author.ex"])
+
+      for input <- ["`@", "`foo @", "```\nfoo @"] do
+        fresh = reset_composer(state)
+
+        assert type_text(fresh, input).workspace.agent_ui.panel.mention_completion == nil,
+               "expected no popup for #{inspect(input)}"
+      end
+
+      assert type_text(reset_composer(state), "`foo` @").workspace.agent_ui.panel.mention_completion !=
+               nil
+    end
+
+    test "typing an unambiguous matching path locks into a pill deleted atomically by one Backspace",
+         %{
+           tmp_dir: dir
+         } do
+      state = project_state(dir, ["lib/minga/buffer/author.ex"])
+
+      locked = type_text(state, "see @lib/minga/buffer/author.ex")
+      assert locked.workspace.agent_ui.panel.mention_completion == nil
+      raw = PromptBuffer.input_text(locked.workspace.agent_ui)
+      assert MingaAgent.DraftFileMentions.markers?(raw)
+
+      assert PromptBuffer.expand_text(locked.workspace.agent_ui, raw) ==
+               "see @lib/minga/buffer/author.ex"
+
+      # One Backspace deletes the entire locked pill atomically.
+      {:handled, after_bs} = walk_surface_handlers(locked, 127, 0)
+      assert PromptBuffer.input_text(after_bs.workspace.agent_ui) == "see "
+
+      # Removing via capsule × action deletes the marker atomically.
+      [object_id] =
+        MingaAgent.DraftFileMentions.live_ids(
+          locked.workspace.agent_ui.panel.draft_file_mentions,
+          raw
+        )
+
+      after_remove = MingaEditor.Agent.InlineObjects.run(locked, object_id, :remove)
+      assert PromptBuffer.input_text(after_remove.workspace.agent_ui) == "see "
+    end
+
+    test "a matching prefix with a longer sibling stays editable until Space locks it", %{
+      tmp_dir: dir
+    } do
+      state = project_state(dir, ["lib/foo", "lib/foo.ex"])
+
+      typing = type_text(state, "@lib/foo")
+
+      refute MingaAgent.DraftFileMentions.markers?(
+               PromptBuffer.input_text(typing.workspace.agent_ui)
+             )
+
+      assert typing.workspace.agent_ui.panel.mention_completion != nil
+
+      spaced = type_text(typing, " ")
+      raw = PromptBuffer.input_text(spaced.workspace.agent_ui)
+      assert MingaAgent.DraftFileMentions.markers?(raw)
+      assert PromptBuffer.expand_text(spaced.workspace.agent_ui, raw) == "@lib/foo "
+      assert spaced.workspace.agent_ui.panel.mention_completion == nil
+    end
+
+    test "editing inside an unresolved mention reopens completion and accepting replaces the whole token",
+         %{
+           tmp_dir: dir
+         } do
+      state = project_state(dir, ["lib/minga/buffer/author.ex"])
+
+      typed = type_text(state, "see @lib/minga/author.ex tail")
+      assert typed.workspace.agent_ui.panel.mention_completion == nil
+
+      # Move cursor inside `@lib/minga/author.ex` right before `.ex` (col 21).
+      buf = typed.workspace.agent_ui.panel.prompt_buffer
+      Minga.Buffer.move_to(buf, {0, byte_size("see @lib/minga/author")})
+      # Cursor movement alone does not reopen completion.
+      assert typed.workspace.agent_ui.panel.mention_completion == nil
+
+      # Backspace inside the token reopens completion without retyping `@`.
+      {:handled, edited} = walk_surface_handlers(typed, 127, 0)
+      comp = edited.workspace.agent_ui.panel.mention_completion
+      assert comp != nil
+      assert comp.prefix == "lib/minga/autho"
+
+      # Escape dismisses completion.
+      {:handled, dismissed} = walk_surface_handlers(edited, 27, 0)
+      assert dismissed.workspace.agent_ui.panel.mention_completion == nil
+
+      # Typing `r` reopens/refreshes completion and accepting replaces the entire token including `.ex`.
+      reopened = type_text(dismissed, "r")
+      assert reopened.workspace.agent_ui.panel.mention_completion != nil
+      {:handled, accepted} = walk_surface_handlers(reopened, 13, 0)
+      raw = PromptBuffer.input_text(accepted.workspace.agent_ui)
+      assert MingaAgent.DraftFileMentions.markers?(raw)
+
+      assert PromptBuffer.expand_text(accepted.workspace.agent_ui, raw) ==
+               "see @lib/minga/buffer/author.ex tail"
+    end
+
+    test "paste strips smuggled file-mention markers and draft_snapshot expands pills with shifted cursor",
+         %{
+           tmp_dir: dir
+         } do
+      state = project_state(dir, ["lib/minga/buffer/author.ex"])
+      locked = type_text(state, "a @lib/minga/buffer/author.ex")
+      raw = PromptBuffer.input_text(locked.workspace.agent_ui)
+
+      [id] =
+        MingaAgent.DraftFileMentions.live_ids(
+          locked.workspace.agent_ui.panel.draft_file_mentions,
+          raw
+        )
+
+      marker = MingaAgent.DraftFileMentions.marker(id)
+
+      pasted = PromptBuffer.insert_paste(locked.workspace.agent_ui, "x#{marker}y")
+      assert PromptBuffer.input_text(pasted) == raw <> "xy"
+
+      {:ok, snap} = PromptBuffer.draft_snapshot(locked.workspace.agent_ui, [])
+      assert snap.text == "a @lib/minga/buffer/author.exxy"
+      assert snap.cursor == {0, byte_size("a @lib/minga/buffer/author.exxy")}
+    end
+
+    test "scratch conversations do not leak the active project's file catalog", %{tmp_dir: dir} do
+      state = project_state(dir, ["lib/minga/buffer/author.ex"])
+
+      scratch =
+        state.conversations
+        |> Map.fetch!("fixture-agent")
+        |> Map.merge(%{project_root: nil, working_folder: {:scratch, dir}})
+
+      state = %{state | conversations: Map.put(state.conversations, "fixture-agent", scratch)}
+
+      assert {nil, []} = MingaEditor.Agent.MentionSignals.catalog(state)
     end
   end
 end

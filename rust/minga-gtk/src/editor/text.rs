@@ -7,7 +7,8 @@ use gtk4 as gtk;
 
 use super::columns::{Cluster, RowColumns};
 use super::source::{
-    INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE, Row, SpanStyle, attrs, is_capsule_inline_object,
+    INLINE_OBJECT_FILE, INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE, Row, SpanStyle, attrs,
+    is_capsule_inline_object,
 };
 use crate::style::Rgb;
 
@@ -147,6 +148,7 @@ pub struct Decoration {
 pub enum CapsuleKind {
     Image,
     Paste,
+    File,
 }
 
 impl CapsuleKind {
@@ -154,6 +156,7 @@ impl CapsuleKind {
         match kind {
             INLINE_OBJECT_IMAGE => Some(CapsuleKind::Image),
             INLINE_OBJECT_PASTE => Some(CapsuleKind::Paste),
+            INLINE_OBJECT_FILE => Some(CapsuleKind::File),
             _ => None,
         }
     }
@@ -221,13 +224,31 @@ impl RunStyle {
 }
 
 /// The text of an inline object's capsule, as columns inside the object: "Image 1" of "󰋩 [Image 1]" or "pasted 12 lines" of "󰆏 [pasted 12 lines]" (`inlineObjectCaption` on macOS).
-fn caption_cols(label: &str, start_col: u32) -> Option<(u32, u32)> {
+fn caption_cols(label: &str, start_col: u32, strip_brackets: bool) -> Option<(u32, u32)> {
     let columns = RowColumns::new(label);
-    let (open, close) = (label.find('[')?, label.rfind(']')?);
-    (open < close).then(|| {
+    if strip_brackets {
+        let (open, close) = (label.find('[')?, label.rfind(']')?);
+        return (open < close).then(|| {
+            (
+                start_col + columns.col_at_byte(open as u32 + 1),
+                start_col + columns.col_at_byte(close as u32),
+            )
+        });
+    }
+    let mut chars = label.char_indices();
+    let _icon = chars.next()?;
+    let after_icon = chars.next().map_or(label.len(), |(idx, ch)| {
+        if ch.is_whitespace() {
+            idx + ch.len_utf8()
+        } else {
+            idx
+        }
+    });
+    let trimmed_end = label.trim_end().len();
+    (after_icon < trimmed_end).then(|| {
         (
-            start_col + columns.col_at_byte(open as u32 + 1),
-            start_col + columns.col_at_byte(close as u32),
+            start_col + columns.col_at_byte(after_icon as u32),
+            start_col + columns.col_at_byte(trimmed_end as u32),
         )
     })
 }
@@ -329,7 +350,9 @@ pub fn shape_row(
         let tint = covering_span.and_then(|s| s.bg);
         let fg = covering_span.and_then(|s| s.fg);
         let mut caption_runs = Vec::new();
-        if let Some((cap_start, cap_end)) = caption_cols(&object.label, start) {
+        if let Some((cap_start, cap_end)) =
+            caption_cols(&object.label, start, kind != CapsuleKind::File)
+        {
             let cap_range = cluster_range(clusters, cap_start, cap_end);
             if !cap_range.is_empty() {
                 let start_byte = clusters[cap_range.start].byte as usize;
@@ -568,6 +591,18 @@ mod tests {
         assert_eq!(
             CapsuleKind::from_wire(INLINE_OBJECT_PASTE),
             Some(CapsuleKind::Paste)
+        );
+        assert_eq!(
+            CapsuleKind::from_wire(INLINE_OBJECT_FILE),
+            Some(CapsuleKind::File)
+        );
+        assert_eq!(
+            caption_cols("󰈔 lib/minga/buffer/author.ex", 0, false),
+            Some((3, 29))
+        );
+        assert_eq!(
+            caption_cols("󰈔 app/pages/[id].tsx", 0, false),
+            Some((3, 21))
         );
         assert_eq!(CapsuleKind::from_wire(0), None);
         assert_eq!(CapsuleKind::from_wire(99), None);

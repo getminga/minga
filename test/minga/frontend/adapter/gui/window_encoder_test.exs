@@ -724,6 +724,32 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
              } = HeadlessPort.window(port, 1)
     end
 
+    test "a locked file mention inline object encodes wire kind 3 and round-trips through the decoder" do
+      file = %InlineObject{
+        start_col: 6,
+        end_col: 35,
+        kind: :file,
+        object_id: 0x20001,
+        label: "󰈔  lib/minga/buffer/author.ex",
+        accessibility_label: "File mention: lib/minga/buffer/author.ex"
+      }
+
+      row = composer_row("check 󰈔  lib/minga/buffer/author.ex", [file])
+      packet = window(rows: [row]) |> WindowEncoder.encode_window_content()
+      [decoded] = packet |> GUIWindowDecoder.decode() |> Map.fetch!(:rows)
+
+      assert decoded.inline_objects == [
+               %{
+                 start_col: 6,
+                 end_col: 35,
+                 kind: :file,
+                 object_id: 0x20001,
+                 label: "󰈔  lib/minga/buffer/author.ex",
+                 accessibility_label: "File mention: lib/minga/buffer/author.ex"
+               }
+             ]
+    end
+
     test "a full row in a rows delta carries its inline objects" do
       port = start_supervised!({HeadlessPort, width: 80, height: 24})
 

@@ -68,6 +68,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
           mention_completion: MingaEditor.Agent.MentionCompletion.t() | nil,
           pasted_blocks: [paste_block()],
           draft_images: MingaAgent.DraftImages.t(),
+          draft_file_mentions: MingaAgent.DraftFileMentions.t(),
           image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},
           # Newest first; `UIState.take_held_image_attaches/1` answers them oldest first.
           held_image_attaches: [MingaEditor.Agent.ImageAttach.held()],
@@ -106,6 +107,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
             mention_completion: nil,
             pasted_blocks: [],
             draft_images: %MingaAgent.DraftImages{},
+            draft_file_mentions: %MingaAgent.DraftFileMentions{},
             image_attaches: %{},
             held_image_attaches: [],
             credentials_configured: false,

@@ -275,17 +275,29 @@ defmodule MingaEditor.Commands.Helpers do
     state
   end
 
-  # The system clipboard gets an image marker's label, never its invisible
-  # character. The register keeps the marker, so a put in the composer brings
-  # the image back.
+  # The system clipboard gets an image marker's label or a file mention's `@path`,
+  # never its private-use marker character. The register keeps the marker, so a
+  # put in the composer brings the pill back.
   @spec clipboard_text(state(), String.t()) :: String.t()
-  defp clipboard_text(%{workspace: %{agent_ui: %{panel: %{draft_images: images}}}}, text) do
-    if MingaAgent.DraftImages.markers?(text),
-      do: MingaAgent.DraftImages.labelled(images, text),
-      else: text
+  defp clipboard_text(
+         %{
+           workspace: %{
+             agent_ui: %{panel: %{draft_images: images, draft_file_mentions: mentions}}
+           }
+         },
+         text
+       ) do
+    text =
+      if MingaAgent.DraftImages.markers?(text),
+        do: MingaAgent.DraftImages.labelled(images, text),
+        else: text
+
+    MingaAgent.DraftFileMentions.expand(mentions, text)
   end
 
-  defp clipboard_text(_state, text), do: MingaAgent.DraftImages.strip(text)
+  defp clipboard_text(_state, text) do
+    text |> MingaAgent.DraftImages.strip() |> MingaAgent.DraftFileMentions.strip()
+  end
 
   @spec reset_active_register(state()) :: state()
   def reset_active_register(state),

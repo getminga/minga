@@ -367,6 +367,7 @@ defmodule Minga.Test.GUIWindowDecoder do
 
   defp decode_inline_object_kind(1), do: :image
   defp decode_inline_object_kind(2), do: :paste
+  defp decode_inline_object_kind(3), do: :file
   defp decode_inline_object_kind(other), do: {:unknown, other}
 
   # ── Selection ────────────────────────────────────────────────────────────

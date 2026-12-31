@@ -767,10 +767,43 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     sessions ++ files ++ hosts
   end
 
+  @spec mention_states_composer?(Model.t()) :: boolean()
+  defp mention_states_composer?(%Model{ui: %{agent_chat: %{prompt: prompt}}} = model)
+       when is_binary(prompt) do
+    Model.open?(model, :agent_chat) and not Model.open?(model, :picker) and
+      String.contains?(prompt, "@lib/minga/buffer/author.ex") and
+      String.contains?(prompt, "`foo @lib/minga/author.ex bar`")
+  end
+
+  defp mention_states_composer?(%Model{}), do: false
+
   # Collapsed paste drafts can sit alongside an image marker, so recognize them before image_entries/0.
   @spec paste_entries() :: [Entry.t()]
   defp paste_entries do
     [
+      Entry.built("minga.composer.mention.states",
+        start: [
+          conversation: image_conversation([]),
+          file_picker_inventory: ["lib/minga/buffer/author.ex"]
+        ],
+        reach:
+          "Compare SPC @lib/minga/buffer/author.ex SPC with SPC @lib/minga/author.ex SPC and SPC `foo SPC @lib/minga/author.ex SPC bar`",
+        recognize: &mention_states_composer?/1,
+        checks: [
+          Check.new(
+            "locked file pill expands to @path, unresolved path reports not found, and backtick code stays literal",
+            fn model ->
+              assert model.ui.agent_chat.prompt ==
+                       "Compare @lib/minga/buffer/author.ex with @lib/minga/author.ex and `foo @lib/minga/author.ex bar`"
+
+              assert {"@lib/minga/author.ex", "not found, won't attach"} in model.ui.agent_chat.composer_hints,
+                     "got hints=#{inspect(model.ui.agent_chat.composer_hints)} completion=#{inspect(model.ui.agent_chat.prompt_completion)}"
+
+              assert_mode(model, :insert)
+            end
+          )
+        ]
+      ),
       Entry.built("minga.composer.paste.draft",
         start: [conversation: image_conversation(@paste_draft)],
         reach: "",

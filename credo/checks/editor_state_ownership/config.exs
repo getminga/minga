@@ -427,6 +427,7 @@ defmodule Minga.Credo.EditorStateOwnership.Config do
     "Minga.MCP.Transport",
     "MingaAgent.Branch",
     "MingaAgent.CostCalculator",
+    "MingaAgent.DraftFileMentions",
     "MingaAgent.DraftImages",
     "MingaAgent.EditBoundary",
     "MingaAgent.Event",

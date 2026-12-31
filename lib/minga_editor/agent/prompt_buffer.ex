@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   alias Minga.Buffer
   alias Minga.Buffer.Document
   alias Minga.Editing.LineEdit
+  alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaEditor.Agent.SlashCommand
@@ -49,8 +50,12 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec expand_text(UIState.t() | Panel.t(), String.t()) :: String.t()
   def expand_text(%UIState{panel: panel}, raw), do: expand_text(panel, raw)
 
-  def expand_text(%Panel{pasted_blocks: blocks}, raw) when is_binary(raw),
-    do: substitute_placeholders(raw, blocks)
+  def expand_text(%Panel{pasted_blocks: blocks, draft_file_mentions: mentions}, raw)
+      when is_binary(raw) do
+    raw
+    |> substitute_placeholders(blocks)
+    |> then(&DraftFileMentions.expand(mentions, &1))
+  end
 
   @doc """
   Removes `prefix` from the start of the composer when the composer still starts with it, keeping the rest and the cursor's place in it. Answers `:mismatch` when the user has since edited the prefix itself.
@@ -100,15 +105,29 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec draft_snapshot(UIState.t(), [DraftSnapshot.attachment()]) ::
           {:ok, DraftSnapshot.t() | nil} | {:error, :composer_unavailable | :private_input}
   def draft_snapshot(
-        %UIState{panel: %Panel{prompt_buffer: pid, pasted_blocks: blocks, draft_images: images}},
+        %UIState{
+          panel: %Panel{
+            prompt_buffer: pid,
+            pasted_blocks: blocks,
+            draft_images: images,
+            draft_file_mentions: mentions
+          }
+        },
         attachments
       )
       when is_pid(pid) do
     document = Buffer.snapshot(pid)
 
+    {text, cursor} =
+      DraftFileMentions.expand_with_cursor(
+        mentions,
+        Document.content(document),
+        Document.cursor(document)
+      )
+
     snapshot_draft(
-      Document.content(document),
-      Document.cursor(document),
+      text,
+      cursor,
       blocks,
       attachments,
       images
@@ -374,8 +393,10 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   def insert_paste(%UIState{} = state, text) when is_binary(text) do
     state = ensure(state)
-    # A paste can never smuggle in a marker character; markers come only from attaching.
-    clean_text = text |> String.replace("\0", "") |> DraftImages.strip()
+
+    # A paste can never smuggle in a marker character; markers come only from attaching or locking a mention.
+    clean_text =
+      text |> String.replace("\0", "") |> DraftImages.strip() |> DraftFileMentions.strip()
 
     if clean_text |> String.split("\n") |> Enum.count() < @paste_collapse_threshold do
       Buffer.insert_text(state.panel.prompt_buffer, clean_text)
@@ -431,8 +452,12 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @doc "Saves non-blank prompt text to history."
   @spec save_to_history(UIState.t()) :: UIState.t()
   def save_to_history(%UIState{panel: panel} = state) do
-    # History keeps an image marker as its label; the image itself stays with the sent message.
-    text = DraftImages.labelled(panel.draft_images, prompt_text(state))
+    # History keeps image and file-mention markers as their readable text.
+    text =
+      panel.draft_images
+      |> DraftImages.labelled(prompt_text(state))
+      |> then(&DraftFileMentions.expand(panel.draft_file_mentions, &1))
+
     if String.trim(text) == "", do: state, else: UIState.remember_prompt(state, text)
   end
 

@@ -157,13 +157,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     panel = agent_ui.panel
 
     projection = ctx.prompt.projection
-    # Image markers are private-use characters; the semantic text carries their labels,
-    # as the composer draws them, so no frontend ever receives a marker.
+    # Image and file-mention markers are private-use characters; the semantic text carries their
+    # readable labels, so no frontend ever receives a raw marker.
     prompt_text =
-      MingaAgent.DraftImages.labelled(
-        agent_ui.panel.draft_images,
-        Enum.join(projection.lines, "\n")
-      )
+      agent_ui.panel.draft_images
+      |> MingaAgent.DraftImages.labelled(Enum.join(projection.lines, "\n"))
+      |> then(&MingaAgent.DraftFileMentions.expand(agent_ui.panel.draft_file_mentions, &1))
 
     {cursor_line, cursor_col} = projection.cursor
     visible_rows = projection.visible_rows
@@ -803,11 +802,58 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         ]
   defp composer_hints(ctx, panel, stoppable?, continuable?) do
     cond do
-      not composer_focused?(ctx, panel) -> []
+      not composer_focused?(ctx, panel) ->
+        []
+
       # An open completion popup takes ↑↓, Tab, ↩ and esc, so the border names its keys instead.
-      panel.mention_completion != nil -> MentionCompletion.key_hints(panel.mention_completion)
-      true -> focused_composer_hints(ctx, stoppable?, continuable?)
+      panel.mention_completion != nil ->
+        MentionCompletion.key_hints(panel.mention_completion)
+
+      true ->
+        focused_composer_hints(ctx, stoppable?, continuable?) ++
+          unresolved_mention_hints(ctx, panel)
     end
+  end
+
+  @spec unresolved_mention_hints(Context.t(), Panel.t()) :: [AgentChat.composer_hint()]
+  defp unresolved_mention_hints(ctx, _panel) do
+    full_text = Enum.join(ctx.prompt.projection.lines, "\n")
+
+    if :binary.match(full_text, "@") == :nomatch do
+      []
+    else
+      files =
+        case ctx.intent.frame.conversation_file_catalog do
+          {_root, catalog} -> catalog
+          nil -> MapSet.new()
+        end
+
+      folders = files |> Enum.flat_map(&mention_ancestor_folders/1) |> MapSet.new()
+
+      unresolved =
+        full_text
+        |> MingaAgent.FileMention.extract_mentions(include_unclosed: true)
+        |> Enum.reject(fn %{path: path} ->
+          norm = String.trim_leading(path, "./")
+          folder = String.trim_trailing(norm, "/") <> "/"
+          MapSet.member?(files, norm) or MapSet.member?(folders, folder)
+        end)
+
+      case unresolved do
+        [] -> []
+        [%{path: path}] -> [{"@#{path}", "not found, won't attach"}]
+        many -> [{"#{length(many)} missing", "won't attach"}]
+      end
+    end
+  end
+
+  @spec mention_ancestor_folders(String.t()) :: [String.t()]
+  defp mention_ancestor_folders(path) do
+    path
+    |> Path.split()
+    |> Enum.drop(-1)
+    |> Enum.scan(&Path.join(&2, &1))
+    |> Enum.map(&(&1 <> "/"))
   end
 
   # Stop is hinted exactly when this conversation has a turn to stop: the stop

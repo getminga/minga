@@ -85,6 +85,69 @@ defmodule MingaAgent.FileMentionTest do
       assert FileMention.mention_start_col(mention) == 2
       assert FileMention.mention_end_col(mention) == 13
     end
+
+    test "ignores mentions inside inline backtick spans and extracts mentions after a closed span" do
+      assert [] = FileMention.extract_mentions("`foo @lib/minga/buffer/author.ex bar`")
+      assert [] = FileMention.extract_mentions("`@lib/minga/buffer/author.ex`")
+      assert [] = FileMention.extract_mentions("``foo `@lib/minga/buffer/author.ex` bar``")
+
+      assert [%{path: "lib/minga/buffer/author.ex"}] =
+               FileMention.extract_mentions("`foo` @lib/minga/buffer/author.ex")
+    end
+
+    test "ignores mentions inside fenced code blocks and keeps mentions outside them" do
+      text = """
+      ```elixir
+      @lib/minga/author.ex
+      ```
+      check @lib/minga/buffer/author.ex
+      ~~~
+      @lib/minga/other.ex
+      ~~~
+      """
+
+      assert [%{path: "lib/minga/buffer/author.ex"}] = FileMention.extract_mentions(text)
+      assert [] = FileMention.extract_mentions("```\n@lib/minga/author.ex")
+    end
+
+    test "should_trigger_at?/3 suppresses direct and spaced backtick spans and fenced code" do
+      refute FileMention.should_trigger_at?("`", 0, 1)
+      refute FileMention.should_trigger_at?("`foo ", 0, 5)
+      assert FileMention.should_trigger_at?("`foo` ", 0, 6)
+      refute FileMention.should_trigger_at?("```\nfoo ", 1, 4)
+      assert FileMention.should_trigger_at?("```\nfoo\n```\n", 3, 0)
+      assert FileMention.should_trigger_at?("check ", 0, 6)
+      refute FileMention.should_trigger_at?("email", 0, 5)
+    end
+
+    test "mention_token_at_cursor/4 finds full unescaped mention bounds and skips code and escapes" do
+      token = FileMention.mention_token_at_cursor("see @lib/minga/buffer/author.ex now", 0, 30)
+
+      assert token == %{
+               anchor_line: 0,
+               anchor_col: 4,
+               end_col: 31,
+               prefix: "lib/minga/buffer/author.e",
+               token: "lib/minga/buffer/author.ex"
+             }
+
+      assert FileMention.mention_token_at_cursor("see \\@lib/minga/buffer/author.ex", 0, 10) ==
+               nil
+
+      assert FileMention.mention_token_at_cursor("`foo @lib/minga/buffer/author.ex`", 0, 10) ==
+               nil
+
+      assert FileMention.mention_token_at_cursor("email@example.com", 0, 8) == nil
+    end
+  end
+
+  describe "resolve_prompt/2 with literal code spans" do
+    test "does not attempt to attach mentions inside backticks or fenced code", %{root: root} do
+      text =
+        "Explain `foo @lib/minga/author.ex bar` and `@missing.ex`\n```\n@also_missing.ex\n```"
+
+      assert {:ok, ^text} = FileMention.resolve_prompt(text, root)
+    end
   end
 
   # ── Resolution ──────────────────────────────────────────────────────────────

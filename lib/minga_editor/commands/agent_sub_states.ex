@@ -7,6 +7,8 @@ defmodule MingaEditor.Commands.AgentSubStates do
   """
 
   alias MingaEditor.Agent.PendingApproval
+  alias MingaAgent.DraftFileMentions
+  alias MingaAgent.FileMention
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
@@ -569,16 +571,27 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   @doc "Reopens model or skill argument completion after ordinary composer insertion."
   @spec refresh_model_argument(state()) :: state()
-  def refresh_model_argument(state) do
+  def refresh_model_argument(state), do: refresh_composer_completion(state, nil)
+
+  @doc """
+  Refreshes slash argument completion or `@file` mention completion after a composer edit.
+
+  Pass `typed_char` when the edit inserted a character so an exact unambiguous file match
+  locks immediately (or on a whitespace delimiter when a longer sibling shares the prefix).
+  Passing `nil` (for deletions/pastes) reopens or refreshes suggestions without force-locking
+  an exact match while the user is deleting back through it.
+  """
+  @spec refresh_composer_completion(state(), String.t() | nil) :: state()
+  def refresh_composer_completion(state, typed_char \\ nil) do
     case slash_command_token_at_cursor(state) do
       {prefix, line, col} ->
         if SlashCommand.model_argument_input?(prefix) or
              SlashCommand.skill_argument_input?(prefix),
            do: refresh_slash_completion(state, prefix, line, col),
-           else: dismiss_model_argument(state)
+           else: state |> dismiss_model_argument() |> refresh_file_mention_after_edit(typed_char)
 
       nil ->
-        dismiss_model_argument(state)
+        state |> dismiss_model_argument() |> refresh_file_mention_after_edit(typed_char)
     end
   end
 
@@ -787,11 +800,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
       update_panel(state, fn p -> %{p | mention_completion: nil} end)
     else
       state = AgentCommands.input_backspace(state)
-      new_prefix = String.slice(comp.prefix, 0..-2//1)
-
-      update_panel(state, fn p ->
-        %{p | mention_completion: MentionCompletion.update_prefix(comp, new_prefix)}
-      end)
+      refresh_active_mention_from_buffer(state)
     end
   end
 
@@ -1323,27 +1332,24 @@ defmodule MingaEditor.Commands.AgentSubStates do
   end
 
   @spec mention_insert_char(state(), String.t()) :: state()
-  defp mention_insert_char(state, " ") do
+  defp mention_insert_char(state, char) when char in [" ", "\t"] do
+    state = maybe_lock_mention_before_delimiter(state, 0)
     state = update_panel(state, fn p -> %{p | mention_completion: nil} end)
-    AgentCommands.input_char(state, " ")
+    AgentCommands.input_char(state, char)
   end
 
   defp mention_insert_char(state, char) do
-    state = AgentCommands.input_char(state, char)
-    comp = state.workspace.agent_ui.panel.mention_completion
-    new_prefix = comp.prefix <> char
-
-    update_panel(state, fn p ->
-      %{p | mention_completion: MentionCompletion.update_prefix(comp, new_prefix)}
-    end)
+    state
+    |> AgentCommands.input_char(char)
+    |> refresh_file_mention_after_edit(char)
   end
 
   @spec should_trigger_mention?(state()) :: boolean()
   defp should_trigger_mention?(state) do
     panel = state.workspace.agent_ui.panel
     {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
-    current_line = Enum.at(MingaEditor.Agent.PromptBuffer.input_lines(panel), line, "")
-    col == 0 or String.at(current_line, col - 1) in [" ", "\t", nil]
+    full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+    FileMention.should_trigger_at?(full_text, line, col)
   end
 
   @spec start_mention_completion(state()) :: state()
@@ -1354,27 +1360,220 @@ defmodule MingaEditor.Commands.AgentSubStates do
     update_panel(state, fn p -> %{p | mention_completion: completion} end)
   end
 
-  # The project's files and the ranking signals, read from one workspace snapshot.
+  # The invoking conversation's files and ranking signals, read without disk I/O.
   @spec mention_sources(state()) :: {[String.t()], MentionRanking.Signals.t()}
   defp mention_sources(state) do
-    case project_snapshot(state.interaction.project_server) do
-      %Minga.Project.WorkspaceSnapshot{root: %{path: root}, files: files} ->
+    case MentionSignals.catalog(state) do
+      {root, files} when is_binary(root) ->
         {files, MentionSignals.gather(state, root)}
 
-      _no_workspace ->
-        {[], %MentionRanking.Signals{}}
+      {_no_root, files} ->
+        {files, %MentionRanking.Signals{}}
     end
   end
 
-  @spec project_snapshot(GenServer.server()) :: Minga.Project.WorkspaceSnapshot.t() | nil
-  defp project_snapshot(project) do
-    Minga.Project.snapshot(project)
-  catch
-    :exit, _ -> nil
+  @spec refresh_active_mention_from_buffer(state()) :: state()
+  defp refresh_active_mention_from_buffer(state) do
+    panel = state.workspace.agent_ui.panel
+    comp = panel.mention_completion
+    {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
+    full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+
+    case FileMention.mention_token_at_cursor(full_text, line, col, include_unclosed: true) do
+      %{anchor_line: a_line, anchor_col: a_col, prefix: prefix} when is_map(comp) ->
+        updated =
+          comp
+          |> Map.merge(%{anchor_line: a_line, anchor_col: a_col})
+          |> MentionCompletion.update_prefix(prefix)
+
+        update_panel(state, fn p -> %{p | mention_completion: updated} end)
+
+      _none ->
+        update_panel(state, fn p -> %{p | mention_completion: nil} end)
+    end
   end
 
-  # Accepting a file inserts `@path ` and closes the completion. Accepting a
-  # folder inserts `@path/` with no space and keeps completing inside it.
+  @spec refresh_file_mention_after_edit(state(), String.t() | nil) :: state()
+  defp refresh_file_mention_after_edit(state, typed_char) do
+    panel = state.workspace.agent_ui.panel
+
+    if is_pid(panel.prompt_buffer) and panel.input_focused and
+         state.workspace.editing.mode in [:insert, :cua] do
+      do_refresh_file_mention(state, panel, typed_char)
+    else
+      state
+    end
+  end
+
+  @spec do_refresh_file_mention(state(), Panel.t(), String.t() | nil) :: state()
+  defp do_refresh_file_mention(state, panel, typed_char) when typed_char in [" ", "\t", "\n"] do
+    state = maybe_lock_mention_before_delimiter(state, -1)
+    dismiss_file_mention_completion(state, panel)
+  end
+
+  defp do_refresh_file_mention(state, panel, typed_char) do
+    full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+
+    if :binary.match(full_text, "@") == :nomatch do
+      dismiss_file_mention_completion(state, panel)
+    else
+      {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
+
+      case FileMention.mention_token_at_cursor(full_text, line, col, include_unclosed: true) do
+        nil ->
+          dismiss_file_mention_completion(state, panel)
+
+        token ->
+          handle_active_mention_token(state, panel, token, typed_char != nil)
+      end
+    end
+  end
+
+  @spec handle_active_mention_token(state(), Panel.t(), FileMention.token_at_cursor(), boolean()) ::
+          state()
+  defp handle_active_mention_token(state, panel, token, lock_if_unambiguous?) do
+    comp = ensure_mention_completion(state, panel.mention_completion, token)
+    index = Map.get(comp, :index)
+
+    if lock_if_unambiguous? and unambiguous_exact_file_match?(index, token.token) do
+      lock_mention_token(state, token, normalize_mention_path(token.token), false, false)
+    else
+      updated =
+        comp
+        |> Map.merge(%{anchor_line: token.anchor_line, anchor_col: token.anchor_col})
+        |> MentionCompletion.update_prefix(token.prefix)
+
+      update_panel(state, fn p -> %{p | mention_completion: updated} end)
+    end
+  end
+
+  @spec ensure_mention_completion(state(), map() | nil, FileMention.token_at_cursor()) :: map()
+  defp ensure_mention_completion(_state, %{index: %MentionRanking.Index{}} = comp, _token),
+    do: comp
+
+  defp ensure_mention_completion(state, _other, token) do
+    {files, signals} = mention_sources(state)
+    MentionCompletion.new(files, signals, token.anchor_line, token.anchor_col)
+  end
+
+  @spec maybe_lock_mention_before_delimiter(state(), 0 | -1) :: state()
+  defp maybe_lock_mention_before_delimiter(state, col_offset) do
+    panel = state.workspace.agent_ui.panel
+
+    if is_pid(panel.prompt_buffer) do
+      {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
+      check_col = col + col_offset
+      lock_mention_before_col(state, panel, line, check_col, col_offset == -1)
+    else
+      state
+    end
+  end
+
+  @spec lock_mention_before_col(state(), Panel.t(), non_neg_integer(), integer(), boolean()) ::
+          state()
+  defp lock_mention_before_col(state, _panel, _line, check_col, _advance?) when check_col <= 0,
+    do: state
+
+  defp lock_mention_before_col(state, panel, line, check_col, advance?) do
+    full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+
+    case FileMention.mention_token_at_cursor(full_text, line, check_col, include_unclosed: true) do
+      nil ->
+        state
+
+      token ->
+        comp = ensure_mention_completion(state, panel.mention_completion, token)
+
+        if exact_file_match?(Map.get(comp, :index), token.token) do
+          lock_mention_token(state, token, normalize_mention_path(token.token), false, advance?)
+        else
+          state
+        end
+    end
+  end
+
+  @spec exact_file_match?(MentionRanking.Index.t() | nil, String.t()) :: boolean()
+  defp exact_file_match?(%MentionRanking.Index{files: files}, path) do
+    normalized = normalize_mention_path(path)
+
+    normalized != "" and not MentionRanking.folder?(normalized) and
+      MapSet.member?(files, normalized)
+  end
+
+  defp exact_file_match?(_index, _path), do: false
+
+  @spec unambiguous_exact_file_match?(MentionRanking.Index.t() | nil, String.t()) :: boolean()
+  defp unambiguous_exact_file_match?(%MentionRanking.Index{files: files} = index, path) do
+    normalized = normalize_mention_path(path)
+
+    exact_file_match?(index, normalized) and
+      not Enum.any?(files, fn file ->
+        file != normalized and String.starts_with?(file, normalized)
+      end)
+  end
+
+  defp unambiguous_exact_file_match?(_index, _path), do: false
+
+  @spec normalize_mention_path(String.t()) :: String.t()
+  defp normalize_mention_path("./" <> rest), do: normalize_mention_path(rest)
+  defp normalize_mention_path(path), do: path
+
+  @spec dismiss_file_mention_completion(state(), Panel.t()) :: state()
+  defp dismiss_file_mention_completion(state, %{mention_completion: %{index: _}}) do
+    update_panel(state, fn p -> %{p | mention_completion: nil} end)
+  end
+
+  defp dismiss_file_mention_completion(state, _panel), do: state
+
+  @spec lock_mention_token(
+          state(),
+          FileMention.token_at_cursor(),
+          String.t(),
+          boolean(),
+          boolean()
+        ) :: state()
+  defp lock_mention_token(state, token, path, add_space?, advance_past_delimiter?) do
+    case UIState.add_draft_file_mention(state.workspace.agent_ui, path) do
+      {:ok, object_id, updated_ui} ->
+        state = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, updated_ui)
+        panel = state.workspace.agent_ui.panel
+        lines = MingaEditor.Agent.PromptBuffer.input_lines(panel)
+        line = token.anchor_line
+        current = Enum.at(lines, line, "")
+
+        before = String.slice(current, 0, token.anchor_col)
+        after_token = String.slice(current, token.end_col, String.length(current))
+
+        spacer =
+          if add_space? and not String.starts_with?(after_token, [" ", "\t"]),
+            do: " ",
+            else: ""
+
+        marker = DraftFileMentions.marker(object_id)
+        inserted = marker <> spacer
+        new_line = before <> inserted <> after_token
+
+        delimiter_advance = delimiter_advance(after_token, advance_past_delimiter?)
+
+        new_byte_col = byte_size(before) + byte_size(inserted) + delimiter_advance
+        new_lines = List.replace_at(lines, line, new_line)
+        new_content = Enum.join(new_lines, "\n")
+
+        state = sync_mention_to_buffer_bytes(state, new_content, line, new_byte_col)
+        update_panel(state, fn p -> %{p | mention_completion: nil} end)
+
+      :exhausted ->
+        update_panel(state, fn p -> %{p | mention_completion: nil} end)
+    end
+  end
+
+  @spec delimiter_advance(String.t(), boolean()) :: 0 | 1
+  defp delimiter_advance(<<ch, _::binary>>, true) when ch in [?\s, ?\t], do: 1
+  defp delimiter_advance(_after_token, _advance_past_delimiter?), do: 0
+
+  # Accepting a file replaces the whole `@...` token (including any suffix after the caret) with a
+  # locked file-mention pill and closes the completion. Accepting a folder replaces the whole token
+  # with `@path/` and keeps completing inside it.
   @spec accept_mention_completion(state()) :: state()
   defp accept_mention_completion(state) do
     comp = state.workspace.agent_ui.panel.mention_completion
@@ -1384,33 +1583,78 @@ defmodule MingaEditor.Commands.AgentSubStates do
         update_panel(state, fn p -> %{p | mention_completion: nil} end)
 
       path ->
-        folder? = MentionRanking.folder?(path)
-        inserted = if folder?, do: path, else: path <> " "
         panel = state.workspace.agent_ui.panel
-        {line, _col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
+        {cursor_line, cursor_col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
         lines = MingaEditor.Agent.PromptBuffer.input_lines(panel)
-        current = Enum.at(lines, line)
-        anchor_col = comp.anchor_col
+        full_text = Enum.join(lines, "\n")
+        token = resolve_accept_token(full_text, cursor_line, cursor_col, comp)
 
-        before = String.slice(current, 0, anchor_col)
-
-        after_prefix =
-          String.slice(
-            current,
-            anchor_col + 1 + String.length(comp.prefix),
-            String.length(current)
-          )
-
-        new_line = before <> "@" <> inserted <> after_prefix
-        new_col = anchor_col + 1 + String.length(inserted)
-        new_lines = List.replace_at(lines, line, new_line)
-        new_content = Enum.join(new_lines, "\n")
-
-        state = sync_mention_to_buffer(state, new_content, line, new_col)
-
-        next = if folder?, do: MentionCompletion.update_prefix(comp, path)
-        update_panel(state, fn p -> %{p | mention_completion: next} end)
+        if MentionRanking.folder?(path) do
+          accept_folder_completion(state, comp, lines, token, path)
+        else
+          lock_mention_token(state, token, path, true, false)
+        end
     end
+  end
+
+  @spec resolve_accept_token(String.t(), non_neg_integer(), non_neg_integer(), map()) ::
+          FileMention.token_at_cursor()
+  defp resolve_accept_token(full_text, cursor_line, cursor_col, comp) do
+    case FileMention.mention_token_at_cursor(full_text, cursor_line, cursor_col,
+           include_unclosed: true
+         ) do
+      nil ->
+        %{
+          anchor_line: comp.anchor_line,
+          anchor_col: comp.anchor_col,
+          end_col: comp.anchor_col + 1 + String.length(comp.prefix),
+          prefix: comp.prefix,
+          token: comp.prefix
+        }
+
+      found ->
+        found
+    end
+  end
+
+  @spec accept_folder_completion(
+          state(),
+          map(),
+          [String.t()],
+          FileMention.token_at_cursor(),
+          String.t()
+        ) :: state()
+  defp accept_folder_completion(state, comp, lines, token, path) do
+    line = token.anchor_line
+    current = Enum.at(lines, line, "")
+    before = String.slice(current, 0, token.anchor_col)
+    after_token = String.slice(current, token.end_col, String.length(current))
+    new_line = before <> "@" <> path <> after_token
+    new_byte_col = byte_size(before) + 1 + byte_size(path)
+    new_lines = List.replace_at(lines, line, new_line)
+    new_content = Enum.join(new_lines, "\n")
+
+    state = sync_mention_to_buffer_bytes(state, new_content, line, new_byte_col)
+
+    next =
+      comp
+      |> Map.merge(%{anchor_line: line, anchor_col: token.anchor_col})
+      |> MentionCompletion.update_prefix(path)
+
+    update_panel(state, fn p -> %{p | mention_completion: next} end)
+  end
+
+  @spec sync_mention_to_buffer_bytes(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
+          state()
+  defp sync_mention_to_buffer_bytes(state, content, line, byte_col) do
+    panel = state.workspace.agent_ui.panel
+
+    if is_pid(panel.prompt_buffer) do
+      Buffer.replace_content(panel.prompt_buffer, content)
+      Buffer.move_to(panel.prompt_buffer, {line, byte_col})
+    end
+
+    state
   end
 
   @spec scroll_to_current_match(state()) :: state()

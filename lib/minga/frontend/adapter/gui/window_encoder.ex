@@ -40,7 +40,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     per inline object:
       start_col:        u16
       end_col:          u16
-      kind:             u8       (1=image, 2=paste)
+      kind:             u8       (1=image, 2=paste, 3=file)
       object_id:        u32
       label_len:        u16
       label:            [label_len] UTF-8
@@ -1259,9 +1259,10 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     |> Writer.finish()
   end
 
-  @spec encode_inline_object_kind(InlineObject.kind()) :: 1 | 2
+  @spec encode_inline_object_kind(InlineObject.kind()) :: 1 | 2 | 3
   defp encode_inline_object_kind(:image), do: 1
   defp encode_inline_object_kind(:paste), do: 2
+  defp encode_inline_object_kind(:file), do: 3
 
   @spec encode_row_type(Row.row_type()) :: non_neg_integer()
   defp encode_row_type(:normal), do: 0

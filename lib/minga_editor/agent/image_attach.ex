@@ -400,7 +400,13 @@ defmodule MingaEditor.Agent.ImageAttach do
               state,
               PromptBuffer.insert_paste(state.workspace.agent_ui, text)
             ),
-          else: insert_pasted(buffer, position, DraftImages.strip(text), state)
+          else:
+            insert_pasted(
+              buffer,
+              position,
+              text |> DraftImages.strip() |> MingaAgent.DraftFileMentions.strip(),
+              state
+            )
 
       :unset ->
         state

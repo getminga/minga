@@ -373,7 +373,7 @@ package struct PresentedEditorGeometry: Sendable {
 
         package func part(at point: CGPoint) -> Part? {
             guard rect.contains(point) else { return nil }
-            return kind == .image && iconRect.contains(point) ? .remove : .body
+            return (kind == .image || kind == .file) && iconRect.contains(point) ? .remove : .body
         }
 
         /// The capsule edge nearer `x`.

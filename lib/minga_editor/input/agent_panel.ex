@@ -219,7 +219,13 @@ defmodule MingaEditor.Input.AgentPanel do
   defp handle_panel_self_insert(state, cp, mods) do
     case Minga.Editing.LineEdit.edit_for_key({cp, mods}) do
       nil ->
-        state |> dispatch_prompt_via_mode_fsm(cp, mods) |> AgentSubStates.refresh_model_argument()
+        typed =
+          if cp in 32..0x10FFFF and cp not in 0xD800..0xDFFF and Bitwise.band(mods, 0x0E) == 0,
+            do: <<cp::utf8>>
+
+        state
+        |> dispatch_prompt_via_mode_fsm(cp, mods)
+        |> AgentSubStates.refresh_composer_completion(typed)
 
       edit ->
         composer_line_edit(state, edit)

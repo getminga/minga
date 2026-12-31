@@ -1267,6 +1267,34 @@ struct AgentPromptPresentationTests {
         #expect(ThemeColors.contrastRatio(fallback.inkRGB, fallback.fillRGB) >= 4.5)
     }
 
+    @Test("locked file mention inline object uses wire kind 3, preserves bracketed paths, hits remove on icon only, and exposes Remove accessibility action")
+    func fileMentionInlineObject() {
+        #expect(GUIInlineObject.Kind.file.rawValue == 3)
+
+        let normal = CoreTextMetalRenderer.inlineObjectCaption("󰈔 lib/minga/buffer/author.ex", stripBrackets: false)
+        #expect(normal.text == "lib/minga/buffer/author.ex")
+
+        let bracketed = CoreTextMetalRenderer.inlineObjectCaption("󰈔 app/pages/[id].tsx", stripBrackets: false)
+        #expect(bracketed.text == "app/pages/[id].tsx")
+
+        let rect = CGRect(x: 20, y: 10, width: 160, height: 18)
+        let iconRect = CGRect(x: 22, y: 10, width: 18, height: 18)
+        let edge = EditorTextTarget(windowID: 65534, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
+        let obj = PresentedEditorGeometry.InlineObject(
+            windowID: 65534, objectID: 0x20001, kind: .file, rect: rect, iconRect: iconRect,
+            start: edge, end: edge, label: "󰈔 lib/minga/buffer/author.ex",
+            accessibilityLabel: "File mention: lib/minga/buffer/author.ex"
+        )
+        #expect(obj.part(at: CGPoint(x: 30, y: 18)) == .remove)
+        #expect(obj.part(at: CGPoint(x: 100, y: 18)) == .body)
+        #expect(obj.part(at: CGPoint(x: 5, y: 18)) == nil)
+
+        let element = EditorInlineObjectAccessibilityElement(objectID: 0x20001, kind: .file) { _ in }
+        #expect(element.accessibilityRole() == .button)
+        let actionNames = element.accessibilityCustomActions()?.map(\.name) ?? []
+        #expect(actionNames == ["Remove"])
+    }
+
     func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {
         state.update(visible: true, status: status, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows, promptCompletion: nil, stopTarget: target)
     }

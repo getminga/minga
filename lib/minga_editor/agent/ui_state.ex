@@ -442,7 +442,7 @@ defmodule MingaEditor.Agent.UIState do
     %{state | panel: Panel.follow_prompt_cursor(%{panel | history_index: -1})}
   end
 
-  @doc "Resets prompt history selection, collapsed-paste metadata and the draft's images, as a send or clear does."
+  @doc "Resets prompt history selection, collapsed-paste metadata, draft images, and locked file mentions, as a send or clear does."
   @spec reset_prompt_metadata(t()) :: t()
   def reset_prompt_metadata(%__MODULE__{panel: panel} = state) do
     %{
@@ -451,9 +451,23 @@ defmodule MingaEditor.Agent.UIState do
           panel
           | history_index: -1,
             pasted_blocks: [],
-            draft_images: MingaAgent.DraftImages.reset(panel.draft_images)
+            draft_images: MingaAgent.DraftImages.reset(panel.draft_images),
+            draft_file_mentions: MingaAgent.DraftFileMentions.reset(panel.draft_file_mentions)
         }
     }
+  end
+
+  @doc "Registers a locked file mention path and returns its fresh wire object id and updated UI state."
+  @spec add_draft_file_mention(t(), String.t()) ::
+          {:ok, MingaAgent.DraftFileMentions.object_id(), t()} | :exhausted
+  def add_draft_file_mention(%__MODULE__{panel: panel} = state, path) when is_binary(path) do
+    case MingaAgent.DraftFileMentions.add(panel.draft_file_mentions, path) do
+      {:ok, object_id, mentions} ->
+        {:ok, object_id, %{state | panel: %{panel | draft_file_mentions: mentions}}}
+
+      :exhausted ->
+        :exhausted
+    end
   end
 
   @doc "Takes fresh object ids for images about to be attached. They are used up even if the attach fails."

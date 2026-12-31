@@ -16,7 +16,91 @@ defmodule MingaEditor.Agent.MentionSignals do
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.UI.Picker.ProjectFileSignals
+
+  @doc """
+  Returns `{root, files}` for the invoking conversation's active file catalog without hitting disk.
+
+  When the conversation belongs to a different project root than `project_server` (or is a scratch
+  conversation with no `project_root`), returns `{conv_root, []}` so another project's files never leak.
+  """
+  @spec catalog(EditorState.t()) :: {String.t() | nil, [String.t()]}
+  def catalog(%EditorState{} = state) do
+    snapshot = safe_snapshot(state.interaction.project_server)
+    conv_root = active_conversation_root(state)
+
+    case {conv_root, snapshot} do
+      {:scratch, _snapshot} ->
+        {nil, []}
+
+      {nil, %Minga.Project.WorkspaceSnapshot{root: %{path: root}, files: files}} ->
+        {root, files}
+
+      {root, %Minga.Project.WorkspaceSnapshot{root: %{path: snap_root}, files: files}}
+      when is_binary(root) ->
+        if same_root?(root, snap_root), do: {snap_root, files}, else: {root, []}
+
+      {root, _no_snapshot} when is_binary(root) ->
+        {root, []}
+
+      _none ->
+        {nil, []}
+    end
+  end
+
+  @doc "Returns the invoking conversation's normalized project file set and root, or `{nil, nil}` when empty."
+  @spec catalog_set(EditorState.t()) :: {String.t() | nil, MapSet.t(String.t())}
+  def catalog_set(%EditorState{} = state) do
+    {root, files} = catalog(state)
+    {root, MapSet.new(files, &normalize_file/1)}
+  end
+
+  @spec safe_snapshot(GenServer.server()) :: Minga.Project.WorkspaceSnapshot.t() | nil
+  defp safe_snapshot(project) do
+    Minga.Project.snapshot(project)
+  catch
+    :exit, _ -> nil
+  end
+
+  @spec active_conversation_root(EditorState.t()) :: String.t() | :scratch | nil
+  defp active_conversation_root(%EditorState{workspace: %{windows: windows}} = state) do
+    conv_id =
+      case Map.get(windows.map, windows.active) do
+        %{content: {:agent_chat, id}} when is_binary(id) ->
+          id
+
+        _other ->
+          state.last_conversation
+      end
+
+    case conv_id && Conversations.fetch(state, conv_id) do
+      {:ok, %Conversation{working_folder: {:scratch, _dir}}} -> :scratch
+      {:ok, %Conversation{working_folder: {:unavailable, _reason}}} -> :scratch
+      {:ok, %Conversation{working_folder: {:project, root}}} when is_binary(root) -> root
+      {:ok, %Conversation{working_folder: {:folder, root}}} when is_binary(root) -> root
+      {:ok, %Conversation{project_root: root}} when is_binary(root) -> root
+      {:ok, %Conversation{}} -> nil
+      _no_conversation -> nil
+    end
+  end
+
+  @spec same_root?(String.t(), String.t()) :: boolean()
+  defp same_root?(a, b) do
+    canon(a) == canon(b)
+  end
+
+  @spec canon(String.t()) :: String.t()
+  defp canon(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      _error -> Path.expand(path)
+    end
+  end
+
+  @spec normalize_file(String.t()) :: String.t()
+  defp normalize_file("./" <> path), do: normalize_file(path)
+  defp normalize_file(path), do: path
 
   @doc "Gathers the signals for a completion in the project rooted at `root`."
   @spec gather(EditorState.t(), String.t()) :: Signals.t()

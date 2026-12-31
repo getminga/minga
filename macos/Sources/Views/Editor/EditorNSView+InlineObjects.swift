@@ -715,11 +715,11 @@ extension EditorNSView {
         return InlineObjectHover(windowID: object.windowID, objectID: object.objectID, kind: object.kind, onRemove: object.part(at: point) == .remove)
     }
 
-    /// Hover is local presentation: it lightens the capsule; for image markers it also turns the icon into ×, shows the pointing hand, and opens a preview popover after a 400 ms rest.
+    /// Hover is local presentation: it lightens the capsule; for image markers it also turns the icon into ×, shows the pointing hand, and opens a preview popover after a 400 ms rest. File mentions also turn the icon into × and show the pointing hand on the remove slot, without opening an image preview.
     func setInlineObjectHover(_ hover: InlineObjectHover?) {
         guard hover != inlineObjectState.hover else { return }
         inlineObjectState.hover = hover
-        let wantsHand = hover?.kind == .image
+        let wantsHand = hover?.kind == .image || (hover?.kind == .file && hover?.onRemove == true)
         if wantsHand != inlineObjectState.handCursorPushed {
             inlineObjectState.handCursorPushed = wantsHand
             if wantsHand { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -902,14 +902,14 @@ extension EditorNSView {
         inlineObjectState.previewFocused = false
     }
 
-    /// A left press on an image capsule, without Shift (Shift extends a selection through it as text). Returns whether it took the press.
-    /// Paste capsules fall through to ordinary text clicks so clicking one places the cursor on its line for Tab expand/collapse or drag selection.
+    /// A left press on an image capsule or on a file mention's remove slot, without Shift (Shift extends a selection through it as text). Returns whether it took the press.
+    /// Paste capsules and file-mention bodies fall through to ordinary text clicks.
     func beginInlineObjectPress(_ event: NSEvent) -> Bool {
         guard !event.modifierFlags.contains(.shift) else { return false }
         let point = convert(event.locationInWindow, from: nil)
         guard let object = dispatcher.visibleEditorPresentation?.geometry?.inlineObjectHit(at: point),
-              object.kind == .image,
-              let part = object.part(at: point) else { return false }
+              let part = object.part(at: point),
+              object.kind == .image || (object.kind == .file && part == .remove) else { return false }
         inlineObjectState.press = EditorInlineObjectState.Press(object: object, part: part, origin: point)
         return true
     }
@@ -936,14 +936,16 @@ extension EditorNSView {
         inlineObjectState.press = nil
         dispatcher.guiState.conversationDropState.showMoveCaret(nil)
         let objectID = press.object.objectID
-        if press.dragging {
+        if press.dragging && press.object.kind == .image {
             let point = convert(event.locationInWindow, from: nil)
             // Released outside the composer, the move is cancelled.
             if let landing = composerLanding(at: point) {
                 encoder.send(.inlineObjectAction(objectID: objectID, intent: .move(landing)))
             }
-        } else {
-            encoder.send(.inlineObjectAction(objectID: objectID, intent: press.part == .remove ? .remove : .open))
+        } else if press.part == .remove {
+            encoder.send(.inlineObjectAction(objectID: objectID, intent: .remove))
+        } else if press.object.kind == .image {
+            encoder.send(.inlineObjectAction(objectID: objectID, intent: .open))
         }
         return true
     }
@@ -1011,7 +1013,7 @@ extension EditorNSView {
 
     // MARK: Accessibility
 
-    /// One accessibility element per capsule the composer pane shows, anchored to its frame. Image markers expose Open and Remove actions; collapsed pastes expose their spoken label without image actions.
+    /// One accessibility element per capsule the composer pane shows, anchored to its frame. Image markers expose Open and Remove actions; file mentions expose Remove; collapsed pastes expose their spoken label without actions.
     func inlineObjectAccessibilityElements(windowID: UInt16, parent: NSAccessibilityElement) -> [NSAccessibilityElement] {
         let objects = dispatcher.visibleEditorPresentation?.geometry?.inlineObjects.filter { $0.windowID == windowID } ?? []
         var cache = inlineObjectState.accessibilityElements
@@ -1189,6 +1191,16 @@ package final class EditorInlineObjectAccessibilityElement: NSAccessibilityEleme
         case .paste:
             setAccessibilityRole(.staticText)
             setAccessibilityEnabled(true)
+        case .file:
+            setAccessibilityRole(.button)
+            setAccessibilityEnabled(true)
+            let perform = perform
+            setAccessibilityCustomActions([
+                NSAccessibilityCustomAction(name: "Remove") {
+                    Task { @MainActor in perform(.remove) }
+                    return true
+                },
+            ])
         }
     }
 

@@ -34,6 +34,18 @@ defmodule MingaAgent.FileMention do
           optional(:stop) => non_neg_integer()
         }
 
+  @typedoc "A mention token around the caret, used for completion and full-token replacement."
+  @type token_at_cursor :: %{
+          required(:anchor_line) => non_neg_integer(),
+          required(:anchor_col) => non_neg_integer(),
+          required(:end_col) => non_neg_integer(),
+          required(:prefix) => String.t(),
+          required(:token) => String.t()
+        }
+
+  @typedoc "A byte range `[start_byte, end_byte)` inside inline or fenced code."
+  @type code_range :: {non_neg_integer(), non_neg_integer()}
+
   alias Minga.Project.Root
   alias MingaAgent.ModelSelection
   alias MingaAgent.Tools.DirectoryListing
@@ -70,9 +82,23 @@ defmodule MingaAgent.FileMention do
 
   """
   @spec extract_mentions(String.t()) :: [mention()]
-  def extract_mentions(text) do
+  def extract_mentions(text), do: extract_mentions(text, include_unclosed: false)
+
+  @doc """
+  Extracts `@path` mentions from prompt text, skipping inline backtick spans and fenced code blocks.
+
+  Pass `include_unclosed: true` for live composer editing and preview so an unclosed opening backtick
+  on the current line suppresses popups and missing-file underlines before the closing backtick is typed.
+  """
+  @spec extract_mentions(String.t(), keyword()) :: [mention()]
+  def extract_mentions(text, opts) when is_binary(text) and is_list(opts) do
+    ranges = code_ranges(text, opts)
+
     # Match @ at start of string or after whitespace, followed by non-whitespace
     Regex.scan(~r/(?:^|(?<=\s))@(\S+)/, text, return: :index)
+    |> Enum.reject(fn [{_match_start, _match_len}, {path_start, _path_len}] ->
+      in_ranges?(ranges, path_start - 1)
+    end)
     |> Enum.map(fn [{_match_start, _match_len}, {path_start, path_len}] ->
       mention_start = path_start - 1
       mention_stop = path_start + path_len
@@ -89,6 +115,399 @@ defmodule MingaAgent.FileMention do
         end_col: end_col
       }
     end)
+  end
+
+  @doc """
+  Returns true when `{line, col}` (0-indexed line and grapheme column) falls inside an inline
+  backtick code span or fenced code block.
+  """
+  @spec in_code?(String.t(), non_neg_integer(), non_neg_integer(), keyword()) :: boolean()
+  def in_code?(text, line, col, opts \\ [])
+      when is_binary(text) and is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
+    ranges = code_ranges(text, opts)
+
+    case line_and_col_byte_offset(text, line, col) do
+      {:ok, byte_offset} -> in_ranges?(ranges, byte_offset)
+      :error -> false
+    end
+  end
+
+  @doc """
+  Returns true when a newly typed `@` at `{line, col}` (the position immediately before `@`)
+  should open file-mention completion: at start of line or after whitespace, and outside code.
+  """
+  @spec should_trigger_at?(String.t(), non_neg_integer(), non_neg_integer()) :: boolean()
+  def should_trigger_at?(text, line, col)
+      when is_binary(text) and is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
+    current_line = text |> String.split("\n") |> Enum.at(line, "")
+    boundary? = col == 0 or String.at(current_line, col - 1) in [" ", "\t", nil]
+    boundary? and not in_code?(text, line, col, include_unclosed: true)
+  end
+
+  @doc """
+  Returns the unescaped, non-code `@...` mention token containing `{line, col}` (grapheme column),
+  or `nil` if the caret is not inside or immediately after a mention token.
+
+  Includes bare `@` (`prefix: ""`, `token: ""`).
+  """
+  @spec mention_token_at_cursor(String.t(), non_neg_integer(), non_neg_integer(), keyword()) ::
+          token_at_cursor() | nil
+  def mention_token_at_cursor(text, line, col, opts \\ [include_unclosed: true])
+      when is_binary(text) and is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
+    case line_slice(text, line) do
+      {:ok, line_start_byte, line_text} ->
+        ranges = code_ranges(text, opts)
+
+        Regex.scan(~r/(?:^|(?<=\s))@(\S*)/, line_text, return: :index)
+        |> Enum.find_value(
+          &match_token_at_cursor(&1, line, col, line_start_byte, line_text, ranges)
+        )
+
+      :error ->
+        nil
+    end
+  end
+
+  @spec match_token_at_cursor(
+          [{non_neg_integer(), non_neg_integer()}],
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          String.t(),
+          [code_range()]
+        ) :: token_at_cursor() | nil
+  defp match_token_at_cursor(
+         [{_m_start, _m_len}, {path_start, path_len}],
+         line,
+         col,
+         line_start_byte,
+         line_text,
+         ranges
+       ) do
+    at_byte = path_start - 1
+    token_end_byte = path_start + path_len
+    anchor_col = byte_offset_to_col(line_text, at_byte)
+    end_col = byte_offset_to_col(line_text, token_end_byte)
+
+    if col > anchor_col and col <= end_col and not in_ranges?(ranges, line_start_byte + at_byte) do
+      token = binary_part(line_text, path_start, path_len)
+      prefix_len = max(col - anchor_col - 1, 0)
+      prefix = String.slice(token, 0, prefix_len)
+
+      %{
+        anchor_line: line,
+        anchor_col: anchor_col,
+        end_col: end_col,
+        prefix: prefix,
+        token: token
+      }
+    end
+  end
+
+  @doc """
+  Returns sorted, non-overlapping `[start_byte, end_byte)` byte ranges covering fenced code blocks
+  and inline backtick spans in `text`.
+  """
+  @spec code_ranges(String.t(), keyword()) :: [code_range()]
+  def code_ranges(text, opts \\ []) when is_binary(text) and is_list(opts) do
+    include_unclosed? = Keyword.get(opts, :include_unclosed, false)
+    scan_code_ranges(text, 0, byte_size(text), nil, include_unclosed?, [])
+  end
+
+  @spec scan_code_ranges(
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          {byte(), pos_integer(), non_neg_integer()} | nil,
+          boolean(),
+          [code_range()]
+        ) :: [code_range()]
+  defp scan_code_ranges(_text, pos, size, nil, _include_unclosed?, acc) when pos >= size,
+    do: Enum.reverse(acc)
+
+  defp scan_code_ranges(_text, _pos, size, {_ch, _len, fence_start}, _include_unclosed?, acc)
+       when size == 0,
+       do: Enum.reverse([{fence_start, 1} | acc])
+
+  defp scan_code_ranges(text, pos, size, {ch, len, fence_start}, include_unclosed?, acc) do
+    if pos >= size do
+      Enum.reverse([{fence_start, size + 1} | acc])
+    else
+      {line_end, next_pos} = next_line_bounds(text, pos, size)
+      line = binary_part(text, pos, line_end - pos)
+
+      if closing_fence?(line, ch, len) do
+        scan_code_ranges(
+          text,
+          next_pos,
+          size,
+          nil,
+          include_unclosed?,
+          [{fence_start, next_pos} | acc]
+        )
+      else
+        scan_code_ranges(text, next_pos, size, {ch, len, fence_start}, include_unclosed?, acc)
+      end
+    end
+  end
+
+  defp scan_code_ranges(text, pos, size, nil, include_unclosed?, acc) do
+    {line_end, next_pos} = next_line_bounds(text, pos, size)
+    line = binary_part(text, pos, line_end - pos)
+
+    case opening_fence(line) do
+      {ch, len} ->
+        scan_code_ranges(text, next_pos, size, {ch, len, pos}, include_unclosed?, acc)
+
+      nil ->
+        scan_inline_line(text, pos, line_end, next_pos, size, include_unclosed?, acc)
+    end
+  end
+
+  @spec scan_inline_line(
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean(),
+          [code_range()]
+        ) :: [code_range()]
+  defp scan_inline_line(text, pos, line_end, next_pos, size, include_unclosed?, acc) do
+    {line_ranges, resume_pos} =
+      scan_inline_from(text, pos, line_end, size, include_unclosed?, acc)
+
+    if resume_pos > next_pos do
+      resume_after_multiline_span(text, resume_pos, size, include_unclosed?, line_ranges)
+    else
+      scan_code_ranges(text, next_pos, size, nil, include_unclosed?, line_ranges)
+    end
+  end
+
+  @spec resume_after_multiline_span(
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean(),
+          [code_range()]
+        ) :: [code_range()]
+  defp resume_after_multiline_span(text, resume_pos, size, include_unclosed?, line_ranges) do
+    # A closed multi-line inline backtick span consumed past this line; continue from the next line boundary.
+    {_, after_span_next} = next_line_bounds(text, resume_pos - 1, size)
+    {_end, line_resume} = next_line_bounds(text, resume_pos, size)
+
+    cond do
+      resume_pos >= size ->
+        Enum.reverse(line_ranges)
+
+      binary_part(text, resume_pos - 1, 1) == "\n" ->
+        scan_code_ranges(text, resume_pos, size, nil, include_unclosed?, line_ranges)
+
+      true ->
+        {rest_ranges, final_pos} =
+          scan_inline_from(text, resume_pos, line_resume, size, include_unclosed?, line_ranges)
+
+        next_line_start = max(after_span_next, final_pos)
+        scan_code_ranges(text, next_line_start, size, nil, include_unclosed?, rest_ranges)
+    end
+  end
+
+  @spec scan_inline_from(
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean(),
+          [code_range()]
+        ) :: {[code_range()], non_neg_integer()}
+  defp scan_inline_from(_text, pos, line_end, _size, _include_unclosed?, acc)
+       when pos >= line_end,
+       do: {acc, pos}
+
+  defp scan_inline_from(text, pos, line_end, size, include_unclosed?, acc) do
+    byte = :binary.at(text, pos)
+
+    cond do
+      byte == ?\\ and pos + 1 < line_end ->
+        # Backslash escapes the next ASCII character (outside code spans).
+        scan_inline_from(text, pos + 2, line_end, size, include_unclosed?, acc)
+
+      byte == ?` ->
+        scan_backtick_run(text, pos, line_end, size, include_unclosed?, acc)
+
+      true ->
+        scan_inline_from(text, pos + 1, line_end, size, include_unclosed?, acc)
+    end
+  end
+
+  @spec scan_backtick_run(
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean(),
+          [code_range()]
+        ) :: {[code_range()], non_neg_integer()}
+  defp scan_backtick_run(text, pos, line_end, size, include_unclosed?, acc) do
+    tick_len = count_run(text, pos, size, ?`)
+    after_open = pos + tick_len
+
+    case find_closing_ticks(text, after_open, size, tick_len) do
+      {:ok, close_end} ->
+        new_acc = [{pos, close_end} | acc]
+
+        if close_end <= line_end do
+          scan_inline_from(text, close_end, line_end, size, include_unclosed?, new_acc)
+        else
+          {new_acc, close_end}
+        end
+
+      :error ->
+        if include_unclosed? do
+          {[{pos, line_end + 1} | acc], line_end}
+        else
+          scan_inline_from(text, min(after_open, line_end), line_end, size, false, acc)
+        end
+    end
+  end
+
+  @spec opening_fence(binary()) :: {byte(), pos_integer()} | nil
+  defp opening_fence(line) do
+    trimmed = strip_up_to_three_spaces(line)
+
+    case trimmed do
+      <<ch, _::binary>> when ch in [?`, ?~] ->
+        len = count_run(trimmed, 0, byte_size(trimmed), ch)
+        info = binary_part(trimmed, len, byte_size(trimmed) - len)
+
+        if len >= 3 and (ch == ?~ or :binary.match(info, "`") == :nomatch) do
+          {ch, len}
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  @spec closing_fence?(binary(), byte(), pos_integer()) :: boolean()
+  defp closing_fence?(line, ch, min_len) do
+    trimmed = strip_up_to_three_spaces(line)
+
+    if byte_size(trimmed) >= min_len and :binary.at(trimmed, 0) == ch do
+      len = count_run(trimmed, 0, byte_size(trimmed), ch)
+      rest = binary_part(trimmed, len, byte_size(trimmed) - len)
+      len >= min_len and only_spaces_or_tabs?(rest)
+    else
+      false
+    end
+  end
+
+  @spec strip_up_to_three_spaces(binary()) :: binary()
+  defp strip_up_to_three_spaces(<<"   ", rest::binary>>), do: rest
+  defp strip_up_to_three_spaces(<<"  ", rest::binary>>), do: rest
+  defp strip_up_to_three_spaces(<<" ", rest::binary>>), do: rest
+  defp strip_up_to_three_spaces(line), do: line
+
+  @spec only_spaces_or_tabs?(binary()) :: boolean()
+  defp only_spaces_or_tabs?(<<>>), do: true
+  defp only_spaces_or_tabs?(<<?\s, rest::binary>>), do: only_spaces_or_tabs?(rest)
+  defp only_spaces_or_tabs?(<<?\t, rest::binary>>), do: only_spaces_or_tabs?(rest)
+  defp only_spaces_or_tabs?(_other), do: false
+
+  @spec count_run(binary(), non_neg_integer(), non_neg_integer(), byte()) :: non_neg_integer()
+  defp count_run(text, pos, size, ch) do
+    do_count_run(text, pos, size, ch, 0)
+  end
+
+  @spec do_count_run(binary(), non_neg_integer(), non_neg_integer(), byte(), non_neg_integer()) ::
+          non_neg_integer()
+  defp do_count_run(_text, pos, size, _ch, count) when pos >= size, do: count
+
+  defp do_count_run(text, pos, size, ch, count) do
+    if :binary.at(text, pos) == ch do
+      do_count_run(text, pos + 1, size, ch, count + 1)
+    else
+      count
+    end
+  end
+
+  @spec find_closing_ticks(binary(), non_neg_integer(), non_neg_integer(), pos_integer()) ::
+          {:ok, non_neg_integer()} | :error
+  defp find_closing_ticks(_text, pos, size, _len) when pos >= size, do: :error
+
+  defp find_closing_ticks(text, pos, size, len) do
+    case :binary.match(text, "`", scope: {pos, size - pos}) do
+      :nomatch ->
+        :error
+
+      {tick_pos, 1} ->
+        run_len = count_run(text, tick_pos, size, ?`)
+
+        if run_len == len do
+          {:ok, tick_pos + run_len}
+        else
+          find_closing_ticks(text, tick_pos + run_len, size, len)
+        end
+    end
+  end
+
+  @spec next_line_bounds(binary(), non_neg_integer(), non_neg_integer()) ::
+          {non_neg_integer(), non_neg_integer()}
+  defp next_line_bounds(_text, pos, size) when pos >= size, do: {size, size}
+
+  defp next_line_bounds(text, pos, size) do
+    case :binary.match(text, "\n", scope: {pos, size - pos}) do
+      {nl_pos, 1} -> {nl_pos, nl_pos + 1}
+      :nomatch -> {size, size}
+    end
+  end
+
+  @spec in_ranges?([code_range()], non_neg_integer()) :: boolean()
+  defp in_ranges?(ranges, byte_offset) do
+    Enum.any?(ranges, fn {start_byte, end_byte} ->
+      byte_offset >= start_byte and byte_offset < end_byte
+    end)
+  end
+
+  @spec line_slice(String.t(), non_neg_integer()) ::
+          {:ok, non_neg_integer(), String.t()} | :error
+  defp line_slice(text, target_line) do
+    do_line_slice(text, 0, byte_size(text), 0, target_line)
+  end
+
+  @spec do_line_slice(
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: {:ok, non_neg_integer(), String.t()} | :error
+  defp do_line_slice(text, pos, size, current_line, target_line)
+       when current_line == target_line do
+    {line_end, _next} = next_line_bounds(text, pos, size)
+    {:ok, pos, binary_part(text, pos, line_end - pos)}
+  end
+
+  defp do_line_slice(_text, pos, size, _current_line, _target_line) when pos >= size,
+    do: :error
+
+  defp do_line_slice(text, pos, size, current_line, target_line) do
+    {_line_end, next_pos} = next_line_bounds(text, pos, size)
+
+    if next_pos > pos and next_pos <= size do
+      do_line_slice(text, next_pos, size, current_line + 1, target_line)
+    else
+      :error
+    end
+  end
+
+  @spec line_and_col_byte_offset(String.t(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | :error
+  defp line_and_col_byte_offset(text, line, col) do
+    with {:ok, line_start, line_text} <- line_slice(text, line) do
+      prefix = String.slice(line_text, 0, col)
+      {:ok, line_start + byte_size(prefix)}
+    end
   end
 
   @doc "Returns the grapheme-column start for a mention, supporting legacy and explicit keys."
