@@ -86,6 +86,8 @@ defmodule MingaEditor.Agent.MentionSignals do
   end
 
   @spec same_root?(String.t(), String.t()) :: boolean()
+  defp same_root?(same, same), do: true
+
   defp same_root?(a, b) do
     canon(a) == canon(b)
   end

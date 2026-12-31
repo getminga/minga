@@ -84,7 +84,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     home_git_status_available?: false,
     conversation_title: nil,
     conversation_working_folder: nil,
-    conversation_file_catalog: nil,
     disconnected_chat: nil,
     active_remote_driver: nil,
     minga_tasks: %{},
@@ -191,7 +190,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
           conversation_working_folder: Minga.RenderModel.UI.AgentChat.working_folder() | nil,
-          conversation_file_catalog: {String.t() | nil, MapSet.t(String.t())} | nil,
           disconnected_chat: MingaEditor.State.Conversation.RemoteSession.t() | nil,
           active_remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           minga_tasks: %{String.t() => String.t()},
@@ -386,7 +384,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       home_git_status_available?: home.git_status_available?,
       conversation_title: conversation_title(state),
       conversation_working_folder: conversation_working_folder(state),
-      conversation_file_catalog: conversation_file_catalog(state),
       disconnected_chat: disconnected_chat(state),
       active_remote_driver: active_remote_driver(state),
       minga_tasks: minga_tasks(state),
@@ -677,31 +674,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       _none -> nil
     end
   end
-
-  # Only read the conversation's file catalog when an agent chat is displayed and its draft mentions `@`.
-  @spec conversation_file_catalog(EditorState.t()) ::
-          {String.t() | nil, MapSet.t(String.t())} | nil
-  defp conversation_file_catalog(
-         %EditorState{workspace: %{windows: windows, agent_ui: ui}} = state
-       ) do
-    if displayed_agent_chat_id(windows) != nil and composer_has_at_sign?(ui) do
-      MingaEditor.Agent.MentionSignals.catalog_set(state)
-    end
-  end
-
-  @spec composer_has_at_sign?(MingaEditor.Agent.UIState.t()) :: boolean()
-  defp composer_has_at_sign?(%{panel: %{mention_completion: comp}}) when comp != nil, do: true
-
-  defp composer_has_at_sign?(%{panel: %{prompt_buffer: buf}}) when is_pid(buf) do
-    buf
-    |> Minga.Buffer.content()
-    |> :binary.match("@")
-    |> Kernel.!=(:nomatch)
-  catch
-    :exit, _ -> false
-  end
-
-  defp composer_has_at_sign?(_ui), do: false
 
   @spec displayed_agent_chat_id(MingaEditor.State.Windows.t()) :: String.t() | nil
   defp displayed_agent_chat_id(windows) do

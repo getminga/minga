@@ -477,7 +477,7 @@ defmodule MingaEditor.RenderPipeline.Content do
     owner = PromptInput.rendered_owner(id, ctx.ui_state)
 
     {catalog_root, catalog_files} =
-      case state.intent.frame.conversation_file_catalog do
+      case state.intent.workspace.conversation_file_catalog do
         {root, files} -> {root, files}
         nil -> {nil, MapSet.new()}
       end

@@ -823,7 +823,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       []
     else
       files =
-        case ctx.intent.frame.conversation_file_catalog do
+        case ctx.intent.workspace.conversation_file_catalog do
           {_root, catalog} -> catalog
           nil -> MapSet.new()
         end
