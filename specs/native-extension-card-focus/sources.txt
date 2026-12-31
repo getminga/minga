@@ -1,0 +1,18 @@
+# The native focus producers, ordered frontend transport, and Editor admission.
+macos/Sources/Views/Editor/EditorFocusPolicy.swift
+macos/Sources/Views/Overlays/PopoverCardView.swift
+macos/Sources/Protocol/ProtocolWriter.swift
+rust/minga-gtk/src/surface/popover_card.rs
+rust/minga-gtk/src/app.rs
+rust/minga-gtk/src/shell/intents.rs
+lib/minga_editor.ex
+lib/minga_editor/frontend/protocol.ex
+lib/minga_editor/frontend/manager.ex
+lib/minga_editor/frontend/manager/output_handler.ex
+lib/minga_editor/frontend/manager/output_pressure.ex
+lib/minga_editor/handlers/gui_action_handler.ex
+lib/minga_editor/input/ordered.ex
+lib/minga_editor/extension/panel_offers.ex
+lib/minga/extension/publication.ex
+docs/protocol_schema.toml
+docs/GUI_PROTOCOL.md
