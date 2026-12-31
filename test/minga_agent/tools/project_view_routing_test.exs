@@ -277,6 +277,65 @@ defmodule MingaAgent.Tools.ProjectViewRoutingTest do
     assert {:error, :launch_folder_changed} = call_tool(tools, "read_file", %{"path" => path})
   end
 
+  test "grep tool schema documents file paths and enforces scope and ignore rules", %{
+    root: root
+  } do
+    grep_spec = Enum.find(Tools.all(), &(&1.name == "grep"))
+    find_spec = Enum.find(Tools.all(), &(&1.name == "find"))
+
+    assert grep_spec.parameter_schema["properties"]["path"]["description"] =~
+             "Directory or file"
+
+    refute find_spec.parameter_schema["properties"]["path"]["description"] =~ "file"
+
+    File.mkdir_p!(Path.join(root, "lib"))
+    {_out, 0} = System.cmd("git", ["init"], cd: root, stderr_to_stdout: true)
+    File.write!(Path.join(root, ".gitignore"), "ignored.log\n")
+    File.write!(Path.join(root, "lib/target.ex"), "def completions, do: :ok\n")
+    File.write!(Path.join(root, "lib/other.ex"), "def completions, do: :other\n")
+    File.write!(Path.join(root, "ignored.log"), "def completions, do: :ignored\n")
+    File.write!(Path.join(root, ".env.local"), "def completions, do: :secret\n")
+
+    {:ok, view} = ProjectView.direct(root)
+    tools = build_tools(project_root: root, project_view: view)
+
+    assert {:ok, hit} =
+             call_tool(tools, "grep", %{
+               "pattern" => "def completions",
+               "path" => "lib/target.ex"
+             })
+
+    assert hit == "target.ex:1:def completions, do: :ok"
+
+    assert {:ok, "No matches found."} =
+             call_tool(tools, "grep", %{
+               "pattern" => "def completions",
+               "path" => "ignored.log"
+             })
+
+    assert {:ok, "No matches found."} =
+             call_tool(tools, "grep", %{
+               "pattern" => "def completions",
+               "path" => ".env.local"
+             })
+
+    assert {:error, missing_message} =
+             call_tool(tools, "grep", %{
+               "pattern" => "def completions",
+               "path" => "lib/missing.ex"
+             })
+
+    assert missing_message =~ "Path does not exist:"
+    assert missing_message =~ "lib/missing.ex"
+
+    assert_raise ArgumentError, ~r/escapes project root/, fn ->
+      call_tool(tools, "grep", %{
+        "pattern" => "def completions",
+        "path" => "../outside.ex"
+      })
+    end
+  end
+
   defp git!(root, args) do
     assert {_, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true)
     :ok

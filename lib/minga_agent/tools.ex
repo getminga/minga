@@ -889,7 +889,7 @@ defmodule MingaAgent.Tools do
           "path" => %{
             "type" => "string",
             "description" =>
-              "Directory to search, relative to the working root or in a registered worktree. Defaults to the working root."
+              "Directory or file to search, relative to the working root or in a registered worktree. Defaults to the working root."
           },
           "glob" => %{
             "type" => "string",
@@ -927,6 +927,7 @@ defmodule MingaAgent.Tools do
 
               process_backend.grep(args["pattern"], search.exec_path, public_args,
                 filter_root: search.filter_root,
+                sandbox_root: context.project_root,
                 artifact_store: context.artifact_store,
                 capture_key: context.capture_key,
                 sandbox_resolver_opts: sandbox_resolver_opts(context)

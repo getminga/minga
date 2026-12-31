@@ -16,6 +16,7 @@ defmodule MingaAgent.Tools.Grep do
 
   @type exec_opts :: [
           filter_root: String.t(),
+          sandbox_root: String.t(),
           max_output_bytes: pos_integer(),
           timeout_ms: pos_integer(),
           artifact_store: GenServer.server(),
@@ -35,7 +36,8 @@ defmodule MingaAgent.Tools.Grep do
       path,
       public_opts(opts),
       exec_opts,
-      &execute_plain/4
+      &execute_plain/4,
+      :file_or_directory
     )
   end
 
@@ -48,7 +50,8 @@ defmodule MingaAgent.Tools.Grep do
       path,
       public_opts(opts),
       exec_opts,
-      &collect/4
+      &collect/4,
+      :file_or_directory
     )
   end
 
@@ -81,21 +84,31 @@ defmodule MingaAgent.Tools.Grep do
     filter_root = Keyword.get(exec_opts, :filter_root, path)
     max_bytes = Keyword.fetch!(exec_opts, :max_output_bytes)
     timeout_ms = Keyword.get(exec_opts, :timeout_ms, OutputLimit.default_timeout_ms())
-    {cmd, args} = build_command(pattern, glob, case_sensitive, context_lines)
+    {search_dir, search_target, filter_dir} = search_target(path, filter_root)
+    {cmd, args} = build_command(pattern, search_target, glob, case_sensitive, context_lines)
 
     with {:ok, sandbox} <- SearchRoot.sandbox_policy(path, exec_opts) do
       run_collect(
         cmd,
         args,
-        path,
+        search_dir,
         {sandbox, SandboxResolver.command_options(exec_opts)},
-        filter_root,
+        filter_dir,
         max_bytes,
         timeout_ms
       )
     end
   rescue
     error in ErlangError -> {:error, "Search command not found: #{Exception.message(error)}"}
+  end
+
+  @spec search_target(String.t(), String.t()) :: {String.t(), String.t(), String.t()}
+  defp search_target(path, filter_root) do
+    if File.regular?(path) do
+      {Path.dirname(path), Path.basename(path), Path.dirname(filter_root)}
+    else
+      {path, ".", filter_root}
+    end
   end
 
   @spec run_collect(
@@ -148,44 +161,55 @@ defmodule MingaAgent.Tools.Grep do
 
   defp failure(message, _sandbox, _resolver_opts, _status), do: message
 
-  @spec build_command(String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
+  @spec build_command(String.t(), String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
           {String.t(), [String.t()]}
-  defp build_command(pattern, glob, case_sensitive, context_lines) do
+  defp build_command(pattern, target, glob, case_sensitive, context_lines) do
     case System.find_executable("rg") do
-      nil -> build_grep_command(pattern, glob, case_sensitive, context_lines)
-      rg -> build_rg_command(rg, pattern, glob, case_sensitive, context_lines)
+      nil -> build_grep_command(pattern, target, glob, case_sensitive, context_lines)
+      rg -> build_rg_command(rg, pattern, target, glob, case_sensitive, context_lines)
     end
   end
 
-  @spec build_rg_command(String.t(), String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
-          {String.t(), [String.t()]}
-  defp build_rg_command(rg, pattern, glob, case_sensitive, context_lines) do
+  @spec build_rg_command(
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t() | nil,
+          boolean(),
+          non_neg_integer()
+        ) :: {String.t(), [String.t()]}
+  defp build_rg_command(rg, pattern, target, glob, case_sensitive, context_lines) do
     args =
       Enum.concat([
-        ["--no-heading", "--line-number", "--color", "never"],
+        ["--no-heading", "--line-number", "--with-filename", "--color", "never"],
         if(case_sensitive, do: [], else: ["--ignore-case"]),
         if(context_lines > 0, do: ["--context", Integer.to_string(context_lines)], else: []),
         if(glob, do: ["--glob", glob], else: []),
         rg_ignore_args(),
-        ["--", pattern, "."]
+        ["--", pattern, target]
       ])
 
     {rg, args}
   end
 
-  @spec build_grep_command(String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
-          {String.t(), [String.t()]}
-  defp build_grep_command(pattern, glob, case_sensitive, context_lines) do
+  @spec build_grep_command(
+          String.t(),
+          String.t(),
+          String.t() | nil,
+          boolean(),
+          non_neg_integer()
+        ) :: {String.t(), [String.t()]}
+  defp build_grep_command(pattern, target, glob, case_sensitive, context_lines) do
     grep = System.find_executable("grep") || "grep"
 
     args =
       Enum.concat([
-        ["-rn", "-I"],
+        ["-rn", "-I", "-H"],
         if(case_sensitive, do: [], else: ["-i"]),
         if(context_lines > 0, do: ["-C", Integer.to_string(context_lines)], else: []),
         if(glob, do: ["--include", glob], else: []),
         grep_ignore_args(),
-        ["--", pattern, "."]
+        ["--", pattern, target]
       ])
 
     {grep, args}

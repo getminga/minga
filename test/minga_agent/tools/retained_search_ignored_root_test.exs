@@ -108,6 +108,58 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
     assert output.revision.sha256 == output.reference.sha256
   end
 
+  test "captured grep on an explicit file retains only that file's matches", %{tmp_dir: dir} do
+    store = start_store(dir)
+    project = Path.join(dir, "project")
+    File.mkdir_p!(project)
+    assert {_output, 0} = System.cmd("git", ["init", "-q", project])
+    File.write!(Path.join(project, ".gitignore"), "ignored.txt\n")
+
+    target = Path.join(project, "target.txt")
+    adjacent = Path.join(project, "adjacent.txt")
+    ignored = Path.join(project, "ignored.txt")
+    File.write!(target, "alpha\nneedle\n")
+    File.write!(adjacent, "needle\n")
+    File.write!(ignored, "needle\n")
+
+    assert {:ok, %Output{} = hit} =
+             Grep.capture("needle", target, %{},
+               artifact_store: store,
+               capture_key: {:delivery, "file-hit", "grep"},
+               filter_root: target,
+               sandbox_root: project
+             )
+
+    assert hit.capture == :complete
+    assert hit.reference.items == 1
+    assert {:ok, %{bytes: bytes}} = ArtifactStore.fetch(store, hit.reference, hit.selection)
+    assert bytes == "target.txt:2:needle\n"
+
+    assert {:ok, %Output{} = miss} =
+             Grep.capture("absent", target, %{},
+               artifact_store: store,
+               capture_key: {:delivery, "file-miss", "grep"},
+               filter_root: target,
+               sandbox_root: project
+             )
+
+    assert miss.capture == :complete
+    assert miss.reference.items == 0
+    assert miss.view == "No matches found."
+
+    assert {:ok, %Output{} = skipped} =
+             Grep.capture("needle", ignored, %{},
+               artifact_store: store,
+               capture_key: {:delivery, "file-ignored", "grep"},
+               filter_root: ignored,
+               sandbox_root: project
+             )
+
+    assert skipped.capture == :complete
+    assert skipped.reference.items == 0
+    assert skipped.view == "No matches found."
+  end
+
   defp start_store(dir) do
     suffix = System.unique_integer([:positive])
 
