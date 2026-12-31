@@ -13,6 +13,7 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
 
   @phrases Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
   @picker_id "MingaEditor.Extension.Picker.open/3"
+  @sidebar_registration "MingaEditor.Extension.Sidebar.register/2"
 
   test "native query edits preserve every Help rank and clearing restores browsing" do
     assert {:ok, ref} = Reference.load()
@@ -63,9 +64,81 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
     assert {:matches, [%{"id" => @picker_id}]} = Search.query(ref, query, 1)
   end
 
+  test "Describe function and Apropos open a unique callable and offer each distinct arity" do
+    ctx = start_editor("unchanged")
+
+    for keys <- ["<SPC>hf", "<SPC>ha"] do
+      send_keys_sync(ctx, keys)
+      edit_query(ctx, "MingaEditor.Extension.Sidebar.register")
+      assert reference_ids(picker(ctx)) == [@sidebar_registration]
+      send_keys_sync(ctx, "<CR>")
+      assert active_content(ctx) =~ "# #{@sidebar_registration}\n"
+      assert active_content(ctx) =~ "Only `placement: :left` is supported."
+
+      send_keys_sync(ctx, keys)
+      edit_query(ctx, "Minga.Config.bind")
+      assert reference_ids(picker(ctx)) == ["Minga.Config.bind/4", "Minga.Config.bind/5"]
+      activate_reference(ctx, "Minga.Config.bind/5")
+      assert active_content(ctx) =~ "# Minga.Config.bind/5\n"
+
+      send_keys_sync(ctx, keys)
+      edit_query(ctx, "Minga.Config.register_declared_command")
+      assert reference_ids(picker(ctx)) == []
+
+      edit_query(ctx, "Minga.API.content")
+      assert reference_ids(picker(ctx)) == ["Minga.API.content/1"]
+
+      edit_query(ctx, "Minga.API.content/0")
+      assert reference_ids(picker(ctx)) == ["Minga.API.content/1"]
+      send_keys_sync(ctx, "<CR>")
+      assert active_content(ctx) =~ "# Minga.API.content/1\n"
+    end
+
+    send_keys_sync(ctx, "<SPC>hf")
+    edit_query(ctx, "Enum.map")
+
+    assert Enum.any?(
+             Picker.all_matches(picker(ctx)),
+             &match?(%Item{id: {:function, Enum, :map, 2}, group: "General symbols"}, &1)
+           )
+
+    assert buffer_content(ctx) == "unchanged"
+  end
+
+  test "Apropos opens the supported placement contract rather than a live sidebar command" do
+    ctx = start_editor("source")
+
+    for query <- ["sidebar", "right sidebar", "register an extension sidebar"] do
+      send_keys_sync(ctx, "<SPC>ha")
+      edit_query(ctx, query)
+
+      assert [%Item{id: {:reference, @sidebar_registration}} | _] =
+               Picker.all_matches(picker(ctx))
+
+      if query == "sidebar" do
+        assert Enum.any?(
+                 Picker.all_matches(picker(ctx)),
+                 &match?(%Item{id: {:command, "command:sidebar_picker"}, group: "Commands"}, &1)
+               )
+      end
+
+      send_keys_sync(ctx, "<CR>")
+      assert active_content(ctx) =~ "# #{@sidebar_registration}\n"
+      assert active_content(ctx) =~ "Only `placement: :left` is supported."
+    end
+  end
+
   test "pasting a sidebar Help link into Describe Function or Apropos opens its guide at the heading" do
     ctx = start_editor("unchanged")
-    open_help(ctx, "MingaEditor.Extension.Sidebar.register/2")
+    open_help(ctx, "MingaEditor.Extension.Sidebar")
+
+    assert [_, operation] =
+             Regex.run(
+               ~r/\[`MingaEditor\.Extension\.Sidebar\.register\/2`\]\((help:[^)]+)\)/,
+               active_content(ctx)
+             )
+
+    open_help(ctx, operation)
     help = active_window_buffer(ctx)
 
     assert Minga.Buffer.buffer_name(help) == "*Help*"
@@ -117,6 +190,22 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
     open_help(ctx, type_link)
     assert active_content(ctx) =~ "# t:MingaEditor.Extension.Sidebar.register_attrs/0"
     assert active_content(ctx) =~ "@type register_attrs()"
+  end
+
+  defp activate_reference(ctx, canonical) do
+    %{activation_offer: offer} = modal_picker!(ctx).picker_ui
+
+    assert {row_id, _index, %Item{}} =
+             Enum.find(offer.items, fn {_row_id, _index, item} ->
+               item.id == {:reference, canonical}
+             end)
+
+    send_gui_action_sync(ctx, %Target{
+      surface: :picker,
+      intent: :activate_item,
+      generation: offer.generation,
+      item_id: <<row_id::32>>
+    })
   end
 
   defp assert_heading(ctx, heading) do

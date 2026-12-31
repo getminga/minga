@@ -34,7 +34,7 @@ defmodule Minga.Extension.Panel do
   @doc """
   Publishes a panel from extension setup or a Minga-invoked callback.
 
-  During intentional editorless startup, setup validates the declaration and discards it.
+  During intentional editorless startup, setup validates the declaration and discards it. For placement, content blocks, and actions, see the [panel contributions guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#panel-contributions).
   """
   @spec set(atom(), id(), map()) :: result()
   def set(extension, id, opts) do

@@ -3944,7 +3944,7 @@ exits = [
 [[scenario]]
 id = "settings.describe_function"
 journey = "settings"
-title = "SPC h f: supported APIs and general symbols"
+title = "SPC h f: choose a documented arity"
 surfaces = ["picker"]
 states = []
 frontends = ["macos", "tui"]
@@ -3957,7 +3957,7 @@ exits = [
   { key = "/3 ↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "The picker aligns IDs, summaries and symbol kinds. It separates supported APIs, public reference material, and the general symbol browser. Picking either callable arity opens its canonical Help page and identifies the documentation source."
+notes = "A fully qualified callable name with no arity shows its documented canonical arities ahead of fuzzy search. The picker aligns IDs, summaries and symbol kinds. Picking either arity opens its canonical Help page and identifies the documentation source."
 
 [[scenario]]
 id = "settings.command_reference"

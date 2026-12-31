@@ -40,17 +40,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
         recognize: &(Model.open?(&1, :picker) and &1.picker_title == "Describe function"),
         checks: [
           Check.new(
-            "the supported macro and public reference function have separate sections",
+            "the qualified name offers both supported macro arities and no fuzzy matches",
             fn model ->
-              assert %{items: [macro | _] = items, row_layout: :aligned_rail} = model.ui.picker
-
-              assert %{label: @command_id, group: "Supported configuration", annotation: "macro"} =
-                       macro
-
-              assert Enum.any?(items, fn item ->
-                       item.label == "Minga.Config.register_command/3" and
-                         item.group == "Public reference" and item.annotation == "function"
-                     end)
+              assert %{
+                       items: [
+                         %{
+                           label: @command_id,
+                           group: "Supported configuration",
+                           annotation: "macro"
+                         },
+                         %{
+                           label: @command_options_id,
+                           group: "Supported configuration",
+                           annotation: "macro"
+                         }
+                       ],
+                       row_layout: :aligned_rail
+                     } = model.ui.picker
 
               model
             end

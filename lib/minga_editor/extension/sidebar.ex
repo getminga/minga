@@ -43,10 +43,11 @@ defmodule MingaEditor.Extension.Sidebar do
     do: surfaces.panel_publication || surfaces.sidebar_registry
 
   @doc """
-  Registers an extension sidebar owned by this invocation.
+  Registers an extension sidebar. Only `placement: :left` is supported.
 
-  This build supports `placement: :left` only. Register with your admitted extension's `{:extension, name}` source, and publish rows with `publish_snapshot/3`. See the [sidebar contributions guide](../../../docs/EXTENSION_API.md#sidebar-contributions) for the registration attributes and action handler.
+  Register with your admitted extension's `{:extension, name}` source, and publish rows with `publish_snapshot/3`. See the [sidebar contributions guide](../../../docs/EXTENSION_API.md#sidebar-contributions) for the registration attributes and action handler.
   """
+  @doc minga_search: ["sidebar", "register an extension sidebar"]
   @spec register(source(), register_attrs()) :: Publication.result()
   @spec register(table(), source(), register_attrs()) :: Publication.result()
   def register(source, attrs), do: register(@default, source, attrs)

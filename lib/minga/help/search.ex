@@ -2,19 +2,19 @@ defmodule Minga.Help.Search do
   @moduledoc """
   Exact and task-based retrieval over the installed Help reference.
 
-  Search uses only the index built when the reference loads. Canonical IDs and
-  aliases are resolved verbatim before task matching.
+  Search uses only the indexes built when the reference loads. Canonical IDs
+  and aliases win over qualified callable names and task matches.
   """
 
   alias Minga.Help.Reference
   alias Minga.Help.Search.Index
 
-  @type result ::
+  @type identity_result ::
           {:entry, Reference.entry()}
           | {:matches, [Reference.entry()]}
-          | {:unsupported, String.t()}
           | {:error, :reference_unavailable}
           | :not_found
+  @type result :: identity_result() | {:unsupported, String.t()}
 
   @typep context :: :either | :config | :extension
   @typep query_terms :: %{
@@ -33,22 +33,51 @@ defmodule Minga.Help.Search do
   @inline_reply_unsupported "This build does not support injecting images, graphs, or interactive widgets into a specific assistant reply; restarting Minga will not add that hook. You can still build a separate local extension without a Minga source checkout using `Minga.Extension.Panel`, `MingaEditor.Extension.Sidebar`, `MingaEditor.Extension.VirtualBuffer`, or `MingaEditor.Extension.Picker`. Look up `Minga.Config.extension/2` for a minimal local extension starter. Authoring source in scratch does not activate it, activating new or changed extension code requires restarting Minga rather than reloading config (ADR-0003), and Help is read-only and grants no permission to install or execute code."
 
   @doc """
-  Finds an exact public entry or the best task matches up to the requested limit.
+  Finds an exact public entry, all canonical arities of a qualified callable
+  name, or the best task matches up to the requested limit.
 
-  A canonical-looking ID that misses exact lookup stays a miss. Task queries
+  A qualified name that misses identity resolution stays a miss. Task queries
   cannot fall through to the general Elixir symbol browser.
   """
   @spec query(Reference.t() | {:error, :reference_unavailable}, String.t(), pos_integer()) ::
           result()
-  def query({:error, :reference_unavailable} = error, _text, _limit), do: error
-
   def query(reference, text, limit) when is_binary(text) and is_integer(limit) and limit > 0 do
     text = String.trim(text)
 
+    case resolve_identity(reference, text) do
+      :not_found -> search_intent(reference, text, limit)
+      result -> result
+    end
+  end
+
+  @doc "Resolves an exact Help ID or the canonical arities of a fully qualified callable."
+  @spec identity(Reference.t() | {:error, :reference_unavailable}, String.t()) ::
+          identity_result()
+  def identity(reference, text) when is_binary(text),
+    do: resolve_identity(reference, String.trim(text))
+
+  @spec resolve_identity(Reference.t() | {:error, :reference_unavailable}, String.t()) ::
+          identity_result()
+  defp resolve_identity({:error, :reference_unavailable} = error, _text), do: error
+
+  defp resolve_identity(reference, text) do
     case Reference.lookup(reference, text) do
       {:ok, entry} -> {:entry, entry}
-      :not_found -> search_intent(reference, text, limit)
+      :not_found -> resolve_callables(reference, text)
       {:error, :reference_unavailable} = error -> error
+    end
+  end
+
+  @spec resolve_callables(Reference.t(), String.t()) :: identity_result()
+  defp resolve_callables(reference, text) do
+    if String.contains?(text, "/") do
+      :not_found
+    else
+      case Reference.callables_named(reference, text) do
+        [] -> :not_found
+        [entry] -> {:entry, entry}
+        entries -> {:matches, entries}
+      end
     end
   end
 

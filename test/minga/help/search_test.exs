@@ -10,6 +10,7 @@ defmodule Minga.Help.SearchTest do
   @config_command "Minga.Config.command/3"
   @extension_command "Minga.Extension.Editor.command/3"
   @extension_picker "MingaEditor.Extension.Picker.open/3"
+  @sidebar_registration "MingaEditor.Extension.Sidebar.register/2"
   @restart "Restart Minga to install or change extension code"
 
   setup do
@@ -31,6 +32,21 @@ defmodule Minga.Help.SearchTest do
     end
   end
 
+  test "qualified callable names resolve canonical pages without counting default aliases", %{
+    reference: reference
+  } do
+    assert {:entry, %{"id" => @sidebar_registration}} =
+             Search.query(reference, "MingaEditor.Extension.Sidebar.register", 1)
+
+    assert {:entry, %{"id" => @content}} = Search.query(reference, " Minga.API.content ", 1)
+
+    assert {:matches, matches} = Search.query(reference, "Minga.Config.bind", 1)
+    assert Enum.map(matches, & &1["id"]) == ["Minga.Config.bind/4", "Minga.Config.bind/5"]
+
+    assert {:entry, %{"id" => "Minga.Config.bind/5"}} =
+             Search.query(reference, "Minga.Config.bind/5", 1)
+  end
+
   test "absent IDs and unrelated tasks do not fall back to general symbols", %{
     reference: reference
   } do
@@ -42,6 +58,7 @@ defmodule Minga.Help.SearchTest do
           "publish a list of election results",
           "buf zzz",
           "Minga.API.content/9",
+          "Minga.Config.register_declared_command",
           "Minga.Config.register_declared_command/5",
           "t:MingaEditor.Extension.Sidebar.Snapshot.row/9",
           "c:MingaEditor.Extension.Picker.Source.candidates/9",
@@ -254,13 +271,22 @@ defmodule Minga.Help.SearchTest do
     end
   end
 
-  test "users can find a config operation, an extension operation and a guide by task", %{
+  test "sidebar discovery leads with the supported registration and its placement limit", %{
+    reference: reference
+  } do
+    for query <- ["sidebar", "right sidebar", "register an extension sidebar"] do
+      assert {:matches, [%{"id" => @sidebar_registration, "context" => "extension"} = first | _]} =
+               Search.query(reference, query, 3)
+
+      assert first["summary"] =~ "`placement: :left`"
+    end
+  end
+
+  test "users can find sidebar advice and a guide by task", %{
     reference: reference
   } do
     for {query, id, context} <- [
           {"Open the file tree", "guide:minga/projects", "reference"},
-          {"register an extension sidebar", "MingaEditor.Extension.Sidebar.register/2",
-           "extension"},
           {"wrap an existing sidebar action", "Minga.Config.advise/3", "config"}
         ] do
       assert {:matches, [%{"id" => ^id, "context" => ^context} | _]} =

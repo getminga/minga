@@ -1003,9 +1003,18 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert tool_text(next_messages, "no-folder-read") =~ "working folder"
   end
 
-  test "the first-turn Help result keeps the order of every ranked task", context do
+  test "first-turn Help agrees with installed Help for task and callable queries", context do
     fixture = Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
-    queries = fixture |> File.read!() |> JSON.decode!() |> Enum.map(& &1["query"])
+    tasks = fixture |> File.read!() |> JSON.decode!() |> Enum.map(& &1["query"])
+
+    queries = [
+      "MingaEditor.Extension.Sidebar.register",
+      "Minga.Config.bind",
+      "Minga.Config.bind/5",
+      "Minga.Config.register_declared_command",
+      "right sidebar"
+      | tasks
+    ]
 
     calls =
       for {query, index} <- Enum.with_index(queries) do

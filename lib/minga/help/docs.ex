@@ -19,6 +19,7 @@ defmodule Minga.Help.Docs do
   @type spec_entry :: {{atom(), arity_t()}, [tuple()]}
 
   @no_docs "No documentation available"
+  @missing_reference_docs "This symbol is present in the installed reference, but no public documentation was supplied."
 
   @doc "Formats the moduledoc for `module` as markdown."
   @spec format_module(module()) :: String.t()
@@ -126,9 +127,12 @@ defmodule Minga.Help.Docs do
   end
 
   @spec reference_documentation(Reference.entry(), String.t()) :: String.t()
+  defp reference_documentation(%{"documentation" => "missing", "kind" => "module"}, markdown)
+       when markdown != "",
+       do: @missing_reference_docs <> "\n\n" <> markdown
+
   defp reference_documentation(%{"documentation" => "missing"}, _markdown),
-    do:
-      "This symbol is present in the installed reference, but no public documentation was supplied."
+    do: @missing_reference_docs
 
   defp reference_documentation(_entry, markdown), do: markdown
 

@@ -18,7 +18,7 @@ defmodule Minga.Help.Reference do
   ]
   @identity_fields ~w(id kind aliases sources)
 
-  @enforce_keys [:build, :entries, :by_id, :searchable]
+  @enforce_keys [:build, :entries, :by_id, :callables_by_name, :searchable]
   defstruct @enforce_keys
 
   @type entry :: %{required(String.t()) => term()}
@@ -26,6 +26,7 @@ defmodule Minga.Help.Reference do
             build: String.t(),
             entries: [entry()],
             by_id: %{String.t() => entry()},
+            callables_by_name: %{String.t() => [entry()]},
             searchable: [Index.document()]
           }
   @typep load_result :: {:ok, t()} | {:error, :reference_unavailable}
@@ -92,6 +93,12 @@ defmodule Minga.Help.Reference do
     end
   end
 
+  @doc "Lists canonical public functions and macros for a fully qualified name, in ID order."
+  @spec callables_named(t(), String.t()) :: [entry()]
+  def callables_named(%__MODULE__{callables_by_name: index}, qualified_name)
+      when is_binary(qualified_name),
+      do: Map.get(index, qualified_name, [])
+
   @spec read_guide(entry(), String.t()) :: {:ok, entry()} | {:error, :reference_unavailable}
   defp read_guide(entry, body) do
     case Guide.decode(body) do
@@ -157,12 +164,21 @@ defmodule Minga.Help.Reference do
            build: version,
            entries: entries,
            by_id: by_id,
+           callables_by_name: index_callables(entries),
            searchable: Index.build(entries)
          }}
 
       {:error, _problem} ->
         {:error, :reference_unavailable}
     end
+  end
+
+  @spec index_callables([entry()]) :: %{String.t() => [entry()]}
+  defp index_callables(entries) do
+    entries
+    |> Enum.filter(&(&1["kind"] in ["function", "macro"]))
+    |> Enum.sort_by(& &1["id"])
+    |> Enum.group_by(fn %{"id" => id} -> String.replace(id, ~r/\/\d+\z/, "") end)
   end
 
   @doc "Checks reference coverage and tested examples without building the search index."

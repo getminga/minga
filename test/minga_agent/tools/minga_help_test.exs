@@ -16,6 +16,7 @@ defmodule MingaAgent.Tools.MingaHelpTest do
   @guide "guide:minga/architecture"
   @findings "Minga.API.findings/3"
   @picker "MingaEditor.Extension.Picker.open/3"
+  @sidebar_registration "MingaEditor.Extension.Sidebar.register/2"
 
   test "exact lookups include the installed contract, full example, aliases and availability" do
     assert {:ok, reference} = Reference.load()
@@ -56,6 +57,58 @@ defmodule MingaAgent.Tools.MingaHelpTest do
 
     assert config_hits =~ @command
     refute config_hits =~ "Restart Minga"
+  end
+
+  test "a qualified callable name opens or lists canonical pages without reading live facts" do
+    read = fn _selector -> flunk("an API name must not inspect the live editor") end
+
+    for {query, canonical} <- [
+          {"MingaEditor.Extension.Sidebar.register", @sidebar_registration},
+          {"Minga.API.content", "Minga.API.content/1"},
+          {"Minga.API.content/0", "Minga.API.content/1"},
+          {"Minga.Config.bind/5", "Minga.Config.bind/5"}
+        ] do
+      assert {:ok, %{"status" => "entry", "text" => text}} =
+               Lookup.call(%{"query" => query}, :host, read)
+
+      assert [_, body] = String.split(text, "\n\n", parts: 2)
+      assert String.starts_with?(body, canonical <> "\n")
+    end
+
+    assert {:ok, %{"status" => "matches", "text" => text}} =
+             Lookup.call(%{"query" => "Minga.Config.bind"}, :host, read)
+
+    assert match_ids(text) == ["Minga.Config.bind/4", "Minga.Config.bind/5"]
+
+    assert {:ok, %{"status" => "not_found", "text" => text}} =
+             Lookup.call(%{"query" => "Minga.Config.register_declared_command"}, :host, read)
+
+    assert text =~ "No public entry with that identity"
+  end
+
+  test "sidebar placement leads the installed matches and the live picker is a separate command" do
+    fact = %{
+      id: "command:sidebar_picker",
+      name: "sidebar_picker",
+      description: "Open or close a registered sidebar",
+      origin: "Built-in",
+      scope: "any",
+      keys: [],
+      dispatch: "Eligible in this context"
+    }
+
+    for query <- ["sidebar", "right sidebar", "register an extension sidebar"] do
+      assert {:ok, %{"status" => "matches", "text" => text}} =
+               Lookup.call(%{"query" => query}, :host, fn :all -> {:ok, [fact]} end)
+
+      assert [installed, live] = String.split(text, "\n\nCurrent editor commands:", parts: 2)
+      assert [@sidebar_registration | _] = match_ids(installed)
+      assert installed =~ "Only `placement: :left` is supported."
+      refute installed =~ fact.id
+      assert live =~ fact.id
+      refute live =~ @sidebar_registration
+      assert byte_size(text) <= 2_048
+    end
   end
 
   test "findings lookups include the whole copyable command in the compact route" do
@@ -189,8 +242,7 @@ defmodule MingaAgent.Tools.MingaHelpTest do
 
       assert {:ok, %{"status" => "matches", "text" => text}} = answer(query)
 
-      assert expected ==
-               Regex.scan(~r/^\- (\S+) \(/m, text, capture: :all_but_first) |> List.flatten()
+      assert expected == match_ids(text)
     end
   end
 
@@ -207,8 +259,7 @@ defmodule MingaAgent.Tools.MingaHelpTest do
 
       assert {:ok, %{"status" => "matches", "text" => text}} = answer(query)
 
-      assert expected ==
-               Regex.scan(~r/^\- (\S+) \(/m, text, capture: :all_but_first) |> List.flatten()
+      assert expected == match_ids(text)
     end
   end
 
@@ -296,6 +347,9 @@ defmodule MingaAgent.Tools.MingaHelpTest do
         %{"id" => @guide} = entry ->
           %{entry | "guide_body" => ("🧪\n" <> pages) |> :zlib.gzip() |> Base.encode64()}
 
+        %{"id" => "Minga.Config"} = entry ->
+          Map.update!(entry, "markdown", &(pages <> "\n" <> &1))
+
         entry ->
           entry
       end)
@@ -321,6 +375,13 @@ defmodule MingaAgent.Tools.MingaHelpTest do
 
     assert read_sections(@guide <> "#page", @guide, load) == guide["markdown"]
     assert read_sections(@command <> "#page", @command, load) == entry["markdown"]
+
+    assert {:ok, %{"next" => _cursor, "text" => first_page}} =
+             Lookup.resolve(%{"query" => "Minga.Config#page"}, :worker, load)
+
+    operation = "[`Minga.Config.command/3`](help:Minga.Config.command/3)"
+    refute first_page =~ operation
+    assert read_sections("Minga.Config#page", "Minga.Config", load) =~ operation
 
     assert String.ends_with?(
              read_sections(@command <> "#usage", @command, load),
@@ -389,6 +450,9 @@ defmodule MingaAgent.Tools.MingaHelpTest do
   end
 
   defp answer(query), do: Lookup.call(%{"query" => query}, :host)
+
+  defp match_ids(text),
+    do: Regex.scan(~r/^\- (\S+) \(/m, text, capture: :all_but_first) |> List.flatten()
 
   defp fenced_example(source), do: "```elixir\n" <> String.trim_trailing(source) <> "\n```"
 

@@ -31,6 +31,10 @@ defmodule Minga.Help.Reference.Builder do
 
   @callable_kinds [:function, :macro]
   @kinds @callable_kinds ++ [:callback, :macrocallback, :type]
+  @callable_entry_kinds Enum.map(@callable_kinds, &Atom.to_string/1)
+
+  # Consume fences and complete links before considering bare ExDoc code references.
+  @markdown_tokens ~r/^ {0,3}(?:(`{3,})|(~{3,}))[^\n]*\n.*?(?:^ {0,3}(?:\1`*|\2~*)[ \t]*$|\z)|(?<label>\[[^\]\n]*\])\((?<destination>[^)\s#]*)(?<anchor>#[^)]*)?\)|(?<![\\`])(`+)(?!`)([^\n]*?)(?<!`)\6(?!`)/msu
 
   @doc "Builds the reference and a separate coverage receipt from the selected ExDoc inputs."
   @spec build!([source()], String.t()) :: {binary(), binary()}
@@ -56,9 +60,11 @@ defmodule Minga.Help.Reference.Builder do
     selectors = local_selectors(published, app.root)
 
     entries =
-      Enum.zip_with(groups, identities, fn {_id, pages}, identity ->
+      groups
+      |> Enum.zip_with(identities, fn {_id, pages}, identity ->
         entry(pages, identity, selectors)
       end)
+      |> link_module_pages()
 
     names =
       for %{source: "minga", origin: origin, kind: kind} <- published ++ host,
@@ -341,6 +347,60 @@ defmodule Minga.Help.Reference.Builder do
     |> pack_guide()
   end
 
+  @spec link_module_pages([Reference.entry()]) :: [Reference.entry()]
+  defp link_module_pages(entries) do
+    operations =
+      entries
+      |> Enum.filter(&(&1["kind"] in @callable_entry_kinds and &1["context"] != "reference"))
+      |> Enum.group_by(& &1["origin"])
+
+    Enum.map(entries, fn
+      %{"kind" => "module", "id" => id} = entry ->
+        link_module_page(entry, Map.get(operations, id, []))
+
+      entry ->
+        entry
+    end)
+  end
+
+  @spec link_module_page(Reference.entry(), [Reference.entry()]) :: Reference.entry()
+  defp link_module_page(entry, []), do: entry
+
+  defp link_module_page(%{"markdown" => markdown} = entry, operations) do
+    existing = MapSet.new(guide_links(markdown), &elem(&1, 0))
+
+    guides =
+      operations
+      |> Enum.flat_map(&guide_links(&1["markdown"]))
+      |> Enum.uniq_by(&elem(&1, 0))
+      |> Enum.reject(&MapSet.member?(existing, elem(&1, 0)))
+      |> Enum.map(fn {target, label} -> "- #{label}(#{target})" end)
+
+    links = for %{"id" => id} <- operations, do: "- [`#{id}`](help:#{id})"
+
+    body =
+      [
+        String.trim_trailing(markdown),
+        link_section("Related guides", guides),
+        link_section("Supported operations", links)
+      ]
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n\n")
+
+    %{entry | "markdown" => body}
+  end
+
+  @spec guide_links(String.t()) :: [{String.t(), String.t()}]
+  defp guide_links(markdown) do
+    for [label, "help:guide:" <> _ = target, anchor] <-
+          Regex.scan(@markdown_tokens, markdown, capture: ["label", "destination", "anchor"]),
+        do: {target <> anchor, label}
+  end
+
+  @spec link_section(String.t(), [String.t()]) :: String.t()
+  defp link_section(_heading, []), do: ""
+  defp link_section(heading, links), do: "## #{heading}\n\n" <> Enum.join(links, "\n")
+
   @spec pack_guide(Reference.entry()) :: Reference.entry()
   defp pack_guide(%{"kind" => "guide", "markdown" => markdown} = entry) do
     # The search index needs only guide headings until someone opens a page.
@@ -407,19 +467,15 @@ defmodule Minga.Help.Reference.Builder do
 
   @spec markdown(page(), map()) :: String.t()
   defp markdown(page, links) do
-    # Consume fences and complete links before considering bare ExDoc code references.
-    pattern =
-      ~r/^ {0,3}(?:(`{3,})|(~{3,}))[^\n]*\n.*?(?:^ {0,3}(?:\1`*|\2~*)[ \t]*$|\z)|(\[[^\]\n]*\])\(([^)\s#]*)(#[^)]*)?\)|(?<![\\`])(`+)(?!`)([^\n]*?)(?<!`)\6(?!`)/msu
-
     body =
-      Regex.replace(pattern, page.docs, fn original,
-                                           _ticks,
-                                           _tildes,
-                                           label,
-                                           target,
-                                           anchor,
-                                           _span,
-                                           ref ->
+      Regex.replace(@markdown_tokens, page.docs, fn original,
+                                                    _ticks,
+                                                    _tildes,
+                                                    label,
+                                                    target,
+                                                    anchor,
+                                                    _span,
+                                                    ref ->
         cond do
           label != "" -> markdown_link(original, label, target, anchor, page, links)
           ref != "" -> inline_link(original, ref, page, links)

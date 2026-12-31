@@ -116,6 +116,48 @@ defmodule Minga.Help.DocsTest do
       refute content =~ "```elixir\n```"
     end
 
+    test "module Markdown links to canonical supported operations and their installed guide" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, sidebar} = Reference.lookup(reference, "MingaEditor.Extension.Sidebar")
+      content = Docs.format_reference(sidebar)
+
+      for id <- [
+            "MingaEditor.Extension.Sidebar.register/2",
+            "MingaEditor.Extension.Sidebar.publish_snapshot/3"
+          ] do
+        link = "[`#{id}`](help:#{id})"
+        assert sidebar["markdown"] =~ link
+        assert content =~ link
+        assert {:ok, %{"id" => ^id, "context" => "extension"}} = Reference.lookup(reference, id)
+      end
+
+      refute content =~ "(help:MingaEditor.Extension.Sidebar.register/3)"
+      refute content =~ "(help:MingaEditor.Extension.Sidebar.start_link/1)"
+
+      guide_id = "guide:minga/extension_api"
+      assert content =~ "[sidebar contributions guide](help:#{guide_id}#sidebar-contributions)"
+      assert {:ok, guide} = Reference.lookup(reference, guide_id)
+
+      assert {_line, "### Sidebar contributions" <> _} =
+               Docs.heading(guide["markdown"], "sidebar-contributions")
+
+      for {module, label, anchor} <- [
+            {"MingaEditor.Extension.Picker", "picker guide", "picker"},
+            {"Minga.Extension.Panel", "panel contributions guide", "panel-contributions"}
+          ] do
+        assert {:ok, entry} = Reference.lookup(reference, module)
+        assert Docs.format_reference(entry) =~ "[#{label}](help:#{guide_id}##{anchor})"
+        assert {_line, _heading} = Docs.heading(guide["markdown"], anchor)
+      end
+
+      assert {:ok, api} = Reference.lookup(reference, "Minga.API")
+      assert api["markdown"] =~ "- [`Minga.API.content/1`](help:Minga.API.content/1)"
+      refute api["markdown"] =~ "- [`Minga.API.content/0`](help:Minga.API.content/0)"
+
+      assert {:ok, config} = Reference.lookup(reference, "Minga.Config")
+      refute config["markdown"] =~ "- [`Minga.Config.register_command/3`]"
+    end
+
     test "shows a guide's full text and installed link destinations" do
       assert {:ok, reference} = Reference.load()
       assert {:ok, entry} = Reference.lookup(reference, "guide:minga/projects")

@@ -6,12 +6,13 @@ defmodule Minga.Help.Lookup do
   alias Minga.Help.Search
 
   @name "minga_help"
-  @description "Search installed Minga Help by task or exact ID (including modules, types, callbacks and guides). Follow More Help IDs verbatim for bounded continuation; use ID#page for the full Markdown, or ID#example for the first named example. Help is read-only. Live command facts require an authorized editor pane; search by effective binding or use command:NAME for one visible command."
+  @description "Search installed Minga Help by task, fully qualified callable name (with or without /arity), or exact module, type, callback or guide ID. Follow More Help IDs verbatim for bounded continuation; use ID#page for the full Markdown, or ID#example for the first named example. Help is read-only. Live command facts require an authorized editor pane; search by effective binding or use command:NAME for one visible command."
   @max_query_bytes 1_024
   @max_result_bytes 2_048
   @advice_id "Minga.Config.advise/3"
   @availability " Current availability is unverified."
   @more_help "\n\nMore Help: "
+  @omitted_commands "\nSome command facts exceed the lookup limit."
 
   @type host_role :: :host | :worker
   @type command_fact :: %{
@@ -143,16 +144,20 @@ defmodule Minga.Help.Lookup do
         do: guidance <> "\n" <> body,
         else: guidance
 
-    live = append_commands(live_header(static) <> "\n\n" <> heading, hits, guidance)
+    prefix = live_header(static) <> "\n\n"
 
-    text =
-      if status == "matches" and static["status"] not in ["unavailable", "not_found"] and
-           byte_size(live) + 2 + byte_size(body) <= @max_result_bytes,
-         do: live <> "\n\n" <> body,
-         else: live
+    prefix =
+      if status == "matches" and static["status"] not in ["unavailable", "not_found"],
+        do: prefix <> body <> "\n\n" <> heading,
+        else: prefix <> heading
 
-    status = if static["status"] == "unsupported", do: "unsupported", else: status
-    %{"status" => status, "text" => text}
+    # A large command section must not displace the installed answer to the task.
+    if byte_size(prefix) + byte_size(guidance) + byte_size(@omitted_commands) <= @max_result_bytes do
+      status = if static["status"] == "unsupported", do: "unsupported", else: status
+      %{"status" => status, "text" => append_commands(prefix, hits, guidance)}
+    else
+      static
+    end
   end
 
   @doc "Points from a registered command to the installed customization contract."
@@ -204,15 +209,14 @@ defmodule Minga.Help.Lookup do
 
   @spec append_commands(String.t(), [command_fact()], String.t()) :: String.t()
   defp append_commands(text, commands, guidance) do
-    omitted = "\nSome command facts exceed the lookup limit."
-    limit = @max_result_bytes - byte_size(guidance) - byte_size(omitted)
+    limit = @max_result_bytes - byte_size(guidance) - byte_size(@omitted_commands)
 
     Enum.reduce_while(commands, text, fn command, acc ->
       row = format_command(command)
 
       if byte_size(acc) + 1 + byte_size(row) <= limit,
         do: {:cont, acc <> "\n" <> row},
-        else: {:halt, acc <> omitted}
+        else: {:halt, acc <> @omitted_commands}
     end) <> guidance
   end
 
