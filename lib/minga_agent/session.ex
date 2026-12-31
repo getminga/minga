@@ -18157,10 +18157,14 @@ defmodule MingaAgent.Session do
     |> Enum.reverse()
     |> Enum.reduce_while([], fn
       {:assistant, text}, acc when is_binary(text) -> {:cont, [text | acc]}
-      {:thinking, _text}, acc -> {:cont, acc}
+      {:thinking, _text, _collapsed, _duration_ms}, acc -> {:cont, acc}
       {:usage, _usage}, acc -> {:cont, acc}
       {:system, _text, :info}, acc -> {:cont, acc}
-      _boundary, acc -> {:halt, acc}
+      {:system, _text, :error}, acc -> {:halt, acc}
+      {:tool_call, _call}, acc -> {:halt, acc}
+      {:user, _text}, acc -> {:halt, acc}
+      {:user, _text, _attachments}, acc -> {:halt, acc}
+      {:user, _text, _attachments, :sent_now}, acc -> {:halt, acc}
     end)
     |> IO.iodata_to_binary()
   end

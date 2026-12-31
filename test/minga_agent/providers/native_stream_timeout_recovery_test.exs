@@ -636,6 +636,7 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       request = await_request()
 
       emit_event(session, request.request_id, %Event.TextDelta{delta: "First half"})
+      emit_event(session, request.request_id, %Event.ThinkingDelta{delta: "checking details"})
 
       emit_event(session, request.request_id, %Event.SystemMessage{
         message: "Thinking level low at the next model request.",
