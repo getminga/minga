@@ -668,15 +668,26 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert replace_rows_byte(decode_envelope(content)) == 1
 
     empty = %{renamed | offer: 13, title: "Second", rows: [], selected_id: 0}
-    {replacement, cache} = StructuredListEncoder.encode(empty, cache)
+    {replacement, _cache} = StructuredListEncoder.encode(empty, cache)
     assert replace_rows_byte(decode_envelope(replacement)) == 1
     {keyframe, _cache} = StructuredListEncoder.encode(empty, Caches.new())
     assert keyframe == replacement
+  end
 
-    {hidden, _cache} =
-      StructuredListEncoder.encode(StructuredList.hidden(:snapshot_drawer), cache)
+  test "a closed snapshot drawer only sends a hide when the previous frame showed it" do
+    closed = StructuredList.hidden(:snapshot_drawer)
+    fresh = Caches.new()
+    assert {nil, ^fresh} = StructuredListEncoder.encode([closed], fresh)
 
-    assert <<8, 0::64, 0, 0::64, _rest::binary>> = decode_envelope(hidden)
+    open = %{closed | offer: 12, title: "No matching tools"}
+    {[snapshot], resident} = StructuredListEncoder.encode([open], fresh)
+    assert <<8, 0::64, 0, 12::64, _rest::binary>> = decode_envelope(snapshot)
+    assert replace_rows_byte(decode_envelope(snapshot)) == 1
+
+    {[hide], retired} = StructuredListEncoder.encode([closed], resident)
+    assert <<8, 0::64, 0, 0::64, _rest::binary>> = decode_envelope(hide)
+    assert replace_rows_byte(decode_envelope(hide)) == 1
+    assert {nil, ^retired} = StructuredListEncoder.encode([closed], retired)
   end
 
   defp replace_rows_byte(

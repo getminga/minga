@@ -79,6 +79,8 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
 
   @spec plan(StructuredList.t(), tuple() | nil) ::
           :noop | {:noop, tuple()} | {0 | 1 | 2, [Row.t()], tuple()}
+  # Keyframes start without retained lists. Only a resident snapshot needs a hide on a delta.
+  defp plan(%StructuredList{surface_id: :snapshot_drawer, offer: 0}, nil), do: :noop
   defp plan(%StructuredList{offer: 0}, {:hidden}), do: :noop
   defp plan(%StructuredList{offer: 0}, _prior), do: {1, [], {:hidden}}
 
