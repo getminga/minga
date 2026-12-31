@@ -222,13 +222,37 @@ defmodule MingaAgent.Session.TurnFailureTest do
        %Event.ToolStart{tool_call_id: "tool", name: "shell", args: %{}}}
     )
 
+    approval = %Event.ToolApproval{
+      tool_call_id: "tool",
+      name: "shell",
+      args: %{"command" => "ls"},
+      reply_to: self()
+    }
+
+    send(session, {:agent_provider_event, request.request_id, approval})
+    assert_receive {:agent_event, ^session, {:approval_pending, %{target: target}}}
     send(session, {:agent_provider_event, request.request_id, %Event.AgentEnd{}})
+    assert_receive {:tool_approval_response, "tool", :reject}
     assert Session.status(session) == :tool_executing
+
+    assert {:error, :no_pending_approval} = Session.respond_to_approval(session, target, :approve)
+
+    send(
+      session,
+      {:agent_provider_event, request.request_id, %{approval | tool_call_id: "after-end"}}
+    )
+
+    assert_receive {:tool_approval_response, "after-end", :reject}
 
     assert :ok = Session.stop_turn(session, {Session.session_id(session), request.request_id})
     refute_received {:provider_call, :abort, _}
     assert Session.get_queued_messages(session) == {[], ["Keep this queued"]}
     assert %{continue_target: nil} = Session.editor_snapshot(session)
+
+    assert {:error, :stale_turn} =
+             Session.continue_stopped(session, {Session.session_id(session), request.request_id})
+
+    refute_received {:provider_call, :continue, _}
 
     assert {:tool_call, %ToolCall{status: :error, result: result}} =
              Enum.find(

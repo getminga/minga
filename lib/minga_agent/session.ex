@@ -4876,6 +4876,7 @@ defmodule MingaAgent.Session do
     cond do
       blocked_effect_state?(state) -> {:error, :effect_reconciliation_required}
       awaiting_external_turn_end?(state, request_id) -> {:error, :stale_request}
+      external_results_pending?(state.provider, state.turn_execution) -> {:error, :stale_request}
       live_request_accepted?(state, request_id) -> :ok
       true -> {:error, :stale_request}
     end
@@ -6403,8 +6404,10 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec retire_provider_question_on_end(state(), Event.agent_end()) :: state()
-  defp retire_provider_question_on_end(%{continuation: %{tool_checkpoint: nil}} = state, ended) do
+  @spec wait_for_provider_tool_results(state(), Event.agent_end()) :: state()
+  defp wait_for_provider_tool_results(%{continuation: %{tool_checkpoint: nil}} = state, ended) do
+    state = interrupt_pending_approval(state)
+
     state =
       case TurnExecution.record_provider_end(state.turn_execution, ended) do
         {:interrupted, pending, execution} ->
@@ -6421,7 +6424,7 @@ defmodule MingaAgent.Session do
     schedule_external_tool_grace_timer(state)
   end
 
-  defp retire_provider_question_on_end(state, _ended), do: state
+  defp wait_for_provider_tool_results(state, _ended), do: state
 
   # The host cannot prove how an external provider's tools settled. An expired watch stops admitting work
   # for this conversation, but only a matching terminal event can release the provider's live fence.
@@ -6523,10 +6526,13 @@ defmodule MingaAgent.Session do
   defp handle_ending_external_event(state, %Event.AgentEnd{} = event),
     do: handle_provider_event(event, cancel_external_turn_watch(state))
 
-  defp handle_ending_external_event(state, %Event.ToolEnd{} = event),
+  defp handle_ending_external_event(state, event), do: handle_provider_tool_result(state, event)
+
+  @spec handle_provider_tool_result(state(), Event.t()) :: state()
+  defp handle_provider_tool_result(state, %Event.ToolEnd{} = event),
     do: handle_provider_event(event, state)
 
-  defp handle_ending_external_event(state, event), do: reject_stale_tool_approval(event, state)
+  defp handle_provider_tool_result(state, event), do: reject_stale_tool_approval(event, state)
 
   @spec refresh_external_turn_progress(state(), String.t(), Event.t(), TurnExecution.t()) ::
           state()
@@ -8575,6 +8581,9 @@ defmodule MingaAgent.Session do
       awaiting_external_turn_end?(state, request_id) ->
         {:noreply, handle_ending_external_event(state, event)}
 
+      external_results_pending?(state.provider, state.turn_execution) ->
+        {:noreply, handle_provider_tool_result(state, event)}
+
       true ->
         {:noreply, handle_live_provider_event(state, request_id, event)}
     end
@@ -9411,7 +9420,7 @@ defmodule MingaAgent.Session do
       end
     else
       {:error,
-       retire_provider_question_on_end(state, %Event.AgentEnd{usage: usage, outcome: outcome})}
+       wait_for_provider_tool_results(state, %Event.AgentEnd{usage: usage, outcome: outcome})}
     end
   end
 
