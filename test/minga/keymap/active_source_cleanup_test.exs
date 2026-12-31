@@ -168,6 +168,44 @@ defmodule Minga.Keymap.ActiveSourceCleanupTest do
              keymap |> Active.filetype_trie(:elixir) |> Bindings.lookup_sequence(keys)
   end
 
+  test "direct Normal and local-leader Shift+Tab bindings have independent owners", %{
+    keymap: keymap
+  } do
+    direct = {:extension, :active_cleanup}
+    leader = {:extension, :active_cleanup_other}
+    key = {?\t, 0x01}
+
+    assert :ok =
+             Active.bind(keymap, :normal, "S-TAB", :direct_shift_tab, "Direct",
+               filetype: :org,
+               source: direct
+             )
+
+    assert :ok =
+             Active.bind(keymap, :normal, "SPC m S-TAB", :leader_shift_tab, "Local leader",
+               filetype: :org,
+               source: leader
+             )
+
+    assert {:command, :direct_shift_tab} = Active.resolve_mode_binding(keymap, :normal, :org, key)
+    assert :ok = Active.unregister_source(keymap, direct)
+    assert :not_found = Active.resolve_mode_binding(keymap, :normal, :org, key)
+
+    assert {:command, :leader_shift_tab} =
+             keymap |> Active.filetype_trie(:org) |> Bindings.lookup(key)
+  end
+
+  test "an existing modified Normal binding remains a local-leader alias", %{keymap: keymap} do
+    assert :ok =
+             Active.bind(keymap, :normal, "C-u", :local_command, "Local command", filetype: :org)
+
+    key = {?u, 0x02}
+    assert :not_found = Active.resolve_mode_binding(keymap, :normal, :org, key)
+
+    assert {:command, :local_command} =
+             keymap |> Active.filetype_trie(:org) |> Bindings.lookup(key)
+  end
+
   test "filetype false writes globally but source cleanup treats it as scoped", %{keymap: keymap} do
     source = {:extension, :active_cleanup}
     other_source = {:extension, :active_cleanup_other}

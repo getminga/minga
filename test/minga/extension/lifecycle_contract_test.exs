@@ -322,6 +322,29 @@ defmodule Minga.Extension.LifecycleContractTest do
 
     keybind(:normal, "SPC z z", :noop, "Keybind registration probe")
 
+    command(:keybind_normal_shift_tab, "Normal Shift+Tab",
+      execute: {__MODULE__, :normal_shift_tab}
+    )
+
+    command(:keybind_insert_shift_tab, "Insert Shift+Tab",
+      execute: {__MODULE__, :insert_shift_tab}
+    )
+
+    keybind(:normal, "S-TAB", :keybind_normal_shift_tab, "Normal Shift+Tab", filetype: :org)
+    keybind(:insert, "S-TAB", :keybind_insert_shift_tab, "Insert Shift+Tab", filetype: :org)
+
+    @spec normal_shift_tab(MingaEditor.State.t()) :: MingaEditor.State.t()
+    def normal_shift_tab(state), do: insert_marker(state, "N")
+
+    @spec insert_shift_tab(MingaEditor.State.t()) :: MingaEditor.State.t()
+    def insert_shift_tab(state), do: insert_marker(state, "I")
+
+    @spec insert_marker(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
+    defp insert_marker(state, marker) do
+      state |> MingaEditor.Extension.EditorAPI.active_buffer() |> Minga.Buffer.insert_char(marker)
+      state
+    end
+
     @impl true
     def name, do: :keybind_runtime
     @impl true
@@ -836,6 +859,46 @@ defmodule Minga.Extension.LifecycleContractTest do
                entry,
                ctx.opts
              )
+  end
+
+  test "an extension's Shift+Tab runs different commands in Normal and Insert only in Org", ctx do
+    name = unique_name(:shift_tab_keybind)
+    entry = register_module(ctx, name, [], KeybindRuntime)
+    assert {:ok, _runtime} = start_extension(ctx, name, entry)
+
+    fixture = Minga.Test.PickerProjectFixture.start()
+
+    editor =
+      EditorCase.start_editor("body",
+        command_registry: ctx.commands,
+        events_registry: fixture.events_registry,
+        keymap_server: ctx.keymap,
+        options_server: fixture.options_server,
+        project_server: fixture.project_server,
+        rendering: :disabled
+      )
+
+    assert :ok = Minga.Buffer.set_filetype(editor.buffer, :org)
+
+    EditorCase.send_key_sync(editor, ?t)
+    EditorCase.send_key_sync(editor, ?\t, 0x01)
+    assert EditorCase.buffer_content(editor) == "body"
+
+    EditorCase.send_key_sync(editor, ?\t, 0x01)
+    assert EditorCase.buffer_content(editor) == "Nbody"
+
+    EditorCase.send_key_sync(editor, ?i)
+    assert EditorCase.editor_mode(editor) == :insert
+    EditorCase.send_key_sync(editor, ?\t, 0x01)
+    assert EditorCase.buffer_content(editor) == "NIbody"
+
+    assert :ok = Minga.Buffer.set_filetype(editor.buffer, :text)
+    EditorCase.send_key_sync(editor, ?\t, 0x01)
+    EditorCase.send_key_sync(editor, 27)
+    EditorCase.send_key_sync(editor, ?\t, 0x01)
+    assert EditorCase.buffer_content(editor) == "NIbody"
+
+    assert :ok = stop_extension(ctx, name, ctx.opts)
   end
 
   test "keybind event and lease registration failures retain exact projection and retry safely",

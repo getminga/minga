@@ -85,8 +85,8 @@ defmodule Minga.Mode.Normal do
   @alt 0x04
   @cmd 0x08
 
-  # Normal-mode prefix trie (g, z, [, ]) — must be defined before handle_key
   @prefix_trie Minga.Keymap.NormalPrefixes.trie()
+  @prefix_keys Map.keys(@prefix_trie.children)
 
   # Arrow key codepoints sent by libvaxis
   @arrow_up 57_352
@@ -163,25 +163,27 @@ defmodule Minga.Mode.Normal do
     end
   end
 
-  def handle_key({key, 0} = chord, %ModeState{describe_key: %DescribeKey{} = describe} = state)
-      when key in [?g, ?z, ?], ?[] do
-    {:prefix, node} = Bindings.lookup(state.mode_trie || @prefix_trie, chord)
-
-    {:continue,
-     %{state | describe_key: %{describe | leader_node: node, keys: [Bindings.format_key(chord)]}}}
-  end
-
-  # Any other key while in describe-key (not leader) → look up in normal bindings
-  def handle_key(key, %ModeState{describe_key: %DescribeKey{}} = state) do
+  def handle_key(key, %ModeState{describe_key: %DescribeKey{} = describe} = state) do
     formatted = Bindings.format_key(key)
 
-    case Map.fetch(state.normal_bindings, key) do
-      {:ok, {command, description}} ->
+    case Bindings.lookup_sequence(state.mode_trie || @prefix_trie, [key]) do
+      {:prefix, node} ->
+        {:continue, %{state | describe_key: %{describe | leader_node: node, keys: [formatted]}}}
+
+      {:command, command, description} ->
         {:execute, {:describe_key_result, formatted, command, description},
          %{state | describe_key: nil, count: nil}}
 
-      :error ->
-        {:execute, {:describe_key_not_found, formatted}, %{state | describe_key: nil, count: nil}}
+      :not_found ->
+        case Map.fetch(state.normal_bindings, key) do
+          {:ok, {command, description}} ->
+            {:execute, {:describe_key_result, formatted, command, description},
+             %{state | describe_key: nil, count: nil}}
+
+          :error ->
+            {:execute, {:describe_key_not_found, formatted},
+             %{state | describe_key: nil, count: nil}}
+        end
     end
   end
 
@@ -410,21 +412,6 @@ defmodule Minga.Mode.Normal do
   # When a prefix key is pressed, we enter trie-walking mode. The next key
   # is looked up in the trie. Found? Execute. Prefix? Keep walking. Not found? Cancel.
 
-  # Trigger keys: start walking the prefix trie.
-  def handle_key({key, 0}, %ModeState{prefix_node: nil} = state)
-      when key in [?g, ?z, ?], ?[] do
-    case Bindings.lookup(state.mode_trie || @prefix_trie, {key, 0}) do
-      {:prefix, node} ->
-        {:continue, %{state | prefix_node: node, prefix_keys: [Bindings.format_key({key, 0})]}}
-
-      {:command, command} ->
-        dispatch_prefix_command(command, state)
-
-      :not_found ->
-        {:continue, state}
-    end
-  end
-
   # Walking the prefix trie: resolve the next key.
   def handle_key(key, %ModeState{prefix_node: node} = state) when is_map(node) do
     case Bindings.lookup(node, key) do
@@ -439,6 +426,15 @@ defmodule Minga.Mode.Normal do
       :not_found ->
         {:continue, Mode.clear_pending(state)}
     end
+  end
+
+  def handle_key(key, %ModeState{mode_trie: %Bindings.Node{children: children}} = state)
+      when is_map_key(children, key) do
+    dispatch_trie_child(Map.fetch!(children, key), key, state)
+  end
+
+  def handle_key(key, %ModeState{mode_trie: nil} = state) when key in @prefix_keys do
+    dispatch_trie_child(Map.fetch!(@prefix_trie.children, key), key, state)
   end
 
   # ── Count prefix accumulation ─────────────────────────────────────────────
@@ -947,6 +943,15 @@ defmodule Minga.Mode.Normal do
   @spec complete_replace(String.t(), ModeState.t()) :: Mode.result()
   defp complete_replace(char, state) do
     {:execute, {:replace_char, char, state.count || 1}, %{state | pending: nil, count: nil}}
+  end
+
+  @spec dispatch_trie_child(Bindings.node_t(), Mode.key(), ModeState.t()) :: Mode.result()
+  defp dispatch_trie_child(%Bindings.Node{command: nil} = node, key, state) do
+    {:continue, %{state | prefix_node: node, prefix_keys: [Bindings.format_key(key)]}}
+  end
+
+  defp dispatch_trie_child(%Bindings.Node{command: command}, _key, state) do
+    dispatch_prefix_command(command, state)
   end
 
   # Dispatches a command from the prefix trie. Most commands are simple

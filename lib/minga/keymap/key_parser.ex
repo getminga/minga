@@ -11,6 +11,7 @@ defmodule Minga.Keymap.KeyParser do
   |---------|----------------------------|
   | `SPC`   | Space (codepoint 32)       |
   | `TAB`   | Tab (codepoint 9)          |
+  | `S-TAB` | Shift + Tab                |
   | `RET`   | Return/Enter (codepoint 13)|
   | `ESC`   | Escape (codepoint 27)      |
   | `DEL`   | Delete (codepoint 127)     |
@@ -96,6 +97,8 @@ defmodule Minga.Keymap.KeyParser do
   defp parse_token(token) when is_map_key(@named_keys, token) do
     {:ok, {Map.fetch!(@named_keys, token), 0}}
   end
+
+  defp parse_token("S-TAB"), do: {:ok, {?\t, @mod_shift}}
 
   # Ctrl modifier: C-x
   defp parse_token("C-" <> <<char::utf8>>) do
