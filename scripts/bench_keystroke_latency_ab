@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Collect a symmetric same-runner keystroke-latency A/B comparison.
 #
-# Usage: scripts/bench_keystroke_latency_ab BASE_SHA HEAD_SHA
+# Usage: scripts/bench_keystroke_latency_ab [--qualify] BASE_SHA HEAD_SHA
 #        scripts/bench_keystroke_latency_ab --head-only HEAD_SHA
 #
 # Each revision is built once in its own detached worktree. Every measurement
 # starts a fresh VM and warms the same benchmark path. Revision order alternates
 # to cancel thermal/cache/order drift, including in any confirmation rounds.
-# When there is no usable base, the same number of HEAD rounds feeds the median absolute-sanity check.
+# --qualify requires every budgeted scenario. --head-only is an explicit diagnostic, never a fallback.
 set -uo pipefail
 
-if [[ $# -ne 2 ]]; then
-  echo "usage: $0 BASE_SHA HEAD_SHA | --head-only HEAD_SHA" >&2
+qualify=0
+if [[ ${1:-} == --qualify ]]; then
+  qualify=1
+  shift
+fi
+if [[ $# -ne 2 || ( $qualify == 1 && $1 == --head-only ) ]]; then
+  echo "usage: $0 [--qualify] BASE_SHA HEAD_SHA | --head-only HEAD_SHA" >&2
   exit 2
 fi
 
@@ -66,16 +71,7 @@ rm -f -- "$baseline_output" "$comparison_output" || exit 1
 echo "Keystroke latency A/B: base=$base_sha head=$head_sha rounds=$rounds"
 
 if (( base_available )); then
-  if ! base_revision=$(git rev-parse --verify --end-of-options "$base_sha^{commit}" 2>/dev/null) ||
-     ! git cat-file -e "$base_revision:bench/keystroke_latency_baseline.exs" 2>/dev/null; then
-    echo "::warning::bench/keystroke_latency_baseline.exs is missing at merge-base $base_sha; relative gate will be skipped (absolute sanity only)."
-    base_available=0
-  elif ! git diff --quiet "$base_revision" "$head_sha" -- bench/keystroke_latency_baseline.exs; then
-    echo "::warning::bench/keystroke_latency_baseline.exs changed between base and HEAD; relative gate will be skipped because the benchmark ruler differs."
-    base_available=0
-  else
-    base_sha=$base_revision
-  fi
+  base_sha=$(git rev-parse --verify --end-of-options "$base_sha^{commit}") || exit 1
 fi
 
 in_revision() (
@@ -140,8 +136,8 @@ run_revision() {
     return 2
   fi
 
-  # The file-tree scenarios run outside ExUnit, so initialize the test Git table in each benchmark VM.
-  in_revision "$side" mix run --no-compile -e 'Minga.Git.Stub.ensure_table(); Code.require_file("bench/keystroke_latency_baseline.exs")' | tee -a "$metrics_file"
+  # Use HEAD's benchmark and fixtures for both applications, even when the measurement itself changed.
+  in_revision "$side" mix run --no-compile -e 'Minga.Git.Stub.ensure_table(); Code.require_file("../head/bench/keystroke_latency_baseline.exs")' | tee -a "$metrics_file"
   statuses=("${PIPESTATUS[@]}")
   if (( statuses[1] != 0 )); then
     echo "::endgroup::"
@@ -172,7 +168,9 @@ run_rounds() {
   local -a sides
 
   for ((round = first_round; round < first_round + count; round++)); do
-    if (( round % 2 == 1 )); then
+    if (( ! base_available )); then
+      sides=(head)
+    elif (( round % 2 == 1 )); then
       sides=(base head)
     else
       sides=(head base)
@@ -183,12 +181,8 @@ run_rounds() {
       status=0
       run_revision "${!revision_var}" "$side" "$round" || status=$?
       if (( status != 0 )); then
-        # Only a failed base benchmark permits the absolute-sanity fallback.
-        if [[ $side == base ]] && (( status == 1 )); then
-          return 1
-        fi
         echo "Could not record $side latency sample for round $round" >&2
-        return 2
+        return 1
       fi
     done
   done
@@ -206,6 +200,7 @@ run_check() {
     args+=(--head "$path")
   done
 
+  (( qualify )) && args+=(--qualify)
   in_revision head mix run --no-compile bench/check_latency_budgets.exs "${args[@]}"
 }
 
@@ -215,8 +210,8 @@ preserve_head_artifact() {
 }
 
 if (( base_available )) && ! prepare_revision base "$base_sha"; then
-  echo "::warning::base latency benchmark could not prepare revision $base_sha; falling back to $rounds HEAD absolute-sanity rounds."
-  base_available=0
+  echo "Cannot prepare latency base $base_sha" >&2
+  exit 1
 fi
 
 if ! prepare_revision head "$head_sha"; then
@@ -224,32 +219,7 @@ if ! prepare_revision head "$head_sha"; then
   exit 1
 fi
 
-if (( base_available )); then
-  status=0
-  run_rounds 1 "$rounds" || status=$?
-  case $status in
-    1)
-      echo "::warning::base benchmark failed; falling back to $rounds HEAD absolute-sanity rounds."
-      base_available=0
-      base_runs=()
-      head_runs=()
-      ;;
-    2) exit 1 ;;
-  esac
-fi
-
-if (( ! base_available )); then
-  for ((round = 1; round <= rounds; round++)); do
-    if ! run_revision "$head_sha" head "$round"; then
-      echo "HEAD latency benchmark failed in round $round" >&2
-      exit 1
-    fi
-  done
-
-  preserve_head_artifact || exit 1
-  run_check
-  exit $?
-fi
+run_rounds 1 "$rounds" || exit 1
 
 # Preserve the last HEAD sample outside the disposable worktree for upload.
 preserve_head_artifact || exit 1
@@ -258,12 +228,11 @@ if run_check; then
   exit 0
 fi
 
-# A failed first aggregate is confirmed with an additional alternating pair.
-# Both sides are re-run so confirmation remains symmetric; the final decision
-# uses all equal-count round observations, not a HEAD-only retry.
-echo "Initial aggregate breached; collecting $confirmation_rounds paired confirmation round(s)."
+# A checker crash is not a measured breach. Never discard the first rounds or retry a failed build.
+[[ -s "$comparison_output" ]] || exit 1
+echo "Initial aggregate breached; collecting $confirmation_rounds confirmation round(s)."
 if ! run_rounds "$((rounds + 1))" "$confirmation_rounds"; then
-  echo "Paired confirmation benchmark failed" >&2
+  echo "Confirmation benchmark failed" >&2
   exit 1
 fi
 
