@@ -54,7 +54,7 @@ defmodule Minga.Keymap.Active do
   @typedoc "Per-filetype binding tries for SPC m."
   @type filetype_tries :: %{atom() => Bindings.node_t()}
 
-  @typedoc "Per-{filetype, mode} binding tries for filetype-scoped non-normal overrides."
+  @typedoc "Per-{filetype, mode} binding tries for direct filetype-scoped overrides."
   @type filetype_mode_tries :: %{{atom(), atom()} => Bindings.node_t()}
 
   @typedoc "Per-mode binding tries for insert, visual, operator_pending, command."
@@ -91,6 +91,10 @@ defmodule Minga.Keymap.Active do
   @type start_opt ::
           {:name, atom() | nil}
           | {:scope_modules, :registered | [module()]}
+
+  # Shifted named keys are direct. Keep the existing bare chords as local-leader shorthand.
+  defguardp is_direct_normal_key(key)
+            when elem(key, 1) == 0x01 and elem(key, 0) in [?\s, ?\t, ?\r, 27, 127]
 
   # ── GenServer (table lifecycle only) ────────────────────────────────────────
 
@@ -287,8 +291,7 @@ defmodule Minga.Keymap.Active do
   @doc """
   Returns the filetype-scoped binding trie for a specific mode.
 
-  Used by insert and visual modes to check for filetype-specific key
-  overrides before the global mode trie.
+  Used to check for direct filetype-specific key overrides before global bindings.
   Returns an empty trie if no bindings exist for the combination.
   """
   @spec filetype_mode_trie(atom(), atom()) :: Bindings.node_t()
@@ -838,8 +841,14 @@ defmodule Minga.Keymap.Active do
 
   defp binding_identity_from_keys(:normal, [single_key] = keys, opts) do
     case Keyword.get(opts, :filetype) do
-      nil -> {:ok, {:normal_single, single_key}}
-      filetype -> {:ok, {:filetype_normal, filetype, keys}}
+      nil ->
+        {:ok, {:normal_single, single_key}}
+
+      filetype when filetype != false and is_direct_normal_key(single_key) ->
+        {:ok, {:filetype_mode, filetype, :normal, keys}}
+
+      filetype ->
+        {:ok, {:filetype_normal, filetype, keys}}
     end
   end
 
@@ -965,8 +974,14 @@ defmodule Minga.Keymap.Active do
 
   defp binding_resolves_keys?(server, :normal, [single_key] = keys, opts) do
     case Keyword.get(opts, :filetype) do
-      nil -> Map.has_key?(normal_bindings(server), single_key)
-      filetype -> sequence_bound?(filetype_trie(server, filetype), keys)
+      nil ->
+        Map.has_key?(normal_bindings(server), single_key)
+
+      filetype when filetype != false and is_direct_normal_key(single_key) ->
+        sequence_bound?(filetype_mode_trie(server, filetype, :normal), keys)
+
+      filetype ->
+        sequence_bound?(filetype_trie(server, filetype), keys)
     end
   end
 
@@ -1096,9 +1111,12 @@ defmodule Minga.Keymap.Active do
 
   @spec bind_filetype(GenServer.server(), atom(), atom(), [Bindings.key()], atom(), String.t()) ::
           :ok
+  defp bind_filetype(server, :normal, filetype, [key] = keys, command, description)
+       when is_direct_normal_key(key) do
+    bind_filetype_mode(server, :normal, filetype, keys, command, description)
+  end
+
   defp bind_filetype(server, :normal, filetype, keys, command, description) do
-    # Normal mode: SPC m prefix goes into the existing filetype trie (leader substitution).
-    # Non-SPC-m normal bindings also go into the filetype trie (stripped as-is).
     sub_keys = strip_spc_m_prefix(keys)
 
     ets_update(server, @filetype_tries_key, %{}, fn tries ->
@@ -1110,7 +1128,19 @@ defmodule Minga.Keymap.Active do
 
   defp bind_filetype(server, mode, filetype, keys, command, description)
        when mode in [:insert, :visual] do
-    # Non-normal modes: store in the filetype-mode trie keyed by {filetype, mode}.
+    bind_filetype_mode(server, mode, filetype, keys, command, description)
+  end
+
+  @spec bind_filetype_mode(
+          GenServer.server(),
+          atom(),
+          atom(),
+          [Bindings.key()],
+          atom(),
+          String.t()
+        ) ::
+          :ok
+  defp bind_filetype_mode(server, mode, filetype, keys, command, description) do
     ets_update(server, @filetype_mode_tries_key, %{}, fn tries ->
       trie = Map.get(tries, {filetype, mode}, Bindings.new())
       updated = bind_configured(trie, keys, command, description)

@@ -600,6 +600,7 @@ defmodule Minga.Keymap.Bindings do
   """
   @spec format_key(key()) :: String.t()
   def format_key({32, 0}), do: "SPC"
+  def format_key({9, 1}), do: "S-TAB"
   def format_key({9, mods}), do: modifier_prefix(mods) <> "TAB"
   def format_key({13, mods}), do: modifier_prefix(mods) <> "RET"
   def format_key({27, mods}), do: modifier_prefix(mods) <> "ESC"

@@ -1306,6 +1306,15 @@ defmodule MingaEditor.KeyDispatch do
 
   @spec fetch_mode_trie(EditorState.t(), Mode.mode(), atom()) ::
           Minga.Keymap.Bindings.node_t() | nil
+  defp fetch_mode_trie(%{workspace: %{keymap_scope: :editor}} = state, :normal, filetype) do
+    direct =
+      Minga.Keymap.Active.filetype_mode_trie(state.interaction.keymap_server, filetype, :normal)
+
+    merge_tries(normal_prefix_trie(state), direct)
+  catch
+    :exit, _ -> normal_prefix_trie(state)
+  end
+
   defp fetch_mode_trie(state, :normal, _filetype), do: normal_prefix_trie(state)
 
   defp fetch_mode_trie(state, mode, filetype) when mode in [:insert, :visual] do

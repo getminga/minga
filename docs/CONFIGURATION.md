@@ -918,6 +918,7 @@ The first argument is the mode: `:normal`, `:insert`, `:visual`, `:operator_pend
 |-------|-----|
 | `SPC` | Space |
 | `TAB` | Tab |
+| `S-TAB` | Shift+Tab |
 | `RET` | Return/Enter |
 | `ESC` | Escape |
 | `C-x` | Ctrl + x |

@@ -451,9 +451,11 @@ bind.(:normal, "M-l", :org_demote_heading, "Demote heading", filetype: :org)
 bind.(:normal, "SPC X", :quick_capture, "Quick capture")
 ```
 
-**Key notation:** `SPC` (space), `C-` (ctrl), `M-` (alt/meta), `S-` (shift), `TAB`, `RET` (enter), `ESC`. Multi-key sequences are space-separated: `"SPC m e h"`.
+**Key notation:** `SPC` (space), `C-` (ctrl), `M-` (alt/meta), `TAB`, `S-TAB` (Shift+Tab), `RET` (enter), `ESC`. Multi-key sequences are space-separated: `"SPC m e h"`.
 
 **Filetype scoping** is the key feature here. Without it, your org-mode bindings would shadow global bindings for every file. With `filetype: :org`, they only exist in the org context.
+
+In Normal mode, a filetype-scoped `S-TAB` binding runs when you press Shift+Tab in that filetype. Use `SPC m S-TAB` if you want it under the local leader instead.
 
 Use `default: true` when an extension key should yield to the same key in the user's config. The command still registers and can be invoked from Help or bound to another key.
 

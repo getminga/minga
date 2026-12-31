@@ -22,6 +22,11 @@ defmodule Minga.Keymap.KeyParserTest do
       assert {:ok, [{9, 0}]} = KeyParser.parse("TAB")
     end
 
+    test "parses Shift+Tab without losing the Shift modifier in the key label" do
+      assert {:ok, [{?\t, 0x01} = key]} = KeyParser.parse("S-TAB")
+      assert Minga.Keymap.Bindings.format_key(key) == "S-TAB"
+    end
+
     test "parses RET" do
       assert {:ok, [{13, 0}]} = KeyParser.parse("RET")
     end
