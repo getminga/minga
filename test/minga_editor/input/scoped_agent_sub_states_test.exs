@@ -1610,33 +1610,43 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
                nil
     end
 
-    test "typing an unambiguous matching path locks into a pill deleted atomically by one Backspace",
+    test "typing a matching path locks on delimiter into a pill deleted atomically by one Backspace",
          %{
            tmp_dir: dir
          } do
       state = project_state(dir, ["lib/minga/buffer/author.ex"])
 
-      locked = type_text(state, "see @lib/minga/buffer/author.ex")
+      typing = type_text(state, "see @lib/minga/buffer/author.ex")
+
+      refute MingaAgent.DraftFileMentions.markers?(
+               PromptBuffer.input_text(typing.workspace.agent_ui)
+             )
+
+      locked = type_text(typing, " ")
       assert locked.workspace.agent_ui.panel.mention_completion == nil
       raw = PromptBuffer.input_text(locked.workspace.agent_ui)
       assert MingaAgent.DraftFileMentions.markers?(raw)
 
       assert PromptBuffer.expand_text(locked.workspace.agent_ui, raw) ==
-               "see @lib/minga/buffer/author.ex"
+               "see @lib/minga/buffer/author.ex "
 
-      # One Backspace deletes the entire locked pill atomically.
-      {:handled, after_bs} = walk_surface_handlers(locked, 127, 0)
+      # Remove the trailing space, then one Backspace deletes the entire locked pill atomically.
+      {:handled, without_space} = walk_surface_handlers(locked, 127, 0)
+      {:handled, after_bs} = walk_surface_handlers(without_space, 127, 0)
       assert PromptBuffer.input_text(after_bs.workspace.agent_ui) == "see "
 
-      # Removing via capsule × action deletes the marker atomically.
+      # Removing via capsule × action deletes a newly locked marker atomically.
+      relocked = type_text(after_bs, "@lib/minga/buffer/author.ex ")
+      relocked_raw = PromptBuffer.input_text(relocked.workspace.agent_ui)
+
       [object_id] =
         MingaAgent.DraftFileMentions.live_ids(
-          locked.workspace.agent_ui.panel.draft_file_mentions,
-          raw
+          relocked.workspace.agent_ui.panel.draft_file_mentions,
+          relocked_raw
         )
 
-      after_remove = MingaEditor.Agent.InlineObjects.run(locked, object_id, :remove)
-      assert PromptBuffer.input_text(after_remove.workspace.agent_ui) == "see "
+      after_remove = MingaEditor.Agent.InlineObjects.run(relocked, object_id, :remove)
+      assert PromptBuffer.input_text(after_remove.workspace.agent_ui) == "see  "
     end
 
     test "a matching prefix with a longer sibling stays editable until Space locks it", %{
@@ -1700,7 +1710,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
            tmp_dir: dir
          } do
       state = project_state(dir, ["lib/minga/buffer/author.ex"])
-      locked = type_text(state, "a @lib/minga/buffer/author.ex")
+      locked = type_text(state, "a @lib/minga/buffer/author.ex ")
       raw = PromptBuffer.input_text(locked.workspace.agent_ui)
 
       [id] =
@@ -1715,8 +1725,8 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert PromptBuffer.input_text(pasted) == raw <> "xy"
 
       {:ok, snap} = PromptBuffer.draft_snapshot(locked.workspace.agent_ui, [])
-      assert snap.text == "a @lib/minga/buffer/author.exxy"
-      assert snap.cursor == {0, byte_size("a @lib/minga/buffer/author.exxy")}
+      assert snap.text == "a @lib/minga/buffer/author.ex xy"
+      assert snap.cursor == {0, byte_size("a @lib/minga/buffer/author.ex xy")}
     end
 
     test "scratch conversations do not leak the active project's file catalog", %{tmp_dir: dir} do
@@ -1735,22 +1745,45 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
     test "second mention on the same line completes and locks into a second pill", %{tmp_dir: dir} do
       state = project_state(dir, ["lib/first.ex", "lib/second.ex"])
 
-      typed = type_text(state, "see @lib/first.ex and @lib/second.ex")
+      typed = type_text(state, "see @lib/first.ex and @lib/second.ex ")
       raw = PromptBuffer.input_text(typed.workspace.agent_ui)
       mentions = typed.workspace.agent_ui.panel.draft_file_mentions
       assert length(MingaAgent.DraftFileMentions.live_ids(mentions, raw)) == 2
 
       assert PromptBuffer.expand_text(typed.workspace.agent_ui, raw) ==
-               "see @lib/first.ex and @lib/second.ex"
+               "see @lib/first.ex and @lib/second.ex "
     end
 
     test "multibyte prefix before a mention completes and locks cleanly", %{tmp_dir: dir} do
       state = project_state(dir, ["lib/first.ex"])
-      typed = type_text(state, "café @lib/first.ex")
+      typed = type_text(state, "café @lib/first.ex ")
       raw = PromptBuffer.input_text(typed.workspace.agent_ui)
       mentions = typed.workspace.agent_ui.panel.draft_file_mentions
       assert length(MingaAgent.DraftFileMentions.live_ids(mentions, raw)) == 1
-      assert PromptBuffer.expand_text(typed.workspace.agent_ui, raw) == "café @lib/first.ex"
+      assert PromptBuffer.expand_text(typed.workspace.agent_ui, raw) == "café @lib/first.ex "
+    end
+
+    test "typing a longer unindexed sibling past a catalogued file resolves the full typed path",
+         %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "package.json"), "{\"name\":\"catalog\"}")
+      File.write!(Path.join(dir, "package.json.bak"), "{\"name\":\"backup\"}")
+      {:ok, root} = Minga.Project.Root.directory(dir)
+
+      # Only package.json is in the catalog; package.json.bak is unindexed (e.g. gitignored).
+      state = project_state(dir, ["package.json"])
+      typed = type_text(state, "Look at @package.json.bak ")
+      raw = PromptBuffer.input_text(typed.workspace.agent_ui)
+
+      refute MingaAgent.DraftFileMentions.markers?(raw)
+
+      {expanded, mentions} = PromptBuffer.expand_with_mentions(typed.workspace.agent_ui, raw)
+      assert [%{path: "package.json.bak"}] = mentions
+
+      assert {:ok, resolved} =
+               MingaAgent.FileMention.resolve_prompt(expanded, root, mentions: mentions)
+
+      assert resolved =~ "backup"
+      refute resolved =~ "catalog"
     end
 
     test "pasting a valid mention refreshes mention_statuses instead of leaving it unchecked", %{

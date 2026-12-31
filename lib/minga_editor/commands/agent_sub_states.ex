@@ -1444,7 +1444,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
     refresh_mention_statuses(state)
   end
 
-  defp do_refresh_file_mention(state, panel, typed_char) do
+  defp do_refresh_file_mention(state, panel, _typed_char) do
     full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
 
     if :binary.match(full_text, "@") == :nomatch do
@@ -1459,28 +1459,25 @@ defmodule MingaEditor.Commands.AgentSubStates do
           refresh_mention_statuses(state)
 
         token ->
-          state = handle_active_mention_token(state, panel, token, typed_char != nil)
+          state = handle_active_mention_token(state, panel, token)
           refresh_mention_statuses(state)
       end
     end
   end
 
-  @spec handle_active_mention_token(state(), Panel.t(), FileMention.token_at_cursor(), boolean()) ::
-          state()
-  defp handle_active_mention_token(state, panel, token, lock_if_unambiguous?) do
+  # Keep manual typing editable until a delimiter (`Space`/`Tab`/`Enter`) or explicit completion
+  # acceptance commits the pill, so typing a longer unindexed sibling like `package.json.bak` never
+  # locks `package.json` prematurely.
+  @spec handle_active_mention_token(state(), Panel.t(), FileMention.token_at_cursor()) :: state()
+  defp handle_active_mention_token(state, panel, token) do
     comp = ensure_mention_completion(state, panel.mention_completion, token)
-    index = Map.get(comp, :index)
 
-    if lock_if_unambiguous? and unambiguous_exact_file_match?(index, token.token) do
-      lock_mention_token(state, token, normalize_mention_path(token.token), false, false)
-    else
-      updated =
-        comp
-        |> Map.merge(%{anchor_line: token.anchor_line, anchor_col: token.anchor_col})
-        |> MentionCompletion.update_prefix(token.prefix)
+    updated =
+      comp
+      |> Map.merge(%{anchor_line: token.anchor_line, anchor_col: token.anchor_col})
+      |> MentionCompletion.update_prefix(token.prefix)
 
-      update_panel(state, fn p -> %{p | mention_completion: updated} end)
-    end
+    update_panel(state, fn p -> %{p | mention_completion: updated} end)
   end
 
   @spec ensure_mention_completion(state(), map() | nil, FileMention.token_at_cursor()) :: map()
@@ -1543,18 +1540,6 @@ defmodule MingaEditor.Commands.AgentSubStates do
   end
 
   defp exact_file_match?(_index, _path), do: false
-
-  @spec unambiguous_exact_file_match?(MentionRanking.Index.t() | nil, String.t()) :: boolean()
-  defp unambiguous_exact_file_match?(%MentionRanking.Index{files: files} = index, path) do
-    normalized = normalize_mention_path(path)
-
-    exact_file_match?(index, normalized) and
-      not Enum.any?(files, fn file ->
-        file != normalized and String.starts_with?(file, normalized)
-      end)
-  end
-
-  defp unambiguous_exact_file_match?(_index, _path), do: false
 
   @spec normalize_mention_path(String.t()) :: String.t()
   defp normalize_mention_path("./" <> rest), do: normalize_mention_path(rest)
