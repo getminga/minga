@@ -1014,7 +1014,8 @@ StartupRegistryAndSidebarRequireAcceptance == Startup!RegistryAndSidebarRequireA
 StartupReadyFollowsLocalCommit == Startup!ReadyFollowsLocalCommit
 StartupDecisionChecksExactPeers == Startup!DecisionChecksExactPeers
 StartupCallbackFollowsLocalCommit == Startup!CallbackFollowsLocalCommit
-StartupReceiptFollowsLocalCommit == Startup!ReceiptFollowsLocalCommit
+StartupWakeRequiresReady == Startup!WakeRequiresReady
+StartupReplyRequiresReady == Startup!ReplyRequiresReady
 StartupRecoveryRequiresReady == Startup!RecoveryRequiresReady
 StartupStaleWorkIsInert == Startup!StaleWorkIsInert
 
