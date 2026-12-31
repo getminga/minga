@@ -786,7 +786,7 @@ defmodule MingaAgent.SessionApprovalTest do
       end
     end
 
-    test "AgentEnd while a tool is active preserves a pending approval and stays active" do
+    test "AgentEnd retires approvals while an outstanding tool result can still complete the turn" do
       session =
         start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
 
@@ -809,29 +809,35 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:agent_event, ^session,
-                      {:approval_pending, %Public{target: %Target{} = target} = public}}
+      assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: target}}}
 
       outcome =
         MingaAgent.Session.Outcome.new(
           request,
-          request.messages ++ [ReqLLM.Context.assistant("premature")]
+          Enum.concat(request.messages, [ReqLLM.Context.assistant("finished")])
         )
 
       send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+      assert_receive {:tool_approval_response, "approval-call", :reject}
+      assert Session.status(session) == :tool_executing
+
+      assert {:error, :no_pending_approval} =
+               Session.respond_to_approval(session, target, :approve)
+
       send_provider_event(session, %Event.AgentEnd{})
 
-      refute_receive {:tool_approval_response, "approval-call", _}, 50
-      refute_received {:agent_event, ^session, {:approval_resolved, _target, _resolution}}
+      send_provider_event(session, %Event.ToolEnd{
+        tool_call_id: "active-tool",
+        name: "read_file",
+        outcome: :complete,
+        result: "known result"
+      })
 
-      assert Session.editor_snapshot(session).pending_approval === public
-      assert Session.editor_snapshot(session).display_status == :approval_waiting
+      assert_receive {:agent_event, ^session,
+                      {:tool_ended,
+                       %Event.ToolEnd{tool_call_id: "active-tool", result: "known result"}}}
 
-      assert MingaAgent.Session.TurnExecution.phase(Minga.Test.Call.state(session).turn_execution) ==
-               :approval_waiting
-
-      assert :ok = Session.respond_to_approval(session, target, :approve)
-      assert_receive {:tool_approval_response, "approval-call", :approve}
+      assert Session.status(session) == :idle
     end
   end
 
