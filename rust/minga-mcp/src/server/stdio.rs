@@ -13,6 +13,10 @@ use crate::client::Cancellation;
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 
+fn protocol_version() -> &'static str {
+    include_str!("../../../../lib/mcp/version").trim()
+}
+
 struct Request {
     method: String,
     params: Map<String, Value>,
@@ -106,10 +110,11 @@ impl Server {
             .get(VERSION_KEY)
             .and_then(Value::as_str)
             .ok_or_else(invalid_params)?;
-        if version != DISCOVERY.protocol_version {
+        let supported = protocol_version();
+        if version != supported {
             return Err(
                 json!({"code": -32022, "message": "Unsupported protocol version",
-                "data": {"supported": [DISCOVERY.protocol_version], "requested": version}}),
+                "data": {"supported": [supported], "requested": version}}),
             );
         }
         if !meta.get(CAPABILITIES_KEY).is_some_and(Value::is_object)
@@ -121,7 +126,7 @@ impl Server {
         }
         match method.as_str() {
             "server/discover" => Ok(json!({
-                "supportedVersions": [DISCOVERY.protocol_version], "capabilities": {"tools": {}},
+                "supportedVersions": [supported], "capabilities": {"tools": {}},
                 "instructions": DISCOVERY.instructions,
                 "ttlMs": 0, "cacheScope": "private"
             })),
@@ -134,7 +139,7 @@ impl Server {
 }
 
 pub(super) fn invalid_params() -> Value {
-    json!({"code": -32602, "message": format!("Invalid params. Include MCP {} protocolVersion and clientCapabilities in params._meta.", DISCOVERY.protocol_version)})
+    json!({"code": -32602, "message": format!("Invalid params. Include MCP {} protocolVersion and clientCapabilities in params._meta.", protocol_version())})
 }
 
 fn read_requests(

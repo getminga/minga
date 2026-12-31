@@ -1634,7 +1634,7 @@ defmodule MingaAgent.Providers.Native do
   @spec mcp_client_opts(keyword()) :: keyword()
   defp mcp_client_opts(opts) do
     [
-      transport: Keyword.get(opts, :mcp_transport, MingaAgent.MCP.StdioTransport),
+      transport: Keyword.get(opts, :mcp_transport, Minga.MCP.StdioTransport),
       transport_opts: Keyword.get(opts, :mcp_transport_opts, []),
       notify_pid: self(),
       request_timeout: Keyword.get(opts, :mcp_request_timeout, 5_000)
@@ -1754,7 +1754,7 @@ defmodule MingaAgent.Providers.Native do
 
   @spec list_mcp_client_tools(String.t(), pid()) :: {:ok, [map()]} | {:error, String.t()}
   defp list_mcp_client_tools(server_name, client) do
-    case MingaAgent.MCP.Client.list_tools(client) do
+    case Minga.MCP.Client.list_tools(client) do
       {:ok, tools} ->
         entries =
           Enum.map(tools, fn tool ->
@@ -1791,8 +1791,7 @@ defmodule MingaAgent.Providers.Native do
        when is_binary(server_name) and is_binary(tool_name) and is_map(args) do
     case ensure_mcp_server(state, server_name) do
       {{:ok, client}, state} ->
-        {client |> MingaAgent.MCP.Client.call_tool(tool_name, args) |> redact_mcp_tool_reply(),
-         state}
+        {client |> Minga.MCP.Client.call_tool(tool_name, args) |> redact_mcp_tool_reply(), state}
 
       {{:error, reason}, state} ->
         {{:error, reason}, state}

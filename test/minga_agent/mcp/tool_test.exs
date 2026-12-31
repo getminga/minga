@@ -22,8 +22,9 @@ defmodule MingaAgent.MCP.ToolTest do
       %{"name" => String.duplicate("lookup_symbol_", 8), "inputSchema" => schema}
     ]
 
-    assert {:ok, listed} = Tool.from_list("workspace", tools)
-    names = Enum.map(listed, & &1.safe_name)
+    assert {:ok, listed} = Minga.MCP.Tool.from_list(tools)
+    {offered, _seen} = Tool.for_provider("workspace", listed, MapSet.new(), &{:ok, {&1, &2}})
+    names = Enum.map(offered, & &1.name)
 
     assert Enum.count(names) == Enum.count(Enum.uniq(names))
     assert Enum.all?(names, &(String.length(&1) <= 64))

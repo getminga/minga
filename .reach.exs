@@ -3,8 +3,7 @@
 # Layer direction stays in `Minga.Credo.DependencyDirectionCheck` (EX9001); it owns global Layer 0/1/2 and Agent-internal level classification. This file holds runtime effect contracts for pure foundations and explicit pure Agent values, plus deleted architecture that must not return.
 #
 # Reach 2.8.4 can activate Ecto/Phoenix plugins from docstrings and then misclassify unrelated local calls as writes (https://github.com/elixir-vibe/reach/issues/46). To check for accidental activation, run `mix run --no-start -e 'IO.inspect(Reach.Plugin.Inference.infer(Path.wildcard("lib/**/*.ex")))'` and look for Ecto or Phoenix, not an empty plugin list.
-# Global prefixes mirror Credo's layer_0_prefixes/0. Transcript is an explicit
-# Agent-internal Level 0 contract, not a global Layer 0 foundation.
+# Global prefixes mirror Credo's layer_0_prefixes/0. The additional pure Agent contracts are not global Layer 0 foundations.
 pure_prefixes = [
   "Minga.Buffer.Author",
   "Minga.Buffer.ChangeLog",
@@ -51,7 +50,12 @@ pure_prefixes = [
   "Minga.Editing.Model",
   "Minga.Editing.LineEdit",
   "Minga.Core",
+  "Minga.MCP.Endpoint",
+  "Minga.MCP.LineDecoder",
   "Minga.MCP.Protocol",
+  "Minga.MCP.Response",
+  "Minga.MCP.Tool",
+  "Minga.MCP.Transport",
   "Minga.Mode",
   "Minga.RenderModel",
   "Minga.Diagnostics.Diagnostic",
@@ -72,6 +76,8 @@ pure_prefixes = [
   "MingaAgent.Session.Prefix",
   "MingaAgent.Session.PrefixStore",
   "MingaEditor.UI.Picker.Item",
+  "MingaAgent.MCP.ServerConfig",
+  "MingaAgent.MCP.Tool",
   "MingaAgent.Session.Transcript"
 ]
 

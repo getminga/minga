@@ -1,12 +1,12 @@
-defmodule MingaAgent.MCP.FakeTransport do
+defmodule Minga.MCP.FakeTransport do
   @moduledoc false
 
-  @behaviour MingaAgent.MCP.Transport
+  @behaviour Minga.MCP.Transport
 
   use GenServer
 
+  alias Minga.MCP.Endpoint
   alias Minga.Test.Call
-  alias MingaAgent.MCP.ServerConfig
 
   # Static catalogs stay fresh for the lifetime of any test. Expiry tests set TTL explicitly.
   @static_ttl_ms 9_007_199_254_740_991
@@ -23,9 +23,9 @@ defmodule MingaAgent.MCP.FakeTransport do
           test_pid: pid() | nil
         }
 
-  @impl MingaAgent.MCP.Transport
-  @spec start(ServerConfig.t(), pid(), keyword()) :: GenServer.on_start()
-  def start(%ServerConfig{} = config, owner, opts) do
+  @impl Minga.MCP.Transport
+  @spec start(Endpoint.t(), pid(), keyword()) :: GenServer.on_start()
+  def start(%Endpoint{} = config, owner, opts) do
     # What the server would be started with: the program and the directory, which a test may want to see.
     if test_pid = Keyword.get(opts, :test_pid),
       do: send(test_pid, {:mcp_transport_config, config})
@@ -33,8 +33,8 @@ defmodule MingaAgent.MCP.FakeTransport do
     GenServer.start(__MODULE__, {config.name, owner, opts})
   end
 
-  @impl MingaAgent.MCP.Transport
-  @spec request(pid(), map(), timeout()) :: MingaAgent.MCP.Transport.request_result()
+  @impl Minga.MCP.Transport
+  @spec request(pid(), map(), timeout()) :: Minga.MCP.Transport.request_result()
   def request(pid, message, timeout) when is_pid(pid) do
     case GenServer.call(pid, {:request, message, timeout}, wait_timeout()) do
       {:ok, result} -> {:ok, result, pid}
@@ -42,7 +42,7 @@ defmodule MingaAgent.MCP.FakeTransport do
     end
   end
 
-  @impl MingaAgent.MCP.Transport
+  @impl Minga.MCP.Transport
   @spec stop(pid()) :: :ok
   def stop(pid) when is_pid(pid) do
     GenServer.call(pid, :stop, wait_timeout())
@@ -51,7 +51,7 @@ defmodule MingaAgent.MCP.FakeTransport do
     :exit, _ -> :ok
   end
 
-  @impl MingaAgent.MCP.Transport
+  @impl Minga.MCP.Transport
   @spec handle_transport_info(term(), pid()) :: {:ok, pid()} | {:down, term()}
   def handle_transport_info({:mcp_fake_transport_exit, pid, reason}, pid), do: {:down, reason}
   def handle_transport_info(_message, pid), do: {:ok, pid}

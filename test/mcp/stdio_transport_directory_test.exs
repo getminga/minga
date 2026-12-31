@@ -1,9 +1,9 @@
-defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
+defmodule Minga.MCP.StdioTransportDirectoryTest do
   # Starts real /bin/sh children. OS process tests must not run concurrently because of BEAM child setup races.
   use ExUnit.Case, async: false
 
-  alias MingaAgent.MCP.ServerConfig
-  alias MingaAgent.MCP.StdioTransport
+  alias Minga.MCP.Endpoint
+  alias Minga.MCP.StdioTransport
 
   @moduletag timeout: 60_000
 
@@ -24,7 +24,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
        %{project: project, out: out} do
     refute File.cwd!() == project
 
-    config = %ServerConfig{
+    config = %Endpoint{
       name: "probe",
       command: "/bin/sh",
       args: ["probe/serve.sh"],
@@ -41,7 +41,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
     project: project,
     out: out
   } do
-    config = %ServerConfig{
+    config = %Endpoint{
       name: "probe",
       command: "probe/serve.sh",
       env: %{"OUT" => out},
@@ -57,7 +57,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
     project: project,
     out: out
   } do
-    config = %ServerConfig{name: "probe", command: "serve.sh", env: %{"OUT" => out}, cwd: project}
+    config = %Endpoint{name: "probe", command: "serve.sh", env: %{"OUT" => out}, cwd: project}
     folder = Path.join(project, "probe")
 
     # A relative entry would mean the server's own directory. It is passed over.
@@ -70,7 +70,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
   end
 
   test "a directory that is no longer there is an error for that server, not a crash", %{out: out} do
-    config = %ServerConfig{
+    config = %Endpoint{
       name: "probe",
       command: "/bin/sh",
       args: ["-c", "pwd > \"$OUT\""],
@@ -91,7 +91,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
   } do
     command = Path.relative_to(Path.join(project, "probe/serve.sh"), File.cwd!(), force: true)
     assert File.regular?(command)
-    config = %ServerConfig{name: "probe", command: command, env: %{"OUT" => out}}
+    config = %Endpoint{name: "probe", command: command, env: %{"OUT" => out}}
 
     assert StdioTransport.start(config, self(), []) ==
              {:error, "MCP server executable not found: #{command}"}

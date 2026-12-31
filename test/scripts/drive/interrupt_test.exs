@@ -53,7 +53,7 @@ defmodule Drive.InterruptTest do
     File.cp!(Path.join(@repo, "scripts/minga-drive"), launcher)
     File.chmod!(launcher, 0o700)
 
-    for file <- ["protocol.ex", "bridge.json"] do
+    for file <- ["protocol.ex", "version"] do
       File.cp!(Path.join([@repo, "lib/mcp", file]), Path.join(protocol, file))
     end
 

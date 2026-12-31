@@ -18,8 +18,8 @@ defmodule Minga.Extensions.MCP.Supervisor do
   @spec start_client(keyword(), GenServer.server()) :: DynamicSupervisor.on_start_child()
   def start_client(client_opts, supervisor \\ __MODULE__) when is_list(client_opts) do
     child_spec = %{
-      id: {MingaAgent.MCP.Client, System.unique_integer([:positive])},
-      start: {MingaAgent.MCP.Client, :start_link, [client_opts]},
+      id: {Minga.MCP.Client, System.unique_integer([:positive])},
+      start: {Minga.MCP.Client, :start_link, [client_opts]},
       restart: :temporary,
       type: :worker
     }

@@ -1,4 +1,4 @@
-defmodule MingaAgent.MCP.LineDecoder do
+defmodule Minga.MCP.LineDecoder do
   @moduledoc """
   Bounded incremental decoder for one JSON-lines frame.
 
@@ -37,7 +37,7 @@ defmodule MingaAgent.MCP.LineDecoder do
   @spec finish(t(), binary()) :: {:ok, binary(), t()} | {:error, overflow()}
   def finish(%__MODULE__{} = decoder, tail) when is_binary(tail) do
     with {:ok, _bytes} <- admit(decoder, tail) do
-      frame = IO.iodata_to_binary(:lists.reverse([tail | decoder.pieces]))
+      frame = :erlang.iolist_to_binary(:lists.reverse(decoder.pieces, tail))
       {:ok, frame, reset(decoder)}
     end
   end

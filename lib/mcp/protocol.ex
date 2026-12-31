@@ -1,16 +1,11 @@
 defmodule Minga.MCP.Protocol do
   @moduledoc """
-  Wire contract shared by Minga's MCP client and server. The discovery catalog is also embedded by the stdio bridge so it works before an editor starts.
+  JSON-RPC envelope validation and formatting shared by MCP clients and servers.
   """
 
-  @path Path.join(__DIR__, "bridge.json")
-  @external_resource @path
-  @contract @path |> File.read!() |> JSON.decode!()
-  @version Map.fetch!(@contract, "protocolVersion")
-  @route_fields @contract
-                |> Map.fetch!("tools")
-                |> Enum.find(&(&1["name"] == "call_descriptor_tool"))
-                |> get_in(["inputSchema", "properties", "arguments", "properties"])
+  @version_path Path.join(__DIR__, "version")
+  @external_resource @version_path
+  @version @version_path |> File.read!() |> String.trim()
 
   @version_key "io.modelcontextprotocol/protocolVersion"
   @capabilities_key "io.modelcontextprotocol/clientCapabilities"
@@ -134,14 +129,4 @@ defmodule Minga.MCP.Protocol do
          -32_602,
          "Include MCP #{@version} protocolVersion and clientCapabilities in params._meta"
        )}
-
-  @doc "Adds the routing fields the bridge consumes before forwarding an editor tool call."
-  @spec editor_tool(map()) :: map()
-  def editor_tool(definition) do
-    Map.update!(definition, "inputSchema", fn schema ->
-      schema
-      |> Map.update!("properties", &Map.merge(&1, @route_fields))
-      |> Map.update("required", ["core_instance_id"], &["core_instance_id" | &1])
-    end)
-  end
 end

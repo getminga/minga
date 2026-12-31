@@ -84,7 +84,7 @@ defmodule Mix.Tasks.Compile.MingaRustMcp do
 
   @spec source_files() :: [String.t()]
   defp source_files do
-    ["rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml"] ++
+    ~w(rust/Cargo.toml rust/Cargo.lock rust/rust-toolchain.toml lib/mcp/version lib/minga_editor/mcp/bridge.json) ++
       for path <- Path.wildcard(Path.join(@source_dir, "**/*")),
           Path.extname(path) in @source_extensions,
           do: path

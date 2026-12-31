@@ -1,15 +1,15 @@
-defmodule MingaAgent.MCP.ClientTest do
+defmodule Minga.MCP.ClientTest do
   use ExUnit.Case, async: true
 
-  alias MingaAgent.MCP.Client
-  alias MingaAgent.MCP.FakeTransport
-  alias MingaAgent.MCP.GenerationTransport
-  alias MingaAgent.MCP.ServerConfig
+  alias Minga.MCP.Client
+  alias Minga.MCP.Endpoint
+  alias Minga.MCP.FakeTransport
+  alias Minga.MCP.GenerationTransport
 
   @static_ttl_ms 9_007_199_254_740_991
 
-  defp server_config do
-    %ServerConfig{name: "Local Tools", command: "ignored"}
+  defp endpoint do
+    %Endpoint{name: "Local Tools", command: "ignored"}
   end
 
   defp tool_def do
@@ -24,9 +24,9 @@ defmodule MingaAgent.MCP.ClientTest do
     }
   end
 
-  test "returns an error instead of raising when server config is missing" do
+  test "returns an error instead of raising when the endpoint is missing" do
     assert {:error, reason} = Client.start([])
-    assert reason =~ "config is required"
+    assert reason =~ "endpoint is required"
   end
 
   test "discovers first and follows opaque cursors, including an empty cursor" do
@@ -50,9 +50,8 @@ defmodule MingaAgent.MCP.ClientTest do
 
     assert {:ok, [first, second, third]} = Client.list_tools(client)
     assert first.name == "echo-text"
-    assert first.safe_name == "mcp_local_tools__echo_text"
+    assert first.input_schema == tool_def()["inputSchema"]
     assert second.name == "echo_text"
-    assert second.safe_name != first.safe_name
     assert third.name == "last"
 
     args = %{"text" => "hi"}
@@ -131,7 +130,7 @@ defmodule MingaAgent.MCP.ClientTest do
     refute_received {:mcp_request, _refresh}
 
     :atomics.put(clock, 1, 50)
-    assert {:ok, [%{name: "mcp_local_tools__new_tool"}]} = Client.reqllm_tools(client)
+    assert {:ok, [%{name: "new-tool"}]} = Client.list_tools(client)
     assert_request(4, "tools/list", %{})
   end
 
@@ -143,7 +142,6 @@ defmodule MingaAgent.MCP.ClientTest do
       )
 
     assert {:ok, []} = Client.list_tools(client)
-    assert {:ok, []} = Client.reqllm_tools(client)
     assert {:error, message} = Client.call_tool(client, "echo-text", %{})
     assert message =~ "does not advertise tools"
 
@@ -184,12 +182,16 @@ defmodule MingaAgent.MCP.ClientTest do
     end
   end
 
-  test "ReqLLM tool preserves prefix and schema" do
-    client = start_client(tools: [tool_def()])
+  test "a connection does not disclose its launch arguments or environment when inspected" do
+    endpoint = %Endpoint{
+      name: "files",
+      command: "serve",
+      args: ["private-arg"],
+      env: %{"TOKEN" => "private-env"}
+    }
 
-    assert {:ok, [tool]} = Client.reqllm_tools(client)
-    assert tool.name == "mcp_local_tools__echo_text"
-    assert tool.parameter_schema == tool_def()["inputSchema"]
+    refute inspect(endpoint) =~ "private-arg"
+    refute inspect(endpoint) =~ "private-env"
   end
 
   test "call_tool returns MCP tool-level errors as errors" do
@@ -396,7 +398,7 @@ defmodule MingaAgent.MCP.ClientTest do
     healthy =
       start_supervised!(
         {Client,
-         server_config: %ServerConfig{name: "Other Tools", command: "ignored"},
+         endpoint: %Endpoint{name: "Other Tools", command: "ignored"},
          transport: FakeTransport,
          transport_opts: [tools: [tool_def()]],
          notify_pid: self()},
@@ -419,9 +421,7 @@ defmodule MingaAgent.MCP.ClientTest do
     client =
       start_supervised!(
         {Client,
-         server_config: server_config(),
-         transport: GenerationTransport,
-         transport_opts: [test_pid: self()]}
+         endpoint: endpoint(), transport: GenerationTransport, transport_opts: [test_pid: self()]}
       )
 
     assert_received {:generation_transport_request, "server/discover", 0}
@@ -460,7 +460,7 @@ defmodule MingaAgent.MCP.ClientTest do
   defp start_client(transport_opts, client_opts \\ []) do
     opts =
       [
-        server_config: server_config(),
+        endpoint: endpoint(),
         transport: FakeTransport,
         transport_opts: transport_opts,
         notify_pid: self()
@@ -472,7 +472,7 @@ defmodule MingaAgent.MCP.ClientTest do
   defp reject_start(transport_opts, client_opts \\ []) do
     Client.start(
       [
-        server_config: server_config(),
+        endpoint: endpoint(),
         transport: FakeTransport,
         transport_opts: Keyword.put(transport_opts, :test_pid, self())
       ] ++ client_opts
@@ -483,8 +483,7 @@ defmodule MingaAgent.MCP.ClientTest do
     expected =
       Map.put(params, "_meta", %{
         "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities" => %{},
-        "io.modelcontextprotocol/clientInfo" => %{"name" => "minga", "version" => Minga.version()}
+        "io.modelcontextprotocol/clientCapabilities" => %{}
       })
 
     assert_receive {:mcp_request,

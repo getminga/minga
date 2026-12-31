@@ -1,7 +1,7 @@
-defmodule MingaAgent.MCP.LineDecoderTest do
+defmodule Minga.MCP.LineDecoderTest do
   use ExUnit.Case, async: true
 
-  alias MingaAgent.MCP.LineDecoder
+  alias Minga.MCP.LineDecoder
 
   @piece_size 65_536
   @piece String.duplicate("x", @piece_size)

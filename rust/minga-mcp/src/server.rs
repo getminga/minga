@@ -25,14 +25,12 @@ pub const MAX_STDIO_MESSAGE_BYTES: usize = 256 * 1024;
 // Discovery must work before an editor is running. Embed the editor's bootstrap catalog.
 #[derive(serde::Deserialize)]
 struct Discovery {
-    #[serde(rename = "protocolVersion")]
-    protocol_version: String,
     instructions: String,
     tools: Vec<ToolDefinition>,
 }
 
 static DISCOVERY: std::sync::LazyLock<Discovery> = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../lib/mcp/bridge.json"))
+    serde_json::from_str(include_str!("../../../lib/minga_editor/mcp/bridge.json"))
         .expect("Minga MCP discovery catalog")
 });
 

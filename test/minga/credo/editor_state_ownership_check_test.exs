@@ -555,6 +555,26 @@ defmodule Minga.Credo.EditorStateOwnershipCheckTest do
     end)
   end
 
+  test "allows pure MCP calls but rejects MCP process boundaries in value owners" do
+    issues =
+      """
+      defmodule MingaEditor.State.RenderCorrelation do
+        def accept(value, reply) do
+          Minga.MCP.Protocol.validate_request(reply)
+          Minga.MCP.Client.call_tool(value, "name", %{})
+          Minga.MCP.StdioTransport.stop(value)
+          value
+        end
+      end
+      """
+      |> check("lib/minga_editor/state/render_correlation.ex")
+
+    assert Enum.sort(Enum.map(issues, & &1.trigger)) == [
+             "Minga.MCP.Client.call_tool",
+             "Minga.MCP.StdioTransport.stop"
+           ]
+  end
+
   test "allows pure owner-to-owner transition calls" do
     """
     defmodule MingaEditor.State.RenderCorrelation do
