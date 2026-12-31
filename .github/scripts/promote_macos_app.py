@@ -10,11 +10,14 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unicodedata
 import zipfile
 
+# The release job runs from the selected source tree. Import the verifier from this script's trusted checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from release_candidate import (
     Archive, SHA, artifact_ref, decode_json, positive_int, read_json, require, timestamp,
     validate_context, write_json,

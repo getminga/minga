@@ -1,13 +1,10 @@
 """Cut Release retries require check-run evidence from the exact failed attempt."""
 
 import subprocess
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
-with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "scripts"), *sys.path]):
-    import runner_acquisition
+import runner_acquisition
 
 
 REPO = "getminga/minga"

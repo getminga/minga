@@ -1,6 +1,5 @@
 """Unit tests for the one-step Cut Release orchestrator."""
 
-import importlib.util
 import json
 import subprocess
 import tempfile
@@ -8,10 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import call, patch
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts/cut_release.py"
-SPEC = importlib.util.spec_from_file_location("cut_release", SCRIPT)
-cut_release = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(cut_release)
+import cut_release
 
 REPO = "getminga/minga"
 MAIN_SHA = "a" * 40
