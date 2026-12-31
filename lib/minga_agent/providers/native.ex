@@ -145,6 +145,7 @@ defmodule MingaAgent.Providers.Native do
           worktree_views: WorktreeScope.t() | nil,
           worktree_scope?: boolean(),
           max_retries: non_neg_integer(),
+          retry_base_delay_ms: pos_integer(),
           credential_opts: keyword(),
           authentication: MingaAgent.Credentials.Binding.t() | nil,
           local_registration: %{base: reference(), mcp: reference()},
@@ -345,6 +346,7 @@ defmodule MingaAgent.Providers.Native do
     git_backend = Keyword.get_lazy(opts, :git_backend, &Git.configured_backend/0)
 
     max_retries = Keyword.get(opts, :max_retries, config.max_retries)
+    retry_base_delay_ms = Keyword.get(opts, :retry_base_delay_ms, 1_000)
     max_turns = Keyword.get(opts, :max_turns, config.max_turns)
     read_only? = Keyword.get(opts, :read_only?, false)
     config = disable_hooks_for_read_only(config, read_only?)
@@ -438,6 +440,7 @@ defmodule MingaAgent.Providers.Native do
       git_backend: git_backend,
       working_folder: working_folder,
       max_retries: max_retries,
+      retry_base_delay_ms: retry_base_delay_ms,
       credential_opts: Keyword.get(opts, :credential_opts, []),
       inference_routes: inference_route_registry(opts),
       authentication: nil,
@@ -1313,6 +1316,7 @@ defmodule MingaAgent.Providers.Native do
       project_view: state.project_view,
       tool_metadata: state.tool_metadata,
       max_retries: state.max_retries,
+      retry_base_delay_ms: state.retry_base_delay_ms,
       llm_client: state.llm_client,
       hook_runner: state.hook_runner,
       max_turns: state.max_turns,
@@ -1924,8 +1928,9 @@ defmodule MingaAgent.Providers.Native do
 
     result =
       Retry.with_retry(
-        fn -> dispatch_stream(lctx, source) end,
+        fn -> dispatch_and_consume_stream(lctx, source) end,
         max_retries: lctx.max_retries,
+        base_delay_ms: lctx.retry_base_delay_ms,
         on_retry: on_retry
       )
 
@@ -1933,8 +1938,11 @@ defmodule MingaAgent.Providers.Native do
       {:ok, {:yield, messages}} ->
         yield_round(lctx, messages)
 
-      {:ok, {context, stream_response}} ->
-        process_and_continue(lctx, context, stream_response)
+      {:ok, {:turn_result, context, turn_result}} ->
+        dispatch_result(lctx, context, turn_result)
+
+      {:error, {:no_retry_stream_error, partial_text, already_published?, reason}} ->
+        handle_stream_error(lctx, partial_text, reason, already_published?)
 
       {:error, {:artifact_integrity_error, reason} = error} ->
         reported_error(
@@ -1952,6 +1960,24 @@ defmodule MingaAgent.Providers.Native do
 
       {:error, reason} ->
         reported_error(lctx, format_error(reason), reason)
+    end
+  end
+
+  @spec dispatch_and_consume_stream(loop_ctx(), Dispatch.source()) ::
+          {:ok,
+           {:yield, [ReqLLM.Message.t()]}
+           | {:turn_result, Context.t(), ReqLLMAdapter.turn_result()}}
+          | {:error, term()}
+  defp dispatch_and_consume_stream(lctx, source) do
+    case dispatch_stream(lctx, source) do
+      {:ok, {:yield, messages}} ->
+        {:ok, {:yield, messages}}
+
+      {:ok, {context, stream_response}} ->
+        consume_stream(lctx, context, stream_response)
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -2238,12 +2264,20 @@ defmodule MingaAgent.Providers.Native do
     :ok
   end
 
-  # Processes a stream response and decides whether to continue (tool calls) or finish.
-  @spec process_and_continue(loop_ctx(), Context.t(), ReqLLM.StreamResponse.t()) ::
-          :ok | {:error, term()}
-  defp process_and_continue(lctx, context, stream_response) do
+  # Consumes a stream response inside the retry boundary so transient failures before any answer
+  # delta is published retry the same model round without repeating completed tools.
+  @spec consume_stream(loop_ctx(), Context.t(), ReqLLM.StreamResponse.t()) ::
+          {:ok, {:turn_result, Context.t(), ReqLLMAdapter.turn_result()}}
+          | {:error, term()}
+  defp consume_stream(lctx, context, stream_response) do
+    published_text? = :atomics.new(1, [])
+
     callbacks = [
       on_text: fn text ->
+        if is_binary(text) and text != "" do
+          :atomics.put(published_text?, 1, 1)
+        end
+
         emit(lctx, %Event.TextDelta{delta: text})
       end,
       on_thinking: fn text ->
@@ -2253,19 +2287,40 @@ defmodule MingaAgent.Providers.Native do
 
     case ReqLLMAdapter.process_stream(stream_response, callbacks) do
       {:ok, %ReqLLMAdapter.TurnResult{} = turn_result} ->
-        dispatch_result(lctx, context, turn_result)
+        {:ok, {:turn_result, context, turn_result}}
 
       {:error, reason, partial_text} ->
-        handle_stream_error(lctx, partial_text, reason)
+        already_published? = :atomics.get(published_text?, 1) == 1 or partial_text != ""
+
+        if already_published? or not retryable_stream_failure?(reason) do
+          {:error, {:no_retry_stream_error, partial_text, already_published?, reason}}
+        else
+          {:error, reason}
+        end
     end
   end
 
+  @spec retryable_stream_failure?(term()) :: boolean()
+  defp retryable_stream_failure?({:incomplete_response, _finish_reason}), do: false
+
+  defp retryable_stream_failure?(%ReqLLM.Error.API.Stream{
+         cause: {:request_admission_refused, _reason}
+       }),
+       do: false
+
+  defp retryable_stream_failure?(reason), do: Retry.retryable?(reason)
+
   # Streamed text is already projected to the user. Do not append an incomplete
   # assistant response to the model context as if it were a completed turn.
-  @spec handle_stream_error(loop_ctx(), String.t(), term()) :: {:error, term()}
+  @spec handle_stream_error(loop_ctx(), String.t(), term(), boolean()) :: {:error, term()}
   # A length stop before the model wrote much means the input left no room for output: it is
   # reported as an overflow, which Session recovers with one compaction and one retry.
-  defp handle_stream_error(lctx, partial_text, {:incomplete_response, :length} = reason)
+  defp handle_stream_error(
+         lctx,
+         partial_text,
+         {:incomplete_response, :length} = reason,
+         _already_published?
+       )
        when byte_size(partial_text) < @early_length_stop_bytes do
     reported_error(
       lctx,
@@ -2274,7 +2329,12 @@ defmodule MingaAgent.Providers.Native do
     )
   end
 
-  defp handle_stream_error(lctx, _partial_text, {:incomplete_response, finish_reason}) do
+  defp handle_stream_error(
+         lctx,
+         _partial_text,
+         {:incomplete_response, finish_reason},
+         _already_published?
+       ) do
     emit(lctx, %Event.TextDelta{
       delta:
         "\n\nProvider response incomplete (#{inspect(finish_reason)}). " <>
@@ -2288,22 +2348,28 @@ defmodule MingaAgent.Providers.Native do
   defp handle_stream_error(
          lctx,
          partial_text,
-         %ReqLLM.Error.API.Stream{cause: {:request_admission_refused, _reason} = refusal}
+         %ReqLLM.Error.API.Stream{cause: {:request_admission_refused, _reason} = refusal},
+         already_published?
        ),
-       do: handle_stream_error(lctx, partial_text, refusal)
+       do: handle_stream_error(lctx, partial_text, refusal, already_published?)
 
-  defp handle_stream_error(lctx, partial_text, reason) do
-    if partial_text != "" and String.length(partial_text) > 10 do
-      emit(lctx, %Event.TextDelta{
-        delta:
-          "\n\n⚠️ Stream interrupted: #{format_error(reason)}. " <>
-            "Partial response preserved. Send a follow-up to try again."
-      })
+  defp handle_stream_error(lctx, partial_text, reason, already_published?) do
+    cond do
+      already_published? and classify_error_reason(reason) == :timeout ->
+        reported_error(lctx, format_error(reason), reason, :continue)
 
-      emit(lctx, %Event.AgentEnd{usage: nil})
-      {:error, :stream_interrupted}
-    else
-      reported_error(lctx, format_error(reason), reason)
+      partial_text != "" and String.length(partial_text) > 10 ->
+        emit(lctx, %Event.TextDelta{
+          delta:
+            "\n\n⚠️ Stream interrupted: #{format_error(reason)}. " <>
+              "Partial response preserved. Send a follow-up to try again."
+        })
+
+        emit(lctx, %Event.AgentEnd{usage: nil})
+        {:error, :stream_interrupted}
+
+      true ->
+        reported_error(lctx, format_error(reason), reason)
     end
   end
 
@@ -4484,9 +4550,18 @@ defmodule MingaAgent.Providers.Native do
   # the UI, and returns a `{:reported, reason}` sentinel. The Task-completion
   # handler matches that sentinel and skips re-emitting, so a single failure
   # surfaces exactly once in the transcript instead of twice.
-  @spec reported_error(loop_ctx(), String.t(), term()) :: {:error, {:reported, term()}}
-  defp reported_error(lctx, message, reason) do
-    event = loop_error_event(lctx, message, reason)
+  @spec reported_error(loop_ctx(), String.t(), term(), Event.Error.recovery()) ::
+          {:error, {:reported, term()}}
+  defp reported_error(lctx, message, reason, recovery \\ nil) do
+    event =
+      case {loop_error_event(lctx, message, reason), recovery} do
+        {%Event.Error{kind: :timeout, recovery: nil} = ev, :continue} ->
+          %{ev | recovery: :continue}
+
+        {ev, _} ->
+          ev
+      end
+
     detail = Redaction.format_error(reason)
 
     Log.error(:agent, "[Agent.Native] agent loop detail: #{detail}")
@@ -4715,6 +4790,10 @@ defmodule MingaAgent.Providers.Native do
     "The model provider is rate limiting requests. Wait a moment, then try again."
   end
 
+  defp error_event_message(:timeout, _message, _provider, _reason) do
+    "The model response timed out. Try again when you're ready."
+  end
+
   defp error_event_message(:unreachable, _message, _provider, _reason) do
     "Couldn't reach the model provider. Check your network connection, then try again."
   end
@@ -4748,9 +4827,17 @@ defmodule MingaAgent.Providers.Native do
   defp classify_error_reason({:exit, reason}), do: classify_error_reason(reason)
   defp classify_error_reason({:throw, reason}), do: classify_error_reason(reason)
 
+  defp classify_error_reason(%ReqLLM.Error.API.Stream{cause: nil, reason: reason}),
+    do: classify_error_reason(reason)
+
+  defp classify_error_reason(%ReqLLM.Error.API.Stream{cause: cause}),
+    do: classify_error_reason(cause)
+
   defp classify_error_reason(reason) when is_map(reason), do: classify_map_error_reason(reason)
 
-  defp classify_error_reason(reason) when reason in [:timeout, :nxdomain, :econnrefused],
+  defp classify_error_reason(:timeout), do: :timeout
+
+  defp classify_error_reason(reason) when reason in [:nxdomain, :econnrefused],
     do: :unreachable
 
   defp classify_error_reason(reason) when is_binary(reason),
@@ -4812,22 +4899,12 @@ defmodule MingaAgent.Providers.Native do
     normalized = String.downcase(message)
 
     classify_legacy_error_checks([
-      {:auth_failed,
-       String.match?(normalized, ~r/\b(401|403)\b/) or
-         String.contains?(normalized, [
-           "unauthorized",
-           "invalid_api_key",
-           "api key",
-           "api_key",
-           "provider_build_failed",
-           "failed to build",
-           "couldn't authenticate"
-         ])},
+      {:auth_failed, Retry.auth_error_message?(normalized)},
       {:rate_limited,
        String.match?(normalized, ~r/\b429\b/) or
          String.contains?(normalized, ["api rate limited", "rate limited", "rate limit"])},
-      {:unreachable,
-       String.contains?(normalized, ["timeout", "timed out", "nxdomain", "econnrefused"])}
+      {:timeout, String.contains?(normalized, ["timeout", "timed out"])},
+      {:unreachable, String.contains?(normalized, ["nxdomain", "econnrefused"])}
     ])
   end
 

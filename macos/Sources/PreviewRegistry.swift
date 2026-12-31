@@ -191,6 +191,14 @@ enum PreviewRegistry {
             agentChatSendErrorRecoveryPreview(themeSlots: catppuccinLatteSlots())
         case "AgentChatSendErrorRecoveryPendingAstroDark":
             agentChatSendErrorRecoveryPreview(themeSlots: astroDarkSlots(), pending: true)
+        case "AgentChatTimeoutContinueAstroDark":
+            agentChatTimeoutContinuePreview(themeSlots: astroDarkSlots())
+        case "AgentChatTimeoutContinueFrappe":
+            agentChatTimeoutContinuePreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatTimeoutContinueLatte":
+            agentChatTimeoutContinuePreview(themeSlots: catppuccinLatteSlots())
+        case "AgentChatTimeoutContinuePendingAstroDark":
+            agentChatTimeoutContinuePreview(themeSlots: astroDarkSlots(), pending: true)
         case "AgentChatMarkdownTableAstroDark":
             agentChatMarkdownTableAstroDarkPreview()
         case "AgentChatMarkdownTableFrappe":

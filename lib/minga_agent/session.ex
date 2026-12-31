@@ -279,6 +279,9 @@ defmodule MingaAgent.Session do
           live_request_id: String.t() | nil,
           stopped_request_id: String.t() | nil,
           last_turn_origin: map() | nil,
+          round_retry_origin: map() | nil,
+          round_recovery: map() | nil,
+          pending_timeout_recovery: map() | nil,
           send_error_recovery: SendErrorRecovery.t() | nil,
           admission: admission() | nil,
           task_turn: TaskTurn.t() | nil,
@@ -2795,6 +2798,9 @@ defmodule MingaAgent.Session do
       live_request_id: nil,
       stopped_request_id: nil,
       last_turn_origin: nil,
+      round_retry_origin: nil,
+      round_recovery: nil,
+      pending_timeout_recovery: nil,
       send_error_recovery: nil,
       admission: nil,
       task_turn: nil,
@@ -7793,6 +7799,9 @@ defmodule MingaAgent.Session do
         live_request_id: nil,
         stopped_request_id: nil,
         last_turn_origin: nil,
+        round_retry_origin: nil,
+        round_recovery: nil,
+        pending_timeout_recovery: nil,
         send_error_recovery: nil,
         reply_facts: nil,
         route_rollback_failure: nil,
@@ -7873,6 +7882,9 @@ defmodule MingaAgent.Session do
         live_request_id: nil,
         stopped_request_id: nil,
         last_turn_origin: nil,
+        round_retry_origin: nil,
+        round_recovery: nil,
+        pending_timeout_recovery: nil,
         send_error_recovery: nil,
         queued_model_selection: nil,
         route_rollback_failure: nil,
@@ -8794,6 +8806,7 @@ defmodule MingaAgent.Session do
       state
       |> clear_send_error_recovery()
       |> Map.put(:last_turn_origin, nil)
+      |> Map.put(:round_retry_origin, nil)
       |> cancel_compaction()
       |> interrupt_live_effects(cause)
       |> remember_stopped_request(cause)
@@ -9179,7 +9192,7 @@ defmodule MingaAgent.Session do
     case outcome_result do
       {:reported, message} ->
         state
-        |> ensure_send_error_recovery_safe()
+        |> resolve_timeout_recovery()
         |> settle_task_turn(source_request, :failed, message)
         |> settle_reported_failure(source_execution, message)
         |> recover_overflow()
@@ -9986,6 +9999,7 @@ defmodule MingaAgent.Session do
       state
       |> clear_send_error_recovery()
       |> Map.put(:last_turn_origin, nil)
+      |> Map.put(:round_retry_origin, nil)
       |> cancel_external_tool_grace_timer()
       |> interrupt_live_effects(:aborted)
       |> stop_save_waits()
@@ -10438,7 +10452,7 @@ defmodule MingaAgent.Session do
       origin = build_turn_origin(request, send_content, authored_text, admitted)
 
       admitted =
-        %{admitted | last_turn_origin: origin}
+        %{admitted | last_turn_origin: origin, round_retry_origin: nil}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
         |> notify_messages_changed()
@@ -11466,7 +11480,7 @@ defmodule MingaAgent.Session do
       origin = build_turn_origin(request, send_content, authored_text, admitted)
 
       admitted =
-        %{admitted | last_turn_origin: origin}
+        %{admitted | last_turn_origin: origin, round_retry_origin: nil}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
         |> notify_messages_changed()
@@ -11793,7 +11807,12 @@ defmodule MingaAgent.Session do
         origin = build_turn_origin(request, send_content, authored_text, admitted, target)
 
         admitted =
-          %{admitted | user_turn_started?: true, last_turn_origin: origin}
+          %{
+            admitted
+            | user_turn_started?: true,
+              last_turn_origin: origin,
+              round_retry_origin: nil
+          }
           |> clear_send_error_recovery()
           |> record_user_message_event(user_message)
           |> announce_first_goal(first_goal)
@@ -11805,7 +11824,10 @@ defmodule MingaAgent.Session do
         |> acknowledge_consumed_draft(draft_revision)
 
       {:error, reason, failed_state} ->
-        reply_to_prompt_admission_failure(%{failed_state | last_turn_origin: nil}, reason)
+        reply_to_prompt_admission_failure(
+          %{failed_state | last_turn_origin: nil, round_retry_origin: nil},
+          reason
+        )
     end
   end
 
@@ -12192,12 +12214,19 @@ defmodule MingaAgent.Session do
   defp handle_provider_event(%Event.Error{} = event, state) do
     state = state |> retain_connection_error(event) |> note_overflow(event)
     observe_usage_limit(state, event)
-    message = humanize_error(event, state)
 
-    state
-    |> report_turn_error(message)
-    |> install_send_error_recovery(effective_error_kind(event))
-    |> announce_model_limit(event, message)
+    case effective_error_kind(event) do
+      :timeout ->
+        handle_timeout_provider_error(state, event)
+
+      kind ->
+        message = humanize_error(event, state)
+
+        state
+        |> report_turn_error(message)
+        |> install_send_error_recovery(kind)
+        |> announce_model_limit(event, message)
+    end
   end
 
   @spec start_admitted_tool(state(), Event.ToolStart.t()) :: state()
@@ -15925,6 +15954,9 @@ defmodule MingaAgent.Session do
           | overflow_recovery: nil,
             request_authored_text: nil,
             last_turn_origin: nil,
+            round_retry_origin: nil,
+            round_recovery: nil,
+            pending_timeout_recovery: nil,
             send_error_recovery: nil
         }
 
@@ -17719,6 +17751,23 @@ defmodule MingaAgent.Session do
                kind: :retry,
                pending?: false
              } = recovery,
+           round_recovery: %{offer: offer, message_id: message_id} = round
+         } = state,
+         offer,
+         message_id
+       ) do
+    do_round_recovery(state, recovery, round)
+  end
+
+  defp do_retry_send_error(
+         %{
+           send_error_recovery:
+             %SendErrorRecovery{
+               offer: offer,
+               message_id: message_id,
+               kind: :retry,
+               pending?: false
+             } = recovery,
            last_turn_origin: origin
          } = state,
          offer,
@@ -17880,10 +17929,388 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @timeout_continue_prompt "Your previous response was interrupted mid-stream. Please continue from where you left off. Do not repeat what you already said."
+
+  @spec handle_timeout_provider_error(state(), Event.Error.t()) :: state()
+  defp handle_timeout_provider_error(state, event) do
+    {mode, checkpoint_safety} = classify_timeout_recovery(state, event)
+
+    partial_text =
+      if mode == :continue_partial,
+        do: latest_partial_assistant_text(state.transcript),
+        else: ""
+
+    message = timeout_error_message(mode, checkpoint_safety)
+    state = report_turn_error(state, message)
+    error_message_id = Transcript.last_entry_id(state.transcript)
+
+    pending = %{
+      mode: mode,
+      checkpoint_safety: checkpoint_safety,
+      message_id: error_message_id,
+      partial_text: partial_text
+    }
+
+    state = %{state | pending_timeout_recovery: pending}
+
+    state =
+      case {checkpoint_safety, mode} do
+        {:no_checkpoint, :retry_round} ->
+          install_send_error_recovery(state, :timeout)
+
+        {safety, _mode}
+        when safety in [:indeterminate, :incomplete, :tool_activity, :no_continue] ->
+          install_recovery_at(state, error_message_id, :open_messages)
+
+        _await_reconciliation ->
+          state
+      end
+
+    announce_model_limit(state, event, message)
+  end
+
+  @spec classify_timeout_recovery(state(), Event.Error.t()) ::
+          {:retry_round | :continue_partial,
+           :safe | :indeterminate | :incomplete | :tool_activity | :no_checkpoint | :no_continue}
+  defp classify_timeout_recovery(state, event) do
+    mode = if event.recovery == :continue, do: :continue_partial, else: :retry_round
+
+    cond do
+      mode == :continue_partial and not function_exported?(state.provider.module, :continue, 2) ->
+        {mode, :no_continue}
+
+      is_map(state.continuation.tool_checkpoint) ->
+        {mode, checkpoint_recovery_safety(state.continuation.tool_checkpoint)}
+
+      TurnExecution.active_tools(state.turn_execution) != [] ->
+        {mode, :indeterminate}
+
+      is_map(state.round_retry_origin) and not state.round_retry_origin.tool_activity? ->
+        {mode, :safe}
+
+      is_map(state.last_turn_origin) and state.last_turn_origin.tool_activity? ->
+        {mode, :tool_activity}
+
+      true ->
+        {mode, :no_checkpoint}
+    end
+  end
+
+  @spec checkpoint_recovery_safety(Continuation.tool_checkpoint()) ::
+          :safe | :indeterminate | :incomplete
+  defp checkpoint_recovery_safety(%{calls: calls}) do
+    cond do
+      Enum.any?(calls, &(&1.status == :admitted)) -> :indeterminate
+      Enum.any?(calls, &(&1.status == :pending)) -> :incomplete
+      true -> :safe
+    end
+  end
+
+  @spec timeout_error_message(:retry_round | :continue_partial, atom()) :: String.t()
+  defp timeout_error_message(_mode, :no_continue),
+    do: "The model response timed out, and Continue is unavailable for this provider."
+
+  defp timeout_error_message(_mode, :indeterminate),
+    do:
+      "The model response timed out, and automatic retry is unavailable because a tool call has an unknown outcome. Review the tool result before sending a follow-up."
+
+  defp timeout_error_message(_mode, :incomplete),
+    do:
+      "The model response timed out, and automatic retry is unavailable because a tool call did not finish. Review the tool history before sending a follow-up."
+
+  defp timeout_error_message(_mode, :tool_activity),
+    do:
+      "The model response timed out, and automatic retry is unavailable because tool actions may already have run."
+
+  defp timeout_error_message(:continue_partial, :safe),
+    do:
+      "The model response timed out after completed tool work. Your partial response and tool history are preserved. Select Continue to ask the model to finish."
+
+  defp timeout_error_message(:retry_round, :safe),
+    do:
+      "The model response timed out after completed tool work. Select Retry to run this model round again without rerunning completed tools."
+
+  defp timeout_error_message(:continue_partial, :no_checkpoint),
+    do:
+      "The model response timed out. Your partial response is preserved. Select Continue to ask the model to finish."
+
+  defp timeout_error_message(:retry_round, :no_checkpoint),
+    do: "The model response timed out. Try again when you're ready."
+
+  @spec resolve_timeout_recovery(state()) :: state()
+  defp resolve_timeout_recovery(%{pending_timeout_recovery: nil} = state),
+    do: ensure_send_error_recovery_safe(state)
+
+  defp resolve_timeout_recovery(%{pending_timeout_recovery: pending} = state) do
+    state = %{state | pending_timeout_recovery: nil}
+
+    case {pending.checkpoint_safety, pending.mode} do
+      {safety, _mode}
+      when safety in [:indeterminate, :incomplete, :tool_activity, :no_continue] ->
+        install_recovery_at(state, pending.message_id, :open_messages)
+
+      {:no_checkpoint, :retry_round} ->
+        ensure_send_error_recovery_safe(state)
+
+      _safe_or_continue ->
+        finalize_round_recovery(state, pending)
+    end
+  end
+
+  @spec finalize_round_recovery(state(), map()) :: state()
+  defp finalize_round_recovery(state, pending) do
+    cond do
+      blocked_effect_state?(state) or is_map(state.continuation.tool_checkpoint) ->
+        downgrade_timeout_with_reason(
+          state,
+          "The model response timed out, and retry is unavailable because tool state could not be saved or reconciled."
+        )
+
+      TurnExecution.active_tools(state.turn_execution) != [] ->
+        downgrade_timeout_with_reason(
+          state,
+          "The model response timed out, and automatic retry is unavailable because a tool call is still running."
+        )
+
+      ProviderLifecycle.is_detached(state.provider) or
+          not round_recovery_provider_ready?(state, pending.mode) ->
+        downgrade_timeout_with_reason(
+          state,
+          "The model response timed out, and automatic retry is unavailable because the provider is not ready."
+        )
+
+      not round_recovery_origin_matches?(state) ->
+        downgrade_timeout_with_reason(
+          state,
+          "The model response timed out, and automatic retry is unavailable because the model changed."
+        )
+
+      pending.mode == :retry_round and state.continuation.messages == [] ->
+        downgrade_timeout_with_reason(
+          state,
+          "The model response timed out, and automatic retry is unavailable because there is no saved round history to replay."
+        )
+
+      true ->
+        install_round_recovery(state, pending.message_id, pending.mode, pending.partial_text)
+    end
+  end
+
+  @spec downgrade_timeout_with_reason(state(), String.t()) :: state()
+  defp downgrade_timeout_with_reason(state, message) do
+    state = report_turn_error(state, message)
+    install_recovery_at(state, Transcript.last_entry_id(state.transcript), :open_messages)
+  end
+
+  @spec round_recovery_provider_ready?(state(), :retry_round | :continue_partial) :: boolean()
+  defp round_recovery_provider_ready?(state, :retry_round),
+    do: function_exported?(state.provider.module, :send_prompt, 2)
+
+  defp round_recovery_provider_ready?(state, :continue_partial),
+    do: function_exported?(state.provider.module, :continue, 2)
+
+  @spec round_recovery_origin_matches?(state()) :: boolean()
+  defp round_recovery_origin_matches?(state) do
+    case state.round_retry_origin || state.last_turn_origin do
+      nil ->
+        true
+
+      origin ->
+        origin.model_selection == state.model_selection and
+          origin.provider_id == state.provider.id
+    end
+  end
+
+  @spec install_round_recovery(
+          state(),
+          pos_integer() | nil,
+          :retry_round | :continue_partial,
+          String.t()
+        ) ::
+          state()
+  defp install_round_recovery(state, message_id, mode, partial_text)
+       when is_integer(message_id) and message_id > 0 do
+    offer = System.unique_integer([:positive, :monotonic]) + 1
+    label = if mode == :continue_partial, do: "Continue", else: "Retry"
+    recovery = SendErrorRecovery.new(message_id, offer, :retry, label)
+
+    round = %{
+      offer: offer,
+      message_id: message_id,
+      mode: mode,
+      partial_text: partial_text,
+      model_selection: state.model_selection,
+      provider_id: state.provider.id
+    }
+
+    %{state | send_error_recovery: recovery, round_recovery: round}
+    |> broadcast({:send_error_recovery_changed, recovery})
+  end
+
+  defp install_round_recovery(state, _message_id, _mode, _partial_text),
+    do: clear_send_error_recovery(state)
+
+  @spec latest_partial_assistant_text(Transcript.t()) :: String.t()
+  defp latest_partial_assistant_text(transcript) do
+    transcript
+    |> Transcript.messages()
+    |> Enum.reverse()
+    |> Enum.reduce_while([], fn
+      {:assistant, text}, acc when is_binary(text) -> {:cont, [text | acc]}
+      {:thinking, _text, _collapsed, _duration_ms}, acc -> {:cont, acc}
+      {:usage, _usage}, acc -> {:cont, acc}
+      {:system, _text, :info}, acc -> {:cont, acc}
+      {:system, _text, :error}, acc -> {:halt, acc}
+      {:tool_call, _call}, acc -> {:halt, acc}
+      {:user, _text}, acc -> {:halt, acc}
+      {:user, _text, _attachments}, acc -> {:halt, acc}
+      {:user, _text, _attachments, :sent_now}, acc -> {:halt, acc}
+    end)
+    |> IO.iodata_to_binary()
+  end
+
+  @spec timeout_continue_prompt(String.t()) :: String.t()
+  defp timeout_continue_prompt(partial_text)
+       when is_binary(partial_text) and partial_text != "" do
+    "Your previous response was interrupted mid-stream after you wrote the following partial text:\n\n" <>
+      partial_text <>
+      "\n\nPlease continue from where you left off. Do not repeat what you already said."
+  end
+
+  defp timeout_continue_prompt(_empty), do: @timeout_continue_prompt
+
+  @spec install_recovery_at(state(), pos_integer() | nil, SendErrorRecovery.kind()) :: state()
+  defp install_recovery_at(state, message_id, kind)
+       when is_integer(message_id) and message_id > 0 do
+    offer = System.unique_integer([:positive, :monotonic]) + 1
+    recovery = SendErrorRecovery.new(message_id, offer, kind)
+
+    %{state | send_error_recovery: recovery, round_recovery: nil}
+    |> broadcast({:send_error_recovery_changed, recovery})
+  end
+
+  defp install_recovery_at(state, _message_id, _kind), do: clear_send_error_recovery(state)
+
+  @spec do_round_recovery(state(), SendErrorRecovery.t(), map()) :: {:reply, term(), state()}
+  defp do_round_recovery(state, recovery, round) do
+    cond do
+      blocked_effect_state?(state) ->
+        {:reply, {:error, :effect_reconciliation_required}, state}
+
+      TurnExecution.active?(state.turn_execution) ->
+        {:reply, {:error, :turn_active}, state}
+
+      is_map(state.continuation.tool_checkpoint) or
+          TurnExecution.active_tools(state.turn_execution) != [] ->
+        state = downgrade_send_error_recovery_to_messages(state, recovery)
+        {:reply, {:error, :unsafe_to_retry}, state}
+
+      round.model_selection != state.model_selection or round.provider_id != state.provider.id ->
+        {:reply, {:error, :provider_changed}, clear_send_error_recovery(state)}
+
+      ProviderLifecycle.is_detached(state.provider) or
+          not round_recovery_provider_ready?(state, round.mode) ->
+        {:reply, {:error, :provider_not_ready}, state}
+
+      true ->
+        execute_round_recovery(state, recovery, round)
+    end
+  end
+
+  @spec execute_round_recovery(state(), SendErrorRecovery.t(), map()) :: {:reply, term(), state()}
+  defp execute_round_recovery(state, recovery, %{mode: :retry_round} = round) do
+    pending = SendErrorRecovery.mark_pending(recovery)
+
+    state =
+      %{state | send_error_recovery: pending, round_recovery: nil}
+      |> broadcast({:send_error_recovery_changed, pending})
+
+    with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
+         {:ok, prepared} <- prepare_provider_request(state),
+         {:ok, turn_id} <- request_turn_id(prepared),
+         [_ | _] = retry_messages <- prepared.continuation.messages,
+         {:ok, request, continuation} <-
+           Continuation.begin_exact_request(
+             prepared.continuation,
+             new_request_id(),
+             turn_id,
+             retry_messages
+           ) do
+      origin = %{
+        request_id: request.request_id,
+        model_selection: round.model_selection,
+        provider_id: round.provider_id,
+        tool_activity?: false
+      }
+
+      candidate = %{
+        prepared
+        | continuation: continuation,
+          last_turn_origin: nil,
+          round_retry_origin: origin,
+          round_recovery: nil
+      }
+
+      persist_and_dispatch_retry(state, candidate, request, execution)
+    else
+      [] ->
+        {:reply, {:error, :unsafe_to_retry},
+         install_recovery_at(state, recovery.message_id, :open_messages)}
+
+      {:pending, _token} ->
+        {:reply, {:error, :provider_not_ready},
+         install_send_error_recovery(state, :provider_error)}
+
+      {:error, reason} ->
+        {:reply, {:error, reason},
+         install_send_error_recovery(state, classify_dispatch_failure_kind(reason))}
+    end
+  end
+
+  defp execute_round_recovery(state, recovery, %{mode: :continue_partial} = round) do
+    pending = SendErrorRecovery.mark_pending(recovery)
+
+    state =
+      %{state | send_error_recovery: pending, round_recovery: nil}
+      |> broadcast({:send_error_recovery_changed, pending})
+
+    case TurnExecution.begin_turn(state.turn_execution) do
+      {:ok, execution} ->
+        case continue_provider_request(
+               %{state | overflow_recovery: nil, last_turn_origin: nil, round_recovery: nil},
+               execution,
+               timeout_continue_prompt(Map.get(round, :partial_text, ""))
+             ) do
+          {:reply, :ok, continued} ->
+            origin = %{
+              request_id: continued.continuation.active_request.request_id,
+              model_selection: round.model_selection,
+              provider_id: round.provider_id,
+              tool_activity?: false
+            }
+
+            {:reply, :ok,
+             %{
+               continued
+               | round_retry_origin: origin,
+                 transcript: Transcript.begin_request(continued.transcript)
+             }}
+
+          {:reply, {:error, reason}, failed_state} ->
+            {:reply, {:error, reason},
+             install_send_error_recovery(failed_state, classify_dispatch_failure_kind(reason))}
+        end
+
+      {:error, reason} ->
+        {:reply, {:error, reason},
+         install_send_error_recovery(state, classify_dispatch_failure_kind(reason))}
+    end
+  end
+
   @spec send_error_recovery_kind(state(), Event.Error.kind()) ::
           SendErrorRecovery.kind() | nil
   defp send_error_recovery_kind(state, error_kind)
-       when error_kind in [:unreachable, :rate_limited] do
+       when error_kind in [:timeout, :unreachable, :rate_limited] do
     if safe_to_retry_turn?(state), do: :retry, else: :open_messages
   end
 
@@ -17924,15 +18351,18 @@ defmodule MingaAgent.Session do
     offer = System.unique_integer([:positive, :monotonic]) + 1
     recovery = SendErrorRecovery.new(msg_id, offer, :open_messages)
 
-    %{state | send_error_recovery: recovery}
+    %{state | send_error_recovery: recovery, round_recovery: nil}
     |> broadcast({:send_error_recovery_changed, recovery})
   end
 
   @spec clear_send_error_recovery(state()) :: state()
-  defp clear_send_error_recovery(%{send_error_recovery: nil} = state), do: state
+  defp clear_send_error_recovery(
+         %{send_error_recovery: nil, round_recovery: nil, pending_timeout_recovery: nil} = state
+       ),
+       do: state
 
   defp clear_send_error_recovery(state) do
-    %{state | send_error_recovery: nil}
+    %{state | send_error_recovery: nil, round_recovery: nil, pending_timeout_recovery: nil}
     |> broadcast({:send_error_recovery_changed, nil})
   end
 
@@ -17948,17 +18378,27 @@ defmodule MingaAgent.Session do
   defp announce_send_error_recovery_change(broadcast_state, _previous, _next), do: broadcast_state
 
   @spec mark_turn_tool_activity(state()) :: state()
-  defp mark_turn_tool_activity(%{last_turn_origin: %{} = origin} = state) do
-    %{state | last_turn_origin: %{origin | tool_activity?: true}}
-    |> ensure_send_error_recovery_safe()
-  end
+  defp mark_turn_tool_activity(state) do
+    state =
+      case state.last_turn_origin do
+        %{} = origin -> %{state | last_turn_origin: %{origin | tool_activity?: true}}
+        nil -> state
+      end
 
-  defp mark_turn_tool_activity(state), do: state
+    state =
+      case state.round_retry_origin do
+        %{} = origin -> %{state | round_retry_origin: %{origin | tool_activity?: true}}
+        nil -> state
+      end
+
+    ensure_send_error_recovery_safe(state)
+  end
 
   @spec effective_error_kind(Event.Error.t()) :: Event.Error.kind()
   defp effective_error_kind(%Event.Error{kind: :unknown, message: message})
        when is_binary(message) do
     case classify_legacy_error(message) do
+      :timeout -> :timeout
       :unreachable -> :unreachable
       :rate_limited -> :rate_limited
       :auth_failed -> :auth_failed
@@ -17970,8 +18410,10 @@ defmodule MingaAgent.Session do
   defp effective_error_kind(%Event.Error{kind: kind}), do: kind
 
   @spec classify_dispatch_failure_kind(term()) :: Event.Error.kind()
+  defp classify_dispatch_failure_kind(:timeout), do: :timeout
+
   defp classify_dispatch_failure_kind(reason)
-       when reason in [:timeout, :nxdomain, :econnrefused, :closed, :enetunreach, :ehostunreach],
+       when reason in [:nxdomain, :econnrefused, :closed, :enetunreach, :ehostunreach],
        do: :unreachable
 
   defp classify_dispatch_failure_kind({:http_streaming_failed, inner}),
@@ -17992,6 +18434,7 @@ defmodule MingaAgent.Session do
 
   defp classify_dispatch_failure_kind(reason) when is_binary(reason) do
     case classify_legacy_error(reason) do
+      :timeout -> :timeout
       :unreachable -> :unreachable
       :rate_limited -> :rate_limited
       :auth_failed -> :auth_failed
@@ -18047,6 +18490,9 @@ defmodule MingaAgent.Session do
   # The provider already named the plan and its local reset time.
   defp humanize_error_kind(:usage_limit_reached, message, _provider), do: message
 
+  defp humanize_error_kind(:timeout, _message, _provider),
+    do: "The model response timed out. Try again when you're ready."
+
   defp humanize_error_kind(:unreachable, _message, _provider),
     do: "Couldn't reach the model provider. Check your network connection, then try again."
 
@@ -18072,6 +18518,7 @@ defmodule MingaAgent.Session do
           :auth_failed
           | :usage_limit_reached
           | :rate_limited
+          | :timeout
           | :unreachable
           | :raw_dump
           | :passthrough
@@ -18099,12 +18546,12 @@ defmodule MingaAgent.Session do
       {:usage_limit_reached, UsageLimit.message_signal?(message)},
       {:rate_limited,
        String.match?(message, ~r/\b429\b/) or String.contains?(message, "rate limit")},
+      {:timeout, String.contains?(message, ["timed out", "timeout"])},
       {:unreachable,
        String.contains?(message, [
          "http_streaming_failed",
          "econnrefused",
-         "nxdomain",
-         "timed out"
+         "nxdomain"
        ])},
       {:raw_dump, raw_struct_dump?(message)}
     ])
@@ -18128,6 +18575,9 @@ defmodule MingaAgent.Session do
 
   defp humanize_legacy_error_kind(:rate_limited, _message, _provider),
     do: "The model provider is rate limiting requests. Wait a moment, then try again."
+
+  defp humanize_legacy_error_kind(:timeout, _message, _provider),
+    do: "The model response timed out. Try again when you're ready."
 
   defp humanize_legacy_error_kind(:unreachable, _message, _provider),
     do: "Couldn't reach the model provider. Check your network connection, then try again."
@@ -20494,6 +20944,9 @@ defmodule MingaAgent.Session do
         live_request_id: nil,
         stopped_request_id: nil,
         last_turn_origin: nil,
+        round_retry_origin: nil,
+        round_recovery: nil,
+        pending_timeout_recovery: nil,
         send_error_recovery: nil,
         queued_model_selection: nil,
         route_rollback_failure: nil,

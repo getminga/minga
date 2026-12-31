@@ -40,6 +40,9 @@ defmodule Minga.RenderModel.UI.AgentChat.SendErrorRecovery do
 
   @doc "Marks an offer as in-flight so frontends show progress and reject duplicate clicks."
   @spec mark_pending(t()) :: t()
+  def mark_pending(%__MODULE__{kind: :retry, action_label: "Continue"} = recovery),
+    do: %{recovery | pending?: true, action_label: "Continuing…"}
+
   def mark_pending(%__MODULE__{kind: :retry} = recovery),
     do: %{recovery | pending?: true, action_label: "Retrying…"}
 

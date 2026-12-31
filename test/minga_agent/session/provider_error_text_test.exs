@@ -20,6 +20,8 @@ defmodule MingaAgent.Session.ProviderErrorTextTest do
        Event.Error.context_transition_message()},
       {:rate_limited, "anthropic", "rate limited",
        "The model provider is rate limiting requests. Wait a moment, then try again."},
+      {:timeout, "anthropic", "Stream failed: :timeout",
+       "The model response timed out. Try again when you're ready."},
       {:unreachable, "anthropic", "nxdomain",
        "Couldn't reach the model provider. Check your network connection, then try again."},
       {:provider_error, "apple", context_text, context_text},

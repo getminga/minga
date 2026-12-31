@@ -78,16 +78,30 @@ defmodule MingaAgent.Retry do
   def retryable?(%{status: status}) when status in @non_retryable_statuses, do: false
   def retryable?(%{"status" => status}) when status in @non_retryable_statuses, do: false
 
+  def retryable?({:http_streaming_failed, reason}), do: retryable?(reason)
+
+  def retryable?(%{__struct__: ReqLLM.Error.API.Stream, cause: nil, reason: reason}),
+    do: retryable?(reason)
+
+  def retryable?(%{__struct__: ReqLLM.Error.API.Stream, cause: cause}), do: retryable?(cause)
+
   def retryable?(:timeout), do: true
   def retryable?(:econnrefused), do: true
   def retryable?(:econnreset), do: true
   def retryable?(:closed), do: true
   def retryable?(:nxdomain), do: false
 
+  def retryable?(%{reason: reason})
+      when reason in [:timeout, :econnrefused, :econnreset, :closed],
+      do: true
+
+  def retryable?(%{reason: :nxdomain}), do: false
+
   def retryable?(reason) when is_binary(reason) do
     lower = String.downcase(reason)
 
     not UsageLimit.message_signal?(lower) and
+      not auth_error_message?(lower) and
       (String.contains?(lower, "overloaded") or
          String.contains?(lower, "rate limit") or
          String.contains?(lower, "timeout") or
@@ -105,6 +119,23 @@ defmodule MingaAgent.Retry do
 
   # Default: don't retry unknown errors
   def retryable?(_), do: false
+
+  @doc "Returns true if a legacy error string signals an authentication failure."
+  @spec auth_error_message?(String.t()) :: boolean()
+  def auth_error_message?(message) when is_binary(message) do
+    lower = String.downcase(message)
+
+    String.match?(lower, ~r/\b(401|403)\b/) or
+      String.contains?(lower, [
+        "unauthorized",
+        "invalid_api_key",
+        "api key",
+        "api_key",
+        "provider_build_failed",
+        "failed to build",
+        "couldn't authenticate"
+      ])
+  end
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
@@ -230,8 +261,32 @@ defmodule MingaAgent.Retry do
   end
 
   @spec format_reason(term()) :: String.t()
-  defp format_reason(reason) when is_binary(reason), do: reason
-  defp format_reason(%{message: msg}) when is_binary(msg), do: msg
+  defp format_reason(:timeout), do: "Response stream timed out"
+  defp format_reason(%{reason: :timeout}), do: "Response stream timed out"
+
+  defp format_reason(%{__struct__: ReqLLM.Error.API.Stream, cause: :timeout}),
+    do: "Response stream timed out"
+
+  defp format_reason(%{__struct__: ReqLLM.Error.API.Stream, cause: nil, reason: reason}),
+    do: format_reason(reason)
+
+  defp format_reason(%{__struct__: ReqLLM.Error.API.Stream, cause: cause}),
+    do: format_reason(cause)
+
+  defp format_reason({:http_streaming_failed, reason}), do: format_reason(reason)
+  defp format_reason(reason) when is_binary(reason), do: format_reason_text(reason)
+  defp format_reason(%{message: msg}) when is_binary(msg), do: format_reason_text(msg)
   defp format_reason(%{status: status}), do: "HTTP #{status}"
   defp format_reason(reason), do: inspect(reason)
+
+  @spec format_reason_text(String.t()) :: String.t()
+  defp format_reason_text(reason) do
+    lower = String.downcase(reason)
+
+    if String.contains?(lower, ["timeout", "timed out"]) do
+      "Response stream timed out"
+    else
+      reason
+    end
+  end
 end

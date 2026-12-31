@@ -29,7 +29,7 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     timer = Keyword.get(opts, :schedule_deadline, &schedule_deadline/3)
     request = fn reply -> send(reply, {reply, request_catalog(base_url <> "/models", token)}) end
 
-    {_worker, _reply, result} = start_request(@catalog_timeout, request, timer)
+    {_worker, _reply, result} = start_request(@catalog_timeout, request, timer, nil)
     result
   end
 
@@ -70,16 +70,37 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
 
   @doc "Starts an SSE reply using the route's exact model ID, context, and output cap."
   @spec stream(String.t(), String.t(), Request.t()) :: {:ok, Response.t()} | {:error, atom()}
-  def stream(base_url, token, %Request{} = request) do
+  @spec stream(String.t(), String.t(), Request.t(), keyword()) ::
+          {:ok, Response.t()} | {:error, atom()}
+  def stream(base_url, token, %Request{} = request, opts \\ []) do
+    receive_timeout = Keyword.get(opts, :receive_timeout, @stream_timeout)
+    connect_timeout = Keyword.get(opts, :connect_timeout, @stream_connect_timeout)
+    deadline = Keyword.get(opts, :stream_deadline, @stream_deadline)
+    timer = Keyword.get(opts, :schedule_deadline, &schedule_deadline/3)
+
     with {:ok, body} <- encode_request(request) do
+      timed_out = :atomics.new(1, [])
+
       {worker, reply, result} =
-        start_request(@stream_deadline, fn reply ->
-          request_stream(base_url <> "/chat/completions", body, token, reply)
-        end)
+        start_request(
+          deadline,
+          fn reply ->
+            request_stream(
+              base_url <> "/chat/completions",
+              body,
+              token,
+              reply,
+              receive_timeout,
+              connect_timeout
+            )
+          end,
+          timer,
+          timed_out
+        )
 
       case result do
         :ready ->
-          {:ok, response(worker, reply)}
+          {:ok, response(worker, reply, timed_out)}
 
         {:error, _reason} = error ->
           Process.exit(worker, :kill)
@@ -241,14 +262,19 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
 
   # A wall-clock deadline covers connection setup, socket reads, and waits for
   # consumer demand. The watcher can stop the HTTP/1 checkout even during recv.
-  @spec start_request(pos_integer(), (reference() -> term()), deadline_timer()) ::
+  @spec start_request(
+          pos_integer(),
+          (reference() -> term()),
+          deadline_timer(),
+          :atomics.atomics_ref() | nil
+        ) ::
           {pid(), reference(), :ready | catalog_result()}
-  defp start_request(timeout, run, timer \\ &schedule_deadline/3) do
+  defp start_request(timeout, run, timer, timed_out) do
     owner = self()
     deadline = System.monotonic_time(:millisecond) + timeout
     reply = Process.alias([:reply])
     {worker, monitor} = spawn_monitor(fn -> run.(reply) end)
-    spawn(fn -> watch_request(owner, worker, deadline, timer) end)
+    spawn(fn -> watch_request(owner, worker, deadline, timer, timed_out) end)
 
     result =
       receive do
@@ -258,22 +284,38 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
 
         {:DOWN, ^monitor, :process, ^worker, _reason} ->
           Process.unalias(reply)
-          {:error, :unavailable}
+
+          reason =
+            if timed_out && :atomics.get(timed_out, 1) == 1, do: :timeout, else: :unavailable
+
+          {:error, reason}
       end
 
     {worker, reply, result}
   end
 
-  @spec watch_request(pid(), pid(), integer(), deadline_timer()) :: :ok
-  defp watch_request(owner, worker, deadline, timer) do
+  @spec watch_request(
+          pid(),
+          pid(),
+          integer(),
+          deadline_timer(),
+          :atomics.atomics_ref() | nil
+        ) :: :ok
+  defp watch_request(owner, worker, deadline, timer, timed_out) do
     owner_ref = Process.monitor(owner)
     worker_ref = Process.monitor(worker)
     timer.(self(), :request_deadline, deadline)
 
     receive do
-      {:DOWN, ^owner_ref, :process, ^owner, _reason} -> Process.exit(worker, :kill)
-      {:DOWN, ^worker_ref, :process, ^worker, _reason} -> :ok
-      :request_deadline -> Process.exit(worker, :kill)
+      {:DOWN, ^owner_ref, :process, ^owner, _reason} ->
+        Process.exit(worker, :kill)
+
+      {:DOWN, ^worker_ref, :process, ^worker, _reason} ->
+        :ok
+
+      :request_deadline ->
+        if timed_out, do: :atomics.put(timed_out, 1, 1)
+        Process.exit(worker, :kill)
     end
 
     :ok
@@ -284,10 +326,17 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     Process.send_after(watcher, message, deadline, abs: true)
   end
 
-  @spec request_stream(String.t(), iodata(), String.t(), reference()) :: term()
-  defp request_stream(url, body, token, reply) do
+  @spec request_stream(
+          String.t(),
+          iodata(),
+          String.t(),
+          reference(),
+          timeout(),
+          timeout()
+        ) :: term()
+  defp request_stream(url, body, token, reply, receive_timeout, connect_timeout) do
     headers = [{"accept", "text/event-stream"}, {"content-type", "application/json"}]
-    opts = http_options(token, headers, @stream_timeout, @stream_connect_timeout)
+    opts = http_options(token, headers, receive_timeout, connect_timeout)
     into = fn chunk, acc -> stream_chunk(chunk, acc, reply, token) end
 
     case Req.post(@http_request, [url: url, body: body, into: into] ++ opts) do
@@ -304,13 +353,19 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
         send(reply, {reply, :ready})
         finish_at_eof(reply, ChatCompletionEvents.new(token))
 
-      {:error, _exception} ->
+      {:error, exception} ->
+        reason = stream_transport_error(exception)
         # Before readiness this is a start error; after readiness the reply
         # alias is inactive and only the waiting stream consumer gets the error.
-        send(reply, {reply, {:error, :unavailable}})
-        send(await_reader(reply), {reply, {:finished, [{:finish, {:error, :unavailable}}]}})
+        send(reply, {reply, {:error, reason}})
+        send(await_reader(reply), {reply, {:finished, [{:finish, {:error, reason}}]}})
     end
   end
+
+  @spec stream_transport_error(term()) :: :timeout | :unavailable
+  defp stream_transport_error(%Req.TransportError{reason: :timeout}), do: :timeout
+  defp stream_transport_error(%{reason: :timeout}), do: :timeout
+  defp stream_transport_error(_exception), do: :unavailable
 
   @spec stream_chunk({:data, binary()}, http_acc(), reference(), String.t()) ::
           {:cont | :halt, http_acc()}
@@ -365,8 +420,8 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     send(reader, {reply, {:finished, events}})
   end
 
-  @spec response(pid(), reference()) :: Response.t()
-  defp response(worker, reply) do
+  @spec response(pid(), reference(), :atomics.atomics_ref()) :: Response.t()
+  defp response(worker, reply, timed_out) do
     cancelled = :atomics.new(1, [])
 
     cancel = fn ->
@@ -377,7 +432,7 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     events =
       Stream.resource(
         fn -> {Process.monitor(worker), :open} end,
-        &next_event(worker, reply, cancelled, &1),
+        &next_event(worker, reply, cancelled, timed_out, &1),
         fn {monitor, _state} ->
           cancel.()
           Process.demonitor(monitor, [:flush])
@@ -387,11 +442,18 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     %Response{events: events, cancel: cancel}
   end
 
-  @spec next_event(pid(), reference(), reference(), reader_state()) ::
+  @spec next_event(
+          pid(),
+          reference(),
+          :atomics.atomics_ref(),
+          :atomics.atomics_ref(),
+          reader_state()
+        ) ::
           {[Event.t()], reader_state()} | {:halt, reader_state()}
-  defp next_event(_worker, _reply, _cancelled, {_monitor, :done} = state), do: {:halt, state}
+  defp next_event(_worker, _reply, _cancelled, _timed_out, {_monitor, :done} = state),
+    do: {:halt, state}
 
-  defp next_event(worker, reply, cancelled, {monitor, :open}) do
+  defp next_event(worker, reply, cancelled, timed_out, {monitor, :open}) do
     send(worker, {reply, :next, self()})
 
     receive do
@@ -402,7 +464,13 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
         {events, {monitor, :done}}
 
       {:DOWN, ^monitor, :process, ^worker, _reason} ->
-        reason = if :atomics.get(cancelled, 1) == 1, do: :cancelled, else: :unavailable
+        reason =
+          cond do
+            :atomics.get(cancelled, 1) == 1 -> :cancelled
+            :atomics.get(timed_out, 1) == 1 -> :timeout
+            true -> :unavailable
+          end
+
         {[{:finish, {:error, reason}}], {monitor, :done}}
     end
   end

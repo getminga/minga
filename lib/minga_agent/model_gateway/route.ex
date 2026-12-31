@@ -98,6 +98,9 @@ defmodule MingaAgent.ModelGateway.Route do
   def classify_error(:invalid_stream),
     do: {:provider_error, "The gateway returned an invalid Chat Completions stream."}
 
+  def classify_error(:timeout),
+    do: {:timeout, "The model response timed out. Try again when you're ready."}
+
   def classify_error(:secret_echo),
     do:
       {:provider_error, "The gateway echoed its token in the reply. Minga stopped the response."}
