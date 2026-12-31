@@ -30,7 +30,7 @@ defmodule MingaEditor.Extension.SemanticCaptureRaceTest do
     end
   end
 
-  @doc false
+  @doc "Runs one publication interleaving in the isolated OTP peer."
   @spec assert_replacement_race(:visible_panels | :transcript) :: :ok
   def assert_replacement_race(read) do
     {:ok, owner} = Publication.start_link(name: nil)
@@ -78,7 +78,7 @@ defmodule MingaEditor.Extension.SemanticCaptureRaceTest do
     :ok
   end
 
-  @doc false
+  @doc "Notifies the test controller when OTP has paused the selected reader."
   @spec breakpoint_hit(pid(), pid()) :: {:publication_read_paused, pid()}
   def breakpoint_hit(reader, controller), do: send(controller, {:publication_read_paused, reader})
 
