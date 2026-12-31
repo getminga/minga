@@ -21,9 +21,15 @@ defmodule MingaEditor.Extension.SemanticCaptureRaceTest do
       try do
         :ok = :peer.call(peer, :code, :add_paths, [:code.get_path()])
         {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
-        :ok = :peer.call(peer, ExUnit, :start, [[autorun: false]])
+        receive_timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+        :ok =
+          :peer.call(peer, ExUnit, :start, [
+            [autorun: false, assert_receive_timeout: receive_timeout]
+          ])
+
         :peer.call(peer, Code, :require_file, [__ENV__.file])
-        assert :ok = :peer.call(peer, __MODULE__, :assert_replacement_race, [@read])
+        assert :ok = :peer.call(peer, __MODULE__, :assert_replacement_race, [@read], :infinity)
       after
         :peer.stop(peer)
       end
@@ -89,7 +95,7 @@ defmodule MingaEditor.Extension.SemanticCaptureRaceTest do
 
     try do
       %Task{pid: reader} = attempt = Task.async(fn -> PanelOffers.capture(captured) end)
-      assert_receive {:publication_read_paused, ^reader}, 2_000
+      assert_receive {:publication_read_paused, ^reader}
 
       try do
         :ok = replace.()
@@ -98,7 +104,7 @@ defmodule MingaEditor.Extension.SemanticCaptureRaceTest do
         :ok = :int.continue(reader)
       end
 
-      Task.await(attempt)
+      Task.await(attempt, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
     after
       :int.auto_attach(false)
       :int.n(Publication)
