@@ -8,6 +8,7 @@ defmodule MingaEditor.Frontend.Manager.State do
   alias MingaEditor.Frontend.AssetChannel
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Manager.OutputPressure
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   @typedoc """
   Port connection mode.
@@ -36,6 +37,8 @@ defmodule MingaEditor.Frontend.Manager.State do
             terminal_report: nil,
             tty_path: nil,
             output_pressure: nil,
+            input_drawer: :legacy,
+            input_frame: nil,
             asset_channel: %AssetChannel{},
             agent_notifications: %MingaEditor.Frontend.Manager.AgentNotifications{},
             port_commander: nil,
@@ -64,6 +67,8 @@ defmodule MingaEditor.Frontend.Manager.State do
           terminal_report: MingaEditor.Frontend.TerminalReport.t() | nil,
           tty_path: String.t() | nil,
           output_pressure: OutputPressure.t(),
+          input_drawer: KeyBinding.displayed(),
+          input_frame: {non_neg_integer(), non_neg_integer()} | nil,
           asset_channel: AssetChannel.t(),
           agent_notifications: MingaEditor.Frontend.Manager.AgentNotifications.t(),
           port_commander: port_commander(),

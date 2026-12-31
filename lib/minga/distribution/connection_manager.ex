@@ -50,6 +50,7 @@ defmodule Minga.Distribution.ConnectionManager do
           owner: pid(),
           revision: reference(),
           attempt: reference(),
+          retrying?: boolean(),
           status:
             :connected | :disconnected | :connecting | :upgrade_required | :failed | :reconnecting,
           error: term()
@@ -95,6 +96,18 @@ defmodule Minga.Distribution.ConnectionManager do
 
   @spec disconnect(destination(), GenServer.server()) :: :ok
   def disconnect(row, manager \\ __MODULE__), do: GenServer.cast(manager, {:disconnect, row})
+
+  @doc "Withdraws a displayed host offer only while its exact grant and withdrawal scope survive."
+  @spec withdraw_destination(destination(), GenServer.server()) :: :ok
+  def withdraw_destination(row, manager),
+    do: GenServer.cast(manager, {:withdraw_destination, row})
+
+  @doc "An initial dial is exact. Online offers and confirmed automatic retries share their grant scope."
+  @spec withdrawal_scope(destination()) :: :online_grant | {atom(), reference()}
+  def withdrawal_scope(%{status: :connected}), do: :online_grant
+  def withdrawal_scope(%{retrying?: true}), do: :online_grant
+
+  def withdrawal_scope(%{status: status, attempt: attempt}), do: {status, attempt}
 
   defp request(manager, action) do
     client = elem(action, 1)
@@ -720,8 +733,21 @@ defmodule Minga.Distribution.ConnectionManager do
       when row.owner == self() and revision == row.revision and
              (host.attempt == row.attempt or
                 row.status in [:connected, :connecting, :reconnecting]) ->
-        retire(state, row.name, host, :disconnected)
-        {:noreply, publish(state, row.name, new_host(host))}
+        {:noreply, withdraw_host(state, row.name, host)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_cast({:withdraw_destination, row}, state) do
+    case state.servers[row.name] do
+      %{status: status} = host when status in [:connected, :connecting, :reconnecting] ->
+        current = destination(row.name, host)
+
+        if same_consent?(row, current) and withdrawal_scope(row) == withdrawal_scope(current),
+          do: {:noreply, withdraw_host(state, row.name, host)},
+          else: {:noreply, state}
 
       _ ->
         {:noreply, state}
@@ -949,6 +975,7 @@ defmodule Minga.Distribution.ConnectionManager do
       node: host.node,
       revision: host.revision,
       attempt: host.attempt,
+      retrying?: host.confirmed? and host.status in [:connecting, :reconnecting],
       status: host.status,
       error: host.error
     }
@@ -1083,6 +1110,12 @@ defmodule Minga.Distribution.ConnectionManager do
         retry_timer: timer,
         retry_count: host.retry_count + 1
     })
+  end
+
+  @spec withdraw_host(state(), String.t(), server_state()) :: state()
+  defp withdraw_host(state, name, host) do
+    retire(state, name, host, :disconnected)
+    publish(state, name, new_host(host))
   end
 
   defp retire(state, name, host, reason, retry_revision \\ nil) do

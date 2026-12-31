@@ -2,20 +2,36 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow do
   @moduledoc """
   Opens, refreshes, and handles keys and clicks for the MCP Setup bottom drawer (`:mcp_setup`).
 
-  Rendered over the existing generic `gui_structured_list` (`0xBB`) primitive using `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`, and driven via `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`). Inspect and apply operations execute off the Editor GenServer through `MingaEditor.Effects.McpSetup` and `MingaEditor.EffectScheduler`.
+  Uses the ordinary snapshot drawer slot and the shared drawer stack.
   """
 
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effects.McpSetup, as: McpSetupEffect
   alias MingaEditor.Session.State, as: SessionWorkspace
+  @behaviour MingaEditor.Shell.Traditional.SnapshotDrawer
+
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
-  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
+
+  @impl true
+  @spec input_handler() :: module()
+  def input_handler, do: MingaEditor.Input.McpSetupDrawer
+
+  @impl true
+  @spec native_key_policy() :: MingaEditor.Input.SnapshotDrawer.KeyBinding.policy()
+  def native_key_policy,
+    do: {:visit, %{?c => "connect_harness", ?A => "connect_all", ?r => "refresh_mcp"}}
+
+  @impl true
+  @spec project(McpSetupDrawer.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
+  def project(drawer, focused?), do: StructuredListBuilder.build_mcp_setup(drawer, focused?)
 
   @doc "Opens the MCP Setup drawer with keyboard focus and schedules an async harness inspection."
   @spec open(EditorState.t(), keyword()) :: EditorState.t()
@@ -37,7 +53,7 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow do
         runner: runner
       )
 
-    state = update(state, &TraditionalState.open_mcp_setup_drawer(&1, drawer))
+    state = update(state, &TraditionalState.open_snapshot_drawer(&1, __MODULE__, drawer))
 
     if inspect? do
       schedule_inspect(state, drawer)
@@ -48,31 +64,23 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow do
 
   @doc "Closes the MCP Setup drawer and restores the drawer beneath it."
   @spec close(EditorState.t()) :: EditorState.t()
-  def close(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state) do
-    offer = OutputDrawerWorkflow.offer_on_uncover(shell, :mcp_setup)
-    update(state, &TraditionalState.close_mcp_setup_drawer(&1, offer))
-  end
-
-  def close(%EditorState{} = state), do: state
+  def close(%EditorState{} = state), do: SnapshotDrawer.close(state, __MODULE__)
 
   @doc "Whether the MCP Setup drawer is on screen and owns keyboard focus."
   @spec focused?(EditorState.t()) :: boolean()
   def focused?(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell |> TraditionalState.drawers() |> Drawers.focused?(:mcp_setup)
+    do: shell |> TraditionalState.drawers() |> Drawers.focused?({:snapshot, __MODULE__})
 
   def focused?(%EditorState{}), do: false
 
   @doc "Returns the visible MCP Setup drawer when it is on top of the drawer stack."
   @spec shown(EditorState.t()) :: McpSetupDrawer.t() | nil
-  def shown(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: TraditionalState.mcp_setup_drawer(shell)
-
-  def shown(%EditorState{}), do: nil
+  def shown(%EditorState{} = state), do: SnapshotDrawer.shown(state, __MODULE__)
 
   @doc "Returns the MCP Setup drawer whether on screen or covered by another drawer."
   @spec kept(EditorState.t()) :: McpSetupDrawer.t() | nil
   def kept(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell.mcp_setup_drawer
+    do: TraditionalState.snapshot_drawer(shell, __MODULE__)
 
   def kept(%EditorState{}), do: nil
 
@@ -133,25 +141,24 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow do
     do: change_shown(state, &McpSetupDrawer.cycle_filter(&1, GroupedDrawer.next_offer()))
 
   @doc "Sets the MCP Setup drawer text filter query."
-  @spec set_query(EditorState.t(), String.t(), pos_integer() | nil) :: EditorState.t()
-  def set_query(%EditorState{} = state, query, source_offer \\ nil),
+  @impl true
+  @spec set_query(EditorState.t(), String.t(), :native | :keyboard) :: EditorState.t()
+  def set_query(%EditorState{} = state, query, origin \\ :keyboard),
     do:
       change_shown(
         state,
-        &McpSetupDrawer.set_query(&1, GroupedDrawer.next_offer(), query, source_offer)
+        &McpSetupDrawer.set_query(&1, GroupedDrawer.next_offer(), query, origin)
       )
 
   @doc "Activates keyboard focus on the query filter input."
   @spec focus_query(EditorState.t()) :: EditorState.t()
   def focus_query(%EditorState{} = state),
-    do:
-      change_shown(state, &McpSetupDrawer.set_query_active(&1, GroupedDrawer.next_offer(), true))
+    do: change_shown(state, &GroupedDrawer.set_query_active(&1, true))
 
   @doc "Finishes editing the query filter while keeping the current query text."
   @spec finish_filter(EditorState.t()) :: EditorState.t()
   def finish_filter(%EditorState{} = state),
-    do:
-      change_shown(state, &McpSetupDrawer.set_query_active(&1, GroupedDrawer.next_offer(), false))
+    do: change_shown(state, &GroupedDrawer.set_query_active(&1, false))
 
   @doc "Clears the query filter and deactivates query editing."
   @spec clear_filter(EditorState.t()) :: EditorState.t()
@@ -229,78 +236,30 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow do
     end
   end
 
-  @doc "Applies a frontend `surface_action` addressed to the MCP Setup drawer."
-  @spec click(EditorState.t(), non_neg_integer(), String.t(), non_neg_integer()) ::
-          EditorState.t()
-  def click(%EditorState{} = state, offer, action_id, row_id) do
-    case shown(state) do
-      %McpSetupDrawer{} = drawer -> dispatch_if_allowed(state, drawer, offer, action_id, row_id)
-      nil -> state
-    end
-  end
-
-  @doc "Applies a frontend `surface_action_payload` addressed to the MCP Setup drawer."
-  @spec payload(
-          EditorState.t(),
-          non_neg_integer(),
-          String.t(),
-          non_neg_integer(),
-          non_neg_integer(),
-          String.t()
-        ) :: EditorState.t()
-  def payload(%EditorState{} = state, offer, "set_query", 0, 0, query) do
-    case shown(state) do
-      %McpSetupDrawer{} = drawer ->
-        if GroupedDrawer.filter_offer_matches?(drawer, offer),
-          do: set_query(state, query, offer),
-          else: state
-
-      nil ->
-        state
-    end
-  end
-
-  def payload(%EditorState{} = state, _offer, _action_id, _row_id, _aux_id, _payload), do: state
-
   # ── Private ─────────────────────────────────────────────────────────────────
 
-  @spec dispatch_if_allowed(
-          EditorState.t(),
-          McpSetupDrawer.t(),
-          non_neg_integer(),
-          String.t(),
-          non_neg_integer()
-        ) :: EditorState.t()
-  defp dispatch_if_allowed(state, drawer, offer, action_id, 0)
-       when action_id in ["finish_filter", "clear_filter"] do
-    if GroupedDrawer.filter_offer_matches?(drawer, offer),
-      do: dispatch_click(state, action_id, 0),
-      else: state
-  end
+  @doc "Runs an admitted frontend action on the displayed MCP harness."
+  @impl true
+  @spec click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
+  def click(state, "close", 0), do: close(state)
+  def click(state, "filter_all", 0), do: set_filter(state, :all)
+  def click(state, "filter_detected", 0), do: set_filter(state, :detected)
+  def click(state, "filter_connected", 0), do: set_filter(state, :connected)
+  def click(state, "finish_filter", 0), do: finish_filter(state)
+  def click(state, "clear_filter", 0), do: clear_filter(state)
+  def click(state, "select_next", 0), do: move(state, :next)
+  def click(state, "select_prev", 0), do: move(state, :previous)
+  def click(state, "connect_all", 0), do: connect_all(state)
+  def click(state, "refresh_mcp", 0), do: refresh(state)
+  def click(state, "connect_harness", row_id), do: connect_harness(state, row_id)
 
-  defp dispatch_if_allowed(state, %McpSetupDrawer{offer: offer}, offer, action_id, row_id),
-    do: dispatch_click(state, action_id, row_id)
-
-  defp dispatch_if_allowed(state, _drawer, _offer, _action_id, _row_id), do: state
-
-  @spec dispatch_click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
-  defp dispatch_click(state, "close", 0), do: close(state)
-  defp dispatch_click(state, "filter_all", 0), do: set_filter(state, :all)
-  defp dispatch_click(state, "filter_detected", 0), do: set_filter(state, :detected)
-  defp dispatch_click(state, "filter_connected", 0), do: set_filter(state, :connected)
-  defp dispatch_click(state, "finish_filter", 0), do: finish_filter(state)
-  defp dispatch_click(state, "clear_filter", 0), do: clear_filter(state)
-  defp dispatch_click(state, "connect_all", 0), do: connect_all(state)
-  defp dispatch_click(state, "refresh_mcp", 0), do: refresh(state)
-  defp dispatch_click(state, "connect_harness", row_id), do: connect_harness(state, row_id)
-
-  defp dispatch_click(state, "visit", row_id) when row_id > 0 do
+  def click(state, "visit", row_id) when row_id > 0 do
     state
     |> change_shown(&McpSetupDrawer.select_id(&1, row_id))
     |> activate(row_id)
   end
 
-  defp dispatch_click(state, _unknown, _row_id), do: state
+  def click(state, _unknown, _row_id), do: state
 
   @spec schedule_inspect(EditorState.t(), McpSetupDrawer.t()) :: EditorState.t()
   defp schedule_inspect(%EditorState{effect_scheduler: nil} = state, drawer) do
@@ -411,7 +370,7 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow do
 
   @spec replace(EditorState.t(), McpSetupDrawer.t()) :: EditorState.t()
   defp replace(state, drawer),
-    do: update(state, &TraditionalState.update_mcp_setup_drawer(&1, drawer))
+    do: update(state, &TraditionalState.update_snapshot_drawer(&1, __MODULE__, drawer))
 
   @spec update(EditorState.t(), (TraditionalState.t() -> TraditionalState.t())) ::
           EditorState.t()

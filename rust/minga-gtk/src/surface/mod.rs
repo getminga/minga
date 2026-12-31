@@ -159,7 +159,8 @@ impl SurfacePlacement for SurfaceKind {
             | K::QuickfixDrawer
             | K::TasksDrawer
             | K::OutputDrawer
-            | K::InstallOutputDrawer => Placement::Drawer,
+            | K::InstallOutputDrawer
+            | K::SnapshotDrawer => Placement::Drawer,
             // Notifications supply a clamped rectangle to the overlay itself.
             K::Notifications => over(A::Fill, A::Fill),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
@@ -193,6 +194,7 @@ mod tests {
             SurfaceKind::DiagnosticsDrawer,
             SurfaceKind::QuickfixDrawer,
             SurfaceKind::InstallOutputDrawer,
+            SurfaceKind::SnapshotDrawer,
             SurfaceKind::OutputDrawer,
             SurfaceKind::TasksDrawer,
         ] {

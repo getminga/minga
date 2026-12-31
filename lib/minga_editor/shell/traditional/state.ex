@@ -17,17 +17,14 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.Shell.Traditional.Flashes
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.InputState
-  alias MingaEditor.Shell.Traditional.ExtensionsDrawer
-  alias MingaEditor.Shell.Traditional.HostsDrawer
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
-  alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
   alias MingaEditor.Shell.Traditional.Sidebars
   alias MingaEditor.Shell.Traditional.SpaceLeader
   alias MingaEditor.Shell.Traditional.ToolPrompts
-  alias MingaEditor.Shell.Traditional.ToolsDrawer
   alias MingaEditor.Shell.Traditional.YankFlash
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.InlineAsk
@@ -56,10 +53,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           drawers: Drawers.t(),
           diagnostics_drawer: DiagnosticsDrawer.t() | nil,
           quickfix_drawer: QuickfixDrawer.t() | nil,
-          extensions_drawer: ExtensionsDrawer.t() | nil,
-          tools_drawer: ToolsDrawer.t() | nil,
-          mcp_setup_drawer: McpSetupDrawer.t() | nil,
-          hosts_drawer: HostsDrawer.t() | nil,
+          snapshot_drawers: %{module() => SnapshotDrawer.t()},
           install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
           tab_bar: TabBar.t() | nil,
@@ -82,10 +76,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             drawers: %Drawers{},
             diagnostics_drawer: nil,
             quickfix_drawer: nil,
-            extensions_drawer: nil,
-            tools_drawer: nil,
-            mcp_setup_drawer: nil,
-            hosts_drawer: nil,
+            snapshot_drawers: %{},
             install_output_drawer: nil,
             sidebars: %Sidebars{},
             tab_bar: nil,
@@ -109,7 +100,10 @@ defmodule MingaEditor.Shell.Traditional.State do
 
   @doc "Installs or dismisses only the act menu, leaving its parent input surface intact."
   @spec put_act_menu(t(), ActMenu.t() | nil) :: t()
-  def put_act_menu(%__MODULE__{} = state, menu), do: %{state | act_menu: menu}
+  def put_act_menu(%__MODULE__{} = state, menu) do
+    state = %{state | act_menu: menu}
+    if is_nil(menu), do: state, else: retire_snapshot_filter(state)
+  end
 
   @doc "Installs the configured missing-tool prompt suppression policy."
   @spec install_tool_prompt_suppression(t(), boolean()) :: t()
@@ -460,100 +454,96 @@ defmodule MingaEditor.Shell.Traditional.State do
   def clear_quickfix_selection(%__MODULE__{} = state),
     do: %{state | quickfix_drawer: QuickfixDrawer.clear_choice(state.quickfix_drawer)}
 
-  @doc "Returns the Extensions drawer's presentation state only while it is on screen."
-  @spec extensions_drawer(t()) :: ExtensionsDrawer.t() | nil
-  def extensions_drawer(%__MODULE__{} = state) do
-    if Drawers.showing?(state.drawers, :extensions), do: state.extensions_drawer
+  @doc "Returns the descriptor and offer bound to the visible snapshot list slot."
+  @spec snapshot_drawer(t()) :: SnapshotDrawer.t() | nil
+  def snapshot_drawer(%__MODULE__{} = state) do
+    case Drawers.top(state.drawers) do
+      {:snapshot, module} -> Map.fetch!(state.snapshot_drawers, module)
+      _other -> nil
+    end
   end
 
-  @doc "Shows `drawer` in the Extensions drawer with the keyboard."
-  @spec open_extensions_drawer(t(), ExtensionsDrawer.t()) :: t()
-  def open_extensions_drawer(%__MODULE__{} = state, %ExtensionsDrawer{} = drawer),
-    do: %{open_drawer(state, :extensions) | extensions_drawer: drawer}
-
-  @doc "Installs a transition of the Extensions drawer, on screen or covered by another drawer."
-  @spec update_extensions_drawer(t(), ExtensionsDrawer.t()) :: t()
-  def update_extensions_drawer(
-        %__MODULE__{extensions_drawer: %ExtensionsDrawer{}} = state,
-        drawer
-      ),
-      do: %{state | extensions_drawer: drawer}
-
-  def update_extensions_drawer(%__MODULE__{} = state, _drawer), do: state
-
-  @doc "Closes the Extensions drawer and restores the drawer it covered."
-  @spec close_extensions_drawer(t(), OutputDrawer.offer() | nil) :: t()
-  def close_extensions_drawer(%__MODULE__{} = state, revealed_offer),
-    do: %{close_drawer(state, :extensions, revealed_offer) | extensions_drawer: nil}
-
-  @doc "Returns the Tools drawer's presentation state only while it is on screen."
-  @spec tools_drawer(t()) :: ToolsDrawer.t() | nil
-  def tools_drawer(%__MODULE__{} = state) do
-    if Drawers.showing?(state.drawers, :tools), do: state.tools_drawer
+  @doc "Returns a snapshot drawer's data, including while covered."
+  @spec snapshot_drawer(t(), module()) :: SnapshotDrawer.data() | nil
+  def snapshot_drawer(%__MODULE__{} = state, module) do
+    case Map.get(state.snapshot_drawers, module) do
+      %SnapshotDrawer{data: data} -> data
+      nil -> nil
+    end
   end
 
-  @doc "Shows `drawer` in the Tools drawer with the keyboard."
-  @spec open_tools_drawer(t(), ToolsDrawer.t()) :: t()
-  def open_tools_drawer(%__MODULE__{} = state, %ToolsDrawer{} = drawer),
-    do: %{open_drawer(state, :tools) | tools_drawer: drawer}
+  @doc "Opens an ordinary snapshot drawer on the shared stack."
+  @spec open_snapshot_drawer(t(), module(), SnapshotDrawer.data()) :: t()
+  def open_snapshot_drawer(%__MODULE__{} = state, module, drawer) do
+    state = open_drawer(state, {:snapshot, module})
 
-  @doc "Installs a transition of the Tools drawer, on screen or covered by another drawer."
-  @spec update_tools_drawer(t(), ToolsDrawer.t()) :: t()
-  def update_tools_drawer(%__MODULE__{tools_drawer: %ToolsDrawer{}} = state, drawer),
-    do: %{state | tools_drawer: drawer}
+    binding = module |> SnapshotDrawer.new_presentation(drawer) |> SnapshotDrawer.offer_filter()
 
-  def update_tools_drawer(%__MODULE__{} = state, _drawer), do: state
-
-  @doc "Closes the Tools drawer and restores the drawer it covered."
-  @spec close_tools_drawer(t(), OutputDrawer.offer() | nil) :: t()
-  def close_tools_drawer(%__MODULE__{} = state, revealed_offer),
-    do: %{close_drawer(state, :tools, revealed_offer) | tools_drawer: nil}
-
-  @doc "Returns the MCP Setup drawer's presentation state only while it is on screen."
-  @spec mcp_setup_drawer(t()) :: McpSetupDrawer.t() | nil
-  def mcp_setup_drawer(%__MODULE__{} = state) do
-    if Drawers.showing?(state.drawers, :mcp_setup), do: state.mcp_setup_drawer
+    %{state | snapshot_drawers: Map.put(state.snapshot_drawers, module, binding)}
   end
 
-  @doc "Shows `drawer` in the MCP Setup drawer with the keyboard."
-  @spec open_mcp_setup_drawer(t(), McpSetupDrawer.t()) :: t()
-  def open_mcp_setup_drawer(%__MODULE__{} = state, %McpSetupDrawer{} = drawer),
-    do: %{open_drawer(state, :mcp_setup) | mcp_setup_drawer: drawer}
+  @doc "Updates an open snapshot drawer without moving it or changing focus."
+  @spec update_snapshot_drawer(t(), module(), SnapshotDrawer.data()) :: t()
+  def update_snapshot_drawer(%__MODULE__{} = state, module, drawer) do
+    case Map.get(state.snapshot_drawers, module) do
+      %SnapshotDrawer{data: ^drawer} ->
+        state
 
-  @doc "Installs a transition of the MCP Setup drawer, on screen or covered by another drawer."
-  @spec update_mcp_setup_drawer(t(), McpSetupDrawer.t()) :: t()
-  def update_mcp_setup_drawer(%__MODULE__{mcp_setup_drawer: %McpSetupDrawer{}} = state, drawer),
-    do: %{state | mcp_setup_drawer: drawer}
+      %SnapshotDrawer{} = binding ->
+        updated = SnapshotDrawer.update(binding, drawer)
 
-  def update_mcp_setup_drawer(%__MODULE__{} = state, _drawer), do: state
+        updated =
+          if Drawers.focused?(state.drawers, {:snapshot, module}),
+            do: SnapshotDrawer.offer_filter(updated),
+            else: updated
 
-  @doc "Closes the MCP Setup drawer and restores the drawer it covered."
-  @spec close_mcp_setup_drawer(t(), OutputDrawer.offer() | nil) :: t()
-  def close_mcp_setup_drawer(%__MODULE__{} = state, revealed_offer),
-    do: %{close_drawer(state, :mcp_setup, revealed_offer) | mcp_setup_drawer: nil}
+        %{state | snapshot_drawers: Map.replace!(state.snapshot_drawers, module, updated)}
 
-  @doc "Returns the Hosts drawer's presentation state only while it is on screen."
-  @spec hosts_drawer(t()) :: HostsDrawer.t() | nil
-  def hosts_drawer(%__MODULE__{} = state) do
-    if Drawers.showing?(state.drawers, :hosts), do: state.hosts_drawer
+      nil ->
+        state
+    end
   end
 
-  @doc "Shows `drawer` in the Hosts drawer with the keyboard."
-  @spec open_hosts_drawer(t(), HostsDrawer.t()) :: t()
-  def open_hosts_drawer(%__MODULE__{} = state, %HostsDrawer{} = drawer),
-    do: %{open_drawer(state, :hosts) | hosts_drawer: drawer}
+  @doc "Issues a filter offer for the visible snapshot drawer if its filter is eligible."
+  @spec offer_snapshot_filter(t()) :: t()
+  def offer_snapshot_filter(%__MODULE__{} = state),
+    do: update_visible_snapshot(state, &SnapshotDrawer.offer_filter/1)
 
-  @doc "Installs a transition of the Hosts drawer, on screen or covered by another drawer."
-  @spec update_hosts_drawer(t(), HostsDrawer.t()) :: t()
-  def update_hosts_drawer(%__MODULE__{hosts_drawer: %HostsDrawer{}} = state, drawer),
-    do: %{state | hosts_drawer: drawer}
+  @doc "Ends the visible snapshot drawer's native filter edit and withdraws its offer."
+  @spec retire_snapshot_filter(t()) :: t()
+  def retire_snapshot_filter(%__MODULE__{} = state),
+    do: update_visible_snapshot(state, &SnapshotDrawer.end_edit/1)
 
-  def update_hosts_drawer(%__MODULE__{} = state, _drawer), do: state
+  @doc "Withdraws row and filter authority belonging to a previous frontend connection."
+  @spec expire_snapshot_connection(t()) :: t()
+  def expire_snapshot_connection(%__MODULE__{} = state) do
+    update_visible_snapshot(state, fn binding ->
+      SnapshotDrawer.new_presentation(binding.descriptor, binding.data)
+    end)
+  end
 
-  @doc "Closes the Hosts drawer and restores the drawer it covered."
-  @spec close_hosts_drawer(t(), OutputDrawer.offer() | nil) :: t()
-  def close_hosts_drawer(%__MODULE__{} = state, revealed_offer),
-    do: %{close_drawer(state, :hosts, revealed_offer) | hosts_drawer: nil}
+  @spec update_visible_snapshot(t(), (SnapshotDrawer.t() -> SnapshotDrawer.t())) :: t()
+  defp update_visible_snapshot(state, update) do
+    case Drawers.top(state.drawers) do
+      {:snapshot, module} ->
+        binding = Map.fetch!(state.snapshot_drawers, module)
+
+        case update.(binding) do
+          ^binding -> state
+          next -> %{state | snapshot_drawers: Map.replace!(state.snapshot_drawers, module, next)}
+        end
+
+      _other ->
+        state
+    end
+  end
+
+  @doc "Withdraws the drawer and restores the previous occupant of the stack."
+  @spec close_snapshot_drawer(t(), module(), OutputDrawer.offer() | nil) :: t()
+  def close_snapshot_drawer(%__MODULE__{} = state, module, revealed_offer) do
+    state = close_drawer(state, {:snapshot, module}, revealed_offer)
+    %{state | snapshot_drawers: Map.delete(state.snapshot_drawers, module)}
+  end
 
   @doc "Returns the Show output drawer's presentation state only while it is on screen."
   @spec install_output_drawer(t()) :: InstallOutputDrawer.t() | nil
@@ -587,8 +577,8 @@ defmodule MingaEditor.Shell.Traditional.State do
 
   @spec open_drawer(t(), Drawers.kind()) :: t()
   defp open_drawer(state, kind) do
-    {drawers, _hidden} = Drawers.open(state.drawers, kind)
-    %{state | drawers: drawers}
+    {drawers, hidden} = Drawers.open(state.drawers, kind)
+    end_snapshot_edit(%{state | drawers: drawers}, hidden)
   end
 
   @doc "Closes the tasks drawer and brings back the drawer it covered."
@@ -605,16 +595,42 @@ defmodule MingaEditor.Shell.Traditional.State do
         do: OutputDrawer.reveal(state.output, revealed_offer),
         else: state.output
 
-    %{state | drawers: drawers, output: output}
+    snapshots =
+      case revealed do
+        {:snapshot, module} ->
+          Map.update!(state.snapshot_drawers, module, fn binding ->
+            module
+            |> SnapshotDrawer.new_presentation(binding.data)
+            |> SnapshotDrawer.offer_filter()
+          end)
+
+        _other ->
+          state.snapshot_drawers
+      end
+
+    %{state | drawers: drawers, output: output, snapshot_drawers: snapshots}
   end
 
   @doc "Gives the keyboard back to the editor while the drawer stays on screen."
   @spec blur_drawer(t()) :: t()
-  def blur_drawer(%__MODULE__{} = state), do: %{state | drawers: Drawers.blur(state.drawers)}
+  def blur_drawer(%__MODULE__{} = state) do
+    end_snapshot_edit(%{state | drawers: Drawers.blur(state.drawers)}, Drawers.top(state.drawers))
+  end
+
+  @spec end_snapshot_edit(t(), Drawers.kind() | nil) :: t()
+  defp end_snapshot_edit(state, {:snapshot, module}) do
+    %{
+      state
+      | snapshot_drawers: Map.update!(state.snapshot_drawers, module, &SnapshotDrawer.end_edit/1)
+    }
+  end
+
+  defp end_snapshot_edit(state, _kind), do: state
 
   @doc "Gives the drawer on screen the keyboard."
   @spec focus_drawer(t()) :: t()
-  def focus_drawer(%__MODULE__{} = state), do: %{state | drawers: Drawers.focus(state.drawers)}
+  def focus_drawer(%__MODULE__{} = state),
+    do: offer_snapshot_filter(%{state | drawers: Drawers.focus(state.drawers)})
 
   @doc "Selects a tasks drawer row by its identity."
   @spec select_task_row(t(), String.t() | nil) :: t()
@@ -887,7 +903,10 @@ defmodule MingaEditor.Shell.Traditional.State do
   defp put_modal(%__MODULE__{modal: {:completion, _}} = state, :none),
     do: %{state | modal: :none}
 
-  defp put_modal(state, modal), do: %{state | modal: modal, act_menu: nil}
+  defp put_modal(state, modal) do
+    state = %{state | modal: modal, act_menu: nil}
+    if modal == :none, do: state, else: retire_snapshot_filter(state)
+  end
 
   @doc "Installs or replaces the active completion value."
   @spec put_modal_completion(t(), Minga.Editing.Completion.t()) :: t()

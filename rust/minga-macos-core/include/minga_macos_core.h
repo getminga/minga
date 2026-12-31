@@ -1317,6 +1317,7 @@ typedef struct MingaStructuredList {
     uint8_t has_banner;
     uint64_t first_retained_id;
     size_t row_count;
+    uint64_t filter_offer;
 } MingaStructuredList;
 
 /** One header hint of a structured list surface. Empty `action_id` means passive display hint. */

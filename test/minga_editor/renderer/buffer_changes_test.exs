@@ -298,6 +298,8 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :shell_id,
                :shell_identity,
                :shell_state,
+               :snapshot_key_mode,
+               :snapshot_key_policy,
                :status_bar_data,
                :store_versions,
                :structured_lists,

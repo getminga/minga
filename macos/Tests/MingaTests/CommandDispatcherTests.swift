@@ -1483,6 +1483,85 @@ struct CommandDispatcherRoutingTests {
         #expect(superseded(by: 7) == [.shell])
     }
 
+    @Test("Snapshot drawer publishes its owner and filter together without changing Install Output")
+    @MainActor func snapshotDrawerFromTheCore() {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        var delivered: [Wire.FocusOwner] = []
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: { effect in
+            if case .focusOwnerChanged(let owner) = effect { delivered.append(owner) }
+        })
+        let owner = Wire.FocusOwner(responder: 0, surface: 21, windowID: 1, generation: 0)
+        let document = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)
+        let filter = Wire.StructuredListControl(kind: .filter, label: "Filter", actionID: "set_query")
+        let token = Wire.StructuredListControl(kind: .filter, label: "", value: "41", actionID: "filter_offer", flags: .disabled)
+
+        func list(_ offer: UInt64, focused: Bool, controls: [Wire.StructuredListControl]) -> Data {
+            CoreFrameHarness.structuredList(Wire.StructuredList(
+                surface: .snapshotDrawer, offer: offer, focused: focused, flags: [],
+                selectedID: 0, currentID: 0, title: "Same drawer", hints: [], controls: controls,
+                empty: nil, rows: []
+            ))
+        }
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + list(8, focused: true, controls: [filter, token]))
+        #expect(delivered == [owner])
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(gui.snapshotDrawerState.filterOffer == 41)
+        #expect(gui.snapshotDrawerState.list.controls == [filter])
+        #expect(gui.installOutputDrawerState.list.offer == 0)
+
+        // Valid 0xAA plus missing metadata must not publish any portion of this frame.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + list(9, focused: true, controls: [filter]))
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
+        #expect(delivered == [owner])
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(gui.snapshotDrawerState.filterOffer == 41)
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + list(9, focused: true, controls: [filter, token]))
+        #expect(gui.snapshotDrawerState.list.offer == 9)
+        #expect(gui.snapshotDrawerState.filterOffer == 41)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(document) + list(9, focused: false, controls: [filter]))
+        #expect(delivered.last == document)
+        #expect(gui.snapshotDrawerState.list.focused == false)
+        #expect(gui.snapshotDrawerState.filterOffer == nil)
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher,
+                     coreOnly: CoreFrameHarness.structuredList(.hidden(surface: .snapshotDrawer)))
+        #expect(gui.snapshotDrawerState.list.offer == 0)
+    }
+
+    @Test("the frame ACK observes the new key owner and precedes callbacks that enable first input")
+    @MainActor func drawerOwnerAndAckPrecedeInputCallbacks() {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let editor = NSView()
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: gui.focusOwnerState)
+        dispatcher.editorFocusPolicy = policy
+        let owner = Wire.FocusOwner(responder: 0, surface: 21, windowID: 1, generation: 0)
+        let list = Wire.StructuredList(
+            surface: .snapshotDrawer, offer: 8, focused: true, flags: [],
+            selectedID: 0, currentID: 0, title: "Drawers", hints: [], empty: nil, rows: []
+        )
+        var steps: [String] = []
+        harness.core.writeStatus = { data in
+            #expect(data.dropFirst(4).first == 0x0A)
+            #expect(policy.decodedOwner == owner)
+            #expect(gui.snapshotDrawerState.list.offer == 8)
+            steps.append("ack")
+        }
+        dispatcher.onTransactionResult = { _ in steps.append("published") }
+        dispatcher.onFirstRender = { steps.append("input enabled") }
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + CoreFrameHarness.structuredList(list))
+        #expect(steps == ["ack", "published", "input enabled"])
+    }
+
     @Test("guiWindowContent stores content in guiState")
     @MainActor func guiWindowContentRouting() throws {
         let (dispatcher, gui) = makeDispatcher()
@@ -2376,7 +2455,7 @@ struct CommandDispatcherRoutingTests {
         #expect(dispatcher.frameState.defaultBg == expected)
     }
 
-    @Test("a callback that replaces the connection stops the rest of the old packet's effects and its status")
+    @Test("replacement during an effect keeps the applied ACK and stops later work from the old packet")
     @MainActor func replacementDuringEffectsStopsTheOldPacket() throws {
         let harness = CoreFrameHarness()
         var titles: [String] = []
@@ -2384,13 +2463,17 @@ struct CommandDispatcherRoutingTests {
             if case .titleChanged(let title) = effect { titles.append(title) }
         }
         // A quit failure shows a modal alert; the BEAM can be replaced while it runs.
-        dispatcher.onApplicationQuitResponse = { _ in dispatcher.replaceConnection(with: 2) }
+        dispatcher.onApplicationQuitResponse = { _ in
+            #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
+            dispatcher.replaceConnection(with: 2)
+        }
         let response = ApplicationQuitResponse(requestID: 1, outcome: .needsDecision, dirtyCount: 1, bufferName: "", detail: "")
-
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.applicationQuitResponse(response), .setTitle("old")]) + [.setTitle("later")], to: dispatcher)
+        let old = CoreFrameHarness.keyframe(frameSeq: 1, [.applicationQuitResponse(response), .setTitle("old")])
+        let later = CoreFrameHarness.delta(frameSeq: 2, base: 1, [.setTitle("later")])
+        harness.send(old + later, to: dispatcher)
 
         #expect(titles.isEmpty)
-        #expect(harness.statusOpcodes.isEmpty)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
         #expect(dispatcher.lastCommittedFrameSeq == 0)
     }
 
@@ -4143,24 +4226,28 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.lastCommittedFrameSeq == 6)
     }
 
-    @Test("retiring the connection inside a callback stops the rest of the packet, its status, and packets still queued")
+    @Test("retiring during an effect stops later frames and effects without retracting the applied ACK")
     @MainActor func retirementDuringEffectsStopsTheOldPacket() throws {
         let harness = CoreFrameHarness()
         var titles: [String] = []
         let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
             if case .titleChanged(let title) = effect { titles.append(title) }
         }
-        dispatcher.onApplicationQuitResponse = { _ in dispatcher.retireConnection() }
+        dispatcher.onApplicationQuitResponse = { _ in
+            #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
+            dispatcher.retireConnection()
+        }
         let response = ApplicationQuitResponse(requestID: 1, outcome: .needsDecision, dirtyCount: 1, bufferName: "", detail: "")
-
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.applicationQuitResponse(response), .setTitle("old")]) + [.setTitle("later")], to: dispatcher)
+        let old = CoreFrameHarness.keyframe(frameSeq: 1, [.applicationQuitResponse(response), .setTitle("old")])
+        let later = CoreFrameHarness.delta(frameSeq: 2, base: 1, [.setTitle("later")])
+        harness.send(old + later, to: dispatcher)
         #expect(titles.isEmpty)
-        #expect(harness.statusOpcodes.isEmpty)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
 
         // A packet the handoff still held for the retired connection is dropped.
-        harness.send([.setTitle("queued")] + CoreFrameHarness.keyframe(frameSeq: 2), to: dispatcher, connectionID: 0)
+        harness.send([.setTitle("queued")] + CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, connectionID: 0)
         #expect(titles.isEmpty)
-        #expect(harness.statusOpcodes.isEmpty)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
     }
 
     @Test("a reset probe inside an open frame abandons it on both sides, so its commit settles nothing")
@@ -5680,21 +5767,21 @@ struct CommandDispatcherStagingTests {
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
     }
 
-    @Test("a frame's status reaches the writer only after Swift published it and its effects ran")
-    @MainActor func statusFollowsPublicationAndEffects() throws {
+    @Test("a frame's applied ACK precedes result callbacks and shell effects")
+    @MainActor func statusPrecedesPublicationCallbacksAndEffects() throws {
         let harness = CoreFrameHarness()
         let gui = GUIState()
         var statusesWhenTitleRan: [UInt8]?
-        var statusesWhenPublished: [UInt8]?
+        var statusesAtResult: [UInt8]?
         let dispatcher = harness.makeDispatcher(guiState: gui) { effect in
             if case .titleChanged = effect { statusesWhenTitleRan = harness.statusOpcodes }
         }
-        dispatcher.onTransactionResult = { _ in statusesWhenPublished = harness.statusOpcodes }
+        dispatcher.onTransactionResult = { _ in statusesAtResult = harness.statusOpcodes }
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("inside")]), to: dispatcher)
 
-        #expect(statusesWhenPublished == [])
-        #expect(statusesWhenTitleRan == [])
+        #expect(statusesAtResult == [OP_FRAME_APPLIED])
+        #expect(statusesWhenTitleRan == [OP_FRAME_APPLIED])
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
     }
 

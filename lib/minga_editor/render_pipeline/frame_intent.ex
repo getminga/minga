@@ -95,6 +95,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     tasks_drawer: nil,
     tasks_drawer_slice: nil,
     structured_lists: nil,
+    snapshot_key_policy: {:visit, %{}},
+    snapshot_key_mode: :normal,
     sessions_sidebar_slice: nil,
     quit_prompt: nil,
     git_clean_tree: nil,
@@ -200,6 +202,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           tasks_drawer_slice: map() | nil,
           structured_lists: [Minga.RenderModel.UI.StructuredList.t()] | nil,
+          snapshot_key_policy: MingaEditor.Input.SnapshotDrawer.KeyBinding.policy(),
+          snapshot_key_mode: atom(),
           sessions_sidebar_slice: map() | nil,
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil,
           store_versions: store_versions(),
@@ -395,8 +399,15 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         diagnostics_list(state, focus_owner.surface == :diagnostics),
         quickfix_list(state, focus_owner.surface == :quickfix),
         output_list(state),
-        install_output_list(state, focus_owner.surface == :install_output)
+        install_output_list(state, focus_owner.surface == :install_output),
+        snapshot_drawer_list(state, focus_owner.surface == :snapshot_drawer)
       ],
+      snapshot_key_policy: MingaEditor.Shell.Traditional.SnapshotDrawer.key_policy(state),
+      snapshot_key_mode:
+        if(focus_owner.surface == :snapshot_drawer,
+          do: Minga.Editing.binding_state(state),
+          else: :normal
+        ),
       sessions_sidebar_slice:
         if(match?(%{id: "sessions"}, active_sidebar),
           do:
@@ -1185,6 +1196,24 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   defp install_output_list(%EditorState{}, _focused?),
     do: Minga.RenderModel.UI.StructuredList.hidden(:install_output)
+
+  @spec snapshot_drawer_list(EditorState.t(), boolean()) ::
+          Minga.RenderModel.UI.StructuredList.t()
+  defp snapshot_drawer_list(
+         %EditorState{shell_runtime: %{state: %ShellState{} = shell}},
+         focused?
+       ) do
+    case ShellState.snapshot_drawer(shell) do
+      %MingaEditor.Shell.Traditional.SnapshotDrawer{} = binding ->
+        MingaEditor.Shell.Traditional.SnapshotDrawer.present(binding, focused?)
+
+      nil ->
+        Minga.RenderModel.UI.StructuredList.hidden(:snapshot_drawer)
+    end
+  end
+
+  defp snapshot_drawer_list(%EditorState{}, _focused?),
+    do: Minga.RenderModel.UI.StructuredList.hidden(:snapshot_drawer)
 
   @doc "Replaces only the bulk highlight payload while preserving frame metadata."
   @spec with_highlight_payload(t(), %{pid() => MingaEditor.UI.Highlight.t()}, map()) :: t()

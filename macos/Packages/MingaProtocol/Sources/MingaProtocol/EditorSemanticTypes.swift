@@ -340,6 +340,10 @@ public extension Wire.FocusOwner {
     /// The Show output drawer routes its keys through the editor view, like Quickfix.
     static let installOutputSurface: UInt8 = 20
 
+    /// Snapshot drawers route keys through the editor view without owning document input.
+    static let snapshotDrawerSurface: UInt8 = 21
+    var ownsSnapshotDrawer: Bool { surface == Self.snapshotDrawerSurface && responderKind == .editorView }
+
     /// An unfocused hover leaves keyboard ownership in the editor. A focused hover still routes through the editor view.
     var retainsNativeHoverSelection: Bool { responderKind == .editorView && (surface == 0 || surface == 12) }
 

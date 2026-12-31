@@ -9,6 +9,7 @@ defmodule Minga.RenderModel.UI.StructuredList do
           | :quickfix
           | :output
           | :install_output
+          | :snapshot_drawer
           | :observatory
           | :edit_timeline
           | :extension_sidebar

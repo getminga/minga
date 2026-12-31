@@ -176,6 +176,7 @@ defmodule MingaEditor.Layout.SurfaceRegistry do
           | :diagnostics_drawer
           | :quickfix_drawer
           | :install_output_drawer
+          | :snapshot_drawer
           | :notifications
           | :extension_overlay
 
@@ -434,6 +435,7 @@ defmodule MingaEditor.Layout.SurfaceRegistry do
   def surface_id(:diagnostics_drawer), do: :diagnostics_drawer
   def surface_id(:quickfix_drawer), do: :quickfix_drawer
   def surface_id(:install_output_drawer), do: :install_output_drawer
+  def surface_id(:snapshot_drawer), do: :snapshot_drawer
   def surface_id(:notifications), do: :notifications
   def surface_id(:extension_overlay), do: :extension_overlay
   def surface_id({:custom, :sidebar}), do: :custom_sidebar
@@ -478,6 +480,7 @@ defmodule MingaEditor.Layout.SurfaceRegistry do
   def surface_id_u16(:diagnostics_drawer), do: 29
   def surface_id_u16(:quickfix_drawer), do: 30
   def surface_id_u16(:install_output_drawer), do: 31
+  def surface_id_u16(:snapshot_drawer), do: 32
 
   @doc """
   Maps a registry `hit_kind` atom to its `u8` wire value.
@@ -522,6 +525,7 @@ defmodule MingaEditor.Layout.SurfaceRegistry do
               :diagnostics_drawer,
               :quickfix_drawer,
               :install_output_drawer,
+              :snapshot_drawer,
               :output_drawer
             ],
        do: @z_tasks_drawer

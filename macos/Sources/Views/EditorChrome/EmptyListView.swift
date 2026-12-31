@@ -54,6 +54,7 @@ struct EmptyListActions: View {
     var selectedTextColor: Color? = nil
     var showsSelectionEdge = false
     var leadingInset = EmptyStateMetrics.inset
+    var isActionEnabled: (Wire.EmptyListAction) -> Bool = { _ in true }
     let activate: (Wire.EmptyListAction) -> Void
 
     @State private var hoveredID: String?
@@ -97,6 +98,7 @@ struct EmptyListActions: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(!isActionEnabled(action))
                 .onHover { hoveredID = $0 ? action.id : nil }
                 .accessibilityLabel(Text(action.key.isEmpty ? action.label : "\(action.label), \(action.key)"))
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)

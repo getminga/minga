@@ -543,7 +543,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       failed_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
-          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.failed_row.id}
+          {:surface_action, 8, ctx.drawer.offer, "act_menu", ctx.failed_row.id}
         )
 
       {_m, _mod, failed_rows} = menu_rows(failed_menu)
@@ -558,7 +558,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       installed_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
-          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.installed_row.id}
+          {:surface_action, 8, ctx.drawer.offer, "act_menu", ctx.installed_row.id}
         )
 
       {_m, installed_model, installed_rows} = menu_rows(installed_menu)
@@ -573,7 +573,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       ready_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
-          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.ready_row.id}
+          {:surface_action, 8, ctx.drawer.offer, "act_menu", ctx.ready_row.id}
         )
 
       {_m, _mod, ready_rows} = menu_rows(ready_menu)
@@ -604,7 +604,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       builtin_menu =
         GuiActionHandler.dispatch(
           opened,
-          {:surface_action, 3, drawer.offer, "act_menu", builtin_row.id}
+          {:surface_action, 8, drawer.offer, "act_menu", builtin_row.id}
         )
 
       {_m, builtin_model, builtin_rows} = menu_rows(builtin_menu)
@@ -617,7 +617,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       header_click =
         GuiActionHandler.dispatch(
           ctx.opened,
-          {:surface_action, 3, ctx.drawer.offer, "act_menu", 1}
+          {:surface_action, 8, ctx.drawer.offer, "act_menu", 1}
         )
 
       assert ActMenuWorkflow.current(header_click) == nil
@@ -636,7 +636,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       assert ActMenuWorkflow.current(press_g_dot(ExtensionsInput, empty_opened)) == nil
 
       after_click =
-        GuiActionHandler.dispatch(empty_opened, {:surface_action, 3, empty_offer, "act_menu", 2})
+        GuiActionHandler.dispatch(empty_opened, {:surface_action, 8, empty_offer, "act_menu", 2})
 
       assert ActMenuWorkflow.current(after_click) == nil
     end
@@ -647,7 +647,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       installed_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
-          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.installed_row.id}
+          {:surface_action, 8, ctx.drawer.offer, "act_menu", ctx.installed_row.id}
         )
 
       after_check = choose_label(installed_menu, "Check for updates")
@@ -667,7 +667,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       over_menu =
         GuiActionHandler.dispatch(
           over_output,
-          {:surface_action, 3, over_drawer.offer, "act_menu", over_installed.id}
+          {:surface_action, 8, over_drawer.offer, "act_menu", over_installed.id}
         )
 
       after_over_check = choose_label(over_menu, "Check for updates")
@@ -679,7 +679,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       ready_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
-          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.ready_row.id}
+          {:surface_action, 8, ctx.drawer.offer, "act_menu", ctx.ready_row.id}
         )
 
       after_output = choose_label(ready_menu, "Show output")
@@ -689,7 +689,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       failed_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
-          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.failed_row.id}
+          {:surface_action, 8, ctx.drawer.offer, "act_menu", ctx.failed_row.id}
         )
 
       after_retry = choose_label(failed_menu, "Retry install")

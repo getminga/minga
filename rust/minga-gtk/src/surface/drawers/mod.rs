@@ -4,6 +4,7 @@
 
 mod banner;
 mod frame;
+mod query;
 mod viewport;
 
 pub(super) use banner::{ListBanner, conversation_banner};
@@ -11,6 +12,7 @@ pub(super) use banner::{ListBanner, conversation_banner};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -35,14 +37,16 @@ use crate::editor::columns::checked_text;
 use crate::style::metrics::{list_drawer as metrics, spacing};
 
 use frame::DrawerFrame;
+use query::QueryView;
 use viewport::{RealizedWidgets, Viewport};
 
 /// The surfaces this module owns.
-pub const KINDS: [SurfaceKind; 4] = [
+pub const KINDS: [SurfaceKind; 5] = [
     SurfaceKind::DiagnosticsDrawer,
     SurfaceKind::QuickfixDrawer,
     SurfaceKind::OutputDrawer,
     SurfaceKind::InstallOutputDrawer,
+    SurfaceKind::SnapshotDrawer,
 ];
 
 const DEFAULT_PERCENT: u8 = 40;
@@ -93,23 +97,52 @@ struct Actions {
     sink: IntentSink,
     surface: StructuredListSurface,
     offer: Cell<u64>,
+    filter_offer: Cell<Option<NonZeroU64>>,
+    retired_filter_offer: Cell<Option<NonZeroU64>>,
     allows_hits: Cell<bool>,
     resizable: Cell<bool>,
     on_before_follow_latest: RefCell<BeforeFollowLatest>,
 }
 
 impl Actions {
+    fn admitted_filter_offer(&self) -> Option<NonZeroU64> {
+        self.filter_offer
+            .get()
+            .filter(|&offer| Some(offer) != self.retired_filter_offer.get())
+    }
+
+    fn ends_snapshot_filter(&self, action_id: &[u8], row_id: u64) -> bool {
+        self.surface == StructuredListSurface::SnapshotDrawer
+            && row_id == 0
+            && matches!(action_id, b"finish_filter" | b"clear_filter")
+    }
+
+    fn action_offer(&self, action_id: &[u8], row_id: u64) -> u64 {
+        if self.ends_snapshot_filter(action_id, row_id) {
+            self.admitted_filter_offer().map_or(0, NonZeroU64::get)
+        } else {
+            self.offer.get()
+        }
+    }
+
     fn send_for_offer(&self, offer: u64, action_id: Vec<u8>, row_id: u64) {
-        let stale_ok =
-            self.surface == StructuredListSurface::InstallOutput && action_id == b"close";
+        let installer_close = self.surface == StructuredListSurface::InstallOutput
+            && row_id == 0
+            && action_id == b"close";
+        // Echo committed row coordinates. The Editor owns delayed row admission.
+        let snapshot_row = self.surface == StructuredListSurface::SnapshotDrawer && row_id != 0;
         if !self.allows_hits.get() || offer == 0 {
             return;
         }
-        if !stale_ok && offer != self.offer.get() {
+        if !installer_close && !snapshot_row && offer != self.action_offer(&action_id, row_id) {
             return;
         }
         if action_id.is_empty() || action_id.len() > u8::MAX as usize {
             return;
+        }
+        // A locally completed edit must not regain authority from an in-flight frame.
+        if self.ends_snapshot_filter(&action_id, row_id) {
+            self.retired_filter_offer.set(NonZeroU64::new(offer));
         }
         if action_id == b"follow_latest"
             && let Some(cb) = self.on_before_follow_latest.borrow().as_ref()
@@ -132,7 +165,16 @@ impl Actions {
         aux_id: u64,
         payload: Vec<u8>,
     ) {
-        if offer == 0 || offer != self.offer.get() {
+        let filter_edit = self.surface == StructuredListSurface::SnapshotDrawer
+            && action_id == b"set_query"
+            && row_id == 0
+            && aux_id == 0;
+        let current = if filter_edit {
+            self.admitted_filter_offer().map_or(0, NonZeroU64::get)
+        } else {
+            self.offer.get()
+        };
+        if offer == 0 || offer != current {
             return;
         }
         if action_id.is_empty() || action_id.len() > u8::MAX as usize {
@@ -188,7 +230,10 @@ fn connect_button(
             pressed.set(None);
             return;
         }
-        if let Some((offer, row)) = pressed.take().unwrap_or_else(|| target()) {
+        let captured = pressed
+            .take()
+            .unwrap_or_else(|| btn.parent().and_then(|_| target()));
+        if let Some((offer, row)) = captured {
             activate(offer, row);
         }
     });
@@ -255,8 +300,7 @@ impl RowViewState {
             is_output: drawer.surface_id == StructuredListSurface::Output,
             is_install_output: drawer.surface_id == StructuredListSurface::InstallOutput
                 && is_contiguous,
-            is_grouped_list: drawer.surface_id == StructuredListSurface::InstallOutput
-                && !is_contiguous,
+            is_grouped_list: drawer.surface_id == StructuredListSurface::SnapshotDrawer,
             is_extension_sidebar: drawer.surface_id == StructuredListSurface::ExtensionSidebar,
         }
     }
@@ -914,9 +958,11 @@ impl RowWidgets {
             self.sparkline.queue_draw();
         }
 
-        let keyed = state.is_grouped_list
-            && (row.flags & ROW_ACTIONABLE != 0
-                || row.actions.iter().any(|action| !action.key.is_empty()));
+        let keyed =
+            state.is_grouped_list && row.actions.iter().any(|action| !action.key.is_empty());
+        // A selectable row keeps its status in the action column when it has no buttons.
+        let trailing_status = keyed
+            || (state.is_grouped_list && row.flags & ROW_ACTIONABLE != 0 && row.actions.is_empty());
         toggle_class(&self.outer, "minga-structured-list-keyed", keyed);
         let actions_changed = *self.last_row_actions.borrow() != row.actions;
         if actions_changed {
@@ -981,8 +1027,6 @@ impl RowWidgets {
                 self.actions_box.append(&btn);
             }
             *self.last_row_actions.borrow_mut() = row.actions.clone();
-        } else {
-            self.sync_row_action_sensitivity(row, state);
         }
         self.actions_box
             .widget()
@@ -1072,7 +1116,11 @@ impl RowWidgets {
             row.flags & ROW_EDGE_MARK != 0,
         );
 
-        if state.is_grouped_list && !keyed {
+        let shows_progress = state.is_grouped_list
+            && !keyed
+            && row.flags & ROW_SECTION_HEADER == 0
+            && row.glyph == StructuredListGlyph::Working;
+        if state.is_grouped_list && !trailing_status {
             self.line.reorder_child_after(&self.meta, Some(&self.title));
             self.line
                 .reorder_child_after(&self.progress_track, Some(&self.meta));
@@ -1083,6 +1131,10 @@ impl RowWidgets {
         } else if !state.is_extension_sidebar {
             self.line
                 .reorder_child_after(&self.subtitle, Some(&self.title));
+            if shows_progress {
+                self.line
+                    .reorder_child_after(&self.progress_track, Some(&self.title));
+            }
             self.line.reorder_child_after(&self.meta, Some(&self.badge));
             self.meta.set_xalign(1.0);
             clear_tone_classes(&self.meta);
@@ -1092,17 +1144,12 @@ impl RowWidgets {
             "minga-structured-list-grouped",
             state.is_grouped_list,
         );
-        self.progress_track.set_visible(
-            state.is_grouped_list
-                && !keyed
-                && row.flags & ROW_SECTION_HEADER == 0
-                && row.glyph == StructuredListGlyph::Working,
-        );
+        self.progress_track.set_visible(shows_progress);
 
         self.apply_dynamic_state(state);
     }
 
-    fn sync_row_action_sensitivity(&self, row: &StructuredListRow, state: RowViewState) {
+    fn sync_row_actions(&self, row: &StructuredListRow, state: RowViewState) {
         let buttons = self.action_buttons.borrow();
         for ((_, button), control) in buttons.iter().zip(
             row.actions
@@ -1111,6 +1158,12 @@ impl RowWidgets {
         ) {
             let disabled = control.flags & CONTROL_DISABLED != 0;
             button.set_sensitive(state.allows_hits && !disabled);
+            if state.is_grouped_list
+                && !control.key.is_empty()
+                && let Some(key_badge) = button.first_child().and_then(|pill| pill.first_child())
+            {
+                key_badge.set_visible(state.focused && state.selected_id.is_some());
+            }
         }
     }
 
@@ -1195,7 +1248,7 @@ impl RowWidgets {
         self.chevron.set_sensitive(state.allows_hits);
         self.visit_button.set_sensitive(state.allows_hits);
         self.trace_button.set_sensitive(state.allows_hits);
-        self.sync_row_action_sensitivity(row, state);
+        self.sync_row_actions(row, state);
         if is_section {
             self.button
                 .set_accessible_role(gtk::AccessibleRole::Heading);
@@ -1393,12 +1446,7 @@ pub struct StructuredListDrawer {
     toolbar_box: gtk::Box,
     hints_box: gtk::Box,
     header_fit: Rc<HeaderFit>,
-    query_wrap: gtk::Box,
-    query_entry: gtk::Entry,
-    query_active: Rc<Cell<bool>>,
-    suppress_query: Rc<Cell<bool>>,
-    pending_query: Rc<RefCell<Option<String>>>,
-    last_sent_query_offer: Rc<Cell<u64>>,
+    query: QueryView,
     banner: ListBanner,
     scroller: gtk::ScrolledWindow,
     list_view: gtk::ListView,
@@ -1430,6 +1478,7 @@ impl StructuredListDrawer {
             SurfaceKind::QuickfixDrawer => StructuredListSurface::Quickfix,
             SurfaceKind::OutputDrawer => StructuredListSurface::Output,
             SurfaceKind::InstallOutputDrawer => StructuredListSurface::InstallOutput,
+            SurfaceKind::SnapshotDrawer => StructuredListSurface::SnapshotDrawer,
             _ => StructuredListSurface::Diagnostics,
         };
         Self::new_for_surface(kind, surface, sink, false)
@@ -1450,6 +1499,7 @@ impl StructuredListDrawer {
             StructuredListSurface::Quickfix => "Quickfix rows",
             StructuredListSurface::Output => "Output messages",
             StructuredListSurface::InstallOutput => "Install output lines",
+            StructuredListSurface::SnapshotDrawer => "List drawer rows",
             StructuredListSurface::Observatory => "BEAM Observatory processes",
             StructuredListSurface::ExtensionSidebar => "Extension sidebar rows",
             _ => "Diagnostics rows",
@@ -1458,6 +1508,8 @@ impl StructuredListDrawer {
             sink,
             surface,
             offer: Cell::new(0),
+            filter_offer: Cell::new(None),
+            retired_filter_offer: Cell::new(None),
             allows_hits: Cell::new(false),
             resizable: Cell::new(false),
             on_before_follow_latest: RefCell::new(None),
@@ -1790,134 +1842,7 @@ impl StructuredListDrawer {
         footer_row.append(&footer_caption);
         footer_row.append(&footer_controls);
 
-        let suppress_query = Rc::new(Cell::new(false));
-        let query_active = Rc::new(Cell::new(false));
-        let pending_query: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let last_sent_query_offer = Rc::new(Cell::new(0));
-        let query_entry = gtk::Entry::builder()
-            .hexpand(true)
-            .placeholder_text("Filter...")
-            .css_classes(["minga-structured-list-query-entry"])
-            .build();
-        {
-            let actions_send = Rc::clone(&actions);
-            let suppress = Rc::clone(&suppress_query);
-            let pending = Rc::clone(&pending_query);
-            let last_offer = Rc::clone(&last_sent_query_offer);
-            query_entry.connect_changed(move |entry| {
-                if suppress.get() {
-                    return;
-                }
-                let text = entry.text().to_string();
-                let offer = actions_send.offer.get();
-                *pending.borrow_mut() = Some(text.clone());
-                last_offer.set(offer);
-                actions_send.send_payload_for_offer(
-                    offer,
-                    b"set_query".to_vec(),
-                    0,
-                    0,
-                    text.into_bytes(),
-                );
-            });
-        }
-        {
-            let actions_send = Rc::clone(&actions);
-            let active = Rc::clone(&query_active);
-            query_entry.connect_activate(move |_| {
-                if active.replace(false) {
-                    actions_send.send_for_offer(
-                        actions_send.offer.get(),
-                        b"finish_filter".to_vec(),
-                        0,
-                    );
-                }
-            });
-        }
-        {
-            let actions_send = Rc::clone(&actions);
-            let active = Rc::clone(&query_active);
-            let focus_ctrl = gtk::EventControllerFocus::new();
-            focus_ctrl.connect_leave(move |_| {
-                if active.replace(false) {
-                    actions_send.send_for_offer(
-                        actions_send.offer.get(),
-                        b"finish_filter".to_vec(),
-                        0,
-                    );
-                }
-            });
-            query_entry.add_controller(focus_ctrl);
-        }
-        {
-            let actions_send = Rc::clone(&actions);
-            let key_ctrl = gtk::EventControllerKey::new();
-            key_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
-            key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
-                let has_ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
-                let has_other_mod =
-                    state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
-                if has_other_mod {
-                    return glib::Propagation::Proceed;
-                }
-                let action = if !has_ctrl && !state.contains(gdk::ModifierType::SHIFT_MASK) {
-                    match keyval {
-                        gdk::Key::Down => Some(b"select_next".as_slice()),
-                        gdk::Key::Up => Some(b"select_prev".as_slice()),
-                        _ => None,
-                    }
-                } else if has_ctrl {
-                    match keyval {
-                        gdk::Key::j | gdk::Key::J | gdk::Key::n | gdk::Key::N => {
-                            Some(b"select_next".as_slice())
-                        }
-                        gdk::Key::k | gdk::Key::K | gdk::Key::p | gdk::Key::P => {
-                            Some(b"select_prev".as_slice())
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                if let Some(action_id) = action {
-                    actions_send.send_for_offer(actions_send.offer.get(), action_id.to_vec(), 0);
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            });
-            query_entry.add_controller(key_ctrl);
-        }
-        let query_clear = gtk::Button::builder()
-            .label("×")
-            .focus_on_click(false)
-            .css_classes(["minga-structured-list-pill"])
-            .build();
-        {
-            let actions_send = Rc::clone(&actions);
-            let active = Rc::clone(&query_active);
-            let entry = query_entry.clone();
-            let suppress = Rc::clone(&suppress_query);
-            let pending = Rc::clone(&pending_query);
-            let last_offer = Rc::clone(&last_sent_query_offer);
-            query_clear.connect_clicked(move |_| {
-                active.set(false);
-                *pending.borrow_mut() = None;
-                last_offer.set(0);
-                suppress.set(true);
-                entry.set_text("");
-                suppress.set(false);
-                actions_send.send_for_offer(actions_send.offer.get(), b"clear_filter".to_vec(), 0);
-            });
-        }
-        let query_wrap = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(spacing::XS as i32)
-            .visible(false)
-            .css_classes(["minga-structured-list-query"])
-            .build();
-        query_wrap.append(&query_entry);
-        query_wrap.append(&query_clear);
+        let query = QueryView::new(&actions);
 
         let banner = ListBanner::new(actions.sink.clone(), sidebar_mode);
 
@@ -1929,7 +1854,7 @@ impl StructuredListDrawer {
         if let Some(tabs) = &extension_tabs_scroller {
             column.append(tabs);
         }
-        column.append(&query_wrap);
+        column.append(query.widget());
         column.append(&banner.button);
         column.append(&scroller);
         column.append(&empty_scroller);
@@ -2042,12 +1967,7 @@ impl StructuredListDrawer {
             toolbar_box,
             hints_box,
             header_fit,
-            query_wrap,
-            query_entry,
-            query_active,
-            suppress_query,
-            pending_query,
-            last_sent_query_offer,
+            query,
             banner,
             scroller,
             list_view,
@@ -2106,26 +2026,17 @@ impl StructuredListDrawer {
 
     /// Returns true while this view's inline filter entry owns GTK keyboard focus.
     pub fn query_entry_focused(&self) -> bool {
-        self.query_wrap.is_visible() && widget_has_focus(self.query_entry.upcast_ref())
+        self.query.focused()
     }
 
     /// Commits the current inline filter text and exits filter editing mode on the active offer.
     pub fn finish_filter(&self) {
-        self.query_active.set(false);
-        self.actions
-            .send_for_offer(self.actions.offer.get(), b"finish_filter".to_vec(), 0);
+        self.query.finish_filter();
     }
 
     /// Clears the inline filter text and exits filter editing mode on the active offer.
     pub fn clear_filter(&self) {
-        self.query_active.set(false);
-        *self.pending_query.borrow_mut() = None;
-        self.last_sent_query_offer.set(0);
-        self.suppress_query.set(true);
-        self.query_entry.set_text("");
-        self.suppress_query.set(false);
-        self.actions
-            .send_for_offer(self.actions.offer.get(), b"clear_filter".to_vec(), 0);
+        self.query.clear_filter();
     }
 
     /// Cancels any deferred row focus restoration (for example when focus moves out of the sidebar).
@@ -2222,6 +2133,8 @@ impl StructuredListDrawer {
 
     fn present_drawer(&self, next: Option<&StructuredListChrome>, banner_in_chat: bool) {
         let next = next.filter(|held| held.visible());
+        self.query
+            .mount_filter_offer(next.and_then(|held| held.filter_offer));
         self.banner.present(if banner_in_chat {
             None
         } else {
@@ -2248,10 +2161,7 @@ impl StructuredListDrawer {
             self.clear_controls();
             self.subtitle.set_visible(false);
             self.subtitle.set_label("");
-            self.query_wrap.set_visible(false);
-            self.query_active.set(false);
-            *self.pending_query.borrow_mut() = None;
-            self.last_sent_query_offer.set(0);
+            self.query.hide();
             self.frame.set_can_target(false);
             self.frame.set_visible(false);
             return;
@@ -2264,7 +2174,9 @@ impl StructuredListDrawer {
             let same_offer = prev.is_some_and(|p| p.drawer.offer == drawer.offer);
             let same_rows = prev.is_some_and(|p| p.same_rows(next));
             let same_gen = prev.is_some_and(|p| p.same_row_generation(next));
-            let same_cmd = prev.is_some_and(|p| p.drawer == *drawer && p.same_rows(next));
+            let same_cmd = prev.is_some_and(|p| {
+                p.filter_offer == next.filter_offer && p.drawer == *drawer && same_rows
+            });
             (same_offer, same_rows, same_gen, same_cmd)
         };
         if same_cmd {
@@ -2339,7 +2251,7 @@ impl StructuredListDrawer {
         }
 
         self.present_header(drawer, next_state.allows_hits);
-        self.present_query(drawer);
+        self.query.present(drawer);
         self.present_footer(drawer, next_state.allows_hits);
         toggle_class(
             &self.frame,
@@ -2648,7 +2560,11 @@ impl StructuredListDrawer {
                     &self.actions,
                     allows_hits,
                     drawer.offer,
-                    self.surface == StructuredListSurface::InstallOutput,
+                    matches!(
+                        self.surface,
+                        StructuredListSurface::InstallOutput
+                            | StructuredListSurface::SnapshotDrawer
+                    ),
                 );
                 if let Some(btn) = maybe_btn {
                     self.hint_buttons
@@ -2726,73 +2642,6 @@ impl StructuredListDrawer {
         }
     }
 
-    fn present_query(&self, drawer: &GuiStructuredList) {
-        let query_ctrl = drawer
-            .controls
-            .iter()
-            .find(|c| c.kind == StructuredListControlKind::Filter && c.action_id == b"set_query");
-        if let Some(qc) = query_ctrl {
-            let active = qc.flags & CONTROL_ACTIVE != 0;
-            let was_active = self.query_active.replace(active);
-            toggle_class(
-                &self.query_wrap,
-                "minga-structured-list-query-focused",
-                active && drawer.focused != 0,
-            );
-            let is_grouped = self.surface == StructuredListSurface::InstallOutput
-                && (drawer.flags & FLAG_CONTIGUOUS_IDS == 0);
-            let show = active || !qc.value.is_empty() || is_grouped;
-            self.query_wrap.set_visible(show);
-            if !was_active && active && drawer.focused != 0 {
-                self.query_entry.grab_focus();
-            }
-            if !show {
-                *self.pending_query.borrow_mut() = None;
-                self.last_sent_query_offer.set(0);
-            } else {
-                let next_val = safe_text(&qc.value);
-                let resend_draft = {
-                    let mut pending = self.pending_query.borrow_mut();
-                    if let Some(draft) = pending.as_deref() {
-                        if draft == next_val.as_ref() {
-                            *pending = None;
-                            self.last_sent_query_offer.set(0);
-                            None
-                        } else if drawer.offer != 0
-                            && drawer.offer != self.last_sent_query_offer.get()
-                        {
-                            self.last_sent_query_offer.set(drawer.offer);
-                            Some(draft.to_string())
-                        } else {
-                            None
-                        }
-                    } else {
-                        if self.query_entry.text().as_str() != next_val.as_ref() {
-                            self.suppress_query.set(true);
-                            self.query_entry.set_text(next_val.as_ref());
-                            self.suppress_query.set(false);
-                        }
-                        None
-                    }
-                };
-                if let Some(draft) = resend_draft {
-                    self.actions.send_payload_for_offer(
-                        drawer.offer,
-                        b"set_query".to_vec(),
-                        0,
-                        0,
-                        draft.into_bytes(),
-                    );
-                }
-            }
-        } else {
-            self.query_wrap.set_visible(false);
-            self.query_active.set(false);
-            *self.pending_query.borrow_mut() = None;
-            self.last_sent_query_offer.set(0);
-        }
-    }
-
     fn present_footer(&self, drawer: &GuiStructuredList, _allows_hits: bool) {
         let has_footer_controls = drawer
             .controls
@@ -2814,8 +2663,7 @@ impl StructuredListDrawer {
             .spacing(metrics::ROW_GAP_PX as i32)
             .css_classes(["minga-structured-list-empty"])
             .build();
-        if self.surface == StructuredListSurface::InstallOutput
-            && drawer.flags & FLAG_CONTIGUOUS_IDS == 0
+        if self.surface == StructuredListSurface::SnapshotDrawer
             && !drawer
                 .controls
                 .iter()
@@ -2867,11 +2715,25 @@ impl StructuredListDrawer {
             button.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
             let action_id = action.id.clone();
             let actions_send = Rc::clone(&self.actions);
-            let presented_offer = drawer.offer;
+            let presented_offer = self.actions.action_offer(&action_id, 0);
+            let query_host = self
+                .actions
+                .ends_snapshot_filter(&action_id, 0)
+                .then(|| self.query.widget().clone());
+            if presented_offer == 0 {
+                button.set_sensitive(false);
+            }
             connect_button(
                 &button,
                 move || (presented_offer != 0).then_some((presented_offer, 0)),
-                move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
+                move |offer, _| {
+                    actions_send.send_for_offer(offer, action_id.clone(), 0);
+                    if let Some(host) = &query_host
+                        && actions_send.admitted_filter_offer().is_none()
+                    {
+                        host.set_sensitive(false);
+                    }
+                },
             );
             wrapper.append(&button);
         }

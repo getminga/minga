@@ -24,7 +24,7 @@ package final class ProtocolConnection {
     /// Captured while open, because `FileHandle.fileDescriptor` raises after a close. Stays valid until this connection closes `writeHandle`.
     private let writeDescriptor: Int32
     private let reader: ProtocolReader
-    private let handoff: ProtocolEventHandoff
+    package let handoff: ProtocolEventHandoff
     private var started = false
     private var stopped = false
     private var loggingStarted = false

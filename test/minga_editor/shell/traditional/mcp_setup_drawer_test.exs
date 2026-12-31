@@ -6,10 +6,12 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerTest do
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effects.McpSetup, as: McpSetupEffect
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: ShellState
 
   defp sample_report(enabled? \\ false) do
@@ -92,7 +94,7 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerTest do
     assert McpSetupDrawer.connectable_ids(drawer) == ["claude"]
 
     list = StructuredListBuilder.build_mcp_setup(drawer, true)
-    assert list.surface_id == :install_output
+    assert list.surface_id == :snapshot_drawer
     assert Bitwise.band(list.flags, 0x20) == 0
     assert list.title == "MCP Setup"
     assert list.subtitle =~ "1 connected"
@@ -224,77 +226,136 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerTest do
     assert queried.selected == "mcp_json"
   end
 
-  test "wire decoder accepts set_query payload and surface actions on surface 3" do
+  test "wire decoder accepts set_query payload and surface actions on surface 8" do
     ctx = start_editor("hello")
     state = open_with_report(ctx)
-    assert Drawers.showing?(ShellState.drawers(state.shell_runtime.state), :mcp_setup)
+
+    assert Drawers.showing?(
+             ShellState.drawers(state.shell_runtime.state),
+             {:snapshot, McpSetupDrawerWorkflow}
+           )
+
     drawer = McpSetupDrawerWorkflow.shown(state)
     offer = drawer.offer
 
-    # Rapid query updates retain filter_offer while row/toolbar actions stay bound to exact offer.
-    after_edit = McpSetupDrawerWorkflow.payload(state, offer, "set_query", 0, 0, "cla")
+    filter_offer = SnapshotDrawer.shown(state).filter_offer
+    after_edit = SnapshotDrawer.payload(state, filter_offer, "set_query", 0, 0, "cla")
+
     edited_drawer = McpSetupDrawerWorkflow.shown(after_edit)
     assert edited_drawer.query == "cla"
     assert edited_drawer.query_active?
-    assert edited_drawer.filter_offer == offer
+    assert SnapshotDrawer.shown(after_edit).filter_offer == filter_offer
     assert edited_drawer.offer > offer
 
-    after_edit_2 = McpSetupDrawerWorkflow.payload(after_edit, offer, "set_query", 0, 0, "claude")
+    after_edit_2 =
+      SnapshotDrawer.payload(
+        after_edit,
+        filter_offer,
+        "set_query",
+        0,
+        0,
+        "claude"
+      )
+
     edited_drawer_2 = McpSetupDrawerWorkflow.shown(after_edit_2)
     assert edited_drawer_2.query == "claude"
-    assert edited_drawer_2.filter_offer == offer
+    assert SnapshotDrawer.shown(after_edit_2).filter_offer == filter_offer
 
     claude_row = Enum.find(edited_drawer_2.rows, &(&1.name == "claude"))
 
     # Stale offer cannot trigger row connect or non-filter toolbar actions.
-    assert McpSetupDrawerWorkflow.click(after_edit_2, offer, "connect_harness", claude_row.id) ==
+    assert SnapshotDrawer.click(
+             after_edit_2,
+             offer,
+             "connect_harness",
+             claude_row.id
+           ) ==
              after_edit_2
 
-    assert McpSetupDrawerWorkflow.click(after_edit_2, offer, "close", 0) == after_edit_2
-    assert McpSetupDrawerWorkflow.click(after_edit_2, offer, "connect_all", 0) == after_edit_2
+    assert SnapshotDrawer.click(after_edit_2, offer, "close", 0) ==
+             after_edit_2
 
-    # finish_filter succeeds with filter_offer and clears it.
-    after_finish = McpSetupDrawerWorkflow.click(after_edit_2, offer, "finish_filter", 0)
+    assert SnapshotDrawer.click(
+             after_edit_2,
+             offer,
+             "connect_all",
+             0
+           ) == after_edit_2
+
+    after_finish = SnapshotDrawer.click(after_edit_2, filter_offer, "finish_filter", 0)
+
     finished = McpSetupDrawerWorkflow.shown(after_finish)
     refute finished.query_active?
-    assert finished.filter_offer == nil
+    fresh_offer = SnapshotDrawer.shown(after_finish).filter_offer
+    refute fresh_offer == filter_offer
     assert finished.query == "claude"
 
     # Once finished, the stale offer cannot clear_filter.
-    assert McpSetupDrawerWorkflow.click(after_finish, offer, "clear_filter", 0) == after_finish
-
-    # A new query edit establishes a fresh filter_offer that allows clear_filter.
-    fresh_offer = finished.offer
+    assert SnapshotDrawer.click(
+             after_finish,
+             filter_offer,
+             "clear_filter",
+             0
+           ) == after_finish
 
     after_edit_3 =
-      McpSetupDrawerWorkflow.payload(after_finish, fresh_offer, "set_query", 0, 0, "omp")
+      SnapshotDrawer.payload(
+        after_finish,
+        fresh_offer,
+        "set_query",
+        0,
+        0,
+        "omp"
+      )
 
-    after_clear = McpSetupDrawerWorkflow.click(after_edit_3, fresh_offer, "clear_filter", 0)
+    after_clear =
+      SnapshotDrawer.click(
+        after_edit_3,
+        fresh_offer,
+        "clear_filter",
+        0
+      )
+
     cleared = McpSetupDrawerWorkflow.shown(after_clear)
     assert cleared.query == ""
     refute cleared.query_active?
-    assert cleared.filter_offer == nil
+    same_offer = SnapshotDrawer.shown(after_clear).filter_offer
+    refute same_offer == fresh_offer
 
-    # No-op set_query still records source_offer so Escape/clear_filter succeeds.
-    same_offer = cleared.offer
-    after_noop = McpSetupDrawerWorkflow.payload(after_clear, same_offer, "set_query", 0, 0, "")
-    assert McpSetupDrawerWorkflow.shown(after_noop).filter_offer == same_offer
+    after_noop =
+      SnapshotDrawer.payload(
+        after_clear,
+        same_offer,
+        "set_query",
+        0,
+        0,
+        ""
+      )
+
+    assert SnapshotDrawer.shown(after_noop).filter_offer == same_offer
     assert McpSetupDrawerWorkflow.shown(after_noop).query_active?
 
-    after_noop_clear = McpSetupDrawerWorkflow.click(after_noop, same_offer, "clear_filter", 0)
-    refute McpSetupDrawerWorkflow.shown(after_noop_clear).query_active?
-    assert McpSetupDrawerWorkflow.shown(after_noop_clear).filter_offer == nil
+    after_noop_clear =
+      SnapshotDrawer.click(
+        after_noop,
+        same_offer,
+        "clear_filter",
+        0
+      )
 
-    # Verify wire decoding of surface_action and surface_action_payload on surface 3.
+    refute McpSetupDrawerWorkflow.shown(after_noop_clear).query_active?
+    refute SnapshotDrawer.shown(after_noop_clear).filter_offer == same_offer
+
+    # Verify wire decoding of surface_action and surface_action_payload on surface 8.
     gui_action = Opcodes.gui_action()
     surface_action = Opcodes.gui_action_surface_action()
     action_id = "connect_harness"
 
     wire =
-      <<gui_action, surface_action, 3::8, claude_row.id::64, byte_size(action_id)::8,
+      <<gui_action, surface_action, 8::8, claude_row.id::64, byte_size(action_id)::8,
         action_id::binary, claude_row.id::64>>
 
-    assert {:ok, {:gui_action, {:surface_action, 3, _, "connect_harness", row_id}}} =
+    assert {:ok, {:gui_action, {:surface_action, 8, _, "connect_harness", row_id}}} =
              Protocol.decode_event(wire)
 
     assert row_id == claude_row.id
@@ -321,6 +382,43 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerTest do
 
     send_keys_sync(ctx, "q")
     refute McpSetupDrawerWorkflow.focused?(editor_state(ctx))
+  end
+
+  test "Escape closes a populated MCP Setup drawer after native Return finishes its filter" do
+    ctx = start_editor("source")
+    open_with_report(ctx)
+
+    Minga.Test.Call.replace_state(ctx.editor, &McpSetupDrawerWorkflow.focus_query/1)
+
+    offer = SnapshotDrawer.shown(editor_state(ctx)).filter_offer
+    send_gui_action_sync(ctx, {:surface_action_payload, 8, offer, "set_query", 0, 0, "Claude"})
+
+    send(
+      ctx.editor,
+      {:minga_input, {:key_press, 13, 0, 1, nil, displayed_keys(editor_state(ctx))}}
+    )
+
+    filtered = editor_state(ctx)
+
+    assert %{
+             query: "Claude",
+             query_active?: false,
+             rows: [%{name: "claude", title: "Claude Code"}]
+           } =
+             McpSetupDrawerWorkflow.shown(filtered)
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0, 2, nil, displayed_keys(filtered)}})
+    assert SnapshotDrawer.shown(editor_state(ctx)) == nil
+  end
+
+  defp displayed_keys(state) do
+    shown = SnapshotDrawer.present(SnapshotDrawer.shown(state), true)
+
+    KeyBinding.project(
+      [shown],
+      SnapshotDrawer.key_policy(state),
+      Minga.Editing.binding_state(state)
+    )
   end
 
   test "apply_setup_report updates configured and failed rows in place without stealing focus" do

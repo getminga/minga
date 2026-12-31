@@ -91,7 +91,8 @@ extension MingaChromeSnapshot {
             subtitle: MingaText.string(raw.subtitle),
             footerCaption: MingaText.string(raw.footer_caption), hints: hints, controls: controls,
             banner: banner, empty: empty, firstRetainedID: raw.first_retained_id,
-            rowCount: raw.row_count
+            rowCount: raw.row_count,
+            filterOffer: raw.filter_offer == 0 ? nil : raw.filter_offer
         )
     }
 
@@ -194,6 +195,7 @@ public struct MingaStructuredList: Sendable, Equatable {
     public let empty: MingaEmptyList
     public let firstRetainedID: UInt64
     public let rowCount: Int
+    public let filterOffer: UInt64?
 }
 
 /// One interactive control on a structured list surface.

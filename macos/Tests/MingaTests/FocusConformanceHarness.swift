@@ -182,10 +182,12 @@ struct FocusLifecycleConformanceTests {
         let pattern = try NSRegularExpression(pattern: #"(?m)^    (?:(?:public|package|internal|static|final|nonisolated)\s+)*func (\w+)\("#)
         let text = policySource as NSString
         let methods = Set(pattern.matches(in: policySource, range: NSRange(location: 0, length: text.length)).map { text.substring(with: $0.range(at: 1)) })
-        // Queries, attachment lifetime, key routing, native panel cycling, and committed-frame input have separate contracts.
+        // Queries, attachment lifetime, key routing, and native panel cycling have separate contracts.
+        // The committed owner and its publish/reconcile phases come from a frame, not native lifecycle input.
+        // CommandDispatcherRoutingTests checks the owner is installed before ACK and callbacks.
         // `deferredReclaimSettled` only observes completion of work that a lifecycle entry point already scheduled.
         // Surface-local text fields (such as onboarding's custom font input) have no wire responder kind and are covered by OnboardingViewTests.
-        let excluded: Set<String> = ["nativeTextEditingIsActive", "presentationFocusReady", "requestAccessibilityFocus", "requestPresentationFocus", "routeAgentOverlayEvent", "attach", "detach", "focusOwnerDidChange", "routeHoverSelectionKey", "routeNativeSelectionKeyEvent", "shouldYieldShortcut", "shouldYieldSystemCommandShortcut", "deferredReclaimSettled", "registerLocalTextField", "nativeLocalTextFieldDidAttach", "unregisterLocalTextField", "registerModalKeyHandler", "unregisterModalKeyHandler", "handleModalKeyDown", "registerNativePanel", "unregisterNativePanel", "cycleNativePanelFocus", "returnFocusFromNativePanel"]
+        let excluded: Set<String> = ["nativeTextEditingIsActive", "presentationFocusReady", "requestAccessibilityFocus", "requestPresentationFocus", "routeAgentOverlayEvent", "attach", "detach", "focusOwnerDidChange", "publishFocusOwner", "reconcileFocusOwner", "routeHoverSelectionKey", "routeNativeSelectionKeyEvent", "shouldYieldShortcut", "shouldYieldSystemCommandShortcut", "deferredReclaimSettled", "registerLocalTextField", "nativeLocalTextFieldDidAttach", "unregisterLocalTextField", "registerModalKeyHandler", "unregisterModalKeyHandler", "handleModalKeyDown", "registerNativePanel", "unregisterNativePanel", "cycleNativePanelFocus", "returnFocusFromNativePanel"]
         // startupFocus replays the local pre-frame registration. There is no
         // committed focus owner or wire transcript until the editor starts.
         let mapped = Set(FocusConformanceHarness.eventMethods.values).union(["registerStartupText"])

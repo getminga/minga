@@ -85,13 +85,36 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.WindowFocus
 
   @spec current(State.t()) :: ActMenu.t() | nil
-  def current(%State{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state) do
-    if FocusOwner.exclusive_modal(state) in [:conflict, :new_project, :onboarding],
-      do: nil,
-      else: shell.act_menu
+  def current(%State{} = state) do
+    case installed_menu(state) do
+      nil ->
+        nil
+
+      menu ->
+        if FocusOwner.exclusive_modal(state) in [:conflict, :new_project, :onboarding],
+          do: nil,
+          else: menu
+    end
   end
 
-  def current(%State{}), do: nil
+  @doc "Returns the exact presented menu only while it owns keyboard input."
+  @spec bound_keyboard_menu(State.t(), pos_integer()) :: ActMenu.t() | nil
+  def bound_keyboard_menu(%State{} = state, offer) do
+    case installed_menu(state) do
+      nil ->
+        nil
+
+      menu ->
+        if ActMenu.owns_bound_key?(menu, offer) and FocusOwner.exclusive_modal(state) == :act_menu,
+          do: menu
+    end
+  end
+
+  @spec installed_menu(State.t()) :: ActMenu.t() | nil
+  defp installed_menu(%State{shell_runtime: %Runtime{state: %ShellState{act_menu: menu}}}),
+    do: menu
+
+  defp installed_menu(%State{}), do: nil
 
   @spec replace(State.t(), ActMenu.t() | nil) :: State.t()
   def replace(

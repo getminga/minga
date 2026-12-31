@@ -27,6 +27,7 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
     :diagnostics,
     :quickfix,
     :install_output,
+    :snapshot_drawer,
     :output
   ]
 
@@ -52,15 +53,32 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   defp resolve_surface(%EditorState{workspace: workspace} = state, surface) do
     cond do
       # The focused list drawers take keys ahead of other surfaces and do not take text.
-      surface in [:tasks, :diagnostics, :quickfix, :install_output, :output] -> :no_text
-      surface == :queue -> :no_text
-      workspace.keymap_scope == :subagent_peek -> :no_text
-      question_owns_space?(state) -> :overlay
-      side_panel_composer?(workspace) -> {:composer, workspace.agent_ui.panel.prompt_buffer}
-      generic_sidebar_focused?(state) -> :no_text
-      surface == :empty_state -> :no_text
-      agent_composer?(workspace) -> {:composer, workspace.agent_ui.panel.prompt_buffer}
-      true -> file_target(workspace)
+      surface in [:tasks, :diagnostics, :quickfix, :install_output, :snapshot_drawer, :output] ->
+        :no_text
+
+      surface == :queue ->
+        :no_text
+
+      workspace.keymap_scope == :subagent_peek ->
+        :no_text
+
+      question_owns_space?(state) ->
+        :overlay
+
+      side_panel_composer?(workspace) ->
+        {:composer, workspace.agent_ui.panel.prompt_buffer}
+
+      generic_sidebar_focused?(state) ->
+        :no_text
+
+      surface == :empty_state ->
+        :no_text
+
+      agent_composer?(workspace) ->
+        {:composer, workspace.agent_ui.panel.prompt_buffer}
+
+      true ->
+        file_target(workspace)
     end
   end
 

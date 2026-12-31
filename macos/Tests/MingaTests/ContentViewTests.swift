@@ -2881,7 +2881,7 @@ struct ContentViewTests {
         dispatcher.replaceConnection(with: 2)
         view.invalidateConnection()
         let secondConnection = SpyEncoder()
-        view.beginHandshake(with: secondConnection)
+        view.beginHandshake(with: secondConnection, keyHandoff: nil)
         #expect(!view.interactionSnapshot.inputEnabled)
         #expect(!view.encoder.send(.executeCommand(name: "quit")).wasAccepted)
 
@@ -2918,7 +2918,7 @@ struct ContentViewTests {
         dispatcher.replaceConnection(with: 2)
         view.invalidateConnection()
         let replacement = SpyEncoder()
-        view.beginHandshake(with: replacement)
+        view.beginHandshake(with: replacement, keyHandoff: nil)
         let ready = try #require(replacement.readyCalls.first)
         let committed = LiveResizeBookkeeping.Grid(cols: ready.cols, rows: ready.rows)
         let dragged = LiveResizeBookkeeping.Grid(cols: ready.cols + 12, rows: ready.rows + 4)

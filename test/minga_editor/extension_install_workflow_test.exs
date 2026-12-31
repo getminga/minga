@@ -254,7 +254,7 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
     list = StructuredListBuilder.build_extensions(drawer, true)
 
     assert list.title == "Extensions"
-    assert list.surface_id == :install_output
+    assert list.surface_id == :snapshot_drawer
     assert Bitwise.band(list.flags, 0x20) == 0
   end
 end

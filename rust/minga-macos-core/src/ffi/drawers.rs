@@ -37,6 +37,7 @@ pub struct MingaStructuredList {
     pub has_banner: u8,
     pub first_retained_id: u64,
     pub row_count: usize,
+    pub filter_offer: u64,
 }
 
 /// One header hint of a structured list surface. Empty `action_id` means passive display hint.
@@ -129,6 +130,7 @@ fn fill_structured_list(held: &minga_frontend_core::StructuredListChrome) -> Min
         has_banner: u8::from(d.banner.id != 0),
         first_retained_id: d.first_retained_id,
         row_count: held.rows.len(),
+        filter_offer: held.filter_offer.map_or(0, std::num::NonZeroU64::get),
     }
 }
 

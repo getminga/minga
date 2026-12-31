@@ -7,6 +7,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias Minga.Config.Options
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.RenderModel.UI.StructuredList
+  alias Minga.RenderModel.UI.StructuredList.{Control, Row}
   alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.ProcessTreeSignal
@@ -21,6 +23,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias MingaEditor.Extension.{PanelOffers, Sidebar}
   alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
   alias MingaEditor.RenderModel.UI.{SessionsSidebarBuilder, StructuredListBuilder}
   alias MingaEditor.RenderPipeline.{FrameIntent, TestHelpers}
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow, as: Sessions
@@ -361,6 +364,88 @@ defmodule MingaEditor.Frontend.ManagerTest do
       send_port_data(pid, nil, <<0x01, ?h::32, 0::8, 1::32>>)
 
       assert_receive {:minga_input, {:key_press, ?h, 0, 1}}
+    end
+
+    test "a key retains the acknowledged selection even if a selection-only frame settles next" do
+      {pid, port} = start_connected(unique_name())
+      :ok = Manager.subscribe(pid)
+      mark_ready(pid, pid, port)
+      assert_receive {:minga_input, {:ready, _, _, _, :new_connection}}
+
+      first = drawer_binding(31, 1)
+      selected = drawer_binding(31, 2)
+
+      assert :accepted =
+               Manager.send_render_commands(pid, frame_commands(41, 0, 6), nil, first)
+
+      # A status originating on a retired endpoint or a different frame is not evidence.
+      send_port_data(pid, make_ref(), <<0x0A, 6::32, 41::32>>)
+      send_port_data(pid, port, <<0x0A, 6::32, 40::32>>)
+      send_port_data(pid, port, <<0x01, 13::32, 0, 1::32>>)
+      assert_receive {:minga_input, {:key_press, 13, 0, 1, nil, :unknown}}
+
+      send_port_data(pid, port, <<0x0A, 6::32, 41::32>>)
+      assert_receive {:minga_input, {:frame_applied, 6, 41}}
+
+      assert :accepted =
+               Manager.send_render_commands(pid, frame_commands(42, 41, 6), nil, selected)
+
+      send_port_data(pid, port, <<0x01, 13::32, 0, 2::32>>)
+      send_port_data(pid, port, <<0x0A, 6::32, 42::32>>)
+      send_port_data(pid, port, <<0x01, 13::32, 0, 3::32>>)
+
+      assert_receive {:minga_input, {:frame_applied, 6, 42}}
+      assert_receive {:minga_input, {:key_press, 13, 0, 2, nil, ^first}}
+      assert_receive {:minga_input, {:key_press, 13, 0, 3, nil, ^selected}}
+      assert {:action, 31, "cancel", 1} = KeyBinding.intent(first, 13, 0)
+      assert {:action, 31, "disconnect", 2} = KeyBinding.intent(selected, 13, 0)
+
+      assert :accepted = Manager.send_render_commands(pid, frame_commands(43, 42, 6))
+      send_port_data(pid, port, <<0x0A, 6::32, 43::32>>)
+      send_port_data(pid, port, <<0x01, 13::32, 0, 4::32>>)
+      assert_receive {:minga_input, {:key_press, 13, 0, 4, nil, ^selected}}
+
+      assert :accepted =
+               Manager.send_render_commands(pid, frame_commands(44, 43, 6), nil, :unowned)
+
+      send_port_data(pid, port, <<0x0A, 6::32, 44::32>>)
+      send_port_data(pid, port, <<0x01, 32::32, 0, 5::32>>)
+      assert_receive {:minga_input, {:key_press, 32, 0, 5, nil, :unowned}}
+    end
+
+    test "a surviving Port can prove its displayed key target before Ready without returning render credit" do
+      {pid, port} = start_connected(unique_name(), frame_ack_timeout_ms: 60_000)
+      :ok = Manager.subscribe(pid)
+      mark_ready(pid, pid, port)
+      assert_receive {:minga_input, {:ready, _, _, _, :new_connection}}
+
+      binding = drawer_binding(55, 2)
+
+      assert :accepted =
+               Manager.send_render_commands(pid, frame_commands(51, 0, 1), nil, binding)
+
+      Manager.report_frame_timeout(pid, 1, 51)
+      _ = Call.state(pid)
+      assert %{pending_probe: :sent, pending_probe_epoch: epoch} = Call.state(pid)
+      refute Manager.ready?(pid)
+
+      send_port_data(pid, port, <<0x0A, 1::32, 51::32>>)
+      send_port_data(pid, port, <<0x01, 13::32, 0, 1::32>>)
+      assert_receive {:minga_input, {:key_press, 13, 0, 1, nil, ^binding}}
+      refute_received {:minga_input, {:frame_applied, 1, 51}}
+
+      assert %{in_flight: %{frame_seq: 51}, last_applied_frame_seq: 0} =
+               Manager.output_pressure(pid)
+
+      send_port_data(
+        pid,
+        port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), epoch)
+      )
+
+      assert_receive {:minga_input, {:ready, _, _, _, :in_place_reset}}
+      send_port_data(pid, port, <<0x01, 13::32, 0, 2::32>>)
+      assert_receive {:minga_input, {:key_press, 13, 0, 2, nil, ^binding}}
     end
 
     test "only an accepted frame binds the exact panel offered to the following GUI input" do
@@ -1931,7 +2016,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       send_port_data(pid, fake_port, <<0x01, ?j::32, 0::8, 1::32>>)
 
-      assert_receive {:minga_input, {:key_press, ?j, 0, 1}}
+      assert_receive {:minga_input, {:key_press, ?j, 0, 1, nil, :unknown}}
     end
 
     test "EOF on connected port clears ready state" do
@@ -2798,6 +2883,33 @@ defmodule MingaEditor.Frontend.ManagerTest do
       send(test_pid, {:fake_port, port})
       port
     end
+  end
+
+  defp drawer_binding(offer, selected) do
+    KeyBinding.project(
+      [
+        %StructuredList{
+          surface_id: :snapshot_drawer,
+          offer: offer,
+          focused?: true,
+          selected_id: selected,
+          rows: [
+            %Row{
+              id: 1,
+              title: "First",
+              actions: [%Control{kind: :row_action, label: "Cancel", action_id: "cancel"}]
+            },
+            %Row{
+              id: 2,
+              title: "Second",
+              actions: [%Control{kind: :row_action, label: "Disconnect", action_id: "disconnect"}]
+            }
+          ]
+        }
+      ],
+      {:first_action, %{}},
+      :normal
+    )
   end
 
   defp start_connected(name, extra_opts \\ []) do

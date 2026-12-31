@@ -1,24 +1,52 @@
 defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
-  @moduledoc """
-  Opens, refreshes, and handles keys and clicks for the Hosts bottom drawer (`:hosts`).
+  @moduledoc "Owns Remote Hosts state, bindings, and actions for the shared snapshot drawer."
 
-  Rendered over the existing generic `gui_structured_list` (`0xBB`) primitive using `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`, and driven via `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`).
-  """
+  @behaviour MingaEditor.Shell.Traditional.SnapshotDrawer
 
   alias Minga.Clipboard
   alias Minga.Distribution.ConnectionManager
+  alias Minga.RenderModel.UI.StructuredList
   alias MingaEditor.Commands.AgentSession
   alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.Effects.RemoteStatusCheck
   alias MingaEditor.Effects.RemoteUpgrade
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
-  alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.HostsDrawer
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
-  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
+
+  @impl true
+  @spec input_handler() :: module()
+  def input_handler, do: MingaEditor.Input.HostsDrawer
+
+  @impl true
+  @spec native_key_policy() :: MingaEditor.Input.SnapshotDrawer.KeyBinding.policy()
+  def native_key_policy do
+    {:first_action,
+     %{
+       27 => "clear_filter",
+       ?c => "connect_host",
+       ?p => "cancel_host",
+       ?r => "retry_host",
+       ?d => "disconnect_host",
+       ?m => "open_messages",
+       ?s => "start_agent",
+       ?u => "upgrade_host"
+     }}
+  end
+
+  @impl true
+  @spec project(HostsDrawer.t(), boolean()) :: StructuredList.t()
+  def project(drawer, focused?), do: StructuredListBuilder.build_hosts(drawer, focused?)
+
+  @impl true
+  @spec retire_presentation(HostsDrawer.t()) :: HostsDrawer.t()
+  def retire_presentation(drawer), do: HostsDrawer.retire_withdrawals(drawer)
 
   @doc "Opens Hosts without connecting. Inventory arrives asynchronously."
   @spec open(EditorState.t(), keyword()) :: EditorState.t()
@@ -31,37 +59,29 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
         opts
       )
 
-    state = update(state, &TraditionalState.open_hosts_drawer(&1, drawer))
+    state = update(state, &TraditionalState.open_snapshot_drawer(&1, __MODULE__, drawer))
     if Keyword.has_key?(opts, :nodes), do: state, else: refresh(state)
   end
 
   @doc "Closes the Hosts drawer and restores the drawer beneath it."
   @spec close(EditorState.t()) :: EditorState.t()
-  def close(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state) do
-    offer = OutputDrawerWorkflow.offer_on_uncover(shell, :hosts)
-    update(state, &TraditionalState.close_hosts_drawer(&1, offer))
-  end
-
-  def close(%EditorState{} = state), do: state
+  def close(%EditorState{} = state), do: SnapshotDrawer.close(state, __MODULE__)
 
   @doc "Whether the Hosts drawer is on screen and owns keyboard focus."
   @spec focused?(EditorState.t()) :: boolean()
-  def focused?(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell |> TraditionalState.drawers() |> Drawers.focused?(:hosts)
-
-  def focused?(%EditorState{}), do: false
+  def focused?(%EditorState{} = state) do
+    match?(%SnapshotDrawer{descriptor: __MODULE__}, SnapshotDrawer.shown(state)) and
+      FocusOwner.derive(state).surface == :snapshot_drawer
+  end
 
   @doc "Returns the visible Hosts drawer when it is on top of the drawer stack."
   @spec shown(EditorState.t()) :: HostsDrawer.t() | nil
-  def shown(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: TraditionalState.hosts_drawer(shell)
-
-  def shown(%EditorState{}), do: nil
+  def shown(%EditorState{} = state), do: SnapshotDrawer.shown(state, __MODULE__)
 
   @doc "Returns the Hosts drawer whether on screen or covered by another drawer."
   @spec kept(EditorState.t()) :: HostsDrawer.t() | nil
   def kept(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell.hosts_drawer
+    do: TraditionalState.snapshot_drawer(shell, __MODULE__)
 
   def kept(%EditorState{}), do: nil
 
@@ -72,8 +92,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
       nil ->
         state
 
-      %HostsDrawer{lookup: request} when is_integer(request) ->
-        state
+      %HostsDrawer{lookup: request} = drawer when is_integer(request) ->
+        replace(state, HostsDrawer.retire_withdrawals(drawer))
 
       drawer ->
         request_inventory(state, drawer)
@@ -83,13 +103,21 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   defp request_inventory(state, drawer) do
     case GenServer.whereis(state.remote.manager) do
       nil ->
-        fail(state, HostsDrawer.error_message(:unavailable))
+        fail_inventory(
+          state,
+          HostsDrawer.retire_withdrawals(drawer),
+          HostsDrawer.error_message(:unavailable)
+        )
 
       manager ->
         offer = GroupedDrawer.next_offer()
         state = MingaEditor.Remote.Operation.watch_manager(state, manager)
         ConnectionManager.lookup({:drawer, offer}, manager)
-        replace(state, HostsDrawer.retain(drawer, offer, nil))
+
+        replace(
+          state,
+          drawer |> HostsDrawer.retain(offer, nil) |> HostsDrawer.retire_withdrawals()
+        )
     end
   end
 
@@ -156,10 +184,15 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
         state
 
       drawer ->
-        retained = HostsDrawer.retain(drawer, GroupedDrawer.next_offer(), message)
-        state = replace(state, %{retained | probes: %{}})
-        report_inventory_failure(state, retained)
+        fail_inventory(state, drawer, message)
     end
+  end
+
+  @spec fail_inventory(EditorState.t(), HostsDrawer.t(), String.t()) :: EditorState.t()
+  defp fail_inventory(state, drawer, message) do
+    retained = HostsDrawer.retain(drawer, GroupedDrawer.next_offer(), message)
+    state = replace(state, %{retained | probes: %{}})
+    report_inventory_failure(state, retained)
   end
 
   # Empty drawers already show the recovery instructions in the empty-state body.
@@ -205,23 +238,24 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     do: change_shown(state, &HostsDrawer.cycle_filter(&1, GroupedDrawer.next_offer()))
 
   @doc "Sets the Hosts drawer text filter query."
-  @spec set_query(EditorState.t(), String.t(), pos_integer() | nil) :: EditorState.t()
-  def set_query(%EditorState{} = state, query, source_offer \\ nil),
-    do:
-      change_shown(
-        state,
-        &HostsDrawer.set_query(&1, GroupedDrawer.next_offer(), query, source_offer)
-      )
+  @impl true
+  @spec set_query(EditorState.t(), String.t(), :native | :keyboard) :: EditorState.t()
+  def set_query(%EditorState{} = state, query, origin \\ :keyboard),
+    do: change_shown(state, &HostsDrawer.set_query(&1, GroupedDrawer.next_offer(), query, origin))
 
   @doc "Activates keyboard focus on the query filter input."
   @spec focus_query(EditorState.t()) :: EditorState.t()
   def focus_query(%EditorState{} = state),
-    do: change_shown(state, &HostsDrawer.set_query_active(&1, GroupedDrawer.next_offer(), true))
+    do: change_shown(state, &activate_query/1)
+
+  @spec activate_query(HostsDrawer.t()) :: HostsDrawer.t()
+  defp activate_query(%HostsDrawer{all_rows: []} = drawer), do: drawer
+  defp activate_query(%HostsDrawer{} = drawer), do: GroupedDrawer.set_query_active(drawer, true)
 
   @doc "Finishes editing the query filter while keeping the current query text."
   @spec finish_filter(EditorState.t()) :: EditorState.t()
   def finish_filter(%EditorState{} = state),
-    do: change_shown(state, &HostsDrawer.set_query_active(&1, GroupedDrawer.next_offer(), false))
+    do: change_shown(state, &GroupedDrawer.set_query_active(&1, false))
 
   @doc "Clears the query filter and deactivates query editing."
   @spec clear_filter(EditorState.t()) :: EditorState.t()
@@ -232,26 +266,26 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @spec upgrade_host(EditorState.t(), non_neg_integer(), keyword()) :: EditorState.t()
   def upgrade_host(%EditorState{} = state, row_id \\ 0, opts \\ []) do
     case host_entry(state, row_id) do
-      %{group: :available} ->
-        state
+      %{actions: actions, name: name, destination: row} ->
+        cond do
+          GroupedDrawer.has_action?(actions, "copy_upgrade_cmd") ->
+            copy_upgrade_cmd(state, row_id)
 
-      %{upgrade_command: command} when is_binary(command) ->
-        copy_upgrade_cmd(state, row_id)
+          GroupedDrawer.has_action?(actions, "upgrade_host") ->
+            RemoteUpgrade.schedule(state, name, upgrade_options(opts, row))
 
-      %{status: :upgrading, name: name} ->
-        NoticeWorkflow.publish(state, "Upgrade already in progress for #{name}")
+          true ->
+            state
+        end
 
-      %{name: name, connected?: true, package_managed?: false, destination: row} ->
-        RemoteUpgrade.schedule(
-          state,
-          name,
-          if(row, do: Keyword.put(opts, :destination, row), else: opts)
-        )
-
-      _ ->
+      nil ->
         state
     end
   end
+
+  @spec upgrade_options(keyword(), ConnectionManager.destination() | nil) :: keyword()
+  defp upgrade_options(opts, nil), do: opts
+  defp upgrade_options(opts, row), do: Keyword.put(opts, :destination, row)
 
   @doc "Copies the terminal upgrade command for the selected host to the clipboard."
   @spec copy_upgrade_cmd(EditorState.t(), non_neg_integer()) :: EditorState.t()
@@ -318,38 +352,36 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
     end
   end
 
-  @doc "Applies a frontend `surface_action` addressed to the Hosts drawer."
-  @spec click(EditorState.t(), non_neg_integer(), String.t(), non_neg_integer()) ::
-          EditorState.t()
-  def click(%EditorState{} = state, offer, action_id, row_id) do
+  @impl true
+  @spec click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
+  def click(%EditorState{} = state, "visit", row_id) do
     case shown(state) do
-      %HostsDrawer{} = drawer -> dispatch_if_allowed(state, drawer, offer, action_id, row_id)
+      %HostsDrawer{} = drawer -> select_row(state, drawer, row_id)
       nil -> state
     end
   end
 
-  @doc "Applies a frontend `surface_action_payload` addressed to the Hosts drawer."
-  @spec payload(
-          EditorState.t(),
-          non_neg_integer(),
-          String.t(),
-          non_neg_integer(),
-          non_neg_integer(),
-          String.t()
-        ) :: EditorState.t()
-  def payload(%EditorState{} = state, offer, "set_query", 0, 0, query) do
+  def click(%EditorState{} = state, "focus_query", 0) do
     case shown(state) do
-      %HostsDrawer{} = drawer ->
-        if GroupedDrawer.filter_offer_matches?(drawer, offer),
-          do: set_query(state, query, offer),
-          else: state
-
-      nil ->
-        state
+      %HostsDrawer{} = drawer -> focus(state, activate_query(drawer))
+      nil -> state
     end
   end
 
-  def payload(%EditorState{} = state, _offer, _action_id, _row_id, _aux_id, _payload), do: state
+  def click(%EditorState{} = state, action_id, row_id),
+    do: dispatch_click(state, action_id, row_id)
+
+  @impl true
+  @spec click_held_row(EditorState.t(), pos_integer(), String.t(), pos_integer()) ::
+          {:handled, EditorState.t()} | :unhandled
+  def click_held_row(state, offer, "withdraw:" <> receipt, row_id) do
+    if destination = HostsDrawer.withdrawal(shown(state), offer, row_id, receipt),
+      do: ConnectionManager.withdraw_destination(destination, state.remote.manager)
+
+    {:handled, state}
+  end
+
+  def click_held_row(_state, _offer, _action, _row), do: :unhandled
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
@@ -362,58 +394,13 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   defp activate_entry(state, _), do: state
 
-  @spec dispatch_if_allowed(
-          EditorState.t(),
-          HostsDrawer.t(),
-          non_neg_integer(),
-          String.t(),
-          non_neg_integer()
-        ) :: EditorState.t()
-  defp dispatch_if_allowed(state, drawer, offer, action_id, 0)
-       when action_id in ["finish_filter", "clear_filter"] do
-    if GroupedDrawer.filter_offer_matches?(drawer, offer),
-      do: dispatch_click(state, action_id, 0),
-      else: state
-  end
-
-  defp dispatch_if_allowed(state, drawer, offer, "withdraw:" <> receipt, row_id)
-       when row_id > 0 and offer > 0 do
-    if destination = HostsDrawer.withdrawal(drawer, offer, row_id, receipt),
-      do: ConnectionManager.disconnect(destination, state.remote.manager)
-
-    state
-  end
-
-  defp dispatch_if_allowed(state, %HostsDrawer{offer: offer} = drawer, offer, "visit", row_id)
-       when row_id > 0 do
+  @spec select_row(EditorState.t(), HostsDrawer.t(), pos_integer()) :: EditorState.t()
+  defp select_row(state, drawer, row_id) do
     case HostsDrawer.select_id(drawer, row_id) do
-      nil ->
-        state
-
-      selected ->
-        focus(state, HostsDrawer.set_query_active(selected, GroupedDrawer.next_offer(), false))
+      nil -> state
+      selected -> focus(state, GroupedDrawer.set_query_active(selected, false))
     end
   end
-
-  defp dispatch_if_allowed(
-         state,
-         %HostsDrawer{
-           offer: offer,
-           all_rows: [_ | _],
-           filter: :all,
-           query: "",
-           query_active?: false
-         } = drawer,
-         offer,
-         "focus_query",
-         0
-       ),
-       do: focus(state, HostsDrawer.set_query_active(drawer, GroupedDrawer.next_offer(), true))
-
-  defp dispatch_if_allowed(state, %HostsDrawer{offer: offer}, offer, action_id, row_id),
-    do: dispatch_click(state, action_id, row_id)
-
-  defp dispatch_if_allowed(state, _drawer, _offer, _action_id, _row_id), do: state
 
   @spec dispatch_click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
   defp dispatch_click(state, "close", 0), do: close(state)
@@ -425,6 +412,8 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   defp dispatch_click(state, "filter_connected", 0), do: set_filter(state, :connected)
   defp dispatch_click(state, "finish_filter", 0), do: finish_filter(state)
   defp dispatch_click(state, "clear_filter", 0), do: clear_filter(state)
+  defp dispatch_click(state, "select_next", 0), do: move(state, :next)
+  defp dispatch_click(state, "select_prev", 0), do: move(state, :previous)
   defp dispatch_click(state, "refresh_hosts", 0), do: refresh(state)
 
   defp dispatch_click(state, id, row_id)
@@ -454,7 +443,9 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   @spec focus(EditorState.t(), HostsDrawer.t()) :: EditorState.t()
   defp focus(state, drawer) do
     update(state, fn shell ->
-      shell |> TraditionalState.focus_drawer() |> TraditionalState.update_hosts_drawer(drawer)
+      shell
+      |> TraditionalState.focus_drawer()
+      |> TraditionalState.update_snapshot_drawer(__MODULE__, drawer)
     end)
   end
 
@@ -480,7 +471,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   end
 
   defp connection_action(state, row, id) when id in ["cancel_host", "disconnect_host"] do
-    ConnectionManager.disconnect(row.destination, state.remote.manager)
+    ConnectionManager.withdraw_destination(row.destination, state.remote.manager)
     state
   end
 
@@ -541,7 +532,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
 
   @spec replace(EditorState.t(), HostsDrawer.t()) :: EditorState.t()
   defp replace(state, drawer),
-    do: update(state, &TraditionalState.update_hosts_drawer(&1, drawer))
+    do: update(state, &TraditionalState.update_snapshot_drawer(&1, __MODULE__, drawer))
 
   @spec update(EditorState.t(), (TraditionalState.t() -> TraditionalState.t())) ::
           EditorState.t()

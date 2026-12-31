@@ -8,7 +8,6 @@ defmodule MingaEditor.Input.ToolsDrawer do
   @behaviour MingaEditor.Input.Handler
 
   alias Minga.Editing
-  alias MingaEditor.FocusOwner
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.ToolsDrawer
   alias MingaEditor.Shell.Traditional.ToolsDrawerWorkflow, as: Drawer
@@ -19,34 +18,30 @@ defmodule MingaEditor.Input.ToolsDrawer do
   @impl true
   @spec handle_key(State.t(), non_neg_integer(), non_neg_integer()) :: Input.Handler.result()
   def handle_key(state, cp, mods) do
-    if Drawer.focused?(state) and FocusOwner.derive(state).surface == :install_output and
-         not Input.key_sequence_pending?(state) do
-      case Drawer.shown(state) do
-        %ToolsDrawer{query_active?: true} ->
-          dispatch_query(state, cp, mods)
+    case Drawer.shown(state) do
+      %ToolsDrawer{query_active?: true} ->
+        dispatch_query(state, cp, mods)
 
-        _drawer ->
-          mode = Editing.binding_state(state)
-          dispatch(state, cp, mods, mode)
-      end
-    else
-      {:passthrough, state}
+      %ToolsDrawer{} ->
+        dispatch(state, cp, mods, Editing.binding_state(state))
+
+      nil ->
+        {:passthrough, state}
     end
   end
 
   @impl true
   @spec handle_paste(State.t(), String.t()) :: Input.Handler.result()
   def handle_paste(state, text) do
-    if Drawer.focused?(state) and FocusOwner.derive(state).surface == :install_output do
-      case Drawer.shown(state) do
-        %ToolsDrawer{query_active?: true, query: query} ->
-          {:handled, Drawer.set_query(state, query <> text)}
+    case Drawer.shown(state) do
+      %ToolsDrawer{query_active?: true, query: query} ->
+        {:handled, Drawer.set_query(state, query <> text)}
 
-        _drawer ->
-          {:handled, state}
-      end
-    else
-      {:passthrough, state}
+      %ToolsDrawer{} ->
+        {:handled, state}
+
+      nil ->
+        {:passthrough, state}
     end
   end
 

@@ -30,21 +30,25 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
   A frame batch sent while the frontend cannot receive it, before its `ready` handshake or after the transport disconnected, returns `{:refused, :not_ready}`: it is discarded, never retained, and will never be acknowledged. `:unwritable` is reserved for output the transport could not take now, which is retained or coalesced under output pressure, and for non-frame commands without a port.
   """
-  @spec admit_commands(State.t(), [binary()], MingaEditor.Extension.PanelOffers.frame_binding()) ::
-          output_result()
-  def admit_commands(state, commands, panel_binding \\ nil)
+  @spec admit_commands(
+          State.t(),
+          [binary()],
+          MingaEditor.Extension.PanelOffers.frame_binding(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.frame_binding()
+        ) :: output_result()
+  def admit_commands(state, commands, panel_binding \\ nil, drawer_binding \\ :unchanged)
 
-  def admit_commands(%{port: nil} = state, commands, _panel_binding) do
+  def admit_commands(%{port: nil} = state, commands, _panel_binding, _drawer_binding) do
     case PendingFrame.from_commands(commands) do
       {:ok, _frame} -> {{:refused, :not_ready}, state}
       {:error, _reason} -> {:unwritable, state}
     end
   end
 
-  def admit_commands(state, commands, panel_binding) do
+  def admit_commands(state, commands, panel_binding, drawer_binding) do
     log_frame_transaction_violation(commands)
 
-    case PendingFrame.from_commands(commands, panel_binding) do
+    case PendingFrame.from_commands(commands, panel_binding, drawer_binding) do
       {:ok, _frame} when not state.ready -> {{:refused, :not_ready}, state}
       {:ok, frame} -> admit_frame(state, frame)
       {:error, _reason} -> admit_control(state, commands)
@@ -111,6 +115,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
         broadcast(state.subscribers, {:minga_input, event})
 
         state
+        |> promote_drawer_input(previous.in_flight)
         |> clear_in_flight_timer()
         |> apply_valid_status(output_pressure)
         |> drain_output()
@@ -123,6 +128,49 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
         state
     end
+  end
+
+  @doc "Observes the written frame on a surviving Port without settling render credit."
+  @spec observe_probe_drawer_ack(State.t(), non_neg_integer(), non_neg_integer()) :: State.t()
+  def observe_probe_drawer_ack(
+        %State{
+          pending_probe: :sent,
+          ready_origin: :in_place_reset,
+          output_pressure: %{
+            in_flight: %{generation: generation, frame_seq: frame_seq} = frame,
+            last_applied_generation: last_generation,
+            last_applied_frame_seq: last_seq
+          }
+        } = state,
+        generation,
+        frame_seq
+      )
+      when generation >= last_generation and frame_seq > last_seq,
+      do: promote_drawer_input(state, frame)
+
+  def observe_probe_drawer_ack(state, _generation, _frame_seq), do: state
+
+  @spec promote_drawer_input(State.t(), OutputPressure.in_flight()) :: State.t()
+  defp promote_drawer_input(%State{input_drawer: :legacy} = state, _frame), do: state
+
+  defp promote_drawer_input(%State{input_frame: {generation, seq}} = state, %{
+         generation: generation,
+         frame_seq: seq
+       }),
+       do: state
+
+  defp promote_drawer_input(%State{input_drawer: :unknown} = state, %{base_frame_seq: base})
+       when base != 0,
+       do: state
+
+  defp promote_drawer_input(state, %{drawer_binding: :unchanged}), do: state
+
+  defp promote_drawer_input(state, frame) do
+    %{
+      state
+      | input_drawer: frame.drawer_binding,
+        input_frame: {frame.generation, frame.frame_seq}
+    }
   end
 
   @doc "Broadcasts a correlated frame rejection or rejects it as stale."
@@ -311,6 +359,8 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
         pending_probe: :none,
         pending_probe_epoch: nil,
         output_pressure: OutputPressure.new(),
+        input_drawer: :legacy,
+        input_frame: nil,
         asset_channel: MingaEditor.Frontend.AssetChannel.reset(state.asset_channel)
     }
   end

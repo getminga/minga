@@ -2799,7 +2799,10 @@ extension CoreCommittedStateTests {
         }
     }
 
-    private static func expectStructuredList(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+    private static func expectStructuredList(
+        _ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String,
+        retainingRowsFrom base: OverlayGolden? = nil
+    ) {
         let surfaceID = UInt8(number(expected["SurfaceID"]))
         let instanceID = number(expected["InstanceID"])
         guard let list = snapshot.structuredList(for: surfaceID, instanceID: instanceID) else { Issue.record("\(label): list missing"); return }
@@ -2820,7 +2823,15 @@ extension CoreCommittedStateTests {
             expectText(hint.actionID, item["ActionID"], "\(label) hint action")
             expectText(hint.accessibilityLabel, item["AccessibilityLabel"], "\(label) hint a11y")
         }
-        let wantControls = Self.list(expected["Controls"])
+        var wantControls = Self.list(expected["Controls"])
+        if surfaceID == Wire.StructuredListSurface.snapshotDrawer.rawValue,
+           let index = wantControls.firstIndex(where: { $0["ActionID"] as? String == "filter_offer" }) {
+            // The validated wire record becomes a typed offer, not a displayed control.
+            let record = wantControls.remove(at: index)
+            #expect(list.filterOffer.map(String.init) == record["Value"] as? String, "\(label) exact filter offer")
+        } else {
+            #expect(list.filterOffer == nil, "\(label) no filter offer")
+        }
         #expect(list.controls.count == wantControls.count, "\(label) control count")
         for (control, item) in zip(list.controls, wantControls) {
             #expect([UInt64(control.kind), UInt64(control.tone), UInt64(control.flags)]
@@ -2842,7 +2853,7 @@ extension CoreCommittedStateTests {
             Issue.record("\(label): banner missing")
         }
         expectEmptyList(list.empty, object(expected["Empty"]), "\(label) empty")
-        let rows = Self.list(expected["Rows"])
+        let rows = Self.list((base?.expected ?? expected)["Rows"])
         let held = snapshot.structuredListRows(for: surfaceID, instanceID: instanceID)
         #expect(list.rowCount == rows.count && held.count == rows.count, "\(label) row count")
         for (row, want) in zip(held, rows) {
@@ -2854,12 +2865,44 @@ extension CoreCommittedStateTests {
         }
     }
 
-    @Test("Suite 3h: structured list drawers come from the snapshot byte for byte as the BEAM encoded them")
+    @Test("Suite 3h: structured list drawers preserve the BEAM golden values through the committed projection")
     func drawerGoldenParity() throws {
         let goldens = try Self.loadDrawerGoldens()
         #expect(Set(goldens.map(\.message)) == Self.drawerMessages, "every list drawer has golden fixtures")
+        let snapshotSurface = Wire.StructuredListSurface.snapshotDrawer.rawValue
+        let grouped = try #require(goldens.first { $0.name == "gui_structured_list.snapshot_drawer_grouped" })
+        let drawerOwner = Self.guiFocusOwnerCmd(responder: 0, surface: 21, windowID: 1, generation: 0)
+        let documentOwner = Self.guiFocusOwnerCmd(responder: 0, surface: 0, windowID: 1, generation: 0)
+        let wrongGeneration = Self.guiFocusOwnerCmd(responder: 0, surface: 21, windowID: 1, generation: 1)
+        for (label, owners) in [("missing owner", []), ("document owner", [documentOwner]), ("wrong generation", [wrongGeneration])] {
+            var rejected = MingaCoreSession()
+            let status = rejected.feedData(Self.packet4(Self.overlayKeyframe(owners + [grouped.payload])))
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): focused snapshot refused")
+            #expect(rejected.chromeSnapshot().structuredList(for: snapshotSurface, instanceID: 0) == nil, "\(label): nothing published")
+        }
+
         for golden in goldens {
             var rust = MingaCoreSession()
+            let isSnapshotDrawer = Self.number(golden.expected["SurfaceID"]) == UInt64(snapshotSurface)
+            if isSnapshotDrawer, Self.number(golden.expected["ReplaceRows"]) == 0 {
+                // A keep needs the matching resident rows. This fixture blurs that
+                // drawer, so its delta must release the drawer's focus owner too.
+                var unseeded = MingaCoreSession()
+                let refused = unseeded.feedData(Self.packet4(Self.overlayKeyframe([documentOwner, golden.payload])))
+                #expect(refused.framesCommitted == 0 && refused.framesRejected == 1, "\(golden.name): unseeded keep refused")
+
+                let seed = rust.feedData(Self.packet4(Self.overlayKeyframe([drawerOwner, grouped.payload])))
+                try #require(seed.ok && seed.framesCommitted == 1, "\(golden.name): matching focused seed commits")
+                let before = rust.chromeSnapshot()
+                let delta = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+                    + documentOwner + golden.payload + Self.commitFrameCmd(frameSeq: 2, inputSeq: 0)
+                let status = rust.feedData(Self.packet4(delta))
+                try #require(status.ok && status.framesCommitted == 1, "\(golden.name): blurred delta commits")
+                let after = rust.chromeSnapshot()
+                #expect(after.hasSameStructuredListRows(for: snapshotSurface, as: before), "\(golden.name): retains resident rows")
+                Self.expectStructuredList(after, golden.expected, golden.name, retainingRowsFrom: grouped)
+                continue
+            }
             if golden.message == "gui_structured_list", Self.number(golden.expected["ReplaceRows"]) == 2 {
                 // Append without a matching resident (surface_id, instance_id, offer) must be rejected.
                 let unseeded = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
@@ -2878,7 +2921,10 @@ extension CoreCommittedStateTests {
                 Self.expectStructuredList(rust.chromeSnapshot(), golden.expected, golden.name)
                 continue
             }
-            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            // The keyframe already includes window 1. The focused surface-8
+            // payload needs its matching owner in that same committed frame.
+            let owners = isSnapshotDrawer && Self.number(golden.expected["Focused"]) != 0 ? [drawerOwner] : []
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe(owners + [golden.payload])))
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             Self.expectStructuredList(rust.chromeSnapshot(), golden.expected, golden.name)
         }

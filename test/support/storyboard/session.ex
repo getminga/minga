@@ -3459,7 +3459,7 @@ defmodule Minga.Test.Storyboard.Session do
   defp refresh_lookup({:hosts, _, _}, state, {:key, ?R, 0}) do
     with %{lookup: request, query_active?: false} when is_integer(request) <-
            HostsDrawerWorkflow.shown(state),
-         %{surface: :install_output} <- MingaEditor.FocusOwner.derive(state) do
+         %{surface: :snapshot_drawer} <- MingaEditor.FocusOwner.derive(state) do
       if HostsDrawerWorkflow.focused?(state) and
            not MingaEditor.Input.key_sequence_pending?(state),
          do: request

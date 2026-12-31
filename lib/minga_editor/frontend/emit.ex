@@ -202,6 +202,11 @@ defmodule MingaEditor.Frontend.Emit do
               MingaEditor.Extension.PanelOffers.with_sessions_binding(
                 ctx.intent.frame.extension_panel_binding,
                 render_model.ui.structured_lists
+              ),
+              MingaEditor.Input.SnapshotDrawer.KeyBinding.project(
+                render_model.ui.structured_lists,
+                ctx.intent.frame.snapshot_key_policy,
+                ctx.intent.frame.snapshot_key_mode
               )
             )
 

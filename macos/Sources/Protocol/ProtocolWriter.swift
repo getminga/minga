@@ -238,6 +238,13 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                     if actionID == "resize", !(10...60).contains(rowID) {
                         return .invalidPayload("Output resize surface action needs row id in 10..60")
                     }
+                case .snapshotDrawer:
+                    if ["filter_offer", "set_query"].contains(actionID) {
+                        return .invalidPayload("Snapshot metadata and text edits are not simple actions")
+                    }
+                    if ["close", "finish_filter", "clear_filter"].contains(actionID), rowID != 0 {
+                        return .invalidPayload("Snapshot drawer controls must carry row id 0")
+                    }
                 case .installOutput:
                     if ["close", "retry"].contains(actionID), rowID != 0 {
                         return .invalidPayload("Install output control surface actions must carry row id 0")
@@ -275,6 +282,17 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
         case .surfaceActionPayload(let surface, let offer, let actionID, let rowID, let auxID, let payload):
             guard offer != 0, !actionID.isEmpty, actionID.utf8.count <= Int(UInt8.max), payload.utf8.count <= Int(UInt16.max) else {
                 return .invalidPayload("Payload surface actions need a displayed offer, a 1..255 byte action id, and a <= 65535 byte payload")
+            }
+            if case .structuredList(.installOutput) = surface {
+                return .invalidPayload("Install output has no payload controls")
+            }
+            if case .structuredList(.snapshotDrawer) = surface {
+                if ["filter_offer", "finish_filter", "clear_filter"].contains(actionID) {
+                    return .invalidPayload("Snapshot metadata and edit exits are not payload actions")
+                }
+                if actionID == "set_query", rowID != 0 || auxID != 0 {
+                    return .invalidPayload("Snapshot set_query must carry row id 0 and aux id 0")
+                }
             }
             if case .structuredList(.output) = surface {
                 if actionID == "set_query", rowID != 0 || auxID != 0 {

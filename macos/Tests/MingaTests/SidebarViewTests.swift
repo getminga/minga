@@ -254,6 +254,95 @@ struct SidebarContainerViewTests {
         ])
     }
 
+    @Test("Blurred no-results keeps the Clear button visible but disabled")
+    @MainActor func snapshotEmptyClearRequiresFilterOffer() throws {
+        let state = StructuredListState(surface: .snapshotDrawer)
+        let spy = SpyEncoder()
+        let view = StructuredListView(state: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320)
+        .environment(\.themeColors, ThemeColors())
+        func show(focused: Bool, filterOffer: UInt64?) throws -> Bool {
+            state.update(.init(
+                surface: .snapshotDrawer, offer: 31, focused: focused, flags: [],
+                selectedID: 0, currentID: 0, title: "Hosts", hints: [],
+                empty: .init(title: "No matching hosts", actions: [
+                    .init(id: "clear_filter", key: "", label: "Clear query filter")
+                ])
+            ), rows: .empty, filterOffer: filterOffer)
+            let clear = try #require(view.inspect().findAll(ViewType.Button.self).first {
+                (try? $0.accessibilityLabel().string()) == "Clear query filter"
+            })
+            if filterOffer != nil { try clear.tap() }
+            return clear.isDisabled()
+        }
+
+        #expect(try show(focused: false, filterOffer: nil))
+        #expect(try !show(focused: true, filterOffer: 43))
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.snapshotDrawer), offer: 43, actionID: "clear_filter", rowID: 0)
+        ])
+    }
+
+    @Test("A held snapshot row control echoes its original offer, row and opaque action")
+    @MainActor func heldSnapshotRowControl() throws {
+        let state = StructuredListState(surface: .snapshotDrawer)
+        let spy = SpyEncoder()
+        let view = StructuredListView(state: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320)
+        .environment(\.themeColors, ThemeColors())
+        let oldAction = "opaque-before-reorder"
+        let newAction = "opaque-after-reorder"
+
+        func publish(offer: UInt64, row: UInt64, action: String) {
+            state.update(Wire.StructuredList(
+                surface: .snapshotDrawer,
+                instanceID: 0,
+                placement: Wire.StructuredListPlacement.drawer.rawValue,
+                offer: offer,
+                focused: true,
+                flags: [],
+                status: .ready,
+                selectedID: row,
+                currentID: 0,
+                title: "Remote Hosts",
+                hints: [],
+                controls: [],
+                empty: nil,
+                rows: [Wire.StructuredListRow(
+                    id: row,
+                    flags: [.actionable],
+                    title: "studio",
+                    actions: [Wire.StructuredListControl(
+                        kind: .rowAction,
+                        key: "d",
+                        label: "Disconnect",
+                        actionID: action,
+                        accessibilityLabel: "Disconnect studio"
+                    )]
+                )]
+            ))
+        }
+
+        publish(offer: 31, row: 2, action: oldAction)
+        let old = try #require(view.inspect().findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Disconnect studio"
+        })
+
+        publish(offer: 32, row: 4, action: newAction)
+        try old.tap()
+        let current = try #require(view.inspect().findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Disconnect studio"
+        })
+        try current.tap()
+
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.snapshotDrawer), offer: 31, actionID: oldAction, rowID: 2),
+            .surfaceAction(surface: .structuredList(.snapshotDrawer), offer: 32, actionID: newAction, rowID: 4)
+        ])
+    }
+
     @Test("StructuredListView secondary-click emits surfaceAction act_menu on non-section sidebar rows and drawer rows without blocking primary clicks")
     @MainActor func structuredListSecondaryClickEmitsActMenu() throws {
         let sidebarState = StructuredListState(surface: .extensionSidebar)

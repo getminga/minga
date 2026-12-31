@@ -45,7 +45,7 @@ use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_menu_bar::GuiMenuBar;
-use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
+use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_request::GuiRequest;
@@ -1270,6 +1270,9 @@ impl Chrome {
                             StructuredListSurface::InstallOutput => {
                                 chrome.open.insert(SurfaceKind::InstallOutputDrawer, open);
                             }
+                            StructuredListSurface::SnapshotDrawer => {
+                                chrome.open.insert(SurfaceKind::SnapshotDrawer, open);
+                            }
                             StructuredListSurface::EditTimeline => {
                                 chrome.open.insert(SurfaceKind::EditTimeline, open);
                             }
@@ -1339,6 +1342,7 @@ impl Chrome {
             }
         }
         check_extension_panel_offers(&chrome)?;
+        chrome.check_snapshot_drawer_stage()?;
         chrome.theme = next.theme().clone();
         // Chrome for a window the model no longer holds goes with it.
         chrome
@@ -1349,6 +1353,46 @@ impl Chrome {
             effects.push(Effect::NeedsYouCount(next_needs_you));
         }
         Ok(Staged { chrome, effects })
+    }
+
+    // Install Output and a registered snapshot share one drawer slot. Check
+    // the finished stage, since deltas can retain either drawer or either half
+    // of the 0xAA owner and surface-8 focus publication from their base.
+    fn check_snapshot_drawer_stage(&self) -> Result<(), FrameRejectionReason> {
+        let snapshot = self
+            .structured_list(StructuredListSurface::SnapshotDrawer)
+            .filter(|list| list.visible());
+        let installer = self
+            .structured_list(StructuredListSurface::InstallOutput)
+            .is_some_and(|list| list.visible());
+        let owner = self
+            .focus()
+            .is_some_and(|focus| focus.surface == SNAPSHOT_DRAWER_FOCUS);
+        if (snapshot.is_some() && installer)
+            || owner != snapshot.is_some_and(|list| list.drawer.focused != 0)
+            || (owner
+                && (self.act_menu.is_some()
+                    || self.picker.is_some()
+                    || self
+                        .minibuffer
+                        .as_deref()
+                        .is_some_and(|panel| panel.mode != MinibufferMode::DescribeKey)
+                    || self
+                        .search_state
+                        .as_deref()
+                        .is_some_and(|search| search.active != 0)
+                    || self
+                        .new_project_modal
+                        .as_deref()
+                        .is_some_and(|modal| modal.visible != 0)
+                    || self
+                        .onboarding
+                        .as_deref()
+                        .is_some_and(|modal| modal.visible != 0)))
+        {
+            return Err(FrameRejectionReason::DecodeFailure);
+        }
+        Ok(())
     }
 }
 
@@ -1412,8 +1456,8 @@ fn precheck_frame_limits(
 
 /// The largest `gui_focus_owner` responder: `3`, the inline edit field.
 const MAX_FOCUS_RESPONDER: u8 = 3;
-/// The largest `gui_focus_owner` surface the protocol names (`20`, Show output for an extension install).
-const MAX_FOCUS_SURFACE: u8 = 20;
+/// The snapshot drawer's `gui_focus_owner` surface. This is not its list ID.
+const SNAPSHOT_DRAWER_FOCUS: u8 = 21;
 /// The first surface (`16`, the act menu) that only the editor view responder may own.
 const FIRST_EDITOR_VIEW_SURFACE: u8 = 16;
 /// The largest `gui_search_state` status: `3`, failed.
@@ -1421,9 +1465,10 @@ const MAX_SEARCH_STATUS: u8 = 3;
 
 /// Refuses a focus owner the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAA): an unknown responder or surface, or a surface from the act menu on owned by anything but the editor view.
 fn check_focus_owner(owner: &GuiFocusOwner) -> Result<(), FrameRejectionReason> {
-    let known = owner.responder <= MAX_FOCUS_RESPONDER && owner.surface <= MAX_FOCUS_SURFACE;
+    let known = owner.responder <= MAX_FOCUS_RESPONDER && owner.surface <= SNAPSHOT_DRAWER_FOCUS;
     let editor_view_only = owner.surface >= FIRST_EDITOR_VIEW_SURFACE && owner.responder != 0;
-    if known && !editor_view_only {
+    let snapshot_generation = owner.surface == SNAPSHOT_DRAWER_FOCUS && owner.generation != 0;
+    if known && !editor_view_only && !snapshot_generation {
         Ok(())
     } else {
         Err(FrameRejectionReason::DecodeFailure)

@@ -250,6 +250,57 @@ struct ProtocolConnectionTests {
         received.continuation.finish()
     }
 
+    @Test("a packet reaching a nested raw key turn still occupies the only reader slot", .timeLimit(.minutes(1)))
+    @MainActor func nestedDeliveryWaitsForRawKey() async throws {
+        let input = Pipe()
+        let output = Pipe()
+        var turns: [String] = []
+        let received = AsyncStream.makeStream(of: Int.self)
+        let connection = try ProtocolConnection(
+            connectionID: 1,
+            readHandle: input.fileHandleForReading,
+            writeHandle: output.fileHandleForWriting,
+            isCurrent: { $0 == 1 },
+            consume: { packet, _ in
+                turns.append("frame \(packet.packetBytes)")
+                received.continuation.yield(packet.packetBytes)
+            },
+            onTransportFailure: { _ in },
+            onInputRejection: { _ in },
+            onReaderDisconnect: { _, _, _ in }
+        )
+        defer {
+            connection.stop()
+            input.fileHandleForWriting.closeFile()
+            output.fileHandleForReading.closeFile()
+            received.continuation.finish()
+        }
+
+        connection.handoff.beginKeyCapture()
+        connection.handoff.beginKeyCapture()
+        connection.start()
+        try input.fileHandleForWriting.write(contentsOf:
+            framed(Data([OP_SET_LINK_CURSOR, 1])) + framed(Data([OP_SET_WINDOW_BG, 1, 2, 3]))
+        )
+        connection.waitForBlockedReaderAdmissionForTesting()
+        await withCheckedContinuation { continuation in
+            MainRunLoopAction { continuation.resume() }.enqueue()
+        }
+        #expect(turns.isEmpty)
+        connection.handoff.endKeyCapture()
+        await withCheckedContinuation { continuation in
+            MainRunLoopAction { continuation.resume() }.enqueue()
+        }
+        #expect(turns.isEmpty)
+
+        turns.append("key")
+        connection.handoff.endKeyCapture()
+        var frames = received.stream.makeAsyncIterator()
+        #expect(await frames.next() == 2)
+        #expect(await frames.next() == 4)
+        #expect(turns == ["key", "frame 2", "frame 4"])
+    }
+
     @Test("one connected-mode socket carries frames both ways through EAGAIN, and stop sends the core EOF", .timeLimit(.minutes(1)))
     @MainActor func connectedModeSocketCarriesBothDirections() async throws {
         let socket = try ProtocolSocketPair.make()

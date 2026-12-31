@@ -2,20 +2,27 @@
 //!
 //! Each structured list surface sends its rows once per `(surface_id, instance_id, offer)`, may append and prune with `replace_rows = 2`, and sends metadata-only updates with `replace_rows = 0`. Offer 0 hides only that `(surface_id, instance_id)`.
 
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 use imbl::Vector;
-use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::enums::{
+    FrameRejectionReason, StructuredListControlKind, StructuredListPlacement,
+    StructuredListSurface, StructuredListTone,
+};
 use minga_wire::generated::messages::{GuiStructuredList, StructuredListRow};
 
 const REFUSED: FrameRejectionReason = FrameRejectionReason::DecodeFailure;
 const FLAG_CONTIGUOUS_IDS: u8 = 0x20;
+const CONTROL_DISABLED: u8 = 0x02;
+const FILTER_OFFER: &[u8] = b"filter_offer";
 
 /// One committed structured list surface: the last command that landed, its rows held apart in an `imbl::Vector` so appends and metadata updates share unchanged rows.
 #[derive(Clone, Debug)]
 pub struct StructuredListChrome {
-    /// The command as sent, less its rows, which are in `rows`. Offer 0 is the hidden surface.
+    /// The command as sent, less its rows and validated inert metadata. Offer 0 hides the surface.
     pub drawer: GuiStructuredList,
+    /// Authority for the focused snapshot filter, independent of the row offer.
+    pub filter_offer: Option<NonZeroU64>,
     /// The rows of the offer: in strictly ascending non-zero id order.
     pub rows: Vector<Arc<StructuredListRow>>,
     /// Renewed only when a command replaces the rows or starts a new offer (never on keep or append).
@@ -28,6 +35,7 @@ impl Default for StructuredListChrome {
     fn default() -> Self {
         Self {
             drawer: GuiStructuredList::default(),
+            filter_offer: None,
             rows: Vector::new(),
             row_generation: Arc::new(()),
             rows_identity: Arc::new(()),
@@ -37,7 +45,9 @@ impl Default for StructuredListChrome {
 
 impl PartialEq for StructuredListChrome {
     fn eq(&self, other: &Self) -> bool {
-        self.drawer == other.drawer && self.rows == other.rows
+        self.filter_offer == other.filter_offer
+            && self.drawer == other.drawer
+            && self.rows == other.rows
     }
 }
 
@@ -91,6 +101,17 @@ impl StructuredListChrome {
 
 /// Refuses a structured list whose `replace_rows` is outside `0..=2`, whose row ids are zero or fail to strictly ascend, or whose rows violate `contiguous_ids` / `first_retained_id`.
 pub(super) fn check_structured_list(list: &GuiStructuredList) -> Result<(), FrameRejectionReason> {
+    if list.surface_id == StructuredListSurface::SnapshotDrawer
+        && (list.instance_id != 0
+            || list.placement != StructuredListPlacement::Drawer
+            || list.replace_rows > 1
+            || (list.offer == 0 && list.focused != 0)
+            || (list.replace_rows == 0 && (list.offer == 0 || !list.rows.is_empty()))
+            || list.flags & FLAG_CONTIGUOUS_IDS != 0
+            || list.first_retained_id != 0)
+    {
+        return Err(REFUSED);
+    }
     if list.offer == 0 {
         return Ok(());
     }
@@ -105,6 +126,9 @@ pub(super) fn check_structured_list(list: &GuiStructuredList) -> Result<(), Fram
         previous = row.id;
     }
     let contiguous = list.flags & FLAG_CONTIGUOUS_IDS != 0;
+    if list.surface_id == StructuredListSurface::InstallOutput && !contiguous {
+        return Err(REFUSED);
+    }
     if contiguous {
         if list.first_retained_id == 0 {
             return Err(REFUSED);
@@ -135,11 +159,74 @@ pub(super) fn check_structured_list(list: &GuiStructuredList) -> Result<(), Fram
     Ok(())
 }
 
+fn snapshot_filter_offer(
+    list: &GuiStructuredList,
+) -> Result<Option<NonZeroU64>, FrameRejectionReason> {
+    if list.surface_id != StructuredListSurface::SnapshotDrawer {
+        return Ok(None);
+    }
+    let mut records = list
+        .controls
+        .iter()
+        .filter(|control| control.action_id == FILTER_OFFER);
+    let record = records.next();
+    if records.next().is_some()
+        || list.hints.iter().any(|hint| hint.action_id == FILTER_OFFER)
+        || list.banner.action_id == FILTER_OFFER
+        || list
+            .empty
+            .actions
+            .iter()
+            .any(|action| action.id == FILTER_OFFER)
+        || list.rows.iter().any(|row| {
+            row.actions
+                .iter()
+                .any(|control| control.action_id == FILTER_OFFER)
+        })
+    {
+        return Err(REFUSED);
+    }
+
+    let requires_offer = list.offer != 0
+        && list.focused != 0
+        && list
+            .controls
+            .iter()
+            .filter(|control| {
+                control.kind == StructuredListControlKind::Filter
+                    && control.action_id == b"set_query"
+                    && control.flags & CONTROL_DISABLED == 0
+            })
+            .count()
+            == 1;
+    match (requires_offer, record) {
+        (false, None) => Ok(None),
+        (true, Some(record))
+            if record.kind == StructuredListControlKind::Filter
+                && record.flags == CONTROL_DISABLED
+                && record.tone == StructuredListTone::None
+                && record.key.is_empty()
+                && record.label.is_empty()
+                && record.accessibility_label.is_empty() =>
+        {
+            let bytes = &record.value;
+            if !matches!(bytes.first(), Some(b'1'..=b'9')) || !bytes.iter().all(u8::is_ascii_digit)
+            {
+                return Err(REFUSED);
+            }
+            let value = std::str::from_utf8(bytes).map_err(|_| REFUSED)?;
+            value.parse().map(Some).map_err(|_| REFUSED)
+        }
+        _ => Err(REFUSED),
+    }
+}
+
 /// The structured list `list` leaves on top of `current` for the same `(surface_id, instance_id)`.
 pub(super) fn stage_structured_list(
     current: Option<&Arc<StructuredListChrome>>,
     list: &GuiStructuredList,
 ) -> Result<Arc<StructuredListChrome>, FrameRejectionReason> {
+    let filter_offer = snapshot_filter_offer(list)?;
     let (rows, row_generation, rows_identity) = if list.offer == 0 {
         (Vector::new(), Arc::new(()), Arc::new(()))
     } else {
@@ -155,6 +242,8 @@ pub(super) fn stage_structured_list(
                         Arc::clone(&held.row_generation),
                         Arc::clone(&held.rows_identity),
                     )
+                } else if list.surface_id == StructuredListSurface::SnapshotDrawer {
+                    return Err(REFUSED);
                 } else {
                     (Vector::new(), Arc::new(()), Arc::new(()))
                 }
@@ -184,8 +273,15 @@ pub(super) fn stage_structured_list(
             _ => return Err(REFUSED),
         }
     };
+    let mut drawer = clone_without_rows(list);
+    if filter_offer.is_some() {
+        drawer
+            .controls
+            .retain(|control| control.action_id != FILTER_OFFER);
+    }
     Ok(Arc::new(StructuredListChrome {
-        drawer: clone_without_rows(list),
+        drawer,
+        filter_offer,
         rows,
         row_generation,
         rows_identity,

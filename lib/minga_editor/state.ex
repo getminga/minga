@@ -1518,6 +1518,7 @@ defmodule MingaEditor.State do
   @doc "Advances the semantic render revision and installs it through the Render owner."
   @spec submit_render_intent(t()) :: {t(), pos_integer()}
   def submit_render_intent(%__MODULE__{} = state) do
+    state = MingaEditor.Shell.Traditional.SnapshotDrawer.synchronize_filter(state)
     {correlation, revision} = RenderCorrelation.submit(state.render.render_correlation)
     render = RenderState.accept_correlation(state.render, correlation)
     {%{state | render: render}, revision}
@@ -1564,6 +1565,11 @@ defmodule MingaEditor.State do
         text_inset != state.frontend.text_inset or capabilities != state.frontend.capabilities
 
     state = reset_frontend_render_state(%{state | frontend: frontend})
+
+    state =
+      if origin == :new_connection,
+        do: MingaEditor.Shell.Traditional.SnapshotDrawer.retire_connection(state),
+        else: state
 
     if invalidate_layout?,
       do: %{state | render: RenderState.invalidate_layout(state.render)},

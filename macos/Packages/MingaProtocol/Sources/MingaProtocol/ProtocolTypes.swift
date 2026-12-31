@@ -487,6 +487,7 @@ public enum Wire {
         case observatory = 4
         case editTimeline = 5
         case extensionSidebar = 7
+        case snapshotDrawer = 8
     }
 
     /// Disjoint surface ID carried on `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`): `0..127` structured lists, `128..191` popover cards, `192..194` singleton semantic surfaces.

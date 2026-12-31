@@ -65,11 +65,12 @@ pub enum SurfaceKind {
     /// Show output for one extension's install (`gui_structured_list`). It came after the
     /// bit positions were fixed, so it takes the next free one and stacks last.
     InstallOutputDrawer = 26,
+    SnapshotDrawer = 27,
 }
 
 impl SurfaceKind {
     /// Every surface in stacking order.
-    pub const ALL: [SurfaceKind; 27] = [
+    pub const ALL: [SurfaceKind; 28] = [
         Self::Editor,
         Self::Modeline,
         Self::EmptyState,
@@ -97,6 +98,7 @@ impl SurfaceKind {
         Self::WhichKey,
         Self::Minibuffer,
         Self::InstallOutputDrawer,
+        Self::SnapshotDrawer,
     ];
 
     /// Single-bit flag representing this surface in a `u32` open-surfaces bitmask.
@@ -136,6 +138,9 @@ impl SurfaceKind {
                     minga_wire::generated::enums::StructuredListSurface::Output => K::OutputDrawer,
                     minga_wire::generated::enums::StructuredListSurface::InstallOutput => {
                         K::InstallOutputDrawer
+                    }
+                    minga_wire::generated::enums::StructuredListSurface::SnapshotDrawer => {
+                        K::SnapshotDrawer
                     }
                     minga_wire::generated::enums::StructuredListSurface::EditTimeline => {
                         K::EditTimeline
@@ -236,6 +241,7 @@ impl SurfaceKind {
             K::WhichKey => "Which-key",
             K::Minibuffer => "The command line",
             K::InstallOutputDrawer => "The install output drawer",
+            K::SnapshotDrawer => "The list drawer",
         }
     }
 }

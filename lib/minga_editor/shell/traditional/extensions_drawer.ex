@@ -137,6 +137,18 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
   def selected_entry(%__MODULE__{rows: rows, selected: selected}),
     do: GroupedDrawer.selected_entry(rows, selected)
 
+  @doc "Returns the logical extension targets of the two selection-dependent toolbar controls."
+  @spec toolbar_targets(t()) :: {atom() | nil, atom() | nil}
+  def toolbar_targets(%__MODULE__{} = drawer) do
+    case selected_entry(drawer) do
+      %{name: name, install_stage: stage, group: group} ->
+        {if(stage != nil, do: name), if(group == :failed, do: name)}
+
+      nil ->
+        {nil, nil}
+    end
+  end
+
   @doc "Returns the visible row entry for `row_id`, or nil."
   @spec entry_by_id(t(), pos_integer()) :: row_entry() | nil
   def entry_by_id(%__MODULE__{rows: rows}, row_id) when is_integer(row_id),

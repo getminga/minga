@@ -201,16 +201,23 @@ defmodule MingaEditor.Frontend.Manager do
   @spec send_render_commands(
           GenServer.server() | nil,
           [binary()],
-          MingaEditor.Extension.PanelOffers.frame_binding()
+          MingaEditor.Extension.PanelOffers.frame_binding(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.frame_binding()
         ) :: frame_admission()
-  def send_render_commands(server, commands, panel_binding \\ nil)
+  def send_render_commands(server, commands, panel_binding \\ nil, drawer_binding \\ :unchanged)
 
-  def send_render_commands(nil, commands, _panel_binding) when is_list(commands),
+  def send_render_commands(nil, commands, _panel_binding, _drawer_binding) when is_list(commands),
     do: {:refused, :not_ready}
 
-  def send_render_commands(server, commands, panel_binding) when is_list(commands) do
+  def send_render_commands(server, commands, panel_binding, drawer_binding)
+      when is_list(commands) do
     sent_at = System.monotonic_time(:microsecond)
-    GenServer.call(server, {:send_render_commands, commands, sent_at, panel_binding}, :infinity)
+
+    GenServer.call(
+      server,
+      {:send_render_commands, commands, sent_at, panel_binding, drawer_binding},
+      :infinity
+    )
   end
 
   @doc "Returns bounded output-pressure diagnostics."
@@ -376,11 +383,17 @@ defmodule MingaEditor.Frontend.Manager do
     {:reply, admission, state}
   end
 
-  def handle_call({:send_render_commands, commands, sent_at, panel_binding}, _from, state) do
+  def handle_call(
+        {:send_render_commands, commands, sent_at, panel_binding, drawer_binding},
+        _from,
+        state
+      ) do
     Telemetry.hop_latency(:send_commands, sent_at)
     if state.command_observer, do: state.command_observer.(commands)
 
-    {admission, state} = OutputHandler.admit_commands(state, commands, panel_binding)
+    {admission, state} =
+      OutputHandler.admit_commands(state, commands, panel_binding, drawer_binding)
+
     {:reply, admission, state}
   end
 
@@ -873,7 +886,9 @@ defmodule MingaEditor.Frontend.Manager do
         ready: false,
         conn_epoch: epoch,
         pending_probe: :sent,
-        pending_probe_epoch: epoch
+        pending_probe_epoch: epoch,
+        input_drawer: :unknown,
+        input_frame: nil
     }
 
     {_admission, updated_state} =
@@ -899,7 +914,8 @@ defmodule MingaEditor.Frontend.Manager do
           [:binary, :exit_status, {:packet, 4}, :use_stdio, {:env, env} | args]
         )
 
-      %{state | port: port}
+      input_drawer = if backend in [:gui, :gtk], do: :unowned, else: :legacy
+      %{state | port: port, input_drawer: input_drawer, input_frame: nil}
     else
       state
     end
@@ -997,8 +1013,8 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.frame_applied(state, event, generation, frame_seq)}
   end
 
-  defp handle_decoded_event({:frame_applied, _generation, _frame_seq}, state) do
-    {:noreply, state}
+  defp handle_decoded_event({:frame_applied, generation, frame_seq}, state) do
+    {:noreply, OutputHandler.observe_probe_drawer_ack(state, generation, frame_seq)}
   end
 
   defp handle_decoded_event(
@@ -1042,6 +1058,21 @@ defmodule MingaEditor.Frontend.Manager do
   defp handle_decoded_event({:log_message, level, text}, state) do
     subsystem = if state.capabilities.frontend_type == :native_gui, do: :gui, else: :port
     log_renderer_message(level, subsystem, text)
+    {:noreply, state}
+  end
+
+  defp handle_decoded_event({:key_press, cp, mods, seq}, %{input_drawer: displayed} = state)
+       when displayed != :legacy do
+    broadcast(state.subscribers, {:minga_input, {:key_press, cp, mods, seq, nil, displayed}})
+    {:noreply, state}
+  end
+
+  defp handle_decoded_event(
+         {:key_press, cp, mods, seq, offer},
+         %{input_drawer: displayed} = state
+       )
+       when displayed != :legacy do
+    broadcast(state.subscribers, {:minga_input, {:key_press, cp, mods, seq, offer, displayed}})
     {:noreply, state}
   end
 

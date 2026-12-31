@@ -1811,7 +1811,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`). Shows filter pills (`All`, `Installing`, `Updates`, `Installed`), a query filter field, a `Check updates` toolbar button, and tools grouped into Installing, Update Available, Failed, Installed, and Available sections with inline row actions (`Install`, `Update`, `Uninstall`, `Retry`, `Output`)."
+notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :snapshot_drawer`). Shows filter pills (`All`, `Installing`, `Updates`, `Installed`), a query filter field, a `Check updates` toolbar button, and tools grouped into Installing, Update Available, Failed, Installed, and Available sections with inline row actions (`Install`, `Update`, `Uninstall`, `Retry`, `Output`)."
 
 [[scenario]]
 id = "code.test_output"
@@ -4093,7 +4093,7 @@ exits = [
   { key = "q", click = "q close in the drawer toolbar", to = "edit.plain" },
   { key = "esc", click = "q close in the drawer toolbar", to = "edit.plain" },
 ]
-notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`). Shows filter pills (`All`, `Installing`, `Failed`), toolbar controls (`o output`, `r retry`, `e config`, `q close`), and every configured extension with its name, source subtitle, and version. The installing rows are settings.extensions.installing on the same board."
+notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :snapshot_drawer`). Shows filter pills (`All`, `Installing`, `Failed`), toolbar controls (`o output`, `r retry`, `e config`, `q close`), and every configured extension with its name, source subtitle, and version. The installing rows are settings.extensions.installing on the same board."
 
 [[scenario]]
 id = "settings.extensions.installing"
@@ -4114,7 +4114,7 @@ exits = [
   { key = "q", click = "q close in the drawer toolbar", to = "edit.modeline.extensions_installing" },
   { key = "esc", click = "q close in the drawer toolbar", to = "edit.modeline.extensions_installing" },
 ]
-notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`). Rows are grouped as Installing, Failed, and Installed, preserving config order within each group and keeping selection pinned by extension name across live install updates. The header shows filter pills (`All`, `Installing`, `Failed`), toolbar controls (`o`, `r`, `e`, `q`), and a subtitle counting installing and failed extensions when non-zero (for example `◌ 2 installing · ◆ 1 failed`)."
+notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :snapshot_drawer`). Rows are grouped as Installing, Failed, and Installed, preserving config order within each group and keeping selection pinned by extension name across live install updates. The header shows filter pills (`All`, `Installing`, `Failed`), toolbar controls (`o`, `r`, `e`, `q`), and a subtitle counting installing and failed extensions when non-zero (for example `◌ 2 installing · ◆ 1 failed`)."
 
 [[scenario]]
 id = "settings.extensions.install_output"

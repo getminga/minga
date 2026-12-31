@@ -40,7 +40,6 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawer do
 
   @type t :: %__MODULE__{
           offer: pos_integer(),
-          filter_offer: pos_integer() | nil,
           filter: filter(),
           query: String.t(),
           query_active?: boolean(),
@@ -57,7 +56,6 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawer do
 
   @enforce_keys [:offer]
   defstruct offer: 1,
-            filter_offer: nil,
             filter: :all,
             query: "",
             query_active?: false,
@@ -76,7 +74,6 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawer do
   def new(offer, opts \\ []) when is_integer(offer) and offer > 0 do
     %__MODULE__{
       offer: offer,
-      filter_offer: nil,
       filter: Keyword.get(opts, :filter, :all),
       query: "",
       query_active?: false,
@@ -192,7 +189,14 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawer do
       when filter in [:all, :detected, :connected] and is_integer(offer) and offer > 0 do
     rows = apply_filters(drawer.all_rows, filter, drawer.query)
     selected = GroupedDrawer.keep_selection(rows, drawer.selected)
-    %{drawer | offer: offer, filter_offer: nil, filter: filter, rows: rows, selected: selected}
+
+    %{
+      drawer
+      | offer: offer,
+        filter: filter,
+        rows: rows,
+        selected: selected
+    }
   end
 
   @doc "Cycles the active filter forward: `:all -> :detected -> :connected -> :all`."
@@ -206,15 +210,10 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawer do
   def cycle_filter(%__MODULE__{filter: :connected} = drawer, offer),
     do: set_filter(drawer, offer, :all)
 
-  @doc "Sets the filter query string, bumping `offer` while preserving the source offer for rapid filter exits."
-  @spec set_query(t(), pos_integer(), String.t(), pos_integer() | nil) :: t()
-  def set_query(drawer, offer, query, source_offer \\ nil),
-    do: GroupedDrawer.set_query(drawer, offer, query, source_offer, &apply_filters/3)
-
-  @doc "Activates or deactivates keyboard focus on the query filter input."
-  @spec set_query_active(t(), pos_integer(), boolean()) :: t()
-  def set_query_active(drawer, offer, active),
-    do: GroupedDrawer.set_query_active(drawer, offer, active)
+  @doc "Sets the filter query and updates the matching rows."
+  @spec set_query(t(), pos_integer(), String.t(), :native | :keyboard) :: t()
+  def set_query(drawer, offer, query, origin \\ :keyboard),
+    do: GroupedDrawer.set_query(drawer, offer, query, origin, &apply_filters/3)
 
   @doc "Clears the query string and deactivates query focus."
   @spec clear_query(t(), pos_integer()) :: t()

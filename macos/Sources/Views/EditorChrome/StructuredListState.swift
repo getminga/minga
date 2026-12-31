@@ -126,6 +126,7 @@ public final class StructuredListState {
 
     public let surface: Wire.StructuredListSurface
     public private(set) var list: Wire.StructuredList
+    public private(set) var filterOffer: UInt64?
     public private(set) var rows: Rows
     public var focusedKeyboardTarget: StructuredListKeyboardTarget?
     public private(set) var filterFocusRequestCount: Int = 0
@@ -148,7 +149,8 @@ public final class StructuredListState {
     }
 
     /// Shows the committed list, keeping `rows` untouched when `nextRows` is `nil` (metadata-only frame).
-    public func update(_ next: Wire.StructuredList, rows nextRows: Rows?) {
+    public func update(_ next: Wire.StructuredList, rows nextRows: Rows?, filterOffer: UInt64? = nil) {
+        if self.filterOffer != filterOffer { self.filterOffer = filterOffer }
         if next != list { list = next }
         if let nextRows { rows = nextRows }
     }
@@ -166,6 +168,7 @@ public final class StructuredListState {
     /// Clears resident rows when the frontend loses its committed base.
     public func hide() {
         viewport.reset()
+        filterOffer = nil
         list = .hidden(surface: surface)
         rows = .empty
         focusedKeyboardTarget = nil
