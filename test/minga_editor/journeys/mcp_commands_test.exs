@@ -9,6 +9,8 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
 
   import ExUnit.CaptureLog
 
+  alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Options
   alias Minga.Test.Call
   alias MingaAgent.Session
@@ -16,6 +18,8 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.MCP.Commands
+  alias MingaEditor.MCP.Identity
+  alias MingaEditor.MCP.Tools
 
   @moduletag :tmp_dir
   @capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
@@ -117,6 +121,325 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
 
     assert {:ok, _reply} = run(ctx, "picker_close")
     refute picker_open?(ctx)
+  end
+
+  test "discover_operations and invoke_operation refuse unrelated pickers and report real operation failures and async completion honestly",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "notes.md")
+    File.write!(path, "# Overview\n\n## Decisions\n")
+    options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
+    reg_name = :"journey_ops_reg_#{System.unique_integer([:positive])}"
+    start_supervised!({CommandRegistry, name: reg_name})
+
+    ctx =
+      start_editor("# Overview\n\n## Decisions\n",
+        file_path: path,
+        project_root: dir,
+        shell: :traditional,
+        capabilities: @capabilities,
+        options_server: options,
+        command_registry: reg_name
+      )
+
+    Call.replace_state(ctx.editor, fn state ->
+      MingaEditor.State.accept_mcp_server(state, self(), make_ref(), :read_only)
+    end)
+
+    identity =
+      Identity.new(
+        core_instance_id: "journey-inst-#{System.unique_integer([:positive])}",
+        mode: :read_only,
+        workspace_root: dir,
+        platform: :macos,
+        euid: 501,
+        socket_path: Path.join(dir, "journey.sock")
+      )
+
+    tool_ctx = %{identity: identity, editor: ctx.editor}
+
+    # 1. Unrelated picker (SPC ff) stays refused by picker_accept and out of verified operations
+    Options.set(options, :mcp_commands, true)
+    send_keys_sync(ctx, "<SPC>ff")
+    assert picker_open?(ctx)
+
+    assert {:ok, %{"operations" => []}} =
+             Tools.execute(
+               "discover_operations",
+               %{"query" => "picker_accept"},
+               tool_ctx
+             )
+
+    assert {:error, :picker_not_allowed} = run(ctx, "picker_accept", %{"index" => 0})
+    assert picker_open?(ctx)
+
+    assert {:ok, _} = run(ctx, "picker_close")
+    refute picker_open?(ctx)
+    Options.set(options, :mcp_commands, false)
+
+    # 2. Real extension failures: error return, raised exception, and failed extension callback tuple
+    failing_cmds = [
+      %Command{
+        name: :fail_error,
+        description: "Return domain error",
+        requires_buffer: true,
+        agent_help: true,
+        execute: fn _state -> {:error, :corrupt_index} end
+      },
+      %Command{
+        name: :fail_raise,
+        description: "Raise runtime error",
+        requires_buffer: true,
+        agent_help: true,
+        execute: fn _state -> raise "boom secret_internal_detail" end
+      },
+      %Command{
+        name: :fail_callback,
+        description: "Failed extension callback",
+        requires_buffer: true,
+        agent_help: true,
+        execute: fn _state ->
+          {:extension_callback, {:extension, :notebook}, NotebookMod, :open, {:error, :crashed}}
+        end
+      }
+    ]
+
+    for cmd <- failing_cmds do
+      assert :ok =
+               CommandRegistry.register_command(reg_name, {:extension, :notebook}, cmd, :user)
+
+      op_id = "extension:notebook:#{cmd.name}"
+      assert {:ok, _} = MingaEditor.authorize_mcp_operation(ctx.editor, op_id)
+
+      assert {:ok, %{"operations" => [op]}} =
+               Tools.execute(
+                 "discover_operations",
+                 %{"query" => Atom.to_string(cmd.name)},
+                 tool_ctx
+               )
+
+      assert op["availability"]["status"] == "available"
+
+      assert {:ok, res} =
+               Tools.execute(
+                 "invoke_operation",
+                 %{"operation" => op_id, "offer" => op["offer"]},
+                 tool_ctx
+               )
+
+      assert res["status"] == "failed"
+      assert res["applied"] == false
+      refute res["reason"] =~ "secret_internal_detail"
+    end
+
+    # 3. Real CommandFindingsWorkflow (Open Notebook via Minga.API.findings/3):
+    #    awaits true completion instead of reporting queue admission as completion
+    notebook_findings_cmd = %Command{
+      name: :open_notebook_findings,
+      description: "Open Notebook headings",
+      requires_buffer: true,
+      agent_help: true,
+      execute: fn state ->
+        {:config_input_command, state,
+         fn input ->
+           {:ok, text} = Minga.API.content(input)
+
+           rows =
+             text
+             |> String.split("\n")
+             |> Enum.with_index()
+             |> Enum.flat_map(fn {line, idx} ->
+               if String.starts_with?(line, "#"),
+                 do: [%{line: idx, column: 0, message: String.trim(line)}],
+                 else: []
+             end)
+
+           Minga.API.findings(input, "Open Notebook", rows)
+         end}
+      end
+    }
+
+    assert :ok =
+             CommandRegistry.register_command(
+               reg_name,
+               :config,
+               notebook_findings_cmd,
+               {:project, dir}
+             )
+
+    assert {:ok, _} =
+             MingaEditor.authorize_mcp_operation(ctx.editor, "config:open_notebook_findings")
+
+    assert {:ok, %{"operations" => [nb_op]}} =
+             Tools.execute(
+               "discover_operations",
+               %{"query" => "open_notebook_findings"},
+               tool_ctx
+             )
+
+    assert nb_op["availability"]["status"] == "available"
+
+    assert {:ok, nb_res} =
+             Tools.execute(
+               "invoke_operation",
+               %{
+                 "operation" => "config:open_notebook_findings",
+                 "offer" => nb_op["offer"],
+                 "timeout_ms" => 5_000
+               },
+               tool_ctx
+             )
+
+    assert nb_res["status"] == "applied"
+    assert nb_res["applied"] == true
+    assert nb_res["state"]["findings_published"] == true
+    assert nb_res["state"]["finding_count"] == 2
+    assert is_integer(nb_res["affected"]["quickfix_id"])
+
+    # 4. Async callback that blocks beyond timeout_ms reports honest timeout (queued: true, applied: false)
+    gate = self()
+
+    slow_findings_cmd = %Command{
+      name: :slow_notebook_findings,
+      description: "Slow Notebook scan",
+      requires_buffer: true,
+      agent_help: true,
+      execute: fn state ->
+        {:config_input_command, state,
+         fn input ->
+           send(gate, {:slow_started, self()})
+
+           receive do
+             :release -> Minga.API.findings(input, "Slow Notebook", [])
+           end
+         end}
+      end
+    }
+
+    assert :ok =
+             CommandRegistry.register_command(
+               reg_name,
+               :config,
+               slow_findings_cmd,
+               {:project, dir}
+             )
+
+    assert {:ok, _} =
+             MingaEditor.authorize_mcp_operation(ctx.editor, "config:slow_notebook_findings")
+
+    assert {:ok, %{"operations" => [slow_op]}} =
+             Tools.execute(
+               "discover_operations",
+               %{"query" => "slow_notebook_findings"},
+               tool_ctx
+             )
+
+    assert {:ok, timeout_res} =
+             Tools.execute(
+               "invoke_operation",
+               %{
+                 "operation" => "config:slow_notebook_findings",
+                 "offer" => slow_op["offer"],
+                 "timeout_ms" => 60
+               },
+               tool_ctx
+             )
+
+    assert timeout_res["status"] == "timeout"
+    assert timeout_res["applied"] == false
+    assert timeout_res["queued"] == true
+    assert timeout_res["reason_code"] == "operation_timeout"
+
+    assert_receive {:slow_started, worker_pid}
+    send(worker_pid, :release)
+
+    # 5. Async findings callback that raises reports status: "failed" (without leaking exception internals)
+    failing_findings_cmd = %Command{
+      name: :crash_notebook_findings,
+      description: "Crash Notebook scan",
+      requires_buffer: true,
+      agent_help: true,
+      execute: fn state ->
+        {:config_input_command, state, fn _input -> raise "private_notebook_token_leak" end}
+      end
+    }
+
+    assert :ok =
+             CommandRegistry.register_command(
+               reg_name,
+               :config,
+               failing_findings_cmd,
+               {:project, dir}
+             )
+
+    assert {:ok, _} =
+             MingaEditor.authorize_mcp_operation(ctx.editor, "config:crash_notebook_findings")
+
+    assert {:ok, %{"operations" => [crash_op]}} =
+             Tools.execute(
+               "discover_operations",
+               %{"query" => "crash_notebook_findings"},
+               tool_ctx
+             )
+
+    assert {:ok, crash_res} =
+             Tools.execute(
+               "invoke_operation",
+               %{
+                 "operation" => "config:crash_notebook_findings",
+                 "offer" => crash_op["offer"],
+                 "timeout_ms" => 5_000
+               },
+               tool_ctx
+             )
+
+    assert crash_res["status"] == "failed"
+    assert crash_res["applied"] == false
+    refute crash_res["reason"] =~ "private_notebook_token_leak"
+
+    # 6. Native surface open/close updates live discovery (picker_close transitions with the picker)
+    Options.set(options, :mcp_commands, true)
+
+    assert {:ok, %{"operations" => [close_before]}} =
+             Tools.execute(
+               "discover_operations",
+               %{"query" => "picker_close"},
+               tool_ctx
+             )
+
+    assert close_before["availability"]["status"] == "unavailable_here"
+
+    send_keys_sync(ctx, "<SPC>ff")
+    assert picker_open?(ctx)
+
+    assert {:ok, disc_with_picker} =
+             Tools.execute(
+               "discover_operations",
+               %{"query" => "picker_close"},
+               tool_ctx
+             )
+
+    assert Enum.any?(disc_with_picker["surfaces"], &(&1["kind"] == "picker" and &1["focused"]))
+    assert [close_open] = disc_with_picker["operations"]
+    assert close_open["availability"]["status"] == "available"
+
+    assert {:ok, close_res} =
+             Tools.execute(
+               "invoke_operation",
+               %{"operation" => "command:picker_close", "offer" => close_open["offer"]},
+               tool_ctx
+             )
+
+    assert close_res["status"] == "applied"
+    refute picker_open?(ctx)
+
+    assert {:ok, %{"operations" => [close_after]}} =
+             Tools.execute(
+               "discover_operations",
+               %{"query" => "picker_close"},
+               tool_ctx
+             )
+
+    assert close_after["availability"]["status"] == "unavailable_here"
   end
 
   test "read_screen reports the status line with the MCP control segment", %{

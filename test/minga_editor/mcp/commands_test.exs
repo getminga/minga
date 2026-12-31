@@ -1,6 +1,8 @@
 defmodule MingaEditor.MCP.CommandsTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias MingaAgent.ModelCandidate
   alias MingaAgent.ModelSelection.Credential.ApiKey
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
@@ -10,7 +12,10 @@ defmodule MingaEditor.MCP.CommandsTest do
   alias MingaEditor.Control.Screen
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.MCP.Commands
+  alias MingaEditor.MCP.Control, as: MCPControl
+  alias MingaEditor.MCP.Operations
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{ExtensionSurfaces, Search}
   alias MingaEditor.UI.Picker.AgentConnectionSource
   alias MingaEditor.UI.Picker.AgentModelSource
@@ -473,6 +478,352 @@ defmodule MingaEditor.MCP.CommandsTest do
       {:ok, cmd_close} = Commands.validate("picker_close", %{})
       assert {:ok, closed} = Commands.run(refocused, cmd_close)
       refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(closed).visible?
+    end
+  end
+
+  describe "availability/2, exact-registration grants, and typed input validation" do
+    test "availability/2 reflects live focus and never widens picker_accept" do
+      state = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+
+      assert :eligible = Commands.availability(state, "agent_toggle")
+
+      assert {:unavailable, :composer_not_focused} =
+               Commands.availability(state, "composer_insert")
+
+      assert {:unavailable, :not_available} = Commands.availability(state, "queue_remove")
+      assert {:unavailable, :not_available} = Commands.availability(state, "picker_accept")
+      assert {:unavailable, :unknown_command} = Commands.availability(state, "eval_expression")
+
+      for name <- Commands.names() do
+        schema = Commands.input_schema(name)
+        assert schema["type"] == "object"
+        assert schema["additionalProperties"] == false
+        assert is_map(schema["properties"])
+      end
+
+      # Verified operations exclude fire-and-forget async / session-declining commands
+      verified = Commands.verified_names()
+      assert Enum.all?(verified, &(&1 in Commands.names()))
+
+      for excluded <- ~w(agent_set_model agent_set_thinking agent_cycle_thinking agent_send
+                       agent_steer agent_queue agent_stop picker_accept queue_remove) do
+        refute excluded in verified
+      end
+
+      live_state = EditorState.accept_mcp_server(state, self(), make_ref(), :read_only)
+
+      assert {:error, :operation_not_discoverable} =
+               MCPControl.authorize_operation(live_state, "command:agent_set_model")
+    end
+
+    test "MCP.Control grants bind to exact registrations, never inherit across replacements, and clear on stop" do
+      reg_name = :"mcp_ctrl_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CommandRegistry, name: reg_name})
+
+      notebook_cmd = %Command{
+        name: :open_notebook,
+        description: "Open Notebook",
+        execute: fn state -> state end,
+        agent_help: true
+      }
+
+      private_cmd = %Command{
+        name: :private_local,
+        description: "Private secret command",
+        execute: fn state -> state end,
+        agent_help: false
+      }
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 notebook_cmd,
+                 :user
+               )
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 private_cmd,
+                 :user
+               )
+
+      {:ok, detail_v1, _cmd} =
+        CommandRegistry.lookup_external(reg_name, nil, {:extension, :notebook}, :open_notebook)
+
+      assert :error =
+               CommandRegistry.lookup_external(
+                 reg_name,
+                 nil,
+                 {:extension, :notebook},
+                 :private_local
+               )
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+
+      state = %{
+        base
+        | interaction: MingaEditor.State.Interaction.new(command_registry: reg_name)
+      }
+
+      # Refused when server is off
+      assert {:error, :server_stopped} =
+               MCPControl.authorize_operation(state, "extension:notebook:open_notebook")
+
+      state = EditorState.accept_mcp_server(state, self(), make_ref(), :read_only)
+
+      # Private unapproved command cannot be granted
+      assert {:error, :operation_not_discoverable} =
+               MCPControl.authorize_operation(state, "extension:notebook:private_local")
+
+      # Before grant: unauthorized
+      refute MCPControl.authorized_operation?(
+               state,
+               "extension:notebook:open_notebook",
+               {:extension, :notebook},
+               detail_v1.registration
+             )
+
+      # Explicit grant authorizes ONLY this exact registration
+      assert {:ok, grant, granted_state} =
+               MCPControl.authorize_operation(state, "extension:notebook:open_notebook")
+
+      assert grant.registration_id == detail_v1.registration
+
+      assert MCPControl.authorized_operation?(
+               granted_state,
+               "extension:notebook:open_notebook",
+               {:extension, :notebook},
+               detail_v1.registration
+             )
+
+      assert MCPControl.active_grant_ids(granted_state) == ["extension:notebook:open_notebook"]
+
+      # Replacing the command under the same name & source generates a new registration_id;
+      # the replacement inherits NO authorization
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 notebook_cmd,
+                 :user
+               )
+
+      {:ok, detail_v2, _cmd} =
+        CommandRegistry.lookup_external(reg_name, nil, {:extension, :notebook}, :open_notebook)
+
+      assert detail_v2.registration != detail_v1.registration
+
+      refute MCPControl.authorized_operation?(
+               granted_state,
+               "extension:notebook:open_notebook",
+               {:extension, :notebook},
+               detail_v2.registration
+             )
+
+      assert MCPControl.active_grant_ids(granted_state) == []
+
+      # Re-granting v2 and then clearing MCP server revokes grants immediately
+      assert {:ok, _grant2, regranted} =
+               MCPControl.authorize_operation(granted_state, "extension:notebook:open_notebook")
+
+      stopped = EditorState.clear_mcp_server(regranted)
+      assert MCPControl.active_grant_ids(stopped) == []
+    end
+
+    test "Operations.validate_typed_inputs/2 enforces nested JSON Schema rules and fails closed on invalid schemas" do
+      schema = %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["section"],
+        "properties" => %{
+          "section" => %{"type" => "string", "minLength" => 1},
+          "depth" => %{"type" => "integer", "minimum" => 1, "maximum" => 6},
+          "include_unsaved" => %{"type" => "boolean"},
+          "view" => %{
+            "type" => "object",
+            "additionalProperties" => false,
+            "required" => ["mode"],
+            "properties" => %{
+              "mode" => %{"type" => "string", "enum" => ["preview", "source"]}
+            }
+          }
+        }
+      }
+
+      assert {:ok,
+              %{
+                "section" => "Decisions",
+                "depth" => 2,
+                "include_unsaved" => true,
+                "view" => %{"mode" => "preview"}
+              }} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "depth" => 2,
+                 "include_unsaved" => true,
+                 "view" => %{"mode" => "preview"}
+               })
+
+      # Whole-number floats for integer properties are normalized to Elixir integers; fractional decimals are refused
+      assert {:ok, %{"section" => "Decisions", "depth" => depth}} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "depth" => 2.0
+               })
+
+      assert is_integer(depth) and depth == 2
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "depth" => 2.5
+               })
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{})
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{"section" => "Decisions", "extra" => 1})
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{"section" => "Decisions", "depth" => 9})
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "include_unsaved" => "yes"
+               })
+
+      # Nested object required field, enum, and additionalProperties are enforced
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "view" => %{}
+               })
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "view" => %{"mode" => "invalid"}
+               })
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "view" => %{"mode" => "preview", "extra" => true}
+               })
+
+      extended = %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "ratio" => %{"type" => "number", "minimum" => 0.5, "maximum" => 2.0},
+          "tags" => %{"type" => "array", "maxItems" => 2, "items" => %{"type" => "string"}},
+          "meta" => %{"type" => "object"},
+          "priority" => %{"type" => "integer", "enum" => [1, 2, 3]}
+        }
+      }
+
+      assert {:ok, _} =
+               Operations.validate_typed_inputs(extended, %{
+                 "ratio" => 1.5,
+                 "tags" => ["a", "b"],
+                 "meta" => %{"k" => "v"},
+                 "priority" => 2
+               })
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(extended, %{"priority" => 9})
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(extended, %{"tags" => ["a", "b", "c"]})
+
+      # Invalid or unsupported JSON schemas fail closed
+      invalid_schema = %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "weird" => %{"type" => "unsupported_kind"}
+        }
+      }
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(invalid_schema, %{})
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(invalid_schema, %{"weird" => "anything"})
+
+      remote_ref_schema = %{
+        "type" => "object",
+        "properties" => %{
+          "ext" => %{"$ref" => "https://example.invalid/schema.json"}
+        }
+      }
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(remote_ref_schema, %{"ext" => "anything"})
+    end
+
+    test "composer send availability matches run/2 on disallowed slash commands" do
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+
+      panel = %{
+        base.workspace.agent_ui.panel
+        | visible: true,
+          input_focused: true
+      }
+
+      state =
+        base
+        |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(%{
+          base.workspace.agent_ui
+          | panel: panel
+        })
+        |> put_in([Access.key(:workspace), Access.key(:keymap_scope)], :agent)
+        |> MingaEditor.Commands.Agent.input_paste("/exec rm -rf /")
+
+      assert {:unavailable, :slash_command_not_allowed} =
+               Commands.availability(state, "agent_send")
+
+      assert {:error, :slash_command_not_allowed} =
+               Commands.run(state, %{name: "agent_send", args: %{}})
+    end
+
+    test "native MingaEditor.Commands.execute/2 supports arity-2 input_schema commands without crashing" do
+      reg_name = :"mcp_native_arity2_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CommandRegistry, name: reg_name})
+      test_pid = self()
+
+      cmd = %Command{
+        name: :open_notebook_typed,
+        description: "Open Notebook Typed",
+        agent_help: true,
+        input_schema: %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{"section" => %{"type" => "string"}}
+        },
+        execute: fn state, args ->
+          send(test_pid, {:native_arity2_ran, args})
+          {:ok, state, %{status_note: "ok"}}
+        end
+      }
+
+      assert :ok = CommandRegistry.register_command(reg_name, {:extension, :notebook}, cmd, :user)
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+
+      state = %{
+        base
+        | interaction: MingaEditor.State.Interaction.new(command_registry: reg_name)
+      }
+
+      next = MingaEditor.Commands.execute(state, :open_notebook_typed)
+      assert %EditorState{} = next
+      assert_receive {:native_arity2_ran, %{}}
     end
   end
 

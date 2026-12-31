@@ -31,7 +31,7 @@ defmodule MingaEditor.State.Frontend do
   @type foreground_status :: :foreground | :background | :unknown
 
   @type presentation_waiter ::
-          {reference(), pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
+          {reference(), pid(), non_neg_integer() | :any, non_neg_integer(), non_neg_integer()}
 
   @type t :: %__MODULE__{
           backend: backend(),
@@ -206,15 +206,17 @@ defmodule MingaEditor.State.Frontend do
       ),
       do: %{frontend | native_presentation: observation}
 
-  @doc "Registers a bounded presentation waiter for an in-flight navigation target."
+  @doc """
+  Registers a bounded presentation waiter for an in-flight navigation target or operation, returning any older waiters on the same `(window_id, revision)` that were overwritten before rendering (or evicted beyond capacity).
+  """
   @spec register_presentation_waiter(
           t(),
           reference(),
           pid(),
-          non_neg_integer(),
+          non_neg_integer() | :any,
           non_neg_integer(),
           non_neg_integer()
-        ) :: t()
+        ) :: {[{reference(), pid()}], t()}
   def register_presentation_waiter(
         %__MODULE__{presentation_waiters: waiters} = frontend,
         ref,
@@ -224,25 +226,50 @@ defmodule MingaEditor.State.Frontend do
         revision
       )
       when is_reference(ref) and is_pid(pid) do
-    updated = Enum.take([{ref, pid, token, window_id, revision} | waiters], 64)
-    %{frontend | presentation_waiters: updated}
+    {superseded, kept} =
+      Enum.split_with(waiters, fn {_waiter_ref, _waiter_pid, _waiter_token, w_id, rev} ->
+        w_id == window_id and rev == revision
+      end)
+
+    {retained, evicted} = Enum.split([{ref, pid, token, window_id, revision} | kept], 64)
+
+    retired =
+      Enum.map(superseded ++ evicted, fn {waiter_ref, waiter_pid, _tok, _w_id, _rev} ->
+        {waiter_ref, waiter_pid}
+      end)
+
+    {retired, %{frontend | presentation_waiters: retained}}
   end
 
-  @doc "Partitions presentation waiters satisfied by `observation` from still-pending waiters."
-  @spec take_matching_presentation_waiters(t(), NativePresentationObservation.t()) ::
-          {[{reference(), pid()}], t()}
-  def take_matching_presentation_waiters(
+  @doc """
+  Partitions presentation waiters for `observation` into exact revision matches, superseded earlier waiters on the same window, and still-pending waiters.
+
+  A waiter is confirmed only when `observation` presents its exact submitted `application_revision` on its `window_id` (and matching `target_token`). Earlier waiters on the same `window_id` whose revision was skipped by frame coalescing (`obs.application_revision > revision`) can no longer be confirmed and are retired as superseded.
+  """
+  @spec settle_presentation_waiters(t(), NativePresentationObservation.t()) ::
+          {[{reference(), pid()}], [{reference(), pid()}], t()}
+  def settle_presentation_waiters(
         %__MODULE__{presentation_waiters: waiters} = frontend,
         %NativePresentationObservation{} = obs
       ) do
-    {matched, remaining} =
-      Enum.split_with(waiters, fn {_ref, _pid, token, window_id, revision} ->
-        obs.target_token == token and obs.window_id == window_id and
-          obs.application_revision >= revision
+    {matched, superseded, remaining} =
+      Enum.reduce(waiters, {[], [], []}, fn {ref, pid, token, window_id, revision} = entry,
+                                            {m, s, r} ->
+        cond do
+          obs.window_id == window_id and obs.application_revision == revision and
+              (token == :any or obs.target_token == token) ->
+            {[{ref, pid} | m], s, r}
+
+          obs.window_id == window_id and obs.application_revision > revision ->
+            {m, [{ref, pid} | s], r}
+
+          true ->
+            {m, s, [entry | r]}
+        end
       end)
 
-    results = Enum.map(matched, fn {ref, pid, _token, _window_id, _revision} -> {ref, pid} end)
-    {results, %{frontend | presentation_waiters: remaining}}
+    {Enum.reverse(matched), Enum.reverse(superseded),
+     %{frontend | presentation_waiters: Enum.reverse(remaining)}}
   end
 
   @doc "Removes a presentation waiter when its caller cancels or times out."

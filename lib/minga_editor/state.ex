@@ -283,40 +283,57 @@ defmodule MingaEditor.State do
     %{state | session: EditorSessionState.clear_mcp_server(state.session)}
   end
 
-  @doc "Registers a presentation waiter for a correlated native navigation jump."
+  @doc "Records an exact-registration MCP operation grant."
+  @spec grant_mcp_operation(t(), EditorSessionState.mcp_operation_grant()) :: t()
+  def grant_mcp_operation(%__MODULE__{} = state, grant) do
+    %{state | session: EditorSessionState.grant_mcp_operation(state.session, grant)}
+  end
+
+  @doc "Revokes one MCP operation grant by operation ID."
+  @spec revoke_mcp_operation(t(), String.t()) :: t()
+  def revoke_mcp_operation(%__MODULE__{} = state, operation_id) do
+    %{state | session: EditorSessionState.revoke_mcp_operation(state.session, operation_id)}
+  end
+
+  @doc "Revokes all MCP operation grants for this editor session."
+  @spec revoke_all_mcp_operations(t()) :: t()
+  def revoke_all_mcp_operations(%__MODULE__{} = state) do
+    %{state | session: EditorSessionState.revoke_all_mcp_operations(state.session)}
+  end
+
+  @doc "Registers a presentation waiter for a correlated native navigation jump or operation, returning any superseded waiters."
   @spec register_presentation_waiter(
           t(),
           reference(),
           pid(),
-          non_neg_integer(),
+          non_neg_integer() | :any,
           non_neg_integer(),
           non_neg_integer()
-        ) :: t()
+        ) :: {[{reference(), pid()}], t()}
   def register_presentation_waiter(%__MODULE__{} = state, ref, pid, token, window_id, revision) do
-    %{
-      state
-      | frontend:
-          FrontendState.register_presentation_waiter(
-            state.frontend,
-            ref,
-            pid,
-            token,
-            window_id,
-            revision
-          )
-    }
+    {retired, frontend} =
+      FrontendState.register_presentation_waiter(
+        state.frontend,
+        ref,
+        pid,
+        token,
+        window_id,
+        revision
+      )
+
+    {retired, %{state | frontend: frontend}}
   end
 
-  @doc "Takes any presentation waiters satisfied by `observation`."
-  @spec take_matching_presentation_waiters(
+  @doc "Partitions presentation waiters into exact revision matches and superseded waiters for `observation`."
+  @spec settle_presentation_waiters(
           t(),
           MingaEditor.NativeIPC.NativePresentationObservation.t()
-        ) :: {[{reference(), pid()}], t()}
-  def take_matching_presentation_waiters(%__MODULE__{} = state, observation) do
-    {matched, frontend} =
-      FrontendState.take_matching_presentation_waiters(state.frontend, observation)
+        ) :: {[{reference(), pid()}], [{reference(), pid()}], t()}
+  def settle_presentation_waiters(%__MODULE__{} = state, observation) do
+    {matched, superseded, frontend} =
+      FrontendState.settle_presentation_waiters(state.frontend, observation)
 
-    {matched, %{state | frontend: frontend}}
+    {matched, superseded, %{state | frontend: frontend}}
   end
 
   @doc "Cancels a pending presentation waiter on timeout or client disconnect."

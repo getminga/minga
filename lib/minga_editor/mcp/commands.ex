@@ -17,6 +17,7 @@ defmodule MingaEditor.MCP.Commands do
   alias Minga.Command
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QueueWorkflow
+  alias MingaEditor.Commands, as: EditorCommands
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Commands.AgentSubStates
   alias MingaEditor.Control
@@ -84,6 +85,23 @@ defmodule MingaEditor.MCP.Commands do
     "agent_queue" =>
       {:agent_queue_follow_up, "Queue the composer as a follow-up after the current turn."}
   }
+
+  # Commands whose BEAM execution synchronously completes and verifies its own state effect.
+  # Commands that schedule async work before an outcome is known or silently decline without a session
+  # (such as `agent_set_model`, `agent_set_thinking`, `agent_send`, or `picker_accept`) remain on
+  # legacy `run_command` and stay out of verified `discover_operations` / `invoke_operation`.
+  @verified_command_names MapSet.new([
+                            "agent_switcher",
+                            "agent_toggle",
+                            "completion_accept",
+                            "completion_dismiss",
+                            "composer_clear",
+                            "composer_insert",
+                            "picker_close",
+                            "queue_close",
+                            "queue_next",
+                            "queue_previous"
+                          ])
 
   @typedoc "A validated command, ready for the Editor to run."
   @type t :: %{name: String.t(), args: map()}
@@ -188,6 +206,179 @@ defmodule MingaEditor.MCP.Commands do
   @spec names() :: [String.t()]
   def names, do: Enum.map(definitions(), & &1["name"])
 
+  @doc "Returns definitions eligible for verified `discover_operations` and `invoke_operation`."
+  @spec verified_definitions() :: [map()]
+  def verified_definitions do
+    Enum.filter(definitions(), &MapSet.member?(@verified_command_names, &1["name"]))
+  end
+
+  @doc "Returns command names eligible for verified `discover_operations` and `invoke_operation`."
+  @spec verified_names() :: [String.t()]
+  def verified_names, do: Enum.map(verified_definitions(), & &1["name"])
+
+  @doc "Returns the strict JSON input schema for one allowlisted MCP command."
+  @spec input_schema(String.t()) :: map()
+  def input_schema("composer_insert") do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => ["text"],
+      "properties" => %{
+        "text" => %{"type" => "string", "minLength" => 1, "maxLength" => @max_text_bytes}
+      }
+    }
+  end
+
+  def input_schema("completion_accept") do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "properties" => %{
+        "index" => %{"type" => "integer", "minimum" => 0}
+      }
+    }
+  end
+
+  def input_schema("agent_set_model") do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => ["model"],
+      "properties" => %{
+        "model" => %{"type" => "string", "minLength" => 1, "maxLength" => 256}
+      }
+    }
+  end
+
+  def input_schema("agent_set_thinking") do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => ["level"],
+      "properties" => %{
+        "level" => %{"type" => "string", "enum" => ["off", "low", "medium", "high"]}
+      }
+    }
+  end
+
+  def input_schema("picker_accept") do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "properties" => %{
+        "index" => %{"type" => "integer", "minimum" => 0},
+        "label" => %{"type" => "string", "minLength" => 1, "maxLength" => 1_024},
+        "offer" => %{"type" => "integer", "minimum" => 1}
+      }
+    }
+  end
+
+  def input_schema(_name) do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "properties" => %{}
+    }
+  end
+
+  @doc "Returns target kind and purpose metadata for one allowlisted MCP command."
+  @spec operation_meta(String.t()) :: %{
+          purpose: String.t(),
+          target_kind: String.t(),
+          scope: atom() | nil
+        }
+  def operation_meta(name) when is_map_key(@queue_actions, name),
+    do: %{purpose: "ui", target_kind: "queue", scope: :queue}
+
+  def operation_meta(name) when name in ["picker_accept", "picker_close"],
+    do: %{purpose: "ui", target_kind: "picker", scope: nil}
+
+  def operation_meta(name) when name in ["completion_accept", "completion_dismiss"],
+    do: %{purpose: "ui", target_kind: "agent", scope: :agent}
+
+  def operation_meta(name)
+      when name in ["composer_insert", "composer_clear"] or is_map_key(@composer_sends, name),
+      do: %{purpose: "agent", target_kind: "agent", scope: :agent}
+
+  def operation_meta(name) when name in ["agent_set_model", "agent_set_thinking"],
+    do: %{purpose: "agent", target_kind: "agent", scope: nil}
+
+  def operation_meta(name) when is_map_key(@registry_commands, name) do
+    %{purpose: "ui", target_kind: "editor", scope: nil}
+  end
+
+  def operation_meta(_name), do: %{purpose: "ui", target_kind: "editor", scope: nil}
+
+  @doc """
+  Checks live eligibility for one allowlisted MCP command against `state` without running it.
+
+  Shared by operation discovery and `run/2` so availability and execution never disagree.
+  """
+  @spec availability(EditorState.t(), String.t()) :: :eligible | {:unavailable, refusal()}
+  def availability(%EditorState{} = state, name) when is_map_key(@registry_commands, name) do
+    {command, _description} = Map.fetch!(@registry_commands, name)
+    registry_availability(state, command)
+  end
+
+  def availability(%EditorState{} = state, name) when is_map_key(@composer_sends, name) do
+    {command, _description} = Map.fetch!(@composer_sends, name)
+    composer_send_eligibility(state, command)
+  end
+
+  def availability(%EditorState{workspace: %{keymap_scope: :queue}}, name)
+      when is_map_key(@queue_actions, name),
+      do: :eligible
+
+  def availability(%EditorState{}, name) when is_map_key(@queue_actions, name),
+    do: {:unavailable, :not_available}
+
+  def availability(%EditorState{} = state, name)
+      when name in ["composer_insert", "composer_clear"] do
+    case composer_focused(state) do
+      :ok -> :eligible
+      {:error, reason} -> {:unavailable, reason}
+    end
+  end
+
+  def availability(%EditorState{} = state, "completion_accept") do
+    case state.workspace.agent_ui.panel.mention_completion do
+      %{candidates: [_ | _]} -> :eligible
+      _none -> {:unavailable, :not_available}
+    end
+  end
+
+  def availability(%EditorState{} = state, "completion_dismiss") do
+    case state.workspace.agent_ui.panel.mention_completion do
+      nil -> {:unavailable, :not_available}
+      _completion -> :eligible
+    end
+  end
+
+  def availability(%EditorState{}, "agent_set_model"), do: :eligible
+
+  def availability(%EditorState{} = state, "agent_set_thinking") do
+    registry_availability(state, :agent_thinking_medium)
+  end
+
+  def availability(%EditorState{} = state, "picker_accept") do
+    case picker_accept_availability(state) do
+      :ok -> :eligible
+      {:error, reason} -> {:unavailable, reason}
+    end
+  end
+
+  def availability(%EditorState{} = state, "picker_close") do
+    case Control.current_picker(state) do
+      {:ok, _picker} ->
+        :eligible
+
+      {:error, :picker_not_open} ->
+        if sessions_sidebar_accepting?(state), do: :eligible, else: {:unavailable, :not_available}
+    end
+  end
+
+  def availability(%EditorState{}, _name), do: {:unavailable, :unknown_command}
+
   @doc "Validates a command name and its arguments against the list. Anything else is refused."
   @spec validate(term(), term()) :: {:ok, t()} | {:error, :unknown_command | :invalid_arguments}
   def validate(name, args) when is_binary(name) and is_map(args) do
@@ -287,9 +478,9 @@ defmodule MingaEditor.MCP.Commands do
   def run(state, %{name: name}) when is_map_key(@composer_sends, name) do
     {command, _description} = Map.fetch!(@composer_sends, name)
 
-    with :ok <- composer_focused(state),
-         :ok <- check_slash_text(state) do
-      dispatch_registry(state, command)
+    case composer_send_eligibility(state, command) do
+      :eligible -> dispatch_registry(state, command)
+      {:unavailable, reason} -> {:error, reason}
     end
   end
 
@@ -361,21 +552,46 @@ defmodule MingaEditor.MCP.Commands do
     end
   end
 
+  @spec composer_send_eligibility(EditorState.t(), atom()) ::
+          :eligible | {:unavailable, refusal()}
+  defp composer_send_eligibility(state, command) do
+    with :ok <- composer_focused(state),
+         :ok <- check_slash_text(state) do
+      registry_availability(state, command)
+    else
+      {:error, reason} -> {:unavailable, reason}
+    end
+  end
+
   # A registry command bound to the agent view is silent outside it; an outside caller gets a refusal instead.
+  @spec registry_availability(EditorState.t(), atom()) ::
+          :eligible | {:unavailable, :not_available}
+  defp registry_availability(state, command) do
+    case Command.Registry.lookup(state.interaction.command_registry, command) do
+      {:ok, %Command{scope: scope, requires_buffer: requires_buffer}} ->
+        buffer? = not is_nil(state.workspace.buffers.active)
+
+        case EditorCommands.eligibility(
+               scope,
+               requires_buffer,
+               state.workspace.keymap_scope,
+               buffer?
+             ) do
+          :eligible -> :eligible
+          {:unavailable, _reason} -> {:unavailable, :not_available}
+        end
+
+      :error ->
+        {:unavailable, :not_available}
+    end
+  end
+
   @spec dispatch_registry(EditorState.t(), atom()) ::
           {:ok, EditorState.t()} | {:error, :not_available}
   defp dispatch_registry(state, command) do
-    case Command.Registry.lookup(state.interaction.command_registry, command) do
-      {:ok, %Command{scope: scope}} when is_atom(scope) and scope != nil ->
-        if scope == state.workspace.keymap_scope,
-          do: {:ok, KeyDispatch.dispatch_command(state, command)},
-          else: {:error, :not_available}
-
-      {:ok, %Command{}} ->
-        {:ok, KeyDispatch.dispatch_command(state, command)}
-
-      :error ->
-        {:error, :not_available}
+    case registry_availability(state, command) do
+      :eligible -> {:ok, KeyDispatch.dispatch_command(state, command)}
+      {:unavailable, reason} -> {:error, reason}
     end
   end
 
@@ -409,6 +625,20 @@ defmodule MingaEditor.MCP.Commands do
       |> String.downcase()
 
     name in @allowed_slash_commands
+  end
+
+  @spec picker_accept_availability(EditorState.t()) :: :ok | {:error, refusal()}
+  defp picker_accept_availability(state) do
+    case Control.current_picker(state) do
+      {:error, :picker_not_open} ->
+        if sessions_sidebar_accepting?(state), do: :ok, else: {:error, :not_available}
+
+      _open ->
+        case accepting_offer(state) do
+          {:ok, _source, _offer} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+    end
   end
 
   @spec accept_picker_choice(EditorState.t(), map()) ::

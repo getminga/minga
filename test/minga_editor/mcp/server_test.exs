@@ -2,8 +2,11 @@ defmodule MingaEditor.MCP.ServerTest do
   use ExUnit.Case, async: false
 
   import Bitwise, only: [&&&: 2]
+  import ExUnit.CaptureLog
 
   alias Minga.Buffer
+  alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Options
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
@@ -98,7 +101,30 @@ defmodule MingaEditor.MCP.ServerTest do
     backend = Keyword.get(opts, :backend, :headless)
     mode = Keyword.get(opts, :mode, :read_only)
     runtime_dir = Keyword.get(opts, :runtime_dir, ctx.runtime_dir)
+    workspace = Keyword.get(opts, :workspace, ctx.workspace)
+    command_registry = Keyword.get(opts, :command_registry)
+    options_server = Keyword.get(opts, :options_server)
     editor_name = {:global, {__MODULE__, make_ref(), :editor}}
+
+    editor_opts =
+      [
+        name: editor_name,
+        backend: backend,
+        redirect_console: false,
+        rendering: :disabled,
+        port_manager: nil,
+        events_registry: ctx.events_registry,
+        suppress_tool_prompts: true,
+        project_root: workspace
+      ]
+      |> then(fn list ->
+        if command_registry,
+          do: Keyword.put(list, :command_registry, command_registry),
+          else: list
+      end)
+      |> then(fn list ->
+        if options_server, do: Keyword.put(list, :options_server, options_server), else: list
+      end)
 
     sup_opts = [
       name: nil,
@@ -110,18 +136,7 @@ defmodule MingaEditor.MCP.ServerTest do
         diagnostics_server: ctx.diag_server,
         messages_buffer: ctx.msg_buf
       ],
-      editor:
-        {MingaEditor,
-         [
-           name: editor_name,
-           backend: backend,
-           redirect_console: false,
-           rendering: :disabled,
-           port_manager: nil,
-           events_registry: ctx.events_registry,
-           suppress_tool_prompts: true,
-           project_root: ctx.workspace
-         ]}
+      editor: {MingaEditor, editor_opts}
     ]
 
     generation =
@@ -406,6 +421,8 @@ defmodule MingaEditor.MCP.ServerTest do
       assert Enum.map(tools, & &1["name"]) == [
                "minga_help",
                "get_context",
+               "discover_operations",
+               "invoke_operation",
                "read_buffer",
                "list_diagnostics",
                "get_messages",
@@ -1129,6 +1146,1135 @@ defmodule MingaEditor.MCP.ServerTest do
                call_tool(sock, 5, "read_screen", %{"transcript_limit" => 41})
 
       :gen_tcp.close(sock)
+    end
+  end
+
+  describe "discover_operations and invoke_operation (#6674)" do
+    test "discovers context, targets, bounded pages, and live changes on one connection while keeping tool schema stable",
+         ctx do
+      reg_name = :"mcp_disc_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CommandRegistry, name: reg_name})
+
+      # Private unapproved command & foreign-project command must NEVER be enumerated
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :vault},
+                 %Command{
+                   name: :secret_export,
+                   description: "Export private key sk-live-99999",
+                   execute: fn state -> state end,
+                   agent_help: false
+                 },
+                 :user
+               )
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :other_ext},
+                 %Command{
+                   name: :other_project_cmd,
+                   description: "Other project action",
+                   execute: fn state -> state end,
+                   agent_help: true
+                 },
+                 {:project, ctx.outside}
+               )
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx, mode: :read_only, backend: :tui, command_registry: reg_name)
+
+      {sock, %{"type" => "hello_ok", "ok" => true, "tools" => initial_tools}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      # 1. Discovery with no agent session: bounded pagination across pages
+      assert %{"ok" => true, "result" => page1} =
+               call_tool(sock, "p1", "discover_operations", %{"limit" => 5})
+
+      assert page1["instance"]["core_instance_id"] == info.identity.core_instance_id
+      assert page1["instance"]["mode"] == "read_only"
+      assert is_binary(page1["workspace"]["root"])
+      assert is_list(page1["surfaces"])
+      assert is_list(page1["targets"])
+      assert page1["page"]["returned"] == 5
+      assert page1["page"]["truncated"] == true
+      assert is_binary(page1["page"]["next_cursor"])
+
+      # Private content and other-project commands are never enumerated
+      refute inspect(page1) =~ "sk-live-99999"
+      refute inspect(page1) =~ "secret_export"
+      refute inspect(page1) =~ "other_project_cmd"
+
+      assert %{"ok" => true, "result" => page2} =
+               call_tool(sock, "p2", "discover_operations", %{
+                 "limit" => 5,
+                 "cursor" => page1["page"]["next_cursor"]
+               })
+
+      assert page2["page"]["offset"] == 5
+      p1_ids = MapSet.new(page1["operations"], & &1["id"])
+      p2_ids = MapSet.new(page2["operations"], & &1["id"])
+      assert MapSet.disjoint?(p1_ids, p2_ids)
+
+      # 2. Register Open Notebook dynamically on the SAME connection
+      notebook_cmd = %Command{
+        name: :open_notebook,
+        description: "Open Notebook",
+        requires_buffer: true,
+        agent_help: true,
+        input_schema: %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "section" => %{"type" => "string", "minLength" => 1}
+          }
+        },
+        execute: fn state, args ->
+          {:ok, state, %{status_note: Map.get(args, "section", "all")}}
+        end
+      }
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 notebook_cmd,
+                 :user
+               )
+
+      # Old pagination cursor is now stale because registrations changed!
+      assert %{"ok" => false, "code" => "stale_cursor"} =
+               call_tool(sock, "p-stale", "discover_operations", %{
+                 "limit" => 5,
+                 "cursor" => page1["page"]["next_cursor"]
+               })
+
+      # Fresh discovery on the SAME connection sees Open Notebook immediately;
+      # no active buffer yet -> unavailable_here (no_buffer)
+      assert %{"ok" => true, "result" => nb_no_buf} =
+               call_tool(sock, "nb-1", "discover_operations", %{
+                 "purpose" => "extension",
+                 "query" => "notebook"
+               })
+
+      assert [nb_op1] = nb_no_buf["operations"]
+      assert nb_op1["id"] == "extension:notebook:open_notebook"
+      assert nb_op1["origin"]["kind"] == "extension"
+      assert nb_op1["origin"]["source"] == "extension:notebook"
+      assert is_binary(nb_op1["origin"]["registration_id"])
+      assert nb_op1["availability"]["status"] == "unavailable_here"
+      assert nb_op1["availability"]["reason_code"] == "no_buffer"
+
+      # Stable tool schema: list_tools did NOT add a dedicated open_notebook tool!
+      send_frame(sock, %{"version" => 1, "id" => "lt-stable", "type" => "list_tools"})
+      assert %{"ok" => true, "tools" => ^initial_tools} = recv_frame(sock)
+
+      # 3. Discover and invoke built-in open_location with typed inputs (no UI sequence!)
+      assert %{"ok" => true, "result" => nav_disc} =
+               call_tool(sock, "nav-1", "discover_operations", %{
+                 "purpose" => "navigation",
+                 "query" => "open_location"
+               })
+
+      assert [open_loc_op] = nav_disc["operations"]
+      assert open_loc_op["availability"]["status"] == "available"
+
+      # Unsupported capability check on TUI when require_presented: true
+      assert %{"ok" => true, "result" => unsup_disc} =
+               call_tool(sock, "nav-unsup", "discover_operations", %{
+                 "purpose" => "navigation",
+                 "query" => "open_location",
+                 "require_presented" => true
+               })
+
+      assert [unsup_op] = unsup_disc["operations"]
+      assert unsup_op["availability"]["status"] == "unsupported"
+      assert unsup_op["availability"]["reason_code"] == "unsupported_capability"
+
+      # Invoke open_location to open hello.ex line 2, col 2
+      assert %{"ok" => true, "result" => open_receipt} =
+               call_tool(sock, "inv-open", "invoke_operation", %{
+                 "operation" => "builtin:open_location",
+                 "offer" => open_loc_op["offer"],
+                 "arguments" => %{"path" => "hello.ex", "line" => 2, "column" => 2}
+               })
+
+      assert open_receipt["status"] == "applied"
+      assert open_receipt["applied"] == true
+      assert open_receipt["affected"]["kind"] == "document"
+      assert open_receipt["affected"]["line"] == 2
+      assert open_receipt["affected"]["column"] == 2
+      assert open_receipt["read_back"]["tool"] == "get_context"
+
+      # Whole-number JSON decimals normalize to integers; fractional decimals are refused
+      assert %{"ok" => true, "result" => float_open_receipt} =
+               call_tool(sock, "inv-open-float", "invoke_operation", %{
+                 "operation" => "builtin:open_location",
+                 "offer" => open_loc_op["offer"],
+                 "arguments" => %{"path" => "hello.ex", "line" => 2.0, "column" => 2.0}
+               })
+
+      assert float_open_receipt["status"] == "applied"
+      assert float_open_receipt["applied"] == true
+      assert is_integer(float_open_receipt["affected"]["line"])
+      assert float_open_receipt["affected"]["line"] == 2
+      assert is_integer(float_open_receipt["affected"]["column"])
+      assert float_open_receipt["affected"]["column"] == 2
+
+      assert %{"ok" => true, "result" => frac_open_receipt} =
+               call_tool(sock, "inv-open-frac", "invoke_operation", %{
+                 "operation" => "builtin:open_location",
+                 "offer" => open_loc_op["offer"],
+                 "arguments" => %{"path" => "hello.ex", "line" => 2.5, "column" => 0}
+               })
+
+      assert frac_open_receipt["status"] == "refused"
+      assert frac_open_receipt["applied"] == false
+      assert frac_open_receipt["reason_code"] == "invalid_arguments"
+
+      # 4. Now a buffer IS active -> Open Notebook moves to permission_required (installation granted no authority!)
+      assert %{"ok" => true, "result" => nb_perm} =
+               call_tool(sock, "nb-2", "discover_operations", %{"query" => "notebook"})
+
+      assert [nb_op2] = nb_perm["operations"]
+      assert nb_op2["availability"]["status"] == "permission_required"
+      assert is_binary(nb_op2["availability"]["grant_hint"])
+      assert nb_perm["focused_pane"]["document"]["relative_path"] == "hello.ex"
+
+      # Invoking before grant is refused and audit logs stay free of private bodies and bearer tokens
+      refusal_log =
+        capture_log(fn ->
+          assert %{"ok" => true, "result" => nb_refused} =
+                   call_tool(sock, "inv-nb-refused", "invoke_operation", %{
+                     "operation" => "extension:notebook:open_notebook",
+                     "offer" => nb_op2["offer"],
+                     "arguments" => %{"section" => "SecretSectionBody"}
+                   })
+
+          assert nb_refused["status"] == "refused"
+          assert nb_refused["applied"] == false
+          assert nb_refused["reason_code"] == "permission_required"
+          refute inspect(nb_refused) =~ info.identity.token
+          refute inspect(nb_refused) =~ "SecretSectionBody"
+        end)
+
+      assert refusal_log =~
+               "MCP operation refused: extension:notebook:open_notebook [editor] (permission_required)"
+
+      refute refusal_log =~ info.identity.token
+      refute refusal_log =~ "SecretSectionBody"
+      refute refusal_log =~ "def world, do: :ok"
+
+      # 5. Grant exact registration -> becomes available and executes with typed inputs
+      assert {:ok, _grant} =
+               MingaEditor.authorize_mcp_operation(editor, "extension:notebook:open_notebook")
+
+      assert %{"ok" => true, "result" => nb_ready} =
+               call_tool(sock, "nb-3", "discover_operations", %{"query" => "notebook"})
+
+      assert [nb_op3] = nb_ready["operations"]
+      assert nb_op3["availability"]["status"] == "available"
+
+      # Invalid typed input is refused
+      assert %{"ok" => true, "result" => bad_args} =
+               call_tool(sock, "inv-nb-bad", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => nb_op3["offer"],
+                 "arguments" => %{"section" => 123}
+               })
+
+      assert bad_args["status"] == "refused"
+      assert bad_args["reason_code"] == "invalid_arguments"
+
+      # Valid typed input applies cleanly and receipt stays free of private buffer bodies and bearer tokens
+      assert %{"ok" => true, "result" => nb_applied} =
+               call_tool(sock, "inv-nb-ok", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => nb_op3["offer"],
+                 "arguments" => %{"section" => "Decisions"}
+               })
+
+      assert nb_applied["status"] == "applied"
+      assert nb_applied["applied"] == true
+      assert nb_applied["affected"]["registration_id"] == nb_op3["origin"]["registration_id"]
+      assert nb_applied["affected"]["status_note"] == "Decisions"
+      refute inspect(nb_applied) =~ info.identity.token
+      refute inspect(nb_applied) =~ "def world, do: :ok"
+
+      # 6. Waiting for a person (quit confirmation prompt) switches availability to waiting_for_person
+      Call.replace_state(editor, fn state ->
+        quit = MingaEditor.State.QuitPrompt.at_stake(:editor, 1, [])
+        %{state | session: MingaEditor.State.Session.request_quit(state.session, quit)}
+      end)
+
+      assert %{"ok" => true, "result" => nb_wait} =
+               call_tool(sock, "nb-wait", "discover_operations", %{"query" => "notebook"})
+
+      assert [nb_wait_op] = nb_wait["operations"]
+      assert nb_wait["focus"]["waiting_for_person"] == true
+      assert nb_wait_op["availability"]["status"] == "waiting_for_person"
+
+      assert %{"ok" => true, "result" => wait_refused} =
+               call_tool(sock, "inv-wait", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => nb_op3["offer"],
+                 "arguments" => %{"section" => "Decisions"}
+               })
+
+      assert wait_refused["status"] == "refused"
+      assert wait_refused["reason_code"] == "waiting_for_person"
+
+      # Dismiss quit prompt
+      Call.replace_state(editor, fn state ->
+        %{state | session: MingaEditor.State.Session.clear_quit_request(state.session)}
+      end)
+
+      # 7. Switching to another document invalidates the old offer (no silent redirect!)
+      assert %{"ok" => true, "result" => _} =
+               call_tool(sock, "open-emoji", "open_location", %{
+                 "path" => "emoji.txt",
+                 "line" => 1
+               })
+
+      assert %{"ok" => true, "result" => stale_doc} =
+               call_tool(sock, "inv-stale-doc", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => nb_op3["offer"],
+                 "arguments" => %{"section" => "Decisions"}
+               })
+
+      assert stale_doc["status"] == "stale"
+      assert stale_doc["applied"] == false
+      assert stale_doc["reason_code"] == "target_changed"
+
+      # 8. Re-discover on emoji.txt, then replace registration -> old offer rejected & replacement inherits NO grant
+      assert %{"ok" => true, "result" => nb_emoji} =
+               call_tool(sock, "nb-emoji", "discover_operations", %{"query" => "notebook"})
+
+      assert [nb_emoji_op] = nb_emoji["operations"]
+      assert nb_emoji_op["availability"]["status"] == "available"
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 notebook_cmd,
+                 :user
+               )
+
+      assert %{"ok" => true, "result" => stale_reg} =
+               call_tool(sock, "inv-stale-reg", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => nb_emoji_op["offer"]
+               })
+
+      assert stale_reg["status"] == "stale"
+      assert stale_reg["reason_code"] == "registration_replaced"
+
+      assert %{"ok" => true, "result" => nb_after_replace} =
+               call_tool(sock, "nb-after-replace", "discover_operations", %{"query" => "notebook"})
+
+      assert [replaced_op] = nb_after_replace["operations"]
+      assert replaced_op["origin"]["registration_id"] != nb_emoji_op["origin"]["registration_id"]
+      assert replaced_op["availability"]["status"] == "permission_required"
+
+      # 9. Re-grant then revoke -> old offer refused
+      assert {:ok, _} =
+               MingaEditor.authorize_mcp_operation(editor, "extension:notebook:open_notebook")
+
+      assert %{"ok" => true, "result" => nb_regranted} =
+               call_tool(sock, "nb-regranted", "discover_operations", %{"query" => "notebook"})
+
+      assert [regranted_op] = nb_regranted["operations"]
+      assert regranted_op["availability"]["status"] == "available"
+
+      assert :ok = MingaEditor.revoke_mcp_operation(editor, "extension:notebook:open_notebook")
+
+      assert %{"ok" => true, "result" => revoked_res} =
+               call_tool(sock, "inv-revoked", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => regranted_op["offer"]
+               })
+
+      assert revoked_res["status"] == "refused"
+      assert revoked_res["reason_code"] == "permission_required"
+
+      # 10. Remove extension -> disappears from discovery and old offer is stale
+      assert :ok = CommandRegistry.unregister_source(reg_name, {:extension, :notebook})
+
+      assert %{"ok" => true, "result" => nb_removed} =
+               call_tool(sock, "nb-removed", "discover_operations", %{"query" => "notebook"})
+
+      assert nb_removed["operations"] == []
+
+      assert %{"ok" => true, "result" => removed_res} =
+               call_tool(sock, "inv-removed", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => regranted_op["offer"]
+               })
+
+      assert removed_res["status"] == "stale"
+      assert removed_res["reason_code"] == "operation_removed"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "two editors with duplicate operation names isolate offers and grants", ctx do
+      reg_a = :"mcp_dup_a_#{System.unique_integer([:positive])}"
+      reg_b = :"mcp_dup_b_#{System.unique_integer([:positive])}"
+      start_supervised!(Supervisor.child_spec({CommandRegistry, name: reg_a}, id: :dup_reg_a))
+      start_supervised!(Supervisor.child_spec({CommandRegistry, name: reg_b}, id: :dup_reg_b))
+
+      test_pid = self()
+
+      for {reg, tag} <- [{reg_a, :editor_a}, {reg_b, :editor_b}] do
+        cmd = %Command{
+          name: :open_notebook,
+          description: "Open Notebook",
+          agent_help: true,
+          execute: fn state ->
+            send(test_pid, {:ran_notebook, tag})
+            state
+          end
+        }
+
+        assert :ok = CommandRegistry.register_command(reg, {:extension, :notebook}, cmd, :user)
+      end
+
+      %{editor: editor_a, info: info_a} = start_mcp_generation!(ctx, command_registry: reg_a)
+      %{info: info_b} = start_mcp_generation!(ctx, command_registry: reg_b)
+
+      # Authorize ONLY on Editor A
+      assert {:ok, _} =
+               MingaEditor.authorize_mcp_operation(editor_a, "extension:notebook:open_notebook")
+
+      {sock_a, %{"ok" => true}} =
+        connect_and_hello(
+          info_a.socket_path,
+          info_a.identity.core_instance_id,
+          info_a.identity.token
+        )
+
+      {sock_b, %{"ok" => true}} =
+        connect_and_hello(
+          info_b.socket_path,
+          info_b.identity.core_instance_id,
+          info_b.identity.token
+        )
+
+      assert %{"ok" => true, "result" => %{"operations" => [op_a]}} =
+               call_tool(sock_a, "da", "discover_operations", %{"query" => "notebook"})
+
+      assert %{"ok" => true, "result" => %{"operations" => [op_b]}} =
+               call_tool(sock_b, "db", "discover_operations", %{"query" => "notebook"})
+
+      assert op_a["availability"]["status"] == "available"
+      assert op_b["availability"]["status"] == "permission_required"
+      assert op_a["origin"]["registration_id"] != op_b["origin"]["registration_id"]
+
+      # Replaying Editor A's offer against Editor B fails with instance_mismatch!
+      assert %{"ok" => true, "result" => cross_res} =
+               call_tool(sock_b, "cross", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => op_a["offer"]
+               })
+
+      assert cross_res["status"] == "stale"
+      assert cross_res["reason_code"] == "instance_mismatch"
+      refute_receive {:ran_notebook, :editor_b}
+
+      # Invoking Editor A's offer on Editor A succeeds!
+      assert %{"ok" => true, "result" => ok_a} =
+               call_tool(sock_a, "ok-a", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => op_a["offer"]
+               })
+
+      assert ok_a["status"] == "applied"
+      assert_receive {:ran_notebook, :editor_a}
+      refute_receive {:ran_notebook, :editor_b}
+
+      :gen_tcp.close(sock_a)
+      :gen_tcp.close(sock_b)
+    end
+
+    test "invoke_operation correlates presentation on GUI backend and reports honest timeout when unconfirmed",
+         ctx do
+      %{editor: editor, info: info} = start_mcp_generation!(ctx, backend: :gui)
+
+      {sock, %{"ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      assert %{"ok" => true, "result" => %{"operations" => [open_op]}} =
+               call_tool(sock, "d-open", "discover_operations", %{
+                 "purpose" => "navigation",
+                 "query" => "open_location",
+                 "require_presented" => true
+               })
+
+      assert open_op["availability"]["status"] == "available"
+
+      # 1. Confirmed presentation
+      send_frame(sock, %{
+        "version" => 1,
+        "id" => "op-pres",
+        "type" => "tool_call",
+        "tool" => "invoke_operation",
+        "arguments" => %{
+          "operation" => "builtin:open_location",
+          "offer" => open_op["offer"],
+          "arguments" => %{"path" => "hello.ex", "line" => 2, "column" => 2},
+          "wait_for" => "presented",
+          "require_presented" => true,
+          "timeout_ms" => 2_000
+        }
+      })
+
+      [{_ref, _pid, token, window_id, revision} | _] =
+        HandledObserver.await(editor, fn state ->
+          case state.frontend.presentation_waiters do
+            [_ | _] = waiters -> waiters
+            [] -> nil
+          end
+        end)
+
+      send(
+        editor,
+        {:minga_input,
+         {:native_presentation_observation,
+          %NativePresentationObservation{
+            target_token: token,
+            application_revision: revision,
+            generation: 1,
+            frame_seq: 99,
+            window_id: window_id,
+            focus_ready: true
+          }}}
+      )
+
+      assert %{"ok" => true, "id" => "op-pres", "result" => pres_res} = recv_frame(sock)
+      assert pres_res["status"] == "presented"
+      assert pres_res["applied"] == true
+      assert pres_res["presented"] == true
+      assert pres_res["presentation"]["status"] == "presented"
+      assert pres_res["presentation"]["expected_intent_revision"] == revision
+      assert pres_res["presentation"]["observation"]["frame_sequence"] == 99
+
+      # 2. Honest timeout when frontend never confirms presentation
+      assert %{"ok" => true, "result" => timeout_res} =
+               call_tool(sock, "op-timeout", "invoke_operation", %{
+                 "operation" => "builtin:open_location",
+                 "offer" => open_op["offer"],
+                 "arguments" => %{"path" => "emoji.txt", "line" => 1, "column" => 0},
+                 "wait_for" => "presented",
+                 "require_presented" => true,
+                 "timeout_ms" => 60
+               })
+
+      assert timeout_res["status"] == "timeout"
+      assert timeout_res["applied"] == true
+      assert timeout_res["presented"] == false
+      assert timeout_res["reason_code"] == "presentation_timeout"
+      assert timeout_res["presentation"]["status"] == "timeout"
+
+      # 3. Bound tab/pane offers refuse mismatched arguments instead of redirecting
+      assert %{"ok" => true, "result" => %{"operations" => [pane_op]}} =
+               call_tool(sock, "d-pane", "discover_operations", %{
+                 "purpose" => "navigation",
+                 "query" => "focus_pane"
+               })
+
+      assert pane_op["availability"]["status"] == "available"
+
+      assert %{"ok" => true, "result" => mismatch_res} =
+               call_tool(sock, "op-mismatch", "invoke_operation", %{
+                 "operation" => "builtin:focus_pane",
+                 "offer" => pane_op["offer"],
+                 "arguments" => %{"pane_id" => 999}
+               })
+
+      assert mismatch_res["status"] == "refused"
+      assert mismatch_res["applied"] == false
+      assert mismatch_res["reason_code"] == "target_mismatch"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "revalidation fails closed on empty-target offers, conversation switches, and exact target queries",
+         ctx do
+      reg_name = :"mcp_closed_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CommandRegistry, name: reg_name})
+      test_pid = self()
+
+      nb_cmd = %Command{
+        name: :open_notebook,
+        description: "Open Notebook",
+        requires_buffer: true,
+        agent_help: true,
+        execute: fn state ->
+          send(test_pid, :nb_should_not_redirect)
+          state
+        end
+      }
+
+      pane_cmd = %Command{
+        name: :inspect_current_pane,
+        description: "Inspect Current Pane",
+        requires_buffer: false,
+        agent_help: true,
+        execute: fn state -> state end
+      }
+
+      assert :ok =
+               CommandRegistry.register_command(reg_name, {:extension, :notebook}, nb_cmd, :user)
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 pane_cmd,
+                 :user
+               )
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx, mode: :read_only, backend: :tui, command_registry: reg_name)
+
+      {sock, %{"ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      # 1. Capture pre-buffer offer (target_id: nil) and pre-picker offer (gen: nil)
+      assert %{"ok" => true, "result" => %{"operations" => [nb_empty_op]}} =
+               call_tool(sock, "d-empty-nb", "discover_operations", %{"query" => "open_notebook"})
+
+      assert nb_empty_op["availability"]["status"] == "unavailable_here"
+      assert nb_empty_op["target"]["target_id"] == nil
+
+      assert %{"ok" => true, "result" => %{"operations" => [picker_empty_op]}} =
+               call_tool(sock, "d-empty-pk", "discover_operations", %{"query" => "picker_close"})
+
+      assert picker_empty_op["target"]["target_id"] == nil
+
+      # Open a real file and authorize open_notebook; replaying pre-buffer offer must fail stale!
+      assert %{"ok" => true, "result" => _} =
+               call_tool(sock, "open-file", "open_location", %{
+                 "path" => "hello.ex",
+                 "line" => 1
+               })
+
+      assert {:ok, _} =
+               MingaEditor.authorize_mcp_operation(editor, "extension:notebook:open_notebook")
+
+      assert %{"ok" => true, "result" => stale_pre_buf} =
+               call_tool(sock, "inv-pre-buf", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => nb_empty_op["offer"]
+               })
+
+      assert stale_pre_buf["status"] == "stale"
+      assert stale_pre_buf["reason_code"] == "target_changed"
+      refute_receive :nb_should_not_redirect
+
+      # Authorize picker_close and open a picker; replaying pre-picker offer must fail stale!
+      assert {:ok, _} = MingaEditor.authorize_mcp_operation(editor, "command:picker_close")
+
+      Call.replace_state(editor, fn state ->
+        MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.ThinkingLevelSource)
+      end)
+
+      assert %{"ok" => true, "result" => stale_pre_pk} =
+               call_tool(sock, "inv-pre-pk", "invoke_operation", %{
+                 "operation" => "command:picker_close",
+                 "offer" => picker_empty_op["offer"]
+               })
+
+      assert stale_pre_pk["status"] == "stale"
+      assert stale_pre_pk["reason_code"] == "target_changed"
+
+      # 2. Fire-and-forget commands like agent_set_model stay out of verified discovery and grants;
+      # verified conversation-bound commands cannot redirect when active conversation changes
+      assert %{"ok" => true, "result" => %{"operations" => []}} =
+               call_tool(sock, "d-no-model", "discover_operations", %{
+                 "query" => "agent_set_model"
+               })
+
+      assert {:error, :operation_not_discoverable} =
+               MingaEditor.authorize_mcp_operation(editor, "command:agent_set_model")
+
+      Call.replace_state(editor, fn state ->
+        %{state | last_conversation: "conv-alpha"}
+      end)
+
+      assert {:ok, _} = MingaEditor.authorize_mcp_operation(editor, "command:composer_clear")
+
+      assert %{"ok" => true, "result" => %{"operations" => [clear_op]}} =
+               call_tool(sock, "d-clear", "discover_operations", %{"query" => "composer_clear"})
+
+      assert clear_op["target"]["target_id"] == "agent:conv-alpha"
+
+      Call.replace_state(editor, fn state ->
+        %{state | last_conversation: "conv-beta"}
+      end)
+
+      assert %{"ok" => true, "result" => stale_conv} =
+               call_tool(sock, "inv-stale-conv", "invoke_operation", %{
+                 "operation" => "command:composer_clear",
+                 "offer" => clear_op["offer"]
+               })
+
+      assert stale_conv["status"] == "stale"
+      assert stale_conv["reason_code"] == "target_changed"
+
+      # 3. Missing tab/pane target queries report unavailable_here and never return wrong-target offers
+      assert %{"ok" => true, "result" => %{"operations" => tab99_ops}} =
+               call_tool(sock, "d-tab99", "discover_operations", %{"target" => "tab:99"})
+
+      assert [tab99_op] = tab99_ops
+      assert tab99_op["id"] == "builtin:select_tab"
+      assert tab99_op["target"]["target_id"] == "tab:99"
+      assert tab99_op["availability"]["status"] == "unavailable_here"
+      assert tab99_op["availability"]["reason_code"] == "tab_not_found"
+
+      assert %{"ok" => true, "result" => stale_tab99} =
+               call_tool(sock, "inv-tab99", "invoke_operation", %{
+                 "operation" => "builtin:select_tab",
+                 "offer" => tab99_op["offer"]
+               })
+
+      assert stale_tab99["status"] == "stale"
+
+      assert %{"ok" => true, "result" => %{"operations" => pane99_ops}} =
+               call_tool(sock, "d-pane99", "discover_operations", %{"target" => "pane:1:99"})
+
+      assert [pane99_op] = pane99_ops
+      assert pane99_op["id"] == "builtin:focus_pane"
+      assert pane99_op["target"]["target_id"] == "pane:1:99"
+      assert pane99_op["availability"]["status"] == "unavailable_here"
+      assert pane99_op["availability"]["reason_code"] == "pane_not_found"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "invoke_operation correlates GUI presentation for async CommandFindingsWorkflow operations",
+         ctx do
+      reg_name = :"mcp_async_pres_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CommandRegistry, name: reg_name})
+
+      findings_cmd = %Command{
+        name: :notebook_async_findings,
+        description: "Async Notebook Findings",
+        requires_buffer: true,
+        agent_help: true,
+        execute: fn state ->
+          {:config_input_command, state,
+           fn input ->
+             Minga.API.findings(input, "Notebook Findings", [
+               %{line: 0, column: 0, message: "Verified finding"}
+             ])
+           end}
+        end
+      }
+
+      assert :ok = CommandRegistry.register_command(reg_name, :config, findings_cmd, :user)
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx, mode: :read_only, backend: :gui, command_registry: reg_name)
+
+      {sock, %{"ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      assert %{"ok" => true, "result" => _} =
+               call_tool(sock, "open-h", "open_location", %{"path" => "hello.ex", "line" => 1})
+
+      assert {:ok, _} =
+               MingaEditor.authorize_mcp_operation(editor, "config:notebook_async_findings")
+
+      assert %{"ok" => true, "result" => %{"operations" => [op]}} =
+               call_tool(sock, "d-async", "discover_operations", %{
+                 "query" => "notebook_async_findings",
+                 "require_presented" => true
+               })
+
+      assert op["availability"]["status"] == "available"
+
+      # 1. Confirmed presentation after worker completes
+      send_frame(sock, %{
+        "version" => 1,
+        "id" => "async-pres-ok",
+        "type" => "tool_call",
+        "tool" => "invoke_operation",
+        "arguments" => %{
+          "operation" => "config:notebook_async_findings",
+          "offer" => op["offer"],
+          "wait_for" => "presented",
+          "require_presented" => true,
+          "timeout_ms" => 2_000
+        }
+      })
+
+      [{_ref, _pid, token, window_id, revision} | _] =
+        HandledObserver.await(editor, fn state ->
+          case state.frontend.presentation_waiters do
+            [_ | _] = waiters -> waiters
+            [] -> nil
+          end
+        end)
+
+      send(
+        editor,
+        {:minga_input,
+         {:native_presentation_observation,
+          %NativePresentationObservation{
+            target_token: token,
+            application_revision: revision,
+            generation: 1,
+            frame_seq: 123,
+            window_id: window_id,
+            focus_ready: true
+          }}}
+      )
+
+      assert %{"ok" => true, "id" => "async-pres-ok", "result" => pres_ok} = recv_frame(sock)
+      assert pres_ok["status"] == "presented"
+      assert pres_ok["applied"] == true
+      assert pres_ok["presented"] == true
+      assert pres_ok["affected"]["finding_count"] == 1
+      assert pres_ok["presentation"]["observation"]["frame_sequence"] == 123
+
+      # 2. Honest presentation timeout when frontend never confirms
+      assert %{"ok" => true, "result" => pres_timeout} =
+               call_tool(sock, "async-pres-to", "invoke_operation", %{
+                 "operation" => "config:notebook_async_findings",
+                 "offer" => op["offer"],
+                 "wait_for" => "presented",
+                 "require_presented" => true,
+                 "timeout_ms" => 80
+               })
+
+      assert pres_timeout["status"] == "timeout"
+      assert pres_timeout["applied"] == true
+      assert pres_timeout["presented"] == false
+      assert pres_timeout["reason_code"] == "presentation_timeout"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "enforces nested JSON Schema constraints on authored operations and rejects unsupported schemas",
+         ctx do
+      reg_name = :"mcp_nested_schema_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CommandRegistry, name: reg_name})
+      test_pid = self()
+
+      nested_cmd = %Command{
+        name: :open_notebook_view,
+        description: "Open Notebook View",
+        agent_help: true,
+        input_schema: %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["view"],
+          "properties" => %{
+            "view" => %{
+              "type" => "object",
+              "additionalProperties" => false,
+              "required" => ["mode"],
+              "properties" => %{
+                "mode" => %{"type" => "string", "enum" => ["preview", "source"]}
+              }
+            }
+          }
+        },
+        execute: fn state, args ->
+          send(test_pid, {:nested_ran, args})
+          {:ok, state, %{status_note: get_in(args, ["view", "mode"])}}
+        end
+      }
+
+      broken_schema_cmd = %Command{
+        name: :broken_notebook_schema,
+        description: "Broken Notebook Schema",
+        agent_help: true,
+        input_schema: %{
+          "type" => "object",
+          "properties" => %{
+            "view" => %{"type" => "unsupported_kind"}
+          }
+        },
+        execute: fn state, _args -> state end
+      }
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 nested_cmd,
+                 :user
+               )
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 broken_schema_cmd,
+                 :user
+               )
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx, mode: :read_only, backend: :tui, command_registry: reg_name)
+
+      assert {:ok, _} =
+               MingaEditor.authorize_mcp_operation(
+                 editor,
+                 "extension:notebook:open_notebook_view"
+               )
+
+      assert {:ok, _} =
+               MingaEditor.authorize_mcp_operation(
+                 editor,
+                 "extension:notebook:broken_notebook_schema"
+               )
+
+      {sock, %{"ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      assert %{"ok" => true, "result" => %{"operations" => [nested_op]}} =
+               call_tool(sock, "d-nested", "discover_operations", %{
+                 "query" => "open_notebook_view"
+               })
+
+      assert nested_op["availability"]["status"] == "available"
+
+      # Nested required property missing -> refused before callback runs
+      assert %{"ok" => true, "result" => empty_view_res} =
+               call_tool(sock, "inv-empty-view", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook_view",
+                 "offer" => nested_op["offer"],
+                 "arguments" => %{"view" => %{}}
+               })
+
+      assert empty_view_res["status"] == "refused"
+      assert empty_view_res["applied"] == false
+      assert empty_view_res["reason_code"] == "invalid_arguments"
+      refute_receive {:nested_ran, _}
+
+      # Nested extra property -> refused
+      assert %{"ok" => true, "result" => extra_view_res} =
+               call_tool(sock, "inv-extra-view", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook_view",
+                 "offer" => nested_op["offer"],
+                 "arguments" => %{"view" => %{"mode" => "preview", "extra" => true}}
+               })
+
+      assert extra_view_res["status"] == "refused"
+      assert extra_view_res["reason_code"] == "invalid_arguments"
+      refute_receive {:nested_ran, _}
+
+      # Valid nested object -> applied
+      assert %{"ok" => true, "result" => ok_view_res} =
+               call_tool(sock, "inv-ok-view", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook_view",
+                 "offer" => nested_op["offer"],
+                 "arguments" => %{"view" => %{"mode" => "preview"}}
+               })
+
+      assert ok_view_res["status"] == "applied"
+      assert ok_view_res["applied"] == true
+      assert ok_view_res["affected"]["status_note"] == "preview"
+      assert_receive {:nested_ran, %{"view" => %{"mode" => "preview"}}}
+
+      # Authored command with unsupported schema is surfaced as unsupported and refused
+      assert %{"ok" => true, "result" => %{"operations" => [broken_op]}} =
+               call_tool(sock, "d-broken", "discover_operations", %{
+                 "query" => "broken_notebook_schema"
+               })
+
+      assert broken_op["availability"]["status"] == "unsupported"
+      assert broken_op["availability"]["reason_code"] == "invalid_input_schema"
+
+      assert %{"ok" => true, "result" => broken_res} =
+               call_tool(sock, "inv-broken", "invoke_operation", %{
+                 "operation" => "extension:notebook:broken_notebook_schema",
+                 "offer" => broken_op["offer"],
+                 "arguments" => %{}
+               })
+
+      assert broken_res["status"] == "refused"
+      assert broken_res["reason_code"] == "invalid_input_schema"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "a later presented frame confirms only its exact submitted revision and times out an earlier coalesced navigation on the same file",
+         ctx do
+      %{editor: editor, info: info} = start_mcp_generation!(ctx, backend: :gui)
+
+      {sock1, %{"ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      {sock2, %{"ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      # 1. Two concurrent invoke_operation(builtin:open_location) requests on the same file
+      assert %{"ok" => true, "result" => %{"operations" => [open_op]}} =
+               call_tool(sock1, "d-open-conc", "discover_operations", %{
+                 "purpose" => "navigation",
+                 "query" => "open_location",
+                 "require_presented" => true
+               })
+
+      send_frame(sock1, %{
+        "version" => 1,
+        "id" => "inv-line2",
+        "type" => "tool_call",
+        "tool" => "invoke_operation",
+        "arguments" => %{
+          "operation" => "builtin:open_location",
+          "offer" => open_op["offer"],
+          "arguments" => %{"path" => "hello.ex", "line" => 2, "column" => 0},
+          "wait_for" => "presented",
+          "require_presented" => true,
+          "timeout_ms" => 2_000
+        }
+      })
+
+      [{_r1, _p1, token1, win1, rev1}] =
+        HandledObserver.await(editor, fn state ->
+          case state.frontend.presentation_waiters do
+            [_single] = waiters -> waiters
+            _other -> nil
+          end
+        end)
+
+      send_frame(sock2, %{
+        "version" => 1,
+        "id" => "inv-line1",
+        "type" => "tool_call",
+        "tool" => "invoke_operation",
+        "arguments" => %{
+          "operation" => "builtin:open_location",
+          "offer" => open_op["offer"],
+          "arguments" => %{"path" => "hello.ex", "line" => 1, "column" => 0},
+          "wait_for" => "presented",
+          "require_presented" => true,
+          "timeout_ms" => 2_000
+        }
+      })
+
+      [{_r2, _p2, token2, win2, rev2}, _older] =
+        HandledObserver.await(editor, fn state ->
+          case state.frontend.presentation_waiters do
+            [_, _] = waiters -> waiters
+            _other -> nil
+          end
+        end)
+
+      assert token1 == token2
+      assert win1 == win2
+      assert rev2 > rev1
+
+      # Supply native presentation observation ONLY for the later revision (rev2)
+      send(
+        editor,
+        {:minga_input,
+         {:native_presentation_observation,
+          %NativePresentationObservation{
+            target_token: token2,
+            application_revision: rev2,
+            generation: 1,
+            frame_seq: 202,
+            window_id: win2,
+            focus_ready: true
+          }}}
+      )
+
+      assert %{"ok" => true, "id" => "inv-line1", "result" => res2} = recv_frame(sock2)
+      assert res2["status"] == "presented"
+      assert res2["applied"] == true
+      assert res2["presented"] == true
+      assert res2["presentation"]["expected_intent_revision"] == rev2
+      assert res2["presentation"]["observation"]["frame_sequence"] == 202
+
+      assert %{"ok" => true, "id" => "inv-line2", "result" => res1} = recv_frame(sock1)
+      assert res1["status"] == "timeout"
+      assert res1["applied"] == true
+      assert res1["presented"] == false
+      assert res1["reason_code"] == "presentation_timeout"
+      assert res1["presentation"]["expected_intent_revision"] == rev1
+
+      # 2. Same guarantee for direct open_location tool calls on separate connections
+      send_frame(sock1, %{
+        "version" => 1,
+        "id" => "direct-line2",
+        "type" => "tool_call",
+        "tool" => "open_location",
+        "arguments" => %{
+          "path" => "hello.ex",
+          "line" => 2,
+          "column" => 0,
+          "wait_for" => "presented",
+          "require_presented" => true,
+          "timeout_ms" => 2_000
+        }
+      })
+
+      [{_dr1, _dp1, dtoken1, dwin1, drev1}] =
+        HandledObserver.await(editor, fn state ->
+          case state.frontend.presentation_waiters do
+            [_single] = waiters -> waiters
+            _other -> nil
+          end
+        end)
+
+      send_frame(sock2, %{
+        "version" => 1,
+        "id" => "direct-line1",
+        "type" => "tool_call",
+        "tool" => "open_location",
+        "arguments" => %{
+          "path" => "hello.ex",
+          "line" => 1,
+          "column" => 0,
+          "wait_for" => "presented",
+          "require_presented" => true,
+          "timeout_ms" => 2_000
+        }
+      })
+
+      [{_dr2, _dp2, dtoken2, dwin2, drev2}, _older2] =
+        HandledObserver.await(editor, fn state ->
+          case state.frontend.presentation_waiters do
+            [_, _] = waiters -> waiters
+            _other -> nil
+          end
+        end)
+
+      assert dtoken1 == dtoken2
+      assert dwin1 == dwin2
+      assert drev2 > drev1
+
+      send(
+        editor,
+        {:minga_input,
+         {:native_presentation_observation,
+          %NativePresentationObservation{
+            target_token: dtoken2,
+            application_revision: drev2,
+            generation: 1,
+            frame_seq: 203,
+            window_id: dwin2,
+            focus_ready: true
+          }}}
+      )
+
+      assert %{"ok" => true, "id" => "direct-line1", "result" => dres2} = recv_frame(sock2)
+      assert dres2["status"] == "presented"
+      assert dres2["presentation"]["frame_sequence"] == 203
+
+      assert %{"ok" => true, "id" => "direct-line2", "result" => dres1} = recv_frame(sock1)
+      assert dres1["status"] == "timeout"
+
+      :gen_tcp.close(sock1)
+      :gen_tcp.close(sock2)
     end
   end
 

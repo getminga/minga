@@ -8,6 +8,7 @@ defmodule Minga.Extension.LazyTest do
   import ExUnit.CaptureLog
 
   alias Minga.Command.Registry, as: CommandRegistry
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.DeferredBatchCompleteEvent
   alias Minga.Extension.InstanceRegistry
   alias Minga.Extension.Lazy
@@ -22,18 +23,28 @@ defmodule Minga.Extension.LazyTest do
     sup_name = :"ext_sup_#{System.unique_integer([:positive])}"
     cmd_reg_name = :"cmd_reg_#{System.unique_integer([:positive])}"
     keymap_name = :"keymap_#{System.unique_integer([:positive])}"
+    code_lease_name = :"ext_code_lease_#{System.unique_integer([:positive])}"
 
     {:ok, _} = ExtRegistry.start_link(name: reg_name)
     {:ok, _} = ExtSupervisor.start_link(name: sup_name)
     {:ok, _} = CommandRegistry.start_link(name: cmd_reg_name)
     {:ok, _} = KeymapActive.start_link(name: keymap_name)
+    {:ok, _} = CodeLease.start_link(name: code_lease_name)
 
     {:ok,
-     registry: reg_name, supervisor: sup_name, command_registry: cmd_reg_name, keymap: keymap_name}
+     registry: reg_name,
+     supervisor: sup_name,
+     command_registry: cmd_reg_name,
+     keymap: keymap_name,
+     code_lease: code_lease_name}
   end
 
   defp start_opts(ctx) do
-    [command_registry: ctx.command_registry, keymap: ctx.keymap]
+    [
+      command_registry: ctx.command_registry,
+      keymap: ctx.keymap,
+      code_lease: ctx.code_lease
+    ]
   end
 
   describe "register_stubs/5" do
@@ -237,7 +248,11 @@ defmodule Minga.Extension.LazyTest do
           refute Task.yield(stale_trigger, 25)
           send(finalizer_worker, :release)
           assert :ok = Task.await(stop_task, wait_timeout())
-          assert %{untouched: true} = Task.await(stale_trigger, wait_timeout())
+
+          assert {:extension_callback, {:extension, :lazy_redeclare_race},
+                  Minga.TestExtensions.LazyRedeclareRace, :lazy_redeclare_race_cmd,
+                  {:error, {:lazy_activation_failed, :lazy_redeclare_race, _reason}}} =
+                   Task.await(stale_trigger, wait_timeout())
         end)
 
       assert log =~ "Extension lazy_redeclare_race lazy activation failed"
@@ -392,16 +407,18 @@ defmodule Minga.Extension.LazyTest do
     end
 
     test "autoload ignores changed disk source and uses the admitted VM generation", ctx do
-      module = Minga.TestExtensions.LazyGenerationPinned
+      suffix = System.unique_integer([:positive])
+      module = Module.concat(Minga.TestExtensions, :"LazyGenerationPinned#{suffix}")
+      ext_name = :"lazy_generation_pinned_#{suffix}"
 
       {path, cleanup} =
-        make_extension("LazyGenerationPinned", """
+        make_extension("LazyGenerationPinned#{suffix}", """
         defmodule #{inspect(module)} do
           use Minga.Extension
           load_policy {:on_command, [:lazy_generation_cmd]}
           command :lazy_generation_cmd, "Generation", execute: {#{inspect(module)}, :run}
           @impl true
-          def name, do: :lazy_generation_pinned
+          def name, do: #{inspect(ext_name)}
           @impl true
           def description, do: "Lazy generation"
           @impl true
@@ -419,17 +436,17 @@ defmodule Minga.Extension.LazyTest do
       end)
 
       :ok =
-        ExtRegistry.register(ctx.registry, :lazy_generation_pinned, path,
+        ExtRegistry.register(ctx.registry, ext_name, path,
           load_policy: {:on_command, [:lazy_generation_cmd]}
         )
 
-      {:ok, entry} = ExtRegistry.get(ctx.registry, :lazy_generation_pinned)
+      {:ok, entry} = ExtRegistry.get(ctx.registry, ext_name)
 
       assert :ok =
                Lazy.register_stubs(
                  ctx.supervisor,
                  ctx.registry,
-                 :lazy_generation_pinned,
+                 ext_name,
                  entry,
                  start_opts(ctx)
                )
@@ -442,18 +459,18 @@ defmodule Minga.Extension.LazyTest do
                Lazy.autoload(
                  ctx.supervisor,
                  ctx.registry,
-                 :lazy_generation_pinned,
+                 ext_name,
                  start_opts(ctx)
                )
 
       assert {:ok, command} = CommandRegistry.lookup(ctx.command_registry, :lazy_generation_cmd)
 
-      assert {:extension_callback, {:extension, :lazy_generation_pinned}, ^module, :run,
+      assert {:extension_callback, {:extension, ^ext_name}, ^module, :run,
               {:ok, %{generation: :v1}}} = command.execute.(%{})
 
       assert_receive {:minga_event, :extension_restart_required,
                       %Minga.Events.ExtensionRestartRequiredEvent{
-                        extension: :lazy_generation_pinned,
+                        extension: ^ext_name,
                         reason: :source_changed
                       }}
     end
@@ -587,7 +604,12 @@ defmodule Minga.Extension.LazyTest do
       Process.exit(authority, :kill)
       log = Task.await(task, wait_timeout())
 
-      assert_receive {:lazy_command_exit_result, %{unchanged: true}}
+      assert_receive {:lazy_command_exit_result,
+                      {:extension_callback, {:extension, :lazy_command_authority_exit},
+                       Minga.TestExtensions.LazyCommandAuthorityExit,
+                       :lazy_command_authority_exit_cmd,
+                       {:error, {:lazy_activation_failed, :lazy_command_authority_exit, _reason}}}}
+
       assert log =~ "Extension lazy_command_authority_exit lazy activation failed"
       assert log =~ "authority_call_exit"
     end
@@ -642,6 +664,61 @@ defmodule Minga.Extension.LazyTest do
       # Second autoload should return the same pid
       assert {:ok, ^pid1} =
                Lazy.autoload(ctx.supervisor, ctx.registry, :autoload_idempotent, start_opts(ctx))
+    end
+
+    test "deferred extension command with input_schema preserves arity-2 args through stub activation",
+         ctx do
+      module =
+        ExtensionFixture.resident!("""
+        defmodule Minga.TestExtensions.LazyTypedCmd do
+          use Minga.Extension
+
+          load_policy {:on_command, [:lazy_typed_cmd]}
+
+          command :lazy_typed_cmd, "Lazy typed command",
+            execute: {Minga.TestExtensions.LazyTypedCmd, :run},
+            agent_help: true,
+            input_schema: %{
+              "type" => "object",
+              "additionalProperties" => false,
+              "properties" => %{"section" => %{"type" => "string"}}
+            }
+
+          @impl true
+          def name, do: :lazy_typed_ext
+          @impl true
+          def description, do: "Lazy typed test"
+          @impl true
+          def version, do: "1.0.0"
+          @impl true
+          def init(_config), do: {:ok, %{}}
+          def run(state, args), do: Map.put(state, :received_section, args["section"])
+        end
+        """)
+
+      :ok =
+        ExtRegistry.register_module(ctx.registry, :lazy_typed_ext, module,
+          load_policy: {:on_command, [:lazy_typed_cmd]}
+        )
+
+      {:ok, entry} = ExtRegistry.get(ctx.registry, :lazy_typed_ext)
+
+      assert :ok =
+               Lazy.register_stubs(
+                 ctx.supervisor,
+                 ctx.registry,
+                 :lazy_typed_ext,
+                 entry,
+                 start_opts(ctx)
+               )
+
+      assert {:ok, stub} = CommandRegistry.lookup(ctx.command_registry, :lazy_typed_cmd)
+      assert is_function(stub.execute, 2)
+      assert is_map(stub.input_schema)
+
+      assert {:extension_callback, {:extension, :lazy_typed_ext},
+              Minga.TestExtensions.LazyTypedCmd, :run, {:ok, %{received_section: "Summary"}}} =
+               stub.execute.(%{}, %{"section" => "Summary"})
     end
   end
 

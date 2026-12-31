@@ -979,6 +979,11 @@ defmodule MingaEditor.Commands do
        ),
        do: SearchCommands.execute(state, :confirm_project_search, ms)
 
+  defp invoke_command(state, _cmd, %Command{execute: fun}, _leaving_mode_state)
+       when is_function(fun, 2) do
+    MingaEditor.Extension.Sidebar.with_editor_selection(state, fn -> fun.(state, %{}) end)
+  end
+
   defp invoke_command(state, _cmd, %Command{execute: fun}, _leaving_mode_state) do
     MingaEditor.Extension.Sidebar.with_editor_selection(state, fn -> fun.(state) end)
   end
@@ -990,6 +995,27 @@ defmodule MingaEditor.Commands do
          _original_state
        ),
        do: updated_state
+
+  defp normalize_registered_command_result(
+         {:extension_callback, _source, _module, _function,
+          {:ok, {:ok, %EditorState{} = updated_state}}},
+         _original_state
+       ),
+       do: updated_state
+
+  defp normalize_registered_command_result(
+         {:extension_callback, _source, _module, _function,
+          {:ok, {:ok, %EditorState{} = updated_state, meta}}},
+         _original_state
+       )
+       when is_map(meta),
+       do: updated_state
+
+  defp normalize_registered_command_result(
+         {:extension_callback, _source, _module, _function, {:ok, {:error, _reason}}},
+         original_state
+       ),
+       do: original_state
 
   defp normalize_registered_command_result(
          {:extension_callback, source, module, function, {:ok, returned}},
@@ -1019,6 +1045,15 @@ defmodule MingaEditor.Commands do
        do: original_state
 
   defp normalize_registered_command_result(%EditorState{} = state, _original_state), do: state
+
+  defp normalize_registered_command_result({:ok, %EditorState{} = state}, _original_state),
+    do: state
+
+  defp normalize_registered_command_result({:ok, %EditorState{} = state, meta}, _original_state)
+       when is_map(meta),
+       do: state
+
+  defp normalize_registered_command_result({:error, _reason}, original_state), do: original_state
 
   defp normalize_registered_command_result(
          {%EditorState{} = state, action},

@@ -16,17 +16,18 @@ defmodule MingaEditor.State.Interaction do
           snapshot: MingaEditor.State.Onboarding.t()
         }
   @type command_findings_request :: %{
-          id: reference(),
-          task: Task.t(),
-          editor: pid(),
-          command: atom(),
-          registration: Minga.Command.Registry.registration_id(),
-          pane: MingaEditor.Window.id() | nil,
-          buffer: pid() | nil,
-          revision: Minga.Buffer.TextSnapshot.identity() | :no_buffer,
-          display_name: String.t(),
-          prior_list: Quickfix.id(),
-          focus: Ordered.focus_stamp()
+          required(:id) => reference(),
+          required(:task) => Task.t(),
+          required(:editor) => pid(),
+          required(:command) => atom(),
+          required(:registration) => Minga.Command.Registry.registration_id(),
+          required(:pane) => MingaEditor.Window.id() | nil,
+          required(:buffer) => pid() | nil,
+          required(:revision) => Minga.Buffer.TextSnapshot.identity() | :no_buffer,
+          required(:display_name) => String.t(),
+          required(:prior_list) => Quickfix.id(),
+          required(:focus) => Ordered.focus_stamp(),
+          optional(:waiter) => {reference(), pid()} | {reference(), pid(), boolean()} | nil
         }
   @type t :: %__MODULE__{
           editing_model: editing_model(),

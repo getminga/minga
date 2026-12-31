@@ -4,6 +4,8 @@ defmodule MingaEditor.MCP.SessionsTest do
 
   import MingaAgent.ArtifactRuntimeCase, only: [start_artifact_runtime: 1]
 
+  alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Options
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
@@ -105,6 +107,7 @@ defmodule MingaEditor.MCP.SessionsTest do
     backend = Keyword.get(opts, :backend, :headless)
     provider_module = Keyword.get(opts, :agent_provider_module)
     provider_opts = Keyword.get(opts, :agent_provider_opts, [])
+    command_registry = Keyword.get(opts, :command_registry)
 
     editor_opts =
       [
@@ -119,6 +122,7 @@ defmodule MingaEditor.MCP.SessionsTest do
         project_root: ctx.workspace,
         agent_session_manager: ctx.session_manager
       ]
+      |> maybe_put(:command_registry, command_registry)
       |> maybe_put(:agent_provider_module, provider_module)
       |> maybe_put(:agent_provider_opts, if(provider_opts != [], do: provider_opts))
 
@@ -208,7 +212,7 @@ defmodule MingaEditor.MCP.SessionsTest do
       ro_names = Enum.map(ro_tools, & &1["name"])
 
       assert Enum.sort(ro_names) ==
-               ~w(get_context get_messages list_diagnostics minga_help open_location read_buffer read_screen run_command)
+               ~w(discover_operations get_context get_messages invoke_operation list_diagnostics minga_help open_location read_buffer read_screen run_command)
 
       refute "start_session" in ro_names
 
@@ -240,7 +244,7 @@ defmodule MingaEditor.MCP.SessionsTest do
 
       assert Enum.sort(sess_names) ==
                Enum.sort(
-                 ~w(get_context get_messages list_diagnostics minga_help open_location read_buffer read_screen run_command) ++
+                 ~w(discover_operations get_context get_messages invoke_operation list_diagnostics minga_help open_location read_buffer read_screen run_command) ++
                    expected_session_tools
                )
 
@@ -281,6 +285,133 @@ defmodule MingaEditor.MCP.SessionsTest do
 
       assert %{"ok" => false, "code" => "invalid_arguments"} =
                call_tool(sock, "v5", "list_sessions", %{"owner" => "other"})
+
+      :gen_tcp.close(sock)
+    end
+
+    test "a :sessions client learns what must be granted and runs one granted extension operation without enabling :mcp_commands or exporting internal session tools",
+         ctx do
+      reg_name = :"mcp_sess_ext_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CommandRegistry, name: reg_name})
+
+      test_pid = self()
+
+      notebook_cmd = %Command{
+        name: :open_notebook,
+        description: "Open Notebook",
+        execute: fn state ->
+          send(test_pid, :notebook_invoked_in_sessions_mode)
+          {:ok, state, %{status_note: "notebook_ready"}}
+        end,
+        agent_help: true
+      }
+
+      assert :ok =
+               CommandRegistry.register_command(
+                 reg_name,
+                 {:extension, :notebook},
+                 notebook_cmd,
+                 :user
+               )
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx, mode: :sessions, command_registry: reg_name)
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      # :mcp_commands stays off; client discovers extension:notebook:open_notebook
+      assert %{"ok" => true, "result" => disc1} =
+               call_tool(sock, "d1", "discover_operations", %{"query" => "notebook"})
+
+      assert disc1["authorization"]["mode"] == "sessions"
+      assert disc1["authorization"]["commands_enabled"] == false
+
+      [op1] = disc1["operations"]
+      assert op1["id"] == "extension:notebook:open_notebook"
+      assert op1["availability"]["status"] == "permission_required"
+      assert op1["availability"]["available"] == false
+      assert is_binary(op1["availability"]["grant_hint"])
+
+      # Internal session tools (find_file, shell, read_file, write_file) are NEVER exported
+      assert %{"ok" => true, "result" => all_disc} =
+               call_tool(sock, "d-all", "discover_operations", %{"limit" => 25})
+
+      all_names = Enum.map(all_disc["operations"], & &1["name"])
+
+      for internal_tool <- ~w(find_file shell read_file write_file edit_file grep) do
+        refute internal_tool in all_names
+      end
+
+      # User grants ONLY extension:notebook:open_notebook (never flipping :mcp_commands)
+      assert {:ok, _grant} =
+               MingaEditor.authorize_mcp_operation(editor, "extension:notebook:open_notebook")
+
+      assert %{"ok" => true, "result" => disc2} =
+               call_tool(sock, "d2", "discover_operations", %{"query" => "notebook"})
+
+      [op2] = disc2["operations"]
+      assert op2["availability"]["status"] == "available"
+      assert op2["availability"]["available"] == true
+
+      # Invoke succeeds with verified receipt
+      assert %{"ok" => true, "result" => receipt} =
+               call_tool(sock, "inv-nb", "invoke_operation", %{
+                 "operation" => "extension:notebook:open_notebook",
+                 "offer" => op2["offer"]
+               })
+
+      assert receipt["status"] == "applied"
+      assert receipt["applied"] == true
+      assert receipt["affected"]["status_note"] == "notebook_ready"
+      assert_receive :notebook_invoked_in_sessions_mode
+
+      # Unrelated built-in commands STILL require permission (:mcp_commands stayed off!)
+      assert %{"ok" => true, "result" => toggle_disc} =
+               call_tool(sock, "d-toggle", "discover_operations", %{"query" => "agent_toggle"})
+
+      [toggle_op] = toggle_disc["operations"]
+      assert toggle_op["id"] == "command:agent_toggle"
+      assert toggle_op["availability"]["status"] == "permission_required"
+
+      assert %{"ok" => true, "result" => toggle_refused} =
+               call_tool(sock, "inv-toggle", "invoke_operation", %{
+                 "operation" => "command:agent_toggle",
+                 "offer" => toggle_op["offer"]
+               })
+
+      assert toggle_refused["status"] == "refused"
+      assert toggle_refused["reason_code"] == "commands_disabled"
+
+      # Target query for a missing session returns only per-session ops marked unavailable_here
+      assert %{"ok" => true, "result" => %{"operations" => missing_sess_ops}} =
+               call_tool(sock, "d-sess-miss", "discover_operations", %{
+                 "target" => "session:missing"
+               })
+
+      missing_ids = Enum.map(missing_sess_ops, & &1["id"]) |> Enum.sort()
+
+      assert missing_ids == [
+               "session:cancel_turn",
+               "session:clear_session",
+               "session:close_session",
+               "session:send_prompt"
+             ]
+
+      for op <- missing_sess_ops do
+        assert op["availability"]["status"] == "unavailable_here"
+        assert op["availability"]["reason_code"] == "not_found"
+        assert op["target"]["target_id"] == "session:missing"
+      end
+
+      # Invalid UUID in session:send_prompt is classified as refused (invalid_arguments), not failed
+      assert %{"ok" => true, "result" => %{"operations" => [start_op]}} =
+               call_tool(sock, "d-start", "discover_operations", %{
+                 "purpose" => "session",
+                 "query" => "start_session"
+               })
+
+      assert start_op["availability"]["status"] == "available"
+      assert start_op["target"]["target_id"] == "sessions"
 
       :gen_tcp.close(sock)
     end
@@ -547,6 +678,199 @@ defmodule MingaEditor.MCP.SessionsTest do
       assert done_receipt["needs_you"] == nil
       assert done_receipt["result"] =~ "Approved and saved."
       assert File.read!(Path.join(ctx.workspace, "notes.md")) =~ "# Approved title"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "session transitions invalidate discovery pagination cursors and send_prompt distinguishes admission from completion",
+         ctx do
+      suffix = System.unique_integer([:positive])
+      registry = :"mcp_cursor_routes_#{suffix}"
+      start_supervised!({InferenceRouteRegistry, name: registry})
+
+      script_path = Path.join(ctx.base, "stand_in_cursor.json")
+
+      File.write!(
+        script_path,
+        JSON.encode!([
+          %{
+            "reply" => "Proposing edit.",
+            "edits" => [
+              %{
+                "edit" => "notes.md",
+                "old" => "TODO: fill in the title",
+                "new" => "# Cursor verified title"
+              }
+            ],
+            "done" => "Approved edit done."
+          },
+          %{"reply" => "Quick turn.", "done" => "Quick turn complete."},
+          %{"reply" => "Final turn.", "done" => "Final turn complete."}
+        ])
+      )
+
+      env = %{
+        "MINGA_DRIVER_SOCKET" => Path.join(ctx.base, "cursor-driver.sock"),
+        "MINGA_DRIVE_AGENT_SCRIPT" => script_path
+      }
+
+      start_supervised!({StandIn, env: env, enabled?: true, registry: registry})
+      Options.set(ctx.options, :agent_model, StandIn.model_reference())
+      Options.set(ctx.options, :agent_tool_approval, :destructive)
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
+          ]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "cur-start", "start_session", %{
+                 "model" => StandIn.model_reference(),
+                 "label" => "Cursor session"
+               })
+
+      target = "session:#{session_id}"
+
+      # 1. Idle session: list available operations with limit: 1
+      assert %{"ok" => true, "result" => idle_page1} =
+               call_tool(sock, "cur-p1", "discover_operations", %{
+                 "target" => target,
+                 "availability" => "available",
+                 "limit" => 1
+               })
+
+      assert [first_idle_op] = idle_page1["operations"]
+      assert first_idle_op["id"] == "session:clear_session"
+      assert idle_page1["page"]["truncated"] == true
+      stale_cursor = idle_page1["page"]["next_cursor"]
+      assert is_binary(stale_cursor)
+
+      # Fetch send_prompt offer while idle
+      assert %{"ok" => true, "result" => %{"operations" => [send_op1]}} =
+               call_tool(sock, "cur-send-disc", "discover_operations", %{
+                 "target" => target,
+                 "query" => "send_prompt"
+               })
+
+      # 2. Send a turn that pauses on needs_you approval via invoke_operation:
+      # admission/needs_you must NOT report applied: true!
+      assert %{"ok" => true, "result" => ny_inv} =
+               call_tool(sock, "cur-ny-inv", "invoke_operation", %{
+                 "operation" => "session:send_prompt",
+                 "offer" => send_op1["offer"],
+                 "arguments" => %{
+                   "session_id" => session_id,
+                   "prompt" => "Edit notes.md",
+                   "submission_id" => uuid(21),
+                   "wait_ms" => 5_000
+                 }
+               })
+
+      assert ny_inv["status"] == "timeout"
+      assert ny_inv["applied"] == false
+      assert ny_inv["queued"] == true
+      assert ny_inv["reason_code"] == "waiting_for_person"
+      assert ny_inv["state"]["state"] == "needs_you"
+      assert ny_inv["read_back"]["tool"] == "read_turn"
+      turn_handle = ny_inv["affected"]["turn_handle"]
+
+      # 3. Fresh discovery moves close_session to page 1; replaying old cursor MUST fail stale_cursor!
+      assert %{"ok" => true, "result" => waiting_page1} =
+               call_tool(sock, "cur-wait-p1", "discover_operations", %{
+                 "target" => target,
+                 "availability" => "available",
+                 "limit" => 1
+               })
+
+      assert [waiting_op] = waiting_page1["operations"]
+      assert waiting_op["id"] == "session:close_session"
+      assert waiting_page1["page"]["truncated"] == false
+
+      assert %{"ok" => false, "code" => "stale_cursor"} =
+               call_tool(sock, "cur-stale", "discover_operations", %{
+                 "target" => target,
+                 "availability" => "available",
+                 "limit" => 1,
+                 "cursor" => stale_cursor
+               })
+
+      # Approve the pending turn so the session returns to idle
+      state = Call.state(editor)
+      {:ok, %{session: session_pid}} = Conversations.fetch(state, session_id)
+      pending = Tasks.approval(state.agent_connection.tasks, session_pid)
+      assert pending != nil
+
+      Call.replace_state(editor, fn s ->
+        TaskWorkflow.answer_presented(s, session_pid, pending.approval.target, :approve)
+      end)
+
+      assert %{"ok" => true, "result" => %{"state" => "done"}} =
+               call_tool(sock, "cur-wait-done", "read_turn", %{
+                 "turn_handle" => turn_handle,
+                 "wait_ms" => 5_000
+               })
+
+      # 4. Admission-only send_prompt (wait_ms: 0) reports timeout/queued, NOT applied
+      assert %{"ok" => true, "result" => %{"operations" => [send_op2]}} =
+               call_tool(sock, "cur-send-disc2", "discover_operations", %{
+                 "target" => target,
+                 "query" => "send_prompt"
+               })
+
+      assert %{"ok" => true, "result" => admit_inv} =
+               call_tool(sock, "cur-admit", "invoke_operation", %{
+                 "operation" => "session:send_prompt",
+                 "offer" => send_op2["offer"],
+                 "arguments" => %{
+                   "session_id" => session_id,
+                   "prompt" => "Quick turn",
+                   "submission_id" => uuid(22),
+                   "wait_ms" => 0
+                 }
+               })
+
+      assert admit_inv["status"] == "timeout"
+      assert admit_inv["applied"] == false
+      assert admit_inv["queued"] == true
+      assert admit_inv["reason_code"] == "turn_in_progress"
+      assert admit_inv["read_back"]["tool"] == "read_turn"
+
+      assert %{"ok" => true, "result" => %{"state" => "done"}} =
+               call_tool(sock, "cur-admit-done", "read_turn", %{
+                 "turn_handle" => admit_inv["affected"]["turn_handle"],
+                 "wait_ms" => 5_000
+               })
+
+      # 5. Completed send_prompt (wait_ms: 5_000 reaching state: "done") reports applied: true
+      assert %{"ok" => true, "result" => %{"operations" => [send_op3]}} =
+               call_tool(sock, "cur-send-disc3", "discover_operations", %{
+                 "target" => target,
+                 "query" => "send_prompt"
+               })
+
+      assert %{"ok" => true, "result" => done_inv} =
+               call_tool(sock, "cur-done-inv", "invoke_operation", %{
+                 "operation" => "session:send_prompt",
+                 "offer" => send_op3["offer"],
+                 "arguments" => %{
+                   "session_id" => session_id,
+                   "prompt" => "Final turn",
+                   "submission_id" => uuid(23),
+                   "wait_ms" => 5_000
+                 }
+               })
+
+      assert done_inv["status"] == "applied"
+      assert done_inv["applied"] == true
+      assert done_inv["state"]["state"] == "done"
 
       :gen_tcp.close(sock)
     end
@@ -1149,6 +1473,93 @@ defmodule MingaEditor.MCP.SessionsTest do
 
       :gen_tcp.close(sock1)
       :gen_tcp.close(sock2)
+    end
+
+    test "discover_operations and invoke_operation reject require_presented for session operations even on GUI backend with an idle session",
+         ctx do
+      %{info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          backend: :gui,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts: [script: [%{events: []}]]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "rp-start", "start_session", %{})
+
+      # Without require_presented, clear_session is available on the idle session
+      assert %{"ok" => true, "result" => %{"operations" => [clear_op]}} =
+               call_tool(sock, "rp-disc-avail", "discover_operations", %{
+                 "purpose" => "session",
+                 "target" => "session:#{session_id}",
+                 "query" => "clear_session",
+                 "availability" => "available"
+               })
+
+      assert clear_op["id"] == "session:clear_session"
+      assert clear_op["availability"]["status"] == "available"
+      assert clear_op["supports_wait_for_presented"] == false
+
+      # With require_presented: true, NO session operations are reported as available
+      assert %{"ok" => true, "result" => %{"operations" => []}} =
+               call_tool(sock, "rp-disc-none", "discover_operations", %{
+                 "purpose" => "session",
+                 "availability" => "available",
+                 "require_presented" => true
+               })
+
+      assert %{"ok" => true, "result" => %{"operations" => []}} =
+               call_tool(sock, "rp-disc-target-none", "discover_operations", %{
+                 "purpose" => "session",
+                 "target" => "session:#{session_id}",
+                 "availability" => "available",
+                 "require_presented" => true
+               })
+
+      # Listing all session operations with require_presented: true marks every one unsupported
+      assert %{"ok" => true, "result" => %{"operations" => all_session_ops}} =
+               call_tool(sock, "rp-disc-all", "discover_operations", %{
+                 "purpose" => "session",
+                 "require_presented" => true
+               })
+
+      assert Enum.map(all_session_ops, & &1["id"]) |> Enum.sort() == [
+               "session:cancel_turn",
+               "session:clear_session",
+               "session:close_session",
+               "session:list_sessions",
+               "session:read_turn",
+               "session:send_prompt",
+               "session:start_session"
+             ]
+
+      for op <- all_session_ops do
+        assert op["availability"]["status"] == "unsupported"
+        assert op["availability"]["available"] == false
+        assert op["availability"]["reason_code"] == "unsupported_capability"
+
+        assert Enum.any?(op["prerequisites"], fn pre ->
+                 pre["requirement"] == "supports_presented_wait" and pre["met"] == false
+               end)
+      end
+
+      # Invoking a session operation with require_presented: true is refused with the same reason code
+      assert %{"ok" => true, "result" => refused} =
+               call_tool(sock, "rp-inv-clear", "invoke_operation", %{
+                 "operation" => "session:clear_session",
+                 "offer" => clear_op["offer"],
+                 "arguments" => %{"session_id" => session_id},
+                 "require_presented" => true
+               })
+
+      assert refused["status"] == "refused"
+      assert refused["applied"] == false
+      assert refused["reason_code"] == "unsupported_capability"
+
+      :gen_tcp.close(sock)
     end
   end
 

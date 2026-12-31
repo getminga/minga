@@ -68,7 +68,8 @@ defmodule Minga.Extension.SdkContractTest do
       {:cast, 1} => :host_construction,
       {:data?, 1} => :host_construction,
       {:owned_proposal, 1} => :host_construction,
-      {:submit, 3} => :host_dispatch
+      {:submit, 3} => :host_dispatch,
+      {:submit_result, 3} => :host_dispatch
     },
     MingaEditor.Extension.Notification => %{
       {:remove_source, 2} => :lifecycle
