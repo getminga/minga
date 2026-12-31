@@ -1793,5 +1793,35 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       pasted = MingaEditor.Commands.Agent.input_paste(state, "Look at @lib/first.ex")
       assert pasted.workspace.agent_ui.panel.mention_statuses == %{"lib/first.ex" => :valid}
     end
+
+    test "folder-backed conversation in a different directory stays isolated and unindexed when typing",
+         %{tmp_dir: dir} do
+      project_dir = Path.join(dir, "project")
+      other_dir = Path.join(dir, "other")
+      File.mkdir_p!(project_dir)
+      File.mkdir_p!(other_dir)
+
+      state = project_state(project_dir, ["notes.md"])
+
+      conv =
+        state.conversations
+        |> Map.fetch!("fixture-agent")
+        |> Map.merge(%{
+          project_root: other_dir,
+          working_folder: {:folder, other_dir},
+          launch_folder: {{:folder, other_dir}, {:ok, other_dir, :local}}
+        })
+
+      state = %{state | conversations: Map.put(state.conversations, "fixture-agent", conv)}
+
+      assert {^other_dir, []} = MingaEditor.Agent.MentionSignals.catalog(state)
+      typed = type_text(state, "@notes ")
+
+      refute MingaAgent.DraftFileMentions.markers?(
+               PromptBuffer.input_text(typed.workspace.agent_ui)
+             )
+
+      assert typed.workspace.agent_ui.panel.mention_statuses == %{"notes" => :invalid}
+    end
   end
 end

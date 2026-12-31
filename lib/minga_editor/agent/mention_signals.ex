@@ -148,30 +148,33 @@ defmodule MingaEditor.Agent.MentionSignals do
       end
 
     case conv_id && Conversations.fetch(state, conv_id) do
-      {:ok, %Conversation{working_folder: {:scratch, _dir}}} -> :scratch
-      {:ok, %Conversation{working_folder: {:unavailable, _reason}}} -> :scratch
-      {:ok, %Conversation{working_folder: {:project, root}}} when is_binary(root) -> root
-      {:ok, %Conversation{working_folder: {:folder, root}}} when is_binary(root) -> root
-      {:ok, %Conversation{project_root: root}} when is_binary(root) -> root
-      {:ok, %Conversation{}} -> nil
+      {:ok, %Conversation{} = conv} -> conversation_root(conv)
       _no_conversation -> nil
     end
   end
 
+  @spec conversation_root(Conversation.t()) :: String.t() | :scratch | nil
+  defp conversation_root(%Conversation{working_folder: {:scratch, _dir}}), do: :scratch
+  defp conversation_root(%Conversation{working_folder: {:unavailable, _reason}}), do: :scratch
+
+  defp conversation_root(%Conversation{
+         working_folder: {kind, raw},
+         launch_folder: {{kind, raw}, {:ok, canonical, _identity}}
+       })
+       when kind in [:project, :folder] and is_binary(canonical),
+       do: canonical
+
+  defp conversation_root(%Conversation{working_folder: {kind, root}})
+       when kind in [:project, :folder] and is_binary(root),
+       do: root
+
+  defp conversation_root(%Conversation{project_root: root}) when is_binary(root), do: root
+  defp conversation_root(%Conversation{}), do: nil
+
+  # Compare pre-resolved root identities without hitting the filesystem during typing.
   @spec same_root?(String.t(), String.t()) :: boolean()
   defp same_root?(same, same), do: true
-
-  defp same_root?(a, b) do
-    canon(a) == canon(b)
-  end
-
-  @spec canon(String.t()) :: String.t()
-  defp canon(path) do
-    case Minga.Project.Root.canonical_path(path) do
-      {:ok, canonical} -> canonical
-      _error -> Path.expand(path)
-    end
-  end
+  defp same_root?(a, b), do: Path.expand(a) == Path.expand(b)
 
   @spec normalize_file(String.t()) :: String.t()
   defp normalize_file("./" <> path), do: normalize_file(path)
