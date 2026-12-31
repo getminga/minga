@@ -1113,6 +1113,7 @@ surfaces = ["edit_timeline"]
 states = []
 frontends = ["macos", "tui"]
 status = "existing-only"
+boards = { macos = "Chrome_Guided_Review.dc.html" }
 transient = true
 exits = [
   { key = "q", click = "close", to = "edit.plain" },
