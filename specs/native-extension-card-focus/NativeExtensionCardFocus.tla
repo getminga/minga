@@ -26,7 +26,7 @@ NoWitness == [offer |-> NoOffer, lineage |-> 0]
 
 (* The two original cards belong to the same source and can expose the same action.
  * Offers encode their distinct publication targets for this slice.
- * Each case parks an earlier input effect and captures all test keys before it finishes.
+ * Each case begins with an earlier input effect parked. The late ACK case can resume the queue before the new card is acknowledged.
  * The expected results are fixed independently of the actions below. *)
 Event(kind, offer, owner) == [kind |-> kind, offer |-> offer, owner |-> owner]
 Simple(kind) == Event(kind, NoOffer, 0)
@@ -46,8 +46,8 @@ Plan(caseName, first) ==
       [] caseName = "footer" ->
            <<Key, Event("footer", first, 1), Key, Resume>>
       [] caseName = "late-ack" ->
-           <<Key, Event("replace", second, 0), Enter(Replacement, 2), Key,
-             Simple("ack"), Key, Resume>>
+           <<Key, Event("replace", second, 0), Enter(Replacement, 2), Key, Resume,
+             Simple("ack"), Key>>
       [] caseName = "focused-replacement" ->
            <<Key, Event("replace", first, 0), Event("renew", Replacement, 1), Key,
              Simple("ack"), Key, Resume>>
@@ -101,8 +101,8 @@ Produce ==
               [] OTHER -> send
 
 Observe(state, offer) ==
-    IF Defect = "keep-old-focus" /\ offer # NoOffer /\ offer \notin state.ack
-    THEN state
+    IF Defect = "focus-waits-for-ack" /\ offer # NoOffer /\ offer \notin state.ack
+    THEN [state EXCEPT !.deferredFocus = offer]
     ELSE IF Defect = "queue-focus" /\ state.parked
     THEN [state EXCEPT !.deferredFocus = offer]
     ELSE IF offer = state.observed.offer
@@ -113,6 +113,12 @@ Witness(state) ==
     IF state.observed.offer \in state.ack \cap state.live
     THEN state.observed
     ELSE NoWitness
+
+Acknowledge(state) ==
+    LET acknowledged == [state EXCEPT !.ack = state.live]
+    IN IF Defect = "focus-waits-for-ack" /\ state.deferredFocus \in state.live
+       THEN Observe(acknowledged, state.deferredFocus)
+       ELSE acknowledged
 
 Receive ==
     /\ Len(s.wire) > 0
@@ -125,7 +131,7 @@ Receive ==
               [] event.kind = "replace" ->
                    [received EXCEPT !.live = (@ \ {event.offer}) \cup {Replacement}]
               [] event.kind = "ack" \/ (event.kind = "wrong-ack" /\ Defect = "ignore-ack-id") ->
-                   [received EXCEPT !.ack = s.live]
+                   Acknowledge(received)
               [] event.kind = "wrong-ack" -> received
               [] event.kind = "key" -> [received EXCEPT !.pending = Append(@, Witness(s))]
               [] event.kind = "resume" ->

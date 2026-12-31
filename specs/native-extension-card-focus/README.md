@@ -14,8 +14,8 @@ Both original cards remain distinct even though they can expose the same action.
 | Leave and return to A without changing the offer | The original key expires and the fresh key runs on A |
 | After returning to A, tear down the previous responder | The stale tear-down has no effect, and both fresh keys run on A |
 | Move between two controls on A | Both admitted keys retain their target |
-| Switch to an offer that has not been acknowledged, then ACK it | The previous focus loses authority immediately, and only a key captured after the ACK runs |
+| Switch to an offer that has not been acknowledged, then release the wait before the ACK | The previous focus loses authority immediately, and only a key captured after the ACK runs |
 | Replace the focused card's offer without moving native focus | The focused responder reports the new offer, and only a key captured after its ACK runs |
 | Send a wrong ACK before the correct ACK | The wrong ACK admits no key, and a key captured after the correct ACK runs |
 
-Run `scripts/tlc native-extension-card-focus` and `scripts/tlc native-extension-card-focus --bugs`. The negative controls let a key overtake focus on the wire, queue focus behind the wait, release a stale local responder, ignore focus lineage, capture at drain, retain focus on the previous card after an unacknowledged switch, fail to report a replacement offer on the still-focused responder, and accept an ACK for the wrong frame.
+Run `scripts/tlc native-extension-card-focus` and `scripts/tlc native-extension-card-focus --bugs`. The negative controls let a key overtake focus on the wire, queue focus behind the wait, release a stale local responder, ignore focus lineage, capture at drain, retain focus on the previous card until the new offer is acknowledged, fail to report a replacement offer on the still-focused responder, and accept an ACK for the wrong frame.
