@@ -9,6 +9,8 @@ defmodule MingaAgent.DraftFileMentions do
   A mention is in the message exactly when its marker is in the text. The table only grows until the draft is sent or cleared, so deleting a marker and undoing that delete brings the pill back without extra bookkeeping. On send, each marker expands back to `"@\#{path}"` so the file is read freshly at send time rather than snapshotted early.
   """
 
+  alias MingaAgent.FileMention
+
   @marker_base 0xF8000
   @object_id_base 0x20000
   @max_entries 0x7FFD
@@ -137,17 +139,19 @@ defmodule MingaAgent.DraftFileMentions do
   and spaces inside a locked pill's filename never truncate it.
   """
   @spec extract_prompt_mentions(t(), String.t()) ::
-          {String.t(), [MingaAgent.FileMention.mention()]}
+          {String.t(), [FileMention.mention()]}
   def extract_prompt_mentions(%__MODULE__{} = table, text) when is_binary(text) do
     if markers?(text) do
-      {expanded_parts, mask_parts, pill_mentions, _col} =
+      code_ranges = FileMention.code_ranges(text, include_unclosed: false)
+
+      {expanded_parts, mask_parts, pill_mentions, _col, _raw_byte} =
         @marker_pattern
         |> Regex.split(text, include_captures: true)
-        |> Enum.reduce({[], [], [], 0}, &accumulate_prompt_part(table, &1, &2))
+        |> Enum.reduce({[], [], [], 0, 0}, &accumulate_prompt_part(table, code_ranges, &1, &2))
 
       expanded = IO.iodata_to_binary(Enum.reverse(expanded_parts))
       plain_mask = IO.iodata_to_binary(Enum.reverse(mask_parts))
-      plain_mentions = MingaAgent.FileMention.extract_mentions(plain_mask)
+      plain_mentions = FileMention.extract_mentions(plain_mask)
 
       all_mentions =
         (pill_mentions ++ plain_mentions)
@@ -155,40 +159,56 @@ defmodule MingaAgent.DraftFileMentions do
 
       {expanded, all_mentions}
     else
-      {text, MingaAgent.FileMention.extract_mentions(text)}
+      {text, FileMention.extract_mentions(text)}
     end
   end
 
   @spec accumulate_prompt_part(
           t(),
+          [FileMention.code_range()],
           String.t(),
-          {iodata(), iodata(), [MingaAgent.FileMention.mention()], non_neg_integer()}
-        ) :: {iodata(), iodata(), [MingaAgent.FileMention.mention()], non_neg_integer()}
-  defp accumulate_prompt_part(table, <<cp::utf8>> = part, {expanded, mask, pills, col})
+          {iodata(), iodata(), [FileMention.mention()], non_neg_integer(), non_neg_integer()}
+        ) ::
+          {iodata(), iodata(), [FileMention.mention()], non_neg_integer(), non_neg_integer()}
+  defp accumulate_prompt_part(
+         table,
+         code_ranges,
+         <<cp::utf8>> = part,
+         {expanded, mask, pills, col, raw_byte}
+       )
        when cp > @marker_base and cp <= @marker_base + @max_entries do
+    next_raw_byte = raw_byte + byte_size(part)
+
     with {:ok, id} <- object_id(cp),
          {:ok, path} <- fetch(table, id) do
       text = label(path)
       len = String.length(text)
 
-      mention = %{
-        path: path,
-        start: col,
-        stop: col + len,
-        start_col: col,
-        end_col: col + len
-      }
+      next_pills =
+        if byte_in_ranges?(code_ranges, raw_byte) do
+          pills
+        else
+          [%{path: path, start: col, stop: col + len, start_col: col, end_col: col + len} | pills]
+        end
 
-      {[text | expanded], [String.duplicate(" ", len) | mask], [mention | pills], col + len}
+      {[text | expanded], [String.duplicate(" ", len) | mask], next_pills, col + len,
+       next_raw_byte}
     else
       _unknown ->
-        _ = part
-        {expanded, mask, pills, col}
+        {expanded, mask, pills, col, next_raw_byte}
     end
   end
 
-  defp accumulate_prompt_part(_table, segment, {expanded, mask, pills, col}) do
-    {[segment | expanded], [segment | mask], pills, col + String.length(segment)}
+  defp accumulate_prompt_part(_table, _code_ranges, segment, {expanded, mask, pills, col, byte}) do
+    {[segment | expanded], [segment | mask], pills, col + String.length(segment),
+     byte + byte_size(segment)}
+  end
+
+  @spec byte_in_ranges?([FileMention.code_range()], non_neg_integer()) :: boolean()
+  defp byte_in_ranges?(ranges, byte_offset) do
+    Enum.any?(ranges, fn {start_byte, end_byte} ->
+      byte_offset >= start_byte and byte_offset < end_byte
+    end)
   end
 
   @spec expand_marker(t(), String.t()) :: String.t()

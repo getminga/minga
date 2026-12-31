@@ -1358,8 +1358,9 @@ defmodule MingaEditor.Commands.AgentSubStates do
     {line, FileMention.byte_col_to_grapheme_col(full_text, line, byte_col)}
   end
 
+  @doc "Recomputes cached plain-text mention statuses for the composer draft against the conversation's catalog."
   @spec refresh_mention_statuses(state()) :: state()
-  defp refresh_mention_statuses(state) do
+  def refresh_mention_statuses(state) do
     panel = state.workspace.agent_ui.panel
     maybe_update_mention_statuses(state, panel)
   end

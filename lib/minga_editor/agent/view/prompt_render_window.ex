@@ -52,7 +52,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   @typedoc "Agent view context."
   @type ctx :: ViewContext.t()
   @type projection :: PromptProjection.t()
-  @type token_status :: :valid | :partial | :invalid
+  @type token_status :: :valid | :partial | :invalid | :unchecked
   @type token_range :: %{
           required(:start_col) => non_neg_integer(),
           required(:end_col) => non_neg_integer(),
@@ -688,11 +688,35 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   @spec mention_token_status(String.t(), non_neg_integer(), non_neg_integer(), token_context()) ::
           token_status()
   defp mention_token_status(path, logical_idx, start_col, ctx) do
-    cond do
-      known_project_entry?(path, ctx) -> :valid
-      partial_completion_match?(ctx.completion, logical_idx, start_col) -> :partial
-      true -> :invalid
+    case catalog_entry_status(path, ctx) do
+      :valid ->
+        :valid
+
+      other ->
+        if partial_completion_match?(ctx.completion, logical_idx, start_col),
+          do: :partial,
+          else: other
     end
+  end
+
+  @spec catalog_entry_status(String.t(), token_context()) :: :valid | :invalid | :unchecked
+  defp catalog_entry_status(path, %{mention_statuses: statuses}) when is_map(statuses) do
+    case Map.fetch(statuses, normalize_project_file(path)) do
+      {:ok, :valid} -> :valid
+      {:ok, :invalid} -> :invalid
+      :error -> :unchecked
+    end
+  end
+
+  defp catalog_entry_status(_path, %{project_files: nil}), do: :unchecked
+
+  defp catalog_entry_status(path, %{project_files: files, project_folders: folders}) do
+    normalized = normalize_project_file(path)
+    folder = String.trim_trailing(normalized, "/") <> "/"
+
+    if MapSet.member?(files, normalized) or MapSet.member?(folders, folder),
+      do: :valid,
+      else: :invalid
   end
 
   @spec partial_completion_match?(map() | nil, non_neg_integer(), non_neg_integer()) :: boolean()
@@ -706,25 +730,14 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
   defp partial_completion_match?(_comp, _line, _col), do: false
 
-  @spec known_project_entry?(String.t(), token_context()) :: boolean()
-  defp known_project_entry?(path, %{mention_statuses: statuses}) when is_map(statuses) do
-    Map.get(statuses, normalize_project_file(path)) == :valid
-  end
-
-  defp known_project_entry?(_path, %{project_files: nil}), do: false
-
-  defp known_project_entry?(path, %{project_files: files, project_folders: folders}) do
-    normalized = normalize_project_file(path)
-    folder = String.trim_trailing(normalized, "/") <> "/"
-    MapSet.member?(files, normalized) or MapSet.member?(folders, folder)
-  end
-
   @spec prompt_accessibility_label([{token_status(), String.t()}]) :: String.t()
-  defp prompt_accessibility_label([]), do: "Agent prompt"
-
   defp prompt_accessibility_label(statuses) do
-    summary = Enum.map_join(statuses, ", ", &format_mention_status/1)
-    "Agent prompt, " <> summary
+    reported = Enum.reject(statuses, fn {status, _path} -> status == :unchecked end)
+
+    case reported do
+      [] -> "Agent prompt"
+      list -> "Agent prompt, " <> Enum.map_join(list, ", ", &format_mention_status/1)
+    end
   end
 
   @spec format_mention_status({token_status(), String.t()}) :: String.t()

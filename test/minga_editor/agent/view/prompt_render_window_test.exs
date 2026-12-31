@@ -371,6 +371,19 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
              )
     end
 
+    test "treats mentions absent from mention_statuses as unchecked rather than not found" do
+      model =
+        PromptRenderWindow.build(
+          prompt_ctx("Look at @lib/first.ex", input_focused: true),
+          60,
+          {0, 0, 60, 1},
+          mention_statuses: %{}
+        )
+
+      assert model.diagnostic_ranges == []
+      assert model.accessibility_label == "Agent prompt"
+    end
+
     test "renders locked file mentions as :file inline objects with capsule colors" do
       {:ok, id, mentions} =
         MingaAgent.DraftFileMentions.add(

@@ -1752,5 +1752,13 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert length(MingaAgent.DraftFileMentions.live_ids(mentions, raw)) == 1
       assert PromptBuffer.expand_text(typed.workspace.agent_ui, raw) == "café @lib/first.ex"
     end
+
+    test "pasting a valid mention refreshes mention_statuses instead of leaving it unchecked", %{
+      tmp_dir: dir
+    } do
+      state = project_state(dir, ["lib/first.ex"])
+      pasted = MingaEditor.Commands.Agent.input_paste(state, "Look at @lib/first.ex")
+      assert pasted.workspace.agent_ui.panel.mention_statuses == %{"lib/first.ex" => :valid}
+    end
   end
 end

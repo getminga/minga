@@ -825,9 +825,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       unresolved =
         full_text
         |> MingaAgent.FileMention.extract_mentions(include_unclosed: true)
-        |> Enum.reject(fn %{path: path} ->
+        |> Enum.filter(fn %{path: path} ->
           norm = trim_leading_dot_slash(path)
-          Map.get(statuses, norm) == :valid
+          Map.get(statuses, norm) == :invalid
         end)
 
       case unresolved do

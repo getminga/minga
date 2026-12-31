@@ -1405,19 +1405,14 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec has_sendable_mentions?(UIState.t(), String.t()) :: boolean()
-  defp has_sendable_mentions?(%UIState{panel: %{draft_file_mentions: mentions} = panel}, text) do
-    raw =
-      if is_pid(panel.prompt_buffer) do
-        PromptBuffer.input_text(panel)
-      else
-        ""
-      end
-
-    has_locked? =
-      MingaAgent.DraftFileMentions.markers?(raw) and
-        MingaAgent.DraftFileMentions.live_ids(mentions, raw) != []
-
-    has_locked? or FileMention.extract_mentions(text) != []
+  defp has_sendable_mentions?(%UIState{panel: panel}, text) do
+    if is_pid(panel.prompt_buffer) do
+      raw = PromptBuffer.input_text(panel)
+      {_expanded, mentions} = PromptBuffer.expand_with_mentions(panel, raw)
+      mentions != []
+    else
+      FileMention.extract_mentions(text) != []
+    end
   end
 
   # The model check runs at send, not at attach, so images can be attached first
@@ -1876,8 +1871,13 @@ defmodule MingaEditor.Commands.Agent do
   @spec input_paste(state(), String.t()) :: state()
   def input_paste(state, text) do
     case MingaEditor.Agent.ImageAttach.paste(state, text) do
-      {:ok, state} -> state
-      :not_images -> update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+      {:ok, state} ->
+        AgentSubStates.refresh_mention_statuses(state)
+
+      :not_images ->
+        state
+        |> update_agent_ui(&PromptBuffer.insert_paste(&1, text))
+        |> AgentSubStates.refresh_mention_statuses()
     end
   end
 

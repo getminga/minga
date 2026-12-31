@@ -100,4 +100,27 @@ defmodule MingaAgent.DraftFileMentionsTest do
     assert resolved =~ "defmodule First, do: :ok"
     assert String.ends_with?(resolved, "See , please")
   end
+
+  test "extract_prompt_mentions keeps locked pills quoted in inline or fenced code literal" do
+    {:ok, id, table} = DraftFileMentions.add(DraftFileMentions.new(), "lib/first.ex")
+    marker = DraftFileMentions.marker(id)
+
+    {inline_expanded, inline_mentions} =
+      DraftFileMentions.extract_prompt_mentions(table, "Quote `#{marker}` here")
+
+    assert inline_expanded == "Quote `@lib/first.ex` here"
+    assert inline_mentions == []
+
+    {fenced_expanded, fenced_mentions} =
+      DraftFileMentions.extract_prompt_mentions(table, "Example:\n```\n#{marker}\n```")
+
+    assert fenced_expanded == "Example:\n```\n@lib/first.ex\n```"
+    assert fenced_mentions == []
+
+    {mixed_expanded, mixed_mentions} =
+      DraftFileMentions.extract_prompt_mentions(table, "Quote `#{marker}` and send #{marker}")
+
+    assert mixed_expanded == "Quote `@lib/first.ex` and send @lib/first.ex"
+    assert [%{path: "lib/first.ex", start_col: 31, end_col: 44}] = mixed_mentions
+  end
 end

@@ -721,7 +721,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         synced_panel([{:assistant, "hi"}])
         | input_focused: true,
           prompt_buffer: buf,
-          draft_file_mentions: mentions
+          draft_file_mentions: mentions,
+          mention_statuses: %{"lib/minga/author.ex" => :invalid}
       }
 
       model = context(session, unresolved_panel) |> AgentChatBuilder.build()
@@ -731,6 +732,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       assert {"@lib/minga/author.ex", "not found, won't attach"} in model.composer_hints
       refute Enum.any?(model.composer_hints, fn {k, _} -> k == "@ignored.ex" end)
+
+      unchecked_panel = %{unresolved_panel | mention_statuses: %{}}
+      unchecked_model = context(session, unchecked_panel) |> AgentChatBuilder.build()
+
+      refute Enum.any?(unchecked_model.composer_hints, fn {k, _} ->
+               k == "@lib/minga/author.ex"
+             end)
     end
   end
 
