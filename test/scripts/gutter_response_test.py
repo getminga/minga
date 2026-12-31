@@ -6,6 +6,7 @@ import socket
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -311,3 +312,118 @@ class GutterResponseTests(unittest.TestCase):
         obs_idle.on_sample(idle_captures[5], down)
         stream_idle = obs_idle.finalize()
         self.assertEqual(stream_idle, raw_idle)
+
+    def test_continuous_gutter_flat_beacon_retains_diagnostics_and_fails_reduction(self):
+        density = 2
+        width, height = 320, 800
+        window = dict(origin=[56, 28], cell=[4.25, 9], width=320, height=400,
+                      rows=40, totalLines=10_000, visualRows=10_000, foreground=True,
+                      font="Menlo", fontSize=7, scale=2, hostMinusCASeconds=[0, 0])
+        initial = np.random.default_rng(31).integers(40, 220, (height, width, 3), dtype=np.uint8)
+        down = np.roll(initial, -18, axis=0)
+        back = initial.copy()
+        # Keep the compositor beacon pixel flat across all frames while scrolls match cleanly.
+        for frame in (initial, down, back):
+            frame[-20, 256, 1] = 100
+        actions = [
+            dict(action="scroll", case="scroll", run=0, lines=1, intervalMs=16, pause=140),
+            dict(action="scroll", case="scroll", run=0, lines=-1, intervalMs=16, pause=140),
+        ]
+        sequence = [
+            ("sample", 0.90, initial, False),
+            ("input", 0, 0, 1.00),
+            ("input", 0, 1, 1.016),
+            ("input", 0, 2, 1.032),
+            ("sample", 1.032, down, False),
+            ("sample", 1.048, None, True),
+            ("sample", 1.064, None, True),
+            ("input", 1, 0, 1.12),
+            ("input", 1, 1, 1.136),
+            ("input", 1, 2, 1.152),
+            ("sample", 1.152, back, False),
+            ("sample", 1.168, None, True),
+            ("sample", 1.184, None, True),
+        ]
+        events = [dict(t=0.8 + i * 0.016, event=dict(refresh=dict(timestamp=0.8 + i * 0.016))) for i in range(110)]
+        events.extend([
+            dict(t=1.018, event=dict(apply=dict(generation=1, frame=1, input=1, mode="NORMAL", drawer=False))),
+            dict(t=1.019, event=dict(draw=dict(generation=1, frame=1, attempt=1, row=0, col=0, origin=1, offset=0.0))),
+            dict(t=1.0195, event=dict(atlas=dict(attempt=1, poolSlot=0, occupied=10, capacity=64, text=1, rows=40, uploads=1, bytes=1024, evictions=0))),
+            dict(t=1.020, event=dict(submit=dict(attempt=1, copy=False))),
+            dict(t=1.021, event=dict(gpu=dict(attempt=1, copy=False, start=1.0202, end=1.0209, completed=True))),
+        ])
+        stream_records = []
+        sidx = 0
+        for item in sequence:
+            if item[0] == "input":
+                _, a, s, t = item
+                events.append(dict(t=t, event=dict(input=dict(action=a, step=s))))
+                events.append(dict(t=t + 0.0005, event=dict(dispatched=dict(action=a, step=s))))
+                stream_records.append(("input", a, s, t))
+            else:
+                _, t, rgb, idle = item
+                if rgb is not None:
+                    bgra = np.empty((height, width, 4), dtype=np.uint8)
+                    bgra[:, :, :3] = rgb[:, :, ::-1]
+                    bgra[:, :, 3] = 255
+                    payload = np.ascontiguousarray(bgra).tobytes()
+                    w, h, stride, status, flags = width, height, width * 4, 0, 0
+                else:
+                    payload = b""
+                    w = h = stride = 0
+                    status, flags = 1, 1
+                events.append(dict(t=t + 0.0005, event=dict(pixels=dict(
+                    status=status, time=t, width=w, height=h, stride=stride, idle=idle))))
+                stream_records.append(("sample", status, w, h, stride, flags, len(payload), sidx, t, t + 0.0005, payload))
+                sidx += 1
+        events.sort(key=lambda e: e["t"])
+        with tempfile.TemporaryDirectory() as tmp:
+            stream_dir = Path(tmp) / "stream"
+            stream_dir.mkdir()
+            (stream_dir / "window.json").write_text(json.dumps(window))
+            (stream_dir / "plan.json").write_text(json.dumps(actions))
+            (stream_dir / "events.json").write_text(json.dumps(events))
+            frame_bytes = width * height * 4
+            (stream_dir / "capture.json").write_text(json.dumps(dict(
+                mode="stream", rawRecording=False, continuous=True,
+                bufferBudgetBytes=probe.DEFAULT_HANDOFF_BUDGET_BYTES,
+                peakBufferedBytes=frame_bytes, acceptedSamples=sidx,
+                acceptedImages=3, bytesStreamed=frame_bytes * 3, rawBytesWritten=0,
+            )))
+            server = probe.PixelStreamServer(
+                stream_dir,
+                lambda w, ring: gutter.GutterObserver(w, actions, density=density, continuous=True, ring=ring),
+                extent_factory=lambda w: dict(width=320, height=w["height"] * 2, continuous=True),
+            )
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.socket_path))
+            try:
+                for rec in stream_records:
+                    if rec[0] == "input":
+                        client.sendall(probe.STREAM_HEADER.pack(1, rec[1], rec[2], 0, 0, 0, 0, 0, rec[3], 0.0))
+                    else:
+                        client.sendall(probe.STREAM_HEADER.pack(0, *rec[1:10]))
+                        if rec[10]:
+                            client.sendall(rec[10])
+            finally:
+                client.close()
+            diagnostic = server.finish()
+            self.assertIsNotNone(diagnostic)
+            self.assertEqual(diagnostic["reason"], "No compositor beacon")
+            self.assertFalse((stream_dir / "window.bgra").exists())
+            manifest_path = stream_dir / "diagnostics" / "manifest.json"
+            frames_path = stream_dir / "diagnostics" / "frames.bgra"
+            self.assertTrue(manifest_path.exists())
+            self.assertTrue(frames_path.exists())
+            self.assertEqual((stream_dir / "diagnostics").stat().st_mode & 0o777, 0o700)
+            self.assertEqual(manifest_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(frames_path.stat().st_mode & 0o777, 0o600)
+            manifest = json.loads(manifest_path.read_text())
+            self.assertEqual(manifest["reason"], "No compositor beacon")
+            self.assertGreater(manifest["retained_bytes"], 0)
+            cap = json.loads((stream_dir / "capture.json").read_text())
+            self.assertTrue(cap["diagnosticFrames"]["retained"])
+            # Parent reducer still rejects the capture with the authoritative beacon failure.
+            with mock.patch.object(gutter, "plan", return_value=actions):
+                with self.assertRaisesRegex(ValueError, "No compositor beacon"):
+                    gutter.reduce_window(stream_dir, 40, dict(continuous=True))

@@ -343,6 +343,12 @@ class GutterObserver:
             self.first_failure = f"{self.missing_count} missing capture(s)"
             if self.ring is not None:
                 self.ring.latch(self.first_failure)
+        if self.continuous and self.first_failure is None:
+            if (self.window.get("scale") != 2 or self.beacon_min is None or self.beacon_max is None
+                    or self.beacon_max - self.beacon_min <= 128):
+                self.first_failure = "No compositor beacon"
+                if self.ring is not None:
+                    self.ring.latch(self.first_failure)
         return self.observations
 
     def finish(self, folder, ring=None):
