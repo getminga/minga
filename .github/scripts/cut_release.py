@@ -188,7 +188,7 @@ def ensure_ci_passes(repo, main_sha, *, resume=None):
         check_workflow_run = True
         if not ci_run:
             print(f"Dispatching CI on main (HEAD {main_sha})")
-            ci_run = watch_run(repo, dispatch_workflow(repo, CI_WORKFLOW), just_dispatched=True)
+            ci_run = watch_run(repo, dispatch_workflow(repo, CI_WORKFLOW, cut_release=True), just_dispatched=True)
         elif ci_run["status"] == "completed" and ci_run["conclusion"] == "success":
             check_workflow_run = False
 
@@ -220,11 +220,24 @@ def ensure_ci_passes(repo, main_sha, *, resume=None):
             return ci_run, check_workflow_run
 
 
-def trigger_and_watch_release(repo, ci_run, *, check_workflow_run):
+def trigger_and_watch_release(repo, ci_run, *, check_workflow_run, requalifying=False):
     ci_sha = ci_run["head_sha"]
+    # On recovery, a schedule or human dispatch owns automatic preparation even when its
+    # completed CI appears before workflow_run. Only our token-triggered CI needs a dispatch.
+    automatic = requalifying and not (
+        ci_run["event"] == "workflow_dispatch" and (ci_run.get("actor") or {}).get("login") == "github-actions[bot]"
+    )
     if check_workflow_run:
         time.sleep(WORKFLOW_RUN_GRACE_SECONDS)
     release_run_id = find_release(repo, ci_run)
+    if automatic and release_run_id is None:
+        for _ in range(10):
+            time.sleep(WATCH_INTERVAL_SECONDS)
+            release_run_id = find_release(repo, ci_run)
+            if release_run_id is not None:
+                break
+        else:
+            raise ValueError(f"No automatic release found for CI {ci_run['id']} attempt {ci_run['run_attempt']}; refusing duplicate preparation")
 
     just_dispatched = release_run_id is None
     if just_dispatched:
@@ -296,6 +309,8 @@ def cut_release(repo, *, summary_file=None, resume=""):
             raise ValueError("invalid Cut Release continuation")
         state = tuple(map(int, resume.split(":")))
     main_sha = None if state else main_head(repo)
+    # A long-running requalification can resume from a CI-only handoff. Keep the same no-duplicate rule there.
+    requalifying = bool(state)
     while True:
         try:
             if state and len(state) == 4:
@@ -305,12 +320,13 @@ def cut_release(repo, *, summary_file=None, resume=""):
                 release_run_id = watch_run(repo, release_id, ci=ci_run, attempt=release_attempt)["id"]
             else:
                 ci_run, check = ensure_ci_passes(repo, main_sha, resume=state)
-                release_run_id = trigger_and_watch_release(repo, ci_run, check_workflow_run=check)
+                release_run_id = trigger_and_watch_release(repo, ci_run, check_workflow_run=check, requalifying=requalifying)
             break
         except RequalifyMain as change:
             # Never attach the old CI attempt, release ID or verified artifacts to another SHA.
             state = None
             main_sha = change.head
+            requalifying = True
     tag = published_tag(repo, ci_run["head_sha"], release_run_id)
     print(f"Published https://github.com/{repo}/releases/tag/{tag}")
     write_summary(summary_file, repo, ci_run["head_sha"], ci_run["id"], release_run_id)

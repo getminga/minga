@@ -155,7 +155,7 @@ class CutReleaseTest(unittest.TestCase):
             self.assertIn("X-GitHub-Api-Version: 2026-03-10", args)
             payload = json.loads(input)
             if f"repos/{REPO}/actions/workflows/ci.yml/dispatches" in args:
-                self.assertEqual(payload, {"ref": "main"})
+                self.assertEqual(payload, {"ref": "main", "inputs": {"cut_release": True}})
                 return '{"workflow_run_id": 105}'
             if f"repos/{REPO}/actions/workflows/release.yml/dispatches" in args:
                 self.assertEqual(payload, {"ref": "main", "inputs": {"source_sha": MOVED_SHA, "publish": True, "ci_run_id": "105", "ci_attempt": "1"}})
@@ -195,7 +195,7 @@ class CutReleaseTest(unittest.TestCase):
         ):
             cut_release.cut_release(REPO)
 
-        dispatch.assert_called_once_with(REPO, "ci.yml")
+        dispatch.assert_called_once_with(REPO, "ci.yml", cut_release=True)
         watch.assert_called_once_with(REPO, 105, just_dispatched=True)
 
     def test_waits_for_ci_that_supersedes_the_watched_run(self):
@@ -405,6 +405,7 @@ class RetryTest(unittest.TestCase):
     def test_draft_denial_after_runner_retry_qualifies_new_main_before_publishing(self):
         failed = dict(self.release, conclusion="failure", run_attempt=2)
         newer = make_ci_run(333, MOVED_SHA, event="workflow_dispatch")
+        newer["actor"] = {"login": "github-actions[bot]"}
         replacement = dict(self.release, id=444, event="workflow_dispatch",
                            display_title="Publish rolling release from CI 333 attempt 1")
         public = dict(draft=False, target_commitish=MOVED_SHA, published_at="2026-12-31", tag_name="v0.1.0-dev.99")
@@ -421,10 +422,22 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(result, (333, MOVED_SHA, 444))
         qualify.assert_called_with(REPO, MOVED_SHA, 333, 1, latest=True)
         self.assertEqual(self.dispatch.call_args_list, [
-            call(REPO, "ci.yml"),
+            call(REPO, "ci.yml", cut_release=True),
             call(REPO, "release.yml", source_sha=MOVED_SHA, publish=True, ci_run_id="333", ci_attempt="1"),
         ])
         self.rerun.assert_not_called()
+
+    def test_requalification_follows_late_automatic_preparation_without_competing_with_it(self):
+        self.api.side_effect = [{"workflow_runs": []}, {"workflow_runs": []}, {"workflow_runs": [self.release]}, self.release]
+        result = cut_release.trigger_and_watch_release(REPO, self.ci, check_workflow_run=False, requalifying=True)
+        self.assertEqual(result, 222)
+        self.dispatch.assert_not_called()
+
+    def test_requalification_does_not_start_duplicate_packages_when_automatic_run_is_missing(self):
+        self.api.return_value = {"workflow_runs": []}
+        with self.assertRaisesRegex(ValueError, "No automatic release"):
+            cut_release.trigger_and_watch_release(REPO, self.ci, check_workflow_run=False, requalifying=True)
+        self.dispatch.assert_not_called()
 
     def test_draft_denial_needs_workflow_changes_on_a_newer_main_for_this_source(self):
         failed = dict(self.release, conclusion="failure")

@@ -67,7 +67,7 @@ def list_source_runs(repo, source):
     return [candidate for candidate in all_runs if run_for_source(candidate, repo, source)]
 
 
-def needs_main_ci(repo, source, run_id, event):
+def needs_main_ci(repo, source, run_id, event, *, cut_release=False):
     """Called only while holding CI's per-source concurrency lock."""
     def covered(sha, newer_than=0):
         for run in sorted(list_source_runs(repo, sha), key=lambda r: r["id"], reverse=True):
@@ -77,8 +77,8 @@ def needs_main_ci(repo, source, run_id, event):
             if run["id"] <= newer_than:
                 return False
             if run["conclusion"] != "success":
-                # Hourly CI must not automatically repeat a failed build. Cut Release can recover an unassigned job.
-                return event == "schedule" and sha == source and run["status"] == "completed"
+                # Only an explicit manual CI request can repeat a failed build. Cut Release adopts the earlier verdict.
+                return (event == "schedule" or cut_release) and sha == source and run["status"] == "completed"
             require_coverage(repo, sha, run["id"], run["run_attempt"])
             return True
         return False

@@ -92,10 +92,11 @@ def check_release(release, tag, sha):
 def check_tag(tag, sha, *, missing_ok=False):
     ref = api(f"{API}/git/ref/tags/{tag}", missing_ok=missing_ok)
     if ref is None and missing_ok:
-        return
+        return False
     require(ref["ref"] == f"refs/tags/{tag}", f"GitHub returned the wrong ref for {tag}")
     require(ref["object"]["type"] == "commit", f"tag {tag} is not a lightweight commit tag")
     require(ref["object"]["sha"] == sha, f"tag {tag} does not point to {sha}")
+    return True
 
 
 def release_assets(version):
@@ -184,15 +185,21 @@ def publish(bundle, version, sha, with_gtk=False):
         release = draft_release(tag)
 
     if release is None:
-        check_tag(tag, sha, missing_ok=True)
+        tagged = check_tag(tag, sha, missing_ok=True)
         notes_args = ["--generate-notes"]
         if prev_tag := previous_release_tag(version):
             notes_args.extend(["--notes-start-tag", prev_tag])
-        gh(
-            "release", "create", tag, "--repo", f"github.com/{REPO}", "--target", sha,
-            "--title", f"Minga {version}", *notes_args,
-            "--draft", "--prerelease", "--latest=false",
-        )
+        try:
+            gh(
+                "release", "create", tag, "--repo", f"github.com/{REPO}", "--target", sha,
+                "--title", f"Minga {version}", *notes_args,
+                "--draft", "--prerelease", "--latest=false",
+            )
+        except DraftCreationDenied as error:
+            # An existing tag makes GitHub ignore --target. Do not abandon it, even if created concurrently.
+            if tagged or check_tag(tag, sha, missing_ok=True):
+                raise ValueError(str(error)) from error
+            raise
         release = draft_release(tag)
         require(release is not None and release["draft"] is True, f"draft creation not confirmed for {tag}")
 

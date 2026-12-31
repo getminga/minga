@@ -81,6 +81,8 @@ def _fixture_gh_locked(args, state_path):
     if args[:2] == ["release", "create"]:
         event("create-draft")
         if "create_error" in state:
+            if state.get("concurrent_tag"):
+                state["tag"] = tag()
             state_path.write_text(json.dumps(state))
             sys.exit(state["create_error"])
         assert args[2] == TAG
@@ -223,6 +225,15 @@ class PublishHomebrewReleaseTest(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), f"::error::GitHub denied draft creation for {SHA} with the built-in token." if signal else "")
                 self.assertEqual(self.mutations(), ["create-draft"])
                 self.assertIsNone(self.state()["release"])
+
+    def test_draft_denial_cannot_abandon_an_existing_or_concurrently_created_tag(self):
+        for fields in ({"tag": tag()}, {"concurrent_tag": True}):
+            with self.subTest(fields=fields):
+                self.seed(create_error=f"HTTP 403: Resource not accessible by integration (https://api.github.com/{RELEASES})", **fields)
+                result = self.run_publisher(MINGA_BUILTIN_RELEASE_TOKEN="true")
+                self.assert_failure(result, "HTTP 403")
+                self.assertNotIn("::error::", result.stdout)
+                self.assertEqual(self.state()["tag"], tag())
 
     def test_parallel_upload_uploads_every_asset_and_publishes(self):
         result = self.run_publisher(MINGA_RELEASE_UPLOAD_WORKERS="4")
