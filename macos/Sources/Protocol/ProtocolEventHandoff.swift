@@ -16,6 +16,8 @@ package final class ProtocolHandoff<Event: ProtocolHandoffEvent>: @unchecked Sen
     private var slotOccupied = false
     private var blockedAdmissionCount = 0
     private var cancelled = false
+    @MainActor private var keyCaptureDepth = 0
+    @MainActor private var heldForKey: Event?
 
     package init(connectionID: UInt64 = 0, consume: @escaping @MainActor @Sendable (Event) -> Void) {
         self.connectionID = connectionID
@@ -58,14 +60,34 @@ package final class ProtocolHandoff<Event: ProtocolHandoffEvent>: @unchecked Sen
     }
 
     private func deliverEvent(_ event: Event) {
-        MainRunLoopAction { [self] in
-            condition.lock()
-            let shouldDeliver = !cancelled
-            condition.unlock()
-            guard shouldDeliver else { return }
-            defer { releaseAdmission() }
-            consume(event)
-        }.enqueue()
+        MainRunLoopAction { [self] in consumeWhenAvailable(event) }.enqueue()
+    }
+
+    @MainActor
+    private func consumeWhenAvailable(_ event: Event) {
+        condition.lock()
+        let shouldDeliver = !cancelled
+        condition.unlock()
+        guard shouldDeliver else { return }
+        if keyCaptureDepth != 0 {
+            heldForKey = event
+            return
+        }
+        defer { releaseAdmission() }
+        consume(event)
+    }
+
+    /// Keeps the existing single permit occupied if frame delivery reenters raw input.
+    @MainActor
+    package func beginKeyCapture() { keyCaptureDepth += 1 }
+
+    /// Releases a held delivery on a later turn, after the captured key was enqueued.
+    @MainActor
+    package func endKeyCapture() {
+        keyCaptureDepth -= 1
+        guard keyCaptureDepth == 0, let event = heldForKey else { return }
+        heldForKey = nil
+        deliverEvent(event)
     }
 
     /// Wakes a blocked producer and retires queued delivery. Idempotent.

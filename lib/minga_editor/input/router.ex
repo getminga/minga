@@ -71,12 +71,17 @@ defmodule MingaEditor.Input.Router do
   @doc """
   Dispatches a full key press event and runs universal post-action housekeeping.
   """
-  @spec dispatch(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
-  def dispatch(state, codepoint, modifiers) do
+  @spec dispatch(
+          EditorState.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  def dispatch(state, codepoint, modifiers, drawer_binding \\ :legacy) do
     snapshot = capture_snapshot(state)
 
     state
-    |> route_key(codepoint, modifiers)
+    |> route_key(codepoint, modifiers, {0, false}, drawer_binding)
     |> post_action_housekeeping(snapshot)
   end
 
@@ -174,7 +179,17 @@ defmodule MingaEditor.Input.Router do
           {non_neg_integer(), boolean()}
         ) ::
           EditorState.t()
-  def route_key(state, codepoint, modifiers, tasks_offer) do
+  def route_key(state, codepoint, modifiers, tasks_offer),
+    do: route_key(state, codepoint, modifiers, tasks_offer, :legacy)
+
+  @spec route_key(
+          EditorState.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          {non_neg_integer(), boolean()},
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  defp route_key(state, codepoint, modifiers, tasks_offer, drawer_binding) do
     # Ctrl-G owns explicit notice dismissal in Interrupt. Every other keyboard
     # command acknowledges an ordinary notice before any handler runs.
     state =
@@ -188,7 +203,7 @@ defmodule MingaEditor.Input.Router do
     if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       answer_quit_prompt(state, codepoint, modifiers)
     else
-      route_key_normal(state, codepoint, modifiers, tasks_offer)
+      route_key_normal(state, codepoint, modifiers, tasks_offer, drawer_binding)
     end
   end
 
@@ -241,10 +256,11 @@ defmodule MingaEditor.Input.Router do
           EditorState.t(),
           non_neg_integer(),
           non_neg_integer(),
-          {non_neg_integer(), boolean()}
+          {non_neg_integer(), boolean()},
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
         ) ::
           EditorState.t()
-  defp route_key_normal(state, codepoint, modifiers, tasks_offer) do
+  defp route_key_normal(state, codepoint, modifiers, tasks_offer, drawer_binding) do
     old_mode = Editing.mode(state)
     was_inserting = Editing.inserting?(state)
     record? = not MingaEditor.PromptUI.sensitive_input?(state)
@@ -255,7 +271,7 @@ defmodule MingaEditor.Input.Router do
     leader_key? = leader_panel_takes?(state, {codepoint, modifiers})
 
     state
-    |> dispatch_split(codepoint, modifiers, tasks_offer)
+    |> dispatch_split(codepoint, modifiers, tasks_offer, drawer_binding)
     |> record_keystroke(codepoint, modifiers, old_mode, record?)
     |> then(fn state ->
       if leader_key? or leader_panel_open?(state) or
@@ -299,13 +315,38 @@ defmodule MingaEditor.Input.Router do
           EditorState.t(),
           non_neg_integer(),
           non_neg_integer(),
-          {non_neg_integer(), boolean()}
+          {non_neg_integer(), boolean()},
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
         ) ::
           EditorState.t()
-  defp dispatch_split(%EditorState{} = state, codepoint, modifiers, tasks_offer) do
+  defp dispatch_split(
+         %EditorState{} = state,
+         codepoint,
+         modifiers,
+         tasks_offer,
+         drawer_binding \\ :legacy
+       ) do
     dispatch_to_handlers(
       state,
       fn
+        MingaEditor.Input.SnapshotDrawer, state ->
+          MingaEditor.Input.SnapshotDrawer.handle_native_key(
+            state,
+            codepoint,
+            modifiers,
+            drawer_binding
+          )
+
+        {MingaEditor.Input.SnapshotDrawer, source}, state ->
+          InvocationContext.with_source(source, fn ->
+            MingaEditor.Input.SnapshotDrawer.handle_native_key(
+              state,
+              codepoint,
+              modifiers,
+              drawer_binding
+            )
+          end)
+
         MingaEditor.Input.TasksDrawer, state ->
           MingaEditor.Input.TasksDrawer.handle_key(state, codepoint, modifiers, tasks_offer)
 

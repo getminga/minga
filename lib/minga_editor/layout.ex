@@ -76,6 +76,7 @@ defmodule MingaEditor.Layout do
           diagnostics_drawer: rect() | nil,
           quickfix_drawer: rect() | nil,
           install_output_drawer: rect() | nil,
+          snapshot_drawer: rect() | nil,
           output_drawer: rect() | nil,
           minibuffer: rect()
         }
@@ -96,6 +97,7 @@ defmodule MingaEditor.Layout do
     diagnostics_drawer: nil,
     quickfix_drawer: nil,
     install_output_drawer: nil,
+    snapshot_drawer: nil,
     output_drawer: nil
   ]
 

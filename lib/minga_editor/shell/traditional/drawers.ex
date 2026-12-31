@@ -14,10 +14,7 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
           | :diagnostics
           | :quickfix
           | :install_output
-          | :extensions
-          | :tools
-          | :mcp_setup
-          | :hosts
+          | {:snapshot, module()}
           | :switcher
 
   @typedoc "What the tasks drawer shows: its list, or one row's request diff or output."

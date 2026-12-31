@@ -68,12 +68,23 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Records the authoritative owner only after its frame commits.
     package func focusOwnerDidChange(_ owner: Wire.FocusOwner) {
+        let changed = publishFocusOwner(owner)
+        reconcileFocusOwner(owner, changed: changed)
+    }
+
+    /// Installs input-visible facts without asking AppKit to change its responder.
+    package func publishFocusOwner(_ owner: Wire.FocusOwner) -> Bool {
         let ownerChanged = decodedOwner != owner && (decodedOwner != nil || owner.ownsActMenu)
         decodedOwner = owner
         if owner.responderKind != .editorView {
             localTextFieldWantsFocus = false
         }
         focusOwnerState.publish(owner: owner)
+        return ownerChanged
+    }
+
+    /// Runs responder work only after the frame's applied status entered the writer.
+    package func reconcileFocusOwner(_ owner: Wire.FocusOwner, changed ownerChanged: Bool) {
         if ownerChanged || owner.ownsBlockingOverlay {
             clearActiveNativePanel()
         }

@@ -58,6 +58,27 @@ defmodule Minga.Storyboard.RenderGeometryTest do
   defp text_inset(%{frontend: :macos}, _surfaces), do: 3
   defp text_inset(_target, _surfaces), do: 0
 
+  test "a reached snapshot drawer fits the native grid independently of Install Output" do
+    mac = target(:macos, "1440")
+
+    for {id, surface, absent} <- [
+          {"minga.hosts.refreshing", :snapshot_drawer, :install_output_drawer},
+          {"settings.extensions.install_output", :install_output_drawer, :snapshot_drawer}
+        ] do
+      session = Registry.drive(id)
+
+      try do
+        model = Session.model(session)
+        assert Model.open?(model, surface)
+        refute Model.open?(model, absent)
+
+        assert %{grid_cols: 183, grid_rows: 27, text_inset: 3} = Render.fitted_target(mac, model)
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
   test "native prompts with different numbers of choices reserve their measured grid" do
     mac = target(:macos, "1440")
 

@@ -26,6 +26,7 @@ public struct StructuredListView: View {
     @State private var queryDraft: String = ""
     @State private var pendingQueryDraft: String?
     @State private var lastSentQueryOffer: UInt64 = 0
+    @State private var draftFilterOffer: UInt64?
     @State private var lastAppliedExternalQuery: String?
     @State private var hoveredRowID: UInt64?
 
@@ -58,7 +59,7 @@ public struct StructuredListView: View {
     }
 
     private func drawerBody(_ list: Wire.StructuredList) -> some View {
-        let isInstallLog = list.surface == .installOutput && list.flags.contains(.contiguousIDs)
+        let isInstallLog = list.surface == .installOutput
         let accessibilityLabel: String = if isInstallLog {
             "\(list.title) install output"
         } else if list.surface == .quickfix && !list.subtitle.isEmpty {
@@ -102,7 +103,7 @@ public struct StructuredListView: View {
             }
 
             if let queryControl = list.controls.first(where: { $0.kind == .filter && $0.actionID == "set_query" }),
-               queryControl.flags.contains(.active) || !queryControl.value.isEmpty || (list.surface == .installOutput && !list.flags.contains(.contiguousIDs)) {
+               queryControl.flags.contains(.active) || !queryControl.value.isEmpty || list.surface == .snapshotDrawer {
                 queryFilterBar(queryControl, list: list)
                     .padding(.horizontal, ListDrawerMetrics.sideInset)
                     .padding(.vertical, Spacing.xs)
@@ -1456,15 +1457,50 @@ public struct StructuredListView: View {
             Image(systemName: "magnifyingglass")
                 .font(Typography.font(.small))
                 .foregroundStyle(theme.roleColor(.textMuted))
-            TextField(
-                "",
-                text: $queryDraft,
-                prompt: Text(queryControl.label.isEmpty ? "Filter..." : queryControl.label)
-                    .foregroundStyle(theme.roleColor(.textMuted))
-            )
+            if list.surface == .snapshotDrawer {
+                let filterOffer = state.filterOffer
+                StructuredListFilterField(
+                    text: draftFilterOffer == filterOffer ? queryDraft : queryControl.value,
+                    label: queryControl.accessibilityLabel,
+                    placeholder: queryControl.label.isEmpty ? "Filter..." : queryControl.label,
+                    textColor: theme.roleColor(.text),
+                    placeholderColor: theme.roleColor(.textMuted),
+                    offer: filterOffer ?? 0,
+                    drawerFocused: filterOffer != nil,
+                    wantsFocus: filterOffer != nil && queryControl.flags.contains(.active),
+                    queryDidChange: { query in
+                        guard let filterOffer, state.filterOffer == filterOffer else { return }
+                        draftFilterOffer = filterOffer
+                        pendingQueryDraft = query
+                        queryDraft = query
+                        emitPayload(actionID: "set_query", rowID: 0, payload: query, from: list, offer: filterOffer)
+                    },
+                    sendAction: { actionID in
+                        guard let filterOffer, state.filterOffer == filterOffer else { return }
+                        if actionID == "select_next" || actionID == "select_prev" {
+                            emit(actionID: actionID, rowID: 0, from: state.list)
+                        } else {
+                            finishQuery(actionID, from: list, filterOffer: filterOffer)
+                        }
+                    }
+                )
+                // A new authority gets a new AppKit field editor and delegate.
+                // Callbacks already queued by the preceding editor keep its token.
+                .id(filterOffer)
+                .accessibilityLabel(queryControl.accessibilityLabel)
+                .disabled(filterOffer == nil || queryControl.flags.contains(.disabled))
+            } else {
+                TextField(
+                    "",
+                    text: $queryDraft,
+                    prompt: Text(queryControl.label.isEmpty ? "Filter..." : queryControl.label)
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                )
                 .textFieldStyle(.plain)
                 .font(Typography.font(.body))
                 .foregroundStyle(theme.roleColor(.text))
+                .accessibilityLabel(queryControl.accessibilityLabel)
+                .disabled(queryControl.flags.contains(.disabled))
                 .onChange(of: queryDraft) { _, next in
                     handleQueryDraftChange(next, list: list)
                 }
@@ -1502,22 +1538,20 @@ public struct StructuredListView: View {
                     setQueryDraftSilently("")
                     emit(actionID: "clear_filter", rowID: 0, from: list)
                 }
-                .onAppear {
-                    setQueryDraftSilently(pendingQueryDraft ?? queryControl.value)
-                }
-            if !queryDraft.isEmpty {
+            }
+            if !(list.surface == .snapshotDrawer && draftFilterOffer != state.filterOffer ? queryControl.value : queryDraft).isEmpty {
+                let filterOffer = state.filterOffer
                 Button {
-                    pendingQueryDraft = nil
-                    lastSentQueryOffer = 0
-                    setQueryDraftSilently("")
-                    emit(actionID: "clear_filter", rowID: 0, from: list)
+                    finishQuery("clear_filter", from: list, filterOffer: filterOffer)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(Typography.font(.small))
                         .foregroundStyle(theme.roleColor(.textMuted))
                 }
+                .id(filterOffer)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear filter")
+                .disabled(list.surface == .snapshotDrawer && filterOffer == nil)
             }
         }
         .padding(.horizontal, Spacing.md)
@@ -1528,16 +1562,28 @@ public struct StructuredListView: View {
                 RoundedRectangle(cornerRadius: Radius.md).stroke(theme.roleColor(.focus), lineWidth: 1)
             }
         }
+        .onAppear {
+            setQueryDraftSilently(pendingQueryDraft ?? queryControl.value)
+        }
         .onDisappear {
             pendingQueryDraft = nil
             lastSentQueryOffer = 0
+            draftFilterOffer = nil
             lastAppliedExternalQuery = nil
             queryDraft = ""
         }
         .onChange(of: list.offer) { _, nextOffer in
-            reconcileQueryDraft(control: queryControl, offer: nextOffer, list: list)
+            if list.surface != .snapshotDrawer {
+                reconcileQueryDraft(control: queryControl, offer: nextOffer, list: list)
+            }
         }
-        .onChange(of: queryControl.value) { _, _ in
+        .onChange(of: state.filterOffer, initial: true) { _, next in
+            guard list.surface == .snapshotDrawer, draftFilterOffer != next else { return }
+            draftFilterOffer = next
+            pendingQueryDraft = nil
+            setQueryDraftSilently(queryControl.value)
+        }
+        .onChange(of: queryControl) { _, _ in
             reconcileQueryDraft(control: queryControl, offer: list.offer, list: list)
         }
         .onChange(of: state.clearPendingQueryCount) { _, _ in
@@ -1571,11 +1617,15 @@ public struct StructuredListView: View {
             setQueryDraftSilently("")
             return
         }
+        if list.surface == .snapshotDrawer, draftFilterOffer != state.filterOffer {
+            draftFilterOffer = state.filterOffer
+            pendingQueryDraft = nil
+        }
         if let pending = pendingQueryDraft {
             if control.value == pending {
                 pendingQueryDraft = nil
                 lastSentQueryOffer = 0
-            } else if offer != 0 && offer != lastSentQueryOffer {
+            } else if list.surface != .snapshotDrawer && offer != 0 && offer != lastSentQueryOffer {
                 lastSentQueryOffer = offer
                 emitPayload(actionID: "set_query", rowID: 0, payload: pending, from: list)
             }
@@ -1584,9 +1634,27 @@ public struct StructuredListView: View {
         }
     }
 
-    private func emitPayload(actionID: String, rowID: UInt64, payload: String, from list: Wire.StructuredList) {
-        guard list.offer != 0 else { return }
-        sendAction?(.triggerPayload(surface: list.surface, offer: list.offer, actionID: actionID, rowID: rowID, auxID: 0, payload: payload))
+    private func finishQuery(_ actionID: String, from list: Wire.StructuredList, filterOffer: UInt64?) {
+        let offer: UInt64
+        if list.surface == .snapshotDrawer {
+            guard let filterOffer, state.filterOffer == filterOffer else { return }
+            offer = filterOffer
+        } else {
+            offer = list.offer
+        }
+        guard offer != 0 else { return }
+        if actionID == "clear_filter" {
+            pendingQueryDraft = nil
+            lastSentQueryOffer = 0
+            setQueryDraftSilently("")
+        }
+        sendAction?(.trigger(surface: list.surface, offer: offer, actionID: actionID, rowID: 0))
+    }
+
+    private func emitPayload(actionID: String, rowID: UInt64, payload: String, from list: Wire.StructuredList, offer: UInt64? = nil) {
+        let admittedOffer = offer ?? list.offer
+        guard admittedOffer != 0 else { return }
+        sendAction?(.triggerPayload(surface: list.surface, offer: admittedOffer, actionID: actionID, rowID: rowID, auxID: 0, payload: payload))
     }
 
     private func observatoryGlyphColor(_ glyph: Wire.StructuredListGlyph) -> Color {
@@ -1803,7 +1871,8 @@ public struct StructuredListView: View {
             if !toolbar.isEmpty {
                 HStack(spacing: Spacing.lg) {
                     ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
-                        if !control.key.isEmpty && (controlSymbol(control) == nil || (list.surface == .installOutput && !list.flags.contains(.resizable))) {
+                        let hintToolbar = list.surface == .installOutput || list.surface == .snapshotDrawer
+                        if !control.key.isEmpty && (controlSymbol(control) == nil || hintToolbar) {
                             toolbarHintControl(control, list: list, compact: compact)
                         } else {
                             controlPill(control, list: list, compact: compact)
@@ -1811,7 +1880,7 @@ public struct StructuredListView: View {
                     }
                 }
             }
-            if list.surface == .installOutput {
+            if list.surface == .installOutput || list.surface == .snapshotDrawer {
                 ForEach(list.hints, id: \.key) { hint in
                     HStack(spacing: Spacing.xs) {
                         Text(hint.key).font(Typography.monospacedSmall)
@@ -2133,15 +2202,15 @@ public struct StructuredListView: View {
 
     private func standardListBody(_ list: Wire.StructuredList) -> some View {
         let rows = state.rows
-        let isExtensions = list.surface == .installOutput && !list.flags.contains(.contiguousIDs)
+        let isSnapshot = list.surface == .snapshotDrawer
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: isExtensions ? 0 : ListDrawerMetrics.rowGap) {
+                LazyVStack(alignment: .leading, spacing: isSnapshot ? 0 : ListDrawerMetrics.rowGap) {
                     if let empty = list.empty {
                         emptyBody(empty, list: list)
                     } else {
-                        let metaWidth = metaColumnWidth(for: rows, isExtensions: isExtensions)
-                        let actionsWidth = isExtensions ? actionsColumnWidth(for: rows) : 0
+                        let metaWidth = metaColumnWidth(for: rows, isSnapshot: isSnapshot)
+                        let actionsWidth = isSnapshot ? actionsColumnWidth(for: rows) : 0
                         ForEach(rows.refs) { ref in
                             let row = rows[ref.index]
                             if row.flags.contains(.sectionHeader) {
@@ -2211,8 +2280,11 @@ public struct StructuredListView: View {
     }
 
     private func listRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, metaWidth: CGFloat, actionsWidth: CGFloat = 0) -> some View {
-        let isExtensions = list.surface == .installOutput && !list.flags.contains(.contiguousIDs)
-        let keyed = isExtensions && (row.flags.contains(.actionable) || row.actions.contains { !$0.key.isEmpty })
+        let isSnapshot = list.surface == .snapshotDrawer
+        let keyed = isSnapshot && row.actions.contains { !$0.key.isEmpty }
+        // A selectable row keeps its status in the action column when it has no buttons.
+        let showsTrailingStatus = keyed || (isSnapshot && row.flags.contains(.actionable) && row.actions.isEmpty)
+        let showsKey = list.focused && list.selectedID != 0
         let isQuickfix = list.surface == .quickfix
         let titleStep: Typography.Step = isQuickfix ? .emphasis : .body
         let showCurrentArrow = list.flags.contains(.showCurrentArrow)
@@ -2223,15 +2295,15 @@ public struct StructuredListView: View {
         let edgeColor = isSelected ? theme.roleColor(.focus) : (row.tone == .none ? theme.roleColor(.focus) : color)
         let useRowA11y = !row.subtitle.isEmpty || showCurrentArrow
         let accessibilityLbl = row.subtitle.isEmpty ? row.title : "\(row.title), \(row.subtitle)"
-        let accessibilityVal = keyed ? row.meta : (isCurrent ? "current" : "")
+        let accessibilityVal = showsTrailingStatus ? row.meta : (isCurrent ? "current" : "")
 
         return HStack(spacing: Spacing.sm) {
             Button {
                 emit(actionID: "visit", rowID: row.id, from: list)
             } label: {
-                if isExtensions {
+                if isSnapshot {
                     HStack(alignment: .center, spacing: Spacing.md) {
-                        leadingMark(row: row, showCurrentArrow: false, isCurrent: false, isExtensions: true, color: color)
+                        leadingMark(row: row, showCurrentArrow: false, isCurrent: false, isSnapshot: true, color: color)
                         Text(row.title)
                             .font(Typography.font(.emphasis, weight: isSelected ? .medium : .regular))
                             .foregroundStyle(row.flags.contains(.titleAccent) ? theme.roleColor(.focus) : theme.roleColor(.text))
@@ -2239,7 +2311,7 @@ public struct StructuredListView: View {
                             .truncationMode(.tail)
                             .frame(width: 195, alignment: .leading)
                             .anatomyPart("listRow.title", text: row.title, font: .emphasis)
-                        if !keyed && !row.meta.isEmpty {
+                        if !showsTrailingStatus && !row.meta.isEmpty {
                             Text(row.meta)
                                 .font(Typography.font(.body).monospacedDigit())
                                 .foregroundStyle(row.tone == .none ? theme.roleColor(.textMuted) : color)
@@ -2257,7 +2329,7 @@ public struct StructuredListView: View {
                                 .truncationMode(.tail)
                         }
                         Spacer(minLength: Spacing.md)
-                        if keyed && !row.meta.isEmpty {
+                        if showsTrailingStatus && !row.meta.isEmpty {
                             Text(row.meta)
                                 .font(Typography.font(.body))
                                 .foregroundStyle(row.tone == .error ? theme.roleColor(.failure) : theme.roleColor(.text))
@@ -2267,7 +2339,7 @@ public struct StructuredListView: View {
                     .contentShape(Rectangle())
                 } else {
                     HStack(alignment: .center, spacing: Spacing.lg) {
-                        leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, isExtensions: false, color: color)
+                        leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, isSnapshot: false, color: color)
                         Text(row.title)
                             .font(Typography.font(titleStep, weight: .medium))
                             .underline(isQuickfix)
@@ -2312,7 +2384,7 @@ public struct StructuredListView: View {
             .modifier(OptionalRowAccessibility(enabled: useRowA11y, label: accessibilityLbl, value: accessibilityVal))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-            if !row.actions.isEmpty || (isExtensions && actionsWidth > 0) {
+            if !row.actions.isEmpty || (isSnapshot && actionsWidth > 0) {
                 HStack(spacing: Spacing.sm) {
                     ForEach(Array(row.actions.enumerated()), id: \.offset) { _, action in
                         let a11y = action.accessibilityLabel.isEmpty ? action.label : action.accessibilityLabel
@@ -2320,7 +2392,7 @@ public struct StructuredListView: View {
                             emit(actionID: action.actionID, rowID: row.id, from: list)
                         } label: {
                             HStack(spacing: Spacing.sm) {
-                                if keyed && !action.key.isEmpty {
+                                if keyed && showsKey && !action.key.isEmpty {
                                     Text(action.key).font(Typography.monospacedSmall)
                                 }
                                 Text(action.label).font(Typography.font(keyed ? .body : .small))
@@ -2335,16 +2407,17 @@ public struct StructuredListView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .disabled(action.flags.contains(.disabled))
                         .accessibilityLabel(a11y)
                     }
                 }
-                .frame(width: isExtensions && !keyed && actionsWidth > 0 ? actionsWidth : nil, alignment: .trailing)
+                .frame(width: isSnapshot && !keyed && actionsWidth > 0 ? actionsWidth : nil, alignment: .trailing)
                 .layoutPriority(1)
             }
         }
         .padding(.horizontal, ListDrawerMetrics.sideInset)
-        .padding(.vertical, isExtensions ? 0 : Spacing.sm)
-        .frame(minHeight: isExtensions ? 28 : ListDrawerMetrics.rowHeight)
+        .padding(.vertical, isSnapshot ? 0 : Spacing.sm)
+        .frame(minHeight: isSnapshot ? 28 : ListDrawerMetrics.rowHeight)
         .background {
             ZStack {
                 if row.flags.contains(.tinted) {
@@ -2375,14 +2448,14 @@ public struct StructuredListView: View {
     }
 
     @ViewBuilder
-    private func leadingMark(row: Wire.StructuredListRow, showCurrentArrow: Bool, isCurrent: Bool, isExtensions: Bool, color: Color) -> some View {
+    private func leadingMark(row: Wire.StructuredListRow, showCurrentArrow: Bool, isCurrent: Bool, isSnapshot: Bool, color: Color) -> some View {
         if showCurrentArrow {
             Text(isCurrent ? "→" : "")
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.accent)
                 .frame(width: ListDrawerMetrics.iconWidth)
                 .accessibilityHidden(true)
-        } else if isExtensions {
+        } else if isSnapshot {
             Group {
                 switch row.glyph {
                 case .working:
@@ -2419,6 +2492,7 @@ public struct StructuredListView: View {
     }
 
     @ViewBuilder private func emptyBody(_ empty: Wire.EmptyList, list: Wire.StructuredList) -> some View {
+        let filterOffer = state.filterOffer
         EmptyListHeader(empty: empty, textColor: theme.editorFg, mutedColor: theme.treeMutedFg)
             .padding(.leading, ListDrawerMetrics.sideInset)
             .padding(.trailing, EmptyStateMetrics.trailingInset)
@@ -2428,21 +2502,29 @@ public struct StructuredListView: View {
             empty: empty, textColor: theme.editorFg, accentColor: theme.accent,
             selectionColor: theme.treeSelectionBg.opacity(0.4),
             showsSelectionEdge: true,
-            leadingInset: ListDrawerMetrics.sideInset
+            leadingInset: ListDrawerMetrics.sideInset,
+            isActionEnabled: { action in
+                list.surface != .snapshotDrawer || action.id != "clear_filter" || filterOffer != nil
+            }
         ) { action in
-            emit(actionID: action.id, rowID: 0, from: list)
+            if list.surface == .snapshotDrawer && action.id == "clear_filter" {
+                finishQuery(action.id, from: list, filterOffer: filterOffer)
+            } else {
+                emit(actionID: action.id, rowID: 0, from: list)
+            }
         }
+        .id(filterOffer)
     }
 
-    private func metaColumnWidth(for rows: StructuredListState.Rows, isExtensions: Bool = false) -> CGFloat {
-        let font = isExtensions
+    private func metaColumnWidth(for rows: StructuredListState.Rows, isSnapshot: Bool = false) -> CGFloat {
+        let font = isSnapshot
             ? NSFont.monospacedDigitSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
             : NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
         let widest = rows.reduce(CGFloat(0)) { widest, row in
             guard !row.meta.isEmpty else { return widest }
             return max(widest, ceil((row.meta as NSString).size(withAttributes: [.font: font]).width))
         }
-        return isExtensions && widest > 0 ? widest + Spacing.xs : widest
+        return isSnapshot && widest > 0 ? widest + Spacing.xs : widest
     }
 
     private func actionsColumnWidth(for rows: StructuredListState.Rows) -> CGFloat {
@@ -2505,8 +2587,11 @@ public struct StructuredListView: View {
 
     private func emit(actionID: String, rowID: UInt64, from presented: Wire.StructuredList) {
         let current = state.list
-        let staleOK = presented.surface == .installOutput && actionID == "close"
-        guard staleOK || current.offer == presented.offer else { return }
+        let isInstallerClose = presented.surface == .installOutput && rowID == 0 && actionID == "close"
+        // A committed snapshot row carries its own coordinates. The Editor decides
+        // whether the original intent is still authorized after the visible rows change.
+        let isSnapshotRow = presented.surface == .snapshotDrawer && rowID != 0
+        guard isInstallerClose || isSnapshotRow || current.offer == presented.offer else { return }
         if presented.surface == .output, actionID == "visit" {
             guard state.row(id: rowID)?.flags.contains(.actionable) == true else { return }
         }

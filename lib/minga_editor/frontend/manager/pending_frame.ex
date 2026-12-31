@@ -3,24 +3,30 @@ defmodule MingaEditor.Frontend.Manager.PendingFrame do
 
   alias Minga.Protocol.Opcodes
   alias MingaEditor.Frontend.FrameTransaction
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   @begin_frame Opcodes.begin_frame()
 
   @enforce_keys [:batch, :frame_seq, :base_frame_seq, :generation]
-  defstruct [:batch, :frame_seq, :base_frame_seq, :generation, :panel_binding]
+  defstruct [:batch, :frame_seq, :base_frame_seq, :generation, :panel_binding, :drawer_binding]
 
   @type t :: %__MODULE__{
           batch: binary(),
           frame_seq: non_neg_integer(),
           base_frame_seq: non_neg_integer(),
           generation: non_neg_integer(),
-          panel_binding: MingaEditor.Extension.PanelOffers.frame_binding()
+          panel_binding: MingaEditor.Extension.PanelOffers.frame_binding(),
+          drawer_binding: KeyBinding.frame_binding()
         }
 
   @doc "Builds retained frame metadata from one complete encoded transaction."
-  @spec from_commands([binary()], MingaEditor.Extension.PanelOffers.frame_binding()) ::
-          {:ok, t()} | {:error, FrameTransaction.validation_error()}
-  def from_commands(commands, panel_binding \\ nil) when is_list(commands) do
+  @spec from_commands(
+          [binary()],
+          MingaEditor.Extension.PanelOffers.frame_binding(),
+          KeyBinding.frame_binding()
+        ) :: {:ok, t()} | {:error, FrameTransaction.validation_error()}
+  def from_commands(commands, panel_binding \\ nil, drawer_binding \\ :unchanged)
+      when is_list(commands) do
     with :ok <- FrameTransaction.validate(commands),
          {:ok, frame_seq, base_frame_seq, generation} <- transaction_header(commands) do
       {:ok,
@@ -29,7 +35,8 @@ defmodule MingaEditor.Frontend.Manager.PendingFrame do
          frame_seq: frame_seq,
          base_frame_seq: base_frame_seq,
          generation: generation,
-         panel_binding: panel_binding
+         panel_binding: panel_binding,
+         drawer_binding: drawer_binding
        }}
     end
   end

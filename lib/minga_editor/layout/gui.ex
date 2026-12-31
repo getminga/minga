@@ -119,6 +119,7 @@ defmodule MingaEditor.Layout.GUI do
       diagnostics_drawer: if(drawer_kind == :diagnostics, do: drawer),
       quickfix_drawer: if(drawer_kind == :quickfix, do: drawer),
       install_output_drawer: if(drawer_kind == :install_output, do: drawer),
+      snapshot_drawer: if(drawer_kind == :snapshot_drawer, do: drawer),
       output_drawer: if(match?({:output, _}, drawer_kind), do: drawer),
       minibuffer: minibuffer
     }
@@ -216,7 +217,7 @@ defmodule MingaEditor.Layout.GUI do
   # A drawer is a real split along the bottom (docs/design/surfaces.md "Drawers"): the terminal gives it 40% of the rows
   # above the footer, at least a header, two rows and a hint border, and never the editor's last three rows.
   # Native drawers sit outside the reported grid.
-  @typep drawer_geometry :: Drawers.kind() | {:output, 10..60} | nil
+  @typep drawer_geometry :: Drawers.kind() | :snapshot_drawer | {:output, 10..60} | nil
 
   @spec reserve_drawer(non_neg_integer(), pos_integer(), boolean(), drawer_geometry()) ::
           {non_neg_integer(), Layout.rect() | nil}
@@ -227,7 +228,7 @@ defmodule MingaEditor.Layout.GUI do
        do: {height, nil}
 
   defp reserve_drawer(height, cols, false, kind)
-       when kind in [:tasks, :diagnostics, :quickfix, :install_output] do
+       when kind in [:tasks, :diagnostics, :quickfix, :install_output, :snapshot_drawer] do
     minimum = if kind == :diagnostics, do: @diagnostics_min_rows, else: @drawer_min_rows
 
     rows =
@@ -265,6 +266,7 @@ defmodule MingaEditor.Layout.GUI do
   defp drawer_geometry(shell) do
     case Drawers.top(ShellState.drawers(shell)) do
       :output -> {:output, shell.output.height_percent}
+      {:snapshot, _descriptor} -> :snapshot_drawer
       kind -> kind
     end
   end

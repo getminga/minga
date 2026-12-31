@@ -144,8 +144,10 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     assert Protocol.decode_event(encode.(3, 9, "retry", 1)) == {:error, :malformed}
 
-    assert Protocol.decode_event(encode.(3, 9, "retry_extension", 1)) ==
-             {:ok, {:gui_action, {:surface_action, 3, 9, "retry_extension", 1}}}
+    assert Protocol.decode_event(encode.(3, 9, "retry_extension", 2)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode.(8, 9, "retry_extension", 2)) ==
+             {:ok, {:gui_action, {:surface_action, 8, 9, "retry_extension", 2}}}
 
     assert Protocol.decode_event(encode.(3, 9, "select", 0)) == {:error, :malformed}
 
@@ -159,6 +161,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     assert Protocol.decode_event(encode_payload.(2, 9, "set_query", 0, 0, "error λ")) ==
              {:ok, {:gui_action, {:surface_action_payload, 2, 9, "set_query", 0, 0, "error λ"}}}
+
+    assert Protocol.decode_event(encode_payload.(3, 9, "set_query", 0, 0, "λ")) ==
+             {:error, :malformed}
 
     assert Protocol.decode_event(encode_payload.(2, 9, "scroll_away", 42, 5, "")) ==
              {:ok, {:gui_action, {:surface_action_payload, 2, 9, "scroll_away", 42, 5, ""}}}
@@ -643,6 +648,35 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     # Pruning overrun (sent=3, first_id=6) falls back to replace_rows = 1.
     {[ic4], _caches} = StructuredListEncoder.encode([install_model.(6, ["f"], 6)], caches)
     assert replace_rows_byte(decode_envelope(ic4)) == 1
+  end
+
+  test "snapshot metadata keeps rows but same-offer content changes and empty keyframes replace them" do
+    row = %Row{id: 2, title: "Original name"}
+    first = %{StructuredList.hidden(:snapshot_drawer) | offer: 12, title: "First", rows: [row]}
+    {seed, cache} = StructuredListEncoder.encode(first, Caches.new())
+    assert <<8, 0::64, 0, 12::64, _rest::binary>> = decode_envelope(seed)
+    assert replace_rows_byte(decode_envelope(seed)) == 1
+    assert {nil, ^cache} = StructuredListEncoder.encode(first, cache)
+
+    focused = %{first | focused?: true, selected_id: 2}
+    {metadata, cache} = StructuredListEncoder.encode(focused, cache)
+    assert replace_rows_byte(decode_envelope(metadata)) == 0
+
+    renamed = %{focused | rows: [%{row | title: "Revised name"}]}
+    {content, cache} = StructuredListEncoder.encode(renamed, cache)
+    assert <<8, 0::64, 0, 12::64, _rest::binary>> = decode_envelope(content)
+    assert replace_rows_byte(decode_envelope(content)) == 1
+
+    empty = %{renamed | offer: 13, title: "Second", rows: [], selected_id: 0}
+    {replacement, cache} = StructuredListEncoder.encode(empty, cache)
+    assert replace_rows_byte(decode_envelope(replacement)) == 1
+    {keyframe, _cache} = StructuredListEncoder.encode(empty, Caches.new())
+    assert keyframe == replacement
+
+    {hidden, _cache} =
+      StructuredListEncoder.encode(StructuredList.hidden(:snapshot_drawer), cache)
+
+    assert <<8, 0::64, 0, 0::64, _rest::binary>> = decode_envelope(hidden)
   end
 
   defp replace_rows_byte(

@@ -41,6 +41,7 @@ defmodule MingaEditor.FocusTree.Node do
           | :observatory
           | :edit_timeline
           | :tasks_drawer
+          | :snapshot_drawer
           | :notifications
           | :extension_overlay
           | :which_key

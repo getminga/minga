@@ -82,6 +82,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
   defp plan(%StructuredList{offer: 0}, {:hidden}), do: :noop
   defp plan(%StructuredList{offer: 0}, _prior), do: {1, [], {:hidden}}
 
+  defp plan(%StructuredList{surface_id: :snapshot_drawer} = model, prior),
+    do: plan_snapshot(model, prior)
+
   defp plan(%StructuredList{rows: {:output, source}} = model, prior) do
     meta = metadata(model)
     last_id = source.last_id
@@ -139,7 +142,11 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
     end
   end
 
-  defp plan(%StructuredList{} = model, prior) do
+  defp plan(%StructuredList{} = model, prior), do: plan_snapshot(model, prior)
+
+  @spec plan_snapshot(StructuredList.t(), tuple() | nil) ::
+          :noop | {0 | 1, [Row.t()], tuple()}
+  defp plan_snapshot(%StructuredList{} = model, prior) do
     meta = metadata(model)
     rows_changed_key = rows_key(model)
     next_cursor = {:snapshot, meta, rows_changed_key}

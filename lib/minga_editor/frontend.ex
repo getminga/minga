@@ -86,10 +86,17 @@ defmodule MingaEditor.Frontend do
   @spec send_render_commands(
           GenServer.server() | nil,
           [binary()],
-          MingaEditor.Extension.PanelOffers.frame_binding()
+          MingaEditor.Extension.PanelOffers.frame_binding(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.frame_binding()
         ) :: MingaEditor.Frontend.Adapter.frame_admission()
-  def send_render_commands(server, commands, panel_binding),
-    do: MingaEditor.Frontend.Manager.send_render_commands(server, commands, panel_binding)
+  def send_render_commands(server, commands, panel_binding, drawer_binding),
+    do:
+      MingaEditor.Frontend.Manager.send_render_commands(
+        server,
+        commands,
+        panel_binding,
+        drawer_binding
+      )
 
   @doc "Subscribes the calling process to frontend events."
   @spec subscribe(GenServer.server()) :: :ok

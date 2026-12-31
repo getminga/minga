@@ -39,7 +39,7 @@ defmodule Minga.Test.Storyboard.Model do
           | :diagnostics_drawer
           | :quickfix_drawer
           | :install_output_drawer
-          | :extensions_drawer
+          | :snapshot_drawer
           | :output_drawer
           | :task_review
           | :observatory
@@ -149,7 +149,7 @@ defmodule Minga.Test.Storyboard.Model do
     :diagnostics_drawer,
     :quickfix_drawer,
     :install_output_drawer,
-    :extensions_drawer,
+    :snapshot_drawer,
     :output_drawer
   ]
 
@@ -355,7 +355,7 @@ defmodule Minga.Test.Storyboard.Model do
       diagnostics_drawer: structured_list_open?(ui.structured_lists, :diagnostics),
       quickfix_drawer: structured_list_open?(ui.structured_lists, :quickfix),
       install_output_drawer: install_output_drawer_from_lists(ui.structured_lists) != nil,
-      extensions_drawer: extensions_drawer_from_lists(ui.structured_lists) != nil,
+      snapshot_drawer: structured_list_open?(ui.structured_lists, :snapshot_drawer),
       output_drawer: structured_list_open?(ui.structured_lists, :output),
       observatory: structured_list_open?(ui.structured_lists, :observatory),
       extension_overlay: visible?(ui.extension_overlay)
@@ -440,28 +440,23 @@ defmodule Minga.Test.Storyboard.Model do
 
   defp install_output_drawer_from_lists(_lists), do: nil
 
-  @doc "Returns the open Extensions structured list drawer (`:install_output` without `FLAG_CONTIGUOUS_IDS`), or `nil`."
+  @doc "Returns the visible Extensions drawer, if any."
   @spec extensions_drawer(t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
-  def extensions_drawer(%__MODULE__{ui: %UI{structured_lists: lists}}),
-    do: extensions_drawer_from_lists(lists)
-
-  @spec extensions_drawer_from_lists(term()) :: Minga.RenderModel.UI.StructuredList.t() | nil
-  defp extensions_drawer_from_lists(lists) when is_list(lists) do
-    Enum.find(lists, fn
-      %Minga.RenderModel.UI.StructuredList{
-        surface_id: :install_output,
-        offer: offer,
-        flags: flags
-      }
-      when offer > 0 ->
-        Bitwise.band(flags, 0x20) == 0
-
-      _other ->
-        false
-    end)
+  def extensions_drawer(%__MODULE__{} = model) do
+    case snapshot_drawer(model) do
+      %{title: "Extensions"} = drawer -> drawer
+      _other -> nil
+    end
   end
 
-  defp extensions_drawer_from_lists(_lists), do: nil
+  @doc "Returns the visible registered snapshot drawer, if any."
+  @spec snapshot_drawer(t() | UI.t() | nil) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  def snapshot_drawer(%__MODULE__{ui: ui}), do: snapshot_drawer(ui)
+
+  def snapshot_drawer(%UI{structured_lists: lists}) when is_list(lists),
+    do: Enum.find(lists, &(&1.surface_id == :snapshot_drawer and &1.offer > 0))
+
+  def snapshot_drawer(_absent), do: nil
 
   @doc "Returns the Sessions sidebar `StructuredList` model, or nil when absent."
   @spec sessions_sidebar(t() | UI.t()) :: Minga.RenderModel.UI.StructuredList.t() | nil

@@ -21,6 +21,7 @@ defmodule Minga.RenderModel.UI.FocusOwner do
           | :diagnostics
           | :quickfix
           | :install_output
+          | :snapshot_drawer
           | :output
           | :queue
           | :sessions_sidebar

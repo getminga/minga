@@ -772,9 +772,9 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     _ => {}
                 },
                 3 => match (action_id.as_slice(), row_id) {
-                    (b"close" | b"retry", r) if r != 0 => return None,
-                    (b"select", 0) => return None,
-                    _ => {}
+                    (b"close" | b"retry", 0) => {}
+                    (b"select", r) if r != 0 => {}
+                    _ => return None,
                 },
                 4 => match (action_id.as_slice(), row_id) {
                     (b"close", r) if r != 0 => return None,
@@ -787,6 +787,13 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     _ => {}
                 },
                 7 => {}
+                8 => match (action_id.as_slice(), row_id) {
+                    (b"filter_offer" | b"set_query", _) => return None,
+                    (b"close" | b"finish_filter" | b"clear_filter", r) if r != 0 => {
+                        return None;
+                    }
+                    _ => {}
+                },
                 128..=131 => match (action_id.as_slice(), row_id) {
                     (b"open" | b"actions" | b"focus" | b"copy" | b"close", r) if r != 0 => {
                         return None;
@@ -886,6 +893,19 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 return None;
             }
             match surface_id {
+                3 => return None,
+                8 if matches!(
+                    action_id.as_slice(),
+                    b"filter_offer" | b"finish_filter" | b"clear_filter"
+                ) =>
+                {
+                    return None;
+                }
+                8 if action_id == b"set_query"
+                    && (row_id != 0 || aux_id != 0 || std::str::from_utf8(&payload).is_err()) =>
+                {
+                    return None;
+                }
                 2 => match action_id.as_slice() {
                     b"set_query" if row_id != 0 || aux_id != 0 => return None,
                     b"scroll_away"

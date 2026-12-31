@@ -1,0 +1,31 @@
+{"action":"launch","files":{"snapshot-notes.txt":"Native snapshot drawer fixture\n"},"open":"snapshot-notes.txt","config":["set :lsp_auto_start, false","set :theme, :astrodark"],"width":1200,"height":820}
+{"action":"key","keys":":enew<CR>"}
+{"action":"waitFrame"}
+{"action":"key","keys":"<Space>clI"}
+{"action":"waitFrame"}
+{"action":"click","target":"window/textField:Filter tools"}
+{"action":"waitFrame","quietMs":220}
+{"action":"key","keys":"zzznomatch"}
+{"action":"waitFrame"}
+{"action":"capture","name":"no-matches"}
+{"action":"assert","capture":"no-matches","that":"accessibilityElement","value":{"role":"AXButton","label":"Clear query filter, Esc"}}
+{"action":"click","target":"drawer/button:Clear query filter, Esc"}
+{"action":"waitFrame"}
+{"action":"capture","name":"cleared"}
+{"action":"assert","capture":"cleared","that":"accessibilityElement","value":{"role":"AXButton","label":"Install Black"}}
+{"action":"assert","capture":"cleared","that":"accessibilityElement","op":"!=","value":{"role":"AXTextField","label":"Filter tools","value":"zzznomatch"}}
+{"action":"key","keys":"<Space>hk"}
+{"action":"waitFrame"}
+{"action":"capture","name":"describing-with-drawer"}
+{"action":"assert","capture":"describing-with-drawer","that":"accessibilityElement","value":{"label":"Press key to describe:"}}
+{"action":"assert","capture":"describing-with-drawer","that":"accessibilityElement","value":{"role":"AXButton","label":"Close Tools"}}
+{"action":"key","keys":"<C-g>"}
+{"action":"waitFrame"}
+{"action":"capture","name":"blurred"}
+{"action":"assert","capture":"blurred","that":"accessibilityElement","value":{"role":"AXTextField","label":"Filter tools"}}
+{"action":"click","target":"window/textField:Filter tools"}
+{"action":"key","keys":"<Space>,"}
+{"action":"waitFrame"}
+{"action":"capture","name":"blurred-click-did-not-take-input"}
+{"action":"assert","capture":"blurred-click-did-not-take-input","that":"accessibilityElement","value":{"role":"AXButton","label":"snapshot-notes.txt"}}
+{"action":"quit"}

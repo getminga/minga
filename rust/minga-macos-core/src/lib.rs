@@ -2243,6 +2243,11 @@ mod ffi_tests {
         assert!(!action_ok(3, 5, b"retry", 1));
         assert!(action_ok(3, 5, b"select", 2));
         assert!(!action_ok(3, 5, b"select", 0));
+        assert!(!action_ok(3, 5, b"retry_extension", 2));
+        assert!(action_ok(8, 5, b"retry_extension", 2));
+        assert!(!action_ok(8, 0, b"retry_extension", 2));
+        assert!(payload_ok(8, 5, b"set_query", 0, 0, b"rust"));
+        assert!(!payload_ok(3, 5, b"set_query", 0, 0, b"rust"));
 
         assert!(payload_ok(2, 9, b"set_query", 0, 0, b"error"));
         assert!(!payload_ok(2, 9, b"set_query", 1, 0, b"error"));

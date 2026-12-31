@@ -12,6 +12,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: ShellState
 
   test "empty installed list opens the same read-only documentation by Return and click" do
@@ -43,20 +44,24 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     send_keys_sync(ctx, "<SPC>hel")
     offer = ExtensionsDrawerWorkflow.shown(editor_state(ctx)).offer
 
-    send_gui_action(ctx, {:surface_action, 3, offer, "extension_browse_documented", 0})
+    send_gui_action(ctx, {:surface_action, 8, offer, "extension_browse_documented", 0})
     assert Buffer.content(active_window_buffer(ctx)) == content
     assert Buffer.read_only?(active_window_buffer(ctx))
   end
 
-  test "filters, live refresh, and surface builder emit non-contiguous structured list on :install_output" do
+  test "filters, live refresh, and surface builder emit non-contiguous structured list on :snapshot_drawer" do
     ctx = start_editor("hello")
     send_keys_sync(ctx, "<SPC>hel")
     state = editor_state(ctx)
-    assert Drawers.showing?(ShellState.drawers(state.shell_runtime.state), :extensions)
+
+    assert Drawers.showing?(
+             ShellState.drawers(state.shell_runtime.state),
+             {:snapshot, ExtensionsDrawerWorkflow}
+           )
 
     drawer = ExtensionsDrawerWorkflow.shown(state)
     list = StructuredListBuilder.build_extensions(drawer, true)
-    assert list.surface_id == :install_output
+    assert list.surface_id == :snapshot_drawer
     assert Bitwise.band(list.flags, 0x20) == 0
     assert list.title == "Extensions"
 
@@ -89,10 +94,10 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     state = editor_state(ctx)
     offer = ExtensionsDrawerWorkflow.shown(state).offer
 
-    stale = ExtensionsDrawerWorkflow.click(state, offer + 1_000, "close", 0)
+    stale = SnapshotDrawer.click(state, offer + 1_000, "close", 0)
     assert ExtensionsDrawerWorkflow.focused?(stale)
 
-    closed = ExtensionsDrawerWorkflow.click(stale, offer, "close", 0)
+    closed = SnapshotDrawer.click(stale, offer, "close", 0)
     refute ExtensionsDrawerWorkflow.focused?(closed)
   end
 
@@ -143,10 +148,10 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     action_id = "retry_extension"
 
     payload =
-      <<gui_action, surface_action, 3::8, drawer.offer::64, byte_size(action_id)::8,
+      <<gui_action, surface_action, 8::8, drawer.offer::64, byte_size(action_id)::8,
         action_id::binary, row.id::64>>
 
-    assert {:ok, {:gui_action, {:surface_action, 3, offer, "retry_extension", row_id} = action}} =
+    assert {:ok, {:gui_action, {:surface_action, 8, offer, "retry_extension", row_id} = action}} =
              Protocol.decode_event(payload)
 
     assert offer == drawer.offer
@@ -159,16 +164,98 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
 
     # The toolbar retry action still uses row_id 0 on the shared surface.
     toolbar_payload =
-      <<gui_action, surface_action, 3::8, drawer.offer::64, 5::8, "retry", 0::64>>
+      <<gui_action, surface_action, 8::8, drawer.offer::64, 5::8, "retry", 0::64>>
 
-    assert {:ok, {:gui_action, {:surface_action, 3, ^offer, "retry", 0}}} =
+    assert {:ok, {:gui_action, {:surface_action, 8, ^offer, "retry", 0}}} =
              Protocol.decode_event(toolbar_payload)
 
-    # A stale "retry" with a positive row_id remains rejected by the wire decoder.
+    # The generic codec accepts the packet, but the offer does not bind the toolbar action to a row.
     stale_retry_payload =
-      <<gui_action, surface_action, 3::8, drawer.offer::64, 5::8, "retry", row.id::64>>
+      <<gui_action, surface_action, 8::8, drawer.offer::64, 5::8, "retry", row.id::64>>
 
-    assert Protocol.decode_event(stale_retry_payload) == {:error, :malformed}
+    assert {:ok, {:gui_action, rejected}} = Protocol.decode_event(stale_retry_payload)
+    notice = editor_state(ctx).shell_runtime.state.notice
+    send_gui_action(ctx, rejected)
+    assert editor_state(ctx).shell_runtime.state.notice == notice
+  end
+
+  test "selection renews the toolbar offer only when it changes an authorized extension" do
+    ctx = start_editor("hello")
+    registry = start_supervised!({ExtRegistry, name: nil})
+
+    for name <- [:demo_first, :demo_second] do
+      ExtRegistry.register_hex(registry, name, Atom.to_string(name), version: "~> 1.0")
+    end
+
+    for name <- [:demo_ready, :demo_ready_other] do
+      ExtRegistry.register_module(registry, name, __MODULE__, [])
+    end
+
+    [first_job | _] =
+      jobs =
+      for name <- [:demo_first, :demo_second] do
+        %InstallJob{
+          installer: make_ref(),
+          name: name,
+          source: :hex,
+          stage: :failed,
+          attempt: 1,
+          failures: 1,
+          reason: "network timeout"
+        }
+      end
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      state = %{
+        state
+        | extension_surfaces: %{state.extension_surfaces | extension_registry: registry}
+      }
+
+      ExtensionInstallWorkflow.changed(state, %InstallChangedEvent{job: first_job, jobs: jobs})
+    end)
+
+    send_keys_sync(ctx, "<SPC>hel")
+
+    assert %{selected: :demo_first, offer: first_offer} =
+             ExtensionsDrawerWorkflow.shown(editor_state(ctx))
+
+    send_keys_sync(ctx, "j")
+    st = editor_state(ctx)
+    assert %{selected: :demo_second, offer: second_offer} = ExtensionsDrawerWorkflow.shown(st)
+    assert second_offer > first_offer
+
+    for action <- ["retry", "output"] do
+      notice = editor_state(ctx).shell_runtime.state.notice
+      send_gui_action_sync(ctx, {:surface_action, 8, first_offer, action, 0})
+      assert editor_state(ctx).shell_runtime.state.notice == notice
+      assert ExtensionsDrawerWorkflow.focused?(editor_state(ctx))
+    end
+
+    send_gui_action_sync(ctx, {:surface_action, 8, second_offer, "retry", 0})
+
+    assert editor_state(ctx).shell_runtime.state.notice.message ==
+             "demo_second is not waiting for a retry"
+
+    send_keys_sync(ctx, "j")
+    ready = ExtensionsDrawerWorkflow.shown(editor_state(ctx))
+    assert ready.selected == :demo_ready
+    assert ready.offer > second_offer
+
+    controls = StructuredListBuilder.build_extensions(ready, true).controls
+
+    for action <- ["retry", "output"] do
+      control = Enum.find(controls, &(&1.action_id == action))
+
+      assert Bitwise.band(control.flags, Minga.RenderModel.UI.StructuredList.control_disabled()) !=
+               0
+    end
+
+    send_keys_sync(ctx, "j")
+
+    assert %{selected: :demo_ready_other, offer: offer} =
+             ExtensionsDrawerWorkflow.shown(editor_state(ctx))
+
+    assert offer == ready.offer
   end
 
   test "installed non-built-in extensions expose inline Update action and u shortcut while built-in and installing do not" do
@@ -219,13 +306,13 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     assert editor_state(ctx).shell_runtime.state.notice.message =~ "not ready for update"
     assert ExtensionsDrawerWorkflow.focused?(editor_state(ctx))
 
-    # Clicking Update on the built-in row refuses cleanly and keeps focus.
+    # The offer does not advertise Update on the built-in row.
     send_gui_action(
       ctx,
-      {:surface_action, 3, drawer.offer, "update_extension", builtin_row.id}
+      {:surface_action, 8, drawer.offer, "update_extension", builtin_row.id}
     )
 
-    assert editor_state(ctx).shell_runtime.state.notice.message =~ "built-in"
+    assert editor_state(ctx).shell_runtime.state.notice.message =~ "not ready for update"
     assert ExtensionsDrawerWorkflow.focused?(editor_state(ctx))
 
     # Pressing `u` on :demo_git releases drawer focus so update confirmation opens right away.

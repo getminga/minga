@@ -166,7 +166,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           Check.new("every configured extension in config order, with its version", fn model ->
             drawer = Model.extensions_drawer(model)
             assert drawer.title == "Extensions"
-            assert match?(%{surface: :install_output}, model.focus)
+            assert match?(%{surface: :snapshot_drawer}, model.focus)
 
             assert extension_rows(model) == [
                      {"minga_git_extended", "v0.9.1"},

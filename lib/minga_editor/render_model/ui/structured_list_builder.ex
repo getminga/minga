@@ -166,9 +166,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
-  @doc "Builds the Extensions structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
+  @doc "Builds the Extensions structured list on `surface_id: :snapshot_drawer` without `FLAG_CONTIGUOUS_IDS`."
   @spec build_extensions(ExtensionsDrawer.t() | nil, boolean()) :: StructuredList.t()
-  def build_extensions(nil, _focused?), do: StructuredList.hidden(:install_output)
+  def build_extensions(nil, _focused?), do: StructuredList.hidden(:snapshot_drawer)
 
   def build_extensions(%ExtensionsDrawer{} = drawer, focused?) do
     {total, installing, failed} = ExtensionsDrawer.counts(drawer)
@@ -178,7 +178,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     rows = build_grouped_rows(drawer.rows, &extension_group_label/1)
 
     %StructuredList{
-      surface_id: :install_output,
+      surface_id: :snapshot_drawer,
       instance_id: 0,
       placement: :drawer,
       offer: drawer.offer,
@@ -197,7 +197,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       subtitle: subtitle,
       footer_caption: "",
       hints: [],
-      controls: extensions_controls(drawer.filter, total, installing, failed),
+      controls: extensions_controls(drawer, total, installing, failed),
       banner: nil,
       empty: extensions_empty(drawer, total),
       first_retained_id: 0,
@@ -259,7 +259,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       id: entry.id,
       glyph: entry.glyph,
       tone: entry.tone,
-      flags: if(entry.edge_mark?, do: @row_edge_mark, else: 0),
+      flags:
+        Bitwise.bor(
+          if(entry.edge_mark?, do: @row_edge_mark, else: 0),
+          StructuredList.row_actionable()
+        ),
       title: entry.title,
       subtitle: entry.subtitle,
       meta: entry.meta,
@@ -282,9 +286,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp extension_group_label(:failed), do: "Failed"
   defp extension_group_label(:installed), do: "Installed"
 
-  @doc "Builds the Tools structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
+  @doc "Builds the Tools structured list on `surface_id: :snapshot_drawer` without `FLAG_CONTIGUOUS_IDS`."
   @spec build_tools(ToolsDrawer.t() | nil, boolean()) :: StructuredList.t()
-  def build_tools(nil, _focused?), do: StructuredList.hidden(:install_output)
+  def build_tools(nil, _focused?), do: StructuredList.hidden(:snapshot_drawer)
 
   def build_tools(%ToolsDrawer{} = drawer, focused?) do
     {total, installing, updates, installed} = ToolsDrawer.counts(drawer)
@@ -293,7 +297,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     rows = build_grouped_rows(drawer.rows, &tool_group_label/1)
 
     %StructuredList{
-      surface_id: :install_output,
+      surface_id: :snapshot_drawer,
       instance_id: 0,
       placement: :drawer,
       offer: drawer.offer,
@@ -447,9 +451,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
-  @doc "Builds the MCP Setup structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
+  @doc "Builds the MCP Setup structured list on `surface_id: :snapshot_drawer` without `FLAG_CONTIGUOUS_IDS`."
   @spec build_mcp_setup(McpSetupDrawer.t() | nil, boolean()) :: StructuredList.t()
-  def build_mcp_setup(nil, _focused?), do: StructuredList.hidden(:install_output)
+  def build_mcp_setup(nil, _focused?), do: StructuredList.hidden(:snapshot_drawer)
 
   def build_mcp_setup(%McpSetupDrawer{} = drawer, focused?) do
     {total, detected, connected} = McpSetupDrawer.counts(drawer)
@@ -459,7 +463,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     rows = build_grouped_rows(drawer.rows, &mcp_setup_group_label/1)
 
     %StructuredList{
-      surface_id: :install_output,
+      surface_id: :snapshot_drawer,
       instance_id: 0,
       placement: :drawer,
       offer: drawer.offer,
@@ -630,10 +634,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
   end
 
-  @doc "Builds the Hosts structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
-  @spec build_hosts(HostsDrawer.t() | nil, boolean()) :: StructuredList.t()
-  def build_hosts(nil, _focused?), do: StructuredList.hidden(:install_output)
-
+  @doc "Builds the Hosts projection for the shared snapshot drawer."
+  @spec build_hosts(HostsDrawer.t(), boolean()) :: StructuredList.t()
   def build_hosts(%HostsDrawer{} = drawer, focused?) do
     {total, upgrade_required, connected} = HostsDrawer.counts(drawer)
     {status, status_label, subtitle} = hosts_summary(drawer, total, upgrade_required, connected)
@@ -641,11 +643,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     selected_id = if drawer.query_active?, do: 0, else: HostsDrawer.selected_id(drawer)
 
     shortcuts? = focused? and not drawer.query_active?
-    rows = Enum.map(drawer.rows, &host_row(drawer, &1, shortcuts?))
+    rows = Enum.map(drawer.rows, &host_row(drawer, &1))
     controls = hosts_controls(drawer, total, upgrade_required, connected)
 
     %StructuredList{
-      surface_id: :install_output,
+      surface_id: :snapshot_drawer,
       instance_id: 0,
       placement: :drawer,
       offer: drawer.offer,
@@ -685,22 +687,17 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp empty_shortcuts(empty, false),
     do: %{empty | actions: shortcut_labels(empty.actions, false)}
 
-  defp host_row(drawer, entry, shortcuts?) do
+  defp host_row(drawer, entry) do
     entry = host_probe(entry, drawer.probes[entry.destination])
 
-    row =
-      drawer_row(entry, fn {label, verb} ->
-        key = if shortcuts?, do: host_shortcut(verb), else: ""
-        row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), key)
-      end)
-
-    # These rows remain selectable via visit even if their keyboard shortcuts are hidden.
-    %{row | flags: Bitwise.bor(row.flags, StructuredList.row_actionable())}
+    drawer_row(entry, fn {label, verb} ->
+      row_action(entry, label, HostsDrawer.wire_action(drawer, entry, verb), host_shortcut(verb))
+    end)
   end
 
   defp host_shortcut("open_messages"), do: "m"
   defp host_shortcut("start_agent"), do: "s"
-  defp host_shortcut("upgrade_host"), do: "u"
+  defp host_shortcut(verb) when verb in ["upgrade_host", "copy_upgrade_cmd"], do: "u"
 
   defp host_shortcut(verb) do
     if cp = HostsDrawer.connection_key(verb), do: <<cp>>, else: ""
@@ -879,12 +876,12 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     }
 
   @spec extensions_controls(
-          ExtensionsDrawer.filter(),
+          ExtensionsDrawer.t(),
           non_neg_integer(),
           non_neg_integer(),
           non_neg_integer()
         ) :: [Control.t()]
-  defp extensions_controls(active, total, installing, failed) do
+  defp extensions_controls(%ExtensionsDrawer{filter: active} = drawer, total, installing, failed) do
     filters =
       if total > 0 do
         [
@@ -914,10 +911,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         []
       end
 
-    output_flags =
-      if installing == 0 and failed == 0, do: StructuredList.control_disabled(), else: 0
-
-    retry_flags = if failed == 0, do: StructuredList.control_disabled(), else: 0
+    {output, retry} = ExtensionsDrawer.toolbar_targets(drawer)
+    output_flags = if output == nil, do: StructuredList.control_disabled(), else: 0
+    retry_flags = if retry == nil, do: StructuredList.control_disabled(), else: 0
 
     filters ++
       [

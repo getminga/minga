@@ -69,12 +69,20 @@ defmodule MingaEditor.Shell.Traditional.GroupedDrawer do
     |> Enum.map(fn {entry, idx} -> Map.put(entry, :id, idx * 2) end)
   end
 
-  @doc "Checks whether `offer` matches either the drawer's current offer or its active `filter_offer`."
-  @spec filter_offer_matches?(map(), non_neg_integer()) :: boolean()
-  def filter_offer_matches?(%{offer: current_offer, filter_offer: filter_offer}, offer) do
-    offer > 0 and
-      (offer == current_offer or (is_integer(filter_offer) and offer == filter_offer))
-  end
+  @doc "Compares logical row identities without considering row labels or selection."
+  @spec same_row_targets?(map(), map()) :: boolean()
+  def same_row_targets?(%{rows: old}, %{rows: next}), do: same_named_rows?(old, next)
+
+  @spec same_named_rows?([map()], [map()]) :: boolean()
+  defp same_named_rows?(rows, rows), do: true
+
+  defp same_named_rows?(
+         [%{id: id, name: name, group: group} | old],
+         [%{id: id, name: name, group: group} | next]
+       ),
+       do: same_named_rows?(old, next)
+
+  defp same_named_rows?(_old, _next), do: false
 
   @doc "Returns true when `actions` includes an entry with the given `action_id`."
   @spec has_action?([{String.t(), String.t()}], String.t()) :: boolean()
@@ -82,59 +90,42 @@ defmodule MingaEditor.Shell.Traditional.GroupedDrawer do
     Enum.any?(actions, fn {_label, id} -> id == action_id end)
   end
 
-  @doc "Updates the drawer's query string while preserving `filter_offer` for rapid query edits."
+  @doc "Updates the query and enters edit mode for input from the native field."
   @spec set_query(
           map(),
           pos_integer(),
           String.t(),
-          pos_integer() | nil,
+          :native | :keyboard,
           ([map()], atom(), String.t() -> [map()])
         ) :: map()
-  def set_query(%{query: query} = drawer, _offer, query, source_offer, _apply_fn) do
-    if is_integer(source_offer) and source_offer > 0 do
-      %{drawer | filter_offer: source_offer, query_active?: true}
-    else
-      drawer
-    end
-  end
+  def set_query(%{query: query} = drawer, _offer, query, :native, _apply_fn),
+    do: set_query_active(drawer, true)
 
-  def set_query(drawer, offer, query, source_offer, apply_fn)
+  def set_query(%{query: query} = drawer, _offer, query, :keyboard, _apply_fn), do: drawer
+
+  def set_query(drawer, offer, query, origin, apply_fn)
       when is_integer(offer) and offer > 0 and is_binary(query) do
     rows = apply_fn.(drawer.all_rows, drawer.filter, query)
     selected = keep_selection(rows, drawer.selected)
-    has_source? = is_integer(source_offer) and source_offer > 0
-    filter_offer = if has_source?, do: source_offer, else: drawer.filter_offer
 
     %{
       drawer
       | offer: offer,
-        filter_offer: filter_offer,
         query: query,
-        query_active?: drawer.query_active? or has_source?,
+        query_active?: drawer.query_active? or origin == :native,
         rows: rows,
         selected: selected
     }
   end
 
-  @doc "Activates or deactivates keyboard focus on a drawer's query filter input."
-  @spec set_query_active(map(), pos_integer(), boolean()) :: map()
-  def set_query_active(%{query_active?: false, filter_offer: nil} = drawer, _offer, false),
-    do: drawer
-
-  def set_query_active(%{query_active?: true} = drawer, _offer, true), do: drawer
-
-  def set_query_active(drawer, offer, true) when is_integer(offer) and offer > 0 do
-    %{drawer | offer: offer, filter_offer: offer, query_active?: true}
-  end
-
-  def set_query_active(drawer, offer, false) when is_integer(offer) and offer > 0 do
-    %{drawer | offer: offer, filter_offer: nil, query_active?: false}
-  end
+  @doc "Changes filter activation without changing the ordinary row offer."
+  @spec set_query_active(map(), boolean()) :: map()
+  def set_query_active(%{query_active?: active} = drawer, active), do: drawer
+  def set_query_active(drawer, active), do: %{drawer | query_active?: active}
 
   @doc "Clears a drawer's query string and deactivates query focus."
   @spec clear_query(map(), pos_integer(), ([map()], atom(), String.t() -> [map()])) :: map()
-  def clear_query(%{query: "", query_active?: false, filter_offer: nil} = drawer, _offer, _fn),
-    do: drawer
+  def clear_query(%{query: ""} = drawer, _offer, _fn), do: set_query_active(drawer, false)
 
   def clear_query(drawer, offer, apply_fn) when is_integer(offer) and offer > 0 do
     rows = apply_fn.(drawer.all_rows, drawer.filter, "")
@@ -143,7 +134,6 @@ defmodule MingaEditor.Shell.Traditional.GroupedDrawer do
     %{
       drawer
       | offer: offer,
-        filter_offer: nil,
         query: "",
         query_active?: false,
         rows: rows,

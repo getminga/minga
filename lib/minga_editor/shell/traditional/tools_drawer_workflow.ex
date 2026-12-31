@@ -2,19 +2,44 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
   @moduledoc """
   Opens, updates, and handles keys and clicks for the Tools bottom drawer (`SPC c l I`, `:tool_manage`, and bare `:ToolInstall` / `:ToolUpdate` / `:ToolUninstall`).
 
-  Rendered over the existing generic `gui_structured_list` (`0xBB`) primitive using `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`, so opening a tool's install output pushes `:install_output` on top of `:tools` in `Drawers` and closing Install Output with `q` or `Escape` uncovers Tools automatically.
+  Uses the ordinary snapshot drawer slot and the shared drawer stack.
   """
 
   alias Minga.Tool.Manager, as: ToolManager
+  @behaviour MingaEditor.Shell.Traditional.SnapshotDrawer
+
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
-  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.ToolsDrawer
   alias MingaEditor.State, as: EditorState
+
+  @impl true
+  @spec input_handler() :: module()
+  def input_handler, do: MingaEditor.Input.ToolsDrawer
+
+  @impl true
+  @spec native_key_policy() :: MingaEditor.Input.SnapshotDrawer.KeyBinding.policy()
+  def native_key_policy do
+    {:visit,
+     %{
+       ?o => "show_output",
+       ?r => "retry_tool",
+       ?i => "install_tool",
+       ?U => "update_tool",
+       ?x => "uninstall_tool",
+       ?u => "check_updates"
+     }}
+  end
+
+  @impl true
+  @spec project(ToolsDrawer.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
+  def project(drawer, focused?), do: StructuredListBuilder.build_tools(drawer, focused?)
 
   @doc "Opens the Tools drawer with keyboard focus and starts an async update check."
   @spec open(EditorState.t(), ToolsDrawer.filter(), keyword()) :: EditorState.t()
@@ -25,22 +50,17 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
 
     statuses = Keyword.get_lazy(opts, :statuses, &safe_tool_status_list/0)
     drawer = ToolsDrawer.new(next_offer(), statuses, initial_filter)
-    update(state, &TraditionalState.open_tools_drawer(&1, drawer))
+    update(state, &TraditionalState.open_snapshot_drawer(&1, __MODULE__, drawer))
   end
 
   @doc "Closes the Tools drawer and restores the drawer beneath it."
   @spec close(EditorState.t()) :: EditorState.t()
-  def close(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state) do
-    offer = OutputDrawerWorkflow.offer_on_uncover(shell, :tools)
-    update(state, &TraditionalState.close_tools_drawer(&1, offer))
-  end
-
-  def close(%EditorState{} = state), do: state
+  def close(%EditorState{} = state), do: SnapshotDrawer.close(state, __MODULE__)
 
   @doc "Whether the Tools drawer is on screen and owns keyboard focus."
   @spec focused?(EditorState.t()) :: boolean()
   def focused?(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell |> TraditionalState.drawers() |> Drawers.focused?(:tools)
+    do: shell |> TraditionalState.drawers() |> Drawers.focused?({:snapshot, __MODULE__})
 
   def focused?(%EditorState{}), do: false
 
@@ -74,19 +94,20 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
     do: change_shown(state, &ToolsDrawer.cycle_filter(&1, next_offer()))
 
   @doc "Sets the Tools drawer text filter query."
-  @spec set_query(EditorState.t(), String.t(), pos_integer() | nil) :: EditorState.t()
-  def set_query(%EditorState{} = state, query, source_offer \\ nil),
-    do: change_shown(state, &ToolsDrawer.set_query(&1, next_offer(), query, source_offer))
+  @impl true
+  @spec set_query(EditorState.t(), String.t(), :native | :keyboard) :: EditorState.t()
+  def set_query(%EditorState{} = state, query, origin \\ :keyboard),
+    do: change_shown(state, &ToolsDrawer.set_query(&1, next_offer(), query, origin))
 
   @doc "Activates keyboard focus on the query filter input."
   @spec focus_query(EditorState.t()) :: EditorState.t()
   def focus_query(%EditorState{} = state),
-    do: change_shown(state, &ToolsDrawer.set_query_active(&1, next_offer(), true))
+    do: change_shown(state, &GroupedDrawer.set_query_active(&1, true))
 
   @doc "Finishes editing the query filter while keeping the current query text."
   @spec finish_filter(EditorState.t()) :: EditorState.t()
   def finish_filter(%EditorState{} = state),
-    do: change_shown(state, &ToolsDrawer.set_query_active(&1, next_offer(), false))
+    do: change_shown(state, &GroupedDrawer.set_query_active(&1, false))
 
   @doc "Clears the query filter and deactivates query editing."
   @spec clear_filter(EditorState.t()) :: EditorState.t()
@@ -169,73 +190,18 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
     end
   end
 
-  @doc "Applies a frontend `surface_action` addressed to the Tools drawer."
-  @spec click(EditorState.t(), non_neg_integer(), String.t(), non_neg_integer()) ::
-          EditorState.t()
-  def click(%EditorState{} = state, offer, action_id, row_id) do
-    case shown(state) do
-      %ToolsDrawer{} = drawer -> dispatch_if_allowed(state, drawer, offer, action_id, row_id)
-      nil -> state
-    end
-  end
-
-  @doc "Applies a frontend `surface_action_payload` addressed to the Tools drawer."
-  @spec payload(
-          EditorState.t(),
-          non_neg_integer(),
-          String.t(),
-          non_neg_integer(),
-          non_neg_integer(),
-          String.t()
-        ) :: EditorState.t()
-  def payload(%EditorState{} = state, offer, "set_query", 0, 0, query) do
-    case shown(state) do
-      %ToolsDrawer{} = drawer ->
-        if filter_offer_matches?(drawer, offer), do: set_query(state, query, offer), else: state
-
-      nil ->
-        state
-    end
-  end
-
-  def payload(%EditorState{} = state, _offer, _action_id, _row_id, _aux_id, _payload), do: state
-
   @doc "Returns the visible Tools drawer when it is on top of the drawer stack."
   @spec shown(EditorState.t()) :: ToolsDrawer.t() | nil
-  def shown(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: TraditionalState.tools_drawer(shell)
-
-  def shown(%EditorState{}), do: nil
+  def shown(%EditorState{} = state), do: SnapshotDrawer.shown(state, __MODULE__)
 
   @doc "Returns the Tools drawer whether on screen or covered by Install Output."
   @spec kept(EditorState.t()) :: ToolsDrawer.t() | nil
   def kept(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell.tools_drawer
+    do: TraditionalState.snapshot_drawer(shell, __MODULE__)
 
   def kept(%EditorState{}), do: nil
 
   # ── Private helpers ─────────────────────────────────────────────────────────
-
-  @spec dispatch_if_allowed(
-          EditorState.t(),
-          ToolsDrawer.t(),
-          non_neg_integer(),
-          String.t(),
-          non_neg_integer()
-        ) :: EditorState.t()
-  defp dispatch_if_allowed(state, drawer, offer, action_id, 0)
-       when action_id in ["finish_filter", "clear_filter"] do
-    if filter_offer_matches?(drawer, offer), do: dispatch_click(state, action_id, 0), else: state
-  end
-
-  defp dispatch_if_allowed(state, %ToolsDrawer{offer: offer}, offer, action_id, row_id),
-    do: dispatch_click(state, action_id, row_id)
-
-  defp dispatch_if_allowed(state, _drawer, _offer, _action_id, _row_id), do: state
-
-  @spec filter_offer_matches?(ToolsDrawer.t(), non_neg_integer()) :: boolean()
-  defp filter_offer_matches?(%ToolsDrawer{} = drawer, offer),
-    do: GroupedDrawer.filter_offer_matches?(drawer, offer)
 
   @spec maybe_uninstall(EditorState.t(), atom(), [{String.t(), String.t()}]) :: EditorState.t()
   defp maybe_uninstall(state, name, actions) do
@@ -246,28 +212,32 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
     end
   end
 
-  @spec dispatch_click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
-  defp dispatch_click(state, "close", 0), do: close(state)
-  defp dispatch_click(state, "filter_all", 0), do: set_filter(state, :all)
-  defp dispatch_click(state, "filter_installing", 0), do: set_filter(state, :installing)
-  defp dispatch_click(state, "filter_updates", 0), do: set_filter(state, :updates)
-  defp dispatch_click(state, "filter_installed", 0), do: set_filter(state, :installed)
-  defp dispatch_click(state, "finish_filter", 0), do: finish_filter(state)
-  defp dispatch_click(state, "clear_filter", 0), do: clear_filter(state)
-  defp dispatch_click(state, "check_updates", 0), do: check_updates(state)
-  defp dispatch_click(state, "install_tool", row_id), do: install_tool(state, row_id)
-  defp dispatch_click(state, "update_tool", row_id), do: update_tool(state, row_id)
-  defp dispatch_click(state, "uninstall_tool", row_id), do: uninstall_tool(state, row_id)
-  defp dispatch_click(state, "retry_tool", row_id), do: retry_tool(state, row_id)
-  defp dispatch_click(state, "show_output", row_id), do: show_output(state, row_id)
+  @doc "Runs an admitted frontend action on the displayed tools."
+  @impl true
+  @spec click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
+  def click(state, "close", 0), do: close(state)
+  def click(state, "filter_all", 0), do: set_filter(state, :all)
+  def click(state, "filter_installing", 0), do: set_filter(state, :installing)
+  def click(state, "filter_updates", 0), do: set_filter(state, :updates)
+  def click(state, "filter_installed", 0), do: set_filter(state, :installed)
+  def click(state, "finish_filter", 0), do: finish_filter(state)
+  def click(state, "clear_filter", 0), do: clear_filter(state)
+  def click(state, "select_next", 0), do: move(state, :next)
+  def click(state, "select_prev", 0), do: move(state, :previous)
+  def click(state, "check_updates", 0), do: check_updates(state)
+  def click(state, "install_tool", row_id), do: install_tool(state, row_id)
+  def click(state, "update_tool", row_id), do: update_tool(state, row_id)
+  def click(state, "uninstall_tool", row_id), do: uninstall_tool(state, row_id)
+  def click(state, "retry_tool", row_id), do: retry_tool(state, row_id)
+  def click(state, "show_output", row_id), do: show_output(state, row_id)
 
-  defp dispatch_click(state, "visit", row_id) when row_id > 0 do
+  def click(state, "visit", row_id) when row_id > 0 do
     state
     |> change_shown(&ToolsDrawer.select_id(&1, row_id))
     |> activate(row_id)
   end
 
-  defp dispatch_click(state, _unknown, _row_id), do: state
+  def click(state, _unknown, _row_id), do: state
 
   @spec activate_entry(EditorState.t(), ToolsDrawer.row_entry() | nil) :: EditorState.t()
   defp activate_entry(state, %{name: name, group: :available}),
@@ -365,7 +335,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
 
   @spec replace(EditorState.t(), ToolsDrawer.t()) :: EditorState.t()
   defp replace(state, drawer),
-    do: update(state, &TraditionalState.update_tools_drawer(&1, drawer))
+    do: update(state, &TraditionalState.update_snapshot_drawer(&1, __MODULE__, drawer))
 
   @spec next_offer() :: pos_integer()
   defp next_offer, do: GroupedDrawer.next_offer()

@@ -2633,7 +2633,7 @@ fn search(status: u8) -> Command {
 
 #[test]
 fn a_focus_owner_the_protocol_does_not_name_refuses_the_frame() {
-    for (responder, surface) in [(4, 0), (0, 21), (1, 16), (2, 19), (1, 20)] {
+    for (responder, surface) in [(4, 0), (0, 22), (1, 16), (2, 19), (1, 20), (0, 21), (1, 21)] {
         let mut model = Model::new();
         let refused = stage(
             &mut model,
@@ -3885,9 +3885,12 @@ mod sidebar {
 
 mod drawers {
     use minga_wire::generated::enums::{
-        StructuredListGlyph, StructuredListPlacement, StructuredListSurface, StructuredListTone,
+        StructuredListControlKind, StructuredListGlyph, StructuredListPlacement,
+        StructuredListSurface, StructuredListTone,
     };
-    use minga_wire::generated::messages::{GuiStructuredList, StructuredListRow};
+    use minga_wire::generated::messages::{
+        GuiStructuredList, StructuredListControl, StructuredListRow,
+    };
 
     use super::*;
 
@@ -4015,6 +4018,492 @@ mod drawers {
         assert!(cleared.structured_list(qf).is_none());
         assert!(!cleared.is_open(SurfaceKind::DiagnosticsDrawer));
         assert!(!cleared.is_open(SurfaceKind::QuickfixDrawer));
+    }
+
+    #[test]
+    fn snapshot_filter_offer_is_typed_and_malformed_updates_are_atomic() {
+        let surface = StructuredListSurface::SnapshotDrawer;
+        let Command::GuiStructuredList(mut list) = structured_list(surface, 10, 1, Some(vec![1]))
+        else {
+            unreachable!()
+        };
+        let token = u64::MAX;
+        let record = StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            action_id: b"filter_offer".to_vec(),
+            value: token.to_string().into_bytes(),
+            flags: 2,
+            ..Default::default()
+        };
+        list.controls = vec![
+            StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            },
+            record.clone(),
+        ];
+        let mut model = Model::new();
+        let held = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    focus(0, 21),
+                    Command::GuiStructuredList(list.clone()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let snapshot = held.structured_list(surface).unwrap();
+        assert_eq!(
+            snapshot.filter_offer.map(std::num::NonZeroU64::get),
+            Some(token)
+        );
+        assert_eq!(snapshot.drawer.controls.len(), 1);
+        assert_eq!(snapshot.drawer.controls[0].action_id, b"set_query");
+
+        list.offer = 11;
+        list.rows = vec![list_row(2)];
+        let mut malformed = Vec::new();
+        for digits in ["", "0", "01", "+9", "9 ", "９", "18446744073709551616"] {
+            let mut invalid = list.clone();
+            invalid.controls[1].value = digits.as_bytes().to_vec();
+            malformed.push(invalid);
+        }
+        for mutate in [
+            (|d: &mut GuiStructuredList| {
+                d.controls.pop();
+            }) as fn(&mut GuiStructuredList),
+            |d| d.controls.push(d.controls[1].clone()),
+            |d| d.controls[1].kind = StructuredListControlKind::Toolbar,
+            |d| d.controls[1].flags = 3,
+            |d| d.controls[1].tone = StructuredListTone::Error,
+            |d| d.controls[1].label = b"Metadata".to_vec(),
+            |d| d.controls[1].key = b"q".to_vec(),
+            |d| d.controls[1].accessibility_label = b"Metadata".to_vec(),
+            |d| d.focused = 0,
+            |d| d.controls[0].flags = 2,
+            |d| d.rows[0].actions.push(d.controls[1].clone()),
+            |d| d.banner.action_id = b"filter_offer".to_vec(),
+            |d| {
+                d.hints
+                    .push(minga_wire::generated::messages::StructuredListHint {
+                        action_id: b"filter_offer".to_vec(),
+                        ..Default::default()
+                    })
+            },
+            |d| {
+                d.empty
+                    .actions
+                    .push(minga_wire::generated::messages::EmptyListAction {
+                        id: b"filter_offer".to_vec(),
+                        ..Default::default()
+                    })
+            },
+        ] {
+            let mut invalid = list.clone();
+            mutate(&mut invalid);
+            malformed.push(invalid);
+        }
+        for invalid in malformed {
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &held,
+                    &delta(2, vec![Command::GuiStructuredList(invalid)])
+                )
+                .unwrap_err(),
+                FrameRejectionReason::DecodeFailure,
+            );
+            assert_eq!(row_ids(&held, surface), [1]);
+            assert_eq!(
+                held.structured_list(surface).unwrap().filter_offer,
+                snapshot.filter_offer
+            );
+        }
+
+        let refresh = stage(
+            &mut model,
+            &held,
+            &delta(2, vec![Command::GuiStructuredList(list.clone())]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(row_ids(&refresh, surface), [2]);
+        assert_eq!(
+            refresh.structured_list(surface).unwrap().filter_offer,
+            snapshot.filter_offer
+        );
+
+        list.focused = 0;
+        list.replace_rows = 0;
+        list.rows.clear();
+        list.controls.pop();
+        let blurred = stage(
+            &mut model,
+            &refresh,
+            &delta(3, vec![Command::GuiStructuredList(list), focus(0, 0)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(
+            blurred
+                .structured_list(surface)
+                .unwrap()
+                .filter_offer
+                .is_none()
+        );
+        assert!(blurred.same_structured_list_rows(&refresh, surface));
+    }
+
+    #[test]
+    fn snapshot_focus_and_filter_commit_only_as_a_consistent_frame() {
+        use crate::keys::CommitOwner;
+
+        let surface = StructuredListSurface::SnapshotDrawer;
+        let Command::GuiStructuredList(mut covered_list) =
+            structured_list(surface, 9, 1, Some(vec![1]))
+        else {
+            unreachable!()
+        };
+        covered_list.focused = 0;
+        covered_list.controls = vec![StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            action_id: b"set_query".to_vec(),
+            ..StructuredListControl::default()
+        }];
+        let mut model = Model::new();
+        let covered = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    focus(0, 16),
+                    Command::GuiActMenu(shown_act_menu()),
+                    Command::GuiStructuredList(covered_list.clone()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+
+        let mut missing = covered_list;
+        missing.focused = 1;
+        missing.offer = 11;
+        missing.rows = vec![list_row(2)];
+        let mut focused = missing.clone();
+        focused.controls.push(StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            action_id: b"filter_offer".to_vec(),
+            value: b"41".to_vec(),
+            flags: 2,
+            ..StructuredListControl::default()
+        });
+        let dismiss = Command::GuiActMenu(GuiActMenu::default());
+        let list = Command::GuiStructuredList(focused.clone());
+
+        let mut rejected = vec![
+            vec![focus(0, 21)],
+            vec![focus(0, 21), list.clone()],
+            vec![dismiss.clone(), list.clone()],
+            vec![dismiss.clone(), focus(0, 0), list.clone()],
+            vec![
+                dismiss.clone(),
+                focus(0, 21),
+                Command::GuiStructuredList(missing),
+            ],
+            vec![
+                dismiss.clone(),
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    responder: 0,
+                    surface: 21,
+                    window_id: 1,
+                    generation: 1,
+                }),
+                list.clone(),
+            ],
+        ];
+        for responder in 1..=3 {
+            rejected.push(vec![dismiss.clone(), focus(responder, 21), list.clone()]);
+        }
+        for commands in rejected {
+            assert_eq!(
+                stage(&mut model, &covered, &delta(2, commands)).unwrap_err(),
+                FrameRejectionReason::DecodeFailure,
+            );
+            assert_eq!(covered.focus().unwrap().surface, 16);
+            assert_eq!(row_ids(&covered, surface), [1]);
+            assert!(
+                covered
+                    .structured_list(surface)
+                    .unwrap()
+                    .filter_offer
+                    .is_none()
+            );
+        }
+
+        let opened = stage(
+            &mut model,
+            &covered,
+            &delta(2, vec![focus(0, 21), list, dismiss]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(
+            opened.focus().map(|owner| (
+                owner.responder,
+                owner.surface,
+                owner.window_id,
+                owner.generation
+            )),
+            Some((0, 21, 1, 0))
+        );
+        assert_eq!(opened.commit_owner(), CommitOwner::Other);
+        assert_eq!(row_ids(&opened, surface), [2]);
+        assert_eq!(
+            opened
+                .structured_list(surface)
+                .unwrap()
+                .filter_offer
+                .map(std::num::NonZeroU64::get),
+            Some(41)
+        );
+
+        // SPC h k displays an informational minibuffer while Normal mode
+        // and the focused drawer remain the BEAM's keyboard owner.
+        let described = stage(
+            &mut model,
+            &opened,
+            &delta(
+                3,
+                vec![Command::GuiMinibuffer(GuiMinibuffer::Visible(
+                    MinibufferPanel {
+                        mode: MinibufferMode::DescribeKey,
+                        cursor_pos: u16::MAX,
+                        prompt: b"Describe key: ".to_vec(),
+                        ..MinibufferPanel::default()
+                    },
+                ))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(described.focus(), opened.focus());
+        assert_eq!(
+            described.structured_list(surface),
+            opened.structured_list(surface)
+        );
+        assert_eq!(
+            described.minibuffer().unwrap().mode,
+            MinibufferMode::DescribeKey
+        );
+        assert_eq!(
+            stage(
+                &mut model,
+                &described,
+                &delta(
+                    4,
+                    vec![Command::GuiMinibuffer(GuiMinibuffer::Visible(
+                        MinibufferPanel {
+                            mode: MinibufferMode::TextPrompt,
+                            ..MinibufferPanel::default()
+                        }
+                    ))]
+                ),
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure,
+            "a real text prompt cannot cover the drawer and leave it focused",
+        );
+
+        focused.controls.pop();
+        focused.controls[0].flags = 2; // Disabling only the field does not release drawer keyboard focus.
+        focused.replace_rows = 0;
+        focused.rows.clear();
+        let disabled = stage(
+            &mut model,
+            &described,
+            &delta(4, vec![Command::GuiStructuredList(focused.clone())]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(disabled.focus(), opened.focus());
+        assert!(
+            disabled
+                .structured_list(surface)
+                .unwrap()
+                .filter_offer
+                .is_none()
+        );
+        assert!(disabled.same_structured_list_rows(&opened, surface));
+
+        focused.focused = 0;
+        assert_eq!(
+            stage(
+                &mut model,
+                &disabled,
+                &delta(5, vec![Command::GuiStructuredList(focused)])
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure,
+            "blurring only the drawer would leave the retired owner committed",
+        );
+        assert_eq!(disabled.focus().unwrap().surface, 21);
+    }
+
+    #[test]
+    fn snapshot_drawer_retains_metadata_rows_and_recovers_without_old_occupants() {
+        let mut model = Model::new();
+        let surface = StructuredListSurface::SnapshotDrawer;
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    focus(0, 21),
+                    structured_list(surface, 12, 2, Some(vec![1, 2, 4])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::SnapshotDrawer));
+
+        let metadata = stage(
+            &mut model,
+            &first,
+            &delta(2, vec![structured_list(surface, 12, 4, None)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(metadata.same_structured_list_rows(&first, surface));
+        assert_eq!(
+            metadata
+                .structured_list(surface)
+                .unwrap()
+                .drawer
+                .selected_id,
+            4
+        );
+
+        let Command::GuiStructuredList(mut changed) =
+            structured_list(surface, 12, 4, Some(vec![1, 2, 4]))
+        else {
+            unreachable!()
+        };
+        changed.rows[2].title = b"Updated text".to_vec();
+        let replacement = stage(
+            &mut model,
+            &metadata,
+            &delta(3, vec![Command::GuiStructuredList(changed.clone())]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!replacement.same_structured_list_rows(&metadata, surface));
+        assert_eq!(
+            &replacement.structured_list(surface).unwrap().rows[2].title,
+            b"Updated text"
+        );
+
+        changed.replace_rows = 2;
+        assert_eq!(
+            stage(
+                &mut model,
+                &replacement,
+                &delta(4, vec![Command::GuiStructuredList(changed)])
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+        assert_eq!(row_ids(&replacement, surface), [1, 2, 4]);
+
+        let recovered = stage(
+            &mut model,
+            &replacement,
+            &keyframe(
+                5,
+                vec![
+                    resident_window(1),
+                    focus(0, 21),
+                    structured_list(surface, 13, 0, Some(vec![])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(recovered.is_open(SurfaceKind::SnapshotDrawer));
+        assert!(row_ids(&recovered, surface).is_empty());
+        assert_eq!(recovered.structured_list(surface).unwrap().drawer.offer, 13);
+        let reconnected = stage(
+            &mut model,
+            &recovered,
+            &keyframe(6, vec![resident_window(1)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!reconnected.is_open(SurfaceKind::SnapshotDrawer));
+        assert!(reconnected.structured_list(surface).is_none());
+    }
+
+    #[test]
+    fn snapshot_drawer_switch_rejects_a_missing_hide_in_both_directions() {
+        let snapshot = StructuredListSurface::SnapshotDrawer;
+        let installer = StructuredListSurface::InstallOutput;
+        let shown = |surface_id, offer| {
+            let strict = surface_id == installer;
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id,
+                placement: StructuredListPlacement::Drawer,
+                offer,
+                flags: if strict { 0x20 } else { 0 },
+                first_retained_id: u64::from(strict),
+                replace_rows: 1,
+                rows: vec![list_row(1)],
+                ..GuiStructuredList::default()
+            })
+        };
+
+        for (from, to) in [(snapshot, installer), (installer, snapshot)] {
+            let mut model = Model::new();
+            let base = stage(
+                &mut model,
+                &Chrome::default(),
+                &keyframe(1, vec![resident_window(1), shown(from, 10)]),
+            )
+            .unwrap()
+            .chrome;
+            assert_eq!(
+                stage(&mut model, &base, &delta(2, vec![shown(to, 11)])).unwrap_err(),
+                FrameRejectionReason::DecodeFailure,
+                "a blurred outgoing {from:?} must not remain beside {to:?}",
+            );
+            assert_eq!(row_ids(&base, from), [1]);
+            assert!(base.structured_list(to).is_none());
+
+            let hidden = Command::GuiStructuredList(GuiStructuredList {
+                surface_id: from,
+                placement: StructuredListPlacement::Drawer,
+                replace_rows: 1,
+                ..GuiStructuredList::default()
+            });
+            let switched = stage(&mut model, &base, &delta(2, vec![shown(to, 11), hidden]))
+                .unwrap()
+                .chrome;
+            assert!(
+                switched
+                    .structured_list(from)
+                    .is_none_or(|list| !list.visible())
+            );
+            assert_eq!(row_ids(&switched, to), [1]);
+        }
     }
 
     #[test]
@@ -4215,8 +4704,10 @@ mod drawers {
         .chrome;
         assert_eq!(row_ids(&inst_ok, install), [2, 3, 4]);
 
-        // Gap, duplicate, wrong offer rejected.
+        // Gap, duplicate, wrong offer, and the gap-tolerant Output shape are rejected.
         for bad in [
+            make(install, 0, 7, 0, 1, 2, &[2, 4]),
+            make(install, 0, 7, 0, 2, 2, &[6]),
             make(install, 0, 7, contig, 2, 2, &[6]),
             make(install, 0, 7, contig, 2, 2, &[4]),
             make(install, 0, 99, contig, 2, 2, &[5]),

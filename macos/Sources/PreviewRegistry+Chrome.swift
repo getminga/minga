@@ -350,7 +350,7 @@ extension PreviewRegistry {
     static func extensionsDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
         let theme = ThemeColors()
         theme.applySlots(themeSlots)
-        let state = StructuredListState(surface: .installOutput)
+        let state = StructuredListState(surface: .snapshotDrawer)
         let controls: [Wire.StructuredListControl] = [
             .init(kind: .filter, label: "All (6)", actionID: "filter_all", accessibilityLabel: "Show all extensions", flags: [.active]),
             .init(kind: .filter, label: "Installing (2)", actionID: "filter_installing", accessibilityLabel: "Show installing extensions"),
@@ -385,7 +385,7 @@ extension PreviewRegistry {
             ]),
         ]
         state.update(Wire.StructuredList(
-            surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            surface: .snapshotDrawer, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
             status: .error, statusLabel: "1 failed", heightPercent: 0,
             selectedID: 2, currentID: 0,
             title: "Extensions", subtitle: "◌ 2 installing · ◆ 1 failed",
@@ -403,7 +403,7 @@ extension PreviewRegistry {
     static func toolsDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
         let theme = ThemeColors()
         theme.applySlots(themeSlots)
-        let state = StructuredListState(surface: .installOutput)
+        let state = StructuredListState(surface: .snapshotDrawer)
         let controls: [Wire.StructuredListControl] = [
             .init(kind: .filter, label: "All (6)", actionID: "filter_all", accessibilityLabel: "Show all tools", flags: [.active]),
             .init(kind: .filter, label: "Installing (1)", actionID: "filter_installing", accessibilityLabel: "Show installing tools"),
@@ -441,7 +441,7 @@ extension PreviewRegistry {
             ]),
         ]
         state.update(Wire.StructuredList(
-            surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            surface: .snapshotDrawer, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
             status: .error, statusLabel: "1 failed", heightPercent: 0,
             selectedID: 2, currentID: 0,
             title: "Tools", subtitle: "◌ 1 installing · ↑ 1 update · ◆ 1 failed",
@@ -459,7 +459,7 @@ extension PreviewRegistry {
     static func mcpSetupDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
         let theme = ThemeColors()
         theme.applySlots(themeSlots)
-        let state = StructuredListState(surface: .installOutput)
+        let state = StructuredListState(surface: .snapshotDrawer)
         let controls: [Wire.StructuredListControl] = [
             .init(kind: .filter, label: "All (7)", actionID: "filter_all", accessibilityLabel: "Show all MCP harnesses", flags: [.active]),
             .init(kind: .filter, label: "Detected (4)", actionID: "filter_detected", accessibilityLabel: "Show detected MCP harnesses"),
@@ -495,7 +495,7 @@ extension PreviewRegistry {
             ]),
         ]
         state.update(Wire.StructuredList(
-            surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            surface: .snapshotDrawer, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
             status: .error, statusLabel: "1 failed", heightPercent: 0,
             selectedID: 2, currentID: 0,
             title: "MCP Setup", subtitle: "1 connected · 2 ready to connect · ◆ 1 failed",
@@ -513,7 +513,7 @@ extension PreviewRegistry {
     static func hostsDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
         let theme = ThemeColors()
         theme.applySlots(themeSlots)
-        let state = StructuredListState(surface: .installOutput)
+        let state = StructuredListState(surface: .snapshotDrawer)
         let controls: [Wire.StructuredListControl] = [
             .init(kind: .filter, label: "All (3)", actionID: "filter_all", accessibilityLabel: "Show all remote hosts", flags: [.active]),
             .init(kind: .filter, label: "Upgrade Required (2)", actionID: "filter_upgrade_required", accessibilityLabel: "Show remote hosts requiring upgrades"),
@@ -539,7 +539,7 @@ extension PreviewRegistry {
             ]),
         ]
         state.update(Wire.StructuredList(
-            surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            surface: .snapshotDrawer, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
             status: .error, statusLabel: "2 upgrade required", heightPercent: 0,
             selectedID: 2, currentID: 0,
             title: "Hosts", subtitle: "2 upgrade required · 1 connected",

@@ -601,8 +601,21 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     assert selected.shell_runtime.state.install_output_drawer.selected == 2
 
+    alias MingaEditor.Shell.Traditional.ToolsDrawerWorkflow
+
+    tools = ToolsDrawerWorkflow.open(selected, :all, statuses: [], check_updates?: false)
+    offer = ToolsDrawerWorkflow.shown(tools).offer
+
+    assert GuiActionHandler.dispatch(tools, {:surface_action, 3, 999, "close", 0}) == tools
+
+    assert GuiActionHandler.dispatch(tools, {:surface_action, 8, offer + 100, "close", 0}) ==
+             tools
+
+    restored = GuiActionHandler.dispatch(tools, {:surface_action, 8, offer, "close", 0})
+    assert restored.shell_runtime.state.install_output_drawer.selected == 2
+
     closed =
-      GuiActionHandler.dispatch(selected, {:surface_action, 3, 999, "close", 0})
+      GuiActionHandler.dispatch(restored, {:surface_action, 3, 999, "close", 0})
 
     assert closed.shell_runtime.state.install_output_drawer == nil
   end

@@ -281,6 +281,7 @@ defmodule MingaEditor.FocusOwner do
 
   defp hover_owner(%ShellState{} = shell, state) do
     drawers = ShellState.drawers(shell)
+    kind = Drawers.top(drawers)
 
     cond do
       ShellState.sessions_sidebar_focused?(shell) ->
@@ -288,19 +289,8 @@ defmodule MingaEditor.FocusOwner do
           do: {:editor_view, :editor, 0},
           else: {:editor_view, :sessions_sidebar, 0}
 
-      Drawers.top(drawers) in [
-        :tasks,
-        :diagnostics,
-        :quickfix,
-        :install_output,
-        :extensions,
-        :tools,
-        :mcp_setup,
-        :hosts,
-        :output
-      ] ->
-        kind = Drawers.top(drawers)
-
+      kind in [:tasks, :diagnostics, :quickfix, :install_output, :output] or
+          match?({:snapshot, _}, kind) ->
         if Drawers.focused?(drawers, kind) and
              (kind != :diagnostics or MingaEditor.Layout.GUI.diagnostics_available?(state)),
            do: drawer_owner(state, kind),
@@ -313,10 +303,12 @@ defmodule MingaEditor.FocusOwner do
 
   defp hover_owner(_shell, state), do: surface_owner(state)
 
-  # Focused list drawers run ahead of the active window's scope and yield the leader and editing prompts.
-  # Tasks retains the input origin during its leader chord. Its handler still
-  # yields those keys to the leader; they must never become untagged editor keys.
+  # Native leader replay stops if the logical responder changes between SPC
+  # and the next key. These handlers yield the sequence without moving focus.
   defp drawer_owner(_state, :tasks), do: {:editor_view, :tasks, 0}
+
+  defp drawer_owner(%{workspace: %{editing: %{mode: :normal}}}, {:snapshot, _}),
+    do: {:editor_view, :snapshot_drawer, 0}
 
   defp drawer_owner(%{workspace: %{editing: %{mode: :normal}}} = state, kind) do
     if Minga.Editing.in_leader?(state),
@@ -330,12 +322,7 @@ defmodule MingaEditor.FocusOwner do
       else: {:editor_view, drawer_surface(kind), 0}
   end
 
-  # Extensions, Tools, MCP Setup, and Hosts share the wire surface_id `:install_output`
-  # (without contiguous_ids) to avoid protocol expansion.
-  defp drawer_surface(:extensions), do: :install_output
-  defp drawer_surface(:tools), do: :install_output
-  defp drawer_surface(:mcp_setup), do: :install_output
-  defp drawer_surface(:hosts), do: :install_output
+  defp drawer_surface({:snapshot, _module}), do: :snapshot_drawer
   defp drawer_surface(kind), do: kind
 
   defp surface_owner(%{workspace: %{keymap_scope: :file_tree, file_tree: ft}} = state) do

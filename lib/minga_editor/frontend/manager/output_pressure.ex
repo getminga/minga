@@ -3,6 +3,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
 
   alias MingaEditor.Extension.PanelOffers
   alias MingaEditor.Frontend.Manager.PendingFrame
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   defstruct current: nil,
             replacement: nil,
@@ -25,7 +26,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
           generation: non_neg_integer(),
           frame_seq: non_neg_integer(),
           base_frame_seq: non_neg_integer(),
-          panel_binding: PanelOffers.frame_binding()
+          panel_binding: PanelOffers.frame_binding(),
+          drawer_binding: KeyBinding.frame_binding()
         }
   @type recovery_context ::
           {generation :: pos_integer(), next_frame_seq :: pos_integer()}
@@ -276,7 +278,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
       generation: current.generation,
       frame_seq: current.frame_seq,
       base_frame_seq: current.base_frame_seq,
-      panel_binding: current.panel_binding
+      panel_binding: current.panel_binding,
+      drawer_binding: current.drawer_binding
     }
 
     {current,
@@ -482,7 +485,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
     %{
       current_frame_seq: frame_seq(pressure.current),
       replacement_frame_seq: frame_seq(pressure.replacement),
-      in_flight: pressure.in_flight && Map.delete(pressure.in_flight, :panel_binding),
+      in_flight:
+        pressure.in_flight && Map.drop(pressure.in_flight, [:panel_binding, :drawer_binding]),
       current_bytes: current_bytes,
       replacement_bytes: replacement_bytes,
       retained_bytes: current_bytes + replacement_bytes,

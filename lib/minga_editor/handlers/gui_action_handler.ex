@@ -14,12 +14,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.Buffer
   alias Minga.Mode.CommandState
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
-  alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
-  alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
-  alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -28,7 +26,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
-  alias MingaEditor.Shell.Traditional.ToolsDrawerWorkflow
   alias Minga.FileWatcher
   alias Minga.LSP.SyncServer, as: LspSyncServer
 
@@ -388,54 +385,29 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: AgentCommands.run_send_error_recovery(state, offer, action_id, row_id)
 
   defp dispatch_action(state, {:surface_action, 3, offer, action_id, row_id}) do
-    cond do
-      ExtensionsDrawerWorkflow.shown(state) != nil ->
-        ExtensionsDrawerWorkflow.click(state, offer, action_id, row_id)
+    case {action_id, row_id} do
+      {"close", 0} ->
+        InstallOutputDrawerWorkflow.click(state, offer, :close)
 
-      ToolsDrawerWorkflow.shown(state) != nil ->
-        ToolsDrawerWorkflow.click(state, offer, action_id, row_id)
+      {"retry", 0} ->
+        InstallOutputDrawerWorkflow.click(state, offer, :retry)
 
-      McpSetupDrawerWorkflow.shown(state) != nil ->
-        McpSetupDrawerWorkflow.click(state, offer, action_id, row_id)
+      {"select", row} when row > 0 ->
+        InstallOutputDrawerWorkflow.click(state, offer, {:select, row})
 
-      HostsDrawerWorkflow.shown(state) != nil ->
-        HostsDrawerWorkflow.click(state, offer, action_id, row_id)
-
-      true ->
-        case {action_id, row_id} do
-          {"close", 0} ->
-            InstallOutputDrawerWorkflow.click(state, offer, :close)
-
-          {"retry", 0} ->
-            InstallOutputDrawerWorkflow.click(state, offer, :retry)
-
-          {"select", row} when row > 0 ->
-            InstallOutputDrawerWorkflow.click(state, offer, {:select, row})
-
-          _unknown ->
-            state
-        end
-    end
-  end
-
-  defp dispatch_action(
-         state,
-         {:surface_action_payload, 3, offer, action_id, row_id, aux_id, payload}
-       ) do
-    cond do
-      ToolsDrawerWorkflow.shown(state) != nil ->
-        ToolsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
-
-      McpSetupDrawerWorkflow.shown(state) != nil ->
-        McpSetupDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
-
-      HostsDrawerWorkflow.shown(state) != nil ->
-        HostsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
-
-      true ->
+      _unknown ->
         state
     end
   end
+
+  defp dispatch_action(state, {:surface_action, 8, offer, action_id, row_id}),
+    do: SnapshotDrawer.click(state, offer, action_id, row_id)
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 8, offer, action_id, row_id, aux_id, payload}
+       ),
+       do: SnapshotDrawer.payload(state, offer, action_id, row_id, aux_id, payload)
 
   defp dispatch_action(state, {:surface_action, 4, offer, action_id, row_id}) do
     MingaEditor.Input.Observatory.handle_surface_action(state, offer, action_id, row_id)

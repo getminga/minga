@@ -898,6 +898,14 @@ public struct ContentView<EditorSurface: View>: View {
                         )
                     }
 
+                    if input.snapshotDrawerState.list.offer != 0 {
+                        StructuredListView(
+                            state: input.snapshotDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
                     if input.outputDrawerState.list.offer != 0 {
                         StructuredListView(
                             state: input.outputDrawerState,

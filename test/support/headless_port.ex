@@ -518,7 +518,11 @@ defmodule Minga.Test.HeadlessPort do
     {:reply, :accepted, state}
   end
 
-  def handle_call({:send_render_commands, commands, sent_at, panel_binding}, _from, state) do
+  def handle_call(
+        {:send_render_commands, commands, sent_at, panel_binding, _drawer_binding},
+        _from,
+        state
+      ) do
     Minga.Telemetry.hop_latency(:send_commands, sent_at)
     next = apply_commands(state, commands)
     version = MingaEditor.Extension.PanelOffers.binding_version(panel_binding)

@@ -741,11 +741,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           recognize:
             &match?(
               %{title: "Remote Hosts", status: ^status, subtitle: ^subtitle},
-              Model.extensions_drawer(&1)
+              Model.snapshot_drawer(&1)
             ),
           checks: [
             Check.new("The registry state is explicit and old rows cannot connect", fn model ->
-              drawer = Model.extensions_drawer(model)
+              drawer = Model.snapshot_drawer(model)
               assert drawer.focused?
               assert drawer.subtitle == subtitle
 
@@ -1307,10 +1307,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.hosts.list",
         start: [remote_hosts: ["studio", "build", "notebook"]],
         reach: "1 SPC a h",
-        recognize: &match?(%{title: "Remote Hosts", status: :ready}, Model.extensions_drawer(&1)),
+        recognize: &match?(%{title: "Remote Hosts", status: :ready}, Model.snapshot_drawer(&1)),
         checks: [
           Check.new("each destination offers Connect, not a live connection", fn model ->
-            drawer = Model.extensions_drawer(model)
+            drawer = Model.snapshot_drawer(model)
             assert drawer.focused?
             assert Enum.map(drawer.rows, & &1.title) == ["build", "notebook", "studio"]
             assert [%{key: "j/k"}, %{key: "c", label: "Connect"}] = drawer.hints
@@ -1326,10 +1326,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.hosts.empty",
         start: [remote_hosts: []],
         reach: "1 SPC a h",
-        recognize: &match?(%{title: "Remote Hosts", status: :empty}, Model.extensions_drawer(&1)),
+        recognize: &match?(%{title: "Remote Hosts", status: :empty}, Model.snapshot_drawer(&1)),
         checks: [
           Check.new("setup guidance and retry are visible", fn model ->
-            drawer = Model.extensions_drawer(model)
+            drawer = Model.snapshot_drawer(model)
             assert drawer.subtitle == "0 hosts"
             assert drawer.empty.why =~ "minga remote setup"
             assert drawer.empty.selected == 0

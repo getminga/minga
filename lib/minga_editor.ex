@@ -1660,20 +1660,20 @@ defmodule MingaEditor do
   end
 
   def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq}}, state) do
-    state = admit_interaction(state)
-    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_nav(state)
-    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_yank(state)
-    # Record the input correlation sequence (ticket #2215) so the render that
-    # this keystroke triggers echoes it on commit_frame for latency resolution.
-    state = %{state | frontend: MingaEditor.State.Frontend.correlate_input(state.frontend, seq)}
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
+    {:noreply, dispatch_raw_key(state, codepoint, modifiers, seq, :legacy)}
+  end
 
-    new_state =
-      Minga.Telemetry.span([:minga, :input, :dispatch], %{input_seq: seq}, fn ->
-        Input.Router.dispatch(state, codepoint, modifiers)
+  def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq, nil, witness}}, state) do
+    {:noreply, dispatch_raw_key(state, codepoint, modifiers, seq, witness)}
+  end
+
+  def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq, offer, witness}}, state) do
+    next =
+      MingaEditor.Agent.PromptInput.with_offer(state, offer, fn scoped ->
+        dispatch_raw_key(scoped, codepoint, modifiers, seq, witness)
       end)
 
-    {:noreply, new_state}
+    {:noreply, next}
   end
 
   # An input barrier (#4656) arrives after every event the frontend sent before it. Correlating its sequence and
@@ -3001,6 +3001,26 @@ defmodule MingaEditor do
       ^state -> state
       next -> next |> Input.Ordered.track_focus() |> Renderer.render_or_async()
     end
+  end
+
+  @spec dispatch_raw_key(
+          state(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: state()
+  defp dispatch_raw_key(state, codepoint, modifiers, seq, witness) do
+    state = admit_interaction(state)
+    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_nav(state)
+    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_yank(state)
+    # The commit echoes the existing input correlation sequence, not the drawer witness.
+    state = %{state | frontend: MingaEditor.State.Frontend.correlate_input(state.frontend, seq)}
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
+
+    Minga.Telemetry.span([:minga, :input, :dispatch], %{input_seq: seq}, fn ->
+      Input.Router.dispatch(state, codepoint, modifiers, witness)
+    end)
   end
 
   @spec dispatch_admitted_input(tuple(), state()) :: state()

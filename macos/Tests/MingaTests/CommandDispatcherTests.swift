@@ -1483,6 +1483,85 @@ struct CommandDispatcherRoutingTests {
         #expect(superseded(by: 7) == [.shell])
     }
 
+    @Test("Snapshot drawer publishes its owner and filter together without changing Install Output")
+    @MainActor func snapshotDrawerFromTheCore() {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        var delivered: [Wire.FocusOwner] = []
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: { effect in
+            if case .focusOwnerChanged(let owner) = effect { delivered.append(owner) }
+        })
+        let owner = Wire.FocusOwner(responder: 0, surface: 21, windowID: 1, generation: 0)
+        let document = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)
+        let filter = Wire.StructuredListControl(kind: .filter, label: "Filter", actionID: "set_query")
+        let token = Wire.StructuredListControl(kind: .filter, label: "", value: "41", actionID: "filter_offer", flags: .disabled)
+
+        func list(_ offer: UInt64, focused: Bool, controls: [Wire.StructuredListControl]) -> Data {
+            CoreFrameHarness.structuredList(Wire.StructuredList(
+                surface: .snapshotDrawer, offer: offer, focused: focused, flags: [],
+                selectedID: 0, currentID: 0, title: "Same drawer", hints: [], controls: controls,
+                empty: nil, rows: []
+            ))
+        }
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + list(8, focused: true, controls: [filter, token]))
+        #expect(delivered == [owner])
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(gui.snapshotDrawerState.filterOffer == 41)
+        #expect(gui.snapshotDrawerState.list.controls == [filter])
+        #expect(gui.installOutputDrawerState.list.offer == 0)
+
+        // Valid 0xAA plus missing metadata must not publish any portion of this frame.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + list(9, focused: true, controls: [filter]))
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
+        #expect(delivered == [owner])
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(gui.snapshotDrawerState.filterOffer == 41)
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + list(9, focused: true, controls: [filter, token]))
+        #expect(gui.snapshotDrawerState.list.offer == 9)
+        #expect(gui.snapshotDrawerState.filterOffer == 41)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(document) + list(9, focused: false, controls: [filter]))
+        #expect(delivered.last == document)
+        #expect(gui.snapshotDrawerState.list.focused == false)
+        #expect(gui.snapshotDrawerState.filterOffer == nil)
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher,
+                     coreOnly: CoreFrameHarness.structuredList(.hidden(surface: .snapshotDrawer)))
+        #expect(gui.snapshotDrawerState.list.offer == 0)
+    }
+
+    @Test("the frame ACK observes the new key owner and precedes callbacks that enable first input")
+    @MainActor func drawerOwnerAndAckPrecedeInputCallbacks() {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let editor = NSView()
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: gui.focusOwnerState)
+        dispatcher.editorFocusPolicy = policy
+        let owner = Wire.FocusOwner(responder: 0, surface: 21, windowID: 1, generation: 0)
+        let list = Wire.StructuredList(
+            surface: .snapshotDrawer, offer: 8, focused: true, flags: [],
+            selectedID: 0, currentID: 0, title: "Drawers", hints: [], empty: nil, rows: []
+        )
+        var steps: [String] = []
+        harness.core.writeStatus = { data in
+            #expect(data.dropFirst(4).first == 0x0A)
+            #expect(policy.decodedOwner == owner)
+            #expect(gui.snapshotDrawerState.list.offer == 8)
+            steps.append("ack")
+        }
+        dispatcher.onTransactionResult = { _ in steps.append("published") }
+        dispatcher.onFirstRender = { steps.append("input enabled") }
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(owner) + CoreFrameHarness.structuredList(list))
+        #expect(steps == ["ack", "published", "input enabled"])
+    }
+
     @Test("guiWindowContent stores content in guiState")
     @MainActor func guiWindowContentRouting() throws {
         let (dispatcher, gui) = makeDispatcher()

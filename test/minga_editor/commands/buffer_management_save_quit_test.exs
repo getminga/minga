@@ -3388,7 +3388,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
         GenServer.reply(from, reply)
         lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
 
-      {:"$gen_call", from, {:send_render_commands, _commands, _sent_at, _binding} = request} ->
+      {:"$gen_call", from,
+       {:send_render_commands, _commands, _sent_at, _panel_binding, _drawer_binding} = request} ->
         reply = GenServer.call(delegate_port, request)
         GenServer.reply(from, reply)
         lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])

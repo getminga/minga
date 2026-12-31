@@ -439,6 +439,24 @@ struct PortLoggerTests {
         #expect(writer.send(.surfaceAction(surface: .popoverCard(.hover), offer: 2, actionID: "close", rowID: 0)) == .accepted)
         #expect(writer.send(.surfaceActionPayload(surface: .structuredList(.output), offer: 2, actionID: "set_query", rowID: 0, auxID: 0, payload: "warn")) == .accepted)
     }
+
+    @Test("Snapshot actions use the offered row rather than Diagnostics' action vocabulary")
+    func snapshotDrawerActionValidation() throws {
+        let pipe = Pipe()
+        defer { try? pipe.fileHandleForReading.close() }
+        defer { try? pipe.fileHandleForWriting.close() }
+        let writer = try ProtocolWriter(output: pipe.fileHandleForWriting)
+        let snapshot = Wire.SurfaceID.structuredList(.snapshotDrawer)
+
+        #expect(writer.send(.surfaceAction(surface: snapshot, offer: 9, actionID: "lsp_restart", rowID: 2)) == .accepted)
+        #expect(writer.send(.surfaceActionPayload(surface: snapshot, offer: 9, actionID: "set_query", rowID: 0, auxID: 0, payload: "λ")) == .accepted)
+        guard case .rejected(.invalidPayload) = writer.send(.surfaceActionPayload(
+            surface: snapshot, offer: 9, actionID: "set_query", rowID: 2, auxID: 0, payload: "λ"
+        )) else {
+            Issue.record("A snapshot query cannot target an offered row")
+            return
+        }
+    }
 }
 
 @Suite("Desktop Notification Protocol")

@@ -97,6 +97,7 @@ public final class GUIState {
         searchState: searchState, tasksDrawerState: tasksDrawerState,
         diagnosticsDrawerState: diagnosticsDrawerState, quickfixDrawerState: quickfixDrawerState,
         installOutputDrawerState: installOutputDrawerState,
+        snapshotDrawerState: snapshotDrawerState,
         pickerState: pickerState
     )
 
@@ -179,6 +180,7 @@ public final class GUIState {
         diagnosticsDrawerState.hide()
         quickfixDrawerState.hide()
         installOutputDrawerState.hide()
+        snapshotDrawerState.hide()
         extensionOverlayState.update([])
         extensionPanelsState.hideAll()
         searchState.reset()
@@ -283,6 +285,8 @@ public final class GUIState {
     /// The Show output drawer's committed run and resident lines (`gui_structured_list`, surface 3).
     public let installOutputDrawerState = StructuredListState(surface: .installOutput)
 
+    public let snapshotDrawerState = StructuredListState(surface: .snapshotDrawer)
+
     /// Extension overlay state (0x9C).
     public let extensionOverlayState = ExtensionOverlayState()
 
@@ -337,6 +341,7 @@ public final class ShellHostInput {
     public let diagnosticsDrawerState: StructuredListState
     public let quickfixDrawerState: StructuredListState
     public let installOutputDrawerState: StructuredListState
+    public let snapshotDrawerState: StructuredListState
     public let pickerState: PickerState
 
     public var currentTheme: ThemeColors { theme.current }
@@ -377,6 +382,7 @@ public final class ShellHostInput {
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
         diagnosticsDrawerState: StructuredListState, quickfixDrawerState: StructuredListState,
         installOutputDrawerState: StructuredListState,
+        snapshotDrawerState: StructuredListState,
         pickerState: PickerState
     ) {
         self.theme = theme
@@ -396,6 +402,7 @@ public final class ShellHostInput {
         self.diagnosticsDrawerState = diagnosticsDrawerState
         self.quickfixDrawerState = quickfixDrawerState
         self.installOutputDrawerState = installOutputDrawerState
+        self.snapshotDrawerState = snapshotDrawerState
         self.pickerState = pickerState
     }
 }

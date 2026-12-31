@@ -110,6 +110,8 @@ package final class EditorNSView: MTKView {
         let origin: TasksKeyOrigin?
     }
     var tasksKeyEvent: TasksKeyEvent?
+    weak var keyDeliveryHandoff: ProtocolEventHandoff?
+    var keyCaptureConnectionGeneration: UInt64?
 
     var presentedActMenuGeometry: PresentedEditorGeometry? { editorPresentation?.geometry }
 

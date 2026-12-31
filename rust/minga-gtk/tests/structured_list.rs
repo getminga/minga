@@ -8,21 +8,26 @@ use std::process::Command as ProcessCommand;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gtk::glib::translate::IntoGlib;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 use minga_gtk::style::{Stylesheet, bundled_themes};
-use minga_gtk::surface::drawers::{StructuredListDrawer, row_accessible_label};
+use minga_gtk::surface::drawers::{
+    StructuredListDrawer, route_query_entry_key_press, row_accessible_label,
+};
 use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    StructuredListGlyph, StructuredListPlacement, StructuredListSurface, StructuredListTone,
+    StructuredListControlKind, StructuredListGlyph, StructuredListPlacement, StructuredListSurface,
+    StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    EmptyList, EmptyListAction, GuiStructuredList, StructuredListHint, StructuredListRow,
+    EmptyList, EmptyListAction, GuiFocusOwner, GuiStructuredList, StructuredListControl,
+    StructuredListHint, StructuredListRow,
 };
 use minga_wire::outbound::{GuiAction, Outbound};
 
@@ -42,6 +47,8 @@ fn main() {
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         exercise_drawers();
+        exercise_snapshot_filter();
+        exercise_snapshot_row_capture();
         return;
     }
     let server = xserver::XServer::start();
@@ -87,6 +94,13 @@ impl Session {
         if self.frame_seq == 0 {
             commands.push(theme(1));
         }
+        if list.surface_id == StructuredListSurface::SnapshotDrawer {
+            commands.push(Command::GuiFocusOwner(GuiFocusOwner {
+                surface: if list.focused != 0 { 21 } else { 0 },
+                window_id: 1,
+                ..GuiFocusOwner::default()
+            }));
+        }
         commands.push(Command::GuiStructuredList(list));
         let frame = ReferenceFrame::committed(1, self.frame_seq + 1, self.frame_seq, commands);
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
@@ -130,6 +144,529 @@ fn recording_sink() -> (IntentSink, Rc<RefCell<Vec<SentAction>>>) {
         true
     });
     (sink, sent)
+}
+
+fn exercise_snapshot_filter() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let sink = {
+        let edits = Rc::clone(&edits);
+        let clicks = Rc::clone(&clicks);
+        IntentSink::new(move |message| {
+            match message {
+                Outbound::GuiAction(GuiAction::SurfaceAction {
+                    offer,
+                    action_id,
+                    row_id,
+                    ..
+                }) => {
+                    clicks
+                        .borrow_mut()
+                        .push((*offer, action_id.clone(), *row_id));
+                }
+                Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+                    offer,
+                    action_id,
+                    row_id,
+                    aux_id,
+                    payload,
+                    ..
+                }) => {
+                    edits.borrow_mut().push((
+                        *offer,
+                        action_id.clone(),
+                        *row_id,
+                        *aux_id,
+                        payload.clone(),
+                    ));
+                }
+                _ => {}
+            }
+            true
+        })
+    };
+    let mut session = Session::new(SurfaceKind::SnapshotDrawer, sink);
+    let widget = session.drawer.widget();
+    let editor = gtk::Button::with_label("Editor focus");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&editor);
+    content.append(&widget);
+    let window = gtk::Window::builder()
+        .child(&content)
+        .default_width(500)
+        .default_height(350)
+        .build();
+    session.drawer.set_available_height(350);
+    window.present();
+
+    let frame = |row_offer, filter_offer: Option<u64>, active| {
+        let mut controls = vec![StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            action_id: b"set_query".to_vec(),
+            accessibility_label: b"Filter snapshot".to_vec(),
+            flags: u8::from(active),
+            ..Default::default()
+        }];
+        if let Some(token) = filter_offer {
+            controls.push(StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                action_id: b"filter_offer".to_vec(),
+                value: token.to_string().into_bytes(),
+                flags: 2,
+                ..Default::default()
+            });
+        }
+        GuiStructuredList {
+            surface_id: StructuredListSurface::SnapshotDrawer,
+            placement: StructuredListPlacement::Drawer,
+            offer: row_offer,
+            focused: u8::from(filter_offer.is_some()),
+            title: b"Identical list".to_vec(),
+            controls,
+            replace_rows: 1,
+            rows: vec![StructuredListRow {
+                id: 1,
+                title: b"One".to_vec(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+
+    session.show(frame(10, Some(41), false));
+    paint(&window);
+    editor.grab_focus();
+    let entry = snapshot_entry(&widget);
+    assert!(!session.drawer.query_entry_focused());
+    assert!(entry.grab_focus());
+    entry.set_text("x");
+
+    // The publication barrier is the synchronous show call. No editor echo/activation
+    // has been delivered, but this is still the very same native filter session.
+    session.show(frame(11, Some(41), false));
+    assert_eq!(
+        snapshot_entry(&widget),
+        entry,
+        "row replacement remounted the same F"
+    );
+    assert!(session.drawer.query_entry_focused());
+    assert_eq!(entry.text().as_str(), "x");
+    entry.set_text("xy");
+    let controllers = entry.observe_controllers();
+    let navigation = (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|object| object.downcast::<gtk::EventControllerKey>().ok())
+        .find(|controller| controller.propagation_phase() == gtk::PropagationPhase::Capture)
+        .expect("capturing navigation controller");
+    assert!(navigation.emit_by_name::<bool>(
+        "key-pressed",
+        &[
+            &gdk::Key::Down.into_glib(),
+            &0u32,
+            &gdk::ModifierType::empty()
+        ],
+    ));
+    assert_eq!(
+        route_query_entry_key_press(
+            &[Rc::clone(&session.drawer)],
+            || {
+                assert!(editor.grab_focus());
+            },
+            gdk::Key::Return,
+            gdk::ModifierType::empty()
+        ),
+        Some(glib::Propagation::Stop),
+    );
+
+    let first_edits = edits.borrow();
+    assert_eq!(
+        first_edits.last(),
+        Some(&(41, b"set_query".to_vec(), 0, 0, b"xy".to_vec()))
+    );
+    assert!(first_edits.iter().all(|(offer, _, _, _, _)| *offer == 41));
+    drop(first_edits);
+    assert!(clicks.borrow().contains(&(11, b"select_next".to_vec(), 0)));
+    assert!(
+        clicks
+            .borrow()
+            .contains(&(41, b"finish_filter".to_vec(), 0))
+    );
+
+    let mut metadata = frame(11, Some(41), true);
+    metadata.replace_rows = 0;
+    metadata.rows.clear();
+    session.show(metadata.clone());
+    assert_eq!(
+        snapshot_entry(&widget),
+        entry,
+        "metadata refresh remounted the same F"
+    );
+    assert_eq!(entry.text().as_str(), "xy");
+    assert!(!session.drawer.query_entry_focused());
+    assert!(
+        !entry.grab_focus(),
+        "late active F reacquired focus after Return"
+    );
+    let edit_count = edits.borrow().len();
+    let click_count = clicks.borrow().len();
+    entry.set_text("queued text after Return");
+    entry.emit_by_name::<()>("activate", &[]);
+    assert_eq!(edits.borrow().len(), edit_count);
+    assert_eq!(clicks.borrow().len(), click_count);
+    metadata.controls[0].flags = 0;
+    metadata.controls[1].value = b"42".to_vec();
+    session.show(metadata);
+    let replacement = snapshot_entry(&widget);
+    assert_ne!(replacement, entry);
+    assert!(entry.parent().is_none());
+    assert!(!session.drawer.query_entry_focused());
+    assert!(
+        replacement.text().is_empty(),
+        "unaccepted F draft leaked into G"
+    );
+
+    assert!(replacement.grab_focus());
+    session.show(frame(12, None, false));
+    let entry = snapshot_entry(&widget);
+    assert_ne!(entry, replacement);
+    assert!(!session.drawer.query_entry_focused());
+    assert!(!entry.is_sensitive());
+    assert!(!entry.grab_focus(), "a blurred field accepted native focus");
+    pointer_button(&window, entry.upcast_ref(), "click");
+    assert!(!session.drawer.query_entry_focused());
+
+    let mut shown = frame(12, Some(43), false);
+    shown.controls[0].value = b"committed query".to_vec();
+    session.show(shown.clone());
+    assert!(!session.drawer.query_entry_focused());
+    assert!(snapshot_entry(&widget).is_sensitive());
+    let old_clear = snapshot_clear(&widget);
+    let sent = clicks.borrow().len();
+    pointer_button(&window, old_clear.upcast_ref(), "mousedown");
+    shown.controls[1].value = b"44".to_vec();
+    session.show(shown.clone()); // Release at the same position, with no intervening hide.
+    let clear = snapshot_clear(&widget);
+    let entry = snapshot_entry(&widget);
+    assert_ne!(clear, old_clear);
+    pointer_button(&window, clear.upcast_ref(), "mouseup");
+    assert_eq!(entry.text().as_str(), "committed query");
+    assert_eq!(
+        clicks.borrow().len(),
+        sent,
+        "late release cleared replacement G"
+    );
+
+    pointer_button(&window, clear.upcast_ref(), "mousedown");
+    pointer_button(&window, editor.upcast_ref(), "mouseup");
+    assert_eq!(
+        clicks.borrow().len(),
+        sent,
+        "cancelled clear sent an intent"
+    );
+    assert_eq!(entry.text().as_str(), "committed query");
+
+    pointer_button(&window, clear.upcast_ref(), "click");
+    assert_eq!(
+        clicks.borrow().last(),
+        Some(&(44, b"clear_filter".to_vec(), 0))
+    );
+    assert!(entry.text().is_empty());
+
+    let mut late = shown.clone();
+    late.controls[0].flags = 1;
+    session.show(late);
+    assert!(!session.drawer.query_entry_focused());
+    assert!(
+        !entry.grab_focus(),
+        "late active F reacquired focus after Clear"
+    );
+    assert!(entry.text().is_empty());
+
+    shown.controls[1].value = b"45".to_vec();
+    session.show(shown.clone());
+    let clear = snapshot_clear(&widget);
+    let entry = snapshot_entry(&widget);
+    paint(&window);
+    gtk::Settings::default()
+        .unwrap()
+        .set_gtk_enable_animations(true);
+    let sent = clicks.borrow().len();
+    assert!(WidgetExt::activate(&clear));
+    assert_eq!(
+        clicks.borrow().len(),
+        sent,
+        "GTK activation must still be pending"
+    );
+
+    // Commit G while the native activation timer and a retained text callback
+    // still name the F widgets. No application event runs between these steps.
+    shown.controls[1].value = b"46".to_vec();
+    session.show(shown.clone());
+    let live = snapshot_entry(&widget);
+    let live_clear = snapshot_clear(&widget);
+    assert_ne!(live, entry);
+    assert_ne!(live_clear, clear);
+    assert!(entry.parent().is_none());
+    assert!(clear.parent().is_none());
+    assert!(live.grab_focus());
+    live.set_text("G draft");
+    let edit_count = edits.borrow().len();
+    entry.set_text("late native text for F");
+    assert_eq!(edits.borrow().len(), edit_count);
+    assert_eq!(live.text().as_str(), "G draft");
+
+    // An attached button's own real GTK activation completes after the old one
+    // would fire, even if unparenting cancelled the old animation entirely.
+    await_activation(&editor);
+    assert_eq!(clicks.borrow().len(), sent);
+    assert_eq!(live.text().as_str(), "G draft");
+    await_activation(&live_clear);
+    assert_eq!(
+        clicks.borrow().last(),
+        Some(&(46, b"clear_filter".to_vec(), 0))
+    );
+    assert!(live.text().is_empty());
+
+    shown.controls[1].value = b"47".to_vec();
+    session.show(shown.clone());
+    let live = snapshot_entry(&widget);
+    let live_clear = snapshot_clear(&widget);
+    assert!(live_clear.grab_focus());
+    let sent = clicks.borrow().len();
+    await_clicked(&live_clear, || {
+        let surface = window
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("native replay display");
+        let output = ProcessCommand::new("xdotool")
+            .args(["windowfocus", &surface.xid().to_string(), "key", "space"])
+            .output()
+            .expect("xdotool keyboard activation");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    });
+    assert_eq!(clicks.borrow().len(), sent + 1);
+    assert_eq!(
+        clicks.borrow().last(),
+        Some(&(47, b"clear_filter".to_vec(), 0))
+    );
+    assert!(live.text().is_empty());
+
+    shown.offer = 13;
+    shown.controls[1].value = b"48".to_vec();
+    shown.rows.clear();
+    shown.empty = EmptyList {
+        title: b"No matches".to_vec(),
+        actions: vec![EmptyListAction {
+            id: b"clear_filter".to_vec(),
+            label: b"Clear query filter".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.show(shown.clone());
+    let empty_clear = |widget: &gtk::Widget| {
+        let mut labels = Vec::new();
+        collect_widgets(
+            widget,
+            &|child| {
+                child
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.label() == "Clear query filter")
+            },
+            &mut labels,
+        );
+        labels
+            .pop()
+            .unwrap()
+            .ancestor(gtk::Button::static_type())
+            .and_downcast::<gtk::Button>()
+            .unwrap()
+    };
+    let old_empty = empty_clear(&widget);
+    paint(&window);
+    await_activation(&old_empty);
+    assert_eq!(
+        clicks.borrow().last(),
+        Some(&(48, b"clear_filter".to_vec(), 0))
+    );
+    shown.controls[1].value = b"49".to_vec();
+    session.show(shown);
+    let sent = clicks.borrow().len();
+    old_empty.emit_clicked();
+    assert_eq!(
+        clicks.borrow().len(),
+        sent,
+        "old empty action acquired replacement authority"
+    );
+    paint(&window);
+    await_activation(&empty_clear(&widget));
+    assert_eq!(
+        clicks.borrow().last(),
+        Some(&(49, b"clear_filter".to_vec(), 0))
+    );
+    window.close();
+    while glib::MainContext::default().iteration(false) {}
+}
+
+fn exercise_snapshot_row_capture() {
+    let (sink, sent) = recording_sink();
+    let mut session = Session::new(SurfaceKind::SnapshotDrawer, sink);
+    let widget = session.drawer.widget();
+    let window = gtk::Window::builder()
+        .child(&widget)
+        .default_width(550)
+        .default_height(350)
+        .build();
+    session.drawer.set_available_height(350);
+    window.present();
+
+    let frame = |offer, studio_id, action_id: &[u8], label: &[u8]| {
+        let mut rows = vec![
+            StructuredListRow {
+                id: studio_id,
+                title: b"studio".to_vec(),
+                actions: vec![StructuredListControl {
+                    kind: StructuredListControlKind::RowAction,
+                    label: label.to_vec(),
+                    action_id: action_id.to_vec(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            StructuredListRow {
+                id: 6 - studio_id,
+                title: b"build".to_vec(),
+                ..Default::default()
+            },
+        ];
+        rows.sort_unstable_by_key(|row| row.id);
+        GuiStructuredList {
+            surface_id: StructuredListSurface::SnapshotDrawer,
+            placement: StructuredListPlacement::Drawer,
+            offer,
+            focused: 1,
+            selected_id: studio_id,
+            title: b"Remote Hosts".to_vec(),
+            replace_rows: 1,
+            rows,
+            ..Default::default()
+        }
+    };
+
+    let capture = |label: &str| {
+        paint(&window);
+        let mut buttons = Vec::new();
+        collect_widgets(
+            &widget,
+            &|child| {
+                child
+                    .downcast_ref::<gtk::Button>()
+                    .is_some_and(|button| button.label().as_deref() == Some(label))
+            },
+            &mut buttons,
+        );
+        assert_eq!(buttons.len(), 1);
+        let button = buttons.pop().unwrap().downcast::<gtk::Button>().unwrap();
+        await_clicked(&button, || {
+            pointer_button(&window, button.upcast_ref(), "click")
+        });
+    };
+
+    session.show(frame(31, 2, b"opaque-before-reorder", b"Cancel"));
+    capture("Cancel");
+    // Keep the outbound action in the recording sink until the replacement frame
+    // is committed. Publishing a new row cannot rewrite the captured coordinates.
+    session.show(frame(32, 4, b"opaque-after-reorder", b"Disconnect"));
+    capture("Disconnect");
+    assert_eq!(
+        *sent.borrow(),
+        [
+            (8, 31, b"opaque-before-reorder".to_vec(), 2),
+            (8, 32, b"opaque-after-reorder".to_vec(), 4),
+        ]
+    );
+    window.close();
+}
+
+fn snapshot_entry(root: &gtk::Widget) -> gtk::Entry {
+    let mut entries = Vec::new();
+    collect_widgets(root, &|child| child.is::<gtk::Entry>(), &mut entries);
+    entries.pop().unwrap().downcast::<gtk::Entry>().unwrap()
+}
+
+fn snapshot_clear(root: &gtk::Widget) -> gtk::Button {
+    let mut buttons = Vec::new();
+    collect_widgets(
+        root,
+        &|child| {
+            child
+                .downcast_ref::<gtk::Button>()
+                .is_some_and(|btn| btn.label().as_deref() == Some("×"))
+        },
+        &mut buttons,
+    );
+    buttons.pop().unwrap().downcast::<gtk::Button>().unwrap()
+}
+
+fn await_activation(button: &gtk::Button) {
+    await_clicked(button, || assert!(WidgetExt::activate(button)));
+}
+
+fn await_clicked(button: &gtk::Button, activate: impl FnOnce()) {
+    let complete = Rc::new(Cell::new(false));
+    let completed = Rc::clone(&complete);
+    let handler = button.connect_clicked(move |_| completed.set(true));
+    activate();
+    let expired = Rc::new(Cell::new(false));
+    let deadline = Rc::clone(&expired);
+    let watchdog = glib::timeout_add_local_once(Duration::from_secs(3), move || deadline.set(true));
+    let context = glib::MainContext::default();
+    while !complete.get() && !expired.get() {
+        context.iteration(true);
+    }
+    if !expired.get() {
+        watchdog.remove();
+    }
+    button.disconnect(handler);
+    assert!(
+        complete.get(),
+        "attached GtkButton activation did not complete"
+    );
+}
+
+fn pointer_button(window: &gtk::Window, target: &gtk::Widget, operation: &str) {
+    paint(window);
+    let surface = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .expect("native replay display");
+    let bounds = target
+        .compute_bounds(window)
+        .expect("allocated pointer target");
+    let scale = surface.scale_factor() as f32;
+    let x = ((bounds.x() + bounds.width() / 2.0) * scale) as i32;
+    let y = ((bounds.y() + bounds.height() / 2.0) * scale) as i32;
+    let output = ProcessCommand::new("xdotool")
+        .args([
+            "mousemove",
+            "--window",
+            &surface.xid().to_string(),
+            &x.to_string(),
+            &y.to_string(),
+        ])
+        .args([operation, "1"])
+        .output()
+        .expect("xdotool must be installed for native drawer replay");
+    assert!(
+        output.status.success(),
+        "{operation}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    paint(window);
 }
 
 fn exercise_drawers() {

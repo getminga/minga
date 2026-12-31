@@ -80,6 +80,14 @@ extension EditorNSView {
     }
 
     package override func keyDown(with event: NSEvent) {
+        let handoff = keyDeliveryHandoff
+        let previousGeneration = keyCaptureConnectionGeneration
+        keyCaptureConnectionGeneration = inputConnectionGeneration
+        handoff?.beginKeyCapture()
+        defer {
+            keyCaptureConnectionGeneration = previousGeneration
+            handoff?.endKeyCapture()
+        }
         dismissInlineObjectPreview()
         // A key acts on the layout the BEAM committed, so a fold in motion shows its final state first, as in the terminal.
         endFoldTransition()
@@ -231,7 +239,8 @@ extension EditorNSView {
             return
         }
 
-        if !ownsActMenu, focusOwner?.ownsPrompt != true, focusOwner?.ownsOutputDrawer != true {
+        if !ownsActMenu, focusOwner?.ownsPrompt != true, focusOwner?.ownsOutputDrawer != true,
+           focusOwner?.ownsSnapshotDrawer != true {
             dispatcher.previewAgentHelpNavigation(event, in: window)
             let peek = dispatcher.guiState.subagentPeekState
             if let pane = peek.metadata.pane, focusOwner?.ownsAgentConversation == true,
@@ -242,7 +251,8 @@ extension EditorNSView {
 
         // Special keys outside composition bypass IME.
         if let codepoint = KeyPressIdentity.namedCodepoint(event.keyCode) {
-            if tasksKeyOrigin == nil, !ownsActMenu, handleSubagentPeekActivation(codepoint: codepoint, modifiers: mods) { return }
+            if tasksKeyOrigin == nil, !ownsActMenu, focusOwner?.ownsSnapshotDrawer != true,
+               handleSubagentPeekActivation(codepoint: codepoint, modifiers: mods) { return }
             sendKeyPress(codepoint: codepoint, modifiers: mods)
             return
         }
@@ -302,6 +312,9 @@ extension EditorNSView {
     package func keyboardOwnerDidChange() {
         inlineObjectState.pendingVimDropFocus = false
         applySpaceLeader(spaceLeader.cancel())
+        if focusPolicy.focusOwnerState.decodedOwner?.ownsSnapshotDrawer == true {
+            clearOptimisticTextInputMode()
+        }
         cancelIMECompositionIfTargetChanged()
     }
 
@@ -420,6 +433,9 @@ extension EditorNSView {
     }
 
     func sendKeyPress(codepoint: UInt32, modifiers: UInt8) {
+        // Replacing the transport during a nested callback cannot give a held
+        // key authority on the replacement connection.
+        if let captured = keyCaptureConnectionGeneration, captured != inputConnectionGeneration { return }
         let focusOwner = focusPolicy.focusOwnerState.decodedOwner
         // IME callbacks and delayed character dispatch must never turn a decision
         // into a raw key without the keyDown event's exact painted offer.
@@ -433,7 +449,7 @@ extension EditorNSView {
         }
         let localEditorKeys = focusOwner?.ownsAgentQueue != true && focusOwner?.ownsActMenu != true
             && focusOwner?.ownsOutputDrawer != true && focusOwner?.ownsTasksDrawer != true
-            && focusOwner?.ownsPrompt != true
+            && focusOwner?.ownsPrompt != true && focusOwner?.ownsSnapshotDrawer != true
         if focusOwner?.ownsPicker == true,
            let preview = dispatcher.guiState.pickerState.previewActivation(codepoint: codepoint, modifiers: modifiers) {
             recoveryManager?.onKeySent()

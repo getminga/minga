@@ -10,6 +10,7 @@ import MingaProtocol
 extension EditorNSView {
     /// Composed text keeps its original destination across the BEAM focus boundary.
     private func commitIMEText(_ text: String, target: IMECommitTarget?, wasComposing: Bool) {
+        if let target, target.connectionGeneration != inputConnectionGeneration { return }
         if let origin = target?.tasksKeyOrigin {
             var scalars = text.unicodeScalars.makeIterator()
             if !wasComposing, let scalar = scalars.next(), scalars.next() == nil {
@@ -147,6 +148,9 @@ extension EditorNSView {
 extension EditorNSView: @MainActor NSTextInputClient {
     /// Called when the input method commits text (final result of composition).
     package func insertText(_ string: Any, replacementRange: NSRange) {
+        let handoff = keyDeliveryHandoff
+        handoff?.beginKeyCapture()
+        defer { handoff?.endKeyCapture() }
         let text: String
         if let attrStr = string as? NSAttributedString {
             text = attrStr.string
@@ -201,6 +205,9 @@ extension EditorNSView: @MainActor NSTextInputClient {
 
     /// Called to finalize/clear the composition.
     package func unmarkText() {
+        let handoff = keyDeliveryHandoff
+        handoff?.beginKeyCapture()
+        defer { handoff?.endKeyCapture() }
         let hadMarkedText = imeComposition.hasMarkedText
         let targetIsCurrent = imeCommitTargetIsCurrent
         if !textInputCallbacksSuppressed, targetIsCurrent,

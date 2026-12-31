@@ -80,6 +80,7 @@ package enum ApplicationCommitEffect: Equatable {
 
 private enum CommitEffect {
     case application(ApplicationCommitEffect)
+    case nativeFocus(Wire.FocusOwner, changed: Bool)
     case warningLog(String)
 }
 
@@ -93,6 +94,8 @@ package final class CommandDispatcher {
 
     /// Font manager for per-span font family support.
     package var fontManager: FontManager?
+
+    package weak var editorFocusPolicy: EditorFocusPolicy?
 
     /// Called after publication of a new committed editor snapshot, not a chrome-only frame.
     package var onFrameReady: (() -> Void)?
@@ -501,9 +504,9 @@ package final class CommandDispatcher {
 #if MINGA_VISIBLE_RESPONSE
                 VisibleTrace.record(.begin(generation: settlement.generation, frame: settlement.frameSeq), at: settleStarted)
 #endif
-                guard settle(settlement, publication: publication, effects: step.effects, connection: connection) else { return }
-                // The status leaves only now, after Swift published or rejected the frame and its effects ran, so the BEAM never advances its base past a frame Swift has not published.
-                frameAuthority.write(step.statuses)
+                guard settle(settlement, publication: publication, effects: step.effects, connection: connection, acknowledge: {
+                    frameAuthority.write(step.statuses)
+                }) else { return }
             }
         }
         preparedInstallCount += 1
@@ -549,22 +552,24 @@ package final class CommandDispatcher {
                         conversation: frameAuthority.conversationSnapshot(), after: published
                     )
                     : nil
-                guard settle(settlement, publication: publication, effects: effects, connection: connection) else { return }
-                // The status leaves the session only now, after Swift published or rejected the frame and its effects ran, so the BEAM never advances its base past a frame Swift has not published.
-                frameAuthority.acknowledge()
+                guard settle(settlement, publication: publication, effects: effects, connection: connection, acknowledge: {
+                    frameAuthority.acknowledge()
+                }) else { return }
             }
         }
     }
 
     /// Publishes the frame the core applied (`publication`), or carries out a settlement that published nothing, then runs the frame's effects. Returns false when an effect retired or replaced the connection, so nothing after it may run.
     private func settle(
-        _ settlement: MingaFrameSettlement, publication: PreparedPublication?, effects: [MingaCoreEffect], connection: UInt64
+        _ settlement: MingaFrameSettlement, publication: PreparedPublication?, effects: [MingaCoreEffect],
+        connection: UInt64, acknowledge: () -> Void
     ) -> Bool {
         let published = settlement.status == .applied && publication != nil
         if let publication, published {
-            publishApplied(publication, effects: effects)
+            publishApplied(publication, effects: effects, connection: connection, acknowledge: acknowledge)
         } else {
             settled(settlement)
+            if deliveryEpoch == connection { acknowledge() }
         }
         guard deliveryEpoch == connection else { return false }
         for effect in effects where !(published && effect.isRegisteredFont) {
@@ -575,7 +580,10 @@ package final class CommandDispatcher {
     }
 
     /// Publishes the frame the core applied, as prepared from what the core committed with it.
-    private func publishApplied(_ publication: PreparedPublication, effects: [MingaCoreEffect]) {
+    private func publishApplied(
+        _ publication: PreparedPublication, effects: [MingaCoreEffect], connection: UInt64,
+        acknowledge: () -> Void
+    ) {
         // A background committed with the frame is part of what the frame draws.
         if let rgb = effects.lastWindowBackground {
             frameState.defaultBg = rgb
@@ -583,6 +591,7 @@ package final class CommandDispatcher {
         // So are the fonts it registered, which its rows' spans name: they are registered before the frame publishes, and not again with its other effects.
         for effect in effects where effect.isRegisteredFont {
             apply(effect)
+            guard deliveryEpoch == connection else { return }
         }
         let settlement = publication.settlement
         let frameSeq = settlement.frameSeq
@@ -591,9 +600,21 @@ package final class CommandDispatcher {
         if clearsResync { resyncRecoveryState = .clean }
         lastCommittedInputSeq = inputSeq
         let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-        publish(publication, clearsResync: clearsResync, deliversExtensionRuntime: effects.contains(where: \.isExtensionRuntime))
+        let applicationEffects = publish(
+            publication, clearsResync: clearsResync, deliversExtensionRuntime: effects.contains(where: \.isExtensionRuntime)
+        )
         guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
         frameTransactionSignposter.endInterval("FramePublish", publishInterval)
+
+        // The drawer and decoded owner are now installed. A nested AppKit loop
+        // in a responder effect or callback must enqueue raw keys after this ACK.
+        guard deliveryEpoch == connection else { return }
+        acknowledge()
+        for effect in applicationEffects {
+            replay(effect)
+            guard deliveryEpoch == connection else { return }
+        }
+        refreshConversationPaneGeometry()
 
         os_signpost(.event, log: renderLog, name: "SemanticApply", "frame=%{public}u input=%{public}u", frameSeq, inputSeq)
 #if MINGA_VISIBLE_RESPONSE
@@ -603,11 +624,14 @@ package final class CommandDispatcher {
         let publishesEditor = publication.panes != nil
         trackPresentationInput(inputSeq, publishesEditor: publishesEditor)
         onTransactionResult?(.applied(generation: settlement.generation, frameSeq: frameSeq))
+        guard deliveryEpoch == connection else { return }
         if let firstRender = onFirstRender {
-            firstRender()
             onFirstRender = nil
+            firstRender()
+            guard deliveryEpoch == connection else { return }
         }
         onFramePresented?()
+        guard deliveryEpoch == connection else { return }
         if publishesEditor { onFrameReady?() }
     }
 
@@ -631,7 +655,9 @@ package final class CommandDispatcher {
     }
 
     /// The sole committed-GUI publication boundary: assigns what `publication` prepared. `deliversExtensionRuntime` says the frame's effects, which run right after it, hand messages to extension runtimes; the window overlay those runtimes draw in counts as changed by the frame.
-    private func publish(_ publication: PreparedPublication, clearsResync: Bool, deliversExtensionRuntime: Bool = false) {
+    private func publish(
+        _ publication: PreparedPublication, clearsResync: Bool, deliversExtensionRuntime: Bool = false
+    ) -> [CommitEffect] {
         let transaction = publication.transaction
         var finalImpact = transaction.impact
         if clearsResync || deliversExtensionRuntime { finalImpact.formUnion(.windowOverlay) }
@@ -736,19 +762,21 @@ package final class CommandDispatcher {
                 finalImpact.formUnion(.shell)
             }
             if let owner = chrome.focusOwner {
-                // The policy owns the observable mirror as well as the native effect.
-                // Delivery occurs only after this frame has passed atomic validation.
-                effects.append(.application(.focusOwnerChanged(owner)))
+                if let policy = editorFocusPolicy {
+                    let changed = policy.publishFocusOwner(owner)
+                    effects.append(.nativeFocus(owner, changed: changed))
+                } else {
+                    effects.append(.application(.focusOwnerChanged(owner)))
+                }
             }
         }
         published = publication.result
         if clearsResync { guiState.resyncState.clear() }
         appendDocumentEditedEffect(effects: &effects)
-        replay(effects)
-        refreshConversationPaneGeometry()
         guiState.presentationMetrics.beginCommitted(frame: committed, impact: finalImpact)
         publicationCount += 1
         lastPublicationOperationCounts = transaction.operationCounts
+        return effects
     }
 
     /// Applies the line spacing and cursor animation the frame sent, as the core reports them: line spacing goes into the frame state and announces itself only when it changed, and cursor animation announces each value the frame sent.
@@ -1098,20 +1126,20 @@ package final class CommandDispatcher {
     func discardLocalPresentation(_ kind: TransformKind, windowId: UInt16 = 0) {
         switch kind {
         case .offset:
-            replay([.application(.scrollPresentationReset(windowID: windowId))])
+            applicationEffectSink(.scrollPresentationReset(windowID: windowId))
         case .identity:
             break
         }
     }
 
-    private func replay(_ effects: [CommitEffect]) {
-        for effect in effects {
-            switch effect {
-            case .application(let applicationEffect):
-                applicationEffectSink(applicationEffect)
-            case .warningLog(let message):
-                PortLogger.warn(message)
-            }
+    private func replay(_ effect: CommitEffect) {
+        switch effect {
+        case .application(let applicationEffect):
+            applicationEffectSink(applicationEffect)
+        case .nativeFocus(let owner, let changed):
+            editorFocusPolicy?.reconcileFocusOwner(owner, changed: changed)
+        case .warningLog(let message):
+            PortLogger.warn(message)
         }
     }
 
@@ -1273,6 +1301,7 @@ struct PreparedChrome: Sendable {
     var quickfixDrawer: StructuredListProjection??
     var outputDrawer: StructuredListProjection??
     var installOutputDrawer: StructuredListProjection??
+    var snapshotDrawer: StructuredListProjection??
     var observatoryList: StructuredListProjection??
     var editTimelineList: StructuredListProjection??
     var extensionSidebars: [StructuredListProjection]?
@@ -1337,6 +1366,9 @@ struct PreparedChrome: Sendable {
         }
         if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.installOutput.rawValue, as: previous) {
             out.installOutputDrawer = .some(StructuredListProjection.projected(surface: .installOutput, from: chrome, previous: previous))
+        }
+        if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.snapshotDrawer.rawValue, as: previous) {
+            out.snapshotDrawer = .some(StructuredListProjection.projected(surface: .snapshotDrawer, from: chrome, previous: previous))
         }
         if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.observatory.rawValue, as: previous) {
             out.observatoryList = .some(StructuredListProjection.projected(surface: .observatory, from: chrome, previous: previous))
@@ -2261,6 +2293,15 @@ extension CommandDispatcher {
             if let drawer { state.update(drawer.list, rows: drawer.rows) } else { state.hide() }
             impact.formUnion(.shell)
         }
+        if let drawer = chrome.snapshotDrawer {
+            let state = guiState.snapshotDrawerState
+            if let drawer {
+                state.update(drawer.list, rows: drawer.rows, filterOffer: drawer.filterOffer)
+            } else {
+                state.hide()
+            }
+            impact.formUnion(.shell)
+        }
         if let list = chrome.observatoryList {
             let state = guiState.observatoryListState
             if let list { state.update(list.list, rows: list.rows) } else { state.hide() }
@@ -2328,6 +2369,7 @@ private struct SnapshotStructuredListRows: StructuredListRowBacking, Sendable {
 struct StructuredListProjection: Sendable {
     let list: Wire.StructuredList
     let rows: StructuredListState.Rows?
+    let filterOffer: UInt64?
 
     nonisolated static func projected(
         surface: Wire.StructuredListSurface, instanceID: UInt64 = 0,
@@ -2396,7 +2438,8 @@ struct StructuredListProjection: Sendable {
                 empty: list.empty.title.isEmpty ? nil : Wire.EmptyList(list.empty),
                 firstRetainedID: list.firstRetainedID
             ),
-            rows: rows
+            rows: rows,
+            filterOffer: list.filterOffer
         )
     }
 }

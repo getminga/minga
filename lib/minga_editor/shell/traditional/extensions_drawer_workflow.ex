@@ -2,7 +2,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   @moduledoc """
   Opens, updates, and handles keys and clicks for the Extensions bottom drawer (`SPC h e l` and the modeline's Installing chip).
 
-  Rendered over the existing generic `gui_structured_list` (`0xBB`) primitive using `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`, so opening an extension's install output pushes `:install_output` on top of `:extensions` in `Drawers` and closing Install Output with `q` uncovers Extensions automatically.
+  Uses the ordinary snapshot drawer slot and the shared drawer stack.
   """
 
   alias Minga.Keymap.Scope
@@ -10,6 +10,9 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   alias MingaEditor.Commands.Extensions, as: ExtensionCommands
   alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FocusOwner
+  @behaviour MingaEditor.Shell.Traditional.SnapshotDrawer
+
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
@@ -17,9 +20,31 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
-  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
+
+  @impl true
+  @spec input_handler() :: module()
+  def input_handler, do: MingaEditor.Input.ExtensionsDrawer
+
+  @impl true
+  @spec native_key_policy() :: MingaEditor.Input.SnapshotDrawer.KeyBinding.policy()
+  def native_key_policy,
+    do:
+      {:visit,
+       %{?o => "output", ?r => "retry_extension", ?u => "update_extension", ?e => "config"}}
+
+  @impl true
+  @spec same_row_targets?(ExtensionsDrawer.t(), ExtensionsDrawer.t()) :: boolean()
+  def same_row_targets?(old, next) do
+    GroupedDrawer.same_row_targets?(old, next) and
+      ExtensionsDrawer.toolbar_targets(old) == ExtensionsDrawer.toolbar_targets(next)
+  end
+
+  @impl true
+  @spec project(ExtensionsDrawer.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
+  def project(drawer, focused?), do: StructuredListBuilder.build_extensions(drawer, focused?)
 
   @type act_action :: :show_output | :retry | :check_updates | :open_config
 
@@ -33,22 +58,17 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
         state.feedback.extension_installs
       )
 
-    update(state, &TraditionalState.open_extensions_drawer(&1, drawer))
+    update(state, &TraditionalState.open_snapshot_drawer(&1, __MODULE__, drawer))
   end
 
   @doc "Closes the Extensions drawer and restores the drawer beneath it."
   @spec close(EditorState.t()) :: EditorState.t()
-  def close(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state) do
-    offer = OutputDrawerWorkflow.offer_on_uncover(shell, :extensions)
-    update(state, &TraditionalState.close_extensions_drawer(&1, offer))
-  end
-
-  def close(%EditorState{} = state), do: state
+  def close(%EditorState{} = state), do: SnapshotDrawer.close(state, __MODULE__)
 
   @doc "Whether the Extensions drawer is on screen and owns keyboard focus."
   @spec focused?(EditorState.t()) :: boolean()
   def focused?(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell |> TraditionalState.drawers() |> Drawers.focused?(:extensions)
+    do: shell |> TraditionalState.drawers() |> Drawers.focused?({:snapshot, __MODULE__})
 
   def focused?(%EditorState{}), do: false
 
@@ -184,41 +204,50 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
     end
   end
 
-  @doc "Applies a frontend `surface_action` addressed to the Extensions drawer."
-  @spec click(EditorState.t(), non_neg_integer(), String.t(), non_neg_integer()) ::
-          EditorState.t()
-  def click(%EditorState{} = state, offer, action_id, row_id) do
-    case shown(state) do
-      %ExtensionsDrawer{offer: ^offer} -> dispatch_click(state, action_id, row_id)
-      _stale -> state
-    end
-  end
+  @doc "Runs an admitted frontend action on the displayed extension."
+  @impl true
+  @spec click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
+  def click(state, "close", 0), do: close(state)
+  def click(state, "filter_all", 0), do: set_filter(state, :all)
+  def click(state, "filter_installing", 0), do: set_filter(state, :installing)
+  def click(state, "filter_failed", 0), do: set_filter(state, :failed)
+  def click(state, "output", 0), do: run_toolbar(state, :output)
+  def click(state, "output", row_id), do: open_output(state, row_id)
+  def click(state, "retry", 0), do: run_toolbar(state, :retry)
+  def click(state, "retry_extension", row_id), do: retry(state, row_id)
+  def click(state, "update_extension", row_id), do: update_extension(state, row_id)
+  def click(state, "config", _row_id), do: open_config(state)
+  def click(state, "open_config", _row_id), do: open_config(state)
 
-  @spec dispatch_click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
-  defp dispatch_click(state, "close", 0), do: close(state)
-  defp dispatch_click(state, "filter_all", 0), do: set_filter(state, :all)
-  defp dispatch_click(state, "filter_installing", 0), do: set_filter(state, :installing)
-  defp dispatch_click(state, "filter_failed", 0), do: set_filter(state, :failed)
-  defp dispatch_click(state, "output", row_id), do: open_output(state, row_id)
-  defp dispatch_click(state, "retry", 0), do: retry(state, 0)
-  defp dispatch_click(state, "retry_extension", row_id), do: retry(state, row_id)
-  defp dispatch_click(state, "update_extension", row_id), do: update_extension(state, row_id)
-  defp dispatch_click(state, "config", _row_id), do: open_config(state)
-  defp dispatch_click(state, "open_config", _row_id), do: open_config(state)
-
-  defp dispatch_click(state, "extension_browse_documented", _row_id),
+  def click(state, "extension_browse_documented", _row_id),
     do: state |> close() |> ExtensionCommands.browse_documented()
 
-  defp dispatch_click(state, "visit", row_id) when row_id > 0 do
+  def click(state, "visit", row_id) when row_id > 0 do
     state
     |> change_shown(&ExtensionsDrawer.select_id(&1, row_id))
     |> activate(row_id)
   end
 
-  defp dispatch_click(state, "act_menu", row_id) when row_id > 0,
+  def click(state, "act_menu", row_id) when row_id > 0,
     do: open_act_menu(state, row_id)
 
-  defp dispatch_click(state, _unknown, _row_id), do: state
+  def click(state, _unknown, _row_id), do: state
+
+  @spec run_toolbar(EditorState.t(), :output | :retry) :: EditorState.t()
+  defp run_toolbar(state, action) do
+    # Admission checks the offer; moving to a different logical toolbar
+    # target invalidates the old offer even when every visible row is retained.
+    case {action, ExtensionsDrawer.toolbar_targets(shown(state))} do
+      {:output, {name, _retry}} when name != nil ->
+        ExtensionCommands.show_install_output(state, name)
+
+      {:retry, {_output, name}} when name != nil ->
+        ExtensionCommands.retry_install(state, name)
+
+      _unavailable ->
+        state
+    end
+  end
 
   @doc "Opens the Act Menu for the selected extension row or a specific row ID."
   @spec open_act_menu(EditorState.t(), :selected | pos_integer()) :: EditorState.t()
@@ -354,14 +383,11 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   end
 
   @spec shown(EditorState.t()) :: ExtensionsDrawer.t() | nil
-  def shown(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: TraditionalState.extensions_drawer(shell)
-
-  def shown(%EditorState{}), do: nil
+  def shown(%EditorState{} = state), do: SnapshotDrawer.shown(state, __MODULE__)
 
   @spec kept(EditorState.t()) :: ExtensionsDrawer.t() | nil
   def kept(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: shell.extensions_drawer
+    do: TraditionalState.snapshot_drawer(shell, __MODULE__)
 
   def kept(%EditorState{}), do: nil
 
@@ -376,7 +402,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
 
   @spec replace(EditorState.t(), ExtensionsDrawer.t()) :: EditorState.t()
   defp replace(state, drawer),
-    do: update(state, &TraditionalState.update_extensions_drawer(&1, drawer))
+    do: update(state, &TraditionalState.update_snapshot_drawer(&1, __MODULE__, drawer))
 
   @spec next_offer() :: pos_integer()
   defp next_offer, do: GroupedDrawer.next_offer()

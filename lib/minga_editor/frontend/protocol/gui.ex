@@ -286,7 +286,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:surface_action, 0..5 | 7..8 | 128 | 129 | 130 | 131 | 192 | 193 | 194 | 196 | 198,
              pos_integer(), binary(), non_neg_integer()}
-          | {:surface_action_payload, 0..5 | 7..8 | 128..131 | 192 | 193 | 194 | 195,
+          | {:surface_action_payload, 0..2 | 4..5 | 7..8 | 128..131 | 192 | 193 | 194 | 195,
              pos_integer(), binary(), non_neg_integer(), non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
@@ -922,15 +922,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           row_id::64>>
       )
       when surface_id == 3 and offer > 0 and action_len > 0 do
-    cond do
-      action_id in ["close", "retry"] and row_id != 0 ->
-        :error
+    case {action_id, row_id} do
+      {action, 0} when action in ["close", "retry"] ->
+        {:ok, {:surface_action, surface_id, offer, action, 0}}
 
-      action_id == "select" and row_id == 0 ->
-        :error
+      {"select", row} when row > 0 ->
+        {:ok, {:surface_action, surface_id, offer, "select", row}}
 
-      true ->
-        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+      _other ->
+        :error
     end
   end
 
@@ -984,7 +984,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64>>
       )
       when offer > 0 and action_len > 0 do
-    if row_id != 0 and action_id in ["close", "finish_filter", "clear_filter"] do
+    if action_id in ["filter_offer", "set_query"] or
+         (row_id != 0 and action_id in ["close", "finish_filter", "clear_filter"]) do
       :error
     else
       {:ok, {:surface_action, 8, offer, action_id, row_id}}
@@ -1039,8 +1040,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
           aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
       )
-      when (surface_id in 0..5 or surface_id in 7..8 or surface_id in 128..131) and offer > 0 and
-             action_len > 0 do
+      when (surface_id in 0..2 or surface_id in 4..5 or surface_id in 7..8 or
+              surface_id in 128..131) and offer > 0 and action_len > 0 do
     if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
       {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
     else
@@ -1791,11 +1792,12 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp valid_surface_action_payload?(2, "set_query", row_id, aux_id, _payload),
     do: row_id == 0 and aux_id == 0
 
-  defp valid_surface_action_payload?(3, "set_query", row_id, aux_id, _payload),
-    do: row_id == 0 and aux_id == 0
-
   defp valid_surface_action_payload?(8, "set_query", row_id, aux_id, payload),
     do: row_id == 0 and aux_id == 0 and String.valid?(payload)
+
+  defp valid_surface_action_payload?(8, action_id, _row_id, _aux_id, _payload)
+       when action_id in ["filter_offer", "finish_filter", "clear_filter"],
+       do: false
 
   defp valid_surface_action_payload?(2, "scroll_away", row_id, aux_id, payload),
     do: row_id > 0 and aux_id in 1..0xFFFF_FFFF and payload == ""

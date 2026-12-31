@@ -2,7 +2,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   @moduledoc """
   The Hosts bottom drawer's state: registered remote hosts ordered by connection and upgrade state, active filter pill, query string, and selected host identity.
 
-  Selection tracks the host string `name` so connection updates, version probes, and upgrade transitions never jump the highlight to a different host. When the list contents, active filter, or query change, `offer` advances so `StructuredListEncoder` replaces the resident rows on `surface_id: :install_output` (emitted without `FLAG_CONTIGUOUS_IDS`).
+  Selection tracks the host name across connection updates, version probes, and upgrades. Row changes advance the registered snapshot drawer's offer.
   """
 
   alias Minga.Distribution.ConnectionManager
@@ -55,13 +55,12 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   @type t :: %__MODULE__{
           offer: pos_integer(),
-          withdrawal_keys: %{reference() => binary()},
+          withdrawal_keys: %{reference() => {:online_grant | {atom(), reference()}, binary()}},
           lookup: pos_integer() | nil,
           probes: %{ConnectionManager.destination() => :pending | :unavailable},
           error: String.t() | nil,
           conversation: RemoteSession.t() | nil,
           sources: [source()],
-          filter_offer: pos_integer() | nil,
           filter: filter(),
           query: String.t(),
           query_active?: boolean(),
@@ -79,7 +78,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
             error: nil,
             conversation: nil,
             sources: [],
-            filter_offer: nil,
             filter: :all,
             query: "",
             query_active?: false,
@@ -95,7 +93,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     filter = Keyword.get(opts, :filter, :all)
     query = Keyword.get(opts, :query, "")
     query_active? = Keyword.get(opts, :query_active?, false)
-    filter_offer = Keyword.get(opts, :filter_offer)
     conversation = Keyword.get(opts, :conversation)
     all_rows = build_rows(nodes, feedback, conversation)
     rows = apply_filters(all_rows, filter, query)
@@ -107,7 +104,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       sources: nodes,
       probes: Keyword.get(opts, :probes, %{}),
       conversation: conversation,
-      filter_offer: if(all_rows != [], do: filter_offer),
       filter: filter,
       query: query,
       query_active?: all_rows != [] and query_active?,
@@ -117,7 +113,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     }
   end
 
-  @doc "Refreshes drawer rows in place while preserving filter, query, `filter_offer`, and selection."
+  @doc "Refreshes drawer rows in place while preserving filter, query, and selection."
   @spec refresh(t(), pos_integer(), [source()], Feedback.t()) :: t()
   def refresh(%__MODULE__{} = drawer, offer, nodes, %Feedback{} = feedback)
       when is_integer(offer) and offer > 0 and is_list(nodes) do
@@ -128,7 +124,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       filter: drawer.filter,
       query: drawer.query,
       query_active?: drawer.query_active?,
-      filter_offer: drawer.filter_offer,
       selected: drawer.selected
     )
   end
@@ -137,6 +132,11 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   # arrives. Sign the original coordinates, never reinterpret an old row ID.
   # Only visible grants retain a key, not an ever-growing history of offers.
   @withdrawals ["cancel_host", "disconnect_host"]
+
+  @doc "Retires withdrawal authority while retaining the currently visible eligible grants."
+  @spec retire_withdrawals(t()) :: t()
+  def retire_withdrawals(%__MODULE__{} = drawer),
+    do: %{drawer | withdrawal_keys: withdrawal_keys(drawer.rows, %{})}
 
   @doc "Retains last known rows while reading the registry or after a failed read. Only exact withdrawals remain actionable."
   @spec retain(t(), pos_integer(), String.t() | nil) :: t()
@@ -157,10 +157,15 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   end
 
   defp withdrawal_keys(rows, previous) do
-    for %{destination: %{revision: revision}, actions: [{_, verb} | _]} <- rows,
+    for %{destination: %{revision: revision} = destination, actions: [{_, verb} | _]} <- rows,
         verb in @withdrawals,
         into: %{} do
-      {revision, Map.get_lazy(previous, revision, fn -> :crypto.strong_rand_bytes(32) end)}
+      scope = ConnectionManager.withdrawal_scope(destination)
+
+      case previous do
+        %{^revision => {^scope, _key} = retained} -> {revision, retained}
+        _ -> {revision, {scope, :crypto.strong_rand_bytes(32)}}
+      end
     end
   end
 
@@ -199,13 +204,13 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
 
   defp sign(drawer, destination, offer, row_id, verb) do
     %{owner: owner, revision: revision, name: name, node: node} = destination
-    key = Map.fetch!(drawer.withdrawal_keys, revision)
+    {_scope, key} = Map.fetch!(drawer.withdrawal_keys, revision)
     message = :erlang.term_to_binary({owner, revision, name, node, offer, row_id, verb})
     :crypto.mac(:hmac, :sha256, key, message) |> Base.url_encode64(padding: false)
   end
 
   defp refilter(%{offer: offer}, %{offer: offer} = next), do: next
-  defp refilter(_, next), do: %{next | withdrawal_keys: withdrawal_keys(next.rows, %{})}
+  defp refilter(_, next), do: retire_withdrawals(next)
 
   @doc "Changes the active filter (`:all`, `:upgrade_required`, `:connected`) and bumps `offer`."
   @spec set_filter(t(), pos_integer(), filter()) :: t()
@@ -219,7 +224,6 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     refilter(drawer, %{
       drawer
       | offer: offer,
-        filter_offer: nil,
         filter: filter,
         rows: rows,
         selected: selected
@@ -237,21 +241,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
   def cycle_filter(%__MODULE__{filter: :connected} = drawer, offer),
     do: set_filter(drawer, offer, :all)
 
-  @doc "Sets the filter query string, bumping `offer` while preserving the source offer for rapid filter edits."
-  @spec set_query(t(), pos_integer(), String.t(), pos_integer() | nil) :: t()
-  def set_query(drawer, offer, query, source_offer \\ nil),
-    do:
-      refilter(
-        drawer,
-        GroupedDrawer.set_query(drawer, offer, query, source_offer, &apply_filters/3)
-      )
-
-  @doc "Activates or deactivates keyboard focus on the query filter input."
-  @spec set_query_active(t(), pos_integer(), boolean()) :: t()
-  def set_query_active(%__MODULE__{all_rows: []} = drawer, _offer, true), do: drawer
-
-  def set_query_active(drawer, offer, active),
-    do: refilter(drawer, GroupedDrawer.set_query_active(drawer, offer, active))
+  @doc "Sets the text query and retires earlier withdrawals if the filter changes."
+  @spec set_query(t(), pos_integer(), String.t(), :native | :keyboard) :: t()
+  def set_query(drawer, offer, query, origin),
+    do: refilter(drawer, GroupedDrawer.set_query(drawer, offer, query, origin, &apply_filters/3))
 
   @doc "Clears the query string and deactivates query focus."
   @spec clear_query(t(), pos_integer()) :: t()

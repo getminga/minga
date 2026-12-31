@@ -8,7 +8,6 @@ defmodule MingaEditor.Input.ExtensionsDrawer do
   @behaviour MingaEditor.Input.Handler
 
   alias Minga.{Editing, Keymap}
-  alias MingaEditor.FocusOwner
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow, as: Drawer
   alias MingaEditor.State
@@ -18,24 +17,15 @@ defmodule MingaEditor.Input.ExtensionsDrawer do
   @impl true
   @spec handle_key(State.t(), non_neg_integer(), non_neg_integer()) :: Input.Handler.result()
   def handle_key(state, cp, mods) do
-    if Drawer.focused?(state) and FocusOwner.derive(state).surface == :install_output and
-         not Input.key_sequence_pending?(state) do
-      mode = Editing.binding_state(state)
-      prefix = Drawer.awaited_key(state)
-      state = if prefix, do: Drawer.await_key(state, nil), else: state
-      route(state, prefix, cp, mods, mode)
-    else
-      {:passthrough, state}
-    end
+    mode = Editing.binding_state(state)
+    prefix = Drawer.awaited_key(state)
+    state = if prefix, do: Drawer.await_key(state, nil), else: state
+    route(state, prefix, cp, mods, mode)
   end
 
   @impl true
   @spec handle_paste(State.t(), String.t()) :: Input.Handler.result()
-  def handle_paste(state, _text) do
-    if Drawer.focused?(state) and FocusOwner.derive(state).surface == :install_output,
-      do: {:handled, state},
-      else: {:passthrough, state}
-  end
+  def handle_paste(state, _text), do: {:handled, state}
 
   @spec route(
           State.t(),

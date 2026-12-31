@@ -1,0 +1,156 @@
+defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
+  @moduledoc "The minimum immutable keyboard projection carried beside an admitted native frame."
+
+  alias Minga.RenderModel.UI.StructuredList
+  alias Minga.RenderModel.UI.StructuredList.{Control, Row}
+
+  @enforce_keys [:offer, :selected_id, :row, :controls, :empty, :policy]
+  defstruct @enforce_keys
+
+  @type policy :: {:visit | :first_action, %{non_neg_integer() => String.t()}}
+  @type t :: %__MODULE__{
+          offer: pos_integer(),
+          selected_id: non_neg_integer(),
+          row: Row.t() | nil,
+          controls: [Control.t()],
+          empty: Minga.RenderModel.UI.EmptyList.t() | nil,
+          policy: policy()
+        }
+  @type frame_binding :: t() | :unowned | :unchanged
+  @type displayed :: t() | :unowned | :unknown | :legacy
+  @type intent ::
+          {:action, pos_integer(), String.t(), non_neg_integer()} | :same_selection | :miss
+
+  @doc "Captures the selected row and offered controls in the actual frame, not a later Editor state."
+  @spec project([StructuredList.t()] | nil, policy()) :: frame_binding()
+  def project(lists, policy) do
+    case Enum.find(lists || [], &(&1.surface_id == :snapshot_drawer and &1.focused?)) do
+      %StructuredList{offer: offer} = list when offer > 0 ->
+        %__MODULE__{
+          offer: offer,
+          selected_id: list.selected_id,
+          row: Enum.find(list.rows, &(&1.id == list.selected_id)),
+          controls: list.controls,
+          empty: list.empty,
+          policy: policy
+        }
+
+      _unowned ->
+        :unowned
+    end
+  end
+
+  @doc "Keys that can act in an unknown surviving snapshot drawer, outside established modal input."
+  @spec ambiguous?(non_neg_integer(), non_neg_integer()) :: boolean()
+  def ambiguous?(cp, 0)
+      when cp in [9, 13, 27, 57_352, 57_353, 0xF700, 0xF701] or cp in ?1..?4 or
+             cp in ~c"/aAcdefgijkmopqrRsuxU.",
+      do: true
+
+  def ambiguous?(cp, 0x02) when cp in [?j, ?k, ?n, ?p], do: true
+  def ambiguous?(_cp, _mods), do: false
+
+  @doc "Passive navigation advances the ordered selection without acting on a row."
+  @spec navigation?(non_neg_integer(), non_neg_integer()) :: boolean()
+  def navigation?(cp, 0), do: cp in [?j, ?k, 57_352, 57_353, 0xF700, 0xF701]
+  def navigation?(cp, 0x02), do: cp in [?j, ?k, ?n, ?p]
+  def navigation?(_cp, _mods), do: false
+
+  @doc "Resolves a key from an archived projection; failed owned lookups never try a live row."
+  @spec intent(t(), non_neg_integer(), non_neg_integer()) :: intent()
+  def intent(binding, cp, mods) do
+    if active_filter?(binding.controls), do: :miss, else: resolve(binding, cp, mods)
+  end
+
+  @spec resolve(t(), non_neg_integer(), non_neg_integer()) :: intent()
+  defp resolve(binding, 13, 0), do: primary(binding)
+
+  defp resolve(binding, cp, 0) when cp in 32..126 do
+    label = <<cp>>
+    {_primary, shortcuts} = binding.policy
+
+    case keyed_target(binding, label, Map.get(shortcuts, cp)) do
+      :unbound -> :same_selection
+      result -> result
+    end
+  end
+
+  defp resolve(_binding, _cp, _mods), do: :same_selection
+
+  @spec primary(t()) :: intent()
+  defp primary(%__MODULE__{empty: %{actions: actions, selected: selected}} = binding) do
+    case Enum.at(actions, selected) do
+      %{id: "clear_filter"} -> filter_clear(binding)
+      %{id: id} -> {:action, binding.offer, id, 0}
+      nil -> :miss
+    end
+  end
+
+  defp primary(
+         %__MODULE__{policy: {:first_action, _}, row: %{actions: [action | _], id: row}} = binding
+       ),
+       do: offered(binding.offer, action, row)
+
+  defp primary(%__MODULE__{policy: {:visit, _}, row: %{id: row, flags: flags}} = binding) do
+    if Bitwise.band(flags, StructuredList.row_actionable()) != 0 and
+         Bitwise.band(flags, StructuredList.row_section_header()) == 0,
+       do: {:action, binding.offer, "visit", row},
+       else: :miss
+  end
+
+  defp primary(_binding), do: :miss
+
+  @spec keyed_target(t(), String.t(), String.t() | nil) :: intent() | :unbound
+  defp keyed_target(binding, key, shortcut) do
+    if action = Enum.find(binding.controls, &(&1.key == key and &1.action_id != "set_query")) do
+      offered(binding.offer, action, 0)
+    else
+      keyed_row_or_empty(binding, key, shortcut)
+    end
+  end
+
+  @spec keyed_row_or_empty(t(), String.t(), String.t() | nil) :: intent() | :unbound
+  defp keyed_row_or_empty(%__MODULE__{row: %Row{} = row} = binding, key, shortcut) do
+    case Enum.find(row.actions, &(&1.key == key or &1.action_id == shortcut)) do
+      nil when is_binary(shortcut) -> :miss
+      nil -> :unbound
+      action -> offered(binding.offer, action, row.id)
+    end
+  end
+
+  defp keyed_row_or_empty(%__MODULE__{empty: %{actions: actions}} = binding, key, shortcut) do
+    case Enum.find(actions, &(&1.key == key)) do
+      %{id: id} -> {:action, binding.offer, id, 0}
+      nil when is_binary(shortcut) -> :miss
+      nil -> :unbound
+    end
+  end
+
+  defp keyed_row_or_empty(_binding, _key, nil), do: :unbound
+  defp keyed_row_or_empty(_binding, _key, _shortcut), do: :miss
+
+  @spec offered(pos_integer(), Control.t(), non_neg_integer()) :: intent()
+  defp offered(offer, %{action_id: id, flags: flags}, row) do
+    if id != "" and Bitwise.band(flags, StructuredList.control_disabled()) == 0,
+      do: {:action, offer, id, row},
+      else: :miss
+  end
+
+  @spec active_filter?([Control.t()]) :: boolean()
+  defp active_filter?(controls) do
+    Enum.any?(controls, fn control ->
+      control.kind == :filter and control.action_id == "set_query" and
+        Bitwise.band(control.flags, StructuredList.control_active()) != 0
+    end)
+  end
+
+  @spec filter_clear(t()) :: intent()
+  defp filter_clear(binding) do
+    with %{value: value} <- Enum.find(binding.controls, &(&1.action_id == "filter_offer")),
+         {offer, ""} when offer > 0 <- Integer.parse(value) do
+      {:action, offer, "clear_filter", 0}
+    else
+      _absent -> :miss
+    end
+  end
+end

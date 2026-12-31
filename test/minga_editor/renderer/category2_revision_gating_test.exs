@@ -1179,7 +1179,7 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       assert obs1 === obs2
     end
 
-    test "UI.Builder.build_ui_cached/3 reuses memoized Tools drawer across unchanged buffer edits and StructuredListEncoder skips row comparison" do
+    test "UI.Builder.build_ui_cached/3 reuses memoized Tools drawer across unchanged buffer edits and StructuredListEncoder skips unchanged rows" do
       recipe = %Minga.Tool.Recipe{
         name: :stylua,
         label: "stylua",
@@ -1198,27 +1198,33 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       drawer = MingaEditor.Shell.Traditional.ToolsDrawer.new(1, statuses, :all)
       state = TestHelpers.base_state(port_manager: nil)
       %TraditionalState{} = shell = state.shell_runtime.state
-      shell = TraditionalState.open_tools_drawer(shell, drawer)
+
+      shell =
+        TraditionalState.open_snapshot_drawer(
+          shell,
+          MingaEditor.Shell.Traditional.ToolsDrawerWorkflow,
+          drawer
+        )
+
       state = %{state | shell_runtime: %{state.shell_runtime | state: shell}}
 
       input = Input.from_editor_state(state)
       ctx1 = MingaEditor.Frontend.Emit.Context.from_input(input)
       {ui1, cache1} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx1, nil, nil)
 
-      tools1 = Enum.find(ui1.structured_lists, &(&1.surface_id == :install_output))
+      tools1 = Enum.find(ui1.structured_lists, &(&1.surface_id == :snapshot_drawer))
       assert tools1 != nil
       assert tools1.title == "Tools"
-      assert tools1.dep_key != nil
       assert tools1.rows != []
 
       # Second frame with identical drawer state hits SurfaceCache and returns the exact same struct/rows.
       ctx2 = %{ctx1 | surface_cache: cache1}
       {ui2, cache2} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx2, nil, nil)
-      tools2 = Enum.find(ui2.structured_lists, &(&1.surface_id == :install_output))
+      tools2 = Enum.find(ui2.structured_lists, &(&1.surface_id == :snapshot_drawer))
       assert cache2 == cache1
       assert tools1 === tools2
 
-      # StructuredListEncoder emits once and returns a no-op on the second frame via dep_key.
+      # StructuredListEncoder emits once and returns a no-op on the second frame.
       {cmds1, caches1} = StructuredListEncoder.encode([tools1], Caches.new())
       assert cmds1 != nil
       {cmds2, caches2} = StructuredListEncoder.encode([tools2], caches1)

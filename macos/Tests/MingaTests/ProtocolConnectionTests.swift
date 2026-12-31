@@ -179,6 +179,35 @@ struct ProtocolEventHandoffTests {
         #expect(received == 0)
     }
 
+    @Test("a packet reaching a nested raw key turn still occupies the only reader slot")
+    @MainActor func nestedDeliveryWaitsForRawKey() async {
+        var turns: [String] = []
+        let handoff = ProtocolEventHandoff { _ in turns.append("frame") }
+        let frame = RecordedPacketFramer().packet(Data([OP_SET_LINK_CURSOR, 1]))
+        #expect(handoff.acquireAdmission())
+        let blocked = Task.detached { handoff.acquireAdmission() }
+        handoff.waitForBlockedAdmissionForTesting()
+
+        handoff.beginKeyCapture()
+        handoff.beginKeyCapture()
+        handoff.deliver(frame)
+        await withCheckedContinuation { continuation in
+            MainRunLoopAction { continuation.resume() }.enqueue()
+        }
+        #expect(turns.isEmpty)
+        handoff.endKeyCapture()
+        await withCheckedContinuation { continuation in
+            MainRunLoopAction { continuation.resume() }.enqueue()
+        }
+        #expect(turns.isEmpty)
+
+        turns.append("key")
+        handoff.endKeyCapture()
+        #expect(await blocked.value)
+        handoff.cancel()
+        #expect(turns == ["key", "frame"])
+    }
+
     @Test("cancellation wakes a producer blocked behind the capacity-one slot")
     func cancellationWakesAdmission() async {
         let handoff = ProtocolEventHandoff(consume: { _ in })

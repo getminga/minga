@@ -994,6 +994,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         self.editorNSView = nsView
         appState.editorNSView = nsView
+        disp.editorFocusPolicy = nsView.focusPolicy
 #if DEBUG
         startDriverSocketIfRequested(editor: nsView)
 #endif
@@ -1108,6 +1109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coreLifecycle?.waitForFirstFrame(isReplacement: replacingEditor) { [weak self] in
             self?.presentStartupTimeout()
         }
+        editorNSView?.keyDeliveryHandoff = connection.handoff
         editorNSView?.beginHandshake(with: connection.encoder)
         // Start only after every consumer, including the first-frame callback, is installed.
         connection.start()
