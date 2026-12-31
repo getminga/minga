@@ -127,7 +127,7 @@ class CutReleaseTest(unittest.TestCase):
 
         self.assertEqual(result, (101, MAIN_SHA, 205))
         dispatch.assert_not_called()
-        self.assertEqual(watch.call_args_list, [call(REPO, 101, attempt=2), call(REPO, 205, ci=completed_ci, just_dispatched=False)])
+        self.assertEqual(watch.call_args_list, [call(REPO, 101, attempt=2, requalifying=False), call(REPO, 205, ci=completed_ci, just_dispatched=False)])
 
     def test_both_dispatches_survive_initial_404s_without_repeating_either_post(self):
         completed_ci = make_ci_run(105, MOVED_SHA, event="workflow_dispatch")
@@ -196,7 +196,7 @@ class CutReleaseTest(unittest.TestCase):
             cut_release.cut_release(REPO)
 
         dispatch.assert_called_once_with(REPO, "ci.yml", cut_release=True)
-        watch.assert_called_once_with(REPO, 105, just_dispatched=True)
+        watch.assert_called_once_with(REPO, 105, just_dispatched=True, requalifying=False)
 
     def test_waits_for_ci_that_supersedes_the_watched_run(self):
         cases = (
@@ -426,6 +426,33 @@ class RetryTest(unittest.TestCase):
             call(REPO, "release.yml", source_sha=MOVED_SHA, publish=True, ci_run_id="333", ci_attempt="1"),
         ])
         self.rerun.assert_not_called()
+
+    def test_normal_ci_continuation_after_runner_retry_dispatches_missing_preparation(self):
+        self.api.side_effect = [self.ci, {"workflow_runs": []}]
+        self.dispatch.return_value = 222
+        release = dict(self.release, event="workflow_dispatch", display_title="Publish rolling release from CI 111 attempt 3")
+        with (patch.object(cut_release.coverage, "is_noop_run", return_value=False),
+              patch.object(cut_release.coverage, "require_coverage") as qualify,
+              patch.object(cut_release, "read_dispatched_run", return_value=release),
+              patch.object(cut_release, "published_tag", return_value="v0.1.0-dev.99")):
+            self.assertEqual(cut_release.cut_release(REPO, resume="111:3"), (111, MAIN_SHA, 222))
+        qualify.assert_called_once_with(REPO, MAIN_SHA, 111, 3, latest=True)
+        self.dispatch.assert_called_once_with(REPO, "release.yml", source_sha=MAIN_SHA, publish=True, ci_run_id="111", ci_attempt="3")
+
+    def test_requalification_handoff_keeps_waiting_for_scheduled_preparation(self):
+        self.latest.return_value = dict(self.ci, status="queued", conclusion=None)
+        self.api.return_value = self.latest.return_value
+        self.dispatch.return_value = 555
+        with patch.object(cut_release, "HANDOFF_AT", 0), self.assertRaises(cut_release.Continued):
+            cut_release.ensure_ci_passes(REPO, MAIN_SHA, requalifying=True)
+        continuation = self.dispatch.call_args.kwargs["resume"]
+        self.dispatch.reset_mock()
+        self.api.side_effect = [self.ci, {"workflow_runs": []}, {"workflow_runs": [self.release]}, self.release]
+        with (patch.object(cut_release.coverage, "is_noop_run", return_value=False),
+              patch.object(cut_release.coverage, "require_coverage"),
+              patch.object(cut_release, "published_tag", return_value="v0.1.0-dev.99")):
+            self.assertEqual(cut_release.cut_release(REPO, resume=continuation), (111, MAIN_SHA, 222))
+        self.dispatch.assert_not_called()
 
     def test_requalification_follows_late_automatic_preparation_without_competing_with_it(self):
         self.api.side_effect = [{"workflow_runs": []}, {"workflow_runs": []}, {"workflow_runs": [self.release]}, self.release]

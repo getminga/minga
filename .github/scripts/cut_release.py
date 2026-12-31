@@ -76,7 +76,7 @@ def workflows_changed(repo, source, head):
     return False
 
 
-def watch_run(repo, run_id, *, ci=None, attempt=1, just_dispatched=False):
+def watch_run(repo, run_id, *, ci=None, attempt=1, just_dispatched=False, requalifying=False):
     """Follow one child run, including the dependent checks GitHub reruns with an unassigned job."""
     endpoint = f"repos/{repo}/actions/runs/{run_id}"
     url = f"https://github.com/{repo}/actions/runs/{run_id}"
@@ -134,12 +134,14 @@ def watch_run(repo, run_id, *, ci=None, attempt=1, just_dispatched=False):
             else:
                 latest = coverage.latest_substantive_run(repo, run["head_sha"], observed_attempt=(run_id, run["run_attempt"]))
                 if latest["id"] != run_id:
-                    return watch_run(repo, latest["id"], attempt=latest["run_attempt"])
+                    return watch_run(repo, latest["id"], attempt=latest["run_attempt"], requalifying=requalifying)
             subprocess.check_call(["gh", "api", "--method", "POST", f"repos/{repo}/actions/jobs/{job}/rerun"])
             # The API can still show the previous terminal attempt immediately after a successful POST.
             attempt = run["run_attempt"] + 1
         if time.monotonic() >= HANDOFF_AT:
             state = f"{ci['id']}:{ci['run_attempt']}:{run_id}:{attempt}" if ci else f"{run_id}:{attempt}"
+            if ci is None and requalifying:
+                state = f"requalify:{state}"
             successor = dispatch_workflow(repo, "cut-release.yml", resume=state)
             raise Continued(f"Continuing {url} at https://github.com/{repo}/actions/runs/{successor}")
         time.sleep(WATCH_INTERVAL_SECONDS)
@@ -179,23 +181,24 @@ def find_release(repo, ci):
     return next((run["id"] for run in runs if run["event"] in titles and run["display_title"] == titles[run["event"]]), None)
 
 
-def ensure_ci_passes(repo, main_sha, *, resume=None):
+def ensure_ci_passes(repo, main_sha, *, resume=None, requalifying=False):
     if resume:
-        ci_run = watch_run(repo, resume[0], attempt=resume[1])
+        ci_run = watch_run(repo, resume[0], attempt=resume[1], requalifying=requalifying)
         check_workflow_run = True
     else:
         ci_run = coverage.latest_substantive_run(repo, main_sha)
         check_workflow_run = True
         if not ci_run:
             print(f"Dispatching CI on main (HEAD {main_sha})")
-            ci_run = watch_run(repo, dispatch_workflow(repo, CI_WORKFLOW, cut_release=True), just_dispatched=True)
+            ci_run = watch_run(repo, dispatch_workflow(repo, CI_WORKFLOW, cut_release=True),
+                               just_dispatched=True, requalifying=requalifying)
         elif ci_run["status"] == "completed" and ci_run["conclusion"] == "success":
             check_workflow_run = False
 
     qualified_floor = None
     while True:
         if ci_run["status"] != "completed" or ci_run["conclusion"] != "success":
-            ci_run = watch_run(repo, ci_run["id"], attempt=ci_run["run_attempt"])
+            ci_run = watch_run(repo, ci_run["id"], attempt=ci_run["run_attempt"], requalifying=requalifying)
 
         ci_sha = ci_run["head_sha"]
         identity = (ci_run["id"], ci_run["run_attempt"])
@@ -304,13 +307,14 @@ def scheduled_recovery(repo, run_id):
 
 def cut_release(repo, *, summary_file=None, resume=""):
     state = None
+    requalifying = resume.startswith("requalify:")
     if resume:
-        if not re.fullmatch(r"[1-9]\d*:[1-9]\d*(?::[1-9]\d*:[1-9]\d*)?", resume):
+        identity = resume.removeprefix("requalify:")
+        pair = r"[1-9]\d*:[1-9]\d*"
+        if not re.fullmatch(pair if requalifying else rf"{pair}(?::{pair})?", identity):
             raise ValueError("invalid Cut Release continuation")
-        state = tuple(map(int, resume.split(":")))
+        state = tuple(map(int, identity.split(":")))
     main_sha = None if state else main_head(repo)
-    # A long-running requalification can resume from a CI-only handoff. Keep the same no-duplicate rule there.
-    requalifying = bool(state)
     while True:
         try:
             if state and len(state) == 4:
@@ -319,7 +323,7 @@ def cut_release(repo, *, summary_file=None, resume=""):
                 coverage.require_latest_for_release(repo, ci_run["head_sha"], ci_id, attempt)
                 release_run_id = watch_run(repo, release_id, ci=ci_run, attempt=release_attempt)["id"]
             else:
-                ci_run, check = ensure_ci_passes(repo, main_sha, resume=state)
+                ci_run, check = ensure_ci_passes(repo, main_sha, resume=state, requalifying=requalifying)
                 release_run_id = trigger_and_watch_release(repo, ci_run, check_workflow_run=check, requalifying=requalifying)
             break
         except RequalifyMain as change:

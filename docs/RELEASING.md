@@ -16,7 +16,7 @@ If GitHub explicitly reports that it never assigned the Mac job a runner, Cut Re
 
 If a workflow changes on `main` while a release is being built, [GitHub can refuse to create the draft](https://docs.github.com/en/rest/releases/releases#create-a-release) with the built-in token. When that happens, Cut Release checks that the workflow files changed since the tested commit, then qualifies the newer `main` revision. This can include newer commits in your release. The new revision needs its own passing CI and verified packages. Cut Release never retags the old packages.
 
-During recovery, if scheduled or manually started CI already tested the replacement, Cut Release waits up to five minutes for its automatic release to appear. If it cannot find that release, it stops rather than starting a second packaging run. An existing tag or draft also prevents switching revisions.
+When switching revisions after a denied draft, if scheduled or manually started CI already tested the replacement, Cut Release waits up to five minutes for its automatic release to appear. If it cannot find that release, it stops rather than starting a second packaging run. An existing tag or draft also prevents switching revisions. An ordinary runner retry still starts preparation if it is missing.
 
 A build or test failure, a cancelled run, or missing evidence stops Cut Release. The hourly schedule does not repeat failed work for the same commit. Fix the failure or explicitly rerun the affected workflow, then run Cut Release again.
 
