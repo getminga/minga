@@ -46,10 +46,15 @@ def plan():
                 yield dict(action="scroll", case="scroll", run=run, lines=step, intervalMs=16, pause=140)
 
 
-def capture(folder, rows, continuous):
-    replay.capture(folder, source=True, actions=list(plan()), config_text=CONFIG,
+def capture(folder, rows, continuous, *, raw=False):
+    actions = list(plan())
+    density = 2 if continuous else 1
+    extent_factory = (lambda window: dict(width=320, height=window["height"] * 2, continuous=True)) if continuous else None
+    observer_factory = lambda window, ring: GutterObserver(window, actions, density=density, continuous=continuous, ring=ring)
+    replay.capture(folder, source=True, actions=actions, config_text=CONFIG,
                    gtk_env=dict(MINGA_GUI_RENDERER=str(replay.APP), MINGA_GUTTER_ROWS=str(rows),
-                                MINGA_GUTTER_CONTINUOUS=str(int(continuous))))
+                                MINGA_GUTTER_CONTINUOUS=str(int(continuous))),
+                   raw=raw, observer_factory=observer_factory, extent_factory=extent_factory)
 
 
 def native_position(reference, sample, digits):
@@ -74,60 +79,64 @@ def native_position(reference, sample, digits):
     return match
 
 
-def ranks(images, captures, window, start, density=1):
-    """Compare the gutter and row labels together at one shared vertical offset.
+class GutterMatcher:
+    """Single-pass gutter and row-label rank matcher shared by live streaming and offline replay."""
 
-    The first window contains every strip needed for ranks 0..17. Stay clear of
-    cursor emphasis, the scrollbar and the bottom edge, even at 40 rows.
-    """
-    x, y = (round(v * density) for v in window["origin"])
-    cw, pitch = (v * density for v in window["cell"])
-    require(int(pitch) == pitch, "Need an integral row pitch")
-    pitch = int(pitch)
-    first = next(c for c in reversed(captures) if c["time"] < start and not c["missing"])
-    columns = np.r_[6*density:x - 14*density, x + round(4 * cw):x + round(9 * cw)]
+    def __init__(self, first_image, window, density=1):
+        x, y = (round(v * density) for v in window["origin"])
+        cw, pitch = (v * density for v in window["cell"])
+        require(int(pitch) == pitch, "Need an integral row pitch")
+        pitch = int(pitch)
+        self.density = density
+        self.columns = np.r_[6 * density:x - 14 * density, x + round(4 * cw):x + round(9 * cw)]
+        self.lines = y + np.arange(4 * pitch, 17 * pitch)
+        rows = self.lines + np.arange(18)[:, None] * pitch
+        base = first_image[:, self.columns, 1].astype(np.int16 if density == 2 else np.float32)
+        self.dtype = base.dtype
+        self.reference = base[rows]
+        # On a 2x display a settle draw can move one backing pixel, half of a
+        # capture pixel. Compare those samples on the intervening quarter-point
+        # grid, interpolating each side equally, rather than loosening the cutoff.
+        self.reach = 2 * density
+        self.offsets = np.arange(-self.reach, self.reach + 1)[:, None]
+        if density == 2:
+            self.native = base[rows[:, None] - self.offsets]
+        else:
+            self.quarter = .75 * self.reference + .25 * base[rows + 1]
+            self.phases = self.lines + self.offsets
+        self.digits = x - 20 * density
+        require(self.digits > 0 and np.ptp(self.reference[:, :, :self.digits]) > 20, "Blank number column")
+        self.previous = None
+        self._last_aperture = None
+        self.top = None
+        self.at_rest = False
+        self.mixed = False
 
-    def panel(c):
-        return images[c["image"], :, :, 1][:, columns]
-
-    base = panel(first).astype(np.int16 if density == 2 else np.float32)
-    lines = y + np.arange(4 * pitch, 17 * pitch)
-    rows = lines + np.arange(18)[:, None] * pitch
-    reference = base[rows]
-    # On a 2x display a settle draw can move one backing pixel, half of a
-    # capture pixel. Compare those samples on the intervening quarter-point
-    # grid, interpolating each side equally, rather than loosening the cutoff.
-    reach = 2 * density
-    offsets = np.arange(-reach, reach + 1)[:, None]
-    if density == 2:
-        native = base[rows[:, None] - offsets]
-    else:
-        quarter = .75 * reference + .25 * base[rows + 1]
-        phases = lines + offsets
-    digits = x - 20 * density
-    require(digits > 0 and np.ptp(reference[:, :, :digits]) > 20, "Blank number column")
-    previous = None
-    for c in captures:
-        if c["missing"]:
-            previous = None
-            yield c
-            continue
-        if not c["idle"]:
-            strip = panel(c)
-            aperture = strip[lines[0] - reach:lines[-1] + reach + 1]
-            same = previous is not None and np.array_equal(previous[reach:-reach], aperture[reach:-reach])
-            if same and np.array_equal(previous, aperture):
-                yield dict(c, top=top, at_rest=at_rest, mixed=mixed, same_as_previous=True)
-                continue
-            previous = aperture
-            if density == 2:
-                match = native_position(native, strip[lines], digits)
+    def step(self, capture, image):
+        if capture["missing"]:
+            self.previous = None
+            return dict(capture)
+        if capture["idle"] and self.previous is None and image is None and self._last_aperture is not None:
+            self.previous = self._last_aperture.copy()
+            return dict(capture, top=self.top, at_rest=self.at_rest, mixed=self.mixed, same_as_previous=True)
+        if not capture["idle"] or self.previous is None:
+            strip = image[:, self.columns, 1]
+            aperture = strip[self.lines[0] - self.reach:self.lines[-1] + self.reach + 1]
+            same = True if capture["idle"] else (
+                self.previous is not None and np.array_equal(self.previous[self.reach:-self.reach], aperture[self.reach:-self.reach])
+            )
+            if same and self.previous is not None and np.array_equal(self.previous, aperture):
+                return dict(capture, top=self.top, at_rest=self.at_rest, mixed=self.mixed, same_as_previous=True)
+            self.previous = aperture.copy()
+            self._last_aperture = self.previous
+            if self.density == 2:
+                match = native_position(self.native, strip[self.lines], self.digits)
             else:
-                sample = strip[phases].astype(base.dtype)
-                whole = np.abs(reference[:, None] - sample)
-                half = np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1]))
+                sample = strip[self.phases].astype(self.dtype)
+                whole = np.abs(self.reference[:, None] - sample)
+                half = np.abs(self.quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1]))
                 match = None
-                for band in (slice(None, digits), slice(digits, None)):
+                for band in (slice(None, self.digits), slice(self.digits, None)):
                     scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in (whole, half)], axis=1)
                     rank, phase = np.unravel_index(scores.argmin(), scores.shape)
                     best = scores[rank, phase]
@@ -136,12 +145,223 @@ def ranks(images, captures, window, start, density=1):
                         match = None
                         break
                     match = rank, phase
-            top = int(match[0]) if match else None
-            at_rest = bool(match and match[1] == reach)
-            mixed = bool(density == 2 and match and match[1] >= len(offsets))
+            self.top = int(match[0]) if match else None
+            self.at_rest = bool(match and match[1] == self.reach)
+            self.mixed = bool(self.density == 2 and match and match[1] >= len(self.offsets))
         else:
             same = True
-        yield dict(c, top=top, at_rest=at_rest, mixed=mixed, same_as_previous=same)
+        return dict(capture, top=self.top, at_rest=self.at_rest, mixed=self.mixed, same_as_previous=same)
+
+
+def ranks(images, captures, window, start, density=1):
+    """Compare the gutter and row labels together at one shared vertical offset.
+
+    The first window contains every strip needed for ranks 0..17. Stay clear of
+    cursor emphasis, the scrollbar and the bottom edge, even at 40 rows.
+    """
+    first = next(c for c in reversed(captures) if c["time"] < start and not c["missing"])
+    matcher = GutterMatcher(images[first["image"]], window, density=density)
+    for c in captures:
+        rgb = None if c["missing"] or (c["idle"] and matcher.previous is not None) else images[c["image"]]
+        yield matcher.step(c, rgb)
+
+
+class GutterObserver:
+    """Incremental pixel observer for gutter_response.py (1x and 2x continuous)."""
+
+    def __init__(self, window, actions, *, density=1, continuous=False, ring=None):
+        self.window = window
+        self.actions = actions
+        self.density = density
+        self.continuous = continuous
+        self.ring = ring
+        self.y = round(window["origin"][1] * density)
+        self.inputs = {}
+        self.matcher = None
+        self.observations = []
+        self.calibration_sample = None
+        self.calibration_image = None
+        self.pre_after_cal = []
+        self.max_pre_id = -1
+        self.deferred_after_t0 = []
+        self.strips = [None, None, None]
+        self.last_crop = None
+        self.last_complete_crop = None
+        self.beacon_min = None
+        self.beacon_max = None
+        self.beacon_prev = None
+        self.beacon_changes = 0
+        self.beacon_count = 0
+        self.checked_until = 0
+        self.expected_top = 0
+        self.first_failure = None
+        self.missing_count = 0
+
+    def on_input(self, action, step, sent):
+        self.inputs[(action, step)] = sent
+
+    def _crop(self, image):
+        return image[self.y:self.y + 150 * self.density, :160 * self.density].copy()
+
+    def _update_beacon(self, image):
+        if not self.continuous:
+            return
+        value = int(image[-20, 256, 1])
+        self.beacon_count += 1
+        self.beacon_min = value if self.beacon_min is None else min(self.beacon_min, value)
+        self.beacon_max = value if self.beacon_max is None else max(self.beacon_max, value)
+        if self.beacon_prev is not None and value != self.beacon_prev:
+            self.beacon_changes += 1
+        self.beacon_prev = value
+
+    def _calibrate(self):
+        if self.calibration_sample is None or self.calibration_image is None:
+            raise ValueError("No usable window sample preceding the first input")
+        self.matcher = GutterMatcher(self.calibration_image, self.window, density=self.density)
+        self.strips[0] = self._crop(self.calibration_image)
+        self.last_complete_crop = self.strips[0]
+        self.last_crop = self.strips[0]
+        obs = self.matcher.step(self.calibration_sample, self.calibration_image)
+        self.observations[self.calibration_sample["id"]] = obs
+        for pre in self.pre_after_cal:
+            if pre["missing"]:
+                self.matcher.step(pre, None)
+                self.last_crop = None
+            else:
+                self.observations[pre["id"]] = self.matcher.step(pre, None)
+                if self.last_crop is None:
+                    self.last_crop = self.last_complete_crop
+        self.calibration_image = None
+        self.pre_after_cal.clear()
+        for missing_sample in self.deferred_after_t0:
+            if missing_sample["id"] > self.max_pre_id:
+                self._apply_missing(missing_sample, append=False)
+        self.deferred_after_t0.clear()
+
+    def _apply_missing(self, sample, *, append):
+        obs = self.matcher.step(sample, None)
+        self.last_crop = None
+        self.missing_count += 1
+        if append:
+            self.observations.append(obs)
+        else:
+            self.observations[sample["id"]] = obs
+        if self.ring is not None and self.first_failure is None:
+            self.first_failure = f"missing capture at sample {sample['id']}"
+            self.ring.latch(self.first_failure)
+
+    def _check_actions(self, limit_time):
+        if self.matcher is None:
+            return
+        times = None
+        while self.checked_until < len(self.actions):
+            idx = self.checked_until
+            next_t = self.inputs.get((idx + 1, 0))
+            if limit_time is not None and (next_t is None or limit_time < next_t):
+                break
+            action = self.actions[idx]
+            self.checked_until += 1
+            self.expected_top += action["lines"]
+            if (idx, 1) not in self.inputs:
+                continue
+            start = self.inputs[idx, 1]
+            end = next_t if next_t is not None else float("inf")
+            if times is None:
+                times = probe._monotone_times(self.observations)
+            before = next((self.observations[i] for i in range(len(self.observations) - 1, -1, -1)
+                           if times[i] <= start), None)
+            frames = [self.observations[i] for i in range(len(self.observations))
+                      if start < times[i] < end]
+            ties = [c["id"] for c in frames if c.get("mixed")]
+            target = self.expected_top
+            visible = probe.observe(start, before, frames,
+                                    lambda c, t=target: None if c.get("top") is None else c["top"] == t, None)
+            if visible.get("sample") in ties or (before and before.get("mixed")):
+                visible["status"] = "unresolved first phase"
+            if visible["status"] == "matched" and frames and not frames[-1].get("at_rest"):
+                visible["status"] = "unsettled"
+            if visible["status"] != "matched" and self.first_failure is None:
+                self.first_failure = f"action {idx} (scroll): {visible['status']}"
+                if self.ring is not None:
+                    self.ring.latch(self.first_failure)
+
+    def on_sample(self, sample, rgb):
+        if not sample["missing"] and not sample["idle"]:
+            self._update_beacon(rgb)
+        t0 = self.inputs.get((0, 0))
+        if self.matcher is None:
+            if t0 is not None and sample["time"] and sample["time"] >= t0:
+                self._calibrate()
+            elif t0 is not None and not sample["time"] and sample["callback"] >= t0:
+                self.observations.append(dict(sample))
+                self.deferred_after_t0.append(dict(sample))
+                return
+            else:
+                if self.deferred_after_t0:
+                    self.missing_count += len(self.deferred_after_t0)
+                    self.deferred_after_t0.clear()
+                self.observations.append(dict(sample))
+                self.max_pre_id = sample["id"]
+                if sample["missing"]:
+                    self.missing_count += 1
+                    if self.calibration_sample is not None:
+                        self.pre_after_cal.append(dict(sample))
+                elif sample["idle"]:
+                    if self.calibration_sample is not None:
+                        self.pre_after_cal.append(dict(sample))
+                else:
+                    self.calibration_sample = dict(sample)
+                    self.calibration_image = rgb.copy()
+                    self.pre_after_cal = []
+                return
+        if sample["missing"]:
+            self._apply_missing(sample, append=True)
+        else:
+            if not sample["idle"]:
+                self.last_complete_crop = self._crop(rgb)
+                self.last_crop = self.last_complete_crop
+            elif self.last_crop is None:
+                self.last_crop = self.last_complete_crop
+            self.observations.append(self.matcher.step(sample, rgb))
+        t = sample["time"]
+        if t:
+            for slot in (1, 2):
+                start = self.inputs.get((slot - 1, 1))
+                end = self.inputs.get((slot, 0))
+                if start is not None and t > start and (end is None or t < end):
+                    self.strips[slot] = self.last_crop
+            self._check_actions(t)
+
+    def finalize(self):
+        if self.matcher is None:
+            if self.inputs.get((0, 0)) is not None:
+                self._calibrate()
+            else:
+                raise ValueError("No usable window sample preceding the first input")
+        self._check_actions(None)
+        if self.missing_count > 0 and self.first_failure is None:
+            self.first_failure = f"{self.missing_count} missing capture(s)"
+            if self.ring is not None:
+                self.ring.latch(self.first_failure)
+        if self.continuous and self.first_failure is None:
+            if (self.window.get("scale") != 2 or self.beacon_min is None or self.beacon_max is None
+                    or self.beacon_max - self.beacon_min <= 128):
+                self.first_failure = "No compositor beacon"
+                if self.ring is not None:
+                    self.ring.latch(self.first_failure)
+        return self.observations
+
+    def finish(self, folder, ring=None):
+        self.finalize()
+        probe.write_lines(folder / "observations.jsonl", self.observations)
+        if all(crop is not None for crop in self.strips):
+            np.save(folder / "strips.npy", np.stack(self.strips))
+        meta = dict(continuous=self.continuous, density=self.density)
+        if self.continuous:
+            meta["beacon"] = dict(min=self.beacon_min, max=self.beacon_max,
+                                  changes=self.beacon_changes, count=self.beacon_count)
+        (folder / "gutter_meta.json").write_text(json.dumps(meta, indent=2))
+        return self.first_failure
 
 
 def render_work(draws, records):
@@ -186,8 +406,19 @@ def reduce_window(folder, rows, settings):
     continuous = settings.get("continuous", False)
     density = 2 if continuous else 1
     extent = dict(width=320, height=window["height"] * 2) if continuous else window
-    images, captures = probe.read_pixels(folder, extent, events)
-    timeline = list(ranks(images, captures, window, inputs[0, 0]["sent"], density))
+    raw_mode = (folder / "window.bgra").exists()
+    if raw_mode:
+        images, captures = probe.read_pixels(folder, extent, events)
+        timeline = list(ranks(images, captures, window, inputs[0, 0]["sent"], density))
+        evidence = probe.capture_evidence(folder, "raw")
+    elif (folder / "observations.jsonl").exists():
+        images = None
+        captures = probe.capture_timeline(events)
+        raw_obs = [json.loads(line) for line in (folder / "observations.jsonl").read_text().splitlines() if line]
+        timeline = probe.verify_observations(raw_obs, captures)
+        evidence = probe.capture_evidence(folder, "stream")
+    else:
+        raise ValueError("Missing pixel observations and raw window recording")
     require(len(timeline) == len(captures), "Truncated pixel timeline")
     cells = {f"{rows}/{phase}/scroll/editor": [] for phase in ("cold", "warm")}
     records = []
@@ -221,23 +452,33 @@ def reduce_window(folder, rows, settings):
         records.append(dict(action=i, phase=phase, **record, **result, metal_ms=linked.get("input_to_drawable_ms"),
                             draws=[d["attempt"] for d in work]))
     probe.write_lines(folder / "samples.jsonl", records)
-    # Keep only a small strip of this generated fixture for visual inspection.
-    # The uncompressed full-window stream is removed after reduction.
-    crop = [c for c in timeline if not c["missing"] and c["time"] < inputs[0, 0]["sent"]][-1]
-    y = round(window["origin"][1] * density)
-    selected = [crop] + [r["last_observation"] for r in records[:2]]
-    if all(c and not c["missing"] for c in selected):
-        np.save(folder / "strips.npy", images[[c["image"] for c in selected], y:y + 150*density, :160*density])
+    if raw_mode:
+        # Keep only a small strip of this generated fixture for visual inspection.
+        crop = [c for c in timeline if not c["missing"] and c["time"] < inputs[0, 0]["sent"]][-1]
+        y = round(window["origin"][1] * density)
+        selected = [crop] + [r["last_observation"] for r in records[:2]]
+        if all(c and not c["missing"] for c in selected):
+            np.save(folder / "strips.npy", images[[c["image"] for c in selected], y:y + 150*density, :160*density])
     ledger = dict(**budgets.work(events), **dict(render_work(draws, records)),
                   missing_captures=sum(c["missing"] for c in captures),
-                  no_presented_time=sum(not d.get("displayed") for d in draws), refresh_ms=period)
+                  no_presented_time=sum(not d.get("displayed") for d in draws), refresh_ms=period,
+                  evidence=evidence)
     if continuous:
         # The clock is outside both label bands. It proves the listener is
         # active, never that an editor gesture matched or was presented.
-        beacon = images[:, -20, 256, 1]
-        require(window["scale"] == 2 and np.ptp(beacon) > 128, "No compositor beacon")
+        if raw_mode:
+            beacon = images[:, -20, 256, 1]
+            require(window["scale"] == 2 and np.ptp(beacon) > 128, "No compositor beacon")
+            beacon_changes = int(np.count_nonzero(np.diff(beacon)))
+        else:
+            meta = json.loads((folder / "gutter_meta.json").read_text())
+            beacon_info = meta.get("beacon", {})
+            bmin, bmax = beacon_info.get("min"), beacon_info.get("max")
+            require(window["scale"] == 2 and bmin is not None and bmax is not None and bmax - bmin > 128,
+                    "No compositor beacon")
+            beacon_changes = int(beacon_info["changes"])
         gaps = np.diff([c["time"] for c in captures]) * 1000
-        ledger["listener"] = dict(samples=len(captures), changes=int(np.count_nonzero(np.diff(beacon))),
+        ledger["listener"] = dict(samples=len(captures), changes=beacon_changes,
                                   max_gap_ms=float(gaps.max()), gaps=int((gaps >= period * budgets.MAX_INTERVAL_PERIODS).sum()))
     return cells, ledger, events[0]["t"], events[-1]["t"]
 
@@ -260,11 +501,13 @@ def desktop_guard():
     return check
 
 
-def collect(root, folder, rows, check, continuous=False):
+def collect(root, folder, rows, check, continuous=False, *, raw=False):
     check()
     command = [sys.executable, "bench/gutter_response.py", "--out", str(folder), "--capture", str(rows)]
     if continuous:
         command.append("--continuous")
+    if raw:
+        command.append("--raw")
     with replay.capture_process(command, cwd=root) as p:
         try:
             while True:
@@ -282,7 +525,7 @@ def collect(root, folder, rows, check, continuous=False):
                 p.wait()
 
 
-def run(out, head=None, controls=None, pin=None, resume=False, continuous=False):
+def run(out, head=None, controls=None, pin=None, resume=False, continuous=False, *, raw=False):
     base = replay.ROOT
     def ruler(root):
         return (pairs.ruler(root), pairs.fingerprint([root / "bench/gutter_response.py"]))
@@ -294,7 +537,7 @@ def run(out, head=None, controls=None, pin=None, resume=False, continuous=False)
         build = replay.verified_build(root / replay.APP.relative_to(base), root / replay.RECEIPT.relative_to(base))
         pairs.verify(root, build)
         builds[side] = build
-    settings = dict(continuous=continuous, displays=pairs.displays(), config=CONFIG, ruler=list(base_ruler), system=platform.platform(),
+    settings = dict(continuous=continuous, raw=raw, displays=pairs.displays(), config=CONFIG, ruler=list(base_ruler), system=platform.platform(),
                     fixture=hashlib.sha256(replay.fixture(True).encode()).hexdigest())
     order = [f"{name}/{rows}" for name in pairs.schedule(pairs.MIN_PAIRS) for rows in ROWS]
     data = dict(settings=settings, builds=builds, control_pin=pin,
@@ -334,7 +577,7 @@ def run(out, head=None, controls=None, pin=None, resume=False, continuous=False)
         pairs.verify(root, builds[side])
         require(pairs.displays() == settings["displays"], "Display changed")
         try:
-            collect(root, folder, int(height), check, continuous)
+            collect(root, folder, int(height), check, continuous, raw=raw)
         except InterruptedError as error:
             data["interruptions"].append(dict(before=path, reason=str(error)))
             if folder.exists():
@@ -350,7 +593,8 @@ def run(out, head=None, controls=None, pin=None, resume=False, continuous=False)
         data["work"].setdefault(name, {})[height] = counters
         data["periods"].append(counters["refresh_ms"])
         data["receipts"][path] = receipt(folder)
-        (folder / "window.bgra").unlink()
+        if not raw:
+            require(not (folder / "window.bgra").exists(), "Unexpected raw pixel recording in stream mode")
     require(pairs.displays() == settings["displays"], "Display changed")
     (out / "pairs.json").write_text(json.dumps(data, indent=2))
     report = budgets.decide(baseline, data) if head else budgets.decide(data)
@@ -374,15 +618,17 @@ if __name__ == "__main__":
     parser.add_argument("--controls", type=Path)
     parser.add_argument("--pin")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--raw", action="store_true", help="record full raw window.bgra files for offline pixel replay")
     args = parser.parse_args()
     if args.capture:
-        capture(args.out.resolve(), args.capture, args.continuous)
+        capture(args.out.resolve(), args.capture, args.continuous, raw=args.raw)
     elif args.sample:
         folder = args.out.resolve()
-        collect(replay.ROOT, folder, args.sample, desktop_guard(), args.continuous)
+        collect(replay.ROOT, folder, args.sample, desktop_guard(), args.continuous, raw=args.raw)
         cells, counters, *_ = reduce_window(folder, args.sample, dict(continuous=args.continuous))
         print(counters, {key: budgets.describe(items) for key, items in cells.items()})
-        (folder / "window.bgra").unlink()
+        if not args.raw:
+            require(not (folder / "window.bgra").exists(), "Unexpected raw pixel recording in stream mode")
     else:
         require(bool(args.head) == bool(args.controls) == bool(args.pin), "Provide --head, --controls and --pin together")
-        sys.exit(run(args.out.resolve(), args.head.resolve() if args.head else None, args.controls, args.pin, args.resume, args.continuous))
+        sys.exit(run(args.out.resolve(), args.head.resolve() if args.head else None, args.controls, args.pin, args.resume, args.continuous, raw=args.raw))

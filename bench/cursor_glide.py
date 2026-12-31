@@ -19,7 +19,7 @@ import subprocess
 import time
 
 import visible_response as replay
-from cursor_glide_report import reduce_run, summarize
+from cursor_glide_report import CursorGlideObserver, reduce_run, summarize
 
 
 def plan(source, pairs, *, reduced=False):
@@ -108,13 +108,15 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new private results directory")
     parser.add_argument("--no-build", action="store_true", help="reuse verified #5850 benchmark binaries")
     parser.add_argument("--smoke", action="store_true", help="short calibration only, not a comparison")
-    parser.add_argument("--keep-raw", action="store_true", help="retain private BGRA for offline diagnosis")
+    parser.add_argument("--raw", "--keep-raw", dest="raw", action="store_true",
+                        help="write and retain complete raw window.bgra recordings for offline diagnosis")
     args = parser.parse_args()
     os.umask(0o077)
     out = args.out.resolve()
     out.mkdir(parents=True)
     receipt = replay.verified_build(replay.APP, replay.RECEIPT) if args.no_build else replay.build()
     info = dict(checkout=replay.revision(), rendererBuild=receipt, smoke=args.smoke, macOS=platform.mac_ver()[0],
+                pixelMode="raw" if args.raw else "stream", rawRecording=args.raw,
                 model=subprocess.check_output(["sysctl", "-n", "hw.model"], text=True).strip(),
                 chip=subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip(),
                 build="Release, MINGA_VISIBLE_RESPONSE; source BEAM", input="AppKit NSWindow.sendEvent, synthetic US keys",
@@ -140,17 +142,28 @@ def main():
         config = configuration(profile)
         info["runs"].append(dict(name=name, fixture=fixture, pair=pair, profile=profile, config=config))
         (out / "environment.json").write_text(json.dumps(info, indent=2))
-        replay.capture(folder, source=source, actions=actions, config_text=config)
-        # Pointer motion can redraw the gutter even during the last idle tail.
-        check_activity(idle, started)
-        window = json.loads((folder / "window.json").read_text())
-        reference = reference or window
-        check_window(window, reference, profile, windows.setdefault(fixture, window))
         movie = out / "blind" / f"{blind[profile]}.mp4" if pair == 1 and not source else None
-        result = reduce_run(folder, source, movie)
+        observer_factory = lambda window, ring, s=source, a=actions, m=movie: CursorGlideObserver(
+            window, a, source=s, movie=m, ring=ring)
+        server = replay.capture(folder, source=source, actions=actions, config_text=config,
+                                raw=args.raw, observer_factory=observer_factory, retain_ring=not args.raw)
+        try:
+            # Pointer motion can redraw the gutter even during the last idle tail.
+            check_activity(idle, started)
+            window = json.loads((folder / "window.json").read_text())
+            reference = reference or window
+            check_window(window, reference, profile, windows.setdefault(fixture, window))
+            result = reduce_run(folder, source, movie if args.raw else None, diagnostics=server)
+        except BaseException as exc:
+            if server is not None:
+                server.save_diagnostics(str(exc) or type(exc).__name__)
+            raise
+        finally:
+            if server is not None:
+                server.release_diagnostics()
         print(name, result["counts"], flush=True)
-        if not args.keep_raw and result["counts"] == {"matched": result["expected"]}:
-            (folder / "window.bgra").unlink()
+        if not args.raw and (folder / "window.bgra").exists():
+            raise ValueError(f"Unexpected raw pixel recording in stream mode: {folder / 'window.bgra'}")
     summarize(out, info)
 
 

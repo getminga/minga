@@ -5,21 +5,25 @@ on:
     paths:
       - ".github/workflows/visible-response.yml"
       - "bench/*response*.py"
+      - "bench/cursor_glide*.py"
       - "bench/visible_response.exs"
       - "macos/Sources/Driver/**"
       - "scripts/minga-drive"
       - "scripts/drive/**"
       - "test/scripts/*response*_test.py"
+      - "test/scripts/cursor_glide_test.py"
   push:
     branches: [main]
     paths:
       - ".github/workflows/visible-response.yml"
       - "bench/*response*.py"
+      - "bench/cursor_glide*.py"
       - "bench/visible_response.exs"
       - "macos/Sources/Driver/**"
       - "scripts/minga-drive"
       - "scripts/drive/**"
       - "test/scripts/*response*_test.py"
+      - "test/scripts/cursor_glide_test.py"
 
 permissions:
   contents: read
@@ -43,3 +47,4 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/response-venv"
           "$RUNNER_TEMP/response-venv/bin/python" -m pip install --only-binary=:all: numpy
           "$RUNNER_TEMP/response-venv/bin/python" -m unittest discover -s test/scripts -p '*response*_test.py'
+          "$RUNNER_TEMP/response-venv/bin/python" -m unittest discover -s test/scripts -p 'cursor_glide_test.py'

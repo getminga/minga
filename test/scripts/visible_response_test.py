@@ -4,9 +4,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -390,6 +393,479 @@ class PixelProbeTest(unittest.TestCase):
         self.assertFalse(response.matches(self.probe.read(self.window, "insert", None), target))
         self.line[:, 2:16] = self.line[:, 1:15].copy()
         self.assertTrue(response.matches(self.probe.read(self.window, "insert", None), target))
+
+
+class StreamingObserverTest(unittest.TestCase):
+    """Exercise identical synthetic frame sequences through raw window.bgra and live AF_UNIX streaming."""
+
+    def _base_window(self):
+        image = np.full((680, 960, 3), 48, dtype=np.uint8)
+        line = image[35:55, 80:904].reshape(20, 103, 8, 3)
+        line[:] = [65, 69, 89]
+        line[:, 0] = [0, 115, 250]
+        line[4:17, (1, 2, 4, 6, 8, 10, 12), :4] = 230
+        line[4:17, (5, 9, 13), 4:] = 230
+        line[4:17, 30, 2:6] = 230
+        for row in range(1, 17):
+            y = 35 + row * 20
+            image[y + 6:y + 13, 10 + row:22 + row] = 250
+            image[y + 6:y + 13, 88 + (row % 6):96 + (row % 6)] = 250
+        image[60:69, 98:150] = 235
+        response.Pixels.pill(image)[:] = [140, 170, 238]
+        return image
+
+    def _geometry(self):
+        return dict(origin=[80, 35], cell=[8, 20], width=960, height=680, cols=106, rows=30,
+                    scale=2, foreground=True, totalLines=200, visualRows=200, hostMinusCASeconds=[0, 0])
+
+    def _with_cursor(self, base, row, col=0, *, selection=False, mode="normal"):
+        img = base.copy()
+        img[35:55, 80:904] = 48
+        y = 35 + row * 20
+        img[y:y + 20, 80:904] = [65, 69, 89]
+        if selection:
+            img[35:55, 80:904] = [98, 104, 128]
+            img[55:75, 88:904] = [98, 104, 128]
+        x = 80 + col * 8
+        img[y:y + 20, x:x + 8] = [0, 115, 250]
+        if row == 1:
+            img[60:69, 98:150] = 235
+        pill = response.Pixels.pill(img)
+        if mode == "visual":
+            pill[:] = [140, 170, 238]
+            pill[0:2, :] = [48, 52, 70]
+        elif mode == "normal":
+            pill[:] = response.Pixels.pill(base)
+        return img
+
+    def _scrolled(self, base, rows_down):
+        img = base.copy()
+        shift = rows_down * 20
+        img[55:55 + 15 * 20 - shift, 10:110] = base[55 + shift:55 + 15 * 20, 10:110]
+        return img
+
+    def _to_bgra(self, rgb):
+        bgra = np.empty((rgb.shape[0], rgb.shape[1], 4), dtype=np.uint8)
+        bgra[:, :, :3] = rgb[:, :, ::-1]
+        bgra[:, :, 3] = 255
+        return np.ascontiguousarray(bgra).tobytes()
+
+    def _run_both_paths(self, plan, timeline_entries, *, delay_ms=0.0):
+        """Run the same events + BGRA frames through raw window.bgra and live PixelStreamServer."""
+        geom = self._geometry()
+        events = []
+        raw_chunks = []
+        stream_records = []
+        sample_index = 0
+        # Populate display refreshes every 16 ms across the whole run.
+        for tick in range(120):
+            t = 0.8 + tick * 0.016
+            events.append(dict(t=t, event=dict(refresh=dict(timestamp=t))))
+        for entry in timeline_entries:
+            if entry["kind"] == "input":
+                events.append(dict(t=entry["t"], event=dict(input=dict(action=entry["action"], step=entry["step"]))))
+                events.append(dict(t=entry["t"] + 0.001, event=dict(dispatched=dict(action=entry["action"], step=entry["step"]))))
+                stream_records.append(("input", entry["action"], entry["step"], entry["t"]))
+            else:
+                rgb = entry.get("rgb")
+                idle = entry.get("idle", False)
+                status = entry.get("status", 0 if rgb is not None else (1 if idle else -1))
+                display_time = entry["time"]
+                callback_time = entry.get("callback", display_time + 0.0005 if display_time else entry["t"])
+                if rgb is not None:
+                    w, h, stride = geom["width"], geom["height"], geom["width"] * 4
+                    payload = self._to_bgra(rgb)
+                    raw_chunks.append(payload)
+                else:
+                    w = h = stride = 0
+                    payload = b""
+                events.append(dict(t=callback_time, event=dict(pixels=dict(
+                    status=status, time=display_time, width=w, height=h, stride=stride, idle=idle))))
+                stream_records.append(("sample", status, w, h, stride, 1 if idle else 0, len(payload),
+                                       sample_index, display_time, callback_time, payload))
+                sample_index += 1
+        events.sort(key=lambda item: item["t"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_dir = root / "raw" / "numbered"
+            stream_dir = root / "stream" / "numbered"
+            raw_dir.mkdir(parents=True)
+            stream_dir.mkdir(parents=True)
+            for folder in (raw_dir, stream_dir):
+                (folder / "window.json").write_text(json.dumps(geom))
+                (folder / "plan.json").write_text(json.dumps(plan))
+                (folder / "events.json").write_text(json.dumps(events))
+            raw_bytes = b"".join(raw_chunks)
+            (raw_dir / "window.bgra").write_bytes(raw_bytes)
+            (raw_dir / "capture.json").write_text(json.dumps(dict(
+                mode="raw", rawRecording=True, continuous=False,
+                bufferBudgetBytes=response.DEFAULT_HANDOFF_BUDGET_BYTES,
+                peakBufferedBytes=len(raw_chunks[0]) if raw_chunks else 0,
+                acceptedSamples=sample_index, acceptedImages=len(raw_chunks),
+                bytesStreamed=0, rawBytesWritten=len(raw_bytes),
+                processLogicalWritesDelta=len(raw_bytes), processDiskIoBytesWrittenDelta=len(raw_bytes),
+                overflowSample=None,
+            )))
+            server = response.PixelStreamServer(
+                stream_dir,
+                lambda window, ring: response.VisibleResponseObserver(window, plan, wrapped=False, ring=ring),
+                diagnostic_budget_bytes=len(raw_chunks[0]) * 4 if raw_chunks else response.DEFAULT_DIAGNOSTIC_BUDGET_BYTES,
+                delay_ms=delay_ms,
+            )
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.socket_path))
+            sent_bytes = 0
+            try:
+                for rec in stream_records:
+                    if rec[0] == "input":
+                        _, action_i, step_i, sent_t = rec
+                        hdr = response.STREAM_HEADER.pack(1, action_i, step_i, 0, 0, 0, 0, 0, sent_t, 0.0)
+                        client.sendall(hdr)
+                        sent_bytes += len(hdr)
+                    else:
+                        _, status, w, h, stride, flags, plen, sidx, dtime, ctime, payload = rec
+                        hdr = response.STREAM_HEADER.pack(0, status, w, h, stride, flags, plen, sidx, dtime, ctime)
+                        client.sendall(hdr)
+                        if payload:
+                            client.sendall(payload)
+                        sent_bytes += len(hdr) + len(payload)
+            finally:
+                client.close()
+            (stream_dir / "capture.json").write_text(json.dumps(dict(
+                mode="stream", rawRecording=False, continuous=False,
+                bufferBudgetBytes=response.DEFAULT_HANDOFF_BUDGET_BYTES,
+                peakBufferedBytes=len(raw_chunks[0]) if raw_chunks else 0,
+                acceptedSamples=sample_index, acceptedImages=len(raw_chunks),
+                bytesStreamed=sent_bytes, rawBytesWritten=0,
+                processLogicalWritesDelta=0, processDiskIoBytesWrittenDelta=0,
+                overflowSample=None,
+            )))
+            server.finish()
+            raw_summary = response.reduce_run(raw_dir)
+            stream_summary = response.reduce_run(stream_dir)
+            raw_samples = [json.loads(line) for line in (raw_dir / "samples.jsonl").read_text().splitlines()]
+            stream_samples = [json.loads(line) for line in (stream_dir / "samples.jsonl").read_text().splitlines()]
+            raw_actions = [json.loads(line) for line in (raw_dir / "actions.jsonl").read_text().splitlines()]
+            stream_actions = [json.loads(line) for line in (stream_dir / "actions.jsonl").read_text().splitlines()]
+            diag_dir = stream_dir / "diagnostics"
+            diag_manifest = json.loads((diag_dir / "manifest.json").read_text()) if (diag_dir / "manifest.json").exists() else None
+            diag_mode = stat.S_IMODE(diag_dir.stat().st_mode) if diag_dir.exists() else None
+            diag_bgra_mode = stat.S_IMODE((diag_dir / "frames.bgra").stat().st_mode) if (diag_dir / "frames.bgra").exists() else None
+            return dict(
+                raw_summary=raw_summary, stream_summary=stream_summary,
+                raw_samples=raw_samples, stream_samples=stream_samples,
+                raw_actions=raw_actions, stream_actions=stream_actions,
+                stream_has_raw=(stream_dir / "window.bgra").exists(),
+                raw_has_raw=(raw_dir / "window.bgra").exists(),
+                diag_manifest=diag_manifest, diag_mode=diag_mode, diag_bgra_mode=diag_bgra_mode,
+            )
+
+    def test_stream_and_raw_agree_on_idle_missing_reversal_and_drain(self):
+        base = self._base_window()
+        row1 = self._with_cursor(base, 1)
+        vis = self._with_cursor(base, 1, selection=True, mode="visual")
+        esc_ok = self._with_cursor(base, 1, selection=False, mode="normal")
+        scroll1 = self._scrolled(base, 1)
+        plan = [
+            dict(action="key", case="isolated", keys="j", run=0, row=1, col=0),
+            dict(action="key", case="escape", keys="<Esc>", run=0),
+            dict(action="scroll", case="scroll", run=0, lines=1, intervalMs=16),
+        ]
+        entries = [
+            dict(kind="sample", time=0.98, rgb=base),
+            dict(kind="input", action=0, step=0, t=1.00),
+            dict(kind="sample", time=1.016, rgb=row1),
+            dict(kind="sample", time=1.032, idle=True),
+            dict(kind="sample", time=1.048, idle=True),
+            # Setup visual state before escape, then trigger a visible reversal on escape.
+            dict(kind="sample", time=1.080, rgb=vis),
+            dict(kind="input", action=1, step=0, t=1.10),
+            dict(kind="sample", time=1.116, rgb=esc_ok),
+            dict(kind="sample", time=1.132, rgb=vis),      # Visible reversal back to old selection!
+            dict(kind="sample", time=1.148, rgb=esc_ok),
+            dict(kind="sample", time=1.164, idle=True),
+            dict(kind="sample", time=1.180, idle=True),
+            # Scroll with a missing untimestamped sample before settling at row 1.
+            dict(kind="sample", time=1.200, rgb=base),
+            dict(kind="input", action=2, step=0, t=1.22),
+            dict(kind="input", action=2, step=1, t=1.236),
+            dict(kind="sample", time=1.252, rgb=scroll1),
+            dict(kind="sample", time=0.0, t=1.260, status=-1),  # Missing sample breaks continuity.
+            dict(kind="sample", time=1.268, rgb=scroll1),
+            dict(kind="sample", time=1.284, idle=True),
+            dict(kind="sample", time=1.300, idle=True),
+        ]
+        out = self._run_both_paths(plan, entries, delay_ms=1.0)
+        self.assertEqual(out["stream_samples"], out["raw_samples"])
+        self.assertEqual(out["stream_actions"], out["raw_actions"])
+        self.assertEqual(out["stream_summary"]["cold"], out["raw_summary"]["cold"])
+        self.assertEqual([a["status"] for a in out["stream_actions"]], ["matched", "regressed", "matched"])
+        self.assertEqual(out["stream_samples"][2]["visible"]["missing_samples"], [12])
+        self.assertFalse(out["stream_has_raw"])
+        self.assertTrue(out["raw_has_raw"])
+        self.assertEqual(out["stream_summary"]["evidence"]["mode"], "stream")
+        self.assertFalse(out["stream_summary"]["evidence"]["raw_recording"])
+        self.assertEqual(out["raw_summary"]["evidence"]["mode"], "raw")
+        self.assertTrue(out["raw_summary"]["evidence"]["raw_recording"])
+        # Reversal latched a bounded, private diagnostic window with timestamps and sample indices.
+        self.assertIsNotNone(out["diag_manifest"])
+        self.assertEqual(out["diag_mode"], 0o700)
+        self.assertEqual(out["diag_bgra_mode"], 0o600)
+        self.assertLessEqual(out["diag_manifest"]["retained_bytes"], out["diag_manifest"]["budget_bytes"])
+        self.assertIn("escape", out["diag_manifest"]["reason"])
+        self.assertTrue(all("id" in s and "time" in s for s in out["diag_manifest"]["samples"]))
+
+    def test_passing_stream_writes_zero_raw_or_diagnostic_frames(self):
+        base = self._base_window()
+        row1 = self._with_cursor(base, 1)
+        plan = [dict(action="key", case="isolated", keys="j", run=0, row=1, col=0)]
+        entries = [
+            dict(kind="sample", time=0.98, rgb=base),
+            dict(kind="input", action=0, step=0, t=1.00),
+            dict(kind="sample", time=1.016, rgb=row1),
+            dict(kind="sample", time=1.032, idle=True),
+            dict(kind="sample", time=1.048, idle=True),
+        ]
+        out = self._run_both_paths(plan, entries)
+        self.assertEqual(out["stream_samples"], out["raw_samples"])
+        self.assertEqual(out["stream_actions"][0]["status"], "matched")
+        self.assertFalse(out["stream_has_raw"])
+        self.assertIsNone(out["diag_manifest"])
+        self.assertEqual(out["stream_summary"]["evidence"]["raw_bytes_written"], 0)
+        self.assertIsNone(out["stream_summary"]["evidence"]["diagnostic_frames"])
+
+    def test_diagnostic_ring_enforces_fixed_memory_budget_and_latches_early_failure(self):
+        ring = response.DiagnosticRing(budget_bytes=300)
+        for i in range(25):
+            ring.push(dict(id=i, image=i, time=1.0 + i * 0.016, callback=1.0 + i * 0.016,
+                           status=0, width=10, height=2, stride=40, idle=False, missing=False),
+                      bytes([i]) * 100)
+            self.assertLessEqual(ring.buffered_bytes, 300)
+            self.assertLessEqual(ring.peak_bytes, 300)
+            if i == 7:
+                ring.latch("action 2 (escape): regressed")
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = ring.save(Path(tmp) / "diagnostics")
+            self.assertEqual(meta["sample_indices"], [5, 6, 7])
+            self.assertEqual(meta["retained_bytes"], 300)
+            self.assertEqual(meta["reason"], "action 2 (escape): regressed")
+
+    def test_forced_overflow_or_truncated_stream_invalidates_run_and_retains_diagnostics(self):
+        base = self._base_window()
+        bgra = self._to_bgra(base)
+        geom = self._geometry()
+        plan = [dict(action="key", case="isolated", keys="j", run=0, row=1, col=0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "numbered"
+            out.mkdir()
+            (out / "window.json").write_text(json.dumps(geom))
+            (out / "plan.json").write_text(json.dumps(plan))
+            server = response.PixelStreamServer(
+                out,
+                lambda window, ring: response.VisibleResponseObserver(window, plan, wrapped=False, ring=ring),
+                diagnostic_budget_bytes=len(bgra) * 2,
+            )
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.socket_path))
+            # Send 1 complete frame, then simulate producer overflow truncating sample 1 mid-payload.
+            client.sendall(response.STREAM_HEADER.pack(0, 0, 960, 680, 960 * 4, 0, len(bgra), 0, 0.98, 0.981))
+            client.sendall(bgra)
+            client.sendall(response.STREAM_HEADER.pack(0, 0, 960, 680, 960 * 4, 0, len(bgra), 1, 1.016, 1.017))
+            client.sendall(bgra[:128])
+            client.close()
+            (out / "capture.json").write_text(json.dumps(dict(
+                mode="stream", rawRecording=False, continuous=False,
+                bufferBudgetBytes=len(bgra), peakBufferedBytes=len(bgra),
+                acceptedSamples=1, acceptedImages=1, bytesStreamed=len(bgra),
+                rawBytesWritten=0, overflowSample=1,
+            )))
+            diag = server.finish(failure_reason="Pixel buffer overflow at sample 1")
+            self.assertIsNotNone(server.error)
+            self.assertIsNotNone(diag)
+            self.assertEqual(diag["sample_indices"], [0])
+            self.assertFalse((out / "window.bgra").exists())
+            self.assertFalse((out / "observations.jsonl").exists())
+            with self.assertRaisesRegex(ValueError, "Missing pixel observations"):
+                (out / "events.json").write_text(json.dumps([]))
+                response.reduce_run(out)
+
+    def _with_drawer(self, base, opened):
+        img = base.copy()
+        if opened:
+            response.Pixels.tray(img)[:12, :12] = [198, 208, 245]
+        return img
+
+    def _with_insert_mode(self, base):
+        img = base.copy()
+        img[35:55, 80:88] = [65, 69, 89]
+        img[35 + 2:35 + 18, 80 - 1:80 + 2] = [0, 115, 250]
+        response.Pixels.pill(img)[:] = [166, 209, 137]
+        return img
+
+    def _with_inserted_x(self, base):
+        img = self._with_insert_mode(base)
+        line = img[35:55, 80:904].reshape(20, 103, 8, 3)
+        line[:, 0] = base[35:55, 80 + 30 * 8:80 + 31 * 8]
+        line[:, 2:16] = base[35:55, 80 + 8:80 + 15 * 8].reshape(20, 14, 8, 3)
+        return img
+
+    def _with_drag(self, base, row, left, right):
+        img = base.copy()
+        img[35:55, 80:904] = 48
+        y = 35 + row * 20
+        img[y:y + 20, 80:904] = [65, 69, 89]
+        img[y:y + 20, 80 + left * 8:80 + right * 8] = [98, 104, 128]
+        img[y:y + 20, 80 + right * 8:80 + (right + 1) * 8] = [0, 115, 250]
+        pill = response.Pixels.pill(img)
+        pill[:] = [140, 170, 238]
+        pill[0:2, :] = [48, 52, 70]
+        return img
+
+    def test_stream_and_raw_agree_across_all_cases_superseded_unsettled_and_untimestamped_gaps(self):
+        base = self._base_window()
+        row1 = self._with_cursor(base, 1)
+        row2 = self._with_cursor(base, 2)
+        ins_mode = self._with_insert_mode(base)
+        inserted = self._with_inserted_x(base)
+        drag2 = self._with_drag(base, 2, 4, 8)
+        tray_open = self._with_drawer(base, True)
+        scroll1 = self._scrolled(base, 1)
+        plan = [
+            dict(action="key", case="held", keys="j", run=0, repeat=1, col=0),
+            dict(action="key", case="reset", keys="gg0", run=0),
+            dict(action="key", case="insert_mode", keys="i", run=0),
+            dict(action="key", case="insert", keys="x", run=0),
+            dict(action="key", case="normal_mode", keys="<Esc>", run=0),
+            {"action": "drag", "case": "drag", "run": 0, "from": {"row": 2, "col": 4},
+             "to": {"row": 2, "col": 8}, "steps": 2, "intervalMs": 10},
+            dict(action="key", case="reset", keys="<Esc>gg0", run=0),
+            dict(action="key", case="open", keys="<Space>", run=0, delay=300),
+            dict(action="key", case="dismiss", keys="<Esc>", run=0),
+            dict(action="scroll", case="scroll", run=0, lines=1, intervalMs=16),
+            dict(action="key", case="isolated", keys="j", run=0, row=1, col=0),
+            dict(action="key", case="isolated", keys="k", run=0, row=0, col=0),
+        ]
+        entries = [
+            # Untimestamped gap with callback >= t0 arriving BEFORE a pre-t0 complete sample (Blocker #3).
+            dict(kind="sample", time=0.95, rgb=base),
+            dict(kind="input", action=0, step=0, t=1.00),
+            dict(kind="sample", time=0.0, t=1.001, callback=1.001, status=-1),
+            dict(kind="sample", time=0.99, callback=1.002, rgb=base),
+            # Held j (repeat=1): skip row1 straight to row2 -> step 0 superseded, step 1 matched.
+            dict(kind="input", action=0, step=1, t=1.01),
+            dict(kind="sample", time=1.016, rgb=row2),
+            dict(kind="sample", time=1.032, idle=True),
+            dict(kind="sample", time=1.048, idle=True),
+            # Reset to base before insert_mode -> insert -> normal_mode.
+            dict(kind="input", action=1, step=0, t=1.07),
+            dict(kind="sample", time=1.080, rgb=base),
+            dict(kind="input", action=2, step=0, t=1.10),
+            dict(kind="sample", time=1.116, rgb=ins_mode),
+            dict(kind="sample", time=1.132, idle=True),
+            dict(kind="sample", time=1.148, idle=True),
+            dict(kind="input", action=3, step=0, t=1.20),
+            dict(kind="sample", time=1.216, rgb=inserted),
+            dict(kind="sample", time=1.232, idle=True),
+            dict(kind="sample", time=1.248, idle=True),
+            dict(kind="input", action=4, step=0, t=1.30),
+            dict(kind="sample", time=1.316, rgb=base),
+            dict(kind="sample", time=1.332, idle=True),
+            dict(kind="sample", time=1.348, idle=True),
+            # Drag (steps=2): skip col 6 straight to col 8 -> step 1 superseded, step 2 matched.
+            dict(kind="input", action=5, step=0, t=1.40),
+            dict(kind="input", action=5, step=1, t=1.41),
+            dict(kind="input", action=5, step=2, t=1.42),
+            dict(kind="sample", time=1.432, rgb=drag2),
+            dict(kind="sample", time=1.448, idle=True),
+            dict(kind="sample", time=1.464, idle=True),
+            # Reset then Open -> Dismiss drawer.
+            dict(kind="input", action=6, step=0, t=1.48),
+            dict(kind="sample", time=1.490, rgb=base),
+            dict(kind="input", action=7, step=0, t=1.50),
+            dict(kind="sample", time=1.820, rgb=tray_open),
+            dict(kind="sample", time=1.836, idle=True),
+            dict(kind="sample", time=1.852, idle=True),
+            dict(kind="input", action=8, step=0, t=1.90),
+            dict(kind="sample", time=1.916, rgb=base),
+            dict(kind="sample", time=1.932, idle=True),
+            dict(kind="sample", time=1.948, idle=True),
+            # Scroll with unsettled tail (only 2 matching frames) AND delayed frame after action+2 input.
+            dict(kind="input", action=9, step=0, t=2.00),
+            dict(kind="input", action=9, step=1, t=2.016),
+            dict(kind="input", action=10, step=0, t=2.10),
+            dict(kind="input", action=11, step=0, t=2.20),
+            dict(kind="sample", time=2.032, rgb=scroll1),
+            dict(kind="sample", time=2.048, rgb=scroll1),
+            dict(kind="sample", time=2.116, rgb=row1),
+            dict(kind="sample", time=2.132, idle=True),
+            dict(kind="sample", time=2.148, idle=True),
+            dict(kind="sample", time=2.216, rgb=base),
+            dict(kind="sample", time=2.232, idle=True),
+            dict(kind="sample", time=2.248, idle=True),
+        ]
+        out = self._run_both_paths(plan, entries)
+        self.assertEqual(out["stream_samples"], out["raw_samples"])
+        self.assertEqual(out["stream_actions"], out["raw_actions"])
+        self.assertEqual(out["stream_summary"]["cold"], out["raw_summary"]["cold"])
+        statuses = {a["case"]: a["status"] for a in out["stream_actions"]}
+        self.assertEqual(statuses["held"], "matched")
+        self.assertEqual(statuses["insert_mode"], "matched")
+        self.assertEqual(statuses["insert"], "matched")
+        self.assertEqual(statuses["normal_mode"], "matched")
+        self.assertEqual(statuses["drag"], "matched")
+        self.assertEqual(statuses["open"], "matched")
+        self.assertEqual(statuses["dismiss"], "matched")
+        self.assertEqual(statuses["scroll"], "unsettled")
+        self.assertEqual(out["stream_samples"][0]["status"], "superseded")
+        self.assertEqual(out["stream_samples"][5]["status"], "superseded")
+
+    def test_verify_observations_rejects_missing_or_reordered_stream_samples(self):
+        events = [
+            dict(kind="pixels", t=1.0, time=0.99, status=0, width=960, idle=False),
+            dict(kind="pixels", t=1.02, time=1.01, status=0, width=960, idle=False),
+        ]
+        captures = response.capture_timeline(events)
+        with self.assertRaisesRegex(ValueError, "count mismatch"):
+            response.verify_observations([captures[0]], captures)
+        with self.assertRaisesRegex(ValueError, "timeline mismatch"):
+            response.verify_observations([captures[1], captures[0]], captures)
+
+    def test_finalization_error_persists_buffered_diagnostic_frames_before_raising(self):
+        base = self._base_window()
+        bgra = self._to_bgra(base)
+        geom = self._geometry()
+        plan = [dict(action="key", case="isolated", keys="j", run=0, row=1, col=0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "numbered"
+            out.mkdir()
+            (out / "window.json").write_text(json.dumps(geom))
+            (out / "plan.json").write_text(json.dumps(plan))
+            (out / "capture.json").write_text(json.dumps(dict(
+                mode="stream", rawRecording=False, continuous=False,
+                bufferBudgetBytes=response.DEFAULT_HANDOFF_BUDGET_BYTES,
+                peakBufferedBytes=len(bgra), acceptedSamples=1, acceptedImages=1,
+                bytesStreamed=len(bgra), rawBytesWritten=0,
+            )))
+            server = response.PixelStreamServer(
+                out,
+                lambda window, ring: response.VisibleResponseObserver(window, plan, wrapped=False, ring=ring),
+                diagnostic_budget_bytes=len(bgra) * 2,
+            )
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.socket_path))
+            # Send one complete frame without any input marker so observer.finish() fails at finalization.
+            client.sendall(response.STREAM_HEADER.pack(0, 0, 960, 680, 960 * 4, 0, len(bgra), 0, 0.98, 0.981))
+            client.sendall(bgra)
+            client.close()
+            with self.assertRaisesRegex(ValueError, "No usable window sample"):
+                server.finish()
+            manifest = json.loads((out / "diagnostics" / "manifest.json").read_text())
+            self.assertEqual([s["id"] for s in manifest["samples"]], [0])
+            self.assertEqual(manifest["retained_bytes"], len(bgra))
+            self.assertIn("Finalization error", manifest["reason"])
+            cap = json.loads((out / "capture.json").read_text())
+            self.assertTrue(cap["diagnosticFrames"]["retained"])
+            self.assertEqual(cap["diagnosticFrames"]["sample_indices"], [0])
 
 
 class BuildReceiptTest(unittest.TestCase):
