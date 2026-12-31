@@ -10,6 +10,7 @@ defmodule MingaAgent.Tools.SearchRoot do
   @plain_bytes 51_200
   @capture_bytes 16 * 1_024 * 1_024
 
+  @type target_kind :: :directory | :file_or_directory
   @type search_result :: {:ok, String.t()} | {:error, String.t()}
   @type collect_result ::
           {:ok, [String.t()], Output.capture_status()} | {:error, String.t()}
@@ -22,13 +23,14 @@ defmodule MingaAgent.Tools.SearchRoot do
            {:ok, {query(), [String.t()], Output.capture_status()}} | {:error, String.t()}
 
   @doc "Validates a search root, applies ignore policy, and invokes the tool-specific search."
-  @spec run(String.t(), String.t(), map(), keyword(), search_fun()) ::
+  @spec run(String.t(), String.t(), map(), keyword(), search_fun(), target_kind()) ::
           search_result()
-  def run(pattern, path, opts, exec_opts, search_fun)
-      when is_binary(pattern) and is_binary(path) and is_function(search_fun, 4) do
+  def run(pattern, path, opts, exec_opts, search_fun, target_kind \\ :directory)
+      when is_binary(pattern) and is_binary(path) and is_function(search_fun, 4) and
+             target_kind in [:directory, :file_or_directory] do
     exec_opts = Keyword.put_new(exec_opts, :max_output_bytes, @plain_bytes)
 
-    case root_disposition(path, exec_opts) do
+    case root_disposition(path, exec_opts, target_kind) do
       :search -> search_fun.(pattern, path, opts, exec_opts)
       :ignored -> {:ok, "No matches found."}
       {:error, _reason} = error -> error
@@ -36,19 +38,27 @@ defmodule MingaAgent.Tools.SearchRoot do
   end
 
   @doc "Runs collection and retention under one root decision, including explicit empty retention."
-  @spec capture(String.t(), String.t(), String.t(), map(), keyword(), collect_fun()) ::
-          capture_result()
-  def capture(tool, pattern, path, opts, exec_opts, collect_fun)
-      when is_binary(pattern) and is_binary(path) and is_function(collect_fun, 4) do
+  @spec capture(
+          String.t(),
+          String.t(),
+          String.t(),
+          map(),
+          keyword(),
+          collect_fun(),
+          target_kind()
+        ) :: capture_result()
+  def capture(tool, pattern, path, opts, exec_opts, collect_fun, target_kind \\ :directory)
+      when is_binary(pattern) and is_binary(path) and is_function(collect_fun, 4) and
+             target_kind in [:directory, :file_or_directory] do
     {tool, pattern, path, opts}
-    |> collect_for_capture(exec_opts, collect_fun)
+    |> collect_for_capture(exec_opts, collect_fun, target_kind)
     |> retain_query_items(exec_opts)
   end
 
   @doc """
   Returns the sandbox policy a search command runs under.
 
-  A caller-supplied `:sandbox` wins. Otherwise the policy is the filter root (the project root, so `.gitignore` files above a searched subdirectory stay visible) mounted read-only: a search reads what any sandboxed command reads, minus the user's `deny_read` paths, and cannot write or reach the network.
+  A caller-supplied `:sandbox` wins. Otherwise the policy is the sandbox root (falling back to the filter root or search path, and using the parent directory for a file target) mounted read-only: a search reads what any sandboxed command reads, minus the user's `deny_read` paths, and cannot write or reach the network.
   """
   @spec sandbox_policy(String.t(), keyword()) ::
           {:ok, SandboxPolicy.t()} | {:error, String.t()}
@@ -58,7 +68,11 @@ defmodule MingaAgent.Tools.SearchRoot do
         {:ok, policy}
 
       :error ->
-        root = Keyword.get(exec_opts, :filter_root, path)
+        root =
+          exec_opts
+          |> Keyword.get(:sandbox_root, Keyword.get(exec_opts, :filter_root, path))
+          |> workspace_dir()
+
         resolver_opts = SandboxResolver.command_options(exec_opts)
 
         policy_opts =
@@ -74,21 +88,47 @@ defmodule MingaAgent.Tools.SearchRoot do
     end
   end
 
-  @spec root_disposition(String.t(), keyword()) ::
+  @spec workspace_dir(String.t()) :: String.t()
+  defp workspace_dir(path) do
+    if File.regular?(path), do: Path.dirname(path), else: path
+  end
+
+  @spec root_disposition(String.t(), keyword(), target_kind()) ::
           :search | :ignored | {:error, String.t()}
-  defp root_disposition(path, exec_opts) do
+  defp root_disposition(path, exec_opts, target_kind) do
     filter_root = Keyword.get(exec_opts, :filter_root, path)
 
-    if File.dir?(path) do
-      if PathIgnore.ignored_path?(filter_root), do: :ignored, else: :search
-    else
-      {:error, "Directory does not exist: #{path}"}
+    cond do
+      File.dir?(path) ->
+        ignored_or_search(filter_root)
+
+      target_kind == :file_or_directory and File.regular?(path) ->
+        ignored_or_search(filter_root)
+
+      target_kind == :file_or_directory and File.exists?(path) ->
+        {:error, "Path is not a file or directory: #{path}"}
+
+      target_kind == :file_or_directory ->
+        {:error, "Path does not exist: #{path}"}
+
+      true ->
+        {:error, "Directory does not exist: #{path}"}
     end
   end
 
-  @spec collect_for_capture(query(), keyword(), collect_fun()) :: captured_query()
-  defp collect_for_capture({_tool, pattern, path, opts} = query, exec_opts, collect_fun) do
-    case root_disposition(path, exec_opts) do
+  @spec ignored_or_search(String.t()) :: :search | :ignored
+  defp ignored_or_search(filter_root) do
+    if PathIgnore.ignored_path?(filter_root), do: :ignored, else: :search
+  end
+
+  @spec collect_for_capture(query(), keyword(), collect_fun(), target_kind()) :: captured_query()
+  defp collect_for_capture(
+         {_tool, pattern, path, opts} = query,
+         exec_opts,
+         collect_fun,
+         target_kind
+       ) do
+    case root_disposition(path, exec_opts, target_kind) do
       :search ->
         exec_opts = Keyword.put_new(exec_opts, :max_output_bytes, @capture_bytes)
 

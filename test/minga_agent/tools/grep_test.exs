@@ -274,8 +274,167 @@ defmodule MingaAgent.Tools.GrepTest do
 
     test "returns error for invalid path", %{dir: dir} do
       bad_path = Path.join(dir, "nonexistent_dir")
-      result = Grep.execute("test", bad_path)
-      assert {:error, _} = result
+      assert {:error, "Path does not exist: " <> ^bad_path} = Grep.execute("test", bad_path)
+    end
+
+    test "searches an explicit file path without searching adjacent matching files", %{dir: dir} do
+      target = Path.join(dir, "target.ex")
+      adjacent = Path.join(dir, "adjacent.ex")
+      File.write!(target, "first line\ndef completions, do: :ok\nlast line\n")
+      File.write!(adjacent, "def completions, do: :adjacent\n")
+
+      assert {:ok, output} = Grep.execute("def completions", target)
+      assert output == "target.ex:2:def completions, do: :ok"
+      refute output =~ "adjacent"
+    end
+
+    test "supports grep fallback on an explicit file path with filename and line numbers", %{
+      dir: dir
+    } do
+      target = Path.join(dir, "target.ex")
+      File.write!(target, "def completions, do: :ok\n")
+
+      bin_dir =
+        Path.join(System.tmp_dir!(), "minga-grep-fallback-#{:erlang.unique_integer([:positive])}")
+
+      File.mkdir_p!(bin_dir)
+      on_exit(fn -> File.rm_rf!(bin_dir) end)
+
+      grep_path = Path.join(bin_dir, "grep")
+
+      File.write!(grep_path, """
+      #!/bin/sh
+      case "$*" in
+        *"-H"*" -- def completions target.ex") printf 'target.ex:1:def completions, do: :ok\n' ;;
+        *) echo "bad args: $*" >&2; exit 2 ;;
+      esac
+      """)
+
+      File.chmod!(grep_path, 0o755)
+
+      if git = System.find_executable("git") do
+        File.ln_s!(git, Path.join(bin_dir, "git"))
+      end
+
+      elixir = System.find_executable("elixir") || raise "elixir executable not found"
+
+      code_path_args =
+        :code.get_path()
+        |> Enum.flat_map(fn path -> ["-pa", List.to_string(path)] end)
+
+      alias_target = Path.join(dir, "TARGET.EX")
+
+      script = """
+      System.put_env("PATH", #{inspect(bin_dir)})
+      {:ok, "target.ex:1:def completions, do: :ok"} =
+        MingaAgent.Tools.Grep.execute("def completions", #{inspect(target)})
+
+      if File.exists?(#{inspect(alias_target)}) do
+        {:ok, "target.ex:1:def completions, do: :ok"} =
+          MingaAgent.Tools.Grep.execute("def completions", #{inspect(alias_target)}, %{"glob" => "*.ex"})
+      end
+      """
+
+      {output, status} =
+        System.cmd(elixir, ["--erl", "+S 1:1" | code_path_args] ++ ["-e", script],
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, output
+    end
+
+    test "supports context_lines and case_sensitive on an explicit file path", %{dir: dir} do
+      target = Path.join(dir, "target.ex")
+      File.write!(target, "before\nTargetLine\nafter\n")
+
+      assert {:ok, "No matches found."} =
+               Grep.execute("targetline", target, %{"case_sensitive" => true})
+
+      assert {:ok, output} =
+               Grep.execute("targetline", target, %{
+                 "case_sensitive" => false,
+                 "context_lines" => 1
+               })
+
+      assert output =~ "target.ex-1-before"
+      assert output =~ "target.ex:2:TargetLine"
+      assert output =~ "target.ex-3-after"
+    end
+
+    test "returns no matches for a valid file with no hits", %{dir: dir} do
+      target = Path.join(dir, "hello.ex")
+      assert {:ok, "No matches found."} = Grep.execute("nonexistent_pattern_xyz", target)
+    end
+
+    test "omits directly requested ignored files", %{dir: dir} do
+      {_out, 0} = System.cmd("git", ["init"], cd: dir, stderr_to_stdout: true)
+      File.write!(Path.join(dir, ".gitignore"), "ignored.log\ncafé.txt\n")
+      File.write!(Path.join(dir, ".ignore"), "dotignored.txt\n")
+      File.write!(Path.join(dir, ".rgignore"), "rgignored.txt\n")
+
+      ignored_log = Path.join(dir, "ignored.log")
+      non_ascii_ignored = Path.join(dir, "café.txt")
+      dotignored = Path.join(dir, "dotignored.txt")
+      rgignored = Path.join(dir, "rgignored.txt")
+      env_file = Path.join(dir, ".env.local")
+      nested_dir = Path.join([dir, "node_modules", "pkg"])
+      File.mkdir_p!(nested_dir)
+      nested_file = Path.join(nested_dir, "leaked.txt")
+
+      ignored_files =
+        [ignored_log, non_ascii_ignored, env_file, nested_file] ++
+          if(System.find_executable("rg"), do: [dotignored, rgignored], else: [])
+
+      for file <- ignored_files do
+        File.write!(file, "secret_token\n")
+        assert {:ok, "No matches found."} = Grep.execute("secret_token", file)
+      end
+
+      if System.find_executable("rg") do
+        assert {:ok, "No matches found."} = Grep.execute("secret_token", dir)
+      end
+    end
+
+    test "applies glob eligibility to an explicit file target", %{dir: dir} do
+      txt_file = Path.join(dir, "note.txt")
+      ex_file = Path.join(dir, "code.ex")
+      File.write!(txt_file, "matching_token\n")
+      File.write!(ex_file, "matching_token\n")
+
+      assert {:ok, "No matches found."} =
+               Grep.execute("matching_token", txt_file, %{"glob" => "*.ex"})
+
+      assert {:ok, "code.ex:1:matching_token"} =
+               Grep.execute("matching_token", ex_file, %{"glob" => "*.ex"})
+    end
+
+    test "resolves relative sandbox deny_read entries against sandbox_root for a file target", %{
+      dir: dir
+    } do
+      {:ok, options} = start_supervised({Minga.Config.Options, name: nil})
+      {:ok, _} = Minga.Config.Options.set(options, :agent_sandbox_deny_read, ["sub/secret.txt"])
+
+      sub = Path.join(dir, "sub")
+      File.mkdir_p!(sub)
+      secret = Path.join(sub, "secret.txt")
+      File.write!(secret, "top secret\n")
+
+      assert {:ok, policy} =
+               MingaAgent.Tools.SearchRoot.sandbox_policy(secret,
+                 filter_root: secret,
+                 sandbox_root: dir,
+                 sandbox_resolver_opts: [options_server: options]
+               )
+
+      assert MingaAgent.Tools.SandboxPolicy.canonical_path(secret) in policy.deny_read
+
+      assert {:ok, fallback_policy} =
+               MingaAgent.Tools.SearchRoot.sandbox_policy(secret,
+                 filter_root: secret,
+                 sandbox_resolver_opts: [options_server: options]
+               )
+
+      assert fallback_policy.workspace == MingaAgent.Tools.SandboxPolicy.canonical_path(sub)
     end
   end
 end

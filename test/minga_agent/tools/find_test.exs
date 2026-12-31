@@ -248,5 +248,10 @@ defmodule MingaAgent.Tools.FindTest do
       result = Find.execute("*.ex", bad_path)
       assert {:error, _} = result
     end
+
+    test "remains directory-scoped when given a file path", %{dir: dir} do
+      file = Path.join(dir, "hello.ex")
+      assert {:error, "Directory does not exist: " <> ^file} = Find.execute("*.ex", file)
+    end
   end
 end
