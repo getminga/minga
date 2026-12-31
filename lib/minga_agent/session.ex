@@ -6528,6 +6528,12 @@ defmodule MingaAgent.Session do
 
   defp handle_ending_external_event(state, event), do: handle_provider_tool_result(state, event)
 
+  @spec handle_ended_external_event(state(), Event.t()) :: state()
+  defp handle_ended_external_event(state, %Event.QuestionRequest{} = event),
+    do: handle_provider_event(event, state)
+
+  defp handle_ended_external_event(state, event), do: handle_provider_tool_result(state, event)
+
   @spec handle_provider_tool_result(state(), Event.t()) :: state()
   defp handle_provider_tool_result(state, %Event.ToolEnd{} = event),
     do: handle_provider_event(event, state)
@@ -8582,7 +8588,7 @@ defmodule MingaAgent.Session do
         {:noreply, handle_ending_external_event(state, event)}
 
       external_results_pending?(state.provider, state.turn_execution) ->
-        {:noreply, handle_provider_tool_result(state, event)}
+        {:noreply, handle_ended_external_event(state, event)}
 
       true ->
         {:noreply, handle_live_provider_event(state, request_id, event)}

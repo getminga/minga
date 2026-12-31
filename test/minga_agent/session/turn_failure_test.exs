@@ -52,11 +52,20 @@ defmodule MingaAgent.Session.TurnFailureTest do
     assert_fenced(session)
 
     assert :ok = Session.new_session(session)
+    refute Session.session_id(session) == id
     new_provider = Session.get_provider(session)
-    assert :ok = Call.call(new_provider, {:observe, self(), %{}})
-    assert :ok = Session.send_prompt(session, "Explicit fresh prompt")
+    assert :ok = Call.call(new_provider, {:observe, self(), %{send_prompt: :lose_ack}})
+
+    assert {:error, :provider_dispatch_unconfirmed} =
+             Session.send_prompt(session, "Explicit fresh prompt")
+
     assert_receive {:provider_call, :send_prompt, %{request_id: fresh}}
     refute fresh == request.request_id
+    send(session, {:agent_provider_event, request.request_id, %Event.AgentEnd{}})
+    assert_fenced(session)
+    send(session, {:agent_provider_event, fresh, %Event.AgentEnd{}})
+    assert :ok = Session.send_prompt(session, "Only this request can clear its fence")
+    assert_receive {:provider_call, :send_prompt, _request}
   end
 
   test "a provider callback that never replies cannot hold the conversation process", context do
@@ -163,6 +172,27 @@ defmodule MingaAgent.Session.TurnFailureTest do
     refute continued == request.request_id
     assert {:user, "Original prompt"} in Session.messages(session)
     assert_fenced(session)
+  end
+
+  test "only the newer Continue terminal releases its fence without draining queued prompts",
+       context do
+    {session, _provider} = start_session(context, %{continue: :lose_ack})
+    assert :ok = Session.send_prompt(session, "Original prompt")
+    assert_receive {:provider_call, :send_prompt, original}
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Keep this queued")
+    target = {Session.session_id(session), original.request_id}
+    assert :ok = Session.stop_turn(session, target)
+
+    assert {:error, :provider_dispatch_unconfirmed} = Session.continue_stopped(session, target)
+    assert_receive {:provider_call, :continue, continued}
+    send(session, {:agent_provider_event, original.request_id, %Event.AgentEnd{}})
+    assert_fenced(session)
+
+    send(session, {:agent_provider_event, continued.request_id, %Event.AgentEnd{}})
+    assert Session.get_queued_messages(session) == {[], ["Keep this queued"]}
+    refute_received {:provider_call, :send_prompt, _}
+    assert :ok = Session.send_prompt(session, "Fresh prompt after the exact Continue end")
+    assert_receive {:provider_call, :send_prompt, _}
   end
 
   test "Stop without a provider acknowledgment marks running tools unknown", context do
