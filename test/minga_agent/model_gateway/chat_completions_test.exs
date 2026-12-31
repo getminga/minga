@@ -426,6 +426,41 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
     send(server, :close)
   end
 
+  test "preserves :timeout when the overall stream deadline fires after emitting text" do
+    caller = self()
+
+    base_url =
+      gateway(fn conn -> conn |> sse([choice(%{"content" => "first"})]) |> hold_open(caller) end)
+
+    schedule_deadline = fn watcher, message, _deadline ->
+      send(caller, {:deadline_armed, fn -> send(watcher, message) end})
+    end
+
+    assert {:ok, response} =
+             ChatCompletions.stream(
+               base_url,
+               @token,
+               request([]),
+               schedule_deadline: schedule_deadline
+             )
+
+    assert_receive {:deadline_armed, expire}
+    assert_receive {:gateway_waiting, server}
+
+    reader =
+      Task.async(fn ->
+        Enum.map(response.events, fn event ->
+          send(caller, {:gateway_event, event})
+          event
+        end)
+      end)
+
+    assert_receive {:gateway_event, {:text, "first"}}
+    expire.()
+    assert Task.await(reader, timeout()) == [{:text, "first"}, {:finish, {:error, :timeout}}]
+    send(server, :close)
+  end
+
   defp gateway(plug) do
     {:ok, pid} =
       start_supervised(

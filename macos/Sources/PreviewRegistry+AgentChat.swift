@@ -892,6 +892,43 @@ extension PreviewRegistry {
         return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
     }
 
+    static func agentChatTimeoutContinuePreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
+        pending: Bool = false
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .error,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "Keep my unfinished draft untouched",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 34,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        state.setModelPill("Sonnet 4 · Medium")
+        state.setSendErrorRecovery(
+            AgentSendErrorRecovery(
+                messageID: 4,
+                offer: 43,
+                kind: .retry,
+                actionLabel: pending ? "Continuing…" : "Continue",
+                pending: pending
+            )
+        )
+        state.seed(messages: [
+            .user(id: 1, text: "Summarize the failing migration diff and suggest a fix."),
+            .toolCall(id: 2, name: "read_file", summary: "priv/repo/migrations/20261230_add_index.exs", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 42, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read priv/repo/migrations/20261230_add_index.exs", state: 6)),
+            .assistant(id: 3, text: "The index creation fails on existing duplicate rows in `session_events`."),
+            .system(id: 4, text: "The model response timed out after completed tool work. Your partial response and tool history are preserved. Select Continue to ask the model to finish.", isError: true),
+        ])
+        return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
+    }
+
     // MARK: - AgentChatRunningCommands (AstroDark / Frappe / Latte)
 
     private static func makePreviewStopTarget() -> AgentStopTarget {
