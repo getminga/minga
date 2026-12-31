@@ -85,18 +85,11 @@ defmodule Minga.Bench.LatencyComparison do
       sanity = sanity_budget(budgets, scenario)
 
       Enum.reduce(@metrics, result, fn {key, label, pct_key}, metric_result ->
-        relative =
-          relative_breaches(
-            scenario,
-            label,
-            Map.get(head_stats, key),
-            base_stats,
-            key,
-            relative_pct(budgets, pct_key)
-          )
-
-        sanity_breaches =
-          check_sanity(scenario, label, Map.get(head_stats, key), Map.get(sanity, key))
+        pct = relative_pct(budgets, pct_key)
+        head_us = Map.get(head_stats, key)
+        relative = relative_breaches(scenario, label, head_us, base_stats, key, pct)
+        bound = sanity_limit(sanity, key, base_stats, pct)
+        sanity_breaches = check_sanity(scenario, label, head_us, bound)
 
         metric_result
         |> add_relative(relative, label, budgets)
@@ -204,6 +197,19 @@ defmodule Minga.Bench.LatencyComparison do
         [%{kind: :relative, scenario: scenario, field: label, error: "no base measurement found"}]
     end
   end
+
+  # Only an observed reference can justify extra tail latency, never beyond the fixed cap.
+  defp sanity_limit(
+         %{"p99_us" => ordinary, "paired_p99_cap_us" => cap},
+         "p99_us",
+         %{"p99_us" => base},
+         pct
+       )
+       when is_number(base) and is_number(pct) do
+    min(cap, max(ordinary, base * (1 + pct / 100)))
+  end
+
+  defp sanity_limit(sanity, key, _base, _pct), do: Map.get(sanity, key)
 
   defp check_sanity(_scenario, _label, _head_us, nil), do: []
 

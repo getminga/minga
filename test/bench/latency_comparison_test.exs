@@ -98,6 +98,31 @@ defmodule Minga.Bench.LatencyComparisonTest do
     assert [%{kind: :relative, field: "p99", scenario: "small_frame"}] = result.advisory
   end
 
+  test "only a measured slow reference allows a higher tail, still subject to a hard ceiling" do
+    limits =
+      budgets(absolute_p50: 4_000, absolute_p99: 6_500)
+      |> put_in(["absolute_sanity", "scenarios", "small_frame", "paired_p99_cap_us"], 10_000)
+
+    for {base, head, expected} <- [
+          {nil, 6_501, :block},
+          {3_000, 6_500, :pass},
+          {3_000, 6_501, :block},
+          {8_315, 8_150, :pass},
+          {7_000, 8_400, :pass},
+          {7_000, 8_401, :block},
+          {9_000, 10_000, :pass},
+          {9_000, 10_001, :block}
+        ] do
+      reference = if base, do: aggregate(100, base)
+      result = LatencyComparison.compare(aggregate(100, head), reference, limits)
+
+      case expected do
+        :pass -> assert result.blocking == []
+        :block -> assert [%{kind: :sanity, field: "p99"}] = result.blocking
+      end
+    end
+  end
+
   defp run(p50, p99) do
     %{"scenarios" => %{"small_frame" => %{"p50_us" => p50, "p99_us" => p99}}}
   end
