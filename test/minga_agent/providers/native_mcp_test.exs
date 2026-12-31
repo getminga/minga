@@ -600,17 +600,17 @@ defmodule MingaAgent.Providers.NativeMCPTest do
     assert_receive {:agent_provider_lifecycle_event, %Event.Error{message: message}}
 
     refute message =~ secret
-    assert message =~ "[REDACTED]"
+    assert message =~ "MCP tools/list failed"
 
     assert_receive {:agent_provider_event,
                     %Event.ToolEnd{name: "list_mcp_tools", result: result, is_error: true}}
 
     refute result =~ secret
-    assert result =~ "[REDACTED]"
+    assert result =~ "MCP tools/list failed"
 
     assert {:ok, %{mcp_status: [%{"error" => error}]}} = Native.get_state(provider)
     refute error =~ secret
-    assert error =~ "[REDACTED]"
+    assert error =~ "MCP tools/list failed"
   end
 
   test "list_mcp_tools returns a tool error when every configured server fails", %{tmp_dir: dir} do

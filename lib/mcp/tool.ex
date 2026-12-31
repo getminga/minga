@@ -77,8 +77,8 @@ defmodule Minga.MCP.Tool do
         {:ok, validator} ->
           {:ok, validator}
 
-        {:error, reason} ->
-          {:error, "MCP tools/list invalid #{field}: #{Exception.message(reason)}"}
+        {:error, _reason} ->
+          {:error, "MCP tools/list invalid #{field}"}
       end
     end
   end

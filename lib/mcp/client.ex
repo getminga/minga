@@ -172,7 +172,7 @@ defmodule Minga.MCP.Client do
     else
       {:error, reason, state} ->
         stop_transport(state.transport_mod, state.transport)
-        {:stop, reason}
+        {:stop, startup_error(reason)}
 
       {:error, reason} ->
         {:stop, reason}
@@ -188,20 +188,28 @@ defmodule Minga.MCP.Client do
         :tools -> list_pages(state, %{}, %{}, {[], :infinity}, deadline)
         :no_tools -> {:ok, state}
       end
-    else
-      {:error, reason, state} ->
-        {:error,
-         "MCP server/discover failed (requires #{@protocol_version}): #{discovery_error(reason)}",
-         state}
     end
   end
 
-  # Do not include arbitrary server error data or launch options in startup diagnostics.
-  @spec discovery_error(term()) :: String.t()
-  defp discovery_error(%{"message" => message}) when is_binary(message), do: message
-  defp discovery_error(reason) when is_binary(reason), do: reason
-  defp discovery_error(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp discovery_error(_reason), do: "transport error"
+  # OTP can log an init stop reason before the caller sees it. Only local validation messages and protocol codes are safe here.
+  @spec startup_error(term()) :: String.t() | atom()
+  defp startup_error({:request_failed, "server/discover", reason}) do
+    "MCP server/discover failed (requires #{@protocol_version}): #{request_diagnostic(reason)}"
+  end
+
+  defp startup_error({:request_failed, "tools/list", reason}) when is_atom(reason), do: reason
+
+  defp startup_error({:request_failed, "tools/list", reason}),
+    do: "MCP tools/list failed: #{request_diagnostic(reason)}"
+
+  defp startup_error(local_reason), do: local_reason
+
+  @spec request_diagnostic(term()) :: String.t()
+  defp request_diagnostic(%{"code" => -32_022}), do: "Unsupported protocol version"
+  defp request_diagnostic(%{"code" => -32_601}), do: "Method not found"
+  defp request_diagnostic(%{"code" => code}) when is_integer(code), do: "JSON-RPC error #{code}"
+  defp request_diagnostic(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp request_diagnostic(_reason), do: "transport error"
 
   @spec tag_error(:ok | {:ok, value} | {:error, term()}, state()) ::
           :ok | {:ok, value} | {:error, term(), state()}
@@ -219,7 +227,10 @@ defmodule Minga.MCP.Client do
     if now < state.catalog.expires_at do
       {:ok, state}
     else
-      list_pages(state, %{}, %{}, {[], :infinity}, deadline(state, now))
+      case list_pages(state, %{}, %{}, {[], :infinity}, deadline(state, now)) do
+        {:error, {:request_failed, _method, reason}, state} -> {:error, reason, state}
+        result -> result
+      end
     end
   end
 
@@ -272,10 +283,16 @@ defmodule Minga.MCP.Client do
         {:error, :timeout, state}
 
       remaining ->
-        with {:ok, result, state} <- send_request(state, method, params, remaining),
-             received_at = state.monotonic_ms.(),
-             :ok <- tag_error(check_deadline(deadline, received_at), state) do
-          {:ok, result, received_at, state}
+        case send_request(state, method, params, remaining) do
+          {:ok, result, state} ->
+            received_at = state.monotonic_ms.()
+
+            with :ok <- tag_error(check_deadline(deadline, received_at), state) do
+              {:ok, result, received_at, state}
+            end
+
+          {:error, reason, state} ->
+            {:error, {:request_failed, method, reason}, state}
         end
     end
   end

@@ -128,6 +128,34 @@ defmodule MingaAgent.MCP.RegistryTest do
     Registry.stop_all(registry)
   end
 
+  test "catalog request failures keep server text out of OTP logs and agent diagnostics" do
+    for method <- ["server/discover", "tools/list"] do
+      secret = "private-diagnostic-#{method}"
+
+      error = %{
+        "code" => -32_603,
+        "message" => "authorization failed: #{secret}",
+        "data" => secret
+      }
+
+      {{_, [], [failure]}, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          Registry.start_all([config("Broken")], self(),
+            supervisor: nil,
+            transport: FakeTransport,
+            transport_opts: [request_errors: %{method => error}]
+          )
+        end)
+
+      assert_receive {:agent_provider_lifecycle_event, %Event.Error{message: ^failure}}
+      assert failure =~ method
+      assert failure =~ "JSON-RPC error -32603"
+      refute failure =~ secret
+      assert log =~ "MCP server Broken failed to start"
+      refute log =~ secret
+    end
+  end
+
   test "invalid environment encoding never puts a credential prefix in startup diagnostics" do
     server = %ServerConfig{
       name: "Broken",
