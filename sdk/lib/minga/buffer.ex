@@ -13,6 +13,8 @@ defmodule Minga.Buffer do
 
   @type t :: GenServer.server()
   @type position :: {line :: non_neg_integer(), col :: non_neg_integer()}
+  @type text_edit :: {start :: position(), stop :: position(), replacement :: String.t()}
+  @typep edit_error :: :invalid_utf8 | :malformed_edit
 
   @spec content(t()) :: String.t()
   def content(_server), do: raise("minga_sdk is compile-time only")
@@ -26,6 +28,27 @@ defmodule Minga.Buffer do
           {:ok, non_neg_integer()} | {:error, :read_only | :stale}
   def replace_content_if_version(_server, _expected_version, _new_content),
     do: raise("minga_sdk is compile-time only")
+
+  @doc """
+  Replaces an inclusive range as one undo step. Line indices and byte columns are zero-based. Positions past the buffer or line end are clamped.
+  """
+  @spec apply_edit(
+          t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          String.t()
+        ) :: :ok | {:error, :read_only | edit_error()}
+  def apply_edit(_server, _start_line, _start_col, _end_line, _end_col, _replacement),
+    do: raise("minga_sdk is compile-time only")
+
+  @doc """
+  Applies a batch of inclusive range edits atomically as one undo step. On failure, the buffer is unchanged and an edit error identifies the zero-based index in the original list.
+  """
+  @spec apply_edits(t(), [text_edit()]) ::
+          :ok | {:error, :read_only | {:edit_failed, non_neg_integer(), edit_error()}}
+  def apply_edits(_server, _edits), do: raise("minga_sdk is compile-time only")
 
   @spec conflicts(t()) :: [term()]
   def conflicts(_server), do: raise("minga_sdk is compile-time only")
