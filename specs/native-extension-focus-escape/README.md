@@ -9,7 +9,7 @@ This model starts with an acknowledged extension card or extension rail. It slic
 | Trace | Expected result |
 | --- | --- |
 | A register prompt is pending, then the user presses Escape twice | The first cancels the prompt and retains focus. The second returns to the editor |
-| Both Escape presses enter the queue before a committed result | Each press dispatches once, and the result that covers the second press returns to the editor |
+| Both Escape presses enter the queue before a committed result | The Editor still owns the captured surface immediately after cancelling pending input. The result that covers the second press returns focus to the editor |
 | Another focus occurrence starts while Escape is queued | A stale Escape cannot release the new occurrence |
 | The frontend returns to the same offer before the release frame arrives | The old reply cannot move the new responder |
 | The focused responder receives a different offer before the release frame arrives | The old reply cannot move the responder that now has the replacement offer |
@@ -18,4 +18,4 @@ This model starts with an acknowledged extension card or extension rail. It slic
 | A committed frame covers the Escape sequence but omits the captured surface or reports a different offer or class | That frame cannot return native focus to the editor |
 | The next committed update echoes a later input because the frames coalesced | The matching committed focus state still settles the release |
 
-Run `scripts/tlc native-extension-focus-escape` and `scripts/tlc native-extension-focus-escape --bugs`. The negative controls release before pending input, release a replacement at drain, require sequence equality, or ignore the input sequence, rejected admission, target of the committed frame, local occurrence or renewed offer.
+Run `scripts/tlc native-extension-focus-escape` and `scripts/tlc native-extension-focus-escape --bugs`. The negative controls release before pending input for each press pattern, release a replacement at drain, require sequence equality, or ignore the input sequence, rejected admission, target of the committed frame, local occurrence or renewed offer.

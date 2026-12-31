@@ -17,18 +17,19 @@ NoFocus == Scope("editor", 0, 0)
 Frame(seq, scope, focused) == [seq |-> seq, kind |-> scope.kind, offer |-> scope.offer, focused |-> focused]
 SameOffer(left, right) == left.kind = right.kind /\ left.offer = right.offer
 MoveCases == {"before-drain", "late-reentry", "late-renewal", "late-other-surface"}
+PendingCases == {"pending-then-idle", "pending-rapid"}
 WrongFrames == {"wrong-frame-class", "wrong-frame-offer", "missing-frame-offer"}
 
 Init ==
     \E scenario \in Scenarios, kind \in {"card", "rail"}:
       LET initial == Scope(kind, 1, 1)
       IN s = [scenario |-> scenario, native |-> initial, host |-> initial,
-              moved |-> FALSE, parked |-> TRUE, pendingOwner |-> scenario \in {"pending-then-idle", "pending-rapid"},
+              moved |-> FALSE, parked |-> TRUE, pendingOwner |-> scenario \in PendingCases,
               sent |-> 0, drained |-> 0, decided |-> 0, captured |-> NoFocus,
               reply |-> Frame(0, NoFocus, FALSE), oldPublished |-> FALSE, rejected |-> FALSE, wrongPublished |-> FALSE,
               releases |-> <<>>, invalidRelease |-> FALSE]
 
-Escapes == IF s.scenario \in {"pending-then-idle", "pending-rapid"} THEN 2 ELSE 1
+Escapes == IF s.scenario \in PendingCases THEN 2 ELSE 1
 
 (* Presses enqueue separately. The rapid scenario allows both before any result is committed. *)
 Press ==
@@ -111,11 +112,13 @@ Commit ==
 Next == Press \/ Move \/ Resume \/ Drain \/ OldFrame \/ WrongSnapshot \/ Reject \/ LaterInput \/ Commit
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
-NoPrematureOrStaleRelease == ~s.invalidRelease
+NoPrematureOrStaleRelease ==
+    /\ ~s.invalidRelease
+    /\ (s.scenario \in PendingCases /\ s.drained = 1) => (~s.pendingOwner /\ s.host = s.captured)
 Finished == s.decided = Escapes
 ExpectedReleases ==
     CASE s.scenario \in MoveCases -> <<>>
-      [] s.scenario \in {"pending-then-idle", "pending-rapid"} -> <<2>>
+      [] s.scenario \in PendingCases -> <<2>>
       [] OTHER -> <<1>>
 EscapeSettled == Finished =>
     /\ s.releases = ExpectedReleases
