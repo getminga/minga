@@ -1,13 +1,17 @@
 defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   @moduledoc "The minimum immutable keyboard projection carried beside an admitted native frame."
 
+  alias Minga.Keymap
+  alias Minga.Keymap.Scope
   alias Minga.RenderModel.UI.StructuredList
   alias Minga.RenderModel.UI.StructuredList.{Control, Row}
 
   @enforce_keys [:offer, :selected_id, :row, :controls, :empty, :policy, :mode]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [:scoped_key]
 
-  @type policy :: {:visit | :first_action, %{non_neg_integer() => String.t()}}
+  @type policy ::
+          {:visit | :first_action, %{non_neg_integer() => String.t()}}
+          | {:scoped, module()}
   @type t :: %__MODULE__{
           offer: pos_integer(),
           selected_id: non_neg_integer(),
@@ -15,12 +19,26 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
           controls: [Control.t()],
           empty: Minga.RenderModel.UI.EmptyList.t() | nil,
           policy: policy(),
-          mode: atom()
+          mode: atom(),
+          scoped_key: Scope.resolve_result() | nil
         }
   @type frame_binding :: t() | :unowned | :unchanged
   @type displayed :: t() | :unowned | :unknown | :legacy
   @type executable_intent :: {:action, pos_integer(), String.t(), non_neg_integer()} | :miss
-  @type intent :: executable_intent() | :same_selection
+  @type scoped_intent :: {:scoped, :navigation | :selection, Scope.resolve_result()}
+  @type intent :: executable_intent() | scoped_intent() | :same_selection | :unbound
+
+  @doc "Captures the scoped command when the Editor admits the raw key, before Ordered can park it."
+  @spec capture_key(term(), Keymap.server()) :: term()
+  def capture_key(
+        {:key_press, cp, mods, seq, offer, %__MODULE__{policy: {:scoped, handler}} = binding},
+        keymap_server
+      ) do
+    result = handler.resolve_key(binding.mode, {cp, mods}, keymap_server)
+    {:key_press, cp, mods, seq, offer, %{binding | scoped_key: result}}
+  end
+
+  def capture_key(event, _keymap_server), do: event
 
   @doc "Captures the selected row and offered controls in the actual frame, not a later Editor state."
   @spec project([StructuredList.t()] | nil, policy(), atom()) :: frame_binding()
@@ -58,11 +76,22 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   def navigation?(cp, 0x02), do: cp in [?j, ?k, ?n, ?p]
   def navigation?(_cp, _mods), do: false
 
+  @doc "Whether the current presentation still selects the archived row or empty action."
+  @spec same_selection?(t(), StructuredList.t()) :: boolean()
+  def same_selection?(binding, model),
+    do:
+      binding.selected_id == model.selected_id and
+        empty_selection(binding.empty) == empty_selection(model.empty)
+
+  @spec empty_selection(Minga.RenderModel.UI.EmptyList.t() | nil) :: non_neg_integer() | nil
+  defp empty_selection(nil), do: nil
+  defp empty_selection(empty), do: empty.selected
+
   @doc "Whether the known displayed drawer would consume a key even without an action."
   @spec owns_key?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
   def owns_key?(binding, cp, mods) do
-    active_filter?(binding.controls) or navigation?(cp, mods) or
-      binding.mode not in [:normal, :cua] or
+    binding.scoped_key not in [nil, :not_found] or active_filter?(binding.controls) or
+      navigation?(cp, mods) or binding.mode not in [:normal, :cua] or
       (mods == 0 and cp != ?\s and (cp != ?: or binding.mode != :normal))
   end
 
@@ -79,7 +108,11 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   end
 
   @spec resolve(t(), non_neg_integer(), non_neg_integer()) :: intent()
-  defp resolve(binding, 13, 0), do: primary(binding)
+  defp resolve(%__MODULE__{policy: {:scoped, handler}, scoped_key: result} = binding, _, _),
+    do: handler.native_intent(binding, result)
+
+  defp resolve(%__MODULE__{policy: {primary, _}} = binding, 13, 0),
+    do: primary(binding, primary)
 
   defp resolve(binding, 27, 0) do
     if clear_offered?(binding) do
@@ -104,24 +137,38 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
 
   defp resolve(_binding, _cp, _mods), do: :same_selection
 
-  @spec primary(t()) :: intent()
-  defp primary(%__MODULE__{empty: %{actions: actions, selected: selected}} = binding) do
-    empty_action(binding, Enum.at(actions, selected))
-  end
+  @doc "Finds an action named by a scoped command, never by the shortcut printed for a control."
+  @spec action(t(), :primary | :row_menu | {:control | :row, String.t()}) :: executable_intent()
+  def action(binding, :primary), do: primary(binding, :visit)
+  def action(binding, :row_menu), do: actionable_row(binding, "act_menu")
 
-  defp primary(
-         %__MODULE__{policy: {:first_action, _}, row: %{actions: [action | _], id: row}} = binding
-       ),
-       do: offered(binding.offer, action, row)
+  def action(binding, {:control, id}),
+    do: offered(binding.offer, Enum.find(binding.controls, &(&1.action_id == id)), 0)
 
-  defp primary(%__MODULE__{policy: {:visit, _}, row: %{id: row, flags: flags}} = binding) do
+  def action(%__MODULE__{row: %Row{} = row} = binding, {:row, id}),
+    do: offered(binding.offer, Enum.find(row.actions, &(&1.action_id == id)), row.id)
+
+  def action(_binding, {:row, _id}), do: :miss
+
+  @spec primary(t(), :visit | :first_action) :: executable_intent()
+  defp primary(%__MODULE__{empty: %{actions: actions, selected: selected}} = binding, _),
+    do: empty_action(binding, Enum.at(actions, selected))
+
+  defp primary(%__MODULE__{row: %{actions: [action | _], id: row}} = binding, :first_action),
+    do: offered(binding.offer, action, row)
+
+  defp primary(binding, :visit), do: actionable_row(binding, "visit")
+  defp primary(_binding, :first_action), do: :miss
+
+  @spec actionable_row(t(), String.t()) :: executable_intent()
+  defp actionable_row(%__MODULE__{row: %{id: row, flags: flags}} = binding, action) do
     if Bitwise.band(flags, StructuredList.row_actionable()) != 0 and
          Bitwise.band(flags, StructuredList.row_section_header()) == 0,
-       do: {:action, binding.offer, "visit", row},
+       do: {:action, binding.offer, action, row},
        else: :miss
   end
 
-  defp primary(_binding), do: :miss
+  defp actionable_row(_binding, _action), do: :miss
 
   @spec keyed_target(t(), String.t(), String.t() | nil) :: intent() | :unbound
   defp keyed_target(binding, key, shortcut) do
@@ -151,7 +198,9 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   defp keyed_row_or_empty(_binding, _key, nil), do: :unbound
   defp keyed_row_or_empty(_binding, _key, _shortcut), do: :miss
 
-  @spec offered(pos_integer(), Control.t(), non_neg_integer()) :: intent()
+  @spec offered(pos_integer(), Control.t() | nil, non_neg_integer()) :: executable_intent()
+  defp offered(_offer, nil, _row), do: :miss
+
   defp offered(offer, %{action_id: id, flags: flags}, row) do
     if id != "" and Bitwise.band(flags, StructuredList.control_disabled()) == 0,
       do: {:action, offer, id, row},

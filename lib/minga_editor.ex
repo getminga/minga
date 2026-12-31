@@ -2901,6 +2901,8 @@ defmodule MingaEditor do
 
   @spec enqueue_durable_input(state(), term()) :: state()
   defp enqueue_durable_input(state, event) do
+    event = Input.SnapshotDrawer.KeyBinding.capture_key(event, state.interaction.keymap_server)
+
     state
     |> Input.Ordered.admit(event, &dispatch_admitted_input/2)
     |> present_deferred_extension_confirmation()

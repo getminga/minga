@@ -76,7 +76,25 @@ defmodule MingaEditor.Input.SnapshotDrawer do
 
     case intent do
       :same_selection -> route_same_presentation(state, drawer, witness, cp, mods)
+      :unbound -> retired_key(state, witness, cp, mods)
+      {:scoped, _, _} = scoped -> route_scoped(state, drawer, witness, scoped)
       action -> act(state, action)
+    end
+  end
+
+  @spec route_scoped(State.t(), SnapshotDrawer.t(), KeyBinding.t(), KeyBinding.scoped_intent()) ::
+          Handler.result()
+  defp route_scoped(
+         state,
+         drawer,
+         %KeyBinding{policy: {:scoped, handler}} = witness,
+         {:scoped, target, resolution}
+       ) do
+    if drawer.model.offer == witness.offer and
+         (target == :navigation or KeyBinding.same_selection?(witness, drawer.model)) do
+      handler.dispatch_resolved(state, resolution)
+    else
+      {:handled, state}
     end
   end
 
@@ -95,13 +113,20 @@ defmodule MingaEditor.Input.SnapshotDrawer do
         ) ::
           Handler.result()
   defp route_same_presentation(state, drawer, witness, cp, mods) do
-    if drawer.model.offer == witness.offer and
-         (drawer.model.selected_id == witness.selected_id or KeyBinding.navigation?(cp, mods)) do
+    if drawer.model.offer == witness.offer and same_key_target?(drawer, witness, cp, mods) do
       drawer.descriptor.input_handler().handle_key(state, cp, mods)
     else
       retired_key(state, witness, cp, mods)
     end
   end
+
+  @spec same_key_target?(SnapshotDrawer.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
+          boolean()
+  defp same_key_target?(drawer, %KeyBinding{policy: {:scoped, _}} = witness, _cp, _mods),
+    do: KeyBinding.same_selection?(witness, drawer.model)
+
+  defp same_key_target?(drawer, witness, cp, mods),
+    do: drawer.model.selected_id == witness.selected_id or KeyBinding.navigation?(cp, mods)
 
   @spec retired_key(State.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
           Handler.result()

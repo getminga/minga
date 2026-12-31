@@ -30,10 +30,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
 
   @impl true
   @spec native_key_policy() :: MingaEditor.Input.SnapshotDrawer.KeyBinding.policy()
-  def native_key_policy,
-    do:
-      {:visit,
-       %{?o => "output", ?r => "retry_extension", ?u => "update_extension", ?e => "config"}}
+  def native_key_policy, do: {:scoped, MingaEditor.Input.ExtensionsDrawer}
 
   @impl true
   @spec same_row_targets?(ExtensionsDrawer.t(), ExtensionsDrawer.t()) :: boolean()

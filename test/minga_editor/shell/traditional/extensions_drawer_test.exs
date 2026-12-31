@@ -5,15 +5,122 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
   alias Minga.Extension.InstallChangedEvent
   alias Minga.Extension.InstallJob
   alias Minga.Extension.Registry, as: ExtRegistry
+  alias Minga.Keymap
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias MingaEditor.Commands.Extensions, as: ExtensionCommands
   alias MingaEditor.ExtensionInstallWorkflow
-  alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Frontend.{Manager, Protocol}
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias Mix.Tasks.Conformance.RecoveryDriver
+
+  test "native q uses the Extensions scope and cannot act on a replacement drawer" do
+    registry = start_supervised!({ExtRegistry, name: nil})
+
+    for name <- [:demo_alpha, :demo_bravo, :demo_charlie] do
+      ExtRegistry.register_git(registry, name, "https://example.com/#{name}.git", [])
+    end
+
+    RecoveryDriver.with_driver([], fn driver ->
+      state =
+        Call.replace_state(driver.editor, fn state ->
+          %{
+            state
+            | extension_surfaces: %{state.extension_surfaces | extension_registry: registry}
+          }
+        end)
+
+      keymap = state.interaction.keymap_server
+      open_native_extensions(driver, 20)
+      refute ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 1))
+
+      assert :ok = Keymap.bind(keymap, {:extensions, :normal}, "q", :extensions_next, "Next", [])
+      initial = open_native_extensions(driver, 21)
+      assert %{selected: :demo_alpha, offer: offer} = ExtensionsDrawerWorkflow.shown(initial)
+
+      assert {:handled, scoped} = MingaEditor.Input.ExtensionsDrawer.handle_key(initial, ?q, 0)
+      assert %{selected: :demo_bravo} = ExtensionsDrawerWorkflow.shown(scoped)
+
+      assert %{selected: :demo_bravo, offer: ^offer} =
+               ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 2))
+
+      assert %{selected: :demo_charlie, offer: ^offer} =
+               ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 3))
+
+      assert %{selected: :demo_bravo, offer: ^offer} =
+               ExtensionsDrawerWorkflow.shown(native_key(driver, ?p, 4, 0x02))
+
+      # A scoped action uses the archived Alpha row, not the newer, same-offer Bravo selection.
+      scope = {:extensions, :normal}
+      assert :ok = Keymap.bind(keymap, scope, "q", :extensions_activate, "Activate", [])
+
+      assert %{selected: :demo_alpha, offer: ^offer} =
+               ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 5))
+
+      assert :ok = Keymap.bind(keymap, scope, "q", :extensions_next, "Next", [])
+      assert :ok = Call.call(driver.editor, {:api_execute_command, :extension_list})
+
+      assert %{selected: :demo_alpha, offer: replacement} =
+               ExtensionsDrawerWorkflow.shown(Call.state(driver.editor))
+
+      assert replacement != offer
+
+      assert %{selected: :demo_alpha, offer: ^replacement} =
+               ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 6))
+
+      assert :ok = Keymap.unbind(keymap, scope, "q")
+      ack_native_extensions(driver, 22)
+      refute ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 7))
+    end)
+  end
+
+  test "a native Extensions key parked behind Ordered keeps its admitted command across unbind" do
+    RecoveryDriver.with_driver([], fn driver ->
+      initial = open_native_extensions(driver, 20)
+      keymap = initial.interaction.keymap_server
+      scope = {:extensions, :normal}
+
+      assert :ok = Keymap.bind(keymap, scope, "q", :extensions_next, "Next", [])
+      key = {:clipboard, make_ref()}
+
+      Call.replace_state(driver.editor, fn state ->
+        Ordered.admit(state, {:key_press, ?x, 0}, fn _, dispatching ->
+          Ordered.await(dispatching, key, 60_000, fn current, _reason -> current end)
+        end)
+      end)
+
+      assert %{empty_selected: 0} = ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 1))
+      assert :ok = Keymap.unbind(keymap, scope, "q")
+      send(driver.editor, {:ordered_input_timeout, key})
+
+      assert %{empty_selected: 1} = ExtensionsDrawerWorkflow.shown(Call.state(driver.editor))
+      refute ExtensionsDrawerWorkflow.shown(native_key(driver, ?q, 2))
+    end)
+  end
+
+  defp open_native_extensions(driver, sequence) do
+    assert :ok = Call.call(driver.editor, {:api_execute_command, :extension_list})
+    ack_native_extensions(driver, sequence)
+    Call.state(driver.editor)
+  end
+
+  defp ack_native_extensions(driver, sequence) do
+    frame = RecoveryDriver.render(driver, sequence)
+
+    assert %{"event" => "frame_applied", "frame_seq" => ^sequence} =
+             RecoveryDriver.acknowledge(driver, frame)
+  end
+
+  defp native_key(driver, cp, sequence, modifiers \\ 0) do
+    send(driver.manager, {driver.port, {:data, <<0x01, cp::32, modifiers, sequence::32>>}})
+    _ = Manager.output_pressure(driver.manager)
+    Call.state(driver.editor)
+  end
 
   test "empty installed list opens the same read-only documentation by Return and click" do
     ctx = start_editor("prior surface")
