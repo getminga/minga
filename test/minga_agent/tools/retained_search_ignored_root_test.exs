@@ -213,28 +213,23 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
       assert hit.capture == :complete
       assert hit.reference.items == 1
       assert {:ok, %{bytes: bytes}} = ArtifactStore.fetch(store, hit.reference, hit.selection)
+      assert bytes == "README.md:2:needle\n"
 
-      if System.find_executable("rg") do
-        assert bytes == "README.md:2:needle\n"
+      assert {:ok, %Output{} = glob_hit} =
+               Grep.capture("needle", alias_path, %{"glob" => "README.*"},
+                 artifact_store: store,
+                 capture_key: {:delivery, "case-alias-glob", "grep"},
+                 filter_root: alias_path,
+                 sandbox_root: project
+               )
 
-        assert {:ok, %Output{} = glob_hit} =
-                 Grep.capture("needle", alias_path, %{"glob" => "README.*"},
-                   artifact_store: store,
-                   capture_key: {:delivery, "case-alias-glob", "grep"},
-                   filter_root: alias_path,
-                   sandbox_root: project
-                 )
+      assert glob_hit.capture == :complete
+      assert glob_hit.reference.items == 1
 
-        assert glob_hit.capture == :complete
-        assert glob_hit.reference.items == 1
+      assert {:ok, %{bytes: glob_bytes}} =
+               ArtifactStore.fetch(store, glob_hit.reference, glob_hit.selection)
 
-        assert {:ok, %{bytes: glob_bytes}} =
-                 ArtifactStore.fetch(store, glob_hit.reference, glob_hit.selection)
-
-        assert glob_bytes == "README.md:2:needle\n"
-      else
-        assert String.downcase(bytes) == "readme.md:2:needle\n"
-      end
+      assert glob_bytes == "README.md:2:needle\n"
     end
   end
 

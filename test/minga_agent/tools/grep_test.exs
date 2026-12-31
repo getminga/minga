@@ -322,10 +322,17 @@ defmodule MingaAgent.Tools.GrepTest do
         :code.get_path()
         |> Enum.flat_map(fn path -> ["-pa", List.to_string(path)] end)
 
+      alias_target = Path.join(dir, "TARGET.EX")
+
       script = """
       System.put_env("PATH", #{inspect(bin_dir)})
       {:ok, "target.ex:1:def completions, do: :ok"} =
         MingaAgent.Tools.Grep.execute("def completions", #{inspect(target)})
+
+      if File.exists?(#{inspect(alias_target)}) do
+        {:ok, "target.ex:1:def completions, do: :ok"} =
+          MingaAgent.Tools.Grep.execute("def completions", #{inspect(alias_target)}, %{"glob" => "*.ex"})
+      end
       """
 
       {output, status} =

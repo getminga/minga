@@ -142,10 +142,12 @@ defmodule MingaAgent.Tools.Grep do
        ) do
     case System.find_executable("rg") do
       nil ->
+        on_disk_name = on_disk_entry_name(search_dir, file_name)
+
         # GNU grep ignores --include for explicit file operands, so check basename glob eligibility first.
-        if is_nil(glob) or glob_matches?(file_name, glob) do
+        if is_nil(glob) or glob_matches?(on_disk_name, glob) do
           {cmd, args} =
-            build_grep_command(pattern, file_name, glob, case_sensitive, context_lines)
+            build_grep_command(pattern, on_disk_name, glob, case_sensitive, context_lines)
 
           run_collect(cmd, args, search_dir, sandbox_ctx, filter_dir, max_bytes, timeout_ms)
         else
@@ -286,6 +288,16 @@ defmodule MingaAgent.Tools.Grep do
     end
   end
 
+  @spec on_disk_entry_name(String.t(), String.t()) :: String.t()
+  defp on_disk_entry_name(search_dir, file_name) do
+    with {:ok, entries} <- File.ls(search_dir),
+         {:ok, on_disk_name} <- resolve_listed_entry(entries, search_dir, file_name) do
+      on_disk_name
+    else
+      _ -> file_name
+    end
+  end
+
   @spec listed_entry(binary(), String.t(), String.t()) :: {:ok, String.t()} | :error
   defp listed_entry(output, search_dir, file_name) do
     entries =
@@ -296,6 +308,11 @@ defmodule MingaAgent.Tools.Grep do
         entry -> [strip_dot_slash(entry)]
       end)
 
+    resolve_listed_entry(entries, search_dir, file_name)
+  end
+
+  @spec resolve_listed_entry([String.t()], String.t(), String.t()) :: {:ok, String.t()} | :error
+  defp resolve_listed_entry(entries, search_dir, file_name) do
     if file_name in entries do
       {:ok, file_name}
     else
