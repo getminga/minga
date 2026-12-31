@@ -447,13 +447,13 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
             send(worker, {gate, :return_receipt})
             assert_receive {^gate, :retaining, ^worker}
             :atomics.put(clock, 1, 126)
-            send(turn, {clock, :advance_tool_clock, 126, ack})
+            send(turn, {:advance_tool_clock, owner, 126, ack})
 
           :late ->
             # The true deadline after restoring 25 ms of budget at time 100 is 125.
             # Expiry is queued before settlement, but the known receipt must survive.
             :atomics.put(clock, 1, 126)
-            send(turn, {clock, :advance_tool_clock, 126, ack})
+            send(turn, {:advance_tool_clock, owner, 126, ack})
             send(worker, {gate, :return_receipt})
             assert_receive {^gate, :retaining, ^worker}
         end
@@ -508,7 +508,7 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
   defp advance_tool_clock(turn, clock, now) do
     :atomics.put(clock, 1, now)
     ack = make_ref()
-    send(turn, {clock, :advance_tool_clock, now, ack})
+    send(turn, {:advance_tool_clock, self(), now, ack})
     assert_receive {^ack, :tool_clock_advanced, remaining}
     remaining
   end

@@ -2770,10 +2770,10 @@ defmodule MingaAgent.Providers.Native do
             collect_tool_results(lctx, waits, monitors, timeout, results)
         end
 
-      {ref, :advance_tool_clock, now, ack} when is_tuple(clock) and ref == elem(clock, 1) ->
+      {:advance_tool_clock, owner, now, ack} when is_tuple(clock) and owner == elem(clock, 0) ->
         {expired, waits} = expire_tool_waits(waits, now)
         results = record_tool_timeouts(lctx, expired, results)
-        send(elem(clock, 0), {ack, :tool_clock_advanced, next_tool_deadline_ms(waits, now)})
+        send(owner, {ack, :tool_clock_advanced, next_tool_deadline_ms(waits, now)})
         collect_tool_results(lctx, waits, monitors, timeout, results)
 
       {:DOWN, monitor_ref, :process, _pid, reason} when is_map_key(monitors, monitor_ref) ->

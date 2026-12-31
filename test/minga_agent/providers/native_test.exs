@@ -2761,7 +2761,7 @@ defmodule MingaAgent.Providers.NativeTest do
   defp advance_tool_clock(turn, clock, now) do
     :atomics.put(clock, 1, now)
     ack = make_ref()
-    send(turn, {clock, :advance_tool_clock, now, ack})
+    send(turn, {:advance_tool_clock, self(), now, ack})
     assert_receive {^ack, :tool_clock_advanced, next}
     next
   end
