@@ -357,6 +357,8 @@ Use UTF-8 strings without NULs for IDs and presentation text. Sizes are `{:lines
 
 Restarting the extension's supervised child keeps the same activation and current publications. Disabling or reactivating the extension withdraws its old panels and actions. If the Editor generation restarts, its old offers and publications are retired; the live extension can publish under the replacement scope from a fresh Minga callback.
 
+<a id="focused-panel-shortcuts"></a>
+
 #### Focused panel shortcuts
 
 Use the publication ID from `Panel.set/3` or the semantic `agent_ui` declaration. Ordinary and semantic panels have different scopes even when both use `"status"` and both offer `"refresh"`:
@@ -406,6 +408,8 @@ Publish semantic rows with optional string IDs, text, icons, indentation, select
 
 Use `Snapshot.control/1` for toolbar, filter, footer and row-action controls. A `:filter` control named `"set_query"` accepts UTF-8 query text, including an empty query, in `context.payload`. Row actions receive `context.control_value` when the displayed row declares a matching control. Return the new editor state or return `{:schedule, state, async_job}` to run slow work in a supervised worker. Pointer input continues through the sidebar action handler. Set `:notify_on_close?` to receive `"close"` once after the Editor hides and unfocuses the sidebar.
 
+<a id="focused-sidebar-shortcuts"></a>
+
 #### Focused sidebar shortcuts
 
 Bind a key to the same action that a user can click. Inside the extension module that registers the sidebar, declare static entries in the existing `keybind` DSL:
@@ -422,7 +426,7 @@ Use the ID you passed to `Sidebar.register/2`. The command atoms name bindings f
 
 These bindings apply to the rail that has the Editor's keyboard focus. Which-key and `SPC h k` show the effective scoped bindings. Users can replace a key with `bind {{:sidebar, "my_outline"}, :normal}, "r", :outline_close, "Close outline"`. The leader starts with unmodified Space. `TAB`, `RET`, and `ESC` belong to the host on extension sidebars and panels, so declarations and overrides reject them anywhere in a focused shortcut. Pending input and text entry retain their normal owners. A delayed key or unfinished sequence cannot acquire a different sidebar or a later snapshot.
 
-Use SDK 0.3.0 or later for these declarations. Upgrade the extension before upgrading from a host that forwards raw sidebar `"key"` actions. If you support SDK 0.2.2 and 0.3.0 in one extension, select the static declarations once at admission using the running host's SDK version. Keep the raw handler for the 0.2.2 host only; the 0.3.0 host does not forward it. Test both with the same extension revision installed through Git or a path. Maintainers releasing an extension that requires the new SDK should publish that SDK first, following [the SDK release instructions](RELEASING.md#sdk).
+Use SDK 0.3.0 or later for these declarations. Upgrade the extension before upgrading from a host that forwards raw sidebar `"key"` actions. If you support SDK 0.2.2 and 0.3.0 in one extension, select the static declarations once at admission using the running host's SDK version. Keep the raw handler for the 0.2.2 host only; the 0.3.0 host does not forward it. Test both with the same extension revision installed through Git or a path. Maintainers releasing an extension that requires the new SDK should publish that SDK first, following [the SDK release instructions](https://github.com/getminga/minga/blob/main/docs/RELEASING.md#sdk).
 
 If your extension's SDK requirement still accepts 0.2.2 or you omit the requirement, every sidebar with an action handler needs a focused declaration for its own ID or an explicit `pointer_only?: true` in `Sidebar.register/2`. Choose pointer-only for a sidebar whose actions are available through pointer controls and need no extension shortcuts. Host controls such as Escape still work. A missing declaration fails setup with the sidebar ID and both ways to fix it.
 
