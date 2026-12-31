@@ -1109,8 +1109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coreLifecycle?.waitForFirstFrame(isReplacement: replacingEditor) { [weak self] in
             self?.presentStartupTimeout()
         }
-        editorNSView?.keyDeliveryHandoff = connection.handoff
-        editorNSView?.beginHandshake(with: connection.encoder)
+        editorNSView?.beginHandshake(with: connection.encoder, keyHandoff: connection.handoff)
         // Start only after every consumer, including the first-frame callback, is installed.
         connection.start()
         recordStartupPhase("protocol_started")

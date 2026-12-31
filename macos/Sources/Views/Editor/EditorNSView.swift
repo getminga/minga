@@ -1056,8 +1056,9 @@ package final class EditorNSView: MTKView {
     }
 
     /// Starts a handshake while keeping user input on the disconnected encoder.
-    package func beginHandshake(with encoder: OutboundActionEncoding) {
+    package func beginHandshake(with encoder: OutboundActionEncoding, keyHandoff: ProtocolEventHandoff?) {
         handshakeEncoder = encoder
+        keyDeliveryHandoff = keyHandoff
         announceReadyIfLaidOut()
     }
 
