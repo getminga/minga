@@ -101,6 +101,7 @@ defmodule MingaAgent.Retry do
     lower = String.downcase(reason)
 
     not UsageLimit.message_signal?(lower) and
+      not auth_error_message?(lower) and
       (String.contains?(lower, "overloaded") or
          String.contains?(lower, "rate limit") or
          String.contains?(lower, "timeout") or
@@ -118,6 +119,23 @@ defmodule MingaAgent.Retry do
 
   # Default: don't retry unknown errors
   def retryable?(_), do: false
+
+  @doc "Returns true if a legacy error string signals an authentication failure."
+  @spec auth_error_message?(String.t()) :: boolean()
+  def auth_error_message?(message) when is_binary(message) do
+    lower = String.downcase(message)
+
+    String.match?(lower, ~r/\b(401|403)\b/) or
+      String.contains?(lower, [
+        "unauthorized",
+        "invalid_api_key",
+        "api key",
+        "api_key",
+        "provider_build_failed",
+        "failed to build",
+        "couldn't authenticate"
+      ])
+  end
 
   # ── Private ─────────────────────────────────────────────────────────────────
 

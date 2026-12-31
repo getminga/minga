@@ -90,6 +90,18 @@ defmodule MingaAgent.RetryTest do
                reason: "Stream failed: timeout",
                cause: %{status: 429, provider_code: "usage_limit_reached"}
              })
+
+      for reason <- [
+            "Stream failed: 401 unauthorized timeout",
+            "Stream failed: 403 forbidden timeout",
+            "invalid_api_key timeout"
+          ] do
+        refute Retry.retryable?(%ReqLLM.Error.API.Stream{
+                 reason: reason,
+                 cause: nil
+               }),
+               "expected #{inspect(reason)} not to be retryable"
+      end
     end
 
     test "DNS errors are not retryable" do

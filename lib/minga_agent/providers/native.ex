@@ -4899,17 +4899,7 @@ defmodule MingaAgent.Providers.Native do
     normalized = String.downcase(message)
 
     classify_legacy_error_checks([
-      {:auth_failed,
-       String.match?(normalized, ~r/\b(401|403)\b/) or
-         String.contains?(normalized, [
-           "unauthorized",
-           "invalid_api_key",
-           "api key",
-           "api_key",
-           "provider_build_failed",
-           "failed to build",
-           "couldn't authenticate"
-         ])},
+      {:auth_failed, Retry.auth_error_message?(normalized)},
       {:rate_limited,
        String.match?(normalized, ~r/\b429\b/) or
          String.contains?(normalized, ["api rate limited", "rate limited", "rate limit"])},

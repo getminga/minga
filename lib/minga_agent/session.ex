@@ -17934,6 +17934,12 @@ defmodule MingaAgent.Session do
   @spec handle_timeout_provider_error(state(), Event.Error.t()) :: state()
   defp handle_timeout_provider_error(state, event) do
     {mode, checkpoint_safety} = classify_timeout_recovery(state, event)
+
+    partial_text =
+      if mode == :continue_partial,
+        do: latest_partial_assistant_text(state.transcript),
+        else: ""
+
     message = timeout_error_message(mode, checkpoint_safety)
     state = report_turn_error(state, message)
     error_message_id = Transcript.last_entry_id(state.transcript)
@@ -17941,7 +17947,8 @@ defmodule MingaAgent.Session do
     pending = %{
       mode: mode,
       checkpoint_safety: checkpoint_safety,
-      message_id: error_message_id
+      message_id: error_message_id,
+      partial_text: partial_text
     }
 
     state = %{state | pending_timeout_recovery: pending}
@@ -18085,7 +18092,7 @@ defmodule MingaAgent.Session do
         )
 
       true ->
-        install_round_recovery(state, pending.message_id, pending.mode)
+        install_round_recovery(state, pending.message_id, pending.mode, pending.partial_text)
     end
   end
 
@@ -18114,9 +18121,14 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec install_round_recovery(state(), pos_integer() | nil, :retry_round | :continue_partial) ::
+  @spec install_round_recovery(
+          state(),
+          pos_integer() | nil,
+          :retry_round | :continue_partial,
+          String.t()
+        ) ::
           state()
-  defp install_round_recovery(state, message_id, mode)
+  defp install_round_recovery(state, message_id, mode, partial_text)
        when is_integer(message_id) and message_id > 0 do
     offer = System.unique_integer([:positive, :monotonic]) + 1
     label = if mode == :continue_partial, do: "Continue", else: "Retry"
@@ -18126,6 +18138,7 @@ defmodule MingaAgent.Session do
       offer: offer,
       message_id: message_id,
       mode: mode,
+      partial_text: partial_text,
       model_selection: state.model_selection,
       provider_id: state.provider.id
     }
@@ -18134,7 +18147,32 @@ defmodule MingaAgent.Session do
     |> broadcast({:send_error_recovery_changed, recovery})
   end
 
-  defp install_round_recovery(state, _message_id, _mode), do: clear_send_error_recovery(state)
+  defp install_round_recovery(state, _message_id, _mode, _partial_text),
+    do: clear_send_error_recovery(state)
+
+  @spec latest_partial_assistant_text(Transcript.t()) :: String.t()
+  defp latest_partial_assistant_text(transcript) do
+    transcript
+    |> Transcript.messages()
+    |> Enum.reverse()
+    |> Enum.reduce_while([], fn
+      {:assistant, text}, acc when is_binary(text) -> {:cont, [text | acc]}
+      {:thinking, _text}, acc -> {:cont, acc}
+      {:usage, _usage}, acc -> {:cont, acc}
+      _boundary, acc -> {:halt, acc}
+    end)
+    |> IO.iodata_to_binary()
+  end
+
+  @spec timeout_continue_prompt(String.t()) :: String.t()
+  defp timeout_continue_prompt(partial_text)
+       when is_binary(partial_text) and partial_text != "" do
+    "Your previous response was interrupted mid-stream after you wrote the following partial text:\n\n" <>
+      partial_text <>
+      "\n\nPlease continue from where you left off. Do not repeat what you already said."
+  end
+
+  defp timeout_continue_prompt(_empty), do: @timeout_continue_prompt
 
   @spec install_recovery_at(state(), pos_integer() | nil, SendErrorRecovery.kind()) :: state()
   defp install_recovery_at(state, message_id, kind)
@@ -18236,7 +18274,7 @@ defmodule MingaAgent.Session do
         case continue_provider_request(
                %{state | overflow_recovery: nil, last_turn_origin: nil, round_recovery: nil},
                execution,
-               @timeout_continue_prompt
+               timeout_continue_prompt(Map.get(round, :partial_text, ""))
              ) do
           {:reply, :ok, continued} ->
             origin = %{

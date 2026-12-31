@@ -405,7 +405,12 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
         cause: %{status: 429, provider_code: "usage_limit_reached"}
       }
 
-      for error <- [auth_error, usage_limit] do
+      auth_text_error = %ReqLLM.Error.API.Stream{
+        reason: "Stream failed: 401 unauthorized timeout",
+        cause: nil
+      }
+
+      for error <- [auth_error, auth_text_error, usage_limit] do
         calls = :counters.new(1, [:atomics])
 
         client = fn _model, _messages, _opts ->
@@ -557,9 +562,14 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       assert last_message.role == :user
 
       assert Enum.any?(last_message.content, fn
-               %{text: text} -> text =~ "continue from where you left off"
-               _ -> false
+               %{text: text} ->
+                 text =~ "Half done" and text =~ "continue from where you left off"
+
+               _ ->
+                 false
              end)
+
+      assert Enum.count(Session.messages(session), &match?({:assistant, "Half done"}, &1)) == 1
     end
 
     test "checkpoint with an admitted tool of unknown outcome offers Open Messages and explains why" do
@@ -650,9 +660,14 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       last_message = hd(Enum.reverse(continue_request.messages))
 
       assert Enum.any?(last_message.content, fn
-               %{text: text} -> text =~ "continue from where you left off"
-               _ -> false
+               %{text: text} ->
+                 text =~ "First half" and text =~ "continue from where you left off"
+
+               _ ->
+                 false
              end)
+
+      assert Enum.count(Session.messages(session), &match?({:assistant, "First half"}, &1)) == 1
     end
 
     test "uncheckpointed tool activity still refuses Retry and explains why" do
