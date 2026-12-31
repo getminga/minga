@@ -7,5 +7,6 @@ rust/minga-gtk/src/shell/keys.rs
 rust/minga-gtk/src/surface/panels.rs
 macos/Sources/Views/Editor/SpaceLeaderChord.swift
 lib/minga_editor/handlers/gui_action_handler.ex
+lib/minga_editor.ex
 lib/minga_editor/input/cua/space_leader.ex
 lib/minga_editor/input/ordered.ex

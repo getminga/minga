@@ -9,6 +9,7 @@ vars == <<s>>
  *         | Compare macOS SpaceLeaderChord for the phase order. A pending or repeating press cancels on a changed responder, offer, or eligibility. Consume its remaining repeat and release.
  * Send    | GTK IntentSink preserves the existing space_leader_gesture order alongside native focus observations and input.
  * Receive | GuiActionHandler and Input.CUA.SpaceLeader bind Begin to the current Editor owner and resolve the same press. Input.Ordered and NativeExtensionCardFocus cover shortcut admission and parked keys.
+ * Release | NativeFocus.release retires Editor authority before GTK settles Escape from a committed frame. Keep the last native observation until leave or a newer enter. A stale rail gesture cannot bind a different effective owner in that interval.
  *         | Here host outcomes stand for accepted phases, Vim leader entry, the scoped suffix, or ordinary input to the current widget. The model does not implement Which-key or key parsing.
  *)
 
@@ -47,6 +48,11 @@ Plan(scenario) ==
       [] scenario = "filter-to-rail" -> <<"filter", "down", "renew", "repeat", "up", "down", "up">>
       [] scenario = "filter-repeat" -> <<"filter", "down", "repeat", "up">>
       [] scenario = "document-repeat" -> <<"document", "down", "repeat", "up">>
+      [] scenario = "escape-space-gap" -> <<"escape", "down", "up", "settled-return", "down", "up">>
+      [] scenario = "escape-repeat-gap" -> <<"escape", "down", "repeat", "repeat", "up", "settled-return", "down", "up">>
+      [] scenario = "escape-new-rail" -> <<"escape", "down", "up", "renew", "down", "up">>
+      [] scenario = "escape-valid-document-gesture" -> <<"escape", "down", "up", "settled-return", "document-begin", "document-tap">>
+      [] scenario = "modal-space-gap" -> <<"cover", "down", "up", "modal", "down", "up">>
 
 TapOutcome(model) == IF model = "vim" THEN <<"leader">> ELSE <<>>
 
@@ -68,6 +74,11 @@ ExpectedWire(scenario) ==
       [] scenario = "filter-to-rail" -> <<"observe", "filter-space", "observe", "begin", "tap">>
       [] scenario = "filter-repeat" -> <<"observe", "filter-space", "filter-space">>
       [] scenario = "document-repeat" -> <<"observe", "document-space", "document-space">>
+      [] scenario = "escape-space-gap" -> <<"escape", "begin", "tap", "observe", "document-space">>
+      [] scenario = "escape-repeat-gap" -> <<"escape", "begin", "repeat-initial", "repeat-next", "cancel", "observe", "document-space">>
+      [] scenario = "escape-new-rail" -> <<"escape", "begin", "tap", "observe", "begin", "tap">>
+      [] scenario = "escape-valid-document-gesture" -> <<"escape", "begin", "tap", "observe", "begin", "tap">>
+      [] scenario = "modal-space-gap" -> <<"cover", "begin", "tap", "observe", "modal-space">>
 
 ExpectedEffects(scenario, model) ==
     CASE scenario = "tap" -> TapOutcome(model)
@@ -85,19 +96,25 @@ ExpectedEffects(scenario, model) ==
       [] scenario = "filter-to-rail" -> <<"filter-space">> \o TapOutcome(model)
       [] scenario = "filter-repeat" -> <<"filter-space", "filter-space">>
       [] scenario = "document-repeat" -> <<"document-space", "document-space">>
+      [] scenario \in {"escape-space-gap", "escape-repeat-gap"} -> <<"document-space">>
+      [] scenario = "escape-new-rail" -> TapOutcome(model)
+      [] scenario = "escape-valid-document-gesture" -> IF model = "cua" THEN <<"document-space">> ELSE <<"leader">>
+      [] scenario = "modal-space-gap" -> <<"modal-space">>
 
 ExpectedBegins(scenario) ==
     CASE scenario \in {"chord", "repeat-then-key"} -> <<Rail, Rail>>
       [] scenario \in {"renew", "reentry"} -> <<Rail, NextScope(scenario)>>
-      [] scenario = "filter-to-rail" -> <<NextScope("renew")>>
-      [] scenario \in {"modified-start", "filter-repeat", "document-repeat"} -> <<>>
+      [] scenario \in {"filter-to-rail", "escape-new-rail"} -> <<NextScope("renew")>>
+      [] scenario = "escape-valid-document-gesture" -> <<NextScope("document")>>
+      [] scenario \in {"modified-start", "filter-repeat", "document-repeat", "escape-space-gap", "escape-repeat-gap", "modal-space-gap"} -> <<>>
       [] OTHER -> <<Rail>>
 
 Init ==
     \E scenario \in Scenarios, model \in {"vim", "cua"}:
         s = [scenario |-> scenario, model |-> model, produced |-> 0, native |-> Rail,
-             phase |-> "idle", outside |-> NoScope, wire |-> <<>>, sent |-> <<>>, host |-> Rail, held |-> NoScope,
-             suffix |-> FALSE, effects |-> <<>>, begins |-> <<>>, mismatchedScope |-> FALSE]
+             phase |-> "idle", outside |-> NoScope, wire |-> <<>>, sent |-> <<>>, host |-> Rail, reported |-> Rail,
+             held |-> NoScope, suffix |-> FALSE, effects |-> <<>>, begins |-> <<>>, mismatchedScope |-> FALSE,
+             releaseLeak |-> FALSE]
 
 Send(state, kind, scope) ==
     [state EXCEPT !.wire = Append(@, Token(kind, scope)), !.sent = Append(@, kind)]
@@ -123,6 +140,13 @@ Capture(state, action) ==
                            THEN Send(prior, "observe", NoScope) ELSE prior
                reported == IF action = "renew" /\ Defect = "publish-old-offer" THEN state.native ELSE next
            IN [Send(departed, "observe", reported) EXCEPT !.native = next]
+      [] action = "escape" -> Send(Cancel(state), "escape", state.native)
+      [] action = "cover" -> Send(state, "cover", state.native)
+      [] action = "settled-return" ->
+           LET next == NextScope("document")
+           IN [Send(Cancel(state), "observe", next) EXCEPT !.native = next]
+      [] action = "document-begin" -> Send(state, "begin", state.native)
+      [] action = "document-tap" -> Send(state, "tap", state.native)
       [] action = "down" \/ (action \in ModifiedDown /\ Defect = "capture-modified") ->
            IF Eligible(state.native)
            THEN LET started == [Send(state, "begin", state.native) EXCEPT !.phase = "pending"]
@@ -161,14 +185,22 @@ Capture(state, action) ==
 Produce ==
     LET plan == Plan(s.scenario) IN
     /\ s.produced < Len(plan)
+    /\ plan[s.produced + 1] # "settled-return" \/ s.host.kind = "document"
     /\ s' = Capture([s EXCEPT !.produced = @ + 1], plan[s.produced + 1])
 
 Apply(state, event) ==
     CASE event.kind = "observe" ->
-           IF SameWireOffer(state.host, event.scope) THEN state
-           ELSE [state EXCEPT !.host = event.scope, !.held = NoScope, !.suffix = FALSE]
+           IF SameWireOffer(state.reported, event.scope) THEN state
+           ELSE [state EXCEPT !.host = event.scope, !.reported = event.scope, !.held = NoScope, !.suffix = FALSE]
+      [] event.kind = "escape" ->
+           [state EXCEPT !.host = NextScope("document"), !.held = NoScope, !.suffix = FALSE]
+      [] event.kind = "cover" ->
+           [state EXCEPT !.host = NextScope("modal"), !.held = NoScope, !.suffix = FALSE]
       [] event.kind = "begin" ->
-           IF state.host.kind = "rail"
+           IF (state.host = state.reported /\ state.host.kind \in {"rail", "document"}
+                /\ (state.host.kind # "document" \/ Defect # "block-document-after-leave"))
+                \/ (Defect = "bind-begin-after-release" /\ state.host.kind = "document")
+                \/ (Defect = "bind-begin-under-cover" /\ state.host.kind = "modal")
            THEN [state EXCEPT !.held = state.host, !.begins = Append(@, state.host),
                              !.mismatchedScope = @ \/ event.scope # state.host]
            ELSE state
@@ -176,14 +208,19 @@ Apply(state, event) ==
       [] event.kind = "prefix" -> [state EXCEPT !.suffix = TRUE]
       [] event.kind = "key" -> [state EXCEPT !.held = NoScope, !.effects = Append(@, "key")]
       [] event.kind \in {"tap", "chord", "repeat-initial", "repeat-next"} ->
-           IF state.held = state.host /\ state.host.kind = "rail"
-           THEN LET effect == CASE event.kind # "tap" -> <<event.kind>>
+           IF state.held = state.host /\ state.host # NoScope
+           THEN LET document == state.host.kind = "document" /\ state.model = "cua"
+                    overlay == state.host.kind = "modal"
+                    effect == CASE document -> <<"document-space">>
+                                [] overlay -> <<"modal-space">>
+                                [] event.kind # "tap" -> <<event.kind>>
                                 [] state.suffix -> <<"suffix">>
                                 [] OTHER -> TapOutcome(state.model)
                     keep == event.kind \in {"repeat-initial", "repeat-next"}
                 IN [state EXCEPT !.effects = @ \o effect,
                                  !.held = IF keep THEN state.host ELSE NoScope, !.suffix = FALSE,
-                                 !.mismatchedScope = @ \/ event.scope # state.held]
+                                 !.mismatchedScope = @ \/ event.scope # state.held,
+                                 !.releaseLeak = @ \/ ((document \/ overlay) /\ event.scope.kind = "rail")]
            ELSE state
       [] OTHER ->
            IF event.scope = state.host THEN [state EXCEPT !.effects = Append(@, event.kind)] ELSE state
@@ -201,6 +238,7 @@ OnlyIntendedGestures ==
     /\ IsPrefix(s.effects, ExpectedEffects(s.scenario, s.model))
     /\ IsPrefix(s.begins, ExpectedBegins(s.scenario))
     /\ ~s.mismatchedScope
+NoReleasedRailEdit == ~s.releaseLeak
 
 Finished == s.produced = Len(Plan(s.scenario)) /\ s.wire = <<>>
 ExpectedOutcome == Finished =>

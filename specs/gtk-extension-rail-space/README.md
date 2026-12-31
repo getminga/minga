@@ -6,6 +6,8 @@ Start a gesture only on an eligible extension rail responder and only from a new
 
 The model records the gesture sequence and interleaves native production with FIFO delivery to the Editor. `observe` represents the existing host focus observation, and the scope beside each gesture is an assertion aid. The gesture packets do not carry an offer. The Editor binds `begin` to its ordered current owner. The extension focus and Escape models cover focus admission and the return to the document. This model checks the producer's ordering, including interruption of a physical press.
 
+Idle Escape can release Editor focus before GTK commits the result. A programmatically opened modal can also take authority before it is visible. Keep the last reported native extension occurrence separate from effective Editor focus until the matching native leave, a newer native enter, or a connection reset. During this gap, deny a gesture that would bind the old rail's physical Space to the document or modal. The frontend reports the real focus transition through the ordered path before sending input from the new owner. The final document-gesture trace also exercises the existing AppKit document route, so the shared Editor guard preserves legitimate document gestures.
+
 The traces assume the active window receives the press and release. On deactivation, retire the gesture. Recovery must keep an ambiguous held repeat from starting a fresh press when the window returns. That boundary needs a native check because GTK may miss the intervening release.
 
 | Trace | Expected result |
@@ -21,5 +23,9 @@ The traces assume the active window receives the press and release. On deactivat
 | Replace the rail offer or return to the same offer with a new focus occurrence | The old physical press cannot resolve on the new rail. The next press binds the new owner |
 | Start Space in a filter and move into a rail before the release | A repeat from the filter cannot start a rail gesture |
 | Keep Space pressed within the same filter or document | Ordinary native input still receives its repeat |
+| Press and release Space on the old rail before GTK commits idle Escape's return to the document | The stale Begin and Tap cannot edit the CUA document. A fresh press after the native return uses the document |
+| A Space press repeats on the old rail, or a new rail takes focus before Escape's return frame | The old press has no document authority. A fresh gesture on the newly reported rail can bind its exact occurrence |
+| The native leave arrives before a legitimate document Space gesture | The gesture can now bind the document and type one CUA space |
+| The Editor opens a modal and Space arrives from the still-visible rail | The old gesture cannot type into the modal. Native modal Space works after the focus observation |
 
-Run `scripts/tlc --models gtk-extension-rail-space`. The negative controls cover a duplicate native activation, an Enter key captured as a chord, a captured filter key, a stale offer or missing leave edge, a missing cancellation, stale repeats or releases, incorrectly captured modified input, and a repeat sequence that drops an ordinary key or a native text repeat.
+Run `scripts/tlc --models gtk-extension-rail-space`. The negative controls cover native activation leaking through a gesture, Enter captured as a chord, a captured filter key, a stale offer or missing leave edge, missing cancellation, stale repeats or releases, modified input, dropped native repeats or ordinary keys, and incorrect gesture admission when the Editor leaves the rail before the native focus change.
