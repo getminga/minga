@@ -1731,5 +1731,26 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       assert {nil, []} = MingaEditor.Agent.MentionSignals.catalog(state)
     end
+
+    test "second mention on the same line completes and locks into a second pill", %{tmp_dir: dir} do
+      state = project_state(dir, ["lib/first.ex", "lib/second.ex"])
+
+      typed = type_text(state, "see @lib/first.ex and @lib/second.ex")
+      raw = PromptBuffer.input_text(typed.workspace.agent_ui)
+      mentions = typed.workspace.agent_ui.panel.draft_file_mentions
+      assert length(MingaAgent.DraftFileMentions.live_ids(mentions, raw)) == 2
+
+      assert PromptBuffer.expand_text(typed.workspace.agent_ui, raw) ==
+               "see @lib/first.ex and @lib/second.ex"
+    end
+
+    test "multibyte prefix before a mention completes and locks cleanly", %{tmp_dir: dir} do
+      state = project_state(dir, ["lib/first.ex"])
+      typed = type_text(state, "café @lib/first.ex")
+      raw = PromptBuffer.input_text(typed.workspace.agent_ui)
+      mentions = typed.workspace.agent_ui.panel.draft_file_mentions
+      assert length(MingaAgent.DraftFileMentions.live_ids(mentions, raw)) == 1
+      assert PromptBuffer.expand_text(typed.workspace.agent_ui, raw) == "café @lib/first.ex"
+    end
   end
 end

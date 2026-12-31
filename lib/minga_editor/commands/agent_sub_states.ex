@@ -1347,17 +1347,46 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec should_trigger_mention?(state()) :: boolean()
   defp should_trigger_mention?(state) do
     panel = state.workspace.agent_ui.panel
-    {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
     full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+    {line, col} = input_grapheme_cursor(panel, full_text)
     FileMention.should_trigger_at?(full_text, line, col)
   end
+
+  @spec input_grapheme_cursor(Panel.t(), String.t()) :: {non_neg_integer(), non_neg_integer()}
+  defp input_grapheme_cursor(panel, full_text) do
+    {line, byte_col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
+    {line, FileMention.byte_col_to_grapheme_col(full_text, line, byte_col)}
+  end
+
+  @spec refresh_mention_statuses(state()) :: state()
+  defp refresh_mention_statuses(state) do
+    panel = state.workspace.agent_ui.panel
+    maybe_update_mention_statuses(state, panel)
+  end
+
+  @spec maybe_update_mention_statuses(state(), Panel.t()) :: state()
+  defp maybe_update_mention_statuses(state, %{prompt_buffer: buf} = panel) when is_pid(buf) do
+    full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+    statuses = MentionSignals.mention_statuses(state, full_text)
+
+    if statuses == panel.mention_statuses do
+      state
+    else
+      update_panel(state, fn p -> %{p | mention_statuses: statuses} end)
+    end
+  end
+
+  defp maybe_update_mention_statuses(state, _panel), do: state
 
   @spec start_mention_completion(state()) :: state()
   defp start_mention_completion(state) do
     {files, signals} = mention_sources(state)
-    {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(state.workspace.agent_ui.panel)
-    completion = MentionCompletion.new(files, signals, line, col - 1)
-    update_panel(state, fn p -> %{p | mention_completion: completion} end)
+    panel = state.workspace.agent_ui.panel
+    full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+    {line, col} = input_grapheme_cursor(panel, full_text)
+    completion = MentionCompletion.new(files, signals, line, max(col - 1, 0))
+    state = update_panel(state, fn p -> %{p | mention_completion: completion} end)
+    refresh_mention_statuses(state)
   end
 
   # The invoking conversation's files and ranking signals, read without disk I/O.
@@ -1376,8 +1405,8 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp refresh_active_mention_from_buffer(state) do
     panel = state.workspace.agent_ui.panel
     comp = panel.mention_completion
-    {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
     full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+    {line, col} = input_grapheme_cursor(panel, full_text)
 
     case FileMention.mention_token_at_cursor(full_text, line, col, include_unclosed: true) do
       %{anchor_line: a_line, anchor_col: a_col, prefix: prefix} when is_map(comp) ->
@@ -1386,10 +1415,12 @@ defmodule MingaEditor.Commands.AgentSubStates do
           |> Map.merge(%{anchor_line: a_line, anchor_col: a_col})
           |> MentionCompletion.update_prefix(prefix)
 
-        update_panel(state, fn p -> %{p | mention_completion: updated} end)
+        state = update_panel(state, fn p -> %{p | mention_completion: updated} end)
+        refresh_mention_statuses(state)
 
       _none ->
-        update_panel(state, fn p -> %{p | mention_completion: nil} end)
+        state = update_panel(state, fn p -> %{p | mention_completion: nil} end)
+        refresh_mention_statuses(state)
     end
   end
 
@@ -1408,23 +1439,27 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec do_refresh_file_mention(state(), Panel.t(), String.t() | nil) :: state()
   defp do_refresh_file_mention(state, panel, typed_char) when typed_char in [" ", "\t", "\n"] do
     state = maybe_lock_mention_before_delimiter(state, -1)
-    dismiss_file_mention_completion(state, panel)
+    state = dismiss_file_mention_completion(state, panel)
+    refresh_mention_statuses(state)
   end
 
   defp do_refresh_file_mention(state, panel, typed_char) do
     full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
 
     if :binary.match(full_text, "@") == :nomatch do
-      dismiss_file_mention_completion(state, panel)
+      state = dismiss_file_mention_completion(state, panel)
+      refresh_mention_statuses(state)
     else
-      {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
+      {line, col} = input_grapheme_cursor(panel, full_text)
 
       case FileMention.mention_token_at_cursor(full_text, line, col, include_unclosed: true) do
         nil ->
-          dismiss_file_mention_completion(state, panel)
+          state = dismiss_file_mention_completion(state, panel)
+          refresh_mention_statuses(state)
 
         token ->
-          handle_active_mention_token(state, panel, token, typed_char != nil)
+          state = handle_active_mention_token(state, panel, token, typed_char != nil)
+          refresh_mention_statuses(state)
       end
     end
   end
@@ -1461,22 +1496,28 @@ defmodule MingaEditor.Commands.AgentSubStates do
     panel = state.workspace.agent_ui.panel
 
     if is_pid(panel.prompt_buffer) do
-      {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
+      full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
+      {line, col} = input_grapheme_cursor(panel, full_text)
       check_col = col + col_offset
-      lock_mention_before_col(state, panel, line, check_col, col_offset == -1)
+      lock_mention_before_col(state, panel, full_text, line, check_col, col_offset == -1)
     else
       state
     end
   end
 
-  @spec lock_mention_before_col(state(), Panel.t(), non_neg_integer(), integer(), boolean()) ::
-          state()
-  defp lock_mention_before_col(state, _panel, _line, check_col, _advance?) when check_col <= 0,
-    do: state
+  @spec lock_mention_before_col(
+          state(),
+          Panel.t(),
+          String.t(),
+          non_neg_integer(),
+          integer(),
+          boolean()
+        ) :: state()
+  defp lock_mention_before_col(state, _panel, _full_text, _line, check_col, _advance?)
+       when check_col <= 0,
+       do: state
 
-  defp lock_mention_before_col(state, panel, line, check_col, advance?) do
-    full_text = Enum.join(MingaEditor.Agent.PromptBuffer.input_lines(panel), "\n")
-
+  defp lock_mention_before_col(state, panel, full_text, line, check_col, advance?) do
     case FileMention.mention_token_at_cursor(full_text, line, check_col, include_unclosed: true) do
       nil ->
         state
@@ -1560,7 +1601,8 @@ defmodule MingaEditor.Commands.AgentSubStates do
         new_content = Enum.join(new_lines, "\n")
 
         state = sync_mention_to_buffer_bytes(state, new_content, line, new_byte_col)
-        update_panel(state, fn p -> %{p | mention_completion: nil} end)
+        state = update_panel(state, fn p -> %{p | mention_completion: nil} end)
+        refresh_mention_statuses(state)
 
       :exhausted ->
         update_panel(state, fn p -> %{p | mention_completion: nil} end)
@@ -1584,9 +1626,9 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
       path ->
         panel = state.workspace.agent_ui.panel
-        {cursor_line, cursor_col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
         lines = MingaEditor.Agent.PromptBuffer.input_lines(panel)
         full_text = Enum.join(lines, "\n")
+        {cursor_line, cursor_col} = input_grapheme_cursor(panel, full_text)
         token = resolve_accept_token(full_text, cursor_line, cursor_col, comp)
 
         if MentionRanking.folder?(path) do

@@ -319,7 +319,6 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :agent_ui,
                :buffers,
                :cmd_hover_link,
-               :conversation_file_catalog,
                :document_highlights,
                :editing,
                :file_identities,

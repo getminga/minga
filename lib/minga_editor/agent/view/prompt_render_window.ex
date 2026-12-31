@@ -71,6 +71,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
           required(:resolved?) => boolean(),
           required(:mentions_by_line) => %{optional(non_neg_integer()) => [FileMention.mention()]},
           required(:completion) => map() | nil,
+          optional(:mention_statuses) => %{optional(String.t()) => :valid | :invalid} | nil,
           optional(:object_colors) => Theme.fold_summary_colors()
         }
 
@@ -487,6 +488,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
       project_root: nil,
       project_files: nil,
       project_folders: nil,
+      mention_statuses: nil,
       resolved?: false,
       mentions_by_line: mentions_by_line(lines),
       completion: completion
@@ -538,6 +540,17 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   defp resolve_project_context(%{resolved?: true} = ctx), do: ctx
 
   defp resolve_project_context(%{opts: opts} = ctx) do
+    case Keyword.fetch(opts, :mention_statuses) do
+      {:ok, statuses} when is_map(statuses) ->
+        %{ctx | mention_statuses: statuses, resolved?: true}
+
+      _missing_or_nil ->
+        resolve_project_files_context(ctx, opts)
+    end
+  end
+
+  @spec resolve_project_files_context(token_context(), keyword()) :: token_context()
+  defp resolve_project_files_context(ctx, opts) do
     project_root = Keyword.get(opts, :project_root)
 
     {project_files, project_folders} =
@@ -546,8 +559,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
           {nil, nil}
 
         {:ok, files} ->
-          normalized = MapSet.new(files, &normalize_project_file/1)
-          folders = normalized |> Enum.flat_map(&ancestor_folders/1) |> MapSet.new()
+          normalized = normalize_file_set(files)
+          folders = precomputed_or_derived_folders(opts, normalized)
           {normalized, folders}
 
         :error ->
@@ -561,6 +574,18 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
         project_folders: project_folders,
         resolved?: true
     }
+  end
+
+  @spec normalize_file_set(Enumerable.t()) :: MapSet.t(String.t())
+  defp normalize_file_set(%MapSet{} = files), do: files
+  defp normalize_file_set(files), do: MapSet.new(files, &normalize_project_file/1)
+
+  @spec precomputed_or_derived_folders(keyword(), MapSet.t(String.t())) :: MapSet.t(String.t())
+  defp precomputed_or_derived_folders(opts, normalized) do
+    case Keyword.fetch(opts, :project_folders) do
+      {:ok, %MapSet{} = folders} -> folders
+      _other -> normalized |> Enum.flat_map(&ancestor_folders/1) |> MapSet.new()
+    end
   end
 
   @spec ancestor_folders(String.t()) :: [String.t()]
@@ -682,6 +707,10 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   defp partial_completion_match?(_comp, _line, _col), do: false
 
   @spec known_project_entry?(String.t(), token_context()) :: boolean()
+  defp known_project_entry?(path, %{mention_statuses: statuses}) when is_map(statuses) do
+    Map.get(statuses, normalize_project_file(path)) == :valid
+  end
+
   defp known_project_entry?(_path, %{project_files: nil}), do: false
 
   defp known_project_entry?(path, %{project_files: files, project_folders: folders}) do

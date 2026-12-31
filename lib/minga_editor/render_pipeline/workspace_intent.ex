@@ -38,7 +38,6 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
               [
                 subagent_peek: nil,
                 peek_transcript: nil,
-                conversation_file_catalog: nil,
                 file_identities: %{},
                 review_source: nil,
                 review_projection: nil,
@@ -63,7 +62,6 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
           agent_transcript_lines: non_neg_integer(),
           subagent_peek: Minga.RenderModel.UI.SubagentPeek.t() | nil,
           peek_transcript: agent_transcript(),
-          conversation_file_catalog: {String.t() | nil, MapSet.t(String.t())} | nil,
           file_identities: file_identities(),
           review_source: TaskReviewWorkflow.source_selection() | nil,
           review_projection: MingaEditor.Agent.TaskReview.SourceProjection.t() | nil,
@@ -146,12 +144,6 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
     source = if projection, do: {:source, projection}
     %{workspace | subagent_peek: model, peek_transcript: source}
   end
-
-  @doc "Attaches the invoking conversation's file catalog snapshot captured in `Intent.from_editor_state/3`."
-  @spec with_conversation_file_catalog(t(), {String.t() | nil, MapSet.t(String.t())} | nil) ::
-          t()
-  def with_conversation_file_catalog(%__MODULE__{} = workspace, catalog),
-    do: %{workspace | conversation_file_catalog: catalog}
 
   @doc "Returns the child projection before packing, without ever borrowing the parent one."
   @spec peek_source(t()) :: TranscriptProjection.t() | nil

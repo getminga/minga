@@ -520,7 +520,8 @@ defmodule MingaEditor.Commands.Agent do
             state,
             text,
             state.workspace.agent_ui,
-            &{:composer_mentions_read, pressed, &1}
+            &{:composer_mentions_read, pressed, &1},
+            pressed.raw
           )
 
         state
@@ -1398,9 +1399,25 @@ defmodule MingaEditor.Commands.Agent do
   defp resolve_mentions_for_session(state, text) do
     cond do
       remote_session?(state) -> {:ok, text}
-      FileMention.extract_mentions(text) == [] -> {:ok, text}
-      true -> :read_files
+      has_sendable_mentions?(state.workspace.agent_ui, text) -> :read_files
+      true -> {:ok, text}
     end
+  end
+
+  @spec has_sendable_mentions?(UIState.t(), String.t()) :: boolean()
+  defp has_sendable_mentions?(%UIState{panel: %{draft_file_mentions: mentions} = panel}, text) do
+    raw =
+      if is_pid(panel.prompt_buffer) do
+        PromptBuffer.input_text(panel)
+      else
+        ""
+      end
+
+    has_locked? =
+      MingaAgent.DraftFileMentions.markers?(raw) and
+        MingaAgent.DraftFileMentions.live_ids(mentions, raw) != []
+
+    has_locked? or FileMention.extract_mentions(text) != []
   end
 
   # The model check runs at send, not at attach, so images can be attached first

@@ -118,6 +118,21 @@ defmodule MingaAgent.FileMention do
   end
 
   @doc """
+  Converts a 0-indexed `{line, byte_col}` cursor (UTF-8 byte offset within `line`)
+  to a 0-indexed grapheme column on that line.
+  """
+  @spec byte_col_to_grapheme_col(String.t(), non_neg_integer(), non_neg_integer()) ::
+          non_neg_integer()
+  def byte_col_to_grapheme_col(text, line, byte_col)
+      when is_binary(text) and is_integer(line) and line >= 0 and is_integer(byte_col) and
+             byte_col >= 0 do
+    case line_slice(text, line) do
+      {:ok, _start, line_text} -> byte_offset_to_col(line_text, byte_col)
+      :error -> byte_col
+    end
+  end
+
+  @doc """
   Returns true when `{line, col}` (0-indexed line and grapheme column) falls inside an inline
   backtick code span or fenced code block.
   """
@@ -351,8 +366,9 @@ defmodule MingaAgent.FileMention do
   defp scan_backtick_run(text, pos, line_end, size, include_unclosed?, acc) do
     tick_len = count_run(text, pos, size, ?`)
     after_open = pos + tick_len
+    limit = paragraph_end(text, after_open, size)
 
-    case find_closing_ticks(text, after_open, size, tick_len) do
+    case find_closing_ticks(text, after_open, limit, tick_len) do
       {:ok, close_end} ->
         new_acc = [{pos, close_end} | acc]
 
@@ -431,22 +447,46 @@ defmodule MingaAgent.FileMention do
     end
   end
 
+  # CommonMark inline code spans cannot cross a blank line or a fenced code block opener.
+  @spec paragraph_end(binary(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
+  defp paragraph_end(_text, pos, size) when pos >= size, do: size
+
+  defp paragraph_end(text, pos, size) do
+    {line_end, next_pos} = next_line_bounds(text, pos, size)
+    scan_paragraph_lines(text, next_pos, size, line_end)
+  end
+
+  @spec scan_paragraph_lines(binary(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          non_neg_integer()
+  defp scan_paragraph_lines(_text, pos, size, prev_end) when pos >= size, do: max(size, prev_end)
+
+  defp scan_paragraph_lines(text, pos, size, prev_end) do
+    {line_end, next_pos} = next_line_bounds(text, pos, size)
+    line = binary_part(text, pos, line_end - pos)
+
+    if only_spaces_or_tabs?(line) or opening_fence(line) != nil do
+      prev_end
+    else
+      scan_paragraph_lines(text, next_pos, size, line_end)
+    end
+  end
+
   @spec find_closing_ticks(binary(), non_neg_integer(), non_neg_integer(), pos_integer()) ::
           {:ok, non_neg_integer()} | :error
-  defp find_closing_ticks(_text, pos, size, _len) when pos >= size, do: :error
+  defp find_closing_ticks(_text, pos, limit, _len) when pos >= limit, do: :error
 
-  defp find_closing_ticks(text, pos, size, len) do
-    case :binary.match(text, "`", scope: {pos, size - pos}) do
+  defp find_closing_ticks(text, pos, limit, len) do
+    case :binary.match(text, "`", scope: {pos, limit - pos}) do
       :nomatch ->
         :error
 
       {tick_pos, 1} ->
-        run_len = count_run(text, tick_pos, size, ?`)
+        run_len = count_run(text, tick_pos, limit, ?`)
 
         if run_len == len do
           {:ok, tick_pos + run_len}
         else
-          find_closing_ticks(text, tick_pos + run_len, size, len)
+          find_closing_ticks(text, tick_pos + run_len, limit, len)
         end
     end
   end
@@ -556,15 +596,15 @@ defmodule MingaAgent.FileMention do
   """
   @spec resolve_prompt(String.t(), Root.t() | nil, keyword()) ::
           {:ok, String.t()} | {:ok, [ContentPart.t()]} | {:error, String.t()}
-  def resolve_prompt(text, nil, _opts) do
-    case extract_mentions(text) do
+  def resolve_prompt(text, nil, opts) do
+    case Keyword.get(opts, :mentions, extract_mentions(text)) do
       [] -> {:ok, text}
       _mentions -> {:error, "Cannot resolve file mentions without an active directory workspace"}
     end
   end
 
   def resolve_prompt(text, %Root{} = workspace_root, opts) do
-    mentions = extract_mentions(text)
+    mentions = Keyword.get(opts, :mentions, extract_mentions(text))
 
     if mentions == [] do
       {:ok, text}

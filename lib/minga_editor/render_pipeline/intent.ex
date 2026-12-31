@@ -50,7 +50,6 @@ defmodule MingaEditor.RenderPipeline.Intent do
       state.workspace
       |> WorkspaceIntent.from_workspace(search, state.buffer_lifecycle.file_identities)
       |> WorkspaceIntent.with_subagent_peek(SubagentPeekBuilder.capture(state))
-      |> WorkspaceIntent.with_conversation_file_catalog(conversation_file_catalog(state))
 
     %__MODULE__{
       frame: FrameIntent.from_editor_state(state, workspace.file_identities, now_ms),
@@ -64,39 +63,6 @@ defmodule MingaEditor.RenderPipeline.Intent do
       revision: revision
     }
   end
-
-  # Only read the conversation's file catalog when an agent chat is displayed and its draft mentions `@`.
-  @spec conversation_file_catalog(EditorState.t()) ::
-          {String.t() | nil, MapSet.t(String.t())} | nil
-  defp conversation_file_catalog(
-         %EditorState{workspace: %{windows: windows, agent_ui: ui}} = state
-       ) do
-    if agent_chat_displayed?(windows) and composer_has_at_sign?(ui) do
-      MingaEditor.Agent.MentionSignals.catalog_set(state)
-    end
-  end
-
-  @spec agent_chat_displayed?(MingaEditor.State.Windows.t()) :: boolean()
-  defp agent_chat_displayed?(windows) do
-    Enum.any?(
-      Map.values(windows.map),
-      &match?(%{content: {:agent_chat, id}} when is_binary(id), &1)
-    )
-  end
-
-  @spec composer_has_at_sign?(MingaEditor.Agent.UIState.t()) :: boolean()
-  defp composer_has_at_sign?(%{panel: %{mention_completion: comp}}) when comp != nil, do: true
-
-  defp composer_has_at_sign?(%{panel: %{prompt_buffer: buf}}) when is_pid(buf) do
-    buf
-    |> Minga.Buffer.content()
-    |> :binary.match("@")
-    |> Kernel.!=(:nomatch)
-  catch
-    :exit, _ -> false
-  end
-
-  defp composer_has_at_sign?(_ui), do: false
 
   @spec active_cursor(pid() | nil) :: Minga.Editing.Search.position()
   defp active_cursor(buffer) when is_pid(buffer) do

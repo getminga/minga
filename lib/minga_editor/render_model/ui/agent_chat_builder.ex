@@ -816,27 +816,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   @spec unresolved_mention_hints(Context.t(), Panel.t()) :: [AgentChat.composer_hint()]
-  defp unresolved_mention_hints(ctx, _panel) do
+  defp unresolved_mention_hints(ctx, %Panel{mention_statuses: statuses}) do
     full_text = Enum.join(ctx.prompt.projection.lines, "\n")
 
     if :binary.match(full_text, "@") == :nomatch do
       []
     else
-      files =
-        case ctx.intent.workspace.conversation_file_catalog do
-          {_root, catalog} -> catalog
-          nil -> MapSet.new()
-        end
-
-      folders = files |> Enum.flat_map(&mention_ancestor_folders/1) |> MapSet.new()
-
       unresolved =
         full_text
         |> MingaAgent.FileMention.extract_mentions(include_unclosed: true)
         |> Enum.reject(fn %{path: path} ->
-          norm = String.trim_leading(path, "./")
-          folder = String.trim_trailing(norm, "/") <> "/"
-          MapSet.member?(files, norm) or MapSet.member?(folders, folder)
+          norm = trim_leading_dot_slash(path)
+          Map.get(statuses, norm) == :valid
         end)
 
       case unresolved do
@@ -847,14 +838,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     end
   end
 
-  @spec mention_ancestor_folders(String.t()) :: [String.t()]
-  defp mention_ancestor_folders(path) do
-    path
-    |> Path.split()
-    |> Enum.drop(-1)
-    |> Enum.scan(&Path.join(&2, &1))
-    |> Enum.map(&(&1 <> "/"))
-  end
+  @spec trim_leading_dot_slash(String.t()) :: String.t()
+  defp trim_leading_dot_slash("./" <> rest), do: trim_leading_dot_slash(rest)
+  defp trim_leading_dot_slash(path), do: path
 
   # Stop is hinted exactly when this conversation has a turn to stop: the stop
   # target is what the stop command acts on, so the hint cannot name a key that

@@ -476,20 +476,13 @@ defmodule MingaEditor.RenderPipeline.Content do
 
     owner = PromptInput.rendered_owner(id, ctx.ui_state)
 
-    {catalog_root, catalog_files} =
-      case state.intent.workspace.conversation_file_catalog do
-        {root, files} -> {root, files}
-        nil -> {nil, MapSet.new()}
-      end
-
     {prompt_window, lease} =
       PromptRenderWindow.build_presented(ctx, projection.columns, prompt_rect,
         projection: projection,
         submission_owner: owner,
         presentation_id: presentation_id,
         previous_presentation: state.caches.prompt_presentation,
-        project_root: catalog_root,
-        project_files: catalog_files,
+        mention_statuses: ctx.ui_state.panel.mention_statuses,
         cursor_eligible:
           state.intent.frame.focus_owner.responder == :editor_view and
             state.intent.frame.focus_owner.surface == :agent,

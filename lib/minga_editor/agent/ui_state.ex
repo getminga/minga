@@ -452,7 +452,8 @@ defmodule MingaEditor.Agent.UIState do
           | history_index: -1,
             pasted_blocks: [],
             draft_images: MingaAgent.DraftImages.reset(panel.draft_images),
-            draft_file_mentions: MingaAgent.DraftFileMentions.reset(panel.draft_file_mentions)
+            draft_file_mentions: MingaAgent.DraftFileMentions.reset(panel.draft_file_mentions),
+            mention_statuses: %{}
         }
     }
   end

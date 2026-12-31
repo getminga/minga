@@ -49,11 +49,84 @@ defmodule MingaEditor.Agent.MentionSignals do
     end
   end
 
-  @doc "Returns the invoking conversation's normalized project file set and root, or `{nil, nil}` when empty."
+  @doc """
+  Computes `%{normalized_path => :valid | :invalid}` for the plain-text `@` mentions in `full_text`
+  against the invoking conversation's cached `WorkspaceSnapshot` without rebuilding the catalog or
+  touching disk. Returns `%{}` immediately when `full_text` contains no `@`.
+  """
+  @spec mention_statuses(EditorState.t(), String.t()) :: %{
+          optional(String.t()) => :valid | :invalid
+        }
+  def mention_statuses(%EditorState{} = state, full_text) when is_binary(full_text) do
+    if :binary.match(full_text, "@") == :nomatch do
+      %{}
+    else
+      build_mention_statuses(state, full_text)
+    end
+  end
+
+  @spec build_mention_statuses(EditorState.t(), String.t()) :: %{
+          optional(String.t()) => :valid | :invalid
+        }
+  defp build_mention_statuses(state, full_text) do
+    case FileMention.extract_mentions(full_text, include_unclosed: true) do
+      [] ->
+        %{}
+
+      mentions ->
+        snapshot = active_conversation_snapshot(state)
+        Map.new(mentions, &mention_status_entry(snapshot, &1))
+    end
+  end
+
+  @spec mention_status_entry(Minga.Project.WorkspaceSnapshot.t() | nil, FileMention.mention()) ::
+          {String.t(), :valid | :invalid}
+  defp mention_status_entry(snapshot, %{path: path}) do
+    norm = normalize_file(path)
+
+    status =
+      if Minga.Project.WorkspaceSnapshot.known_file?(snapshot, norm) or
+           Minga.Project.WorkspaceSnapshot.known_folder?(snapshot, norm) do
+        :valid
+      else
+        :invalid
+      end
+
+    {norm, status}
+  end
+
+  @doc "Returns the invoking conversation's normalized project file set and root."
   @spec catalog_set(EditorState.t()) :: {String.t() | nil, MapSet.t(String.t())}
   def catalog_set(%EditorState{} = state) do
-    {root, files} = catalog(state)
-    {root, MapSet.new(files, &normalize_file/1)}
+    case active_conversation_snapshot(state) do
+      %Minga.Project.WorkspaceSnapshot{root: %{path: root}, file_set: file_set} ->
+        {root, file_set}
+
+      nil ->
+        {nil, MapSet.new()}
+    end
+  end
+
+  @spec active_conversation_snapshot(EditorState.t()) ::
+          Minga.Project.WorkspaceSnapshot.t() | nil
+  defp active_conversation_snapshot(%EditorState{} = state) do
+    snapshot = safe_snapshot(state.interaction.project_server)
+    conv_root = active_conversation_root(state)
+
+    case {conv_root, snapshot} do
+      {:scratch, _snapshot} ->
+        nil
+
+      {nil, %Minga.Project.WorkspaceSnapshot{} = snap} ->
+        snap
+
+      {root, %Minga.Project.WorkspaceSnapshot{root: %{path: snap_root}} = snap}
+      when is_binary(root) ->
+        if same_root?(root, snap_root), do: snap, else: nil
+
+      _none ->
+        nil
+    end
   end
 
   @spec safe_snapshot(GenServer.server()) :: Minga.Project.WorkspaceSnapshot.t() | nil

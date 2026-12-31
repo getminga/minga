@@ -352,6 +352,25 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
       assert [%{severity: :error, start_col: 0, end_col: 10}] = model.diagnostic_ranges
     end
 
+    test "uses precomputed mention_statuses without rebuilding the project catalog" do
+      statuses = %{"lib/minga/buffer/author.ex" => :valid, "lib/minga/author.ex" => :invalid}
+
+      model =
+        PromptRenderWindow.build(
+          prompt_ctx("@lib/minga/buffer/author.ex @lib/minga/author.ex", input_focused: true),
+          80,
+          {0, 0, 80, 1},
+          mention_statuses: statuses
+        )
+
+      assert [%{severity: :error, start_col: 28, end_col: 48}] = model.diagnostic_ranges
+
+      assert Enum.any?(
+               hd(model.rows).spans,
+               &match?(%{start_col: 0, end_col: 27, attrs: 5, font_weight: 5}, &1)
+             )
+    end
+
     test "renders locked file mentions as :file inline objects with capsule colors" do
       {:ok, id, mentions} =
         MingaAgent.DraftFileMentions.add(

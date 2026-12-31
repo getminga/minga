@@ -129,6 +129,68 @@ defmodule MingaAgent.DraftFileMentions do
     end
   end
 
+  @doc """
+  Expands known markers to `@path` and returns `{expanded_text, mentions}` with exact path
+  boundaries for locked pills and normal send-time extraction for plain `@path` text.
+
+  Surrounding punctuation (such as a trailing comma) never merges into a locked pill's path,
+  and spaces inside a locked pill's filename never truncate it.
+  """
+  @spec extract_prompt_mentions(t(), String.t()) ::
+          {String.t(), [MingaAgent.FileMention.mention()]}
+  def extract_prompt_mentions(%__MODULE__{} = table, text) when is_binary(text) do
+    if markers?(text) do
+      {expanded_parts, mask_parts, pill_mentions, _col} =
+        @marker_pattern
+        |> Regex.split(text, include_captures: true)
+        |> Enum.reduce({[], [], [], 0}, &accumulate_prompt_part(table, &1, &2))
+
+      expanded = IO.iodata_to_binary(Enum.reverse(expanded_parts))
+      plain_mask = IO.iodata_to_binary(Enum.reverse(mask_parts))
+      plain_mentions = MingaAgent.FileMention.extract_mentions(plain_mask)
+
+      all_mentions =
+        (pill_mentions ++ plain_mentions)
+        |> Enum.sort_by(& &1.start_col)
+
+      {expanded, all_mentions}
+    else
+      {text, MingaAgent.FileMention.extract_mentions(text)}
+    end
+  end
+
+  @spec accumulate_prompt_part(
+          t(),
+          String.t(),
+          {iodata(), iodata(), [MingaAgent.FileMention.mention()], non_neg_integer()}
+        ) :: {iodata(), iodata(), [MingaAgent.FileMention.mention()], non_neg_integer()}
+  defp accumulate_prompt_part(table, <<cp::utf8>> = part, {expanded, mask, pills, col})
+       when cp > @marker_base and cp <= @marker_base + @max_entries do
+    with {:ok, id} <- object_id(cp),
+         {:ok, path} <- fetch(table, id) do
+      text = label(path)
+      len = String.length(text)
+
+      mention = %{
+        path: path,
+        start: col,
+        stop: col + len,
+        start_col: col,
+        end_col: col + len
+      }
+
+      {[text | expanded], [String.duplicate(" ", len) | mask], [mention | pills], col + len}
+    else
+      _unknown ->
+        _ = part
+        {expanded, mask, pills, col}
+    end
+  end
+
+  defp accumulate_prompt_part(_table, segment, {expanded, mask, pills, col}) do
+    {[segment | expanded], [segment | mask], pills, col + String.length(segment)}
+  end
+
   @spec expand_marker(t(), String.t()) :: String.t()
   defp expand_marker(table, <<cp::utf8>>) do
     with {:ok, id} <- object_id(cp),

@@ -64,4 +64,40 @@ defmodule MingaAgent.DraftFileMentionsTest do
     assert DraftFileMentions.spoken_label("lib/minga/buffer/author.ex") ==
              "File mention: lib/minga/buffer/author.ex"
   end
+
+  test "extract_prompt_mentions preserves exact pill paths with trailing punctuation and spaces" do
+    {:ok, first_id, table} = DraftFileMentions.add(DraftFileMentions.new(), "lib/first.ex")
+    {:ok, space_id, table} = DraftFileMentions.add(table, "my notes.md")
+
+    first = DraftFileMentions.marker(first_id)
+    spaced = DraftFileMentions.marker(space_id)
+
+    {expanded_comma, comma_mentions} =
+      DraftFileMentions.extract_prompt_mentions(table, "See #{first}, please")
+
+    assert expanded_comma == "See @lib/first.ex, please"
+    assert [%{path: "lib/first.ex", start_col: 4, end_col: 17}] = comma_mentions
+
+    {expanded_space, space_mentions} =
+      DraftFileMentions.extract_prompt_mentions(table, "Check #{spaced} and @lib/other.ex")
+
+    assert expanded_space == "Check @my notes.md and @lib/other.ex"
+
+    assert [
+             %{path: "my notes.md", start_col: 6, end_col: 18},
+             %{path: "lib/other.ex", start_col: 23, end_col: 36}
+           ] = space_mentions
+
+    tmp = Path.join(System.tmp_dir!(), "minga-pill-resolve-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(tmp, "lib"))
+    on_exit(fn -> File.rm_rf(tmp) end)
+    File.write!(Path.join(tmp, "lib/first.ex"), "defmodule First, do: :ok")
+    {:ok, root} = Minga.Project.Root.directory(tmp)
+
+    assert {:ok, resolved} =
+             MingaAgent.FileMention.resolve_prompt(expanded_comma, root, mentions: comma_mentions)
+
+    assert resolved =~ "defmodule First, do: :ok"
+    assert String.ends_with?(resolved, "See , please")
+  end
 end

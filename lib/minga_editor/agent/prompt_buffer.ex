@@ -58,6 +58,21 @@ defmodule MingaEditor.Agent.PromptBuffer do
   end
 
   @doc """
+  Expands collapsed paste placeholders and locked file-mention markers in `raw`, returning
+  `{expanded_text, mentions}` with exact path boundaries for locked pills.
+  """
+  @spec expand_with_mentions(UIState.t() | Panel.t(), String.t()) ::
+          {String.t(), [MingaAgent.FileMention.mention()]}
+  def expand_with_mentions(%UIState{panel: panel}, raw), do: expand_with_mentions(panel, raw)
+
+  def expand_with_mentions(%Panel{pasted_blocks: blocks, draft_file_mentions: mentions}, raw)
+      when is_binary(raw) do
+    raw
+    |> substitute_placeholders(blocks)
+    |> then(&DraftFileMentions.extract_prompt_mentions(mentions, &1))
+  end
+
+  @doc """
   Removes `prefix` from the start of the composer when the composer still starts with it, keeping the rest and the cursor's place in it. Answers `:mismatch` when the user has since edited the prefix itself.
 
   A queued press uses it once the queue is confirmed: the text the press took leaves the composer, and what was typed after the press stays.

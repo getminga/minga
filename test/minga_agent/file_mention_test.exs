@@ -392,6 +392,19 @@ defmodule MingaAgent.FileMentionTest do
     end
   end
 
+  describe "code span block boundaries" do
+    test "unmatched backtick in prose does not cross a blank line into a fenced code block" do
+      text = "Here is an unmatched ` in prose.\n\n~~~\n# ` @README.md\n~~~"
+      assert FileMention.extract_mentions(text) == []
+      assert FileMention.extract_mentions(text, include_unclosed: true) == []
+    end
+
+    test "unmatched backtick in prose does not swallow an immediately following fenced block" do
+      text = "Unmatched ` here\n```\n@README.md `\n```"
+      assert FileMention.extract_mentions(text) == []
+    end
+  end
+
   # Helper to create a minimal valid PNG for testing
   defp create_minimal_png do
     # Minimal 1x1 red PNG
