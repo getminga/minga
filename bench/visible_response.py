@@ -147,7 +147,7 @@ def capture_process(command, **options):
 
 
 def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG, actions=None,
-            raw=False, observer_factory=None, extent_factory=None):
+            raw=False, observer_factory=None, extent_factory=None, retain_ring=False):
     out.mkdir(mode=0o700)
     # Preserve the same intervening edits and gestures in both observer controls.
     if actions is None:
@@ -182,11 +182,15 @@ def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=
             server.finish(failure_reason=str(exc) or type(exc).__name__)
         raise
     if server is not None:
-        server.finish(failure_reason=process_error)
+        server.finish(failure_reason=process_error, retain_ring=retain_ring and process_error is None)
         if process_error is not None:
+            server.release_diagnostics()
             raise RuntimeError(process_error)
         if server.error is not None:
+            server.release_diagnostics()
             raise RuntimeError(f"Pixel stream consumer failed: {server.error}")
+        if retain_ring:
+            return server
     elif process_error is not None:
         raise RuntimeError(process_error)
 

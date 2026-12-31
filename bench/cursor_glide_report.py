@@ -554,7 +554,16 @@ def qualify_reversal(record, outward, reverse, draws, frames, goal, window):
         record["status"] = "inconclusive_reversal"
 
 
-def reduce_run(folder, source, movie=None):
+def reduce_run(folder, source, movie=None, *, diagnostics=None):
+    try:
+        return _reduce_run(folder, source, movie=movie, diagnostics=diagnostics)
+    except Exception as exc:
+        if diagnostics is not None:
+            diagnostics.save_diagnostics(f"Reduction error: {exc}")
+        raise
+
+
+def _reduce_run(folder, source, movie=None, *, diagnostics=None):
     window = json.loads((folder / "window.json").read_text())
     plan = json.loads((folder / "plan.json").read_text())
     events = list(response.frame_events(folder))
@@ -648,9 +657,17 @@ def reduce_run(folder, source, movie=None):
         records.append(result)
     if movie and raw_mode:
         video(movie, images, captures, warm_start - .08, first + .25, period)
+    missing_captures = sum(c["missing"] for c in captures)
+    if not raw_mode and diagnostics is not None:
+        failed = next((r for r in records if r["status"] != "matched"), None)
+        if failed is not None or missing_captures > 0:
+            reason = (f"action {failed['action']} ({failed['case']}): {failed['status']}"
+                      if failed is not None else f"{missing_captures} missing capture(s)")
+            diagnostics.save_diagnostics(reason)
+            evidence = response.capture_evidence(folder, "stream")
     response.write_lines(folder / "samples.jsonl", records)
     summary = dict(refresh_ms=period, counts=Counter(r["status"] for r in records), expected=len(records),
-                   blink=blink, missing_captures=sum(c["missing"] for c in captures),
+                   blink=blink, missing_captures=missing_captures,
                    evidence=evidence, cases=group(records))
     (folder / "summary.json").write_text(json.dumps(summary, allow_nan=False, indent=2))
     return summary

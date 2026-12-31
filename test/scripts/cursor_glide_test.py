@@ -231,18 +231,78 @@ class CursorGlideTest(unittest.TestCase):
                             client.sendall(rec[10])
             finally:
                 client.close()
-            server.finish()
+            server.finish(retain_ring=True)
             raw_summary = glide.reduce_run(raw_dir, False)
-            stream_summary = glide.reduce_run(stream_dir, False)
+            stream_summary = glide.reduce_run(stream_dir, False, diagnostics=server)
+            server.release_diagnostics()
             self.assertEqual((stream_dir / "samples.jsonl").read_text(), (raw_dir / "samples.jsonl").read_text())
             self.assertEqual(stream_summary["counts"], raw_summary["counts"])
             self.assertEqual(stream_summary["blink"], raw_summary["blink"])
             self.assertEqual(stream_summary["evidence"]["mode"], "stream")
             self.assertFalse(stream_summary["evidence"]["raw_recording"])
+            self.assertIsNone(stream_summary["evidence"]["diagnostic_frames"])
             self.assertEqual(raw_summary["evidence"]["mode"], "raw")
             self.assertTrue(raw_summary["evidence"]["raw_recording"])
             self.assertFalse((stream_dir / "window.bgra").exists())
             self.assertFalse((stream_dir / "diagnostics").exists())
+
+            # Withholding the target draw's submit record produces `no_target_draw` only in the
+            # authoritative final reducer; the retained ring must save bounded diagnostics on failure.
+            raw_fail, stream_fail = root / "raw-fail", root / "stream-fail"
+            raw_fail.mkdir()
+            stream_fail.mkdir()
+            no_submit_events = [e for e in events if "submit" not in e["event"]]
+            for folder in (raw_fail, stream_fail):
+                (folder / "window.json").write_text(json.dumps(window))
+                (folder / "plan.json").write_text(json.dumps(plan))
+                (folder / "events.json").write_text(json.dumps(no_submit_events))
+            (raw_fail / "window.bgra").write_bytes(b"".join(raw_chunks))
+            (stream_fail / "capture.json").write_text(json.dumps(dict(
+                mode="stream", rawRecording=False, continuous=False,
+                bufferBudgetBytes=response.DEFAULT_HANDOFF_BUDGET_BYTES,
+                peakBufferedBytes=len(raw_chunks[0]), acceptedSamples=sidx,
+                acceptedImages=len(raw_chunks), bytesStreamed=sum(len(c) for c in raw_chunks),
+                rawBytesWritten=0,
+            )))
+            fail_server = response.PixelStreamServer(
+                stream_fail,
+                lambda w, ring: glide.CursorGlideObserver(w, plan, source=False, ring=ring),
+            )
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(fail_server.socket_path))
+            try:
+                for rec in stream_records:
+                    if rec[0] == "input":
+                        client.sendall(response.STREAM_HEADER.pack(1, rec[1], rec[2], 0, 0, 0, 0, 0, rec[3], 0.0))
+                    else:
+                        client.sendall(response.STREAM_HEADER.pack(0, *rec[1:10]))
+                        if rec[10]:
+                            client.sendall(rec[10])
+            finally:
+                client.close()
+            fail_server.finish(retain_ring=True)
+            self.assertFalse((stream_fail / "diagnostics").exists())
+            raw_fail_summary = glide.reduce_run(raw_fail, False)
+            stream_fail_summary = glide.reduce_run(stream_fail, False, diagnostics=fail_server)
+            fail_server.release_diagnostics()
+            self.assertEqual(raw_fail_summary["counts"], {"no_target_draw": 1})
+            self.assertEqual(stream_fail_summary["counts"], {"no_target_draw": 1})
+            self.assertEqual((stream_fail / "samples.jsonl").read_text(), (raw_fail / "samples.jsonl").read_text())
+            manifest_path = stream_fail / "diagnostics" / "manifest.json"
+            frames_path = stream_fail / "diagnostics" / "frames.bgra"
+            self.assertTrue(manifest_path.exists())
+            self.assertTrue(frames_path.exists())
+            self.assertEqual((stream_fail / "diagnostics").stat().st_mode & 0o777, 0o700)
+            self.assertEqual(manifest_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(frames_path.stat().st_mode & 0o777, 0o600)
+            manifest = json.loads(manifest_path.read_text())
+            self.assertIn("no_target_draw", manifest["reason"])
+            self.assertGreater(manifest["retained_bytes"], 0)
+            self.assertLessEqual(manifest["retained_bytes"], response.DEFAULT_DIAGNOSTIC_BUDGET_BYTES)
+            cap = json.loads((stream_fail / "capture.json").read_text())
+            self.assertTrue(cap["diagnosticFrames"]["retained"])
+            self.assertTrue(stream_fail_summary["evidence"]["diagnostic_frames"]["retained"])
+            self.assertEqual(fail_server.ring.buffered_bytes, 0)
 
     def test_streaming_video_uses_refresh_fps_independent_lead_in_rejects_gaps_and_closes(self):
         class FakeWriter:

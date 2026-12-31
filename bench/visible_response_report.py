@@ -479,6 +479,12 @@ class DiagnosticRing:
         if self.buffered_bytes > self.peak_bytes:
             self.peak_bytes = self.buffered_bytes
 
+    def clear(self):
+        self.frames.clear()
+        self.latched = None
+        self.latched_reason = None
+        self.buffered_bytes = 0
+
     def latch(self, reason):
         if self.latched is None:
             self.latched = list(self.frames)
@@ -857,6 +863,7 @@ class PixelStreamServer:
         self.error = None
         self.samples_received = 0
         self.images_received = 0
+        self.diagnostic_saved = None
         self._thread = threading.Thread(target=self._serve, name="minga-pixel-consumer", daemon=True)
         self._thread.start()
 
@@ -892,7 +899,19 @@ class PixelStreamServer:
             except OSError:
                 pass
 
-    def finish(self, *, failure_reason=None):
+    def save_diagnostics(self, reason):
+        if self.diagnostic_saved is not None:
+            return self.diagnostic_saved
+        diagnostic = self.ring.save(self.out / "diagnostics", reason=reason)
+        if diagnostic is not None:
+            self.diagnostic_saved = diagnostic
+            self._update_capture_json(diagnostic)
+        return diagnostic
+
+    def release_diagnostics(self):
+        self.ring.clear()
+
+    def finish(self, *, failure_reason=None, retain_ring=False):
         self._stop.set()
         self._thread.join()
         shutil.rmtree(self._dir, ignore_errors=True)
@@ -901,23 +920,36 @@ class PixelStreamServer:
             if self.observer is not None and hasattr(self.observer, "close"):
                 self.observer.close()
             why = failure_reason or f"Pixel consumer error: {self.error}"
-            diagnostic = self.ring.save(self.out / "diagnostics", reason=why)
-            self._update_capture_json(diagnostic)
+            diagnostic = self.save_diagnostics(why)
+            if diagnostic is None:
+                self._update_capture_json(None)
+            if not retain_ring:
+                self.release_diagnostics()
             return diagnostic
         if not self.connected or self.observer is None:
+            if not retain_ring:
+                self.release_diagnostics()
             raise RuntimeError("Pixel capture enabled but renderer never connected to pixel stream")
         try:
             observer_failure = self.observer.finish(self.out, ring=self.ring)
         except Exception as exc:
-            diagnostic = self.ring.save(self.out / "diagnostics", reason=f"Finalization error: {exc}")
-            self._update_capture_json(diagnostic)
+            diagnostic = self.save_diagnostics(f"Finalization error: {exc}")
+            if diagnostic is None:
+                self._update_capture_json(None)
+            if not retain_ring:
+                self.release_diagnostics()
             raise
         finally:
             if hasattr(self.observer, "close"):
                 self.observer.close()
         if observer_failure is not None:
-            diagnostic = self.ring.save(self.out / "diagnostics", reason=observer_failure)
-        self._update_capture_json(diagnostic)
+            diagnostic = self.save_diagnostics(observer_failure)
+            if diagnostic is None:
+                self._update_capture_json(None)
+        else:
+            self._update_capture_json(None)
+        if not retain_ring:
+            self.release_diagnostics()
         return diagnostic
 
     def _update_capture_json(self, diagnostic):

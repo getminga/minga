@@ -145,14 +145,22 @@ def main():
         movie = out / "blind" / f"{blind[profile]}.mp4" if pair == 1 and not source else None
         observer_factory = lambda window, ring, s=source, a=actions, m=movie: CursorGlideObserver(
             window, a, source=s, movie=m, ring=ring)
-        replay.capture(folder, source=source, actions=actions, config_text=config,
-                       raw=args.raw, observer_factory=observer_factory)
-        # Pointer motion can redraw the gutter even during the last idle tail.
-        check_activity(idle, started)
-        window = json.loads((folder / "window.json").read_text())
-        reference = reference or window
-        check_window(window, reference, profile, windows.setdefault(fixture, window))
-        result = reduce_run(folder, source, movie if args.raw else None)
+        server = replay.capture(folder, source=source, actions=actions, config_text=config,
+                                raw=args.raw, observer_factory=observer_factory, retain_ring=not args.raw)
+        try:
+            # Pointer motion can redraw the gutter even during the last idle tail.
+            check_activity(idle, started)
+            window = json.loads((folder / "window.json").read_text())
+            reference = reference or window
+            check_window(window, reference, profile, windows.setdefault(fixture, window))
+            result = reduce_run(folder, source, movie if args.raw else None, diagnostics=server)
+        except BaseException as exc:
+            if server is not None:
+                server.save_diagnostics(str(exc) or type(exc).__name__)
+            raise
+        finally:
+            if server is not None:
+                server.release_diagnostics()
         print(name, result["counts"], flush=True)
         if not args.raw and (folder / "window.bgra").exists():
             raise ValueError(f"Unexpected raw pixel recording in stream mode: {folder / 'window.bgra'}")
