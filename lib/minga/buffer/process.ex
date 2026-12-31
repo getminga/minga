@@ -656,8 +656,11 @@ defmodule Minga.Buffer.Process do
     2. The revision is checked against the buffer.
     3. A buffer with your unsaved edits holds the request until you save it
        (ADR-0012, decisions 4 and 5), with no time limit. It calls `on_wait` with
-       the buffer's pid once, when it starts waiting. After every save, the buffer
-       retries its waiting requests in arrival order, each prepared again against
+       the buffer's pid once, when it starts waiting. `on_wait` can return
+       `{:resume, callback}` to run a zero-argument callback when the waiting
+       caller receives its result, whether the edit was written or refused.
+       After every save, the buffer retries its waiting requests in arrival
+       order, each prepared again against
        the text now (`FileMutation.rebase/3`): an `{:edit, pairs}` applies when each
        old text still matches exactly once, and a whole-file operation only when the
        text is still the text the revision was checked against. Otherwise it refuses
@@ -702,8 +705,7 @@ defmodule Minga.Buffer.Process do
 
       case call_releasing(buffer, request, reply_to, admission) do
         :waiting ->
-          on_wait.(buffer)
-          await_minga_write(reply_to, admission)
+          await_parked_mutation(on_wait.(buffer), reply_to, admission)
 
         reply ->
           Process.demonitor(reply_to, [:flush])
@@ -781,6 +783,18 @@ defmodule Minga.Buffer.Process do
         do: {:error, :write_outcome_unconfirmed},
         else: exit(reason)
   end
+
+  @spec await_parked_mutation(term(), reference(), Admission.t() | nil) ::
+          {:ok, FileMutation.Receipt.t()} | {:error, term()}
+  defp await_parked_mutation({:resume, resume}, reply_to, admission)
+       when is_function(resume, 0) do
+    await_minga_write(reply_to, admission)
+  after
+    resume.()
+  end
+
+  defp await_parked_mutation(_notification, reply_to, admission),
+    do: await_minga_write(reply_to, admission)
 
   # No time limit: the wait ends with the buffer's reply, a stop, or the buffer going away.
   @spec await_minga_write(reference(), Admission.t() | nil) ::

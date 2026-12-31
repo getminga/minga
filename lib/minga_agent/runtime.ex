@@ -31,7 +31,7 @@ defmodule MingaAgent.Runtime do
   Pass the `request_id` of the turn to stop (from `describe_sessions/0`) so a late abort cannot stop a later turn; it then returns `{:error, :stale_turn}`. Without a request id, whatever is running stops.
   """
   @spec abort(String.t(), String.t() | nil) ::
-          :ok | {:error, :not_found | :session_id_changed | :stale_turn}
+          :ok | {:error, :not_found | :session_id_changed | :stale_turn | :stop_unconfirmed}
   def abort(session_id, request_id \\ nil),
     do: MingaAgent.SessionManager.abort(MingaAgent.SessionManager, session_id, request_id)
 

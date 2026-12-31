@@ -23,8 +23,7 @@ defmodule MingaAgent.Provider do
       end
 
   Turn-scoped events are delivered to the subscriber (typically `Agent.Session`)
-  as `{:agent_provider_event, request_id, event}`. Session rejects events whose
-  request identity is no longer active.
+  as `{:agent_provider_event, request_id, event}`. A provider that accepts a request must emit `Event.AgentEnd` for that request, including after `Event.Error`. If an extension stops reporting progress or never ends after an error, Session fails the turn and refuses further work until the provider confirms the turn ended. Registered approval and question waits do not count as response silence.
 
   ## Installed Help
 
@@ -76,7 +75,7 @@ defmodule MingaAgent.Provider do
   """
   @callback start_link(opts()) :: GenServer.on_start()
 
-  @doc "Starts work from an immutable, versioned request snapshot."
+  @doc "Starts work from an immutable, versioned request snapshot. Return `{:error, {:request_admission_refused, reason}}` if the provider rejected the request before beginning any work. A transport failure is not evidence of refusal."
   @callback send_prompt(provider(), MingaAgent.Session.Request.t()) :: :ok | {:error, term()}
 
   @doc """
@@ -89,7 +88,7 @@ defmodule MingaAgent.Provider do
   @doc "Resets provider runtime state for a fresh Session-owned conversation."
   @callback new_session(provider()) :: :ok | {:error, term()}
 
-  @doc "Continues work from an immutable, versioned request snapshot."
+  @doc "Continues work from an immutable, versioned request snapshot, with the same admission contract as `send_prompt/2`."
   @callback continue(provider(), MingaAgent.Session.Request.t()) :: :ok | {:error, term()}
 
   @doc """
