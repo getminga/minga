@@ -11,9 +11,10 @@ defmodule Minga.Help.Search.Index do
           name: terms(),
           phrases: [[String.t()]],
           intent: terms(),
+          headings: [[String.t()]],
           heading: terms(),
           summary: terms(),
-          body: terms()
+          primary: terms()
         }
 
   @filler MapSet.new(~w(
@@ -42,6 +43,7 @@ defmodule Minga.Help.Search.Index do
               edit: ~w(edits editing),
               extension: ~w(extensions),
               file: ~w(files),
+              format: ~w(formatted formatter formatting formats),
               inspect: ~w(check checks inspects),
               key: ~w(keys shortcut shortcuts),
               line: ~w(lines),
@@ -56,6 +58,7 @@ defmodule Minga.Help.Search.Index do
               run: ~w(activate execute executes invoke running runs),
               show: ~w(display offer offers present presents shows),
               text: ~w(contents content),
+              wrap: ~w(wrapper wrappers wrapping wraps),
               write: ~w(writes writing written)
             ]
             |> Enum.flat_map(fn {term, variants} ->
@@ -63,22 +66,27 @@ defmodule Minga.Help.Search.Index do
             end)
             |> Map.new()
 
-  @doc "Builds the immutable index from the validated supported entries."
+  @doc "Builds the immutable index from the validated public entries."
   @spec build([Reference.entry()]) :: [document()]
   def build(entries), do: Enum.map(entries, &document/1)
 
   @doc "Indexes only the approved public name and description of a live command."
   @spec command(String.t(), String.t()) :: document()
   def command(name, description) do
+    name_words = words(name)
+    name_terms = terms(name_words)
+    description_terms = normalize(description)
+
     %{
       entry: %{"id" => "command:" <> name, "context" => "live_command"},
-      symbols: [words(name)],
-      name: term_set([name]),
-      phrases: [normalize(name), normalize(description)],
+      symbols: [name_words],
+      name: MapSet.new(name_terms),
+      phrases: [name_terms, description_terms],
       intent: MapSet.new(),
+      headings: [],
       heading: MapSet.new(),
-      summary: term_set([description]),
-      body: MapSet.new()
+      summary: MapSet.new(description_terms),
+      primary: MapSet.new(name_terms ++ description_terms)
     }
   end
 
@@ -104,40 +112,48 @@ defmodule Minga.Help.Search.Index do
 
   @spec document(Reference.entry()) :: document()
   defp document(entry) do
-    callables = [entry["id"] | entry["aliases"]]
-    names = Enum.map(callables, &callable_name/1)
+    id = entry["id"]
     shorthand = Map.get(entry, "search_shorthand", [])
-    phrases = Enum.map(entry["search_phrases"], &normalize/1)
-    {headings, prose} = markdown_fields(entry["markdown"])
+    phrases = Enum.map(entry["search_phrases"] ++ shorthand, &normalize/1)
+    headings = Map.get(entry, "guide_headings", [])
+    name = entry |> entry_name() |> normalize() |> MapSet.new()
+    intent = phrases |> Enum.concat() |> MapSet.new()
+    summary = entry |> summary_terms() |> MapSet.new()
 
     %{
       entry: entry,
-      symbols: Enum.map(callables ++ shorthand, &words/1),
-      name: term_set(names),
-      phrases: phrases ++ Enum.map(shorthand, &normalize/1),
-      intent: term_set(entry["search_phrases"] ++ shorthand),
-      heading: term_set(headings),
-      summary: term_set([entry["summary"]]),
-      body: term_set(prose)
+      symbols: Enum.map([id | entry["aliases"]] ++ shorthand, &words/1),
+      name: name,
+      phrases: phrases,
+      intent: intent,
+      headings: headings,
+      heading: headings |> Enum.concat() |> MapSet.new(),
+      summary: summary,
+      primary: name |> MapSet.union(intent) |> MapSet.union(summary)
     }
   end
 
-  @spec callable_name(String.t()) :: String.t()
-  defp callable_name(callable) do
-    callable |> String.split(".") |> Enum.at(-1) |> String.replace(~r/\/\d+\z/, "")
+  @spec entry_name(Reference.entry()) :: String.t()
+  defp entry_name(%{"kind" => "guide", "title" => title}), do: title
+
+  defp entry_name(%{"id" => id}) do
+    id |> String.split(".") |> List.last() |> String.replace(~r/\/\d+\z/, "")
   end
 
-  @spec markdown_fields(String.t()) :: {[String.t()], [String.t()]}
-  defp markdown_fields(markdown) do
-    markdown
-    |> String.replace(~r/^```[^\n]*\n.*?^```[^\n]*$/ms, "")
-    |> String.split("\n", trim: true)
-    |> Enum.split_with(&String.starts_with?(&1, "#"))
+  @spec summary_terms(Reference.entry()) :: [String.t()]
+  defp summary_terms(%{"documentation" => "missing"}), do: []
+  defp summary_terms(%{"summary" => summary}), do: normalize(summary)
+
+  @doc "Extracts guide headings at build time so loading the index does not read the guide body."
+  @spec guide_headings(String.t()) :: [[String.t()]]
+  def guide_headings(markdown) do
+    prose = String.replace(markdown, ~r/^ {0,3}```[^\n]*\n.*?^ {0,3}```[^\n]*$/ms, "")
+
+    ~r/^ {0,3}[#]{1,6}\h+(.+)$/m
+    |> Regex.scan(prose, capture: :all_but_first)
+    |> Enum.map(fn [heading] -> normalize(heading) end)
   end
 
   @spec normalize(String.t()) :: [String.t()]
   defp normalize(text), do: text |> words() |> terms()
-
-  @spec term_set([String.t()]) :: terms()
-  defp term_set(texts), do: texts |> Enum.flat_map(&normalize/1) |> MapSet.new()
 end

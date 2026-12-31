@@ -87,7 +87,8 @@ defmodule MingaAgent.Providers.AppleCountTest do
     {five, nil} = AppleHelpFixture.capture(context, counter, measure, false)
     {six, follow_up} = AppleHelpFixture.capture(context, counter, measure, true)
 
-    assert five.instructions == six.instructions
+    refute five.instructions =~ "## Extending Minga"
+    assert six.instructions =~ "Inspect the running editor and installed Help first."
     assert six.instructions =~ AppleHelpFixture.project_rules()
     assert follow_up.instructions == six.instructions
     assert six.counts.instructions > five.counts.instructions
@@ -98,8 +99,10 @@ defmodule MingaAgent.Providers.AppleCountTest do
       AppleHelpFixture.project_rules() <>
         "\n" <> String.duplicate("Check current warehouse links. ", 1_800)
 
-    {large, nil} = AppleHelpFixture.capture(context, counter, measure, false, oversized)
+    {large, _follow_up} = AppleHelpFixture.capture(context, counter, measure, true, oversized)
     refute large.instructions =~ AppleHelpFixture.project_rules()
+    assert large.instructions =~ "Inspect the running editor and installed Help first."
+    assert large.counts.context - large.counts.instructions - 512 >= 1_536
 
     IO.puts(
       "Apple count: five-tool prefix #{five.counts.instructions}, six-tool prefix #{six.counts.instructions}, added #{six.counts.instructions - five.counts.instructions}, first-request headroom #{six.counts.context - six.counts.transcript - 512}, follow-up headroom #{follow_up.counts.context - follow_up.counts.transcript - 512}; omitted fixture #{byte_size(oversized)} bytes"

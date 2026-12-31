@@ -816,7 +816,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert :ok = send_prompt(pid, "Write a short reply")
       assert_receive {:text_only_request, [instructions | _], options}
       assert Keyword.get(options, :tools, []) == []
-      refute Enum.map_join(instructions.content, "", & &1.text) =~ "minga_help"
+      refute Enum.map_join(instructions.content, "", & &1.text) =~ "## Extending Minga"
     end
 
     test "rejects image history when the exact route does not support images", %{tmp_dir: dir} do

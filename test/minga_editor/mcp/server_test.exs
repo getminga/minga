@@ -466,6 +466,39 @@ defmodule MingaEditor.MCP.ServerTest do
                  call_tool(sock, "help", "minga_help", args)
       end
 
+      for id <- [
+            "MingaEditor.Extension.Sidebar.register/2",
+            "MingaEditor.Extension.Sidebar.publish_snapshot/3",
+            "MingaEditor.Extension.EditorAPI.navigate_to/4"
+          ] do
+        assert %{"ok" => true, "result" => %{"status" => "entry", "text" => contract}} =
+                 call_tool(sock, "help-exact", "minga_help", %{"query" => id})
+
+        assert contract =~ id
+        assert contract =~ "Sources: "
+      end
+
+      guide = "help:guide:minga/architecture#the-big-idea"
+
+      assert %{"ok" => true, "result" => %{"status" => "entry", "next" => cursor, "text" => page}} =
+               call_tool(sock, "help-guide", "minga_help", %{"query" => guide})
+
+      assert page =~ "guide:minga/architecture"
+      assert page =~ "## The Big Idea"
+      assert byte_size(page) <= 2_048
+
+      assert %{"ok" => true, "result" => %{"status" => "entry", "text" => continued}} =
+               call_tool(sock, "help-continuation", "minga_help", %{"query" => cursor})
+
+      assert byte_size(continued) <= 2_048
+      refute continued == page
+
+      assert %{"ok" => true, "result" => %{"status" => "unavailable", "text" => text}} =
+               call_tool(sock, "help-facts", "minga_help", %{"query" => "command:format_buffer"})
+
+      assert text =~ "No attached editor pane"
+      refute text =~ "Effective keys"
+
       assert %{"ok" => false, "code" => "invalid_arguments"} =
                call_tool(sock, "bad-help", "minga_help", %{
                  "query" => "content",

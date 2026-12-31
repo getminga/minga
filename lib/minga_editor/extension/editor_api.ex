@@ -95,8 +95,7 @@ defmodule MingaEditor.Extension.EditorAPI do
   @doc """
   Opens a file and moves the cursor to a specific line and column.
 
-  Combines `open_file/2` with cursor navigation. The cursor moves
-  after the file is opened and its buffer is active.
+  Call from an editor callback and return the resulting state. Coordinates are zero-based. If the target already has an open buffer, navigation uses that buffer, including unsaved edits. This is a position, not a revision or heading anchor: recompute or reject a cached location when the text you scanned has changed.
   """
   @spec navigate_to(state(), String.t(), non_neg_integer(), non_neg_integer()) :: state()
   def navigate_to(state, path, line, col \\ 0) when is_binary(path) do

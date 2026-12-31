@@ -53,6 +53,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker.FilesystemContext
   alias MingaEditor.UI.Picker.FilesystemQuery
   alias MingaEditor.UI.Picker.FindFileSession
+  alias MingaEditor.UI.Picker.HelpSource
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.MatchEffect
   alias MingaEditor.UI.Picker.NoticeSource
@@ -232,6 +233,7 @@ defmodule MingaEditor.PickerUI do
   @spec sync_candidates(module(), Context.t(), PickerState.callback_source()) ::
           {[Picker.item()], Picker.search_mode()}
   defp sync_candidates(AproposSource, ctx, _callback_source), do: AproposSource.prepare(ctx)
+  defp sync_candidates(HelpSource, ctx, _callback_source), do: HelpSource.prepare(ctx)
 
   defp sync_candidates(source_module, ctx, callback_source),
     do: {Source.candidates(source_module, ctx, callback_source), :fuzzy}

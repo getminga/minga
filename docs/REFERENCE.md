@@ -2,6 +2,8 @@
 
 This is the index of Minga's reference docs. It is for people who have Minga running and want to look something up: change a setting, pick a model, leave an agent working on its own, write an extension, or find out how the editor works underneath. The guides are grouped by what you are trying to do, in the same order as the sidebar.
 
+You can read the Minga and SDK reference offline from the installed editor. Open Apropos (`SPC h a`) and search by task, or open Describe function (`SPC h f`) if you know the exact name. Help labels supported configuration, command, and extension APIs separately from reference material. Neither reading a page nor reading an example runs it.
+
 New to Minga? Read in this order:
 
 1. **[Get Started](https://mingacode.dev/getting-started):** install Minga, connect a model, and approve and review your first live agent edit.

@@ -4027,7 +4027,8 @@ defmodule MingaAgent.Providers.Native do
            result: term(),
            authentication: term(),
            identity: term(),
-           schemas: [map()]
+           schemas: [map()],
+           help_available?: boolean()
          }
 
   @spec unwrap_prefix_operation(term()) :: term()
@@ -4047,6 +4048,12 @@ defmodule MingaAgent.Providers.Native do
   # Everything a prefix is built from except its fitted system prompt.
   @spec prefix_inputs(state(), term()) :: {:ok, prefix_inputs()} | {:error, term()}
   defp prefix_inputs(state, operation) do
+    {operation, help_permitted?} =
+      case operation do
+        {:without_help_guidance, operation} -> {operation, false}
+        operation -> {operation, true}
+      end
+
     questions? = match?({:with_questions, _}, operation)
     force_tool_refresh? = refresh_working_folder_operation?(operation)
     operation = unwrap_prefix_operation(operation)
@@ -4061,6 +4068,7 @@ defmodule MingaAgent.Providers.Native do
              current.credential_opts
            ) do
       {schemas, current} = current_prefix_schemas(current)
+      schemas = schemas |> model_schemas(selection) |> question_schemas(questions?)
 
       {:ok,
        %{
@@ -4070,14 +4078,15 @@ defmodule MingaAgent.Providers.Native do
          result: result,
          authentication: authentication,
          identity: ModelSelection.replay_identity(selection, authentication.identity),
-         schemas: schemas |> model_schemas(selection) |> question_schemas(questions?)
+         schemas: schemas,
+         help_available?: help_permitted? and Enum.any?(schemas, &(&1.name == @help_name))
        }}
     end
   end
 
   @spec warm_prefix_fit(prefix_inputs()) :: state()
-  defp warm_prefix_fit(%{state: current} = inputs) do
-    case fit_system_prompt(current, inputs.active_skills, inputs.selection, inputs.schemas) do
+  defp warm_prefix_fit(inputs) do
+    case fit_system_prompt(inputs) do
       {:ok, _fit, warm} -> warm
       {:counting, _key, counting} -> counting
     end
@@ -4087,9 +4096,8 @@ defmodule MingaAgent.Providers.Native do
           {{:ok, Prefix.t(), reference(), term()} | {:pending, reference()} | {:error, term()},
            state()}
   defp preview_prefix(state, token, owner, operation) do
-    with {:ok, %{state: current} = inputs} <- prefix_inputs(state, operation),
-         {:ok, fit, current} <-
-           fit_system_prompt(current, inputs.active_skills, inputs.selection, inputs.schemas),
+    with {:ok, inputs} <- prefix_inputs(state, operation),
+         {:ok, fit, current} <- fit_system_prompt(inputs),
          {:ok, candidate} <-
            PrefixStore.candidate(
              current.prefix_candidate,
@@ -4168,18 +4176,22 @@ defmodule MingaAgent.Providers.Native do
   defp local_spec(%Tool{provider_options: %{minga_tool_spec: %ToolSpec{} = spec}}), do: spec
   defp local_spec(%Tool{} = tool), do: ToolRegistry.from_req_tool(tool)
 
-  @spec system_prompt_parts(state(), [Skills.skill()], ModelSelection.t()) ::
+  @spec system_prompt_parts(state(), [Skills.skill()], ModelSelection.t(), boolean()) ::
           SystemPrompt.t()
   defp system_prompt_parts(
          %{project_root: project_root, working_folder: working_folder},
          active_skills,
-         selection
+         selection,
+         help_available? \\ false
        ) do
     SystemPrompt.new(
       [resolve_base_prompt(project_root, working_folder), provider_tool_guidance(selection)],
-      instructions: folder_instructions(project_root, working_folder),
-      skills: Skills.format_for_prompt(active_skills),
-      append_prompt: read_config_string(:agent_append_system_prompt)
+      [
+        instructions: folder_instructions(project_root, working_folder),
+        skills: Skills.format_for_prompt(active_skills),
+        append_prompt: read_config_string(:agent_append_system_prompt)
+      ],
+      help_available?
     )
   end
 
@@ -4188,15 +4200,16 @@ defmodule MingaAgent.Providers.Native do
   # and records every omission on the Prefix. Other routes send every part.
   @apple_history_floor 1_536
 
-  @spec fit_system_prompt(state(), [Skills.skill()], ModelSelection.t(), [map()]) ::
+  @spec fit_system_prompt(prefix_inputs()) ::
           {:ok, SystemPrompt.fit(), state()} | {:counting, binary(), state()}
-  defp fit_system_prompt(
-         state,
-         active_skills,
-         %ModelSelection{route: %{request_provider: :apple}} = selection,
-         schemas
-       ) do
-    parts = system_prompt_parts(state, active_skills, selection)
+  defp fit_system_prompt(%{
+         state: state,
+         active_skills: active_skills,
+         selection: %ModelSelection{route: %{request_provider: :apple}} = selection,
+         schemas: schemas,
+         help_available?: help_available?
+       }) do
+    parts = system_prompt_parts(state, active_skills, selection, help_available?)
     reserve = selection.policy.limits.request_output
     key = :crypto.hash(:sha256, :erlang.term_to_binary({parts, schemas, selection.policy.limits}))
 
@@ -4211,10 +4224,15 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  defp fit_system_prompt(state, active_skills, selection, _schemas) do
+  defp fit_system_prompt(%{
+         state: state,
+         active_skills: active_skills,
+         selection: selection,
+         help_available?: help_available?
+       }) do
     fit =
       state
-      |> system_prompt_parts(active_skills, selection)
+      |> system_prompt_parts(active_skills, selection, help_available?)
       |> SystemPrompt.unbounded()
 
     {:ok, fit, state}

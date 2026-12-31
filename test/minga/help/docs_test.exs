@@ -52,9 +52,12 @@ defmodule Minga.Help.DocsTest do
       assert {:ok, reference} = Reference.load()
       assert {:ok, command} = Reference.lookup(reference, "Minga.Config.command/3")
 
-      content = Docs.format_reference(command)
+      build = Reference.build(reference)
+      content = Docs.format_reference(command, build)
       assert content =~ "# Minga.Config.command/3"
       assert content =~ "Supported macro for `config.exs`."
+      assert content =~ "Documentation: Minga."
+      assert content =~ "Installed build: #{build}. Live availability is not checked"
       assert content =~ "```elixir\nuse Minga.Config"
       assert content =~ "command :count_nonblank"
       assert content =~ "Minga.API.content(input)"
@@ -100,6 +103,40 @@ defmodule Minga.Help.DocsTest do
       assert content =~ "Also available as `Minga.API.content/0`."
       assert content =~ "{:ok, text}"
       assert content =~ "{:error, :no_buffer}"
+    end
+
+    test "shows reference-only behavior without recommending it as a customization contract" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, entry} = Reference.lookup(reference, "Minga.Config.Advice")
+
+      content = Docs.format_reference(entry)
+      assert content =~ "# Minga.Config.Advice"
+      assert content =~ "Reference-only module. Not a supported customization API."
+      assert content =~ "Before/after/around/override advice for editor commands."
+      refute content =~ "```elixir\n```"
+    end
+
+    test "shows a guide's full text and installed link destinations" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, entry} = Reference.lookup(reference, "guide:minga/projects")
+
+      content = Docs.format_reference(entry)
+      assert content =~ "# guide:minga/projects"
+      assert content =~ "Guide for this build."
+      assert content =~ "Documentation: Minga."
+      assert content =~ "guide:minga/configuration"
+      assert content =~ "Browse project"
+    end
+
+    test "distinguishes a known symbol with missing docs from an absent symbol" do
+      assert {:ok, reference} = Reference.load()
+      id = "c:MingaEditor.Extension.Picker.Source.title/0"
+
+      assert {:ok, entry} = Reference.lookup(reference, id)
+      assert Docs.format_reference(entry) =~ "no public documentation was supplied"
+
+      assert :not_found =
+               Reference.lookup(reference, "c:MingaEditor.Extension.Picker.Source.title/9")
     end
 
     test "formats Minga.Config.extension/2 with the local starter, verification, and ADR-0003 boundary" do

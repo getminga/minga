@@ -1,8 +1,9 @@
 defmodule Minga.Help.Search do
   @moduledoc """
-  Exact and task-based retrieval over the installed supported Help reference.
+  Exact and task-based retrieval over the installed Help reference.
 
-  Search uses only the index built when the reference loads. IDs and callable aliases are resolved verbatim before task matching.
+  Search uses only the index built when the reference loads. Canonical IDs and
+  aliases are resolved verbatim before task matching.
   """
 
   alias Minga.Help.Reference
@@ -20,6 +21,7 @@ defmodule Minga.Help.Search do
            ordered: [String.t()],
            terms: MapSet.t(String.t()),
            fragments: [String.t()],
+           minimum: pos_integer(),
            context: context()
          }
   @typep rank ::
@@ -31,9 +33,10 @@ defmodule Minga.Help.Search do
   @inline_reply_unsupported "This build does not support injecting images, graphs, or interactive widgets into a specific assistant reply; restarting Minga will not add that hook. You can still build a separate local extension without a Minga source checkout using `Minga.Extension.Panel`, `MingaEditor.Extension.Sidebar`, `MingaEditor.Extension.VirtualBuffer`, or `MingaEditor.Extension.Picker`. Look up `Minga.Config.extension/2` for a minimal local extension starter. Authoring source in scratch does not activate it, activating new or changed extension code requires restarting Minga rather than reloading config (ADR-0003), and Help is read-only and grants no permission to install or execute code."
 
   @doc """
-  Finds an exact supported operation or the best supported matches up to the requested limit.
+  Finds an exact public entry or the best task matches up to the requested limit.
 
-  A qualified name that misses exact lookup stays a miss. Task queries cannot fall through to the general Elixir symbol browser.
+  A canonical-looking ID that misses exact lookup stays a miss. Task queries
+  cannot fall through to the general Elixir symbol browser.
   """
   @spec query(Reference.t() | {:error, :reference_unavailable}, String.t(), pos_integer()) ::
           result()
@@ -45,29 +48,66 @@ defmodule Minga.Help.Search do
     case Reference.lookup(reference, text) do
       {:ok, entry} -> {:entry, entry}
       :not_found -> search_intent(reference, text, limit)
+      {:error, :reference_unavailable} = error -> error
     end
   end
+
+  @doc "Normalizes query text copied from an installed Markdown link."
+  @spec normalize_query(String.t()) :: String.t()
+  def normalize_query(query), do: query |> String.trim() |> String.replace_prefix("help:", "")
+
+  @doc "Recognizes an explicit Help link or a canonical section selector in a picker query."
+  @spec link_query(String.t()) :: String.t() | nil
+  def link_query(query) do
+    case String.trim(query) do
+      "help:" <> target -> target
+      text -> if section_query(text), do: text
+    end
+  end
+
+  @doc "Parses a normalized canonical ID, section key, and optional byte continuation."
+  @spec section_query(String.t()) :: {String.t(), String.t(), non_neg_integer()} | nil
+  def section_query(query) do
+    with [id, suffix] <- String.split(query, "#", parts: 2),
+         [_, key | offset] <- Regex.run(~r/\A([\p{L}\p{N}_-]+)(?:\/([0-9]{1,12}))?\z/u, suffix) do
+      if qualified_name?(id), do: {id, key, section_offset(offset)}
+    else
+      _ -> nil
+    end
+  end
+
+  @spec section_offset([String.t()]) :: non_neg_integer()
+  defp section_offset([]), do: 0
+  defp section_offset([offset]), do: String.to_integer(offset)
 
   @doc "Ranks already permitted command facts by their declared name and description."
   @spec command_matches([fact], String.t(), pos_integer()) :: [fact]
         when fact: %{
                required(:name) => String.t(),
                required(:description) => String.t(),
+               optional(:keys) => [String.t()] | :unknown,
                optional(atom()) => term()
              }
   def command_matches(facts, text, limit) do
-    words = Index.words(text)
-    ordered = task_terms(words, text)
+    text = String.trim(text)
 
-    query = %{
-      ordered: ordered,
-      terms: MapSet.new(ordered),
-      fragments: fragments(words),
-      context: :either
-    }
+    case Enum.filter(facts, &effective_binding?(&1, text)) do
+      [] ->
+        words = Index.words(text)
 
-    if ordered == [], do: [], else: rank_commands(facts, query, limit)
+        case task_terms(words, text) do
+          [] -> []
+          ordered -> rank_commands(facts, query_terms(words, ordered, :either), limit)
+        end
+
+      exact ->
+        exact |> Enum.sort_by(& &1.name) |> Enum.take(limit)
+    end
   end
+
+  @spec effective_binding?(map(), String.t()) :: boolean()
+  defp effective_binding?(%{keys: keys}, text) when is_list(keys), do: text in keys
+  defp effective_binding?(_fact, _text), do: false
 
   @spec rank_commands([fact], query_terms(), pos_integer()) :: [fact]
         when fact: %{
@@ -87,22 +127,33 @@ defmodule Minga.Help.Search do
     |> Enum.map(&elem(&1, 1))
   end
 
-  @doc "Recognizes a qualified operation name with or without its arity."
+  @doc "Recognizes canonical module, callable, callback, type and guide names."
   @spec qualified_name?(String.t()) :: boolean()
-  def qualified_name?(text) do
-    Regex.match?(~r/\A(?:[\p{L}_][\p{L}\p{N}_]*\.)+[\p{L}_][\p{L}\p{N}_!?]*(?:\/\d+)?\z/u, text)
+  def qualified_name?("guide:" <> name),
+    do: Regex.match?(~r/\Aminga(?:_sdk)?\/[^\/\s]+\z/u, name)
+
+  def qualified_name?(<<prefix, ?:, name::binary>>) when prefix in [?c, ?t],
+    do: Regex.match?(~r/\A(?:[\p{L}_][\p{L}\p{N}_]*\.)+[\p{L}_][\p{L}\p{N}_!?]*\/\d+\z/u, name)
+
+  def qualified_name?(name) do
+    Regex.match?(
+      ~r/\A(?:(?:[\p{L}_][\p{L}\p{N}_]*\.)+[\p{L}_][\p{L}\p{N}_!?]*(?:\/\d+)?|[\p{Lu}][\p{L}\p{N}_]*)\z/u,
+      name
+    )
   end
 
   @spec search_intent(Reference.t(), String.t(), pos_integer()) :: result()
   defp search_intent(reference, text, limit) do
+    if qualified_name?(text), do: :not_found, else: search_task(reference, text, limit)
+  end
+
+  @spec search_task(Reference.t(), String.t(), pos_integer()) :: result()
+  defp search_task(reference, text, limit) do
     words = Index.words(text)
     context = authoring_context(words)
     terms = task_terms(words, text)
 
     cond do
-      qualified_name?(text) ->
-        :not_found
-
       requests_inline_reply_widget?(words) ->
         {:unsupported, @inline_reply_unsupported}
 
@@ -119,15 +170,22 @@ defmodule Minga.Help.Search do
         :not_found
 
       true ->
-        query = %{
-          ordered: terms,
-          terms: MapSet.new(terms),
-          fragments: fragments(words),
-          context: context
-        }
-
+        query = query_terms(words, terms, context)
         reference |> Reference.search_entries() |> best_entries(query, limit)
     end
+  end
+
+  @spec query_terms([String.t()], [String.t()], context()) :: query_terms()
+  defp query_terms(words, ordered, context) do
+    terms = MapSet.new(ordered)
+
+    %{
+      ordered: ordered,
+      terms: terms,
+      fragments: fragments(words),
+      minimum: min(2, MapSet.size(terms)),
+      context: context
+    }
   end
 
   @spec task_terms([String.t()], String.t()) :: [String.t()]
@@ -142,7 +200,7 @@ defmodule Minga.Help.Search do
         Enum.map(terms, &if(&1 == "send", do: "move", else: &1))
 
       destination?(words) and numbered_line?(text) ->
-        Enum.uniq(["move" | terms])
+        Enum.uniq(["move", "number" | terms])
 
       true ->
         terms
@@ -219,6 +277,7 @@ defmodule Minga.Help.Search do
     case Reference.lookup(reference, @extension_entry) do
       {:ok, entry} -> {:entry, entry}
       :not_found -> :not_found
+      {:error, :reference_unavailable} = error -> error
     end
   end
 
@@ -361,30 +420,46 @@ defmodule Minga.Help.Search do
   defp rank(%{entry: %{"context" => "extension"}}, %{context: :config}), do: :miss
 
   defp rank(document, query) do
-    name = overlap(document.name, query.terms)
-    intent = overlap(document.intent, query.terms)
+    coverage = overlap(document.primary, query.terms)
     heading = overlap(document.heading, query.terms)
-    summary = overlap(document.summary, query.terms)
-    body = overlap(document.body, query.terms)
+    name = overlap(document.name, query.terms)
+    context = document.entry["context"]
+    enough_evidence? = max(coverage, heading) >= query.minimum
+    fragment? = not enough_evidence? and matches_fragment?(document.symbols, query.fragments)
 
-    strong_fields = [document.name, document.intent, document.summary]
-    coverage = covered_terms(query.terms, strong_fields)
-    outside_body = covered_terms(query.terms, [document.heading | strong_fields])
-    phrase = if query.ordered in document.phrases, do: 1, else: 0
-    affinity = context_affinity(query.context, document.entry["context"], name)
-    fragment = if matches_fragment?(document.symbols, query.fragments), do: 1, else: 0
+    if enough_evidence? or fragment? or
+         (context == "live_command" and name > 0 and command_topic?(document.name, query.terms)) do
+      coverage = if fragment?, do: max(coverage, 1), else: coverage
+      intent = overlap(document.intent, query.terms)
+      summary = overlap(document.summary, query.terms)
+      affinity = context_affinity(query.context, context, name)
+      phrase = phrase_match(document, query)
+      supported = if context == "reference", do: 0, else: 1
 
-    if outside_body >= min(2, MapSet.size(query.terms)) or fragment == 1 do
-      {-phrase, -max(coverage, fragment), -affinity, -name, -intent, -heading, -summary, -body,
-       document.entry["id"]}
+      # A supported operation breaks close matches. It cannot drown out a
+      # better named reference entry or a guide section devoted to the task.
+      {-phrase, -(coverage + supported), -affinity, -name, -intent, -heading, -summary,
+       -supported, document.entry["id"]}
     else
       :miss
     end
   end
 
-  @spec covered_terms(MapSet.t(String.t()), [MapSet.t(String.t())]) :: non_neg_integer()
-  defp covered_terms(terms, fields) do
-    Enum.count(terms, fn word -> Enum.any?(fields, &MapSet.member?(&1, word)) end)
+  # In compound questions a command can be just one part of the task. Match
+  # a topic in its actual name, not a generic word such as "command".
+  @spec command_topic?(MapSet.t(String.t()), MapSet.t(String.t())) :: boolean()
+  defp command_topic?(name, query) do
+    Enum.any?(query, &(&1 not in ~w(buffer command editor run) and MapSet.member?(name, &1)))
+  end
+
+  @spec phrase_match(Index.document(), query_terms()) :: 0 | 1 | 2
+  defp phrase_match(document, %{ordered: ordered, terms: terms}) do
+    cond do
+      ordered in document.phrases -> 2
+      not match?([_, _ | _], ordered) -> 0
+      ordered in document.headings or MapSet.equal?(terms, document.summary) -> 1
+      true -> 0
+    end
   end
 
   @spec context_affinity(context(), String.t(), non_neg_integer()) :: 0 | 1
@@ -404,13 +479,16 @@ defmodule Minga.Help.Search do
   end
 
   @spec contains_fragment?([String.t()], [String.t()]) :: boolean()
-  defp contains_fragment?(symbol, fragments) do
-    symbol
-    |> Enum.chunk_every(length(fragments), 1, :discard)
-    |> Enum.any?(fn tokens ->
-      Enum.zip_reduce(tokens, fragments, true, fn token, fragment, matches? ->
-        matches? and String.starts_with?(token, fragment)
-      end)
-    end)
+  defp contains_fragment?([], _fragments), do: false
+
+  defp contains_fragment?([_token | rest] = symbol, fragments) do
+    fragment_prefix?(symbol, fragments) or contains_fragment?(rest, fragments)
   end
+
+  @spec fragment_prefix?([String.t()], [String.t()]) :: boolean()
+  defp fragment_prefix?(_tokens, []), do: true
+  defp fragment_prefix?([], _fragments), do: false
+
+  defp fragment_prefix?([token | tokens], [fragment | fragments]),
+    do: String.starts_with?(token, fragment) and fragment_prefix?(tokens, fragments)
 end

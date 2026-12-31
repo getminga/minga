@@ -13,7 +13,9 @@ import tempfile
 import time
 import unittest
 
-from release_contents_test import NATIVE_HELPERS, header, write_help_fixture
+from release_contents_test import (
+    NATIVE_HELPERS, commit_fixture_source, header, write_help_fixture, write_help_source,
+)
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -26,6 +28,18 @@ GTK_RPM_TOOLS = TOOLS and all(shutil.which(tool) for tool in ("cc", "rpm2cpio", 
 
 
 class BuildLinuxPackagesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix="minga source test ")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.repository = write_help_source(Path(temporary.name))
+        for name in ("bin/lib/frontend.sh", "rust/minga-helpers/Cargo.toml", "rust/minga-mcp/Cargo.toml"):
+            path = cls.repository / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / name, path)
+        subprocess.run(["git", "init", "-q", "--object-format=sha1", str(cls.repository)], check=True)
+        cls.source_revision = commit_fixture_source(cls.repository, "Package source")
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="minga package test ")
         self.addCleanup(temporary.cleanup)
@@ -55,7 +69,7 @@ class BuildLinuxPackagesTest(unittest.TestCase):
             self.put(priv + name, native, mode=0o755)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(priv + name)
-        write_help_fixture(self.release / app, version)
+        self.help_inventory_sha256 = write_help_fixture(self.release / app, version)
 
     def pack(self, *extra):
         with tarfile.open(self.archive, "w:gz") as archive:
@@ -64,10 +78,12 @@ class BuildLinuxPackagesTest(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(b""))
 
     def build(self, arch="x86_64", version="0.1.0", failure=None, output=None, extra=(),
-              *, repository=REPO, source_revision=None, deb_only=False):
+              *, repository=None, source_revision=None, deb_only=False, trust_help=True):
         output = output or self.output
-        if source_revision is None:
-            source_revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+        if repository is None:
+            repository, source_revision = self.repository, self.source_revision
+            if trust_help:
+                extra = ("--help-inventory-sha256", self.help_inventory_sha256, *extra)
         result = subprocess.run(
             [sys.executable, SCRIPT, self.archive, "--version", version, "--source-revision", source_revision,
              "--arch", arch, "--output", output, *(("--deb-only",) if deb_only else ()), *extra],
@@ -249,6 +265,16 @@ class BuildLinuxPackagesTest(unittest.TestCase):
         (self.release / "launchers/minga").chmod(0o644)
         self.pack()
         self.build(failure="Packaged executable is not executable")
+
+    def test_rejects_unverified_help_inventory_before_creating_linux_packages(self):
+        self.make_fixture("x86_64")
+        self.pack()
+        self.build(failure="requires --help-inventory-sha256", trust_help=False)
+
+        inventory = self.release / "lib/minga-0.1.0/help-reference.inventory.json"
+        inventory.write_bytes(inventory.read_bytes() + b"\n")
+        self.pack()
+        self.build(failure="differs from the selected build's verified inventory")
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is required to repackage the older archive")
     def test_validates_native_helpers_against_selected_source_revision(self):

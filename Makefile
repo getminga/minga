@@ -166,7 +166,8 @@ release-headless:
 	@if [ "$(OS)" = Linux ]; then MIX_ENV=prod mix deps.clean exqlite --build; fi
 	MIX_ENV=prod mix native.build.headless
 	MIX_ENV=prod mix release.headless --overwrite
-	@scripts/check-release-contents "$(HEADLESS_RELEASE)" --runtime-receipt "$$MINGA_RELEASE_ERTS_RECEIPT"
+	@scripts/check-release-contents "$(HEADLESS_RELEASE)" --runtime-receipt "$$MINGA_RELEASE_ERTS_RECEIPT" \
+		--help-inventory-sha256 "$$(cat "$(HEADLESS_RELEASE).help-inventory.sha256")"
 	COPYFILE_DISABLE=1 tar -czf "$(HEADLESS_ARCHIVE)" -C "$(dir $(HEADLESS_RELEASE))" "$(notdir $(HEADLESS_RELEASE))"
 	@echo "Headless archive: $(HEADLESS_ARCHIVE)"
 

@@ -4,6 +4,7 @@ defmodule MingaEditor.Help.CommandFacts do
   alias Minga.Buffer
   alias Minga.Command.Registry
   alias Minga.Config.Loader
+  alias Minga.Help.Lookup
   alias Minga.Keymap.Active
   alias MingaAgent.CommandHelp.Freshness
   alias MingaEditor.Commands
@@ -157,6 +158,25 @@ defmodule MingaEditor.Help.CommandFacts do
   catch
     :exit, _ -> {:error, :unverified}
   end
+
+  @doc "Projects already permitted facts without registration handles or callbacks."
+  @spec public_fact(detail()) :: Lookup.command_fact()
+  def public_fact(command) do
+    %{
+      id: command.id,
+      name: Atom.to_string(command.name),
+      description: command.description,
+      origin: command.origin,
+      scope: scope_name(command),
+      keys: command.keys,
+      dispatch: explain_eligibility(command.eligibility)
+    }
+  end
+
+  @doc "Labels the command's declared scope independently of its current eligibility."
+  @spec scope_name(detail()) :: String.t()
+  def scope_name(%{scope: nil}), do: "any"
+  def scope_name(%{scope: scope}), do: Atom.to_string(scope)
 
   @doc "Explains why live command facts could not be shown."
   @spec explain(reason()) :: String.t()

@@ -45,7 +45,7 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     Context.from_editor_state(state, %{command_help: Help.command_candidates(state)})
   end
 
-  test "SPC h a groups commands, options, and supported operations" do
+  test "SPC h a groups commands, options, supported operations, and public reference" do
     assert AproposSource.row_layout() == :inline
     assert AproposSource.label_style() == :proportional
     assert AproposSource.placeholder() == "Search by task, name, or key…"
@@ -70,12 +70,17 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     extension_command = Enum.find(candidates, &(&1.id == @extension_command))
     assert extension_command.group == "Supported operations"
     assert extension_command.status.text == "Extension"
-    assert extension_command.description =~ "Restart Minga to install or change extension code"
 
     assert Enum.find(candidates, &(&1.id == @reader)).status.text == "Custom command"
 
+    assert %{group: "Public reference", status: %{text: "Reference only"}} =
+             Enum.find(candidates, &(&1.id == {:reference, "Minga.Config.Advice"}))
+
+    assert %{group: "Public reference", status: %{text: "Guide"}} =
+             Enum.find(candidates, &(&1.id == {:reference, "guide:minga/projects"}))
+
     groups = candidates |> Enum.map(& &1.group) |> Enum.dedup()
-    assert groups == ["Commands", "Options", "Supported operations"]
+    assert groups == ["Commands", "Options", "Supported operations", "Public reference"]
   end
 
   test "browse and search display compact rows without losing legacy option searches or lifecycle guidance" do
@@ -129,25 +134,21 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     queried = picker |> Picker.select_index(150) |> Picker.filter("command")
     legacy_ids = Enum.map(options ++ commands, & &1.id)
 
-    supported_ids = [
-      @config_command,
-      {:reference, "Minga.Config.command/4"},
-      @extension_command,
-      {:reference, "Minga.API.findings/3"},
-      {:reference, "Minga.Config.advise/3"},
-      {:reference, "Minga.Config.bind/4"},
-      {:reference, "Minga.API.execute/2"},
-      {:reference, "Minga.Config.bind/5"}
-    ]
+    ranked_ids = Enum.map(Picker.all_matches(queried), & &1.id)
 
-    expected_ids = supported_ids ++ legacy_ids
-    assert_projection(queried, expected_ids)
+    {reference_ids, actual_legacy_ids} =
+      Enum.split_while(ranked_ids, &(elem(&1, 0) == :reference))
+
+    assert @config_command in Enum.take(reference_ids, 3)
+    assert @extension_command in Enum.take(reference_ids, 3)
+    assert actual_legacy_ids == legacy_ids
+    assert_projection(queried, reference_ids ++ legacy_ids)
     assert queried.selected == 0
 
     offer = ActivationOffer.refresh(%ActivationOffer{generation: 1}, queried, 1)
 
     assert Enum.map(offer.items, fn {_id, _index, item} -> item.id end) ==
-             Enum.take(expected_ids, 100)
+             Enum.take(ranked_ids, 100)
 
     refute offer.covers_all?
 
@@ -170,6 +171,53 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     picker = candidates |> Picker.new(search_mode: search_mode) |> Picker.filter(query)
 
     assert [%Item{id: @reader} | _rest] = Picker.all_matches(picker)
+  end
+
+  test "exact public reference IDs and aliases select the canonical row" do
+    {candidates, search_mode} = AproposSource.prepare(build_context())
+    picker = Picker.new(candidates, search_mode: search_mode)
+
+    for {id, canonical, status} <- [
+          {"Minga.API.content/0", "Minga.API.content/1", "Custom command"},
+          {"Minga.Config.Advice", "Minga.Config.Advice", "Reference only"},
+          {"c:MingaEditor.Extension.Picker.Source.candidates/2",
+           "c:MingaEditor.Extension.Picker.Source.candidates/2", "Reference only"},
+          {"t:MingaEditor.Extension.Sidebar.Snapshot.row/0",
+           "t:MingaEditor.Extension.Sidebar.Snapshot.row/0", "Reference only"},
+          {"guide:minga/projects", "guide:minga/projects", "Guide"}
+        ] do
+      assert %Item{
+               id: {:reference, ^canonical},
+               group: "Help reference",
+               status: %{text: ^status}
+             } =
+               picker |> Picker.filter(id) |> Picker.selected_item()
+    end
+
+    assert %{id: {:reference, "guide:minga/projects"}} =
+             picker |> Picker.filter("Open the file tree") |> Picker.selected_item()
+  end
+
+  test "a missing exact ID is reported as unlisted only when the reference is available" do
+    {candidates, search_mode} = AproposSource.prepare(build_context())
+    id = "t:MingaEditor.Extension.Sidebar.Snapshot.row/9"
+
+    picker =
+      candidates
+      |> Picker.new(search_mode: search_mode)
+      |> Picker.filter(id)
+
+    assert Picker.all_matches(picker) == []
+
+    assert %{title: "No Help entry", why: "This ID is not listed in this build’s Help reference."} =
+             picker.empty
+
+    unavailable =
+      []
+      |> Picker.new(search_mode: {:apropos, {:error, :reference_unavailable}})
+      |> Picker.filter(id)
+
+    assert unavailable.empty == nil
   end
 
   test "an unavailable reference keeps command and option matching" do

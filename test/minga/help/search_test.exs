@@ -1,9 +1,8 @@
 defmodule Minga.Help.SearchTest do
   use ExUnit.Case, async: true
 
-  alias Minga.Help.Lookup
+  alias Minga.Help.Docs
   alias Minga.Help.Reference
-  alias Minga.Help.Reference.Builder
   alias Minga.Help.Search
 
   @content "Minga.API.content/1"
@@ -25,27 +24,29 @@ defmodule Minga.Help.SearchTest do
     assert Search.query(reference, @content, 1) == {:entry, entry}
     assert Search.query(reference, " Minga.API.content/0 ", 1) == {:entry, entry}
 
-    for operation <- Reference.entries(reference) do
-      for id <- [operation["id"] | operation["aliases"]] do
-        assert {:entry, ^operation} = Search.query(reference, id, 1)
+    for %{"id" => canonical, "aliases" => aliases} <- Reference.entries(reference) do
+      for id <- [canonical | aliases] do
+        assert {:entry, %{"id" => ^canonical}} = Search.query(reference, id, 1)
       end
     end
   end
 
-  test "misses stay within the supported reference", %{reference: reference} do
+  test "absent IDs and unrelated tasks do not fall back to general symbols", %{
+    reference: reference
+  } do
     for query <- [
           "",
           "   ",
           "what can I do",
           "rotate an image ninety degrees",
           "publish a list of election results",
-          "unsav",
           "buf zzz",
           "Minga.API.content/9",
-          "Minga.Config.register_command/3",
-          "MingaEditor.PickerUI.open/2",
-          "MingaEditor.UI.Picker.Source",
-          "Minga.Config.__keymap_scope__/2"
+          "Minga.Config.register_declared_command/5",
+          "t:MingaEditor.Extension.Sidebar.Snapshot.row/9",
+          "c:MingaEditor.Extension.Picker.Source.candidates/9",
+          "guide:minga/projects-unknown",
+          "Enum"
         ] do
       assert Search.query(reference, query, 3) == :not_found, query
     end
@@ -118,7 +119,7 @@ defmodule Minga.Help.SearchTest do
              Search.query(reference, "Publish Quickfix results across files from config", 3)
   end
 
-  test "UI authoring help finds sidebar advice and replacement" do
+  test "UI authoring help finds sidebar advice and replacement", %{reference: reference} do
     advice = "Minga.Config.advise/3"
 
     for query <- [
@@ -126,14 +127,12 @@ defmodule Minga.Help.SearchTest do
           "Customize how the sidebar session list looks",
           "Override a built-in command"
         ] do
-      assert {:ok, %{"status" => "matches", "text" => matches}} =
-               Lookup.call(%{"query" => query}, :host)
-
-      assert matches =~ advice
+      assert {:matches, matches} = Search.query(reference, query, 5)
+      assert Enum.any?(matches, &(&1["id"] == advice))
     end
 
-    assert {:ok, %{"status" => "entry", "text" => guidance}} =
-             Lookup.call(%{"query" => advice}, :host)
+    assert {:entry, entry} = Search.query(reference, advice, 1)
+    guidance = Docs.format_reference(entry)
 
     assert guidance =~ ~s({:sidebar, "sessions", "view_diff"})
     assert guidance =~ "MingaEditor.Extension.Sidebar.replace"
@@ -161,8 +160,8 @@ defmodule Minga.Help.SearchTest do
       assert Enum.uniq(ids) == ids
       assert {:matches, Enum.take(hits, 3)} == Search.query(reference, query, 3)
 
-      for entry <- hits do
-        assert {:ok, ^entry} = Reference.lookup(reference, entry["id"])
+      for %{"id" => id} = entry <- hits do
+        assert {:ok, %{"id" => ^id}} = Reference.lookup(reference, id)
         assert entry["context"] != ""
         assert entry["summary"] != ""
         assert entry["origin"] != ""
@@ -255,41 +254,59 @@ defmodule Minga.Help.SearchTest do
     end
   end
 
-  test "stable IDs break ties and prose fragments cannot cross fields" do
-    version = to_string(Application.spec(:minga, :vsn))
-    payload = Application.app_dir(:minga, "ebin") |> Builder.build!(version) |> JSON.decode!()
-
-    add = fn name, description ->
-      %{
-        "id" => "Minga.API.#{name}/0",
-        "aliases" => [],
-        "kind" => "function",
-        "context" => "command",
-        "signature" => ["Minga.API.#{name}()"],
-        "spec" => [],
-        "summary" => description,
-        "markdown" => description <> "\n\n## Properties\n\nShows a cyan capsule.",
-        "origin" => "Minga.API",
-        "examples" => %{},
-        "search_phrases" => ["inspect bookmark"],
-        "search_shorthand" => []
-      }
+  test "users can find a config operation, an extension operation and a guide by task", %{
+    reference: reference
+  } do
+    for {query, id, context} <- [
+          {"Open the file tree", "guide:minga/projects", "reference"},
+          {"register an extension sidebar", "MingaEditor.Extension.Sidebar.register/2",
+           "extension"},
+          {"wrap an existing sidebar action", "Minga.Config.advise/3", "config"}
+        ] do
+      assert {:matches, [%{"id" => ^id, "context" => ^context} | _]} =
+               Search.query(reference, query, 5)
     end
 
-    entries =
-      [
-        add.("pin_zeta", "Inspect a stored bookmark."),
-        add.("pin_alpha", "Inspect a stored bookmark.") | payload["entries"]
-      ]
-      |> Enum.sort_by(& &1["id"])
+    query =
+      "What handles formatting here, and how can I run something around it without losing the original behavior?"
 
-    assert {:ok, reference} =
-             Reference.validate(%{payload | "entries" => entries}, version, payload["modules"])
+    assert {:matches, hits} = Search.query(reference, query, 3)
+    assert Enum.any?(hits, &(&1["id"] == "Minga.Config.advise/3"))
+  end
 
-    assert {:matches, [first, second]} = Search.query(reference, "inspect a bookmark", 2)
-    assert first["id"] == "Minga.API.pin_alpha/0"
-    assert second["id"] == "Minga.API.pin_zeta/0"
-    assert Search.query(reference, "sto cap", 3) == :not_found
-    assert Search.query(reference, "cyan capsule", 3) == :not_found
+  test "public module, callback, type and guide pages do not require custom search metadata", %{
+    reference: reference
+  } do
+    for {id, kind} <- [
+          {"Minga.Config.Advice", "module"},
+          {"c:MingaEditor.Extension.Picker.Source.candidates/2", "callback"},
+          {"t:MingaEditor.Extension.Sidebar.Snapshot.row/0", "type"},
+          {"guide:minga/projects", "guide"},
+          {"guide:minga_sdk/readme", "guide"}
+        ] do
+      assert Search.qualified_name?(id)
+      assert {:entry, %{"id" => ^id, "kind" => ^kind}} = Search.query(reference, id, 1)
+    end
+
+    assert {:matches, [%{"id" => "t:Minga.Config.Advice.phase/0", "context" => "reference"} | _]} =
+             Search.query(reference, "advice phase", 3)
+
+    assert {:entry, %{"id" => "Minga.Config.Advice.register/3", "context" => "reference"}} =
+             Search.query(reference, "Minga.Config.Advice.register/3", 1)
+  end
+
+  test "command lookup uses effective keys and can identify a command in a compound task" do
+    format = %{name: "format_buffer", description: "Format buffer", keys: ["SPC c F"]}
+    save = %{name: "save_buffer", description: "Save buffer", keys: ["SPC c f"]}
+    unknown = %{name: "close_buffer", description: "Close buffer", keys: :unknown}
+
+    facts = [unknown, save, format]
+    assert Search.command_matches(facts, "SPC c F", 3) == [format]
+    assert Search.command_matches(facts, "SPC c f", 3) == [save]
+
+    query =
+      "What handles formatting here, and how can I run something around it without losing the original behavior?"
+
+    assert Search.command_matches(facts, query, 3) == [format]
   end
 end

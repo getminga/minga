@@ -18887,9 +18887,20 @@ defmodule MingaAgent.Session do
         :unknown -> preview_operation
       end
 
-    if question_schema_enabled?(state, selected, operation),
-      do: {:with_questions, preview_operation},
-      else: preview_operation
+    preview_operation =
+      if question_schema_enabled?(state, selected, operation),
+        do: {:with_questions, preview_operation},
+        else: preview_operation
+
+    # This controls model guidance only. The captured schemas and per-invocation
+    # authorization keep their existing contracts.
+    with {:ok, _registration, requirement, _stamp, _timeout} <-
+           authorize_provider_help(state, %{}),
+         :ok <- provider_help_approval_path(state, requirement) do
+      preview_operation
+    else
+      {:error, _reason} -> {:without_help_guidance, preview_operation}
+    end
   end
 
   @spec question_schema_enabled?(state(), Prefix.t() | :unknown, term()) :: boolean()
@@ -18964,22 +18975,8 @@ defmodule MingaAgent.Session do
            admission: nil
          } = state
        ) do
-    selected =
-      PrefixStore.resolve(state.continuation.prefixes, state.continuation.prefixes.selected)
-
-    operation =
-      case selected do
-        %Prefix{skills: skills} -> {:selected, :current, skills}
-        :unknown -> :current
-      end
-
-    operation =
-      if question_schema_enabled?(state, selected, :current),
-        do: {:with_questions, operation},
-        else: operation
-
     if pid = ProviderLifecycle.pid(provider),
-      do: GenServer.cast(pid, {:warm_prefix, self(), operation})
+      do: GenServer.cast(pid, {:warm_prefix, self(), native_preview_operation(state, :current)})
 
     state
   end

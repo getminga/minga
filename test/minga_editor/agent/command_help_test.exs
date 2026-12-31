@@ -35,6 +35,9 @@ defmodule MingaEditor.Agent.CommandHelpTest do
   alias MingaEditor.State.{Buffers, FileTree, Windows}
   alias MingaEditor.Window
 
+  @formatting_query "What handles formatting here, and how can I run something around it without losing the original behavior?"
+  @advice "Minga.Config.advise/3"
+
   test "the original editor's registry and pane supply the command facts after focus changes" do
     a = editor(:command_help_registry_a, "/project/a", ["one.ex", "two.txt"])
     b = editor(:command_help_registry_b, "/project/b", ["three.txt"])
@@ -201,16 +204,24 @@ defmodule MingaEditor.Agent.CommandHelpTest do
   end
 
   @tag :tmp_dir
-  test "a paused reload and a partial failure withhold editor facts until a clean generation", %{
-    tmp_dir: home
-  } do
+  test "Help follows trusted reloads in the same conversation and withholds unsettled facts",
+       %{
+         tmp_dir: home
+       } = context do
     profile = Path.join(home, "minga")
     File.mkdir_p!(profile)
     config = Path.join(profile, "config.exs")
+
+    session =
+      start_live_session(context,
+        each_prompt?: true,
+        tool_calls: [{"minga_help", %{"query" => @formatting_query}, "formatting-help"}]
+      )
+
+    {live_editor, _id, keys} = attached_editor(context, session, :command_help_format_reload)
     state = editor(:command_help_reload_keys, "/project/reload", ["one.ex"])
-    keys = state.interaction.keymap_server
     options = start_supervised!({Options, name: nil})
-    File.write!(config, reload_source("Before reloading", true))
+    File.write!(config, reload_source("Before reloading", true, formatting: "SPC h v"))
 
     loader =
       start_supervised!(
@@ -223,8 +234,36 @@ defmodule MingaEditor.Agent.CommandHelpTest do
 
     state = %{
       state
-      | interaction: %{state.interaction | command_registry: Registry, config_loader: loader}
+      | interaction: %{
+          state.interaction
+          | command_registry: Registry,
+            config_loader: loader,
+            keymap_server: keys
+        }
     }
+
+    :sys.replace_state(live_editor, fn live ->
+      %{live | interaction: %{live.interaction | config_loader: loader}}
+    end)
+
+    context = {live_editor, :active}
+
+    assert {:ok, %{"status" => "entry", "text" => advice}} =
+             MingaEditor.help_lookup(@advice <> "#usage", context)
+
+    assert advice =~ ":around"
+    assert advice =~ ":override"
+    assert :ok = Session.send_prompt(session, @formatting_query)
+    assert_receive {:transport_request, 2, first_messages, _opts}
+    first = tool_text(first_messages, "formatting-help")
+    assert first =~ "command:format_buffer"
+    assert first =~ "Built-in"
+    assert first =~ "Scope: "
+    assert first =~ "SPC h v"
+    assert first =~ "Eligible in this context"
+    assert first =~ @advice
+    assert first =~ "does not verify existing advice or overrides"
+    await_live_turn(session)
 
     origin = CommandFacts.capture(state)
 
@@ -274,10 +313,30 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     assert help_picker(state, :describe_command, "review_reload").title =~
              "configuration load failed"
 
-    File.write!(config, reload_source("Recovered command", false))
+    File.write!(config, reload_source("Recovered command", false, formatting: "SPC h w"))
     assert {:evaluated, :ok, nil, nil} = Loader.reload_outcome(loader, :same)
     assert {recovered, :verified} = Loader.command_generation(loader)
     assert recovered != during
+
+    assert :ok = Session.send_prompt(session, @formatting_query)
+    assert_receive {:transport_request, 4, updated_messages, _opts}
+    updated = tool_text(updated_messages, "formatting-help")
+    assert updated =~ "command:format_buffer"
+    assert updated =~ "SPC h w"
+    refute updated =~ "SPC h v"
+    assert updated =~ @advice
+
+    assert {:ok, %{"status" => "entry", "text" => ^advice}} =
+             MingaEditor.help_lookup(@advice <> "#usage", context)
+
+    assert {:ok, %{"text" => shortcut}} = MingaEditor.help_lookup("SPC h w", context)
+    assert shortcut =~ "command:format_buffer"
+
+    assert {:ok, %{"status" => "unavailable", "text" => missing_pane}} =
+             MingaEditor.help_lookup("command:format_buffer", {live_editor, {:window, 999}})
+
+    refute missing_pane =~ "SPC h w"
+    await_live_turn(session)
 
     assert [%{description: "Recovered command", keys: [], eligibility: :eligible}] =
              exact(state, origin, "review_reload")
@@ -389,13 +448,19 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     assert Buffer.cursor(buffer) == {0, 2}
   end
 
-  defp reload_source(description, binding?, opts \\ []) do
+  defp reload_source(description, binding?, opts) do
     lines = [
       "use Minga.Config",
       "command(:review_reload, #{inspect(description)}, [agent_help: true], fn -> :ok end)"
     ]
 
     binding = if binding?, do: [~S|bind(:normal, "SPC h z", :review_reload, "Review")|], else: []
+
+    formatting =
+      case opts[:formatting] do
+        nil -> []
+        key -> ["bind(:normal, #{inspect(key)}, :format_buffer, \"Format buffer\")"]
+      end
 
     pause =
       if opts[:pause?] do
@@ -407,7 +472,7 @@ defmodule MingaEditor.Agent.CommandHelpTest do
         []
       end
 
-    Enum.join(lines ++ binding ++ pause, "\n")
+    Enum.join(lines ++ binding ++ formatting ++ pause, "\n")
   end
 
   test "native Help receives the current command facts on its first turn and after a rebind",
@@ -438,8 +503,10 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     assert text =~ command
     assert text =~ "Review the selected file"
     assert text =~ "User config"
+    assert text =~ "Scope: \"any\""
     assert text =~ "SPC h z"
     assert text =~ "Eligible in this context"
+    assert text =~ @advice
     assert first_opts[:tools] == next_opts[:tools]
     refute text =~ context.project
     refute_received :command_help_invoked
@@ -460,6 +527,7 @@ defmodule MingaEditor.Agent.CommandHelpTest do
     updated = tool_text(messages, "review-help")
     assert updated =~ "Review the current file again"
     assert updated =~ "SPC h y"
+    assert updated =~ @advice
     refute updated =~ "SPC h z"
 
     assert :ok = Active.unbind(keymap, :normal, "SPC h y")

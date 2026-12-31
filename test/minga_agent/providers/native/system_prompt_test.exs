@@ -45,6 +45,19 @@ defmodule MingaAgent.Providers.Native.SystemPromptTest do
     end
   end
 
+  test "Help guidance stays required even when it takes the prefix above the history floor" do
+    parts = SystemPrompt.new([bytes(2_100)], [instructions: "optional project rules"], true)
+
+    assert {:ok, %{omitted: [:instructions], text: text, prefix: prefix, context: context}} =
+             SystemPrompt.fit(parts, @budget, &measure/2)
+
+    assert text =~ "Inspect the running editor and installed Help first."
+    refute text =~ "optional project rules"
+    assert prefix == byte_size(text)
+    assert prefix + 512 <= context
+    assert prefix + 512 + 1_536 > context
+  end
+
   test "a required prefix above the floor is still sent when it leaves room for the reserve" do
     parts = SystemPrompt.new([bytes(3_000)], instructions: "rules")
 

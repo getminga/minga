@@ -42,7 +42,11 @@ defmodule MingaEditor.Extension.Sidebar do
   def table_for(%State{extension_surfaces: surfaces}),
     do: surfaces.panel_publication || surfaces.sidebar_registry
 
-  @doc "Registers or replaces a sidebar owned by this invocation."
+  @doc """
+  Registers an extension sidebar owned by this invocation.
+
+  This build supports `placement: :left` only. Register with your admitted extension's `{:extension, name}` source, and publish rows with `publish_snapshot/3`. See the [sidebar contributions guide](../../../docs/EXTENSION_API.md#sidebar-contributions) for the registration attributes and action handler.
+  """
   @spec register(source(), register_attrs()) :: Publication.result()
   @spec register(table(), source(), register_attrs()) :: Publication.result()
   def register(source, attrs), do: register(@default, source, attrs)
@@ -96,7 +100,11 @@ defmodule MingaEditor.Extension.Sidebar do
     with_live_origin(table, source, [], &Publication.remove_all(&1, :sidebar))
   end
 
-  @doc "Publishes a validated sidebar snapshot."
+  @doc """
+  Publishes the rows and selection for an extension sidebar.
+
+  Use the same source and ID you registered with `register/2`. Each row can have a unique string `id` that the action handler receives as `context.item_id`; native row numbers belong only to the displayed snapshot. Invalid or stale publications do not replace the last accepted snapshot.
+  """
   @spec publish_snapshot(source(), String.t(), term()) :: Publication.result()
   @spec publish_snapshot(table(), source(), String.t(), term()) :: Publication.result()
   def publish_snapshot(source, id, snapshot), do: publish_snapshot(@default, source, id, snapshot)

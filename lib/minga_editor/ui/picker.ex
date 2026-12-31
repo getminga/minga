@@ -22,7 +22,7 @@ defmodule MingaEditor.UI.Picker do
 
   Items may carry a `group` (see `MingaEditor.UI.Picker.Item`), which frontends draw as a section header. The filtered list always keeps the items of one group next to each other, so each group has exactly one header. With an empty query the source order is kept, so a source lists its groups in the order it wants. With a query, the group that holds the best match comes first and items within a group stay in score order; the first row is still the best match. A group without a matching item drops out with its header. A group's subgroups (`Item.subgroup`) are kept together inside it the same way. Items without a group count as one more group. Pickers without groups are unaffected.
 
-  Apropos puts the installed reference's ranked operations before fuzzy command and option results. Typing an explicit command such as `:save` gives that editor command priority over inferred results. The complete order is available for navigation, counts and activation offers.
+  Apropos puts ranked Help entries before fuzzy command and option results. The installed Help index ranks its own entries, so the legacy scorer only indexes commands and options. Typing an explicit command such as `:save` gives that editor command priority over inferred results. The complete order is available for navigation, counts and activation offers.
 
   ## Usage
 
@@ -64,6 +64,7 @@ defmodule MingaEditor.UI.Picker do
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.GroupNotice
+  alias MingaEditor.UI.Picker.HelpSource
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Scorer
 
@@ -75,7 +76,8 @@ defmodule MingaEditor.UI.Picker do
   @type item :: Item.t()
 
   @typedoc "How the picker obtains its query results."
-  @type search_mode :: :fuzzy | {:apropos, Reference.t() | {:error, :reference_unavailable}}
+  @type search_mode ::
+          :fuzzy | {:apropos | :help, Reference.t() | {:error, :reference_unavailable}}
 
   @typedoc "Picker state and its bounded navigation results."
   @type t :: %__MODULE__{
@@ -111,14 +113,15 @@ defmodule MingaEditor.UI.Picker do
   def new(items, opts \\ []) when is_list(items) do
     title = Keyword.get(opts, :title, "")
     max_visible = Keyword.get(opts, :max_visible, 10)
+    search_mode = Keyword.get(opts, :search_mode, :fuzzy)
 
     refilter(%__MODULE__{
       items: items,
-      candidates: Candidate.from_items(items),
+      candidates: build_candidates(items, search_mode),
       title: title,
       max_visible: max_visible,
       results: Keyword.get(opts, :results, :bounded),
-      search_mode: Keyword.get(opts, :search_mode, :fuzzy),
+      search_mode: search_mode,
       source_notice: Keyword.get(opts, :source_notice),
       group_notices: Keyword.get(opts, :group_notices, []),
       filtered: items,
@@ -131,7 +134,8 @@ defmodule MingaEditor.UI.Picker do
   @doc "Replaces the item list and refilters against the current query."
   @spec replace_items(t(), [item()]) :: t()
   def replace_items(%__MODULE__{} = picker, items) when is_list(items) do
-    put_candidates(picker, items, Candidate.from_items(items))
+    candidates = build_candidates(items, picker.search_mode)
+    refilter(%{picker | items: items, candidates: candidates})
   end
 
   @doc "Replaces the title, as a live source does when what its title counts has changed."
@@ -157,8 +161,24 @@ defmodule MingaEditor.UI.Picker do
   @spec put_candidates(t(), [item()], [Candidate.t()]) :: t()
   def put_candidates(%__MODULE__{} = picker, items, candidates)
       when is_list(items) and is_list(candidates) do
+    candidates =
+      case picker.search_mode do
+        {:apropos, _} -> Enum.reject(candidates, &reference_item?(&1.item))
+        _mode -> candidates
+      end
+
     refilter(%{picker | items: items, candidates: candidates})
   end
+
+  @spec build_candidates([item()], search_mode()) :: [Candidate.t()]
+  defp build_candidates(items, {:apropos, _}),
+    do: items |> Enum.reject(&reference_item?/1) |> Candidate.from_items()
+
+  defp build_candidates(items, _mode), do: Candidate.from_items(items)
+
+  @spec reference_item?(item()) :: boolean()
+  defp reference_item?(%Item{id: {:reference, _id}}), do: true
+  defp reference_item?(_item), do: false
 
   @doc "Returns an attachment chooser's display rows without private candidate data."
   @spec attachment_display(t() | nil) :: t() | nil
@@ -451,15 +471,65 @@ defmodule MingaEditor.UI.Picker do
     do: filter_results(%{picker | empty: nil, query_notice: nil})
 
   @spec filter_results(t()) :: t()
-  defp filter_results(%__MODULE__{search_mode: {:apropos, reference}} = picker) do
-    filter_apropos(picker, reference, split_query(picker.match_query))
+  defp filter_results(%__MODULE__{search_mode: {source, reference}, match_query: query} = picker) do
+    case Search.link_query(query) do
+      nil -> filter_help_source(picker, source, reference)
+      link -> filter_help_link(picker, source, reference, link)
+    end
   end
 
-  defp filter_results(%__MODULE__{items: items, match_query: ""} = picker) do
+  defp filter_results(picker), do: filter_fuzzy(picker)
+
+  @spec filter_help_source(
+          t(),
+          :apropos | :help,
+          Reference.t() | {:error, :reference_unavailable}
+        ) ::
+          t()
+  defp filter_help_source(picker, :apropos, reference),
+    do: filter_apropos(picker, reference, split_query(picker.match_query))
+
+  defp filter_help_source(picker, :help, _reference), do: filter_fuzzy(picker)
+
+  @spec filter_help_link(
+          t(),
+          :apropos | :help,
+          Reference.t() | {:error, :reference_unavailable},
+          String.t()
+        ) :: t()
+  defp filter_help_link(picker, _source, {:error, :reference_unavailable}, _link),
+    do: unscored_results(picker, [])
+
+  defp filter_help_link(picker, source, reference, link) do
+    {id, fragment} =
+      case Search.section_query(link) do
+        {id, heading, _offset} -> {id, "#" <> heading}
+        nil -> {link, ""}
+      end
+
+    case Reference.lookup(reference, id) do
+      {:ok, entry} ->
+        item = help_link_item(source, entry, entry["id"] <> fragment)
+        unscored_results(picker, [item])
+
+      :not_found ->
+        picker |> unscored_results([]) |> offer_empty(no_help_entry())
+
+      {:error, :reference_unavailable} ->
+        unscored_results(picker, [])
+    end
+  end
+
+  @spec help_link_item(:apropos | :help, Reference.entry(), String.t()) :: Item.t()
+  defp help_link_item(:apropos, entry, target), do: AproposSource.link_item(entry, target)
+  defp help_link_item(:help, entry, target), do: HelpSource.reference_item(entry, target)
+
+  @spec filter_fuzzy(t()) :: t()
+  defp filter_fuzzy(%__MODULE__{items: items, match_query: ""} = picker) do
     unscored_results(picker, items)
   end
 
-  defp filter_results(%__MODULE__{candidates: candidates, match_query: match_query} = picker) do
+  defp filter_fuzzy(%__MODULE__{candidates: candidates, match_query: match_query} = picker) do
     case split_query(match_query) do
       [] ->
         unscored_results(picker, picker.items)
@@ -495,8 +565,8 @@ defmodule MingaEditor.UI.Picker do
         apropos_results(picker, AproposSource.reference_items([entry]) ++ legacy)
 
       {:matches, entries} ->
-        supported = AproposSource.reference_items(entries)
-        filtered = if explicit, do: explicit ++ supported, else: supported ++ legacy
+        documented = AproposSource.reference_items(entries)
+        filtered = if explicit, do: explicit ++ documented, else: documented ++ legacy
         apropos_results(picker, filtered)
 
       {:unsupported, reason} when is_nil(explicit) ->
@@ -504,9 +574,27 @@ defmodule MingaEditor.UI.Picker do
         |> apropos_results(legacy)
         |> offer_empty(%Empty{title: "No supported operation", why: reason, rows: []})
 
+      :not_found when legacy == [] ->
+        empty = apropos_results(picker, [])
+
+        if Search.qualified_name?(query) do
+          offer_empty(empty, no_help_entry())
+        else
+          empty
+        end
+
       _miss ->
         apropos_results(picker, explicit || legacy)
     end
+  end
+
+  @spec no_help_entry() :: Empty.t()
+  defp no_help_entry do
+    %Empty{
+      title: "No Help entry",
+      why: "This ID is not listed in this build’s Help reference.",
+      rows: []
+    }
   end
 
   @spec explicit_apropos_matches([Item.t()], String.t()) :: [Item.t()] | nil
@@ -528,7 +616,6 @@ defmodule MingaEditor.UI.Picker do
   @spec apropos_legacy_matches(t(), [String.t()]) :: [Item.t()]
   defp apropos_legacy_matches(picker, segments) do
     picker.candidates
-    |> Enum.reject(&match?({:reference, _id}, &1.item.id))
     |> Scorer.all_matches(segments)
     |> Enum.map(& &1.item)
     |> keep_groups_together()

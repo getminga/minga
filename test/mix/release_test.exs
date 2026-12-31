@@ -2,7 +2,8 @@ Code.require_file(Path.expand("../../mix/release_erts.ex", __DIR__))
 Code.require_file(Path.expand("../../mix/tasks/release.headless.ex", __DIR__))
 
 defmodule Minga.ReleaseTest do
-  use ExUnit.Case, async: true
+  # Source collection opens an OS port for a standalone SDK Mix build.
+  use ExUnit.Case, async: false
 
   alias Minga.Help.Reference
 
@@ -14,6 +15,19 @@ defmodule Minga.ReleaseTest do
     dir = Path.join([Mix.Project.build_path(), "release-tests", Path.basename(external_dir)])
     on_exit(fn -> File.rm_rf!(dir) end)
     %{tmp_dir: dir, external_dir: external_dir}
+  end
+
+  setup_all do
+    [host, sdk] = Minga.Test.HelpArtifacts.sources()
+    ebin = host.ebin
+
+    sdk_host_beams =
+      for sdk_beam <- sdk.modules,
+          host_beam = Path.join(ebin, Path.basename(sdk_beam)),
+          File.regular?(host_beam),
+          do: host_beam
+
+    %{help_beams: Enum.uniq(host.modules ++ sdk_host_beams)}
   end
 
   for name <- [:minga, :minga_macos] do
@@ -38,21 +52,29 @@ defmodule Minga.ReleaseTest do
       release = release(@release_name, dir)
 
       stale =
-        ~w(erts-old/bin/beam.smp lib/minga-old/priv/minga-parser lib/removed-1/ebin/old.beam releases/old/start.boot lib/minga-1.0.0/priv/help-reference.json lib/minga-1.0.0/help-reference.sha256)
+        ~w(erts-old/bin/beam.smp lib/minga-old/priv/minga-parser lib/removed-1/ebin/old.beam releases/old/start.boot lib/minga-1.0.0/priv/help-reference.json lib/minga-1.0.0/help-reference.sha256 lib/minga-1.0.0/help-reference.inventory.json)
 
       Enum.each(stale, &write_file(release.path, &1))
+
+      stale_receipt =
+        write_file(Path.dirname(release.path), "#{@release_name}.help-inventory.sha256")
+
       source = write_file(dir, "source/priv/minga-test-harness")
       unrelated = write_file(release.path, "notes.txt")
 
       before_assemble(release)
 
       for path <- stale, do: refute(File.exists?(Path.join(release.path, path)))
+      refute File.exists?(stale_receipt)
       assert File.read!(source) == "runtime asset"
       assert File.read!(unrelated) == "runtime asset"
     end
 
-    test "#{name} ships runtime assets without development leftovers", %{tmp_dir: dir} do
-      release = assembled_release(@release_name, dir)
+    test "#{name} ships runtime assets without development leftovers", %{
+      tmp_dir: dir,
+      help_beams: beams
+    } do
+      release = assembled_release(@release_name, dir, beams)
       priv = Path.join(release.path, "lib/minga-1.0.0/priv")
 
       leftovers =
@@ -74,13 +96,16 @@ defmodule Minga.ReleaseTest do
       refute File.exists?(windows_watcher)
       assert File.read!(macos_watcher) == "runtime asset"
 
-      {reference_path, receipt_path} = reference_paths(release)
+      {reference_path, receipt_path, inventory_path} = reference_paths(release)
       bytes = File.read!(reference_path)
       receipt = File.read!(receipt_path)
-      assert %{"format_version" => 2, "app_version" => "1.0.0"} = payload = JSON.decode!(bytes)
+      inventory_bytes = File.read!(inventory_path)
+      inventory = JSON.decode!(inventory_bytes)
+      assert %{"format_version" => 3, "app_version" => "1.0.0"} = payload = JSON.decode!(bytes)
       ebin = Path.join(priv, "../ebin")
-      assert {:ok, digests} = Reference.module_digests(ebin)
-      assert {:ok, reference} = Reference.validate(payload, "1.0.0", digests)
+      module_names = Enum.map(payload["modules"], & &1["module"])
+      assert {:ok, digests} = Reference.module_digests(ebin, module_names)
+      assert {:ok, reference} = Reference.validate(payload, "1.0.0", digests, inventory)
 
       for id <- ["Minga.Extension.Editor.command/3", "MingaEditor.Extension.Picker.open/3"] do
         assert {:ok, %{"context" => "extension", "prerequisite" => prerequisite}} =
@@ -91,26 +116,32 @@ defmodule Minga.ReleaseTest do
 
       assert receipt == Base.encode16(:crypto.hash(:sha256, bytes), case: :lower) <> "\n"
 
+      assert File.read!(help_inventory_receipt(release)) ==
+               Reference.digest(inventory_bytes) <> "\n"
+
       refute File.exists?(Path.join(dir, "development-priv/help-reference.json"))
       refute File.exists?(Path.join(dir, "source/help-reference.sha256"))
 
-      for module <- Reference.modules() do
-        assert {:error, :chunk_not_found} = Code.fetch_docs(Path.join(ebin, "#{module}.beam"))
+      for module <- module_names do
+        assert {:error, :chunk_not_found} =
+                 Code.fetch_docs(Path.join(ebin, "Elixir.#{module}.beam"))
       end
 
-      rebuilt = assembled_release(@release_name, dir)
+      rebuilt = assembled_release(@release_name, dir, beams)
       assert after_assemble(@release_name).(rebuilt) == rebuilt
       assert verify_reference(@release_name).(rebuilt) == rebuilt
       assert File.read!(reference_path) == bytes
       assert File.read!(receipt_path) == receipt
+      assert File.read!(inventory_path) == inventory_bytes
     end
 
     test "#{name} refuses an older Help reference and receipt for code-identical modules", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      help_beams: beams
     } do
-      release = assembled_release(@release_name, dir)
+      release = assembled_release(@release_name, dir, beams)
       assert after_assemble(@release_name).(release) == release
-      {reference_path, receipt_path} = reference_paths(release)
+      {reference_path, receipt_path, _inventory_path} = reference_paths(release)
       old_bytes = File.read!(reference_path)
       old_receipt = File.read!(receipt_path)
 
@@ -129,6 +160,31 @@ defmodule Minga.ReleaseTest do
       assert_raise Mix.Error, ~r/Packaged Help reference differs from the unstripped build/, fn ->
         verify_reference(@release_name).(release)
       end
+    end
+
+    test "#{name} reports missing public entries even when all packaged receipts were updated", %{
+      tmp_dir: dir,
+      help_beams: beams
+    } do
+      release = assembled_release(@release_name, dir, beams)
+      assert after_assemble(@release_name).(release) == release
+      {reference_path, receipt_path, inventory_path} = reference_paths(release)
+      ids = ["guide:minga/reference", "MingaEditor.Extension.Sidebar.register/2"]
+
+      payload = reference_path |> File.read!() |> JSON.decode!()
+      bytes = payload |> remove_entries!(ids) |> JSON.encode!()
+      digest = Reference.digest(bytes)
+
+      inventory = inventory_path |> File.read!() |> JSON.decode!()
+      forged = inventory |> remove_entries!(ids) |> Map.put("sha256", digest)
+
+      File.write!(reference_path, bytes)
+      File.write!(receipt_path, digest <> "\n")
+      File.write!(inventory_path, JSON.encode!(forged))
+
+      error = assert_raise Mix.Error, fn -> verify_reference(@release_name).(release) end
+      for id <- ids, do: assert(Exception.message(error) =~ id)
+      refute File.exists?(help_inventory_receipt(release))
     end
 
     test "#{name} rejects missing current native artifacts even when an old version has them", %{
@@ -160,7 +216,7 @@ defmodule Minga.ReleaseTest do
     }
   end
 
-  defp assembled_release(name, dir) do
+  defp assembled_release(name, dir, beams) do
     release = release(name, dir)
     source_dir = release.applications.minga[:path]
     source_priv = Path.join(dir, "development-priv")
@@ -168,8 +224,7 @@ defmodule Minga.ReleaseTest do
 
     File.mkdir_p!(ebin)
 
-    for module <- Reference.modules() do
-      beam = module |> :code.which() |> List.to_string()
+    for beam <- beams do
       File.cp!(beam, Path.join(ebin, Path.basename(beam)))
     end
 
@@ -190,7 +245,17 @@ defmodule Minga.ReleaseTest do
 
   defp reference_paths(release) do
     dir = Path.join(release.path, "lib/minga-1.0.0")
-    {Path.join(dir, "priv/help-reference.json"), Path.join(dir, "help-reference.sha256")}
+
+    {Path.join(dir, "priv/help-reference.json"), Path.join(dir, "help-reference.sha256"),
+     Path.join(dir, "help-reference.inventory.json")}
+  end
+
+  defp help_inventory_receipt(release), do: release.path <> ".help-inventory.sha256"
+
+  defp remove_entries!(%{"entries" => entries} = doc, ids) do
+    {removed, remaining} = Enum.split_with(entries, &(&1["id"] in ids))
+    assert Enum.sort(Enum.map(removed, & &1["id"])) == Enum.sort(ids)
+    %{doc | "entries" => remaining}
   end
 
   defp update_command_docs!(beam) do

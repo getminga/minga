@@ -227,7 +227,7 @@ defmodule MingaEditor.Agent.CommandHelp do
           | {:error, CommandFacts.reason()}
   defp lookup(state, pane, {:read, selection}, grant) do
     with {:ok, snapshot} <- CommandFacts.read(state, pane, :agent, selection) do
-      {:ok, Enum.map(snapshot.commands, &public_fact/1), receipt(snapshot, grant)}
+      {:ok, Enum.map(snapshot.commands, &CommandFacts.public_fact/1), receipt(snapshot, grant)}
     end
   end
 
@@ -245,17 +245,5 @@ defmodule MingaEditor.Agent.CommandHelp do
 
     {snapshot.config, snapshot.keymap, snapshot.routing, snapshot.witness.filetype,
      Grant.pane_revision(grant), registrations}
-  end
-
-  @spec public_fact(CommandFacts.detail()) :: Lookup.command_fact()
-  defp public_fact(command) do
-    %{
-      id: command.id,
-      name: Atom.to_string(command.name),
-      description: command.description,
-      origin: command.origin,
-      keys: command.keys,
-      dispatch: CommandFacts.explain_eligibility(command.eligibility)
-    }
   end
 end

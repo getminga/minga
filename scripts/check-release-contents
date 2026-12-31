@@ -2,6 +2,7 @@
 """Check packaged resources, native headers and optional source-runtime ABI, not installed/UI qualification."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import zlib
 
 
 TARGETS = ("linux_x86_64", "linux_aarch64", "macos_x86_64", "macos_aarch64")
@@ -46,6 +48,12 @@ HELP_REFERENCE_EXTENSION_EXAMPLES = {
     "Minga.Extension.Editor.command/3": "declare_command",
     "MingaEditor.Extension.Picker.open/3": "pick_note_file",
 }
+
+HELP_IDENTITY_FIELDS = ("id", "kind", "aliases", "sources")
+HELP_ENTRY_KINDS = ("module", "guide", "function", "macro", "type", "callback", "macrocallback")
+HELP_MODULE_NAME = re.compile(r"(?:[A-Z][A-Za-z0-9_]*\.)*[A-Z][A-Za-z0-9_]*")
+HELP_MAX_GUIDE_BYTES = 8 * 1024 * 1024
+HELP_MAX_ENCODED_GUIDE_BYTES = 16 * 1024 * 1024
 
 
 MACHO_ENDIAN = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">"}
@@ -166,7 +174,7 @@ class ReleaseSource:
         if self.commit is None:
             return (self.tree / path).is_file()
         entry = subprocess.check_output(
-            ["git", "--no-replace-objects", "ls-tree", "--full-tree", self.commit, "--", path]
+            ["git", "--no-replace-objects", "--literal-pathspecs", "ls-tree", "--full-tree", self.commit, "--", path]
         )
         return entry.startswith((b"100644 blob ", b"100755 blob "))
 
@@ -176,6 +184,18 @@ class ReleaseSource:
         return subprocess.check_output(
             ["git", "--no-replace-objects", "cat-file", "blob", f"{self.commit}:{path}"]
         )
+
+    def read_help_input(self, path):
+        if self.commit is not None:
+            if not self.is_file(path):
+                raise ValueError(f"Missing selected Help source file: {path}")
+            return self.read_bytes(path)
+
+        root = self.tree.resolve()
+        candidate = (root / path).resolve()
+        if not candidate.is_relative_to(root) or not candidate.is_file():
+            raise ValueError(f"Missing or out-of-tree selected Help source file: {path}")
+        return candidate.read_bytes()
 
 
 # The executable chunks and their order match OTP's beam_lib:md5/1.
@@ -223,13 +243,29 @@ def beam_code_digest(path):
 def help_reference_format(source):
     # The selected source determines the expected format, never the packaged payload.
     contents = source.read_bytes("lib/minga/help/reference.ex")
-    match = re.search(rb"^  @format_version ([12])$", contents, re.MULTILINE)
+    match = re.search(rb"^  @format_version ([123])$", contents, re.MULTILINE)
     if match is None:
         raise ValueError("Unsupported Help reference format in selected source")
     return int(match[1])
 
 
-def check_help_reference(priv, app_version, format_version):
+def help_sdk_version(source):
+    contents = source.read_bytes("sdk/mix.exs")
+    match = re.search(rb'^  @version "([^"\r\n]+)"$', contents, re.MULTILINE)
+    if match is None:
+        raise ValueError("Missing SDK Help version in selected source")
+    return match[1].decode("utf-8")
+
+
+def read_help_json(contents, path):
+    try:
+        return json.loads(contents.decode("utf-8"))
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"Malformed packaged Help reference: {path}") from error
+
+
+def check_help_reference(priv, app_version, source, help_inventory_sha256):
+    format_version = help_reference_format(source)
     reference = priv / "help-reference.json"
     receipt = priv.parent / "help-reference.sha256"
     require_file(reference)
@@ -241,18 +277,20 @@ def check_help_reference(priv, app_version, format_version):
     if hashlib.sha256(contents).hexdigest().encode("ascii") != digest:
         raise ValueError(f"Packaged Help reference digest mismatch: {reference}")
 
-    try:
-        document = json.loads(contents.decode("utf-8"))
-    except (ValueError, RecursionError) as error:
-        raise ValueError(f"Malformed packaged Help reference: {reference}") from error
+    document = read_help_json(contents, reference)
     if (not isinstance(document, dict) or type(document.get("format_version")) is not int
             or document["format_version"] != format_version):
         raise ValueError("Invalid packaged Help reference format version")
     if document.get("app_version") != app_version:
         raise ValueError("Packaged Help reference version does not match the application")
 
-    expected_modules = HELP_REFERENCE_MODULES_V1 if format_version == 1 else tuple(HELP_REFERENCE_ORIGINS)
-    modules = document.get("modules")
+    if format_version == 3:
+        check_help_inventory(priv, document, source, digest.decode("ascii"), help_inventory_sha256)
+    else:
+        check_legacy_help_reference(priv, document, format_version)
+
+
+def check_help_modules(priv, modules, expected_modules):
     if (not isinstance(modules, list)
             or any(not isinstance(row, dict) or not isinstance(row.get("digest"), str)
                    or not re.fullmatch(r"[0-9a-f]{32}", row["digest"]) for row in modules)
@@ -264,13 +302,14 @@ def check_help_reference(priv, app_version, format_version):
         if beam_code_digest(beam) != row["digest"]:
             raise ValueError(f"Packaged Help reference code digest mismatch: {beam}")
 
-    entries = document.get("entries")
-    if not isinstance(entries, list):
+
+def index_help_rows(rows, valid):
+    if not isinstance(rows, list):
         raise ValueError("Invalid packaged Help reference entries")
     by_id = {}
     callable_ids = set()
-    for entry in entries:
-        if not valid_help_entry(entry, format_version):
+    for entry in rows:
+        if not valid(entry):
             raise ValueError("Invalid packaged Help reference entry")
         ids = [entry["id"], *entry["aliases"]]
         if len(set(ids)) != len(ids) or callable_ids.intersection(ids):
@@ -279,6 +318,13 @@ def check_help_reference(priv, app_version, format_version):
         by_id[entry["id"]] = entry
     if list(by_id) != sorted(by_id):
         raise ValueError("Packaged Help reference entries are not sorted by ID")
+    return by_id
+
+
+def check_legacy_help_reference(priv, document, format_version):
+    expected_modules = HELP_REFERENCE_MODULES_V1 if format_version == 1 else tuple(HELP_REFERENCE_ORIGINS)
+    check_help_modules(priv, document.get("modules"), expected_modules)
+    by_id = index_help_rows(document.get("entries"), lambda entry: valid_help_entry(entry, format_version))
 
     required = HELP_REFERENCE_REQUIRED
     if format_version == 2:
@@ -294,6 +340,130 @@ def check_help_reference(priv, app_version, format_version):
         for entry_id, name in HELP_REFERENCE_EXTENSION_EXAMPLES.items():
             if not nonempty_string(by_id[entry_id]["examples"].get(name)):
                 raise ValueError(f"Packaged Help reference is missing the {name} example for {entry_id}")
+
+
+def check_help_inventory(priv, document, source, digest, expected_digest):
+    if expected_digest is None:
+        raise ValueError("Help reference v3 requires --help-inventory-sha256 from the selected build's trusted evidence")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise ValueError("Invalid --help-inventory-sha256 from the selected build")
+    path = priv.parent / "help-reference.inventory.json"
+    require_file(path)
+    contents = path.read_bytes()
+    if hashlib.sha256(contents).hexdigest() != expected_digest:
+        raise ValueError("Packaged Help inventory differs from the selected build's verified inventory")
+    inventory = read_help_json(contents, path)
+    sdk_version = help_sdk_version(source)
+    if (not isinstance(inventory, dict) or type(inventory.get("format_version")) is not int
+            or inventory["format_version"] != 3 or inventory.get("app_version") != document["app_version"]
+            or inventory.get("sdk_version") != sdk_version or document.get("sdk_version") != sdk_version):
+        raise ValueError("Packaged Help inventory version does not match Minga and SDK sources")
+
+    expected = index_help_rows(inventory.get("entries"), valid_help_identity)
+    actual = index_help_rows(document.get("entries"), valid_inventory_help_entry)
+    missing = expected.keys() - actual.keys()
+    unexpected = actual.keys() - expected.keys()
+    changed = [entry_id for entry_id in expected.keys() & actual.keys()
+               if any(expected[entry_id][key] != actual[entry_id][key] for key in HELP_IDENTITY_FIELDS)]
+    for label, ids in (("missing public entries", missing), ("unexpected entries", unexpected),
+                       ("changed public entries", changed)):
+        if ids:
+            raise ValueError(f"Packaged Help reference has {label}: {', '.join(sorted(ids))}")
+
+    if inventory.get("sha256") != digest:
+        raise ValueError("Packaged Help reference bytes differ from the build inventory")
+
+    check_help_source_files(source, inventory.get("source_files"))
+    for entry in actual.values():
+        if entry["kind"] == "guide":
+            check_help_guide(entry)
+
+    # A shared SDK page can name a runtime module without shipping SDK code.
+    # Only entries contributed by the host documentation require a host BEAM.
+    if list(priv.parent.parent.glob("minga_sdk-*")):
+        raise ValueError("SDK Help must not ship a separate SDK runtime application")
+    host_modules = {entry["origin"] for entry in actual.values()
+                    if entry["kind"] != "guide" and "minga" in entry["sources"]}
+    check_help_modules(priv, document.get("modules"), tuple(sorted(host_modules)))
+
+    # Examples are quality checks, never a coverage list.
+    examples = HELP_REFERENCE_EXTENSION_EXAMPLES | {
+        "Minga.Config.command/3": "count_nonblank",
+        "Minga.API.findings/3": "unfinished_comments",
+    }
+    for entry_id, name in examples.items():
+        if not nonempty_string(actual.get(entry_id, {}).get("examples", {}).get(name)):
+            raise ValueError(f"Packaged Help reference is missing the {name} example for {entry_id}")
+
+
+def check_help_guide(entry):
+    try:
+        encoded = entry["guide_body"]
+        if len(encoded) > HELP_MAX_ENCODED_GUIDE_BYTES:
+            raise ValueError("encoded guide exceeds size limit")
+        inflater = zlib.decompressobj(wbits=31)
+        body = inflater.decompress(base64.b64decode(encoded, validate=True), HELP_MAX_GUIDE_BYTES + 1)
+        if len(body) > HELP_MAX_GUIDE_BYTES:
+            raise ValueError("expanded guide exceeds size limit")
+        if not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+            raise ValueError("expected one complete gzip stream")
+        body.decode("utf-8")
+    except (ValueError, zlib.error) as error:
+        raise ValueError(f"Invalid packaged Help guide {entry['id']}: {error}") from error
+
+
+def check_help_source_files(source, files):
+    if not isinstance(files, dict) or not {"mix.exs", "sdk/mix.exs"}.issubset(files):
+        raise ValueError("Missing selected source files in packaged Help inventory")
+    for filename, digest in files.items():
+        path = Path(filename)
+        if (not path.parts or path.is_absolute() or path.as_posix() != filename or ".." in path.parts
+                or filename.startswith(":") or "\\" in filename or any(ord(char) < 32 for char in filename)
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError(f"Invalid source file in packaged Help inventory: {filename!r}")
+        if hashlib.sha256(source.read_help_input(filename)).hexdigest() != digest:
+            raise ValueError(f"Packaged Help input differs from selected source: {filename}")
+
+
+def valid_help_identity(entry):
+    if (not isinstance(entry, dict) or not nonempty_string(entry.get("id"))
+            or entry.get("kind") not in HELP_ENTRY_KINDS
+            or entry.get("sources") not in (["minga"], ["minga_sdk"], ["minga", "minga_sdk"])):
+        return False
+    aliases = entry.get("aliases")
+    return (isinstance(aliases, list) and all(nonempty_string(value) for value in aliases)
+            and aliases == sorted(aliases))
+
+
+def valid_inventory_help_entry(entry):
+    if not valid_help_identity(entry):
+        return False
+    kind, origin = entry["kind"], entry.get("origin")
+    if kind == "guide":
+        if not isinstance(origin, str) or entry["sources"] != [origin]:
+            return False
+        prefix = f"guide:{origin}/"
+        if not entry["id"].startswith(prefix) or entry["id"] == prefix or entry["aliases"]:
+            return False
+        body, headings = entry.get("guide_body"), entry.get("guide_headings")
+        if (not isinstance(body, str)
+                or not isinstance(headings, list)
+                or any(not isinstance(words, list) or not all(nonempty_string(word) for word in words)
+                       for words in headings)):
+            return False
+    elif not isinstance(origin, str) or not HELP_MODULE_NAME.fullmatch(origin):
+        return False
+    elif kind == "module":
+        if entry["id"] != origin or entry["aliases"]:
+            return False
+    else:
+        prefix = {"type": "t:", "callback": "c:", "macrocallback": "c:"}.get(kind, "") + origin + "."
+        if not all(identifier.startswith(prefix) and re.fullmatch(r".+/[0-9]+", identifier[len(prefix):])
+                   for identifier in (entry["id"], *entry["aliases"])):
+            return False
+    examples = entry.get("examples")
+    return (isinstance(examples, dict)
+            and all(nonempty_string(name) and nonempty_string(code) for name, code in examples.items()))
 
 
 def nonempty_string(value):
@@ -332,7 +502,7 @@ def valid_help_entry(entry, format_version):
             and all(nonempty_string(name) and nonempty_string(code) for name, code in examples.items()))
 
 
-def check(release, target, app=None, *, rolling_version=None, source=None):
+def check(release, target, app=None, *, rolling_version=None, source=None, help_inventory_sha256=None):
     release = release.resolve(strict=True)
     if not release.is_dir():
         raise ValueError(f"Not a release directory: {release}")
@@ -378,7 +548,7 @@ def check(release, target, app=None, *, rolling_version=None, source=None):
     source = source or ReleaseSource()
     # The trusted workflow also checks packages built from past source commits.
     if source.is_file("lib/minga/help/reference/builder.ex"):
-        check_help_reference(priv, app_version, help_reference_format(source))
+        check_help_reference(priv, app_version, source, help_inventory_sha256)
     expected = {name for name in ("git_porcelain", "knowledge_graph", "adversarial")
                 if source.is_file(f"extensions/{name}/lib/minga_{name}.ex")}
     if extensions.is_symlink() or (extensions.exists() and not extensions.is_dir()):
@@ -652,6 +822,8 @@ def main():
     source_options.add_argument("--source-tree", type=Path)
     source_options.add_argument("--source-revision", help="source commit SHA in the current Git repository")
     parser.add_argument("--runtime-receipt", type=Path)
+    parser.add_argument("--help-inventory-sha256",
+                        help="required for Help v3; SHA-256 from the selected build's trusted out-of-archive evidence")
     parser.add_argument("--gtk-renderer", type=Path, help="validate a separate Linux GUI companion renderer")
     args = parser.parse_args()
     try:
@@ -660,7 +832,8 @@ def main():
         source = (ReleaseSource(args.source_tree, args.source_revision)
                   if args.source_tree is not None or args.source_revision is not None else None)
         release, erts, native = check(Path(args.release_dir), args.target, args.app,
-                                      rolling_version=args.rolling_version, source=source)
+                                      rolling_version=args.rolling_version, source=source,
+                                      help_inventory_sha256=args.help_inventory_sha256)
         if args.gtk_renderer:
             require_file(release / "launchers/frontend.sh")
             check_gtk_renderer(args.gtk_renderer, args.target)

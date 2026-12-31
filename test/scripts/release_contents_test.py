@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Behavioral checks of the packaged-resource and architecture consumer."""
 
+import base64
 from contextlib import redirect_stderr, redirect_stdout
+import gzip
 from io import StringIO
 import hashlib
 import json
@@ -90,6 +92,11 @@ EXTENSION_EXAMPLES = {
     "Minga.Extension.Editor.command/3": {"declare_command": "# Declare an extension command"},
     "MingaEditor.Extension.Picker.open/3": {"pick_note_file": "# Pick a note file"},
 }
+SOURCE_TREE = SCRIPT.parents[1]
+SDK_VERSION = re.search(r'^  @version "([^"]+)"$', (SOURCE_TREE / "sdk/mix.exs").read_text(), re.M)[1]
+HELP_SOURCE_FILES = ("mix.exs", "sdk/mix.exs", "docs/EXTENSION_API.md", "sdk/README.md")
+PUBLIC_GUIDE = "guide:minga/extension-api"
+PUBLIC_SDK_ONLY_API = "t:Minga.SDK.Policy.mode/0"
 
 
 def help_reference(version="0.1.0", *, format_version=2):
@@ -127,6 +134,31 @@ def help_reference(version="0.1.0", *, format_version=2):
     return {"format_version": format_version, "app_version": version, "modules": modules, "entries": entries}
 
 
+def full_help_reference(version="0.1.0"):
+    reference = help_reference(version)
+    reference.update(format_version=3, sdk_version=SDK_VERSION)
+    for entry in reference["entries"]:
+        entry["sources"] = ["minga", "minga_sdk"] if entry["context"] == "extension" else ["minga"]
+    for entry_id, kind, origin, sources, examples in (
+        ("Minga.API.findings/3", "function", "Minga.API", ["minga"],
+         {"unfinished_comments": "# Find unfinished comments"}),
+        (PUBLIC_GUIDE, "guide", "minga", ["minga"], {}),
+        ("guide:minga_sdk/readme", "guide", "minga_sdk", ["minga_sdk"], {}),
+        ("Minga.SDK.Policy", "module", "Minga.SDK.Policy", ["minga_sdk"], {}),
+        (PUBLIC_SDK_ONLY_API, "type", "Minga.SDK.Policy", ["minga_sdk"], {}),
+    ):
+        entry = {
+            "id": entry_id, "kind": kind, "origin": origin, "sources": sources,
+            "aliases": [], "markdown": "Fixture", "examples": examples,
+        }
+        if kind == "guide":
+            entry.update(markdown="", guide_headings=[["fixture"]],
+                         guide_body=base64.b64encode(gzip.compress(b"# Fixture\n", mtime=0)).decode())
+        reference["entries"].append(entry)
+    reference["entries"].sort(key=lambda entry: entry["id"])
+    return reference
+
+
 def help_entry(reference, entry_id):
     return next(entry for entry in reference["entries"] if entry["id"] == entry_id)
 
@@ -139,12 +171,49 @@ def write_help_reference(app, reference):
     (app / "help-reference.sha256").write_bytes(hashlib.sha256(contents).hexdigest().encode() + b"\n")
 
 
+def write_help_inventory(app, reference, source=SOURCE_TREE, source_files=HELP_SOURCE_FILES):
+    write_help_reference(app, reference)
+    identities = [{key: row[key] for key in ("id", "kind", "aliases", "sources")} for row in reference["entries"]]
+    inventory = {
+        "format_version": 3, "app_version": reference["app_version"], "sdk_version": SDK_VERSION,
+        "entries": identities, "sha256": (app / "help-reference.sha256").read_text().strip(),
+        "source_files": {path: hashlib.sha256((source / path).read_bytes()).hexdigest() for path in source_files},
+    }
+    contents = json.dumps(inventory).encode()
+    (app / "help-reference.inventory.json").write_bytes(contents)
+    return hashlib.sha256(contents).hexdigest()
+
+
 def write_help_fixture(app, version):
     ebin = app / "ebin"
     ebin.mkdir(parents=True, exist_ok=True)
     for name, (beam, _) in HELP_BEAMS.items():
         (ebin / f"Elixir.{name}.beam").write_bytes(beam)
-    write_help_reference(app, help_reference(version))
+    return write_help_inventory(app, full_help_reference(version))
+
+
+def write_help_source(source, format_version=3):
+    builder = source / "lib/minga/help/reference/builder.ex"
+    builder.parent.mkdir(parents=True)
+    builder.write_text("fixture\n")
+    (source / "lib/minga/help/reference.ex").write_text(f"  @format_version {format_version}\n")
+    if format_version == 3:
+        for path in HELP_SOURCE_FILES:
+            destination = source / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((SOURCE_TREE / path).read_bytes())
+    return source
+
+
+def commit_fixture_source(source, message, *, parent=None):
+    subprocess.run(["git", "add", "-f", "."], cwd=source, check=True)
+    tree = subprocess.check_output(["git", "write-tree"], cwd=source, text=True).strip()
+    ancestry = ("-p", parent) if parent else ()
+    return subprocess.check_output(
+        ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+         "-c", "commit.gpgsign=false", "commit-tree", tree, *ancestry, "-m", message],
+        cwd=source, text=True,
+    ).strip()
 
 
 class ReleaseContentsTest(unittest.TestCase):
@@ -175,7 +244,7 @@ class ReleaseContentsTest(unittest.TestCase):
             self.put(self.priv / name, header(target), True)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(self.priv / name)
-        write_help_fixture(self.priv.parent, "0.1.0")
+        self.help_inventory_sha256 = write_help_fixture(self.priv.parent, "0.1.0")
 
     @property
     def reference_path(self):
@@ -186,15 +255,15 @@ class ReleaseContentsTest(unittest.TestCase):
         return self.priv.parent / "help-reference.sha256"
 
     def help_source(self, format_version=2):
-        source = self.root / f"reference-v{format_version}-source"
-        self.put(source / "lib/minga/help/reference/builder.ex")
-        self.put(source / "lib/minga/help/reference.ex", f"  @format_version {format_version}\n".encode())
-        return source
+        return write_help_source(self.root / f"reference-v{format_version}-source", format_version)
 
-    def run_checker(self, *args, success=True, cli=False):
-        argv = [str(SCRIPT), str(self.release), "--target", self.target, *map(str, args)]
-        if cli:
-            result = subprocess.run([sys.executable, *argv], capture_output=True, text=True, timeout=10)
+    def run_checker(self, *args, success=True, cli=False, cwd=None, trust_help=True):
+        argv = [str(SCRIPT), str(self.release), "--target", self.target]
+        if trust_help:
+            argv += ["--help-inventory-sha256", self.help_inventory_sha256]
+        argv += list(map(str, args))
+        if cli or cwd is not None:
+            result = subprocess.run([sys.executable, *argv], capture_output=True, text=True, timeout=10, cwd=cwd)
         else:
             out, err = StringIO(), StringIO()
             with patch.object(sys, "argv", argv), redirect_stdout(out), redirect_stderr(err):
@@ -230,10 +299,10 @@ class ReleaseContentsTest(unittest.TestCase):
         self.run_checker("--source-tree", self.root / "older-source", cli=True)
 
         args = ("--source-tree", self.help_source())
-        rejected = self.run_checker(*args, success=False, cli=True)
+        rejected = self.run_checker(*args, success=False, cli=True, trust_help=False)
         self.assertIn("help-reference.json", rejected.stderr)
         write_help_reference(self.priv.parent, help_reference())
-        self.run_checker(*args, cli=True)
+        self.run_checker(*args, cli=True, trust_help=False)
 
         self.reference_digest_path.unlink()
         rejected = self.run_checker(*args, success=False)
@@ -244,6 +313,7 @@ class ReleaseContentsTest(unittest.TestCase):
 
     def test_refuses_replaced_example_with_the_original_help_reference_digest(self):
         args = ("--source-tree", self.help_source())
+        write_help_reference(self.priv.parent, help_reference())
         self.run_checker(*args)
         modified = help_reference()
         help_entry(modified, "Minga.Config.command/3")["examples"]["count_nonblank"] = "# Example B"
@@ -253,6 +323,7 @@ class ReleaseContentsTest(unittest.TestCase):
 
     def test_refuses_a_matching_reference_and_receipt_from_a_different_code_build(self):
         args = ("--source-tree", self.help_source())
+        write_help_reference(self.priv.parent, help_reference())
         self.run_checker(*args)
         reference = help_reference()
         beam, digest = reference_beam("Minga.Config", code=b"different code")
@@ -293,11 +364,14 @@ class ReleaseContentsTest(unittest.TestCase):
     def test_requires_the_help_reference_format_of_the_selected_source(self):
         v1_args = ("--source-tree", self.help_source(format_version=1))
         v2_args = ("--source-tree", self.help_source())
+        self.run_checker(*v2_args, success=False)
+        write_help_reference(self.priv.parent, help_reference())
+        self.run_checker(*v2_args)
         incompatible = self.run_checker(*v1_args, success=False)
         self.assertIn("format version", incompatible.stderr)
 
         write_help_reference(self.priv.parent, help_reference(format_version=1))
-        self.run_checker(*v1_args)
+        self.run_checker(*v1_args, trust_help=False)
         incompatible = self.run_checker(*v2_args, success=False)
         self.assertIn("format version", incompatible.stderr)
 
@@ -327,6 +401,106 @@ class ReleaseContentsTest(unittest.TestCase):
         beam = self.priv.parent / "ebin" / "Elixir.MingaEditor.Extension.Picker.beam"
         beam.unlink()
         rejected = self.run_checker(*args, success=False)
+        self.assertIn(beam.name, rejected.stderr)
+
+    def test_reports_omitted_public_guide_or_sdk_api_even_with_a_new_checksum(self):
+        self.run_checker()
+        for entry_id in (PUBLIC_GUIDE, PUBLIC_SDK_ONLY_API):
+            with self.subTest(entry_id=entry_id):
+                modified = full_help_reference()
+                modified["entries"].remove(help_entry(modified, entry_id))
+                write_help_reference(self.priv.parent, modified)
+                rejected = self.run_checker(success=False)
+                self.assertIn(f"missing public entries: {entry_id}", rejected.stderr)
+
+    def test_rejects_changed_docs_even_when_coverage_and_checksum_match(self):
+        reference = full_help_reference()
+        help_entry(reference, PUBLIC_GUIDE)["markdown"] = "Replaced guide prose"
+        write_help_reference(self.priv.parent, reference)
+        rejected = self.run_checker(success=False)
+        self.assertIn("bytes differ from the build inventory", rejected.stderr)
+
+    def test_rejects_jointly_forged_help_reference_checksum_and_inventory(self):
+        self.run_checker()
+        reference = full_help_reference()
+        reference["entries"].remove(help_entry(reference, PUBLIC_SDK_ONLY_API))
+        write_help_inventory(self.priv.parent, reference)
+
+        missing = self.run_checker(success=False, trust_help=False)
+        self.assertIn("requires --help-inventory-sha256", missing.stderr)
+        forged = self.run_checker(success=False)
+        self.assertIn("differs from the selected build's verified inventory", forged.stderr)
+
+    def test_stale_release_cannot_omit_an_entirely_new_selected_sdk_module(self):
+        source = self.help_source(format_version=3)
+        subprocess.run(["git", "init", "-q", "--object-format=sha1", str(source)], check=True)
+        previous = commit_fixture_source(source, "Previous Help source")
+        self.run_checker("--source-revision", previous, cwd=source)
+
+        new_module = "Minga.SDK.FreshModule"
+        new_file = "sdk/lib/fresh_module.ex"
+        self.put(source / new_file, b'defmodule Minga.SDK.FreshModule do\n  @moduledoc "New public docs."\nend\n')
+        current = commit_fixture_source(source, "New public SDK module", parent=previous)
+        reference = full_help_reference()
+        reference["entries"].append({
+            "id": new_module, "origin": new_module, "kind": "module", "sources": ["minga_sdk"],
+            "aliases": [], "markdown": "New public docs.", "examples": {},
+        })
+        reference["entries"].sort(key=lambda row: row["id"])
+        self.help_inventory_sha256 = write_help_inventory(
+            self.root / "current-build", reference, source, (*HELP_SOURCE_FILES, new_file),
+        )
+
+        stale = self.run_checker("--source-revision", current, cwd=source, success=False)
+        self.assertIn("differs from the selected build's verified inventory", stale.stderr)
+
+        write_help_inventory(self.priv.parent, reference, source, (*HELP_SOURCE_FILES, new_file))
+        self.run_checker("--source-revision", current, cwd=source)
+
+    def test_rejects_invalid_or_unbounded_guide_even_with_matching_build_evidence(self):
+        valid = gzip.compress(b"# Fixture\n", mtime=0)
+        for content, reason in (
+            (valid[:-1], "expected one complete gzip stream"),
+            (valid + valid, "expected one complete gzip stream"),
+            (gzip.compress(b"\xff", mtime=0), "utf-8"),
+            (gzip.compress(b"x" * (8 * 1024 * 1024 + 1), mtime=0), "expanded guide exceeds size limit"),
+        ):
+            with self.subTest(reason=reason):
+                reference = full_help_reference()
+                help_entry(reference, PUBLIC_GUIDE)["guide_body"] = base64.b64encode(content).decode()
+                self.help_inventory_sha256 = write_help_inventory(self.priv.parent, reference)
+                rejected = self.run_checker(success=False)
+                self.assertIn(f"Invalid packaged Help guide {PUBLIC_GUIDE}", rejected.stderr)
+                self.assertIn(reason, rejected.stderr)
+
+    def test_help_inventory_requires_the_sdk_version_from_the_selected_source(self):
+        source = self.help_source(format_version=3)
+        self.run_checker("--source-tree", source)
+        sdk_mix = source / "sdk/mix.exs"
+        sdk_mix.write_text(sdk_mix.read_text().replace(f'@version "{SDK_VERSION}"', '@version "0.0.0"'))
+        rejected = self.run_checker("--source-tree", source, success=False)
+        self.assertIn("version does not match Minga and SDK sources", rejected.stderr)
+
+    def test_rejects_intact_help_from_a_build_with_older_guide_prose(self):
+        source = self.help_source(format_version=3)
+        subprocess.run(["git", "init", "-q", "--object-format=sha1", str(source)], check=True)
+
+        previous = commit_fixture_source(source, "Previous Help source")
+        guide = source / "docs/EXTENSION_API.md"
+        guide.write_bytes(guide.read_bytes() + b"\nAn updated public note.\n")
+        current = commit_fixture_source(source, "Updated Help guide", parent=previous)
+
+        self.run_checker("--source-revision", previous, cwd=source)
+        for options in (("--source-tree", source), ("--source-revision", current)):
+            with self.subTest(options=options):
+                rejected = self.run_checker(*options, cwd=source, success=False)
+                self.assertIn("Help input differs from selected source: docs/EXTENSION_API.md", rejected.stderr)
+
+    def test_shared_sdk_doc_requires_host_beam_but_sdk_only_doc_does_not(self):
+        self.run_checker()
+        beam = self.priv.parent / "ebin" / "Elixir.MingaEditor.Extension.Picker.beam"
+        beam.unlink()
+        rejected = self.run_checker(success=False)
         self.assertIn(beam.name, rejected.stderr)
 
     def test_requires_the_run_helper_only_when_selected_source_builds_it(self):
@@ -626,7 +800,7 @@ class ReleaseContentsTest(unittest.TestCase):
         version = "0.1.0-dev.123"
         self.priv.parent.rename(self.priv.parent.with_name(f"minga-{version}"))
         self.priv = self.release / "lib" / f"minga-{version}" / "priv"
-        write_help_reference(self.priv.parent, help_reference(version))
+        self.help_inventory_sha256 = write_help_fixture(self.priv.parent, version)
         (self.release / "releases/0.1.0").rename(self.release / "releases" / version)
         self.put(self.release / "releases/start_erl.data", f"{ERTS} {version}".encode())
         info_path = app / "Contents/Info.plist"

@@ -39,11 +39,12 @@
     <h2>macOS and GTK · picker</h2>
     <div class="picker">
       <div class="prompt"><b>Apropos</b><span class="query">command</span></div>
-      <div class="group">Supported operations</div>
+      <div class="group">Help reference</div>
       <div class="row selected"><span>Minga.Config.command/3</span><span class="chip">Config</span></div>
       <div class="row"><span>Minga.Config.command/4</span><span class="chip">Config</span></div>
       <div class="with-detail"><div class="row"><span>Minga.Extension.Editor.command/3</span><span class="chip">Extension</span></div><div class="detail">Restart Minga to install or change extension code</div></div>
       <div class="row"><span>Minga.API.execute/2</span><span class="chip">Custom command</span></div>
+      <div class="row"><span>Minga.Command</span><span class="chip">Reference only</span></div>
       <div class="group">Options</div>
       <div class="row">formatter <kbd>nil</kbd></div>
       <div class="group">Commands</div>
@@ -67,6 +68,8 @@
 
 Supported macro for extensions.
 
+Source: Minga and the SDK.
+
 Restart Minga to install or change extension code
 
 Declares an editor command this extension provides.
@@ -85,18 +88,21 @@ Description: Describe bindings
 Origin:      Built-in
 Keybinding:  SPC h b
 Scope:       any
-Dispatch:    Eligible in this context (scope and buffer checks passed)</pre>
+Dispatch:    Eligible in this context (scope and buffer checks passed)
+
+Customization: Minga.Config.advise/3</pre>
     </div>
   </section>
 </div>
 <section class="tui" aria-label="Terminal picker">
   <h2>Terminal · picker</h2>
   <pre>Apropos  command
-Supported operations
+Help reference
  Minga.Config.command/3                  Config
  Minga.Config.command/4                  Config
  Minga.Extension.Editor.command/3       Extension  Restart Minga to install or change extension code.
  Minga.API.execute/2                    Custom command
+ Minga.Command                          Reference only
 Options
  formatter                               nil
 Commands
