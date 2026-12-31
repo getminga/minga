@@ -13,7 +13,8 @@ defmodule MingaAgent.Providers.Native.ErrorClassificationTest do
       {"API rate limited", :rate_limited},
       {"rate limit", :rate_limited},
       {"429", :rate_limited},
-      {"timeout", :unreachable},
+      {"timeout", :timeout},
+      {"timed out", :timeout},
       {"nxdomain", :unreachable},
       {"econnrefused", :unreachable}
     ]

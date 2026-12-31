@@ -1,0 +1,690 @@
+defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
+  use Minga.Test.SessionCase, async: true
+
+  alias MingaAgent.Test.NativeProviderFixture
+
+  import MingaAgent.Test.NativeProviderFixture,
+    except: [build_stream_response: 1, build_stream_response: 2, build_stream_response: 3]
+
+  alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
+  alias Minga.Test.SessionContinuationProvider
+  alias MingaAgent.Event
+  alias MingaAgent.Providers.Native
+  alias MingaAgent.Session
+  alias MingaAgent.Session.Outcome
+  alias MingaAgent.Test.ModelSelectionFixture
+  alias ReqLLM.Context
+  alias ReqLLM.StreamChunk
+
+  @moduletag :heavy
+  @moduletag share_session_artifacts: true
+
+  setup do
+    %{tmp_dir: Minga.Test.TempDir.create!()}
+  end
+
+  defp timeout_stream_error do
+    %ReqLLM.Error.API.Stream{
+      reason: "Stream failed: :timeout",
+      cause: :timeout
+    }
+  end
+
+  defp tool_call_chunk(id, name, args) do
+    StreamChunk.tool_call(name, args, %{id: id, index: 0})
+  end
+
+  defp read_check_tool(counter) do
+    ReqLLM.Tool.new!(
+      name: "read_check",
+      description: "Reads a fixture marker once",
+      parameter_schema: [],
+      callback: fn _args ->
+        :counters.add(counter, 1, 1)
+        {:ok, "marker=ok"}
+      end
+    )
+  end
+
+  defp await_request do
+    assert_receive {:continuation_request, request}
+    request
+  end
+
+  defp emit_event(session, request_id, event) do
+    send(session, {:agent_provider_event, request_id, event})
+  end
+
+  defp start_timeout_session do
+    selection = ModelSelectionFixture.selection(model_provider: "test")
+
+    session =
+      start_test_session(
+        provider: SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        model_selection: selection
+      )
+
+    Minga.Test.Call.replace_state(session, &%{&1 | model_selection: selection})
+    Session.subscribe(session)
+    session
+  end
+
+  defp admit_checkpoint(session, request, tool_call_id, name) do
+    :ok = admit_stub_dispatch!(session, request.request_id)
+    emit_event(session, request.request_id, %Event.AgentStart{})
+
+    args = %{}
+    calls = [%{tool_call_id: tool_call_id, name: name, arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new(tool_call_id, name, JSON.encode!(args))]
+      )
+
+    messages = Enum.concat(request.messages, [assistant])
+
+    assert {:ok, checkpoint_id} =
+             GenServer.call(
+               session,
+               {:checkpoint_tool_group, request.request_id, messages, calls}
+             )
+
+    {checkpoint_id, messages}
+  end
+
+  defp checkpoint_completed_tool(session, request, tool_call_id, name, result_text) do
+    {checkpoint_id, messages} = admit_checkpoint(session, request, tool_call_id, name)
+
+    assert {:ok, _store} =
+             GenServer.call(
+               session,
+               {:admit_tool_effect, request.request_id, checkpoint_id, tool_call_id, name, %{}}
+             )
+
+    emit_event(session, request.request_id, %Event.ToolStart{
+      tool_call_id: tool_call_id,
+      name: name,
+      invocation_key: {request.request_id, checkpoint_id, tool_call_id},
+      args: %{},
+      execution: :waiting
+    })
+
+    result_msg =
+      Context.tool_result_message(name, tool_call_id, result_text, %{
+        is_error: false,
+        tool_outcome: :complete
+      })
+
+    assert :ok =
+             GenServer.call(
+               session,
+               {:complete_tool_effect, request.request_id, checkpoint_id, tool_call_id,
+                result_msg, nil, nil}
+             )
+
+    emit_event(session, request.request_id, %Event.ToolEnd{
+      tool_call_id: tool_call_id,
+      name: name,
+      outcome: :complete,
+      result: result_text,
+      is_error: false
+    })
+
+    {checkpoint_id, Enum.concat(messages, [result_msg])}
+  end
+
+  defp checkpoint_admitted_tool(session, request, tool_call_id, name) do
+    {checkpoint_id, _messages} = admit_checkpoint(session, request, tool_call_id, name)
+
+    assert {:ok, _store} =
+             GenServer.call(
+               session,
+               {:admit_tool_effect, request.request_id, checkpoint_id, tool_call_id, name, %{}}
+             )
+
+    checkpoint_id
+  end
+
+  defp checkpoint_pending_tool(session, request, tool_call_id, name) do
+    {checkpoint_id, _messages} = admit_checkpoint(session, request, tool_call_id, name)
+    checkpoint_id
+  end
+
+  defp count_user_messages(session) do
+    session
+    |> Session.messages()
+    |> Enum.count(&(match?({:user, _}, &1) or match?({:user, _, _}, &1)))
+  end
+
+  defp message_for_id(session, message_id) do
+    session
+    |> Session.messages_with_ids()
+    |> Enum.find_value(fn {id, msg} -> if id == message_id, do: msg end)
+  end
+
+  describe "Native stream timeout round recovery" do
+    test "retries after stream opens and times out before the first answer delta", %{
+      tmp_dir: dir
+    } do
+      calls = :counters.new(1, [:atomics])
+      test_pid = self()
+
+      client = fn model, messages, opts ->
+        attempt = :counters.get(calls, 1) + 1
+        :counters.add(calls, 1, 1)
+        send(test_pid, {:llm_call, attempt, model, messages, opts})
+
+        if attempt == 1 do
+          NativeProviderFixture.build_stream_response(
+            Stream.map([:open], fn _ -> raise timeout_stream_error() end)
+          )
+        else
+          NativeProviderFixture.build_stream_response([StreamChunk.text("Recovered answer.")])
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          max_retries: 2,
+          retry_base_delay_ms: 1
+        )
+
+      assert :ok = send_prompt(pid, "Hello")
+      events = collect_run_events()
+
+      assert :counters.get(calls, 1) == 2
+      assert_receive {:llm_call, 1, model1, messages1, _opts1}
+      assert_receive {:llm_call, 2, model2, messages2, _opts2}
+      assert model1 == model2
+      assert messages1 == messages2
+
+      assert [
+               %Event.RetryScheduled{attempt: 1, reason: "Response stream timed out"}
+             ] = Enum.filter(events, &match?(%Event.RetryScheduled{}, &1))
+
+      refute Enum.any?(events, &match?(%Event.Error{}, &1))
+      assert Enum.any?(events, &match?(%Event.TextDelta{delta: "Recovered answer."}, &1))
+      assert %Event.AgentEnd{outcome: %Outcome{} = outcome} = hd(Enum.reverse(events))
+
+      assert ReqLLM.Context.assistant("Recovered answer.").content ==
+               hd(Enum.reverse(outcome.messages)).content
+    end
+
+    test "retries only the post-tool model round without rerunning completed tools or duplicating the user turn",
+         %{tmp_dir: dir} do
+      llm_calls = :counters.new(1, [:atomics])
+      tool_calls = :counters.new(1, [:atomics])
+      test_pid = self()
+
+      client = fn model, messages, _opts ->
+        call_num = :counters.get(llm_calls, 1) + 1
+        :counters.add(llm_calls, 1, 1)
+        send(test_pid, {:llm_round, call_num, model, messages})
+
+        case call_num do
+          1 ->
+            NativeProviderFixture.build_stream_response(
+              [tool_call_chunk("tc_1", "read_check", %{})],
+              %{total_cost: 0.001},
+              %{finish_reason: :tool_calls}
+            )
+
+          2 ->
+            NativeProviderFixture.build_stream_response(
+              Stream.map([:open], fn _ -> raise timeout_stream_error() end)
+            )
+
+          3 ->
+            NativeProviderFixture.build_stream_response([
+              StreamChunk.text("Finished after tool.")
+            ])
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          llm_client: client,
+          tools: [read_check_tool(tool_calls)],
+          max_retries: 2,
+          retry_base_delay_ms: 1
+        )
+
+      assert :ok = send_prompt(pid, "Check marker")
+      events = collect_run_events()
+
+      assert :counters.get(tool_calls, 1) == 1
+      assert :counters.get(llm_calls, 1) == 3
+
+      assert_receive {:llm_round, 1, model1, round1_messages}
+      assert_receive {:llm_round, 2, model2, round2_attempt1}
+      assert_receive {:llm_round, 3, model3, round2_attempt2}
+
+      assert model1 == model2
+      assert model2 == model3
+      assert round2_attempt1 == round2_attempt2
+      assert Enum.count(round2_attempt2, &(&1.role == :user)) == 1
+      assert Enum.count(round2_attempt2, &(&1.role == :tool)) == 1
+      assert length(round2_attempt2) > length(round1_messages)
+
+      assert [%Event.RetryScheduled{attempt: 1, reason: "Response stream timed out"}] =
+               Enum.filter(events, &match?(%Event.RetryScheduled{}, &1))
+
+      refute Enum.any?(events, &match?(%Event.Error{}, &1))
+      assert Enum.any?(events, &match?(%Event.TextDelta{delta: "Finished after tool."}, &1))
+    end
+
+    test "Stop during retry backoff prevents any subsequent attempt", %{tmp_dir: dir} do
+      calls = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        :counters.add(calls, 1, 1)
+
+        NativeProviderFixture.build_stream_response(
+          Stream.map([:open], fn _ -> raise timeout_stream_error() end)
+        )
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          max_retries: 3,
+          retry_base_delay_ms: 5_000
+        )
+
+      assert :ok = send_prompt(pid, "Hello")
+      request = Process.get({MingaAgent.Test.NativeProviderFixture, pid, :active_request})
+
+      assert_receive {:agent_provider_event, %Event.RetryScheduled{attempt: 1}}
+      assert :ok = Native.abort(pid, request.request_id)
+      assert :counters.get(calls, 1) == 1
+      refute_receive {:agent_provider_event, %Event.RetryScheduled{attempt: 2}}, 100
+      assert :counters.get(calls, 1) == 1
+    end
+
+    test "does not auto-retry after visible partial output even when shorter than 10 chars", %{
+      tmp_dir: dir
+    } do
+      calls = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        :counters.add(calls, 1, 1)
+
+        NativeProviderFixture.build_stream_response(
+          Stream.resource(
+            fn -> :emit end,
+            fn
+              :emit -> {[StreamChunk.text("Hi")], :fail}
+              :fail -> raise timeout_stream_error()
+            end,
+            fn _ -> :ok end
+          )
+        )
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          max_retries: 3,
+          retry_base_delay_ms: 1
+        )
+
+      assert :ok = send_prompt(pid, "Say hi")
+      events = collect_run_events()
+
+      assert :counters.get(calls, 1) == 1
+      refute Enum.any?(events, &match?(%Event.RetryScheduled{}, &1))
+      assert Enum.any?(events, &match?(%Event.TextDelta{delta: "Hi"}, &1))
+
+      refute Enum.any?(
+               events,
+               &match?(%Event.TextDelta{delta: "\n\n⚠️ Stream interrupted" <> _}, &1)
+             )
+
+      assert %Event.Error{kind: :timeout, recovery: :continue, message: msg} =
+               Enum.find(events, &match?(%Event.Error{}, &1))
+
+      assert msg =~ "timed out"
+      refute msg =~ "network connection"
+    end
+
+    test "exhausted stream timeout retries emit :timeout error instead of network-down copy", %{
+      tmp_dir: dir
+    } do
+      calls = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        :counters.add(calls, 1, 1)
+
+        NativeProviderFixture.build_stream_response(
+          Stream.map([:open], fn _ -> raise timeout_stream_error() end)
+        )
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          max_retries: 2,
+          retry_base_delay_ms: 1
+        )
+
+      assert :ok = send_prompt(pid, "Hello")
+      events = collect_run_events()
+
+      assert :counters.get(calls, 1) == 3
+
+      assert [
+               %Event.RetryScheduled{attempt: 1},
+               %Event.RetryScheduled{attempt: 2}
+             ] = Enum.filter(events, &match?(%Event.RetryScheduled{}, &1))
+
+      assert %Event.Error{kind: :timeout, recovery: nil, message: msg} =
+               Enum.find(events, &match?(%Event.Error{}, &1))
+
+      assert msg =~ "timed out"
+      refute msg =~ "network connection"
+    end
+
+    test "auth errors and hard usage limits wrapped in stream errors are never auto-retried", %{
+      tmp_dir: dir
+    } do
+      auth_error = %ReqLLM.Error.API.Stream{
+        reason: "Stream failed: 401 unauthorized timeout",
+        cause: %{status: 401}
+      }
+
+      usage_limit = %ReqLLM.Error.API.Stream{
+        reason: "Stream failed: timeout",
+        cause: %{status: 429, provider_code: "usage_limit_reached"}
+      }
+
+      for error <- [auth_error, usage_limit] do
+        calls = :counters.new(1, [:atomics])
+
+        client = fn _model, _messages, _opts ->
+          :counters.add(calls, 1, 1)
+
+          NativeProviderFixture.build_stream_response(
+            Stream.map([:open], fn _ -> raise error end)
+          )
+        end
+
+        {:ok, pid} =
+          start_provider(
+            tmp_dir: dir,
+            llm_client: client,
+            max_retries: 3,
+            retry_base_delay_ms: 1
+          )
+
+        assert :ok = send_prompt(pid, "Hello")
+        events = collect_run_events()
+
+        assert :counters.get(calls, 1) == 1
+        refute Enum.any?(events, &match?(%Event.RetryScheduled{}, &1))
+        assert Enum.any?(events, &match?(%Event.Error{}, &1))
+      end
+    end
+  end
+
+  describe "Session timeout recovery offers" do
+    test "completed tool checkpoint timeout with no partial answer offers Retry on the error row and resumes without duplicating user prompt or rerunning tools" do
+      session = start_timeout_session()
+      assert :ok = Session.send_prompt(session, "Run read_check and explain")
+      first_request = await_request()
+
+      {_checkpoint_id, expected_messages} =
+        checkpoint_completed_tool(session, first_request, "tc_1", "read_check", "marker=ok")
+
+      emit_event(session, first_request.request_id, %Event.Error{
+        kind: :timeout,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, first_request.request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Retry",
+                         pending?: false,
+                         offer: offer,
+                         message_id: message_id
+                       }}}
+
+      assert {:system, error_text, :error} = message_for_id(session, message_id)
+      assert error_text =~ "timed out"
+      assert error_text =~ "completed tool work"
+      refute error_text =~ "network connection"
+      assert count_user_messages(session) == 1
+
+      assert :ok = Session.retry_send_error(session, offer, message_id)
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Retrying…",
+                         pending?: true,
+                         offer: ^offer,
+                         message_id: ^message_id
+                       }}}
+
+      assert {:error, :retry_pending} = Session.retry_send_error(session, offer, message_id)
+
+      retry_request = await_request()
+      assert retry_request.request_id != first_request.request_id
+      assert retry_request.messages == expected_messages
+      assert count_user_messages(session) == 1
+
+      # Second consecutive timeout before any new tool call stays retryable.
+      emit_event(session, retry_request.request_id, %Event.AgentStart{})
+      assert_receive {:agent_event, ^session, {:send_error_recovery_changed, nil}}
+
+      emit_event(session, retry_request.request_id, %Event.Error{
+        kind: :timeout,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, retry_request.request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{kind: :retry, action_label: "Retry", pending?: false}}}
+    end
+
+    test "completed tool checkpoint timeout after partial output preserves partial answer and offers Continue" do
+      session = start_timeout_session()
+      assert :ok = Session.send_prompt(session, "Run read_check and explain")
+      first_request = await_request()
+
+      {_checkpoint_id, _messages} =
+        checkpoint_completed_tool(session, first_request, "tc_1", "read_check", "marker=ok")
+
+      emit_event(session, first_request.request_id, %Event.TextDelta{delta: "Half done"})
+
+      emit_event(session, first_request.request_id, %Event.Error{
+        kind: :timeout,
+        recovery: :continue,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, first_request.request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Continue",
+                         pending?: false,
+                         offer: offer,
+                         message_id: message_id
+                       }}}
+
+      assert {:system, error_text, :error} = message_for_id(session, message_id)
+      assert error_text =~ "partial response"
+      assert error_text =~ "Continue"
+      assert count_user_messages(session) == 1
+      assert Enum.any?(Session.messages(session), &match?({:assistant, "Half done"}, &1))
+
+      assert :ok = Session.retry_send_error(session, offer, message_id)
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Continuing…",
+                         pending?: true,
+                         offer: ^offer,
+                         message_id: ^message_id
+                       }}}
+
+      assert {:error, :retry_pending} = Session.retry_send_error(session, offer, message_id)
+
+      continue_request = await_request()
+      assert continue_request.request_id != first_request.request_id
+      assert count_user_messages(session) == 1
+      assert Enum.any?(continue_request.messages, &(&1.role == :tool))
+      last_message = hd(Enum.reverse(continue_request.messages))
+      assert last_message.role == :user
+
+      assert Enum.any?(last_message.content, fn
+               %{text: text} -> text =~ "continue from where you left off"
+               _ -> false
+             end)
+    end
+
+    test "checkpoint with an admitted tool of unknown outcome offers Open Messages and explains why" do
+      session = start_timeout_session()
+      assert :ok = Session.send_prompt(session, "Run mutating check")
+      request = await_request()
+
+      _checkpoint_id = checkpoint_admitted_tool(session, request, "tc_1", "shell")
+
+      emit_event(session, request.request_id, %Event.Error{
+        kind: :timeout,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, request.request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :open_messages,
+                         action_label: "Open Messages",
+                         offer: offer,
+                         message_id: message_id
+                       }}}
+
+      assert {:system, error_text, :error} = message_for_id(session, message_id)
+      assert error_text =~ "timed out"
+      assert error_text =~ "unknown outcome"
+      assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
+    end
+
+    test "checkpoint with a pending unfinished tool offers Open Messages and explains why" do
+      session = start_timeout_session()
+      assert :ok = Session.send_prompt(session, "Run pending check")
+      request = await_request()
+
+      _checkpoint_id = checkpoint_pending_tool(session, request, "tc_1", "shell")
+
+      emit_event(session, request.request_id, %Event.Error{
+        kind: :timeout,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, request.request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :open_messages,
+                         action_label: "Open Messages",
+                         offer: offer,
+                         message_id: message_id
+                       }}}
+
+      assert {:system, error_text, :error} = message_for_id(session, message_id)
+      assert error_text =~ "timed out"
+      assert error_text =~ "did not finish"
+      assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
+    end
+
+    test "initial round timeout after partial output offers Continue instead of resending the prompt" do
+      session = start_timeout_session()
+      assert :ok = Session.send_prompt(session, "Write a note")
+      request = await_request()
+
+      emit_event(session, request.request_id, %Event.TextDelta{delta: "First half"})
+
+      emit_event(session, request.request_id, %Event.Error{
+        kind: :timeout,
+        recovery: :continue,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, request.request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Continue",
+                         offer: offer,
+                         message_id: message_id
+                       }}}
+
+      assert :ok = Session.retry_send_error(session, offer, message_id)
+      continue_request = await_request()
+      assert count_user_messages(session) == 1
+      last_message = hd(Enum.reverse(continue_request.messages))
+
+      assert Enum.any?(last_message.content, fn
+               %{text: text} -> text =~ "continue from where you left off"
+               _ -> false
+             end)
+    end
+
+    test "uncheckpointed tool activity still refuses Retry and explains why" do
+      session = start_timeout_session()
+      assert :ok = Session.send_prompt(session, "Run tool")
+      request = await_request()
+
+      emit_event(session, request.request_id, %Event.ToolStart{
+        tool_call_id: "tc_1",
+        name: "shell",
+        args: %{"command" => "echo hi"}
+      })
+
+      emit_event(session, request.request_id, %Event.Error{
+        kind: :timeout,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, request.request_id, %Event.AgentEnd{usage: nil, outcome: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :open_messages,
+                         action_label: "Open Messages",
+                         offer: offer,
+                         message_id: message_id
+                       }}}
+
+      assert {:system, error_text, :error} = message_for_id(session, message_id)
+      assert error_text =~ "tool actions may already have run"
+      assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
+    end
+  end
+end

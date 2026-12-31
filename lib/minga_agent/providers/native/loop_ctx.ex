@@ -48,6 +48,7 @@ defmodule MingaAgent.Providers.Native.LoopCtx do
     :tool_deadline_clock,
     inference_routes: MingaAgent.InferenceRouteRegistry,
     history_projection: :unchanged,
+    retry_base_delay_ms: 1_000,
     turn_count: 0,
     session_cost: 0.0
   ]
@@ -75,6 +76,7 @@ defmodule MingaAgent.Providers.Native.LoopCtx do
           inference_routes: GenServer.server(),
           history_projection:
             :unchanged | {:ok, non_neg_integer(), [ReqLLM.Message.t()]} | {:error, term()},
+          retry_base_delay_ms: pos_integer(),
           turn_count: non_neg_integer(),
           session_cost: float()
         }

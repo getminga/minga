@@ -61,6 +61,35 @@ defmodule MingaAgent.RetryTest do
       assert Retry.retryable?(:econnrefused)
       assert Retry.retryable?(:econnreset)
       assert Retry.retryable?(:closed)
+      assert Retry.retryable?({:http_streaming_failed, :timeout})
+      assert Retry.retryable?(%{reason: :timeout})
+
+      assert Retry.retryable?(%ReqLLM.Error.API.Stream{
+               reason: "Stream failed: :timeout",
+               cause: :timeout
+             })
+
+      assert Retry.retryable?(%ReqLLM.Error.API.Stream{
+               reason: "unexpected stream failure",
+               cause: :timeout
+             })
+    end
+
+    test "auth and usage-limit errors wrapped in stream errors are not retryable" do
+      refute Retry.retryable?(%ReqLLM.Error.API.Stream{
+               reason: "Stream failed: timeout",
+               cause: %{status: 401}
+             })
+
+      refute Retry.retryable?(%ReqLLM.Error.API.Stream{
+               reason: "Stream failed: timeout",
+               cause: %{status: 403}
+             })
+
+      refute Retry.retryable?(%ReqLLM.Error.API.Stream{
+               reason: "Stream failed: timeout",
+               cause: %{status: 429, provider_code: "usage_limit_reached"}
+             })
     end
 
     test "DNS errors are not retryable" do

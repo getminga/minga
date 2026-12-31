@@ -343,6 +343,7 @@ defmodule MingaAgent.Session.Connection do
              :auth_failed,
              :rate_limited,
              :usage_limit_reached,
+             :timeout,
              :unreachable,
              :invalid_model,
              :provider_error,
