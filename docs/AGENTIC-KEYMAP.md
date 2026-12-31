@@ -347,17 +347,19 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 
 ## In the agent review
 
-Open Agent review (`*minga-review*`) with `SPC a r` to go through the connected agent's changes across files. The read-only split groups pending, kept, and rejected changes by file. Keep records the decision without changing the text. Reject restores only the offered change and refuses when it would overwrite someone else's work.
+Open Agent review (`*minga-review*`) with `SPC a r` to go through the connected agent's changes across files. In the desktop apps (macOS and Linux GTK), Review runs as a Guided Review Tour that walks one pending file stop at a time with all of that file's pending hunks expanded inside one continuous diff box separated by `@@` headers. Each file header uses an Xcode-style path-then-file breadcrumb (`dir › file`). Keep records the decision without changing the text. Reject restores only the offered change and refuses when it would overwrite someone else's work.
 
-On macOS, a completed reply that changed files shows the active Review shortcut in its footer. Click it to open the same review buffer. If the conversation fills the window and no file is open, Review opens beside the conversation instead.
+In the agent conversation composer, a neutral Changes button (`N files · M pending` when edits await review, or `N files` once settled) sits right before Send when the session has changed files. Click it to open an anchored popover listing every changed file in the session with inline filtering, honest per-file status badges, and an **All files `] F`** footer that opens the full file picker. Clicking a pending file opens the Guided Review Tour on that file; clicking a settled file opens the file buffer directly. A completed reply that changed files also keeps the active Review shortcut in its footer. If the conversation fills the window and no file is open, Review opens beside the conversation instead.
 
 The cumulative file comparison in the agent view is read-only. Use the agent review to decide changes already applied to files. An unapplied proposal or an actual fork conflict keeps its own controls.
 
 | Keys | Action |
 |------|--------|
 | `y` / `n` | Keep or reject the selected change |
-| `=` | Show or hide its inline diff |
+| `s` | Skip the current file stop and advance to the next pending file |
+| `=` | Show or hide the inline diff |
 | `]h` / `[h` | Move to the next or previous change |
+| `]F` | Browse all changed files in the session (`AgentChangesSource` picker) |
 | `↩` | Jump to the selected change without deciding it, return to the agent once all changes are decided, or run the selected recovery action when the review is empty |
 | `Y` | Keep all pending changes after confirmation |
 | `q` | Close the review and return to the file |

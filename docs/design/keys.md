@@ -203,11 +203,13 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 |---|---|
 | `y` | Keep the change under the cursor |
 | `n` | Reject it |
+| `s` | Skip to the next pending file stop |
 | `=` | Toggle the inline diff |
 | `Y` | Keep all, after "Keep all 3 changes? y/n" |
 | `]h` / `[h` | Next / previous change |
+| `] F` | Browse all changed files in the current conversation |
 | `↩` | Jump to the change in its file, reply to Minga once all changes are decided, or run the selected empty-state action |
-| `j` / `↓`, `k` / `↑` | In an empty review, move between Show agents and New background agent, clamping at either end |
+| `j` / `↓`, `k` / `↑` | Step between review rows (or between Show agents and New background agent in an empty review) |
 | `q` | Close |
 | `Esc` | Dismiss the inline diff if it is open, otherwise close the review |
 

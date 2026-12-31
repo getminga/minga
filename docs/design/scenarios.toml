@@ -1108,7 +1108,7 @@ notes = "Needs a click form: the prompt choices rendered as clickable text."
 [[scenario]]
 id = "edit.timeline"
 journey = "edit"
-title = "Edit timeline"
+title = "Session changes popover in the agent composer"
 surfaces = ["edit_timeline"]
 states = []
 frontends = ["macos", "tui"]
@@ -1118,7 +1118,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Exists as a semantic surface (edit_timeline_builder); Spine placement undecided."
+notes = "Published via the edit_timeline structured list surface. Desktop frontends render it as a neutral Changes button and anchored popover inside the agent composer control rail right before Send, with no bottom footer bar."
 
 [[scenario]]
 id = "edit.nav.half_page_down"
@@ -2031,7 +2031,7 @@ exits = [
 [[scenario]]
 id = "minga.review.buffer"
 journey = "minga"
-title = "*minga-review* beside the file, change 1 of 2"
+title = "*minga-review* beside the file, Guided Review Tour stop 1 of 2"
 surfaces = ["split:review", "editor", "gutter", "modeline"]
 states = ["done"]
 frontends = ["macos"]
@@ -2042,10 +2042,11 @@ empty_state = "minga.review.empty"
 exits = [
   { key = "y", click = "Keep", to = "minga.review.buffer" },
   { key = "n", click = "Reject", to = "minga.review.buffer" },
-  { key = "=", click = "Diff", to = "minga.review.diff_inline" },
+  { key = "s", click = "Skip", to = "minga.review.buffer", note = "Skips the active file stop and jumps to the next pending file." },
+  { key = "=", click = "··· › Toggle inline diff", to = "minga.review.diff_inline" },
   { key = "Y", click = "Keep all", to = "minga.review.keep_all.confirm" },
-  { key = "j / k", click = "tree row", to = "minga.review.buffer", note = "Steps through selectable tree rows without leaving review." },
-  { key = "]h / [h", click = "change row", to = "minga.review.buffer", note = "Jumps between pending hunks without leaving review." },
+  { key = "j / k", click = "hunk row", to = "minga.review.buffer", note = "Steps through selectable rows without leaving review." },
+  { key = "]h / [h", click = "hunk row", to = "minga.review.buffer", note = "Jumps between pending hunks without leaving review." },
   { key = "]h", click = "native modeline change chip", to = "minga.review.buffer", note = "Advances from the presented selection, wrapping as the Review key does." },
   { key = "E", click = "··· › Expand all files", to = "minga.review.buffer" },
   { key = "C", click = "··· › Collapse settled", to = "minga.review.buffer" },
@@ -2054,7 +2055,7 @@ exits = [
   { key = "q", click = "Close", to = "edit.plain" },
   { key = "q (while Minga works here)", click = "", to = "edit.working" },
 ]
-notes = "Direction A macOS sidebar pins the 32 pt Review header rail, Task Summary card, and decision pill bar above the ADR-0001 fitted tree body and omits the In a file footer. After the last change is decided, the buffer needs a defined end state: see minga.review.all_decided. In narrow TUI splits, ? More reveals all the offered Review keys and labels without moving the selected change."
+notes = "Guided Review Tour on desktop frontends pins the 32 pt Review header rail, Task Summary card with clickable Stop N of M pill, and decision pill bar (Keep, Reject, Skip, Keep all, Files) above one active file stop at a time. The active file header uses an Xcode-style path-then-file breadcrumb and renders all pending hunks inside one continuous recessed diff box separated directly by clickable @@ headers with no thick left borders. After the last change is decided, the buffer shows the settled summary: see minga.review.all_decided. In narrow TUI splits, ? More reveals all the offered Review keys and labels without moving the selected change."
 
 [[scenario]]
 id = "minga.review.in_file"
@@ -4466,17 +4467,17 @@ notes = "The three selected lines contain two separate pending Minga changes and
 [[scenario]]
 id = "minga.review.diff_inline"
 journey = "minga"
-title = "Expanded signed diff beneath the selected Review change"
+title = "Toggled inline diff state in Task Review"
 surfaces = ["split:review", "editor", "gutter", "modeline"]
 states = ["unreviewed"]
 frontends = ["macos"]
 status = "designed"
 boards = { macos = "V41Review.dc.html" }
 exits = [
-  { key = "=", click = "Hide diff", to = "minga.review.buffer" },
-  { key = "esc", click = "", to = "minga.review.buffer", keyboard_only = "Hide diff is the pointer action for dismissing the inline preview" },
+  { key = "=", click = "··· › Toggle inline diff", to = "minga.review.buffer" },
+  { key = "esc", click = "", to = "minga.review.buffer", keyboard_only = "Toggle inline diff is the pointer action for changing the inline preview" },
 ]
-notes = "The Review boards fix the split and selected row; docs/design/keys.md specifies = toggles the inline diff and Esc dismisses it. Task Review expands the syntax-tinted diff lines inside a single recessed container with a bottom-edge horizontal scrollbar on macOS. In narrow TUI splits, ? More reveals the full Hide diff hint and other offered actions without moving the selected change. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
+notes = "The Review boards fix the split and selected row; docs/design/keys.md specifies = toggles the inline diff and Esc dismisses it. In Guided Review Tour on desktop frontends, inline diffs expand by default inside one continuous recessed container per file stop and = toggles them hidden or visible. In TUI splits, = expands the inline diff on demand and ? More reveals the full Hide diff hint without moving the selected change. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
 
 [[scenario]]
 id = "files.file_list"
