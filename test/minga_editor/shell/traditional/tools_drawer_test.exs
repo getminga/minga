@@ -250,13 +250,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
       |> ToolsDrawerWorkflow.open(:all, statuses: sample_statuses(), check_updates?: false)
 
     first = SnapshotDrawer.shown(listed)
-
-    painted =
-      KeyBinding.project(
-        [SnapshotDrawer.present(first, true)],
-        SnapshotDrawer.key_policy(listed),
-        Minga.Editing.binding_state(listed)
-      )
+    painted = displayed_keys(listed)
 
     assert {:action, offer, "visit", row} = KeyBinding.intent(painted, 13, 0)
     assert offer == first.model.offer
@@ -275,6 +269,42 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
              SnapshotDrawer.shown(finished)
 
     assert FocusOwner.derive(finished).surface == :snapshot_drawer
+  end
+
+  test "Escape closes a populated Tools drawer after native Return finishes its filter" do
+    ctx = start_editor("source")
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      state
+      |> ToolsDrawerWorkflow.open(:all, statuses: sample_statuses(), check_updates?: false)
+      |> ToolsDrawerWorkflow.focus_query()
+    end)
+
+    offer = SnapshotDrawer.shown(editor_state(ctx)).filter_offer
+    send_gui_action_sync(ctx, {:surface_action_payload, 8, offer, "set_query", 0, 0, "stylua"})
+
+    send(
+      ctx.editor,
+      {:minga_input, {:key_press, 13, 0, 1, nil, displayed_keys(editor_state(ctx))}}
+    )
+
+    filtered = editor_state(ctx)
+
+    assert %{query: "stylua", query_active?: false, rows: [%{name: :stylua}]} =
+             ToolsDrawerWorkflow.shown(filtered)
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0, 2, nil, displayed_keys(filtered)}})
+    assert SnapshotDrawer.shown(editor_state(ctx)) == nil
+  end
+
+  defp displayed_keys(state) do
+    shown = SnapshotDrawer.present(SnapshotDrawer.shown(state), true)
+
+    KeyBinding.project(
+      [shown],
+      SnapshotDrawer.key_policy(state),
+      Minga.Editing.binding_state(state)
+    )
   end
 
   test "a native Space chord survives a row refresh after the Tools filter returns focus" do

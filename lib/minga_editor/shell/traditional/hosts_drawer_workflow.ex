@@ -29,6 +29,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
   def native_key_policy do
     {:first_action,
      %{
+       27 => "clear_filter",
        ?c => "connect_host",
        ?p => "cancel_host",
        ?r => "retry_host",

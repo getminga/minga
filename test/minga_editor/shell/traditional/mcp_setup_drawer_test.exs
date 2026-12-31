@@ -6,6 +6,7 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerTest do
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effects.McpSetup, as: McpSetupEffect
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.McpSetupDrawer
@@ -381,6 +382,43 @@ defmodule MingaEditor.Shell.Traditional.McpSetupDrawerTest do
 
     send_keys_sync(ctx, "q")
     refute McpSetupDrawerWorkflow.focused?(editor_state(ctx))
+  end
+
+  test "Escape closes a populated MCP Setup drawer after native Return finishes its filter" do
+    ctx = start_editor("source")
+    open_with_report(ctx)
+
+    Minga.Test.Call.replace_state(ctx.editor, &McpSetupDrawerWorkflow.focus_query/1)
+
+    offer = SnapshotDrawer.shown(editor_state(ctx)).filter_offer
+    send_gui_action_sync(ctx, {:surface_action_payload, 8, offer, "set_query", 0, 0, "Claude"})
+
+    send(
+      ctx.editor,
+      {:minga_input, {:key_press, 13, 0, 1, nil, displayed_keys(editor_state(ctx))}}
+    )
+
+    filtered = editor_state(ctx)
+
+    assert %{
+             query: "Claude",
+             query_active?: false,
+             rows: [%{name: "claude", title: "Claude Code"}]
+           } =
+             McpSetupDrawerWorkflow.shown(filtered)
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0, 2, nil, displayed_keys(filtered)}})
+    assert SnapshotDrawer.shown(editor_state(ctx)) == nil
+  end
+
+  defp displayed_keys(state) do
+    shown = SnapshotDrawer.present(SnapshotDrawer.shown(state), true)
+
+    KeyBinding.project(
+      [shown],
+      SnapshotDrawer.key_policy(state),
+      Minga.Editing.binding_state(state)
+    )
   end
 
   test "apply_setup_report updates configured and failed rows in place without stealing focus" do

@@ -169,7 +169,10 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
 
   @spec clear_offered?(t()) :: boolean()
   defp clear_offered?(binding) do
-    Enum.any?(binding.controls, &(&1.action_id == "set_query" and &1.value != "")) or
+    {_primary, shortcuts} = binding.policy
+
+    (Map.get(shortcuts, 27) == "clear_filter" and
+       Enum.any?(binding.controls, &(&1.action_id == "set_query" and &1.value != ""))) or
       (binding.empty != nil and
          Enum.any?(binding.empty.actions, &(&1.id == "clear_filter" and &1.key == "Esc")))
   end
