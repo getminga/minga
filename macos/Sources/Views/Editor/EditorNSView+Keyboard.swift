@@ -59,7 +59,7 @@ extension EditorNSView {
         // When a field editor (NSTextView) is active (e.g., workspace rename
         // TextField, or any SwiftUI text input), yield so the field editor
         // handles Cmd+A, Cmd+C, Cmd+Z, etc. through the normal responder chain.
-        if focusPolicy.nativeTextEditingIsActive() {
+        if focusPolicy.nativeTextEditingIsActive() || focusPolicy.extensionCardHasNativeFocus {
             return false
         }
 
@@ -77,6 +77,40 @@ extension EditorNSView {
 
         keyDown(with: event)
         return true
+    }
+
+    /// Sends a physical key from an extension panel using the ordered editor encoder.
+    package func sendExtensionCardKey(_ event: NSEvent) -> UInt32? {
+        var modifiers = KeyPressIdentity.modifierBits(from: event.modifierFlags)
+        if event.keyCode == 53 && modifiers == 0 {
+            // Mark a held Space spent, but let ordered Escape decide what it cancels.
+            _ = spaceLeader.keyDown(codepoint: 27, modifiers: 0)
+        } else if handleSpaceLeaderKeyDown(event, modifiers: modifiers, interceptSpace: !spaceLeaderShouldTreatSpaceLiterally()) {
+            return nil
+        }
+        let codepoint: UInt32
+        if let named = KeyPressIdentity.namedCodepoint(event.keyCode) {
+            codepoint = named
+        } else {
+            let characters: String?
+            if modifiers & ~0x01 != 0 {
+                characters = (event.characters(byApplyingModifiers: []) ?? event.charactersIgnoringModifiers)?.lowercased()
+            } else {
+                characters = event.characters
+                modifiers = 0
+            }
+            guard let scalar = characters?.unicodeScalars.first, !CharacterSet.controlCharacters.contains(scalar) else { return nil }
+            codepoint = scalar.value
+        }
+        recoveryManager?.onKeySent()
+        let sequence = dispatcher.latency.stamp()
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.record(.key(input: sequence))
+#endif
+        let receipt = encoder.send(.keyPress(codepoint: codepoint, modifiers: modifiers, sequence: sequence, composerOffer: 0))
+        guard receipt.wasAccepted else { return nil }
+        noteAcceptedKeyForEarlyPresentation(sequence)
+        return sequence
     }
 
     package override func keyDown(with event: NSEvent) {
@@ -135,32 +169,8 @@ extension EditorNSView {
             return
         }
 
-        // Resolve an intercepted physical press even if its release arrives
-        // after the mode changed. A new press in a literal-text mode bypasses
-        // interception; the BEAM validates the origin of every deferred press.
         let interceptSpace = !ownsActMenu && !imeComposition.hasMarkedText && !spaceLeaderShouldTreatSpaceLiterally()
-        if event.keyCode == 49 && (mods == 0 || (event.isARepeat && spaceLeader.phase != .idle)) {
-            if interceptSpace || (event.isARepeat && spaceLeader.phase != .idle) {
-                let effect = spaceLeader.spaceDown(isRepeat: event.isARepeat)
-                if effect != .passThrough {
-                    applySpaceLeader(effect)
-                    return
-                }
-            } else if !event.isARepeat {
-                // A previous press may have lost key-up on a focus change.
-                // This new literal press and its repeats belong to the current mode.
-                applySpaceLeader(spaceLeader.cancel())
-                spaceLeader = SpaceLeaderChord()
-            }
-        } else if interceptSpace {
-            let effect = spaceLeader.keyDown(codepoint: codepoint(from: event, mods: mods), modifiers: mods)
-            if effect != .passThrough {
-                applySpaceLeader(effect)
-                return
-            }
-        } else {
-            applySpaceLeader(spaceLeader.cancel())
-        }
+        if handleSpaceLeaderKeyDown(event, modifiers: mods, interceptSpace: interceptSpace) { return }
 
         // ── Cmd+V paste interception ──
         if !ownsActMenu, event.modifierFlags.contains(.command),
@@ -307,6 +317,30 @@ extension EditorNSView {
 
 
     // MARK: - Space leader helpers
+
+    private func handleSpaceLeaderKeyDown(_ event: NSEvent, modifiers: UInt8, interceptSpace: Bool) -> Bool {
+        // A release can arrive after the mode changes. A new literal press supersedes any press that lost its key-up on a focus change.
+        let repeatingPress = event.isARepeat && spaceLeader.phase != .idle
+        let effect: SpaceLeaderChord.Effect
+        if event.keyCode == 49 && (modifiers == 0 || repeatingPress) {
+            if interceptSpace || repeatingPress {
+                effect = spaceLeader.spaceDown(isRepeat: event.isARepeat)
+            } else {
+                if !event.isARepeat {
+                    applySpaceLeader(spaceLeader.cancel())
+                    spaceLeader = SpaceLeaderChord()
+                }
+                return false
+            }
+        } else if interceptSpace {
+            effect = spaceLeader.keyDown(codepoint: codepoint(from: event, mods: modifiers), modifiers: modifiers)
+        } else {
+            applySpaceLeader(spaceLeader.cancel())
+            return false
+        }
+        applySpaceLeader(effect)
+        return effect != .passThrough
+    }
 
     /// Deferred spaces and text composition from the prior surface must not filter a newly opened offer.
     package func keyboardOwnerDidChange() {

@@ -3,6 +3,7 @@ defmodule MingaEditor.Extension.PanelOffersTest do
   use Minga.Test.EditorCase
 
   alias Minga.Command.Registry, as: CommandsRegistry
+  alias Minga.Config.Advice
 
   alias Minga.Extension.{
     CallbackInvoker,
@@ -16,8 +17,12 @@ defmodule MingaEditor.Extension.PanelOffersTest do
 
   alias Minga.Extension.Instance.{Artifact, Contributions}
   alias Minga.Frontend.Adapter.GUI.PopoverCardEncoder
+  alias Minga.Keymap.{Active, Bindings, ExtensionShortcuts}
+  alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+  alias Minga.RenderModel.UI.ExtensionPanel.Panel, as: PanelModel
   alias Minga.RenderModel.UI.PopoverCard
+  alias Minga.Test.Call
   alias Minga.Test.CallCounter
   alias Minga.Test.HeadlessPort
   alias Minga.Test.Storyboard.Render, as: StoryboardRender
@@ -25,12 +30,17 @@ defmodule MingaEditor.Extension.PanelOffersTest do
   alias MingaEditor.Editing
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
-  alias MingaEditor.Extension.{AsyncJob, PanelOffers}
+  alias MingaEditor.Extension.{AsyncJob, NativeFocus, PanelOffers}
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Frontend.Protocol.GUI
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.ExtensionShortcuts, as: ShortcutInput
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.WhichKey, as: WhichKeyInput
   alias MingaEditor.RenderModel.UI.PopoverCardBuilder
+  alias MingaEditor.RenderModel.UI.WhichKeyBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.State.WhichKey
 
   @name :panel_offers_test
   @source {:extension, @name}
@@ -88,6 +98,441 @@ defmodule MingaEditor.Extension.PanelOffersTest do
 
     assert GUI.decode_gui_action(0x89, <<131, build.offer::64, 0, 0::64>>) == :error
     assert GUI.decode_gui_action(0x8A, <<131, build.offer::64, 0, 0::64, 0::64, 0::16>>) == :error
+    refute_received {:panel_called, _, _}
+  end
+
+  test "focused panel shortcuts, Help and pointer share the same ordinary or semantic offer" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body\nsecond", keymap_server: keymap)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+
+    refute ordinary.offer == semantic.offer
+    card_focus(ctx, "enter", ordinary)
+    send_key_sync(ctx, ?r)
+    assert_received {:panel_called, :build, "status"}
+
+    # An unfocused displayed card still accepts its native pointer action,
+    # without taking the keyboard witness from the ordinary card.
+    send_gui_action_sync(ctx, click(semantic))
+    assert_received {:panel_called, :release, "status"}
+    send_key_sync(ctx, ?r)
+    assert_received {:panel_called, :build, "status"}
+
+    state = send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    stale_path = WhichKey.path(state.shell_runtime.state.whichkey)
+    assert state.shell_runtime.state.whichkey.prefix_keys == ["Build"]
+
+    card_focus(ctx, "enter", semantic)
+    send_gui_action_sync(ctx, {:which_key_press, stale_path, ?r, 0})
+    refute_received {:panel_called, _, _}
+
+    state = send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    assert state.shell_runtime.state.whichkey.prefix_keys == ["Release"]
+    path = WhichKey.path(state.shell_runtime.state.whichkey)
+    refute stale_path == path
+    send_gui_action_sync(ctx, {:which_key_press, path, ?r, 0})
+    assert_received {:panel_called, :release, "status"}
+
+    scope = {{:semantic_panel, "status"}, :normal}
+    assert :ok = Active.bind(keymap, scope, "r", :move_down, "Down instead")
+
+    {node, _, _} = ShortcutInput.help_context(editor_state(ctx))
+    assert {:command, :move_down, "Down instead"} = Bindings.lookup_sequence(node, [{?r, 0}])
+
+    send_key_sync(ctx, ?r)
+    assert buffer_cursor(ctx) == {1, 0}
+    refute_received {:panel_called, _, _}
+
+    card_focus(ctx, "enter", ordinary)
+    send_keys_sync(ctx, "<SPC>hkr")
+    assert active_content(ctx) =~ "Description: Refresh build"
+    refute_received {:panel_called, _, _}
+  end
+
+  test "scoped Which-key keeps typed and clicked prefixes open under the original card" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body", keymap_server: keymap)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+    scope = {{:panel, "status"}, :normal}
+    assert :ok = Active.unbind(keymap, scope, "r")
+    assert :ok = Active.bind(keymap, scope, "g r", :build_refresh, "Refresh build now")
+    card_focus(ctx, "enter", ordinary)
+
+    root = ctx |> send_gui_action_sync({:execute_command, "which_key_open"}) |> which_key_view()
+    assert Enum.any?(root.entries, &match?(%{key: "g", kind: :group}, &1))
+
+    child = ctx |> send_key_sync(?g) |> which_key_view()
+    assert child.visible
+    assert Enum.any?(child.entries, &match?(%{key: "r", label: "Refresh build now"}, &1))
+    refute_received {:panel_called, _, _}
+
+    [parent | _] = child.breadcrumb
+    root = ctx |> send_gui_action_sync({:which_key_back, parent.path}) |> which_key_view()
+    assert Enum.any?(root.entries, &match?(%{key: "g", kind: :group}, &1))
+
+    child = ctx |> send_gui_action_sync({:which_key_press, root.path, ?g, 0}) |> which_key_view()
+    assert Enum.any?(child.entries, &match?(%{key: "r", label: "Refresh build now"}, &1))
+    send_gui_action_sync(ctx, {:which_key_press, child.path, ?r, 0})
+    assert_received {:panel_called, :build, "status"}
+    refute_received {:panel_called, _, _}
+
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    old_child = ctx |> send_key_sync(?g) |> which_key_view()
+    card_focus(ctx, "enter", semantic)
+    send_gui_action_sync(ctx, {:which_key_press, old_child.path, ?r, 0})
+    refute_received {:panel_called, _, _}
+
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    fresh_child = ctx |> send_key_sync(?g) |> which_key_view()
+    assert Enum.any?(fresh_child.entries, &match?(%{key: "r", label: "Refresh release"}, &1))
+    send_key_sync(ctx, ?r)
+    assert_received {:panel_called, :release, "status"}
+    refute_received {:panel_called, _, _}
+  end
+
+  for model <- [:vim, :cua] do
+    test "a native Space tap completes only the presented Which-key suffix in #{model}" do
+      keymap = start_supervised!({Active, name: nil})
+
+      {ctx, _host, origin} =
+        start_panel_editor("body", keymap_server: keymap, editing_model: unquote(model))
+
+      register_focused_panel_shortcuts(keymap)
+      publish_focused_pair(origin, self())
+      {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+      card_focus(ctx, "enter", ordinary)
+
+      send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+      child = ctx |> send_key_sync(?g) |> which_key_view()
+
+      assert Enum.any?(
+               child.entries,
+               &match?(%{codepoint: 32, label: "Refresh build on Space"}, &1)
+             )
+
+      native_space(ctx, <<0>>)
+      native_space(ctx, <<1>>)
+      assert_received {:panel_called, :build, "status"}
+      refute_received {:panel_called, _, _}
+      assert buffer_content(ctx) == "body"
+
+      send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+      child = ctx |> send_key_sync(?g) |> which_key_view()
+      send_gui_action_sync(ctx, {:which_key_press, child.path, 32, 0})
+      assert_received {:panel_called, :build, "status"}
+      refute_received {:panel_called, _, _}
+
+      wait = park_input(ctx)
+      send_key_sync(ctx, ?g)
+      native_space(ctx, <<0>>)
+      native_space(ctx, <<1>>)
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      wait_until(ctx, &Ordered.idle?/1)
+      assert_received {:panel_called, :build, "status"}
+      refute_received {:panel_called, _, _}
+
+      for {next_card, marker} <- [{semantic, :release}, {ordinary, :build}] do
+        card_focus(ctx, "enter", ordinary)
+        send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+        old_child = ctx |> send_key_sync(?g) |> which_key_view()
+
+        wait =
+          park_input(ctx, fn state ->
+            next =
+              state |> NativeFocus.observe(:card, :enter, next_card.offer) |> WhichKeyInput.open()
+
+            WhichKeyInput.press(next, which_key_view(next).path, ?g, 0)
+          end)
+
+        native_space(ctx, <<0>>)
+        state = native_space(ctx, <<1>>)
+        assert Ordered.waiting_for(state) == wait
+
+        send(ctx.editor, {:ordered_input_timeout, wait})
+        child = ctx |> wait_until(&Ordered.idle?/1) |> which_key_view()
+        assert child.visible and child.path != old_child.path
+        refute_received {:panel_called, _, _}
+        assert buffer_content(ctx) == "body"
+
+        native_space(ctx, <<0>>)
+        native_space(ctx, <<1>>)
+        assert_received {:panel_called, ^marker, "status"}
+        refute_received {:panel_called, _, _}
+      end
+    end
+  end
+
+  test "a queued key cannot adopt the scope of a Which-key panel opened before it drains" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body", keymap_server: keymap)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+    card_focus(ctx, "enter", ordinary)
+    wait = park_input(ctx)
+
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    state = send_key_sync(ctx, ?r)
+    assert Ordered.waiting_for(state) == wait
+    card_focus(ctx, "enter", semantic)
+
+    send(ctx.editor, {:ordered_input_timeout, wait})
+    state = wait_until(ctx, &Ordered.idle?/1)
+    refute_received {:panel_called, _, _}
+    assert state.shell_runtime.state.whichkey.prefix_keys == ["Release"]
+
+    path = which_key_view(state).path
+    send_gui_action_sync(ctx, {:which_key_press, path, ?r, 0})
+    assert_received {:panel_called, :release, "status"}
+    refute_received {:panel_called, _, _}
+
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    send_key_sync(ctx, ?r)
+    assert_received {:panel_called, :release, "status"}
+    refute_received {:panel_called, _, _}
+  end
+
+  test "Vim uses decoded Space taps and chords to open leader Help on a focused card" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body", keymap_server: keymap)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, _semantic} = focused_pair(await_panel_frame(ctx))
+    card_focus(ctx, "enter", ordinary)
+
+    native_space(ctx, <<0>>)
+    native_space(ctx, <<1>>)
+    send_keys_sync(ctx, "hkr")
+    assert active_content(ctx) =~ "Description: Refresh build"
+    refute_received {:panel_called, _, _}
+
+    send_key_sync(ctx, ?q)
+    assert active_content(ctx) == "body"
+    native_space(ctx, <<0>>)
+    native_space(ctx, <<4, ?h::32, 0>>)
+    send_keys_sync(ctx, "kr")
+    assert active_content(ctx) =~ "Description: Refresh build"
+    refute_received {:panel_called, _, _}
+
+    send_key_sync(ctx, ?q)
+    send_key_sync(ctx, ?r)
+    assert_received {:panel_called, :build, "status"}
+    refute_received {:panel_called, _, _}
+    assert active_content(ctx) == "body"
+  end
+
+  test "Describe Key cancels a held scoped sequence instead of describing or acting on a new card" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body", keymap_server: keymap)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+    scope = {{:panel, "status"}, :normal}
+
+    assert :ok = Active.bind(keymap, scope, "g z r", :build_refresh, "A longer build refresh")
+    card_focus(ctx, "enter", ordinary)
+    send_keys_sync(ctx, "<SPC>hk")
+    card_focus(ctx, "enter", semantic)
+    send_key_sync(ctx, ?r)
+    assert active_content(ctx) == "body"
+    refute_received {:panel_called, _, _}
+
+    card_focus(ctx, "enter", ordinary)
+    send_keys_sync(ctx, "<SPC>hkgz")
+    card_focus(ctx, "enter", semantic)
+    send_key_sync(ctx, ?r)
+    assert active_content(ctx) == "body"
+    refute_received {:panel_called, _, _}
+
+    send_keys_sync(ctx, "<SPC>hkr")
+    assert active_content(ctx) =~ "Description: Refresh release"
+    refute_received {:panel_called, _, _}
+  end
+
+  test "native held Space preserves leader claims and replays only an admitted card shortcut on misses" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, table} = start_advised_editor("body", keymap_server: keymap, editing_model: :cua)
+    origin = activate(editor_state(ctx).extension_surfaces.panel_publication, start_lease())
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+    card_focus(ctx, "enter", ordinary)
+
+    native_space(ctx, <<0>>)
+    native_space(ctx, <<4, ?r::32, 0>>)
+    assert_received {:panel_called, :build, "status"}
+    refute_received {:panel_called, _, _}
+    assert buffer_content(ctx) == "body"
+
+    native_space(ctx, <<0>>)
+    state = native_space(ctx, <<4, ?w::32, 0>>)
+    assert WhichKey.path(%{state.shell_runtime.state.whichkey | show: true}) == "SPC w"
+    refute_received {:panel_called, _, _}
+    send_key_sync(ctx, 27)
+    assert buffer_content(ctx) == "body"
+
+    send_key_sync(ctx, ?g)
+    native_space(ctx, <<0>>)
+    native_space(ctx, <<1>>)
+    assert_received {:panel_called, :build, "status"}
+
+    :ok =
+      Advice.register(table, :after, :build_refresh, fn editor ->
+        NativeFocus.observe(editor, :card, :enter, semantic.offer)
+      end)
+
+    send_key_sync(ctx, ?g)
+    native_space(ctx, <<0>>)
+    native_space(ctx, <<4, ?r::32, 0>>)
+    assert_received {:panel_called, :build, "status"}
+    refute_received {:panel_called, _, _}
+    assert buffer_content(ctx) == "body"
+
+    card_focus(ctx, "leave", semantic)
+    native_space(ctx, <<0>>)
+    native_space(ctx, <<1>>)
+    assert buffer_content(ctx) == " body"
+  end
+
+  test "a native Space chord queued on one card cannot acquire the card selected before drain" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body", keymap_server: keymap, editing_model: :cua)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+    card_focus(ctx, "enter", ordinary)
+    wait = park_input(ctx)
+
+    native_space(ctx, <<0>>)
+    state = native_space(ctx, <<4, ?r::32, 0>>)
+    assert Ordered.waiting_for(state) == wait
+    card_focus(ctx, "enter", semantic)
+
+    send(ctx.editor, {:ordered_input_timeout, wait})
+    wait_until(ctx, &Ordered.idle?/1)
+    refute_received {:panel_called, _, _}
+    assert buffer_content(ctx) == "body"
+
+    native_space(ctx, <<0>>)
+    native_space(ctx, <<4, ?r::32, 0>>)
+    assert_received {:panel_called, :release, "status"}
+    refute_received {:panel_called, _, _}
+    assert buffer_content(ctx) == "body"
+  end
+
+  test "card shortcuts cannot activate disabled, payload-bearing, or hidden actions" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body", keymap_server: keymap)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, _semantic} = focused_pair(await_panel_frame(ctx))
+
+    for action_overrides <- [%{enabled?: false}, %{native_input: {:payload, 7, 9, "check"}}] do
+      spec = ordinary(self(), {__MODULE__, :build_action})
+      [refresh | other] = spec.actions
+      spec = %{spec | actions: [Map.merge(refresh, action_overrides) | other]}
+      in_context(origin, fn -> assert :ok = Panel.set(@name, "status", spec) end)
+
+      {updated, _semantic} =
+        focused_pair(
+          wait_until(ctx, fn state ->
+            {card, _semantic} = focused_pair(state)
+
+            card.offer != ordinary.offer and
+              Map.has_key?(state.extension_surfaces.displayed_panel_offers, card.offer) and
+              case action_overrides do
+                %{enabled?: false} -> hd(card.actions).action_id == ""
+                %{native_input: input} -> hd(card.actions).native_input == input
+              end
+          end)
+        )
+
+      card_focus(ctx, "enter", updated)
+      send_key_sync(ctx, ?r)
+      refute_received {:panel_called, _, _}
+    end
+
+    {payload, _semantic} = focused_pair(editor_state(ctx))
+    send_gui_action_sync(ctx, payload_click(payload, "refresh", 7, 9, "check"))
+    assert_received {:panel_called, :build, "status"}
+
+    in_context(origin, fn -> assert :ok = Panel.hide(@name, "status") end)
+
+    wait_until(ctx, fn state ->
+      not Map.has_key?(state.extension_surfaces.displayed_panel_offers, payload.offer)
+    end)
+
+    send_key_sync(ctx, ?r)
+    refute_received {:panel_called, _, _}
+
+    in_context(origin, fn ->
+      assert :ok = Panel.set(@name, "status", ordinary(self(), {__MODULE__, :build_action}))
+      assert :ok = Panel.show(@name, "status")
+    end)
+
+    {reopened, _semantic} = focused_pair(await_panel_frame(ctx))
+    send_key_sync(ctx, ?r)
+    refute_received {:panel_called, _, _}
+    card_focus(ctx, "enter", reopened)
+    send_key_sync(ctx, ?r)
+    assert_received {:panel_called, :build, "status"}
+  end
+
+  test "a retired prefix consumes its matching suffix but does not swallow an unrelated fresh key" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _host, origin} = start_panel_editor("body\nsecond", keymap_server: keymap)
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+    scope = {{:semantic_panel, "status"}, :normal}
+    assert :ok = Active.bind(keymap, scope, "q", :release_refresh, "Refresh release")
+
+    card_focus(ctx, "enter", ordinary)
+    send_key_sync(ctx, ?g)
+    card_focus(ctx, "leave", ordinary)
+    card_focus(ctx, "enter", ordinary)
+    send_key_sync(ctx, ?r)
+    refute_received {:panel_called, _, _}
+
+    send_keys_sync(ctx, "gr")
+    assert_received {:panel_called, :build, "status"}
+
+    send_key_sync(ctx, ?g)
+    card_focus(ctx, "enter", semantic)
+    card_focus(ctx, "leave", ordinary)
+    send_key_sync(ctx, ?q)
+    assert_received {:panel_called, :release, "status"}
+    refute_received {:panel_called, _, _}
+
+    send_key_sync(ctx, ?g)
+    card_focus(ctx, "leave", semantic)
+    send_key_sync(ctx, ?j)
+    assert buffer_cursor(ctx) == {1, 0}
+    refute_received {:panel_called, _, _}
+  end
+
+  test "a panel shortcut rechecks its selected offer after command advice" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, table} = start_advised_editor("body", keymap_server: keymap)
+    origin = activate(editor_state(ctx).extension_surfaces.panel_publication, start_lease())
+    register_focused_panel_shortcuts(keymap)
+    publish_focused_pair(origin, self())
+    {ordinary, semantic} = focused_pair(await_panel_frame(ctx))
+
+    assert :ok =
+             Advice.register(table, :around, :build_refresh, fn execute, editor ->
+               editor |> NativeFocus.observe(:card, :enter, semantic.offer) |> execute.()
+             end)
+
+    card_focus(ctx, "enter", ordinary)
+    send_key_sync(ctx, ?r)
+    refute_received {:panel_called, _, _}
+    send_key_sync(ctx, ?r)
+    assert_received {:panel_called, :release, "status"}
     refute_received {:panel_called, _, _}
   end
 
@@ -1017,6 +1462,80 @@ defmodule MingaEditor.Extension.PanelOffersTest do
   end
 
   defp in_context(origin, fun), do: InvocationContext.with_publication(origin.source, origin, fun)
+
+  defp register_focused_panel_shortcuts(keymap) do
+    names = [
+      {{:panel, "status"}, :build_refresh, "Refresh build"},
+      {{:semantic_panel, "status"}, :release_refresh, "Refresh release"}
+    ]
+
+    declarations =
+      for {scope, command, description} <- names, key <- ["r", "w", "g r", "g SPC"] do
+        description = if key == "g SPC", do: description <> " on Space", else: description
+        {{scope, :normal}, key, command, description, [panel_action: "refresh"]}
+      end
+
+    assert {:ok, ordinary, focused} = ExtensionShortcuts.compile(declarations)
+    assert :ok = Active.register_extension_bindings(keymap, @source, ordinary, focused)
+  end
+
+  defp publish_focused_pair(origin, pid) do
+    in_context(origin, fn ->
+      :ok = Panel.set(@name, "status", ordinary(pid, {__MODULE__, :build_action}))
+
+      :ok =
+        Registry.register(@source, %{
+          id: "status",
+          surface: :panel,
+          payload: %PanelModel{
+            extension: "Test extension",
+            panel_id: "status",
+            title: "Release",
+            visible?: true,
+            position: :right,
+            size: {:percent, 28},
+            content: [%Text{text: "Release details"}]
+          },
+          action_handler: {__MODULE__, :release_action},
+          actions: [
+            %{id: "refresh", label: "Refresh release", payload: %{notify: pid}},
+            %{id: "deploy", label: "Deploy", enabled?: false}
+          ]
+        })
+    end)
+  end
+
+  defp focused_pair(state) do
+    cards = cards(state)
+    {Enum.find(cards, &(&1.title == "Build")), Enum.find(cards, &(&1.title == "Release"))}
+  end
+
+  defp card_focus(ctx, verb, card) do
+    {:ok, observation} =
+      GUI.decode_gui_action(0x89, <<199, card.offer::64, 5, verb::binary, 0::64>>)
+
+    send_gui_action_sync(ctx, observation)
+  end
+
+  defp park_input(ctx, resume \\ &Function.identity/1) do
+    wait = {:navigation, make_ref()}
+    abandon = fn editor, _reason -> resume.(editor) end
+
+    Call.replace_state(ctx.editor, fn state ->
+      Ordered.admit(state, {:input_barrier, 0}, fn _, ordered ->
+        Ordered.await(ordered, wait, 30_000, abandon)
+      end)
+    end)
+
+    wait
+  end
+
+  defp which_key_view(state), do: WhichKeyBuilder.build(state.shell_runtime.state.whichkey)
+
+  defp native_space(ctx, phase) do
+    assert {:ok, action} = GUI.decode_gui_action(Opcodes.gui_action_space_leader_gesture(), phase)
+    send_gui_action_sync(ctx, action)
+  end
 
   defp publish_pair(origin, pid) do
     in_context(origin, fn ->

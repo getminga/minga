@@ -467,12 +467,13 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
                focused?: true
              })
 
-    state = table |> base_state() |> View.capture()
+    buffer = start_supervised!({Minga.Buffer.Process, content: "first\nsecond"})
+    state = table |> base_state(buffer: buffer, rendering: :disabled) |> View.capture()
     active_id = state.workspace.windows.active
     window = Map.fetch!(state.workspace.windows.map, active_id)
     generation = Window.accessibility_generation(window)
 
-    assert {:handled, _} = MingaEditor.Input.Sidebar.handle_key(state, ?j, 0)
+    assert %{id: "ext_git", focused?: true} = Sidebar.active_left(state)
 
     stale = GuiActionHandler.dispatch(state, {:focus_window, active_id, generation + 1})
     assert Sidebar.active_left(stale).focused?
@@ -480,7 +481,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     focused = GuiActionHandler.dispatch(state, {:focus_window, active_id, generation})
     assert %{id: "ext_git", visible?: true, focused?: false} = Sidebar.active_left(focused)
-    assert {:passthrough, ^focused} = MingaEditor.Input.Sidebar.handle_key(focused, ?j, 0)
+    MingaEditor.Input.Router.route_key(focused, ?j, 0)
+    assert Minga.Buffer.cursor(buffer) == {1, 0}
   end
 
   @tag :tmp_dir

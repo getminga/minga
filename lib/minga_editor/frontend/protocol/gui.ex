@@ -286,6 +286,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:surface_action, 0..5 | 7..8 | 128 | 129 | 130 | 131 | 192 | 193 | 194 | 196 | 198,
              pos_integer(), binary(), non_neg_integer()}
+          | {:extension_focus, :card | :rail, :enter | :leave, pos_integer()}
           | {:surface_action_payload, 0..2 | 4..5 | 7..8 | 128..131 | 192 | 193 | 194 | 195,
              pos_integer(), binary(), non_neg_integer(), non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
@@ -1034,6 +1035,22 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       :error
     end
   end
+
+  def decode_gui_action(@gui_action_surface_action, <<199, offer::64, 5, "enter", 0::64>>)
+      when offer > 0,
+      do: {:ok, {:extension_focus, :card, :enter, offer}}
+
+  def decode_gui_action(@gui_action_surface_action, <<199, offer::64, 5, "leave", 0::64>>)
+      when offer > 0,
+      do: {:ok, {:extension_focus, :card, :leave, offer}}
+
+  def decode_gui_action(@gui_action_surface_action, <<199, offer::64, 10, "rail_enter", 0::64>>)
+      when offer > 0,
+      do: {:ok, {:extension_focus, :rail, :enter, offer}}
+
+  def decode_gui_action(@gui_action_surface_action, <<199, offer::64, 10, "rail_leave", 0::64>>)
+      when offer > 0,
+      do: {:ok, {:extension_focus, :rail, :leave, offer}}
 
   def decode_gui_action(
         @gui_action_surface_action_payload,

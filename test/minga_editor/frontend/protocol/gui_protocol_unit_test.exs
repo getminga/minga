@@ -45,6 +45,29 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
            ) == {:error, :malformed}
   end
 
+  test "extension focus distinguishes cards and rails from ordinary action strings" do
+    for {surface, action_surface, stem} <- [{:card, 131, ""}, {:rail, 7, "rail_"}],
+        edge <- [:enter, :leave] do
+      verb = stem <> Atom.to_string(edge)
+      field = <<byte_size(verb), verb::binary>>
+
+      assert Protocol.decode_event(<<0x07, 0x89, 199, 42::64, field::binary, 0::64>>) ==
+               {:ok, {:gui_action, {:extension_focus, surface, edge, 42}}}
+
+      assert Protocol.decode_event(<<0x07, 0x89, action_surface, 42::64, field::binary, 0::64>>) ==
+               {:ok, {:gui_action, {:surface_action, action_surface, 42, verb, 0}}}
+    end
+
+    for {offer, verb, row} <- [{0, "enter", 0}, {42, "rail_leave", 1}, {42, "blur", 0}] do
+      assert Protocol.decode_event(
+               <<0x07, 0x89, 199, offer::64, byte_size(verb), verb::binary, row::64>>
+             ) == {:error, :malformed}
+    end
+
+    assert Protocol.decode_event(<<0x07, 0x8A, 199, 42::64, 5, "enter", 0::64, 0::64, 0::16>>) ==
+             {:error, :malformed}
+  end
+
   describe "checked onboarding surface actions" do
     test "rejects non-singleton offers, noncanonical flags and row-bearing Finish actions" do
       for {action, invalid_row} <- [

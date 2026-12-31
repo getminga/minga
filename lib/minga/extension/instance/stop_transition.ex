@@ -209,20 +209,24 @@ defmodule Minga.Extension.Instance.StopTransition do
     stopped = State.terminal(state, context)
     phase = stopped.phase
 
-    case Minga.Extension.Instance.TransitionHandler.publish_terminal(
-           stopped,
-           {:terminal_projection, phase}
-         ) do
-      {published, _reason, :ok} ->
-        finish_published_stop(published, context, phase)
+    case Projection.publish(stopped) do
+      :ok ->
+        finish_published_stop(stopped, context, phase)
 
-      {failed, reason, :error} ->
-        Minga.Extension.Instance.TransitionHandler.reply_terminal_waiters(
-          context,
-          {:error, reason}
-        )
+      {:error, {:extension_declaration_changed, _name}} when phase == :stopped ->
+        # Cleanup completed for the old declaration. Its replacement owns the Registry entry.
+        finish_published_stop(stopped, context, phase)
 
-        {:noreply, failed}
+      {:error, projection_reason} ->
+        reason =
+          TransitionHandler.publication_failure(
+            stopped.name,
+            {:terminal_projection, phase},
+            projection_reason
+          )
+
+        TransitionHandler.reply_terminal_waiters(context, {:error, reason})
+        {:noreply, TransitionHandler.put_terminal_failure(stopped, reason)}
     end
   end
 

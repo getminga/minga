@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
+use minga_gtk::shell::focus::{ExtensionFocusStream, LocalExtensionFocus};
+use minga_gtk::shell::intents::ExtensionFocusClass;
+use minga_gtk::shell::keys::{self, KeyRoute, PhysicalSpaceEvent};
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::file_tree::FileTree;
 use minga_gtk::surface::panels::{self, Panel};
@@ -36,7 +39,7 @@ use minga_wire::generated::messages::{
     GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
 };
 use minga_wire::hand::gui_file_tree::{GuiFileTree, TreeState};
-use minga_wire::outbound::{GuiAction, Outbound};
+use minga_wire::outbound::{GuiAction, Outbound, SpaceLeaderGesture};
 
 const CHILD: &str = "MINGA_SIDEBARS_STRUCTURED_LIST_TEST_CHILD";
 const ROW_ACTIONABLE: u8 = 0x10;
@@ -52,6 +55,7 @@ fn main() {
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         exercise_surfaces();
+        exercise_extension_rail_space();
         return;
     }
     let server = xserver::XServer::start();
@@ -293,6 +297,241 @@ impl Session {
         sidebar.present(presented);
         timeline.present(presented);
     }
+}
+
+fn exercise_extension_rail_space() {
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    let sink = IntentSink::new({
+        let messages = Rc::clone(&messages);
+        move |message| {
+            messages.borrow_mut().push(message.clone());
+            true
+        }
+    });
+    let root: gtk::Widget = gtk::Box::default().upcast();
+    let replacement: gtk::Widget = gtk::Box::default().upcast();
+    let rail = |offer, root: &gtk::Widget| {
+        Some(LocalExtensionFocus {
+            class: ExtensionFocusClass::Rail,
+            offer,
+            root: root.clone(),
+        })
+    };
+    let edge = |offer, verb: &[u8]| {
+        Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id: minga_wire::outbound::SURFACE_EXTENSION_CARD_FOCUS,
+            offer,
+            action_id: verb.to_vec(),
+            row_id: 0,
+        })
+    };
+    let gesture = |phase| Outbound::GuiAction(GuiAction::SpaceLeaderGesture(phase));
+    let mut input = ExtensionFocusStream::default();
+    const SPACE: u32 = 65;
+
+    // A native filter's original press and repeats remain native, but a repeat
+    // cannot start a gesture after the rail gains focus.
+    assert!(!input.space_down(&sink, SPACE, true, 0));
+    assert!(!input.space_down(&sink, SPACE, true, 0));
+    input.observe(rail(10, &root), &sink);
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    assert!(input.space_up(&sink, SPACE));
+    assert_eq!(messages.take(), [edge(10, b"rail_enter")]);
+
+    // GTK's normal printable route drops Shift-only modifiers; a rail must
+    // send the actual chord and no gesture or unmodified repeat.
+    assert!(input.space_down(&sink, SPACE, true, 1));
+    assert!(input.space_down(&sink, SPACE, true, 1));
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    assert!(input.space_up(&sink, SPACE));
+    assert!(matches!(
+        messages.take().as_slice(),
+        [Outbound::KeyPress(first), Outbound::KeyPress(repeat)]
+            if first.codepoint == ' ' && first.modifiers == 1
+                && repeat.codepoint == ' ' && repeat.modifiers == 1
+    ));
+
+    // A raw prefix is ordered ahead of begin, and modifier changes cannot
+    // change which physical release resolves tap.
+    input.send_key(&sink, 'g', 0);
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    assert!(!input.space_up(&sink, SPACE + 1));
+    assert!(input.space_up(&sink, SPACE));
+    let suffix = messages.take();
+    assert!(matches!(&suffix[0], Outbound::KeyPress(key) if key.codepoint == 'g'));
+    assert_eq!(
+        suffix[1..],
+        [
+            gesture(SpaceLeaderGesture::Begin),
+            gesture(SpaceLeaderGesture::Tap)
+        ]
+    );
+
+    // The chord consumes its release. A plain key following hardware repeat
+    // still travels as a regular key and ends the series; its trailing repeat
+    // and release cannot restart a gesture.
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    input.send_space_chord_key(&sink, 'h', 0);
+    assert!(input.space_up(&sink, SPACE));
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    assert!(input.space_down(&sink, SPACE, true, 1));
+    assert!(input.space_down(&sink, SPACE, true, 1));
+    input.send_space_chord_key(&sink, 'k', 0);
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    assert!(input.space_up(&sink, SPACE));
+    let repeated = messages.take();
+    assert_eq!(
+        repeated[..5],
+        [
+            gesture(SpaceLeaderGesture::Begin),
+            gesture(SpaceLeaderGesture::Chord {
+                codepoint: 'h',
+                modifiers: 0
+            }),
+            gesture(SpaceLeaderGesture::Begin),
+            gesture(SpaceLeaderGesture::RepeatInitial),
+            gesture(SpaceLeaderGesture::RepeatNext),
+        ]
+    );
+    assert!(matches!(&repeated[5..], [Outbound::KeyPress(key)] if key.codepoint == 'k'));
+
+    // A new root displaying the same offer needs a leave before its enter.
+    // Cancellation precedes both, and the held key cannot be adopted.
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    input.observe(rail(10, &replacement), &sink);
+    assert!(input.space_down(&sink, SPACE, true, 1));
+    assert!(input.space_up(&sink, SPACE));
+    assert_eq!(
+        messages.take(),
+        [
+            gesture(SpaceLeaderGesture::Begin),
+            gesture(SpaceLeaderGesture::Cancel),
+            edge(10, b"rail_leave"),
+            edge(10, b"rail_enter"),
+        ]
+    );
+
+    // A connection reset forgets wire authority but not the retired key.
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    input.reset_connection();
+    assert!(input.space_down(&sink, SPACE, true, 0));
+    assert!(input.space_up(&sink, SPACE));
+    assert!(!input.space_down(&sink, SPACE, true, 0));
+    assert!(!input.space_up(&sink, SPACE));
+    assert_eq!(
+        messages.take(),
+        [
+            gesture(SpaceLeaderGesture::Begin),
+            gesture(SpaceLeaderGesture::RepeatInitial),
+        ]
+    );
+
+    // Exercise real capture ordering: a generic GtkEventControllerKey that
+    // stops the Space down also claims its up, even if no release callback
+    // is registered. The physical stream must capture the pair first.
+    let button = gtk::Button::with_label("Refresh rail");
+    let clicked = Rc::new(std::cell::Cell::new(false));
+    button.connect_clicked({
+        let clicked = Rc::clone(&clicked);
+        move |_| clicked.set(true)
+    });
+    let window = gtk::Window::builder()
+        .title("Minga GTK Space capture regression")
+        .child(&button)
+        .build();
+    let input = Rc::new(RefCell::new(input));
+    input
+        .borrow_mut()
+        .observe(rail(11, button.upcast_ref()), &sink);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let input = Rc::clone(&input);
+        let sink = sink.clone();
+        move |_, key, _, state| {
+            if !input.borrow().has_local_focus() {
+                return glib::Propagation::Proceed;
+            }
+            if let KeyRoute::Key {
+                codepoint,
+                modifiers,
+            } = keys::route(key, None, state)
+            {
+                input.borrow_mut().send_key(&sink, codepoint, modifiers);
+            }
+            glib::Propagation::Stop
+        }
+    });
+    keys::install_window_key_capture(&window, keys, {
+        let input = Rc::clone(&input);
+        let sink = sink.clone();
+        move |event| {
+            let mut input = input.borrow_mut();
+            match event {
+                PhysicalSpaceEvent::Down {
+                    keycode,
+                    is_space,
+                    modifiers,
+                } => input.space_down(&sink, keycode, is_space, modifiers),
+                PhysicalSpaceEvent::Up { keycode } => input.space_up(&sink, keycode),
+            }
+        }
+    });
+    window.present();
+    settle(&window);
+    assert!(button.grab_focus());
+    let xid = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .unwrap()
+        .xid()
+        .to_string();
+    let press = |keys: &[&str]| {
+        let output = ProcessCommand::new("xdotool")
+            .args(["windowfocus", "--sync", &xid, "key"])
+            .args(keys)
+            .output()
+            .expect("xdotool sends physical GTK events");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        settle(&window);
+    };
+    press(&["g", "space"]);
+    assert_eq!(messages.borrow()[0], edge(11, b"rail_enter"));
+    assert!(
+        matches!(&messages.borrow()[1], Outbound::KeyPress(key) if key.codepoint == 'g' && key.modifiers == 0)
+    );
+    assert_eq!(
+        &messages.borrow()[2..],
+        [
+            gesture(SpaceLeaderGesture::Begin),
+            gesture(SpaceLeaderGesture::Tap),
+        ]
+    );
+    assert!(
+        !clicked.get(),
+        "physical Space cannot activate the rail button"
+    );
+    messages.take();
+    press(&["shift+space"]);
+    assert!(matches!(
+        messages.take().as_slice(),
+        [Outbound::KeyPress(key)] if key.codepoint == ' ' && key.modifiers == 1
+    ));
+    assert!(!clicked.get());
+
+    input.borrow_mut().observe(None, &sink);
+    press(&["space"]);
+    assert_eq!(messages.take(), [edge(11, b"rail_leave")]);
+    assert!(
+        clicked.get(),
+        "native Space keeps its release and activates outside the rail"
+    );
+    window.close();
 }
 
 fn exercise_surfaces() {
@@ -681,8 +920,18 @@ fn exercise_surfaces() {
     );
     flush();
     assert!(sidebar.focus_inside(), "F6 enters the visible sidebar");
-    // Item 3: Unmatched printable/edit keys are swallowed inside a focused sidebar, while Ctrl/Alt shortcuts pass through.
-    for keyval in [gdk::Key::a, gdk::Key::x, gdk::Key::BackSpace] {
+    assert_eq!(
+        sidebar
+            .extension_rail_keyboard_focus(&session.chrome)
+            .map(|(offer, _)| offer),
+        Some(10)
+    );
+    // Printable keys reach the keymap; native traversal and edit keys keep their route.
+    for (keyval, expected) in [
+        (gdk::Key::a, None),
+        (gdk::Key::x, None),
+        (gdk::Key::BackSpace, Some(glib::Propagation::Stop)),
+    ] {
         assert_eq!(
             panels::route_panel_key_press(
                 Some(&sidebar),
@@ -694,8 +943,8 @@ fn exercise_surfaces() {
                 gdk::ModifierType::empty(),
                 true,
             ),
-            Some(glib::Propagation::Stop),
-            "focused sidebar should swallow unmatched key {keyval:?}"
+            expected,
+            "unexpected focused extension rail routing for {keyval:?}"
         );
     }
     for (keyval, mods) in [
@@ -1833,11 +2082,24 @@ fn exercise_surfaces() {
         );
     }
 
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 120,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 0,
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+
     // Populated Sessions extension sidebar keeps scope filter labels ("All", "Active 6",
     // "Archived") visible on their own row at both default (288 px) and narrow (200 px) widths.
     let sessions_scope = GuiStructuredList {
         surface_id: StructuredListSurface::ExtensionSidebar,
-        instance_id: 120,
+        instance_id: 726_079_627_764_575_566,
         placement: StructuredListPlacement::Sidebar,
         offer: 501,
         focused: 1,
@@ -1991,6 +2253,11 @@ fn exercise_surfaces() {
         pixels,
         "native control focus"
     );
+    assert!(
+        sidebar
+            .extension_rail_keyboard_focus(&session.chrome)
+            .is_none()
+    );
     assert!(editor.grab_focus());
     settle(&window);
     assert!(editor.has_focus(), "editor regains keyboard focus");
@@ -2092,11 +2359,11 @@ fn exercise_surfaces() {
     }
     sidebar.reset_sidebar_width();
 
-    // Hide custom extension sidebar before divider resize and current-vs-selected checks.
+    // Hide Sessions before divider resize and current-vs-selected checks.
     session.apply_cmd(
         Command::GuiStructuredList(GuiStructuredList {
             surface_id: StructuredListSurface::ExtensionSidebar,
-            instance_id: 120,
+            instance_id: 726_079_627_764_575_566,
             placement: StructuredListPlacement::Sidebar,
             offer: 0,
             ..Default::default()
@@ -2364,6 +2631,11 @@ fn exercise_surfaces() {
     assert!(
         sidebar.text_entry_focused(),
         "focused set_query GtkEntry must bypass editor key interception"
+    );
+    assert!(
+        sidebar
+            .extension_rail_keyboard_focus(&session.chrome)
+            .is_none()
     );
 
     // While the filter entry has focus, normal typing (even a hint key like 'q') and Ctrl+A

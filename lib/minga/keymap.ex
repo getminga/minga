@@ -105,24 +105,24 @@ defmodule Minga.Keymap do
   # ── Runtime rebinding ──────────────────────────────────────────────
 
   @doc "Binds a key sequence to a command in the given mode."
-  @spec bind(atom() | {atom(), atom()}, String.t(), atom(), String.t()) ::
+  @spec bind(Active.binding_mode(), String.t(), atom(), String.t()) ::
           :ok | {:error, String.t()}
   def bind(mode, key_str, command, description),
     do: Active.bind(@default_server, mode, key_str, command, description, [])
 
   @doc "Binds a key sequence with options (e.g., `filetype:`)."
-  @spec bind(atom() | {atom(), atom()}, String.t(), atom(), String.t(), keyword()) ::
+  @spec bind(Active.binding_mode(), String.t(), atom(), String.t(), keyword()) ::
           :ok | {:error, String.t()}
   def bind(mode, key_str, command, description, opts) when is_list(opts),
     do: Active.bind(@default_server, mode, key_str, command, description, opts)
 
   @doc "Binds a key sequence on an explicit keymap server."
-  @spec bind(server(), atom() | {atom(), atom()}, String.t(), atom(), String.t(), keyword()) ::
+  @spec bind(server(), Active.binding_mode(), String.t(), atom(), String.t(), keyword()) ::
           :ok | {:error, String.t()}
   defdelegate bind(server, mode, key_str, command, description, opts), to: Active
 
   @doc "Removes a key binding from a mode."
-  @spec unbind(server(), atom(), String.t()) :: :ok | {:error, String.t()}
+  @spec unbind(server(), Active.binding_mode(), String.t()) :: :ok | {:error, String.t()}
   def unbind(server \\ @default_server, mode, key_str),
     do: Active.unbind(server, mode, key_str)
 

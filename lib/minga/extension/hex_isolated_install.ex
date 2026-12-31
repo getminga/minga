@@ -8,7 +8,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   ## The admitted-build cache
 
-  A build counts as installed only once it completed. The host then writes `.minga-admitted.json` into the build's directory, naming the `ebin` directories it reported; before a build runs into that directory the host removes it. A failed build therefore never has the file. An install writes it after the build passed admission in this VM, and one admission refused gets none. A staged build (an update for the next start) writes it as soon as it completed, because the running VM may still hold the previous build of the same applications and cannot judge the new one. `installed?/3` asks for the file, and `admit_cached/3` loads a cached build at startup without running Mix at all, through the same admission checks a fresh build passes, so neither kind of cached build can ever shadow a host module. A cached build admission refuses loses its file.
+  A build counts as installed once the per-dependency selector names a completed generation. The generation's `.minga-admitted.json` records its concrete `ebin` paths and resolved SDK requirements. `installed?/3` checks that selection, and `admit_cached/3` applies the same code-path admission checks as a fresh build before loading it without running Mix.
 
   The host never lets an installed dependency shadow a host module:
 
@@ -19,12 +19,14 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   The install directory must be private to the current user. The child process does not inherit Minga's provider secrets (`MingaAgent.Credentials` key variables, `MINGA_GATEWAY_TOKEN`, the distribution cookie variables, and `ANTHROPIC_*`), and URL credentials are redacted from the installer output Minga reports.
 
-  Code admitted into this VM stays resident until the OS process exits. When a later install in the same VM resolves an application to a different version, the install fails and asks for a restart instead of loading a second copy.
+  Each install builds in a new private generation. Its admission record is kept beside the concrete build, and a per-dependency selector switches to that generation only after a successful build. A failed build or selector write leaves the prior selection intact. A refused cache admission does not remove the shared selector, since another VM may have replaced it in the meantime.
+
+  Code and dependency paths admitted into this VM stay on their original generation until the OS process exits. When a later install in the same VM resolves an application to a different version, the install fails and asks for a restart instead of loading a second copy. Old generations cannot be pruned while another VM may still load from them.
   """
 
   import Bitwise
 
-  alias Minga.Extension.DisposableBeam
+  alias Minga.Extension.{DisposableBeam, Sdk}
   alias Minga.SecureFile
 
   @default_timeout 600_000
@@ -34,6 +36,8 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @max_symlink_depth 40
   @output_tail_lines 30
   @outside_install_dir "isolated Hex installer reported a path outside its install directory"
+
+  @typep build :: %{ebins: [String.t()], sdk_requirements: map()}
 
   # Secrets Minga reads (MingaAgent.Credentials @env_vars and the Gateway token). Package
   # compile-time code runs in the child, so it must not see them.
@@ -68,32 +72,90 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
     with {:ok, install_dir} <-
            make_install_dir(Keyword.get(opts, :install_dir, default_install_dir()), opts),
-         {:ok, encoded_deps} <- encode_deps(deps) do
-      admitted_file = admitted_file(install_dir, deps)
-      _ = File.rm(admitted_file)
+         {:ok, encoded_deps} <- encode_deps(deps),
+         {:ok, generation} <- create_generation(install_dir) do
+      result =
+        with {:ok, build} <- run_child(encoded_deps, generation, opts, timeout),
+             :ok <- generation_paths(build.ebins, project_dir(generation, deps)),
+             {:ok, append} <- prepare_admission(build, install_dir, extension_apps, opts),
+             :ok <- record_admitted(admitted_file(generation, deps), build),
+             :ok <- select_generation(admitted_file(install_dir, deps), generation) do
+          :ok = Code.append_paths(append, cache: false)
+          {:ok, if(Keyword.get(opts, :stage_only, false), do: build.ebins, else: append)}
+        end
 
-      with {:ok, ebins} <- run_child(encoded_deps, install_dir, opts, timeout) do
-        maybe_admit_ebins(ebins, install_dir, extension_apps, admitted_file, opts)
+      case result do
+        {:ok, _} = admitted ->
+          admitted
+
+        {:error, _} = error ->
+          _ = File.rm_rf(generation)
+          error
       end
     end
   end
 
-  @spec maybe_admit_ebins([String.t()], String.t(), [atom()], String.t(), [option()]) ::
+  @spec prepare_admission(build(), String.t(), [atom()], [option()]) ::
           {:ok, [String.t()]} | {:error, String.t()}
-  defp maybe_admit_ebins(ebins, install_dir, extension_apps, admitted_file, opts) do
+  defp prepare_admission(%{ebins: ebins}, install_dir, extension_apps, opts) do
     if Keyword.get(opts, :stage_only, false) do
-      # Admission judges a build against this VM, which may still run the previous build of these applications, so a
-      # staged build is admitted when the next start loads it (admit_cached/3), like every cached build.
-      :ok = record_admitted(admitted_file, ebins)
-      {:ok, ebins}
+      # A stage belongs to the next process, which has not loaded the current generation.
+      {:ok, []}
     else
-      with {:ok, accepted} <- admit_ebins(ebins, install_dir, extension_apps) do
-        :ok = Code.append_paths(accepted, cache: false)
-        :ok = record_admitted(admitted_file, ebins)
-        {:ok, accepted}
-      end
+      admit_ebins(ebins, install_dir, extension_apps)
     end
   end
+
+  @doc """
+  Checks the resolved SDK dependency recorded for the currently selected isolated build.
+
+  A successful `nil` means the selected package has no SDK constraint. Missing or mismatched
+  build metadata and explicit invalid or incompatible constraints are errors.
+  """
+  @spec installed_sdk_requirement(atom()) :: {:ok, String.t() | nil} | {:error, String.t()}
+  def installed_sdk_requirement(app) when is_atom(app) do
+    name = Atom.to_string(app)
+
+    with app_dir when is_list(app_dir) <- :code.lib_dir(app),
+         dir = List.to_string(app_dir),
+         [^name, "lib", _env, "_build" | project] <- dir |> Path.split() |> Enum.reverse(),
+         ebin = Path.join(dir, "ebin"),
+         record = Path.join(Enum.reverse([@admitted_file | project])),
+         {:ok, %{ebins: ebins, sdk_requirements: requirements}} <- read_admitted(record),
+         {:ok, requirement} <- selected_sdk_requirement(requirements, ebins, name, ebin) do
+      check_installed_requirement(app, requirement)
+    else
+      _missing_or_mismatched ->
+        {:error,
+         "Hex extension :#{name} has no SDK metadata for the selected build; reinstall it and restart Minga"}
+    end
+  end
+
+  @spec selected_sdk_requirement(map(), [String.t()], String.t(), String.t()) ::
+          {:ok, term()} | :error
+  defp selected_sdk_requirement(requirements, ebins, name, ebin) do
+    case Map.fetch(requirements, name) do
+      {:ok, %{"ebin" => ^ebin, "version" => version, "requirement" => requirement}}
+      when is_binary(version) ->
+        if ebin in ebins and app_version(ebin, name) == version,
+          do: {:ok, requirement},
+          else: :error
+
+      _missing_or_mismatched ->
+        :error
+    end
+  end
+
+  @spec check_installed_requirement(atom(), term()) ::
+          {:ok, String.t() | nil} | {:error, String.t()}
+  defp check_installed_requirement(_app, nil), do: {:ok, nil}
+
+  defp check_installed_requirement(app, requirement) when is_binary(requirement) do
+    with :ok <- Sdk.check_requirement(app, requirement), do: {:ok, requirement}
+  end
+
+  defp check_installed_requirement(app, _invalid),
+    do: {:error, "Hex extension :#{app} has invalid resolved minga_sdk metadata"}
 
   @doc """
   Whether the build of `deps` completed (and, for an install, was admitted), so the next start can load it without an install.
@@ -103,7 +165,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @spec installed?([dep()], [atom()], [option()]) :: boolean()
   def installed?(deps, apps, opts \\ []) do
     with {:ok, install_dir} <- existing_install_dir(opts),
-         {:ok, ebins} <- read_admitted(admitted_file(install_dir, deps)) do
+         {:ok, %{ebins: ebins}, _generation} <- read_selection(install_dir, deps) do
       covers?(ebins, apps)
     else
       _other -> false
@@ -113,14 +175,13 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @doc """
   Loads a cached build of `deps` without running Mix: the `ebin` directories its admitted-build record names go through `admit_ebins/3` again and are appended to the code path.
 
-  Returns `:miss` when there is no admitted build. A build admission now refuses (the host changed since) loses its record and returns the refusal, so the next start installs it again instead of trusting it.
+  Returns `:miss` when there is no usable selected build. A refusal is remembered only in this VM for the exact generation, so a retry can build again without deleting a concurrent install's selection.
   """
   @spec admit_cached([dep()], [atom()], [option()]) ::
           {:ok, [String.t()]} | :miss | {:error, String.t()}
   def admit_cached(deps, extension_apps, opts \\ []) do
     with {:ok, install_dir} <- existing_install_dir(opts),
-         admitted_file = admitted_file(install_dir, deps),
-         {:ok, ebins} <- read_admitted(admitted_file),
+         {:ok, %{ebins: ebins}, generation} <- read_selection(install_dir, deps),
          {:ok, ebins} <- covering(ebins, extension_apps) do
       case admit_ebins(ebins, install_dir, extension_apps) do
         {:ok, accepted} ->
@@ -128,7 +189,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
           {:ok, accepted}
 
         {:error, _reason} = refused ->
-          _ = File.rm(admitted_file)
+          :persistent_term.put(refused_key(admitted_file(install_dir, deps)), generation)
           refused
       end
     else
@@ -154,28 +215,110 @@ defmodule Minga.Extension.HexIsolatedInstall do
   defp admitted_file(install_dir, deps),
     do: Path.join(project_dir(install_dir, deps), @admitted_file)
 
-  # Written next to the build and renamed into place, so a reader sees the whole record or none.
-  @spec record_admitted(String.t(), [String.t()]) :: :ok
-  defp record_admitted(admitted_file, ebins) do
-    temporary = admitted_file <> ".tmp-" <> unique_suffix()
+  @spec create_generation(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  defp create_generation(install_dir) do
+    root = Path.join(install_dir, "generations")
+    generation = Path.join(root, unique_suffix())
 
-    with :ok <- File.mkdir_p(Path.dirname(admitted_file)),
-         :ok <- File.write(temporary, JSON.encode!(%{"ebins" => ebins}), [:binary, :exclusive]),
-         :ok <- File.rename(temporary, admitted_file) do
-      :ok
+    with :ok <- create_dir(root),
+         {:ok, ^root} <- resolve_real_path(root, @max_symlink_depth),
+         :ok <- File.mkdir(generation) do
+      {:ok, generation}
     else
-      # The build is loaded either way; without the record the next start installs it again.
-      {:error, _reason} ->
-        _ = File.rm(temporary)
-        :ok
+      {:ok, _different_root} ->
+        {:error, "isolated Hex generations directory is a symbolic link"}
+
+      {:error, reason} when is_atom(reason) ->
+        {:error, "cannot create isolated Hex generation: #{:file.format_error(reason)}"}
+
+      {:error, _message} = error ->
+        error
     end
   end
 
-  @spec read_admitted(String.t()) :: {:ok, [String.t()]} | :error
+  @spec generation_paths([String.t()], String.t()) :: :ok | {:error, String.t()}
+  defp generation_paths(ebins, project) do
+    if Enum.all?(ebins, &generation_path?(&1, project)),
+      do: :ok,
+      else: {:error, @outside_install_dir}
+  end
+
+  @spec generation_path?(String.t(), String.t()) :: boolean()
+  defp generation_path?(ebin, project) do
+    match?(["_build", _, "lib", _, "ebin"], ebin |> Path.relative_to(project) |> Path.split()) and
+      real_directory(ebin) == :ok
+  end
+
+  @spec select_generation(String.t(), String.t()) :: :ok | {:error, String.t()}
+  defp select_generation(selector, generation) do
+    with :ok <- write_admission_record(selector, %{"generation" => Path.basename(generation)}) do
+      _ = :persistent_term.erase(refused_key(selector))
+      :ok
+    end
+  end
+
+  @spec refused_key(String.t()) :: {module(), :refused_generation, String.t()}
+  defp refused_key(selector), do: {__MODULE__, :refused_generation, selector}
+
+  @spec read_selection(String.t(), [dep()]) :: {:ok, build(), String.t()} | :error
+  defp read_selection(install_dir, deps) do
+    selector = admitted_file(install_dir, deps)
+
+    with {:ok, binary} <- SecureFile.read(selector, @max_report_bytes),
+         {:ok, %{"generation" => id}} when is_binary(id) <- JSON.decode(binary),
+         {:ok, generation} <- selection_path(id, install_dir, selector),
+         {:ok, ^generation} <- resolve_real_path(generation, @max_symlink_depth),
+         {:ok, %{ebins: ebins} = build} <- read_admitted(admitted_file(generation, deps)),
+         :ok <- generation_paths(ebins, project_dir(generation, deps)) do
+      {:ok, build, generation}
+    else
+      _missing_or_retired -> :error
+    end
+  end
+
+  @spec selection_path(String.t(), String.t(), String.t()) :: {:ok, String.t()} | :error
+  defp selection_path(id, install_dir, selector) do
+    if Regex.match?(~r/\A[A-Za-z0-9_-]{16}\z/, id) do
+      generation = Path.join([install_dir, "generations", id])
+
+      case :persistent_term.get(refused_key(selector), nil) do
+        ^generation -> :error
+        _unrefused -> {:ok, generation}
+      end
+    else
+      :error
+    end
+  end
+
+  @spec record_admitted(String.t(), build()) :: :ok | {:error, String.t()}
+  defp record_admitted(admitted_file, %{ebins: ebins, sdk_requirements: requirements}) do
+    write_admission_record(admitted_file, %{"ebins" => ebins, "sdk_requirements" => requirements})
+  end
+
+  # A reader sees a whole build record or selector, never a partially written one.
+  @spec write_admission_record(String.t(), map()) :: :ok | {:error, String.t()}
+  defp write_admission_record(path, payload) do
+    temporary = path <> ".tmp-" <> unique_suffix()
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(temporary, JSON.encode!(payload), [:binary, :exclusive]),
+         :ok <- File.rename(temporary, path) do
+      :ok
+    else
+      {:error, reason} ->
+        _ = File.rm(temporary)
+        {:error, "cannot save isolated Hex admission metadata: #{:file.format_error(reason)}"}
+    end
+  end
+
+  @spec read_admitted(String.t()) :: {:ok, build()} | :error
   defp read_admitted(path) do
     with {:ok, binary} <- SecureFile.read(path, @max_report_bytes),
-         {:ok, %{"ebins" => ebins}} when is_list(ebins) <- JSON.decode(binary) do
-      if Enum.all?(ebins, &is_binary/1), do: {:ok, ebins}, else: :error
+         {:ok, %{"ebins" => ebins, "sdk_requirements" => requirements}}
+         when is_list(ebins) and is_map(requirements) <- JSON.decode(binary) do
+      if Enum.all?(ebins, &is_binary/1),
+        do: {:ok, %{ebins: ebins, sdk_requirements: requirements}},
+        else: :error
     else
       _other -> :error
     end
@@ -345,7 +488,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
   defp encode_dep(dep), do: {:error, "unsupported Hex extension dependency: #{inspect(dep)}"}
 
   @spec run_child([map()], String.t(), [option()], pos_integer()) ::
-          {:ok, [String.t()]} | {:error, String.t()}
+          {:ok, build()} | {:error, String.t()}
   defp run_child(encoded_deps, install_dir, opts, timeout) do
     report_path = Path.join(install_dir, ".hex-install-report-#{unique_suffix()}.json")
 
@@ -390,7 +533,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
   defp run_error({:request_write_failed, reason}) when is_atom(reason),
     do: "isolated Hex installer could not write its request: #{:file.format_error(reason)}"
 
-  @spec read_report(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  @spec read_report(String.t()) :: {:ok, build()} | {:error, String.t()}
   defp read_report(path) do
     with {:ok, binary} <- SecureFile.read(path, @max_report_bytes),
          {:ok, report} <- JSON.decode(binary) do
@@ -400,10 +543,12 @@ defmodule Minga.Extension.HexIsolatedInstall do
     end
   end
 
-  @spec decode_report(term()) :: {:ok, [String.t()]} | {:error, String.t()}
-  defp decode_report(%{"status" => "ok", "ebin_paths" => paths}) when is_list(paths) do
-    if Enum.all?(paths, &is_binary/1),
-      do: {:ok, paths},
+  @spec decode_report(term()) :: {:ok, build()} | {:error, String.t()}
+  defp decode_report(%{"status" => "ok", "ebin_paths" => paths} = report) when is_list(paths) do
+    requirements = Map.get(report, "sdk_requirements", %{})
+
+    if Enum.all?(paths, &is_binary/1) and is_map(requirements),
+      do: {:ok, %{ebins: paths, sdk_requirements: requirements}},
       else: {:error, "isolated Hex installer returned an invalid report"}
   end
 
@@ -487,8 +632,8 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @spec app_version(String.t(), String.t()) :: String.t() | nil
   defp app_version(ebin, app) do
     case :file.consult(String.to_charlist(Path.join(ebin, app <> ".app"))) do
-      {:ok, [{:application, _name, properties}]} when is_list(properties) ->
-        properties |> Keyword.get(:vsn) |> version_string()
+      {:ok, [{:application, name, properties}]} when is_atom(name) and is_list(properties) ->
+        if Atom.to_string(name) == app, do: properties |> Keyword.get(:vsn) |> version_string()
 
       _other ->
         nil
@@ -531,6 +676,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
   end
 
   @spec installed_application([String.t()]) :: {:ok, String.t()} | {:error, String.t()}
+  defp installed_application(["generations", _generation | build]),
+    do: installed_application(build)
+
   defp installed_application([_version, _hash, "_build", _env, "lib", app, "ebin"]),
     do: {:ok, app}
 
@@ -665,7 +813,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
   def run_disposable(_request), do: :ok
 
   @spec install_in_child([map()], String.t(), boolean()) ::
-          {:ok, [String.t()]} | {:error, String.t()}
+          {:ok, build()} | {:error, String.t()}
   defp install_in_child(deps, install_dir, force) do
     Enum.each(@project_env, &System.delete_env/1)
     System.put_env("MIX_INSTALL_DIR", install_dir)
@@ -673,7 +821,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
     before = MapSet.new(:code.get_path(), &List.to_string/1)
 
-    Mix.install(Enum.map(deps, &decode_dep/1),
+    deps = Enum.map(deps, &decode_dep/1)
+
+    Mix.install(deps,
       force: force,
       consolidate_protocols: false,
       start_applications: false
@@ -689,7 +839,87 @@ defmodule Minga.Extension.HexIsolatedInstall do
           Path.basename(Path.dirname(path)) != "mix_install",
           do: path
 
-    {:ok, ebins}
+    requirements = Mix.in_install_project(fn -> resolved_requirements(deps, ebins) end)
+    {:ok, %{ebins: ebins, sdk_requirements: requirements}}
+  end
+
+  @spec resolved_requirements([dep()], [String.t()]) :: map()
+  defp resolved_requirements(deps, ebins) do
+    graph = Mix.Dep.cached()
+    lock = Mix.Dep.Lock.read()
+
+    Map.new(deps, fn {app, _constraint, [{source, package}]} ->
+      name = Atom.to_string(app)
+      dep = Enum.find(graph, &(&1.app == app))
+      entry = resolved_package(dep, Map.get(lock, app), source, package, name, ebins)
+      {name, entry}
+    end)
+  end
+
+  @spec resolved_package(Mix.Dep.t() | nil, term(), :hex | :path, String.t(), String.t(), [
+          String.t()
+        ]) ::
+          map() | nil
+  defp resolved_package(%Mix.Dep{opts: opts} = dep, lock, source, package, name, ebins) do
+    ebin = Path.join(Keyword.fetch!(opts, :build), "ebin")
+    version = if ebin in ebins, do: app_version(ebin, name)
+
+    if is_binary(version) and selected_source?(lock, source, package, version) do
+      %{"ebin" => ebin, "version" => version, "requirement" => sdk_requirement(dep)}
+    end
+  end
+
+  defp resolved_package(nil, _lock, _source, _package, _name, _ebins), do: nil
+
+  @spec selected_source?(term(), :hex | :path, String.t(), String.t()) :: boolean()
+  defp selected_source?(lock, :hex, package, version)
+       when is_tuple(lock) and tuple_size(lock) >= 3 and elem(lock, 0) == :hex and
+              elem(lock, 2) == version and is_atom(elem(lock, 1)),
+       do: Atom.to_string(elem(lock, 1)) == package
+
+  defp selected_source?(nil, :path, _path, _version), do: true
+  defp selected_source?(_lock, _source, _package, _version), do: false
+
+  @spec sdk_requirement(Mix.Dep.t()) :: String.t() | nil | false
+  defp sdk_requirement(%Mix.Dep{deps: children} = dep) do
+    case Enum.find(children, &(&1.app == :minga_sdk)) do
+      %{requirement: value} when is_binary(value) -> value
+      %{requirement: nil} -> nil
+      %{} -> false
+      nil -> declared_sdk_requirement(dep)
+    end
+  end
+
+  # Authoring SDK dependencies are commonly limited to dev/test, so Mix prunes
+  # them from the installed dependency graph. Read the selected project's
+  # evaluated declarations inside the same disposable installer, not in the host.
+  @spec declared_sdk_requirement(Mix.Dep.t()) :: String.t() | nil | false
+  defp declared_sdk_requirement(%Mix.Dep{manager: :mix} = dep) do
+    Mix.Dep.in_dependency(dep, fn _project ->
+      sdk_requirement_from_declarations(Mix.Project.config()[:deps] || [])
+    end)
+  end
+
+  defp declared_sdk_requirement(_dep), do: nil
+
+  @spec sdk_requirement_from_declarations([term()]) :: String.t() | nil | false
+  defp sdk_requirement_from_declarations(deps) do
+    requirements =
+      for entry <- deps,
+          is_tuple(entry) and tuple_size(entry) >= 2 and elem(entry, 0) == :minga_sdk,
+          uniq: true do
+        case elem(entry, 1) do
+          requirement when is_binary(requirement) -> requirement
+          opts when is_list(opts) and tuple_size(entry) == 2 -> nil
+          _invalid -> false
+        end
+      end
+
+    case requirements do
+      [] -> nil
+      [requirement] -> requirement
+      _ambiguous -> false
+    end
   end
 
   # A streamed install also copies every write to the child's own stdout, which the host reads line by line.
@@ -716,9 +946,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
     :ok
   end
 
-  @spec with_output_tail({:ok, [String.t()]} | {:error, String.t()}, pid()) ::
-          {:ok, [String.t()]} | {:error, String.t()}
-  defp with_output_tail({:ok, _ebins} = report, _capture), do: report
+  @spec with_output_tail({:ok, build()} | {:error, String.t()}, pid()) ::
+          {:ok, build()} | {:error, String.t()}
+  defp with_output_tail({:ok, _build} = report, _capture), do: report
 
   defp with_output_tail({:error, message}, capture) do
     {_input, output} = StringIO.contents(capture)
@@ -741,9 +971,14 @@ defmodule Minga.Extension.HexIsolatedInstall do
     {String.to_atom(app), requirement, [{String.to_atom(source), value}]}
   end
 
-  @spec write_report(String.t(), {:ok, [String.t()]} | {:error, String.t()}) :: :ok
-  defp write_report(path, {:ok, ebins}),
-    do: write_payload(path, %{"status" => "ok", "ebin_paths" => ebins})
+  @spec write_report(String.t(), {:ok, build()} | {:error, String.t()}) :: :ok
+  defp write_report(path, {:ok, %{ebins: ebins, sdk_requirements: requirements}}),
+    do:
+      write_payload(path, %{
+        "status" => "ok",
+        "ebin_paths" => ebins,
+        "sdk_requirements" => requirements
+      })
 
   defp write_report(path, {:error, message}) do
     bounded =

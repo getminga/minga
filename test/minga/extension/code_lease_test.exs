@@ -42,6 +42,94 @@ defmodule Minga.Extension.CodeLeaseTest do
     CodeLease.release(lease)
   end
 
+  test "a completed setup cannot promote a later editorless preparation", %{code_lease: server} do
+    source = {:extension, :stale_preparation}
+    opts = [server: server]
+    assert {:ok, {first, nil}} = CodeLease.prepare_activation(source, [__MODULE__], nil, opts)
+    assert {:ok, token} = CodeLease.quiesce_source(source, opts)
+    assert :ok = CodeLease.complete_unload(token, opts)
+
+    assert {:ok, {latest, nil}} = CodeLease.prepare_activation(source, [__MODULE__], nil, opts)
+    refute latest == first
+
+    assert {:error, {:source_not_preparing, ^source}} =
+             CodeLease.arm_startup(source, first, self(), opts)
+
+    {dead, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^dead, :normal}
+
+    assert {:error, :runtime_exited_during_start} =
+             CodeLease.arm_startup(source, latest, dead, opts)
+
+    assert :preparing = CodeLease.source_status(source, opts)
+    assert {:ok, startup} = CodeLease.arm_startup(source, latest, self(), opts)
+
+    assert {:error, {:source_not_active, ^source}} =
+             CodeLease.activation(source, __MODULE__, opts)
+
+    assert CodeLease.accept_startup(startup)
+    assert :preparing = CodeLease.source_status(source, opts)
+
+    assert {:error, {:source_not_active, ^source}} =
+             CodeLease.lease(source, __MODULE__, :provider, opts)
+
+    assert :ok = CodeLease.open_startup(startup)
+    assert :ok = CodeLease.claim_startup(startup, :local)
+    assert {:ok, ^latest} = CodeLease.activation(source, __MODULE__, opts)
+  end
+
+  test "withdrawal fences a pending start success even after the Editor wake", %{
+    code_lease: server
+  } do
+    source = {:extension, :fenced_startup}
+    opts = [server: server]
+    assert {:ok, {first, nil}} = CodeLease.prepare_activation(source, [__MODULE__], nil, opts)
+    assert {:ok, startup} = CodeLease.arm_startup(source, first, self(), opts)
+    assert CodeLease.accept_startup(startup)
+    assert :ok = CodeLease.open_startup(startup)
+    assert :ok = CodeLease.wake_startup(startup)
+
+    assert {:ok, token} = CodeLease.quiesce_source(source, opts)
+    assert {:error, {:source_quiescing, ^source}} = CodeLease.activation(source, __MODULE__, opts)
+    assert {:error, :startup_withdrawn} = CodeLease.claim_startup(startup, :publication)
+
+    assert :ok = CodeLease.abort_unload(token, opts)
+    assert {:ok, ^first} = CodeLease.activation(source, __MODULE__, opts)
+    assert {:error, :startup_withdrawn} = CodeLease.claim_startup(startup, :publication)
+    assert {:ok, token} = CodeLease.quiesce_source(source, opts)
+    assert :ok = CodeLease.complete_unload(token, opts)
+
+    assert {:ok, {latest, nil}} = CodeLease.prepare_activation(source, [__MODULE__], nil, opts)
+    assert {:ok, successor} = CodeLease.arm_startup(source, latest, self(), opts)
+    refute CodeLease.accept_startup(startup)
+    assert {:error, :startup_withdrawn} = CodeLease.open_startup(startup)
+    assert {:error, :startup_withdrawn} = CodeLease.wake_startup(startup)
+    assert :preparing = CodeLease.source_status(source, opts)
+    assert CodeLease.accept_startup(successor)
+    assert :ok = CodeLease.open_startup(successor)
+    assert :ok = CodeLease.claim_startup(successor, :local)
+  end
+
+  test "withdrawal of an armed reservation rejects a later Registry decision", %{
+    code_lease: server
+  } do
+    source = {:extension, :retired_startup}
+    opts = [server: server]
+
+    assert {:ok, {activation, nil}} =
+             CodeLease.prepare_activation(source, [__MODULE__], nil, opts)
+
+    assert {:ok, startup} = CodeLease.arm_startup(source, activation, self(), opts)
+    assert {:ok, token} = CodeLease.quiesce_source(source, opts)
+    refute CodeLease.accept_startup(startup)
+    assert :ok = CodeLease.abort_unload(token, opts)
+
+    assert {:error, {:source_not_active, ^source}} =
+             CodeLease.activation(source, __MODULE__, opts)
+
+    refute CodeLease.accept_startup(startup)
+  end
+
   test "quiescing unless busy leaves a busy source open and closes an idle one", %{
     code_lease: server
   } do

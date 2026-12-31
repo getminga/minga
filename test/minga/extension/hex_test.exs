@@ -5,6 +5,7 @@ defmodule Minga.Extension.HexTest do
   alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.InstallPlan
   alias Minga.Extension.Registry, as: ExtRegistry
+  alias Minga.Test.HexInstallReport
 
   setup do
     name = :"hex_test_registry_#{System.unique_integer([:positive])}"
@@ -132,14 +133,12 @@ defmodule Minga.Extension.HexTest do
       project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
       ebin = Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"])
       File.mkdir_p!(ebin)
-      on_exit(fn -> Code.delete_path(ebin) end)
-
       report = %{"status" => "ok", "ebin_paths" => [ebin]}
 
       assert :ok =
                ExtHex.stage_updates(r,
                  install_dir: install_dir,
-                 executable: fake_installer(root, report)
+                 executable: HexInstallReport.executable(root, report, install_dir)
                )
 
       # Startup plans no background install for it...
@@ -153,23 +152,50 @@ defmodule Minga.Extension.HexTest do
       # ...and loads it from the cache: an installer that cannot start would fail the install.
       unavailable = Path.join(root, "no-such-erl")
       assert :ok = ExtHex.install_all(r, install_dir: install_dir, executable: unavailable)
-      assert String.to_charlist(ebin) in :code.get_path()
+
+      assert [selected] =
+               Enum.filter(
+                 :code.get_path(),
+                 &String.ends_with?(List.to_string(&1), "/#{app}/ebin")
+               )
+
+      on_exit(fn -> Code.delete_path(selected) end)
+      assert List.to_string(selected) =~ Path.join(install_dir, "generations") <> "/"
     end
   end
 
-  # An `erl` that stands in for the installer child: it writes `report` where the request asks for it and exits.
-  defp fake_installer(root, report) do
-    path = Path.join(root, "fake-erl-#{System.unique_integer([:positive])}")
+  @tag :tmp_dir
+  test "normal retry rebuilds a refused generation without deleting its selection",
+       %{registry: r, tmp_dir: root} do
+    app = :"hex_retry_ext_#{System.unique_integer([:positive])}"
+    ExtRegistry.register_hex(r, app, Atom.to_string(app), [])
+    install_dir = Path.join(root, "install")
+    deps = [ExtHex.sdk_dep() | ExtHex.collect_hex_deps(r)]
+    project = HexIsolatedInstall.project_dir(install_dir, deps)
+    template = Path.join([project, "_build", "dev", "lib", Atom.to_string(app), "ebin"])
+    conflict = Path.join(template, "Elixir.Minga.UserPaths.beam")
+    File.mkdir_p!(template)
+    File.write!(conflict, "")
+    report = %{"status" => "ok", "ebin_paths" => [template]}
+    executable = HexInstallReport.executable(root, report, install_dir)
+    opts = [install_dir: install_dir, executable: executable]
 
-    File.write!(path, """
-    #!/bin/sh
-    for request do :; done
-    report_path=$(sed -n 's/.*"report_path":"\\([^"]*\\)".*/\\1/p' "$request")
-    printf '%s' '#{JSON.encode!(report)}' > "$report_path"
-    """)
+    assert :ok = ExtHex.stage_updates(r, opts)
+    selector = Path.join(project, ".minga-admitted.json")
+    selected_before = File.read!(selector)
+    assert {:error, [%{extension: ^app, reason: reason}]} = ExtHex.install_all(r, opts)
+    assert reason =~ "would shadow host module Elixir.Minga.UserPaths"
+    assert File.read!(selector) == selected_before
 
-    File.chmod!(path, 0o700)
-    path
+    File.rm!(conflict)
+    assert :ok = ExtHex.install_all(r, opts)
+    refute File.read!(selector) == selected_before
+
+    assert [new_path] =
+             Enum.filter(:code.get_path(), &String.ends_with?(List.to_string(&1), "/#{app}/ebin"))
+
+    on_exit(fn -> Code.delete_path(new_path) end)
+    refute File.exists?(Path.join(List.to_string(new_path), Path.basename(conflict)))
   end
 
   describe "a partial install" do

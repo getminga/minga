@@ -43,17 +43,54 @@ defmodule Minga.Extension.Sdk do
   """
   @spec read_mix_exs_requirement(String.t()) :: String.t() | nil
   def read_mix_exs_requirement(dir) when is_binary(dir) do
-    mix_exs = Path.join(dir, "mix.exs")
+    case capture_mix_exs(dir) do
+      {:ok, mix_exs} -> mix_requirement(mix_exs)
+      {:error, _reason} -> nil
+    end
+  end
 
-    if File.regular?(mix_exs) do
-      with {:ok, contents} <- File.read(mix_exs),
-           {:ok, ast} <- Code.string_to_quoted(contents) do
-        find_minga_sdk_requirement(ast)
-      else
-        _ -> nil
-      end
-    else
-      nil
+  @doc "Captures the bounded Mix manifest for source selection, compatibility, and fingerprinting."
+  @spec capture_mix_exs(String.t()) :: {:ok, binary() | nil} | {:error, term()}
+  def capture_mix_exs(dir) do
+    case Minga.SecureFile.read(Path.join(dir, "mix.exs"), 256 * 1024) do
+      {:error, {:file_read_failed, _path, :enoent}} -> {:ok, nil}
+      result -> result
+    end
+  end
+
+  @doc "Rejects an SDK manifest edit made while the admitted source bytes were being captured."
+  @spec verify_mix_exs(String.t(), keyword()) :: :ok | {:error, term()}
+  def verify_mix_exs(dir, opts) do
+    case Keyword.fetch(opts, :captured_mix_exs) do
+      :error ->
+        :ok
+
+      {:ok, captured} ->
+        case capture_mix_exs(dir) do
+          {:ok, ^captured} -> :ok
+          {:ok, _changed} -> {:error, {:extension_mix_exs_changed_during_snapshot, dir}}
+          {:error, _reason} = error -> error
+        end
+    end
+  end
+
+  @doc "Finds the SDK requirement in the exact captured Mix manifest bytes."
+  @spec mix_requirement(binary() | nil) :: String.t() | nil
+  def mix_requirement(nil), do: nil
+
+  def mix_requirement(binary) do
+    case Code.string_to_quoted(binary) do
+      {:ok, ast} -> find_minga_sdk_requirement(ast)
+      {:error, _reason} -> nil
+    end
+  end
+
+  @doc "Adds the exact captured manifest to the source fingerprint input."
+  @spec fingerprint_mix_exs(iodata(), keyword()) :: iodata()
+  def fingerprint_mix_exs(payload, opts) do
+    case Keyword.get(opts, :captured_mix_exs) do
+      nil -> payload
+      mix_exs -> [payload, "mix.exs", 0, <<byte_size(mix_exs)::32>>, mix_exs]
     end
   end
 

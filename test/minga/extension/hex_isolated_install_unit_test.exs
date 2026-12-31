@@ -108,15 +108,29 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
     # A build laid out the way the installer leaves it, for the dependency list `deps`.
     defp cached_build(install_dir, app, beam_files) do
       deps = [{app, ">= 0.0.0", hex: Atom.to_string(app)}]
-      project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
+      generation = Path.join([install_dir, "generations", "test-generation0"])
+      project_dir = HexIsolatedInstall.project_dir(generation, deps)
       ebin = Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"])
       File.mkdir_p!(ebin)
       Enum.each(beam_files, &File.write!(Path.join(ebin, &1), ""))
-      {deps, ebin, Path.join(project_dir, ".minga-admitted.json")}
+
+      selector =
+        Path.join(HexIsolatedInstall.project_dir(install_dir, deps), ".minga-admitted.json")
+
+      File.mkdir_p!(Path.dirname(selector))
+      {deps, ebin, selector}
     end
 
-    defp record(admitted_file, ebins),
-      do: File.write!(admitted_file, JSON.encode!(%{"ebins" => ebins}))
+    defp record(selector, [ebin | _] = ebins) do
+      project = ebin |> Path.split() |> Enum.drop(-5) |> Path.join()
+
+      File.write!(
+        Path.join(project, ".minga-admitted.json"),
+        JSON.encode!(%{"ebins" => ebins, "sdk_requirements" => %{}})
+      )
+
+      File.write!(selector, JSON.encode!(%{"generation" => "test-generation0"}))
+    end
 
     test "a build that did not finish is not installed and loads nothing", %{install_dir: dir} do
       app = :"hex_cache_failed_#{System.unique_integer([:positive])}"
@@ -139,9 +153,10 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
       assert String.to_charlist(ebin) in :code.get_path()
     end
 
-    test "one conflicting path rejects the whole cached build and invalidates its record", %{
-      install_dir: dir
-    } do
+    test "one conflicting path rejects the whole cached build without deleting its shared selection",
+         %{
+           install_dir: dir
+         } do
       app = :"hex_cache_refused_#{System.unique_integer([:positive])}"
       sibling = :"hex_cache_sibling_#{System.unique_integer([:positive])}"
       {deps, ebin, admitted} = cached_build(dir, app, ["Elixir.Minga.UserPaths.beam"])
@@ -161,9 +176,10 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
       refute String.to_charlist(sibling_ebin) in paths
       refute String.to_charlist(ebin) in paths
       refute HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
+      assert File.read!(admitted) == ~s({"generation":"test-generation0"})
     end
 
-    test "an install forgets the old record before it runs, so a failed run leaves nothing installed",
+    test "a failed install leaves the previous build selected",
          %{
            root: root,
            install_dir: dir
@@ -179,34 +195,66 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
                HexIsolatedInstall.install(deps, [app], install_dir: dir, executable: executable)
 
       assert message == "isolated Hex installer could not start"
-      refute HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
+      assert HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
+      assert {:ok, [^ebin]} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
+      on_exit(fn -> Code.delete_path(ebin) end)
     end
 
     test "a staged update is installed, and the next start loads it from the cache without running the installer",
          %{root: root, install_dir: dir} do
       app = :"hex_cache_staged_#{System.unique_integer([:positive])}"
       {deps, ebin, _admitted} = cached_build(dir, app, [])
-      on_exit(fn -> Code.delete_path(ebin) end)
 
-      assert {:ok, [^ebin]} =
+      assert {:ok, [next_ebin]} =
                HexIsolatedInstall.install(deps, [app],
                  install_dir: dir,
                  force: true,
                  stage_only: true,
                  executable:
-                   HexInstallReport.executable(root, %{"status" => "ok", "ebin_paths" => [ebin]})
+                   HexInstallReport.executable(
+                     root,
+                     %{"status" => "ok", "ebin_paths" => [ebin]},
+                     dir
+                   )
                )
 
+      on_exit(fn -> Code.delete_path(next_ebin) end)
+
       # Staging leaves this VM alone.
-      refute String.to_charlist(ebin) in :code.get_path()
+      refute String.to_charlist(next_ebin) in :code.get_path()
       assert HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
 
       # The next start loads it through admission, with no installer to run.
-      assert {:ok, [^ebin]} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
-      assert String.to_charlist(ebin) in :code.get_path()
+      assert {:ok, [^next_ebin]} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
+      assert String.to_charlist(next_ebin) in :code.get_path()
     end
 
-    test "a failed stage leaves no build installed", %{root: root, install_dir: dir} do
+    test "a build cannot load or stage without saving its admission record", %{
+      root: root,
+      install_dir: dir
+    } do
+      app = :"hex_cache_unrecorded_#{System.unique_integer([:positive])}"
+      {deps, ebin, admitted} = cached_build(dir, app, [])
+      File.mkdir!(admitted)
+
+      executable =
+        HexInstallReport.executable(root, %{"status" => "ok", "ebin_paths" => [ebin]}, dir)
+
+      for stage_only <- [false, true] do
+        assert {:error, message} =
+                 HexIsolatedInstall.install(deps, [app],
+                   install_dir: dir,
+                   executable: executable,
+                   stage_only: stage_only
+                 )
+
+        assert message =~ "cannot save isolated Hex admission metadata"
+        refute HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
+        refute Enum.any?(:code.get_path(), &String.ends_with?(List.to_string(&1), "/#{app}/ebin"))
+      end
+    end
+
+    test "a failed stage leaves the previous generation selected", %{root: root, install_dir: dir} do
       app = :"hex_cache_stage_failed_#{System.unique_integer([:positive])}"
       {deps, ebin, admitted} = cached_build(dir, app, [])
       record(admitted, [ebin])
@@ -223,29 +271,35 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
                    })
                )
 
-      # A forced build wipes the previous build before it runs, so the previous record is gone too.
-      refute HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
-      assert HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir) == :miss
+      assert HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
+      assert {:ok, [^ebin]} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
+      on_exit(fn -> Code.delete_path(ebin) end)
     end
 
-    test "a staged build admission refuses is not loaded at the next start and is no longer installed",
+    test "a refused staged build never loads and does not overwrite or delete the selector",
          %{root: root, install_dir: dir} do
       app = :"hex_cache_staged_refused_#{System.unique_integer([:positive])}"
       {deps, ebin, _admitted} = cached_build(dir, app, ["Elixir.Minga.UserPaths.beam"])
       host_beam = :code.which(Minga.UserPaths)
 
-      assert {:ok, [^ebin]} =
+      assert {:ok, [staged_ebin]} =
                HexIsolatedInstall.install(deps, [app],
                  install_dir: dir,
                  stage_only: true,
                  executable:
-                   HexInstallReport.executable(root, %{"status" => "ok", "ebin_paths" => [ebin]})
+                   HexInstallReport.executable(
+                     root,
+                     %{"status" => "ok", "ebin_paths" => [ebin]},
+                     dir
+                   )
                )
 
       assert {:error, message} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
       assert message =~ "would shadow host module Elixir.Minga.UserPaths"
       assert :code.which(Minga.UserPaths) == host_beam
+      refute String.to_charlist(staged_ebin) in :code.get_path()
       refute HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
+      assert HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir) == :miss
     end
   end
 

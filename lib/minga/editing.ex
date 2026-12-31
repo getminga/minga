@@ -464,10 +464,19 @@ defmodule Minga.Editing do
   @spec cursor_shape(map()) :: :beam | :block | :underline
   def cursor_shape(state), do: active_model(state).cursor_shape(model_state(state))
 
+  @doc "Is Describe Key waiting for input in the shared mode state?"
+  @spec describing_key?(map()) :: boolean()
+  def describing_key?(%{
+        workspace: %{editing: %{mode_state: %{describe_key: %Minga.Mode.DescribeKey{}}}}
+      }),
+      do: true
+
+  def describing_key?(_state), do: false
+
   @doc "Is a multi-key sequence in progress (leader key, operator-pending, describe-key, etc.)?"
   @spec key_sequence_pending?(map()) :: boolean()
   def key_sequence_pending?(state),
-    do: active_model(state).key_sequence_pending?(model_state(state))
+    do: describing_key?(state) or active_model(state).key_sequence_pending?(model_state(state))
 
   @doc """
   Does the editing model own the next key?

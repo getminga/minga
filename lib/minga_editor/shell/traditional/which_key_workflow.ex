@@ -121,17 +121,25 @@ defmodule MingaEditor.Shell.Traditional.WhichKeyWorkflow do
   @doc """
   Opens which-key on the keys of a prompt or picker scope, at once. It opens over the prompt or picker, so unlike a leader sequence it does not yield to the modal that owns input.
   """
-  @spec open_scope(EditorState.t(), Minga.Keymap.Bindings.node_t(), String.t()) :: EditorState.t()
+  @spec open_scope(
+          EditorState.t(),
+          Minga.Keymap.Bindings.node_t(),
+          String.t(),
+          MingaEditor.Input.ExtensionShortcuts.shortcut() | nil
+        ) :: EditorState.t()
+  def open_scope(state, node, name, extension_scope \\ nil)
+
   def open_scope(
         %{shell_runtime: %{state: %ShellState{whichkey: %WhichKey{timer: timer}}}} = state,
         node,
-        name
+        name,
+        extension_scope
       ) do
     cancel_timer(timer)
-    update_shell_state(state, &ShellState.open_whichkey_scope(&1, node, name))
+    update_shell_state(state, &ShellState.open_whichkey_scope(&1, node, name, extension_scope))
   end
 
-  def open_scope(state, _node, _name), do: state
+  def open_scope(state, _node, _name, _extension_scope), do: state
 
   @doc """
   Dismisses a leader which-key under a modal that takes input. A prompt or picker's own keys, opened over that modal by the mode pill, stay while the same kind of modal stays open (`next_tag`): results loading or the selection moving is not a reason to close them, but a picker that hands over to a prompt is.

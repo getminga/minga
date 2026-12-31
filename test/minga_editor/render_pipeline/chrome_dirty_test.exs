@@ -263,8 +263,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
         GuiActionHandler.dispatch(state, {:surface_action, @extension_sidebar, offer, "visit", 1})
 
       assert_receive {"visit", %{item_id: "b"}}
-      assert {:handled, _} = SidebarInput.handle_key(state, 13, 0)
-      assert_receive {"key", %{codepoint: 13, sidebar_id: "outline"}}
+      assert {:passthrough, ^state} = SidebarInput.handle_key(state, 13, 0)
       assert MingaEditor.FocusOwner.derive(state).surface == :sessions_sidebar
     end
 

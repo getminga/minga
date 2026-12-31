@@ -2,7 +2,7 @@ defmodule MingaEditor.FocusOwner do
   @moduledoc "Derives keyboard ownership for semantic presentation and input admission."
 
   alias Minga.RenderModel.UI.FocusOwner
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{NativeFocus, Sidebar}
   alias MingaEditor.Input.AgentHelp
   alias MingaEditor.Input.EmptyState
   alias MingaEditor.Input.InlineAsk
@@ -72,7 +72,7 @@ defmodule MingaEditor.FocusOwner do
           workspace: %{keymap_scope: :editor}
         } = state
       ),
-      do: derive(state).surface == :editor and buffer_edit_target(state) == :document
+      do: editing_surface(state) == :editor and buffer_edit_target(state) == :document
 
   def document_keyboard?(_state), do: false
 
@@ -85,8 +85,20 @@ defmodule MingaEditor.FocusOwner do
          Minga.Editing.in_leader?(state) do
       :none
     else
-      buffer_owner(derive(state).surface, state)
+      buffer_owner(editing_surface(state), state)
     end
+  end
+
+  # Native return restores document text ownership without changing the
+  # legacy rail selection that identifies the displayed content.
+  @spec editing_surface(EditorState.t()) :: atom()
+  defp editing_surface(state) do
+    surface = derive(state).surface
+
+    if surface == :sessions_sidebar and NativeFocus.returned_to_document?(state) and
+         match?(%{source: {:extension, _}}, Sidebar.active_in_editor(state)),
+       do: :editor,
+       else: surface
   end
 
   # Unclaimed native Edit menu actions and editing-model fallback chords must
@@ -140,10 +152,7 @@ defmodule MingaEditor.FocusOwner do
               workspace.keymap_scope in [:editor, :task_review, :result_list] do
     case SessionState.active_window_struct(workspace) do
       %{content: {:buffer, buffer}} when buffer == workspace.buffers.active ->
-        case Sidebar.active_in_editor(state) do
-          %{focused?: true} -> :none
-          _ -> :document
-        end
+        document_owner(state)
 
       _other ->
         :none
@@ -151,6 +160,20 @@ defmodule MingaEditor.FocusOwner do
   end
 
   defp buffer_owner(_surface, _state), do: :none
+
+  @spec document_owner(EditorState.t()) :: :document | :none
+  defp document_owner(state) do
+    case Sidebar.active_in_editor(state) do
+      %{source: {:extension, _}, focused?: true} ->
+        if NativeFocus.returned_to_document?(state), do: :document, else: :none
+
+      %{focused?: true} ->
+        :none
+
+      _unfocused ->
+        :document
+    end
+  end
 
   defp modal(%ShellState{modal: modal}), do: modal
   defp modal(_shell_state), do: :none

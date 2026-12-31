@@ -46,8 +46,8 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilder do
 
     %WhichKey{
       visible: entries != [],
-      path: Enum.join(prefix_keys, " "),
-      breadcrumb: breadcrumb(prefix_keys, labels),
+      path: WhichKeyState.path(state),
+      breadcrumb: breadcrumb(state, labels),
       count: Counts.get(counts, {:group, group_prefix}),
       hints: hints(state),
       entries: entries
@@ -60,7 +60,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilder do
   defp sections(%WhichKeyState{}, group_prefix), do: Defaults.which_key_sections(group_prefix)
 
   @spec hints(WhichKeyState.t()) :: [WhichKey.hint()]
-  defp hints(%WhichKeyState{owner: :scope}), do: [@close]
+  defp hints(%WhichKeyState{owner: :scope, parents: []}), do: [@close]
   defp hints(%WhichKeyState{}), do: @hints
 
   # The formatted sequence after the leader, which names the open group (`"a"` for `SPC a`).
@@ -142,8 +142,8 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilder do
   defp label(%Binding{kind: :group, description: description}), do: description <> " ›"
   defp label(%Binding{description: description}), do: description
 
-  @spec breadcrumb([String.t()], [String.t()]) :: [WhichKey.crumb()]
-  defp breadcrumb(prefix_keys, labels) do
+  @spec breadcrumb(WhichKeyState.t(), [String.t()]) :: [WhichKey.crumb()]
+  defp breadcrumb(%WhichKeyState{prefix_keys: prefix_keys} = state, labels) do
     labels = labels ++ List.duplicate("", max(length(prefix_keys) - length(labels), 0))
 
     prefix_keys
@@ -153,7 +153,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilder do
       %{
         key: key,
         label: crumb_label(label, depth, length(prefix_keys)),
-        path: prefix_keys |> Enum.take(depth) |> Enum.join(" ")
+        path: WhichKeyState.crumb_path(state, depth)
       }
     end)
   end

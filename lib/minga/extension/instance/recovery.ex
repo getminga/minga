@@ -4,6 +4,7 @@ defmodule Minga.Extension.Instance.Recovery do
   alias Minga.Extension.CodeLease
   alias Minga.Extension.Instance.Projection
   alias Minga.Extension.Instance.Runtime
+  alias Minga.Extension.Instance.StartTransition
   alias Minga.Extension.Instance.State
   alias Minga.Extension.RuntimeSupervisor
 
@@ -37,19 +38,31 @@ defmodule Minga.Extension.Instance.Recovery do
   end
 
   @spec recover_adopted_projection(term(), State.t(), pid()) :: {:noreply, State.t()}
-  def recover_adopted_projection({:ok, %{status: :running}}, state, pid) do
-    case Minga.Extension.Instance.StartTransition.prepare_artifact(state) do
-      {:ok, _artifact, prepared} ->
-        publish_adopted_runtime(prepared, pid)
+  def recover_adopted_projection({:ok, %{status: :running, pid: pid}}, state, pid) do
+    lease_server = Keyword.get(state.collaborators, :code_lease, CodeLease)
 
-      {:error, reason, prepared} ->
-        Minga.Extension.Instance.StartTransition.begin_start_rollback(
-          prepared,
-          [],
-          [],
-          reason,
-          pid
-        )
+    if CodeLease.adopt_runtime({:extension, state.name}, pid, server: lease_server) do
+      case StartTransition.prepare_artifact(state) do
+        {:ok, _artifact, prepared} ->
+          publish_adopted_runtime(prepared, pid)
+
+        {:error, reason, prepared} ->
+          StartTransition.begin_start_rollback(
+            prepared,
+            [],
+            [],
+            reason,
+            pid
+          )
+      end
+    else
+      StartTransition.begin_start_rollback(
+        state,
+        [],
+        [],
+        :uncommitted_startup,
+        pid
+      )
     end
   end
 
@@ -102,9 +115,13 @@ defmodule Minga.Extension.Instance.Recovery do
   @spec recover_empty_runtime(State.t()) :: {:noreply, State.t()}
   def recover_empty_runtime(state) do
     projection = Minga.Extension.Registry.get(state.registry, state.name)
+    recover_empty_runtime(state, projection, source_status(state))
+  end
+
+  @spec source_status(State.t()) :: CodeLease.source_status() | :unknown
+  defp source_status(state) do
     lease_server = Keyword.get(state.collaborators, :code_lease, CodeLease)
-    source_status = CodeLease.source_status({:extension, state.name}, server: lease_server)
-    recover_empty_runtime(state, projection, source_status)
+    CodeLease.source_status({:extension, state.name}, server: lease_server)
   end
 
   @spec recover_empty_runtime(State.t(), term(), term()) :: {:noreply, State.t()}

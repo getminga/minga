@@ -290,7 +290,7 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert %{visible?: false, focused?: false} = Sidebar.get(host, "outline")
   end
 
-  test "the picker reselects unfocused Sessions and switches to an extension’s raw key route", %{
+  test "the picker reselects unfocused Sessions and switches to a pointer-only extension", %{
     host: host,
     origin: origin
   } do
@@ -299,6 +299,7 @@ defmodule MingaEditor.Extension.SidebarTest do
                Sidebar.register(@source, %{
                  id: "outline",
                  display_name: "Outline",
+                 pointer_only?: true,
                  action_handler: {__MODULE__, :choose}
                })
     end)
@@ -319,7 +320,7 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert {:passthrough, ^switched} =
              MingaEditor.Input.SessionsSidebar.handle_key(switched, ?j, 0)
 
-    assert {:handled, _next} = SidebarInput.handle_key(switched, ?j, 0)
+    assert {:passthrough, ^switched} = SidebarInput.handle_key(switched, ?j, 0)
     assert {:passthrough, ^switched} = SidebarInput.handle_key(switched, ?\s, 0)
 
     closed = SidebarSource.on_select(outline, switched)

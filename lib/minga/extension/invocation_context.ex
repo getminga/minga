@@ -18,10 +18,12 @@ defmodule Minga.Extension.InvocationContext do
   @publication_key {__MODULE__, :publication}
   @panel_key {__MODULE__, :panel}
   @sidebar_selection_key {__MODULE__, :sidebar_selection}
+  @sidebar_setup_key {__MODULE__, :sidebar_setup}
   @worker_key {__MODULE__, :worker}
   @missing {__MODULE__, :missing}
 
   @type source :: ContributionCleanup.contribution_source()
+  @type sidebar_policy :: :unrestricted | MapSet.t(String.t())
   @type publication_context ::
           Publication.origin() | {:editorless_setup, source(), [module()]} | nil
 
@@ -80,6 +82,96 @@ defmodule Minga.Extension.InvocationContext do
       {:ok, modules}
     else
       _ -> :none
+    end
+  end
+
+  @doc "Fails setup on the first rejected sidebar declaration, even if init ignores the result."
+  @spec with_sidebar_setup(source(), sidebar_policy(), (-> result)) ::
+          {:sidebar_setup, result, map()} | {:sidebar_setup_failed, String.t()}
+        when result: var
+  def with_sidebar_setup(source, policy, fun) do
+    setup = %{source: source, policy: policy, failure: nil, sidebars: %{}}
+
+    scoped(@sidebar_setup_key, setup, fn ->
+      result = fun.()
+
+      case Process.get(@sidebar_setup_key) do
+        %{failure: nil, sidebars: sidebars} -> {:sidebar_setup, result, sidebars}
+        %{failure: reason} -> {:sidebar_setup_failed, reason}
+      end
+    end)
+  end
+
+  @doc "Returns this invocation's private sidebar draft during extension startup."
+  @spec sidebar_setup_entries(Publication.origin()) :: {:ok, map()} | :none
+  def sidebar_setup_entries(%{source: source} = origin) do
+    with {:ok, ^source} <- current_source(),
+         ^origin <- current_publication(),
+         %{source: ^source, sidebars: sidebars} <- Process.get(@sidebar_setup_key) do
+      {:ok, sidebars}
+    else
+      _ -> :none
+    end
+  end
+
+  @doc "Changes the private sidebar draft or uses the normal live publication path."
+  @spec stage_sidebar(
+          Publication.origin(),
+          (map() -> {:ok, map()} | {:error, term()}),
+          (-> result)
+        ) ::
+          :ok | {:error, term()} | result
+        when result: var
+  def stage_sidebar(origin, change, publish) do
+    case sidebar_setup_entries(origin) do
+      {:ok, sidebars} ->
+        with {:ok, updated} <- change.(sidebars) do
+          Process.put(@sidebar_setup_key, %{Process.get(@sidebar_setup_key) | sidebars: updated})
+          :ok
+        end
+
+      :none ->
+        publish.()
+    end
+  end
+
+  @doc "Checks the exact sidebar ID for declarations targeting the raw-key SDK."
+  @spec require_sidebar_shortcuts(source(), String.t()) :: :ok | {:error, String.t()}
+  def require_sidebar_shortcuts({:extension, name} = source, id) do
+    with {:ok, ^source} <- current_source(),
+         false <- Process.get(@worker_key, false),
+         %MapSet{} = declared <- sidebar_policy(source),
+         false <- MapSet.member?(declared, id) do
+      reason =
+        "extension #{name} sidebar #{inspect(id)} must declare a focused keybind for this sidebar or set pointer_only?: true in Sidebar.register/2"
+
+      case Process.get(@sidebar_setup_key) do
+        %{source: ^source, failure: nil} = setup ->
+          Process.put(@sidebar_setup_key, %{setup | failure: reason})
+
+        _ ->
+          :ok
+      end
+
+      {:error, reason}
+    else
+      _ -> :ok
+    end
+  end
+
+  def require_sidebar_shortcuts(_source, _id), do: :ok
+
+  @spec sidebar_policy(source()) :: sidebar_policy()
+  defp sidebar_policy(source) do
+    case Process.get(@sidebar_setup_key) do
+      %{source: ^source, policy: policy} ->
+        policy
+
+      _ ->
+        case current_publication() do
+          %{source: ^source, sidebar_policy: policy} -> policy
+          _ -> :unrestricted
+        end
     end
   end
 

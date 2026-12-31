@@ -167,6 +167,27 @@ defmodule Minga.Extension.Registry do
     Agent.get_and_update(server, &apply_updates(&1, name, updates))
   end
 
+  @doc "Applies lifecycle fields only while their captured declaration remains current."
+  @spec update_current(GenServer.server(), atom(), keyword(), (Entry.t() -> boolean()), timeout()) ::
+          :ok | {:error, term()}
+  def update_current(server, name, updates, current?, timeout \\ 5_000) do
+    Agent.get_and_update(server, &apply_current_updates(&1, name, updates, current?), timeout)
+  end
+
+  @spec apply_current_updates(state(), atom(), keyword(), (Entry.t() -> boolean())) ::
+          {:ok | {:error, term()}, state()}
+  defp apply_current_updates(state, name, updates, current?) do
+    case Map.fetch(state.entries, name) do
+      {:ok, entry} ->
+        if current?.(entry),
+          do: {:ok, put_in(state.entries[name], struct!(entry, updates))},
+          else: {{:error, {:extension_declaration_changed, name}}, state}
+
+      :error ->
+        {{:error, {:extension_not_declared, name}}, state}
+    end
+  end
+
   @doc "Transforms an existing entry through a function, returning the entry owner's result."
   @spec update_entry(atom(), (Entry.t() -> Entry.t())) ::
           :ok | {:error, {:extension_not_declared, atom()}}

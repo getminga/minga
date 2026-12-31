@@ -428,8 +428,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
     assert list.placement == :sidebar
     assert list.subtitle == "Release candidate"
     assert list.footer_caption == "3 checks"
-    assert [%{kind: :toolbar, action_id: "sort_checks", label: "Sort checks"}] = list.controls
-    assert [%{action_id: "close", key: "q"}] = list.hints
+
+    assert [
+             %{kind: :toolbar, action_id: "sort_checks", label: "Sort checks"},
+             %{kind: :toolbar, action_id: "select_prev", label: "Previous check"},
+             %{kind: :toolbar, action_id: "select_next", label: "Next check"}
+           ] = list.controls
+
+    assert [%{action_id: "close", key: "", accessibility_label: "Close Release checks"}] =
+             list.hints
 
     assert [heading | rows] = list.rows
     assert heading.title == "Verification"

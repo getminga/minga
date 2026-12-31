@@ -99,7 +99,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
           next_id: win_id + 1
         }
       },
-      interaction: Interaction.new(Keyword.take(opts, [:options_server])),
+      interaction: Interaction.new(Keyword.take(opts, [:options_server, :keymap_server])),
       shell_runtime: Runtime.new(Runtime.default_entry(), %ShellState{}),
       appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:catppuccin_frappe))
     }

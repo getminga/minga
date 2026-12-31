@@ -385,7 +385,7 @@ struct SemanticPopupViewTests {
         return packet
     }
 
-    @Test("The mounted extension panel activates its committed controls with F6, Tab, Return and Space")
+    @Test("The mounted extension panel navigates controls, activates with Return, and routes Space and Escape to the editor")
     @MainActor func mountedPanelFooterKeyboardActivation() throws {
         let gui = GUIState()
         let harness = CoreFrameHarness()
@@ -427,9 +427,12 @@ struct SemanticPopupViewTests {
         policy.attach(to: window)
         policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
 
-        func press(_ keyCode: UInt16, _ characters: String = "", mods: NSEvent.ModifierFlags = []) throws {
+        func sendKey(
+            _ keyCode: UInt16, _ characters: String = "", mods: NSEvent.ModifierFlags = [],
+            type: NSEvent.EventType = .keyDown
+        ) throws {
             let event = try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0,
+                with: type, location: .zero, modifierFlags: mods, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil,
                 characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
             ))
@@ -437,19 +440,30 @@ struct SemanticPopupViewTests {
         }
 
         #expect(window.firstResponder === editor)
-        try press(97) // F6
+        try sendKey(97) // F6
         #expect(window.firstResponder is PopoverFooterKeyboardResponder)
-        try press(36, "\r")
-        try press(48, "\t")
-        try press(36, "\r")
-        try press(48, "\t")
-        try press(49, " ")
-        try press(97)
-        try press(36, "\r")
-        try press(53, "\u{1B}")
+        try sendKey(36, "\r")
+        try sendKey(48, "\t")
+        try sendKey(36, "\r")
+        try sendKey(48, "\t")
+        try sendKey(49, " ")
+        try sendKey(49, " ", type: .keyUp)
+        #expect(actions.count == 2)
+        #expect(spy.actions.contains(.spaceLeaderGesture(.begin)))
+        #expect(spy.actions.contains(.spaceLeaderGesture(.tap)))
+        try sendKey(36, "\r")
+        try sendKey(97)
+        try sendKey(36, "\r")
+        try sendKey(53, "\u{1B}")
+        #expect(window.firstResponder is PopoverFooterKeyboardResponder)
+        let escapeSequence = try #require(spy.actions.compactMap { action -> UInt32? in
+            guard case .keyPress(27, 0, let sequence, 0) = action else { return nil }
+            return sequence
+        }.last)
+        policy.settleExtensionEscape(inputSequence: escapeSequence)
         #expect(window.firstResponder === editor)
 
-        try press(97, mods: .shift)
+        try sendKey(97, mods: .shift)
         #expect(window.firstResponder is PopoverFooterKeyboardResponder)
         policy.focusOwnerDidChange(.init(responder: 0, surface: Wire.FocusOwner.pickerSurface, windowID: 1, generation: 2))
         #expect(!policy.cycleNativePanelFocus(reverse: false))

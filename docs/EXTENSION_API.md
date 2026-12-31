@@ -357,6 +357,22 @@ Use UTF-8 strings without NULs for IDs and presentation text. Sizes are `{:lines
 
 Restarting the extension's supervised child keeps the same activation and current publications. Disabling or reactivating the extension withdraws its old panels and actions. If the Editor generation restarts, its old offers and publications are retired; the live extension can publish under the replacement scope from a fresh Minga callback.
 
+<a id="focused-panel-shortcuts"></a>
+
+#### Focused panel shortcuts
+
+Use the publication ID from `Panel.set/3` or the semantic `agent_ui` declaration. Ordinary and semantic panels have different scopes even when both use `"status"` and both offer `"refresh"`:
+
+```elixir
+keybind {{:panel, "status"}, :normal}, "r", :refresh_build, "Refresh build",
+  panel_action: "refresh", default: true
+
+keybind {{:semantic_panel, "status"}, :normal}, "r", :refresh_review, "Refresh review",
+  panel_action: "refresh", default: true
+```
+
+Minga runs the action the focused panel displays, with the same context as clicking its enabled button. A shortcut cannot invoke a payload-bearing action. It also cannot target an unacknowledged panel, another panel with the same action ID, or a replacement that appeared after the key was pressed. Moving focus to a different panel changes which keys Which-key and `SPC h k` report. Users can override a key with `bind {{:panel, "status"}, :normal}, "x", :refresh_build, "Refresh build"` without changing the semantic panel's bindings.
+
 ### Sidebar contributions
 
 Use sidebar contributions for persistent left-side UI such as file trees, symbol outlines, bookmarks, search results, and source-control lists. A sidebar contribution has two parts: stable metadata registered once, and cached snapshots published whenever the extension state changes.
@@ -390,7 +406,29 @@ Call `Sidebar.focus(source, "my_outline")` to show the sidebar and request keybo
 
 Publish semantic rows with optional string IDs, text, icons, indentation, selection and active flags, badges, git status, and diagnostics. Use `selected_id` and `active_id` to refer to unique logical row IDs, or mark a row with `selected?: true` or `active?: true`. Use `status: :empty` or `status: :error` and a `message` for an empty or failed fetch. Minga derives the fingerprints and assigns strictly increasing positive native row IDs in display order. A native action carries the displayed offer and row ID. A supplied unique string ID appears as `context.item_id`. A row without an ID still has a `context.row_id` within that offer. Ambiguous IDs, retired offers and unknown or disabled controls cannot trigger a callback.
 
-Use `Snapshot.control/1` for toolbar, filter, footer and row-action controls. A `:filter` control named `"set_query"` accepts UTF-8 query text, including an empty query, in `context.payload`. Row actions receive `context.control_value` when the displayed row declares a matching control. Return the new editor state or return `{:schedule, state, async_job}` to run slow work in a supervised worker. Keyboard and raw mouse actions continue through the sidebar action handler. Set `:notify_on_close?` to receive `"close"` once after the Editor hides and unfocuses the sidebar.
+Use `Snapshot.control/1` for toolbar, filter, footer and row-action controls. A `:filter` control named `"set_query"` accepts UTF-8 query text, including an empty query, in `context.payload`. Row actions receive `context.control_value` when the displayed row declares a matching control. Return the new editor state or return `{:schedule, state, async_job}` to run slow work in a supervised worker. Pointer input continues through the sidebar action handler. Set `:notify_on_close?` to receive `"close"` once after the Editor hides and unfocuses the sidebar.
+
+<a id="focused-sidebar-shortcuts"></a>
+
+#### Focused sidebar shortcuts
+
+Bind a key to the same action that a user can click. Inside the extension module that registers the sidebar, declare static entries in the existing `keybind` DSL:
+
+```elixir
+keybind {{:sidebar, "my_outline"}, :normal}, "q", :outline_close, "Close outline",
+  sidebar_action: "close", default: true
+
+keybind {{:sidebar, "my_outline"}, :normal}, "r", :outline_refresh, "Refresh outline",
+  sidebar_action: "refresh", default: true
+```
+
+Use the ID you passed to `Sidebar.register/2`. The command atoms name bindings for config and Help; don't register separate command callbacks for them. Minga supplies Close. To offer Refresh, publish `%{action_id: "refresh", label: "Refresh"}` in the snapshot's `controls` and handle `"refresh"` in the same action handler used for a click. If Refresh is disabled or absent from the displayed snapshot, its shortcut cannot run. Close hides the sidebar before calling the opt-in notification; the handler does not need to hide it again.
+
+These bindings apply to the rail that has the Editor's keyboard focus. Which-key and `SPC h k` show the effective scoped bindings. Users can replace a key with `bind {{:sidebar, "my_outline"}, :normal}, "r", :outline_close, "Close outline"`. The leader starts with unmodified Space. `TAB`, `S-TAB`, `RET`, and `ESC` belong to the host on extension sidebars and panels, so declarations and overrides reject them anywhere in a focused shortcut. Pending input and text entry retain their normal owners. A delayed key or unfinished sequence cannot acquire a different sidebar or a later snapshot.
+
+Use SDK 0.3.0 or later for these declarations. Upgrade the extension before upgrading from a host that forwards raw sidebar `"key"` actions. If you support SDK 0.2.2 and 0.3.0 in one extension, select the static declarations once at admission using the running host's SDK version. Keep the raw handler for the 0.2.2 host only; the 0.3.0 host does not forward it. Test both with the same extension revision installed through Git or a path. Maintainers releasing an extension that requires the new SDK should publish that SDK first, following [the SDK release instructions](https://github.com/getminga/minga/blob/main/docs/RELEASING.md#sdk).
+
+If your extension's SDK requirement still accepts 0.2.2 or you omit the requirement, every sidebar with an action handler needs a focused declaration for its own ID or an explicit `pointer_only?: true` in `Sidebar.register/2`. Choose pointer-only for a sidebar whose actions are available through pointer controls and need no extension shortcuts. Host controls such as Escape still work. A missing declaration fails setup with the sidebar ID and both ways to fix it.
 
 Users can find your sidebar with `SPC o s` or **Open → Sidebars**, even when it is hidden. Selecting it sends `"activate"` to show or focus it. Selecting it again while it is active sends `"toggle"`. One source owns each public sidebar ID in an Editor. A different source cannot take that ID, and unregistering or retiring a contribution affects only the editor and activation that owned it.
 

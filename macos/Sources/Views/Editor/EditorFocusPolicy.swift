@@ -19,6 +19,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 #endif
     private let focusDiagnosticLog = EditorFocusDiagnosticLog()
     private var firstResponderTask: Task<Void, Never>?
+    private var extensionCardFocusObservation: AnyCancellable?
     private var windowUpdateTask: Task<Void, Never>?
     private var applicationActivationTask: Task<Void, Never>?
     private var deferredReclaimTask: Task<Void, Never>?
@@ -46,6 +47,27 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private weak var subagentPeekPanel: (any NativePanelFocusResponder)?
     private weak var agentErrorRecoveryPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
+    private enum ExtensionFocus: Equatable {
+        case card(UInt64)
+        case rail(UInt64)
+
+        var offer: UInt64 {
+            switch self { case .card(let offer), .rail(let offer): offer }
+        }
+
+        func verb(entered: Bool) -> String {
+            switch self {
+            case .card: entered ? "enter" : "leave"
+            case .rail: entered ? "rail_enter" : "rail_leave"
+            }
+        }
+    }
+
+    private weak var observedExtensionResponder: (any NativePanelFocusResponder)?
+    private var observedExtensionFocus: ExtensionFocus?
+    private var reportedExtensionFocus: ExtensionFocus?
+    private var pendingExtensionEscape: UInt32?
+    private var windowResignedKey = false
     private var applyingOwner = false
 
     private struct WeakPanelResponder {
@@ -85,13 +107,14 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Runs responder work only after the frame's applied status entered the writer.
     package func reconcileFocusOwner(_ owner: Wire.FocusOwner, changed ownerChanged: Bool) {
-        if ownerChanged || owner.ownsBlockingOverlay {
+        if owner.ownsBlockingOverlay || (ownerChanged && focusedExtensionPanel == nil) {
             clearActiveNativePanel()
         }
         if ownerChanged {
             (editorView as? EditorNSView)?.keyboardOwnerDidChange()
         }
         applyDecodedOwner()
+        syncExtensionCardFocus()
     }
 
     /// Registers a field even when SwiftUI has not attached it to its window yet.
@@ -172,9 +195,13 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     package func registerNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {
         switch kind {
-        case .sidebar: sidebarPanel = responder
+        case .sidebar:
+            sidebarPanel = responder
+            if attachedWindow?.firstResponder === responder { syncExtensionCardFocus() }
         case .editTimeline: editTimelinePanel = responder
-        case .extensionPanel(let cardID): extensionPanels[cardID] = WeakPanelResponder(responder: responder)
+        case .extensionPanel(let cardID):
+            extensionPanels[cardID] = WeakPanelResponder(responder: responder)
+            if attachedWindow?.firstResponder === responder { syncExtensionCardFocus() }
         case .agentChat: agentChatPanel = responder
         case .agentWorkingFolder: agentWorkingFolderPanel = responder
         case .subagentPeek: subagentPeekPanel = responder
@@ -211,6 +238,87 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             responder.exitPanelFocus()
             applyDecodedOwner()
         }
+        syncExtensionCardFocus()
+    }
+
+    private var focusedExtensionCard: (any NativePanelFocusResponder)? {
+        guard let window = attachedWindow, let firstResponder = window.firstResponder else { return nil }
+        return extensionPanels.values.lazy.compactMap(\.responder).first { $0 === firstResponder }
+    }
+
+    private var focusedExtensionPanel: (any NativePanelFocusResponder)? {
+        if let sidebarPanel, attachedWindow?.firstResponder === sidebarPanel,
+           sidebarPanel.extensionRailFocusOffer != nil { return sidebarPanel }
+        return focusedExtensionCard
+    }
+
+    /// Sample the current responder, never the responder that triggered a teardown.
+    private func syncExtensionCardFocus() {
+        let responder = nativeModalDepth == 0 && modalKeyHandlerID == nil && !windowResignedKey
+            && committedOwnerAllowsPanelFocus ? focusedExtensionPanel : nil
+        let focus = responder?.extensionRailFocusOffer.map(ExtensionFocus.rail)
+            ?? responder?.extensionCardFocusOffer.map(ExtensionFocus.card)
+        if observedExtensionResponder !== responder || observedExtensionFocus != focus {
+            pendingExtensionEscape = nil
+            // A replacement responder can mount on the same committed offer.
+            if let focus, focus == reportedExtensionFocus, let editorView = editorView as? EditorNSView {
+                let leave = OutboundAction.surfaceAction(surface: .singleton(.extensionCardFocus),
+                    offer: focus.offer, actionID: focus.verb(entered: false), rowID: 0)
+                if editorView.encoder.send(leave).wasAccepted { reportedExtensionFocus = nil }
+            }
+            observedExtensionResponder = responder
+            observedExtensionFocus = focus
+        }
+        guard focus != reportedExtensionFocus, let changed = focus ?? reportedExtensionFocus,
+              let editorView = editorView as? EditorNSView else { return }
+        let action = OutboundAction.surfaceAction(surface: .singleton(.extensionCardFocus),
+            offer: changed.offer, actionID: changed.verb(entered: focus != nil), rowID: 0)
+        if editorView.encoder.send(action).wasAccepted { reportedExtensionFocus = focus }
+    }
+
+    package func retireExtensionCardFocus() {
+        reportedExtensionFocus = nil
+        observedExtensionFocus = nil
+        observedExtensionResponder = nil
+        pendingExtensionEscape = nil
+    }
+
+    package var extensionCardHasNativeFocus: Bool { focusedExtensionPanel != nil }
+
+    package func routeExtensionCardKey(_ event: NSEvent, from responder: any NativePanelFocusResponder) -> Bool {
+        guard !shouldYieldShortcut(event), let editorView = editorView as? EditorNSView else { return false }
+        syncExtensionCardFocus()
+        guard observedExtensionResponder === responder, let focus = observedExtensionFocus else { return false }
+        // Do not let a key overtake an observation that could not be queued.
+        guard reportedExtensionFocus == focus else { return true }
+        if event.type == .keyUp {
+            editorView.keyUp(with: event)
+        } else if let sequence = editorView.sendExtensionCardKey(event),
+                  event.keyCode == 53,
+                  event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty {
+            pendingExtensionEscape = sequence
+        }
+        return true
+    }
+
+    /// Called only after publication of an applied frame, not after decoding or rejection.
+    package func settleExtensionEscape(inputSequence: UInt32) {
+        syncExtensionCardFocus()
+        guard let sequence = pendingExtensionEscape, inputSequence != 0,
+              Int32(bitPattern: inputSequence &- sequence) >= 0,
+              let editorView = editorView as? EditorNSView,
+              let focus = observedExtensionFocus else { return }
+
+        let state = editorView.dispatcher.guiState
+        switch focus {
+        case .card(let offer):
+            guard state.extensionPanelsState.cards.contains(where: { $0.offer == offer && !$0.focused }) else { return }
+        case .rail(let offer):
+            guard case .structuredList(let rail) = state.shellInput.activeSidebarSlot,
+                  rail.list.surface == .extensionSidebar, rail.list.offer == offer, !rail.list.focused else { return }
+        }
+        pendingExtensionEscape = nil
+        returnFocusFromNativePanel()
     }
 
     private var committedOwnerAllowsPanelFocus: Bool {
@@ -267,6 +375,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             applyingOwner = true
             let applied = Self.applyFirstResponder(responder, in: window)
             applyingOwner = false
+            syncExtensionCardFocus()
             if applied {
                 responder.enterPanelFocus(fromEnd: reverse)
                 return true
@@ -276,17 +385,29 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
 
         activeNativePanel = nil
+        return focusEditor(editor, in: window)
+    }
+
+    private func focusEditor(_ editor: NSView, in window: NSWindow) -> Bool {
         applyingOwner = true
         let applied = Self.applyFirstResponder(editor, in: window)
         applyingOwner = false
+        syncExtensionCardFocus()
         if applied { (editor as? any EditorFocusReceiving)?.editorFocusDidApply() }
         return applied
     }
 
     package func returnFocusFromNativePanel() {
-        guard activeNativePanel != nil else { return }
+        let returningFromCard = focusedExtensionPanel != nil
+        guard activeNativePanel != nil || returningFromCard else { return }
         clearActiveNativePanel()
-        applyDecodedOwner()
+        if returningFromCard, nativeModalDepth == 0, committedOwnerAllowsPanelFocus,
+           let window = attachedWindow, let editor = editorView, editor.window === window {
+            _ = focusEditor(editor, in: window)
+        } else {
+            applyDecodedOwner()
+            syncExtensionCardFocus()
+        }
     }
 
     private func panelResponder(for kind: NativePanelFocusKind) -> (any NativePanelFocusResponder)? {
@@ -325,6 +446,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     package func registerModalKeyHandler(_ id: UUID, accessibilityTarget: AnyObject?, handler: @escaping @MainActor (NSEvent) -> Bool) {
         modalKeyHandlerID = id
         modalKeyHandler = handler
+        syncExtensionCardFocus()
         (editorView as? EditorNSView)?.enterModalAccessibility(target: accessibilityTarget)
     }
 
@@ -333,6 +455,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         guard modalKeyHandlerID == id else { return }
         modalKeyHandlerID = nil
         modalKeyHandler = nil
+        syncExtensionCardFocus()
         (editorView as? EditorNSView)?.exitModalAccessibility()
     }
 
@@ -371,6 +494,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     isolated deinit {
         firstResponderTask?.cancel()
         firstResponderTask = nil
+        extensionCardFocusObservation?.cancel()
         windowUpdateTask?.cancel()
         applicationActivationTask?.cancel()
         deferredReclaimTask?.cancel()
@@ -387,6 +511,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         detach()
         attachedWindow = window
         applyDecodedOwner()
+        extensionCardFocusObservation = window.publisher(for: \.firstResponder, options: [.new]).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncExtensionCardFocus() }
+        }
         firstResponderTask = Task { @MainActor [weak self, weak window] in
             guard let window else { return }
             for await _ in window.publisher(for: \.firstResponder, options: [.new]).values {
@@ -420,6 +547,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         attachedWindow?.initialFirstResponder = nil
         firstResponderTask?.cancel()
         firstResponderTask = nil
+        extensionCardFocusObservation?.cancel()
+        extensionCardFocusObservation = nil
         windowUpdateTask?.cancel()
         windowUpdateTask = nil
         applicationActivationTask?.cancel()
@@ -428,6 +557,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         deferredReclaimTask = nil
         removeWindowEventMonitor()
         attachedWindow = nil
+        windowResignedKey = false
+        syncExtensionCardFocus()
         activeNativePanel = nil
         leftMouseDownActive = false
         nativeSelectionSurface = nil
@@ -447,10 +578,17 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Reclaims the decoded owner after the attached window becomes key.
     package func windowDidBecomeKey() {
+        windowResignedKey = false
         recordFocusDiagnostic(point: "window-did-become-key")
         applyDecodedOwner()
+        syncExtensionCardFocus()
         reconcileRequestedPresentationFocus()
         scheduleDeferredReclaim()
+    }
+
+    package func windowDidResignKey() {
+        windowResignedKey = true
+        syncExtensionCardFocus()
     }
 
     /// Reapplies the decoded owner when a pointer interaction returns to the editor.
@@ -483,6 +621,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// Suspends owner application while an AppKit sheet or modal panel owns focus.
     package func beginNativeModal() {
         nativeModalDepth += 1
+        syncExtensionCardFocus()
         deferredReclaimTask?.cancel()
         deferredReclaimTask = nil
     }
@@ -492,6 +631,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         nativeModalDepth = max(0, nativeModalDepth - 1)
         guard nativeModalDepth == 0 else { return }
         restoreAfterNativeModal()
+        syncExtensionCardFocus()
     }
 
     /// Brings the window forward and restores the decoded owner after a native modal closes.

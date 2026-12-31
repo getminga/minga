@@ -271,7 +271,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                     return .invalidPayload("Link popover surface actions need a non-zero row id")
                 }
             case .singleton(let singletonSurface):
-                guard singletonSurface == .remoteConversation || singletonSurface == .agentErrorRecovery || offer == Wire.SurfaceID.singletonOffer else {
+                guard singletonSurface == .remoteConversation || singletonSurface == .agentErrorRecovery || singletonSurface == .extensionCardFocus || offer == Wire.SurfaceID.singletonOffer else {
                     return .invalidPayload("Singleton surface actions require offer 1")
                 }
                 if let rejection = validateSingletonSurfaceAction(singletonSurface, actionID: actionID, rowID: rowID) {
@@ -528,6 +528,10 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             }
         case .messageImages:
             return .invalidPayload("Message image actions must carry a payload")
+        case .extensionCardFocus:
+            if !["enter", "leave", "rail_enter", "rail_leave"].contains(actionID) || rowID != 0 {
+                return .invalidPayload("Extension focus requires a card or rail edge with row id 0")
+            }
         }
         return nil
     }
@@ -567,6 +571,8 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return .invalidPayload("Saved remote actions have no payload")
         case .agentErrorRecovery:
             return .invalidPayload("Send-error recovery actions have no payload")
+        case .extensionCardFocus:
+            return .invalidPayload("Extension card focus actions have no payload")
         case .messageImages:
             if actionID == "open_image", rowID == 0 || auxID > 1 || payload.isEmpty {
                 return .invalidPayload("Message image open_image requires row id > 0, surface aux id 0 or 1, and a non-empty sha256 payload")

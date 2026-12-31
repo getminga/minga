@@ -3,7 +3,15 @@ defmodule MingaEditor.Extension.Sidebar do
 
   alias Minga.Config.Loader
   alias Minga.Extension.{CallbackInvoker, InvocationContext, Publication, PublicationValidation}
-  alias MingaEditor.Extension.{AsyncJob, Sidebar.Dispatch, Sidebar.Entry, Sidebar.Snapshot}
+
+  alias MingaEditor.Extension.{
+    AsyncJob,
+    NativeFocus,
+    Sidebar.Dispatch,
+    Sidebar.Entry,
+    Sidebar.Snapshot
+  }
+
   alias MingaEditor.Shell.Traditional.{NoticeWorkflow, SidebarWorkflow}
   alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.State
@@ -54,7 +62,7 @@ defmodule MingaEditor.Extension.Sidebar do
   def register(@default, :config, attrs) do
     stage_config(
       fn declared ->
-        with {:ok, entry} <- build_entry(:config, attrs),
+        with {:ok, entry, _pointer_only?} <- build_entry(:config, attrs),
              do: {:ok, %{declared | entries: Map.put(declared.entries, entry.id, entry)}}
       end,
       fn -> register_at_host(@default, :config, attrs) end
@@ -65,11 +73,22 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec register_at_host(table(), source(), register_attrs()) :: Publication.result()
   defp register_at_host(table, source, attrs) do
-    with {:ok, entry} <- build_entry(source, attrs) do
-      with_live_origin(table, source, handler_modules(entry), fn origin ->
-        Publication.publish(origin, :sidebar, [{entry.id, entry}])
-      end)
+    with {:ok, entry, pointer_only?} <- build_entry(source, attrs),
+         :ok <- validate_keyboard_declaration(entry, pointer_only?) do
+      with_live_origin(table, source, handler_modules(entry), &stage_registration(&1, entry))
     end
+  end
+
+  @spec stage_registration(Publication.origin(), entry()) :: Publication.result()
+  defp stage_registration(origin, entry) do
+    InvocationContext.stage_sidebar(
+      origin,
+      fn entries ->
+        with :ok <- Publication.check_sidebar_setup(origin, entry.id, entry),
+             do: {:ok, Map.put(entries, entry.id, entry)}
+      end,
+      fn -> Publication.publish(origin, :sidebar, [{entry.id, entry}]) end
+    )
   end
 
   @doc "Withdraws one owned sidebar."
@@ -88,7 +107,14 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec unregister_at_host(table(), source(), String.t()) :: Publication.result()
   defp unregister_at_host(table, source, id) do
-    with_live_origin(table, source, [], &Publication.remove(&1, :sidebar, id))
+    with_live_origin(table, source, [], fn origin ->
+      stage_owned_change(
+        origin,
+        id,
+        &{:ok, Map.delete(&1, id)},
+        fn -> Publication.remove(origin, :sidebar, id) end
+      )
+    end)
   end
 
   @doc "Withdraws all sidebars owned by the source."
@@ -97,7 +123,11 @@ defmodule MingaEditor.Extension.Sidebar do
   def unregister_source(source), do: unregister_source(@default, source)
 
   def unregister_source(table, source) do
-    with_live_origin(table, source, [], &Publication.remove_all(&1, :sidebar))
+    with_live_origin(table, source, [], fn origin ->
+      InvocationContext.stage_sidebar(origin, fn _ -> {:ok, %{}} end, fn ->
+        Publication.remove_all(origin, :sidebar)
+      end)
+    end)
   end
 
   @doc """
@@ -171,17 +201,37 @@ defmodule MingaEditor.Extension.Sidebar do
   def state(source, id), do: state(@default, source, id)
 
   def state(table, source, id) do
-    with {:ok, origin} <- origin(table, source),
-         %{origin: ^origin, value: entry} = slot <- Publication.sidebar(origin.host, id) do
-      {:ok,
-       %{
-         visible?: entry.visible?,
-         focused?: entry.visible? and focused?(slot),
-         badge_count: entry.badge_count
-       }}
-    else
-      _missing -> :error
+    case origin(table, source) do
+      {:ok, origin} -> owned_state(origin, id)
+      {:error, _reason} -> :error
     end
+  end
+
+  @spec owned_state(Publication.origin(), String.t()) :: {:ok, state_info()} | :error
+  defp owned_state(origin, id) do
+    case InvocationContext.sidebar_setup_entries(origin) do
+      {:ok, entries} ->
+        case Map.fetch(entries, id) do
+          {:ok, entry} -> sidebar_state(entry, false)
+          :error -> :error
+        end
+
+      :none ->
+        case Publication.sidebar(origin.host, id) do
+          %{origin: ^origin, value: entry} = slot -> sidebar_state(entry, focused?(slot))
+          _ -> :error
+        end
+    end
+  end
+
+  @spec sidebar_state(entry(), boolean()) :: {:ok, state_info()}
+  defp sidebar_state(entry, focused?) do
+    {:ok,
+     %{
+       visible?: entry.visible?,
+       focused?: entry.visible? and focused?,
+       badge_count: entry.badge_count
+     }}
   end
 
   @spec focused?(Publication.slot()) :: boolean()
@@ -208,7 +258,7 @@ defmodule MingaEditor.Extension.Sidebar do
       {:ok, host} ->
         InvocationContext.with_sidebar_selection(
           host,
-          state.extension_surfaces.sidebar_view.selected,
+          NativeFocus.selected_rail_key(state),
           fun
         )
 
@@ -336,6 +386,7 @@ defmodule MingaEditor.Extension.Sidebar do
 
       _other ->
         builtin = Enum.reduce(BuiltinSurfaces.all(state), nil, &prefer_active_sidebar/2)
+
         prefer_active_sidebar(state.extension_surfaces.sidebar_view.entry, builtin)
     end
   end
@@ -778,13 +829,8 @@ defmodule MingaEditor.Extension.Sidebar do
   defp change_entry(@default, :config, id, change) do
     stage_config(
       fn declared ->
-        with {:ok, entry} <- Map.fetch(declared.entries, id),
-             {:ok, changed} <- change.(entry) do
-          {:ok, %{declared | entries: Map.put(declared.entries, id, changed)}}
-        else
-          :error -> {:error, :not_found}
-          {:error, _reason} = error -> error
-        end
+        with {:ok, entries} <- change_draft_entry(declared.entries, id, change),
+             do: {:ok, %{declared | entries: entries}}
       end,
       fn -> change_at_host(@default, :config, id, change) end
     )
@@ -799,7 +845,42 @@ defmodule MingaEditor.Extension.Sidebar do
           (entry() -> {:ok, entry()} | {:error, term()})
         ) :: Publication.result()
   defp change_at_host(table, source, id, change) do
-    with_live_origin(table, source, [], &Publication.update(&1, :sidebar, id, change))
+    with_live_origin(table, source, [], fn origin ->
+      stage_owned_change(
+        origin,
+        id,
+        &change_draft_entry(&1, id, change),
+        fn -> Publication.update(origin, :sidebar, id, change) end
+      )
+    end)
+  end
+
+  @spec stage_owned_change(
+          Publication.origin(),
+          String.t(),
+          (map() -> {:ok, map()} | {:error, term()}),
+          (-> Publication.result())
+        ) :: Publication.result()
+  defp stage_owned_change(origin, id, change, publish) do
+    InvocationContext.stage_sidebar(
+      origin,
+      fn entries ->
+        with :ok <- Publication.check_sidebar_setup_owner(origin, id), do: change.(entries)
+      end,
+      publish
+    )
+  end
+
+  @spec change_draft_entry(map(), String.t(), (entry() -> {:ok, entry()} | {:error, term()})) ::
+          {:ok, map()} | {:error, term()}
+  defp change_draft_entry(entries, id, change) do
+    with {:ok, entry} <- Map.fetch(entries, id),
+         {:ok, changed} <- change.(entry) do
+      {:ok, Map.put(entries, id, changed)}
+    else
+      :error -> {:error, :not_found}
+      {:error, _reason} = error -> error
+    end
   end
 
   @spec with_live_origin(table(), source(), [module()], (Publication.origin() ->
@@ -882,7 +963,14 @@ defmodule MingaEditor.Extension.Sidebar do
       (is_nil(id) or (PublicationValidation.id?(id) and id != slot and id not in @reserved))
   end
 
-  @spec build_entry(source(), term()) :: {:ok, entry()} | {:error, term()}
+  @spec validate_keyboard_declaration(entry(), boolean()) :: :ok | {:error, String.t()}
+  defp validate_keyboard_declaration(%Entry{action_handler: nil}, _pointer_only?), do: :ok
+  defp validate_keyboard_declaration(%Entry{}, true), do: :ok
+
+  defp validate_keyboard_declaration(%Entry{source: source, id: id}, false),
+    do: InvocationContext.require_sidebar_shortcuts(source, id)
+
+  @spec build_entry(source(), term()) :: {:ok, entry(), boolean()} | {:error, term()}
   defp build_entry(source, attrs) do
     with {:ok, attrs} <- Snapshot.attributes(attrs, :sidebar),
          {:ok, id} <- required(attrs, :id, &PublicationValidation.id?/1),
@@ -899,6 +987,7 @@ defmodule MingaEditor.Extension.Sidebar do
              visible?: &is_boolean/1,
              focused?: &is_boolean/1,
              notify_on_close?: &is_boolean/1,
+             pointer_only?: &is_boolean/1,
              badge_count: &valid_count?/1,
              input_handler: &is_atom/1
            ),
@@ -914,18 +1003,20 @@ defmodule MingaEditor.Extension.Sidebar do
             :focus_request,
             :selection,
             :row_revision,
-            :snapshot
+            :snapshot,
+            :pointer_only?
           ])
         )
 
       entry = %{entry | semantic_kind: entry.semantic_kind || id, focused?: false}
       entry = entry |> Entry.publish_snapshot(snapshot) |> Entry.refresh_offer()
 
-      {:ok,
-       if(entry.visible? and Map.get(attrs, :focused?, false),
-         do: Entry.request_focus(entry, true),
-         else: entry
-       )}
+      entry =
+        if entry.visible? and Map.get(attrs, :focused?, false),
+          do: Entry.request_focus(entry, true),
+          else: entry
+
+      {:ok, entry, Map.get(attrs, :pointer_only?, false)}
     end
   end
 

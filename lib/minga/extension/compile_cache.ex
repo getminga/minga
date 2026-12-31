@@ -229,7 +229,8 @@ defmodule Minga.Extension.CompileCache do
     ArtifactAdmission.claim_inventory(source, inventory,
       server: admission,
       trusted_application: Keyword.get(opts, :trusted_application),
-      source_fingerprint: Keyword.fetch!(opts, :source_fingerprint)
+      source_fingerprint: Keyword.fetch!(opts, :source_fingerprint),
+      mix_sdk_requirement: Keyword.get(opts, :mix_sdk_requirement)
     )
   end
 

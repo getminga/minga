@@ -336,6 +336,49 @@ defmodule Minga.Extension.Git do
     end
   end
 
+  @type source_revision :: %{ref: String.t(), blobs: %{String.t() => String.t()}}
+
+  @doc "Pins the current managed checkout's source paths to one Git commit."
+  @spec source_revision(String.t()) :: {:ok, source_revision()} | {:error, term()}
+  def source_revision(dir) do
+    with {commit, 0} <- git(dir, ["rev-parse", "--verify", "HEAD^{commit}"]),
+         ref = String.trim(commit),
+         {tree, 0} <- git(dir, ["ls-tree", "-r", "-z", "--full-tree", ref, "--"]) do
+      blobs =
+        for record <- :binary.split(tree, <<0>>, [:global]),
+            [header, path] <- [:binary.split(record, <<9>>)],
+            [mode, "blob", oid] <- [String.split(header, " ")],
+            mode in ["100644", "100755"],
+            into: %{},
+            do: {path, oid}
+
+      {:ok, %{ref: ref, blobs: blobs}}
+    else
+      {output, _status} -> {:error, "could not pin extension Git source: #{String.trim(output)}"}
+    end
+  end
+
+  @doc "Verifies bytes read from disk against the pinned commit's regular-file blob."
+  @spec verify_source_blob(source_revision(), String.t(), binary() | nil) ::
+          :ok | {:error, term()}
+  def verify_source_blob(%{blobs: blobs, ref: ref}, path, contents) do
+    case {Map.get(blobs, path), contents} do
+      {nil, nil} ->
+        :ok
+
+      {oid, bytes} when is_binary(oid) and is_binary(bytes) ->
+        algorithm = if byte_size(oid) == 64, do: :sha256, else: :sha
+        hash = :crypto.hash(algorithm, ["blob ", Integer.to_string(byte_size(bytes)), 0, bytes])
+        if Base.encode16(hash, case: :lower) == oid, do: :ok, else: source_changed(ref, path)
+
+      _ ->
+        source_changed(ref, path)
+    end
+  end
+
+  @spec source_changed(String.t(), String.t()) :: {:error, term()}
+  defp source_changed(ref, path), do: {:error, {:extension_git_source_changed, ref, path}}
+
   @spec git(String.t(), [String.t()]) :: {String.t(), non_neg_integer()}
   defp git(dir, args) do
     System.cmd("git", args, cd: dir, stderr_to_stdout: true)

@@ -103,7 +103,7 @@ package final class CommandDispatcher {
     /// Called after each `commit_frame` command so recovery logic knows the
     /// BEAM is still responding to input (formerly `onBatchEnd`, renamed for the
     /// frame-transaction model in #2219 child D).
-    package var onFramePresented: (() -> Void)?
+    package var onFramePresented: ((UInt32) -> Void)?
 
     /// Called when the core rejects a frame for recovery and no keyframe is already awaited. The
     /// parameter is `last_good_frame_seq`, the core's committed frame_seq (0 for none). A test seam:
@@ -630,7 +630,7 @@ package final class CommandDispatcher {
             firstRender()
             guard deliveryEpoch == connection else { return }
         }
-        onFramePresented?()
+        onFramePresented?(inputSeq)
         guard deliveryEpoch == connection else { return }
         if publishesEditor { onFrameReady?() }
     }

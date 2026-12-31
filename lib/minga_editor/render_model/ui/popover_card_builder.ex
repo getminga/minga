@@ -534,13 +534,16 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   end
 
   @spec extension_panel_card(PanelOffers.card()) :: PopoverCard.t()
-  defp extension_panel_card(%{panel: panel, card_id: card_id, offer: offer, actions: actions}) do
+  defp extension_panel_card(
+         %{panel: panel, card_id: card_id, offer: offer, actions: actions} = card
+       ) do
     {extent_kind, extent_value} = panel_extent(panel.size)
 
     %PopoverCard{
       surface_id: :extension_panel,
       card_id: card_id,
       offer: offer,
+      focused?: Map.get(card, :focused?, false),
       placement: panel_placement(panel.position),
       size_hint: :medium,
       extent_kind: extent_kind,

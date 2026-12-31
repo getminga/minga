@@ -130,7 +130,7 @@ defmodule Minga.Mode.Normal do
   def handle_key(
         key,
         %ModeState{
-          describe_key: %DescribeKey{leader_node: node, root_trie: root_trie, keys: dk_keys}
+          describe_key: %DescribeKey{leader_node: node, keys: dk_keys} = describe
         } = state
       )
       when is_map(node) do
@@ -150,11 +150,7 @@ defmodule Minga.Mode.Normal do
         {:continue,
          %{
            state
-           | describe_key: %DescribeKey{
-               leader_node: sub_node,
-               root_trie: root_trie,
-               keys: keys_so_far
-             }
+           | describe_key: %{describe | leader_node: sub_node, keys: keys_so_far}
          }}
 
       :not_found ->
@@ -163,29 +159,28 @@ defmodule Minga.Mode.Normal do
     end
   end
 
-  def handle_key(key, %ModeState{describe_key: %DescribeKey{} = describe} = state) do
+  def handle_key(
+        key,
+        %ModeState{describe_key: %DescribeKey{scoped_trie: %Bindings.Node{} = trie} = describe} =
+          state
+      ) do
     formatted = Bindings.format_key(key)
 
-    case Bindings.lookup_sequence(state.mode_trie || @prefix_trie, [key]) do
-      {:prefix, node} ->
-        {:continue, %{state | describe_key: %{describe | leader_node: node, keys: [formatted]}}}
-
+    case Bindings.lookup_sequence(trie, [key]) do
       {:command, command, description} ->
         {:execute, {:describe_key_result, formatted, command, description},
          %{state | describe_key: nil, count: nil}}
 
-      :not_found ->
-        case Map.fetch(state.normal_bindings, key) do
-          {:ok, {command, description}} ->
-            {:execute, {:describe_key_result, formatted, command, description},
-             %{state | describe_key: nil, count: nil}}
+      {:prefix, node} ->
+        {:continue, %{state | describe_key: %{describe | leader_node: node, keys: [formatted]}}}
 
-          :error ->
-            {:execute, {:describe_key_not_found, formatted},
-             %{state | describe_key: nil, count: nil}}
-        end
+      :not_found ->
+        describe_mode_key(key, state, %{describe | scoped_trie: nil, scoped_context: nil})
     end
   end
+
+  def handle_key(key, %ModeState{describe_key: %DescribeKey{} = describe} = state),
+    do: describe_mode_key(key, state, describe)
 
   # ── Leader key handling ───────────────────────────────────────────────────
 
@@ -939,6 +934,31 @@ defmodule Minga.Mode.Normal do
   end
 
   # ── Private helpers ──────────────────────────────────────────────────────
+
+  @spec describe_mode_key(Mode.key(), ModeState.t(), DescribeKey.t()) :: Mode.result()
+  defp describe_mode_key(key, state, describe) do
+    formatted = Bindings.format_key(key)
+
+    case Bindings.lookup_sequence(state.mode_trie || @prefix_trie, [key]) do
+      {:prefix, node} ->
+        {:continue, %{state | describe_key: %{describe | leader_node: node, keys: [formatted]}}}
+
+      {:command, command, description} ->
+        {:execute, {:describe_key_result, formatted, command, description},
+         %{state | describe_key: nil, count: nil}}
+
+      :not_found ->
+        case Map.fetch(state.normal_bindings, key) do
+          {:ok, {command, description}} ->
+            {:execute, {:describe_key_result, formatted, command, description},
+             %{state | describe_key: nil, count: nil}}
+
+          :error ->
+            {:execute, {:describe_key_not_found, formatted},
+             %{state | describe_key: nil, count: nil}}
+        end
+    end
+  end
 
   @spec complete_replace(String.t(), ModeState.t()) :: Mode.result()
   defp complete_replace(char, state) do

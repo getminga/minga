@@ -630,10 +630,19 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   defp update_shell_state(%EditorState{} = state, transition) when is_function(transition, 1) do
     shell_state = state.shell_runtime |> MingaEditor.Shell.Runtime.state() |> transition.()
 
-    %{
+    updated = %{
       state
       | shell_runtime:
           MingaEditor.Shell.Runtime.install_traditional_state(state.shell_runtime, shell_state)
     }
+
+    if MingaEditor.FocusOwner.exclusive_modal(state) !=
+         MingaEditor.FocusOwner.exclusive_modal(updated) do
+      updated
+      |> MingaEditor.Extension.Sidebar.View.interrupt_focus()
+      |> MingaEditor.Extension.NativeFocus.interrupt()
+    else
+      updated
+    end
   end
 end

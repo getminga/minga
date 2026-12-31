@@ -101,6 +101,34 @@ pub fn route_panel_key_press(
     )
 }
 
+fn has_panel_chord_modifier(state: gdk::ModifierType) -> bool {
+    state.intersects(
+        gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK,
+    )
+}
+
+/// Navigation and Enter stay native even when the rail has a pending Space.
+pub fn panel_keeps_key(keyval: gdk::Key, state: gdk::ModifierType) -> bool {
+    !has_panel_chord_modifier(state)
+        && (matches!(
+            keyval,
+            gdk::Key::F6
+                | gdk::Key::Tab
+                | gdk::Key::ISO_Left_Tab
+                | gdk::Key::Up
+                | gdk::Key::Down
+                | gdk::Key::Left
+                | gdk::Key::Right
+                | gdk::Key::Home
+                | gdk::Key::End
+                | gdk::Key::Page_Up
+                | gdk::Key::Page_Down
+        ) || (matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
+            && !state.contains(gdk::ModifierType::SHIFT_MASK)))
+}
+
 /// Routes panel keys for the sidebar, edit timeline, extension panels and any extra focusable chat controls.
 pub fn route_panel_key_press_with_extras(
     [sidebar, edit_timeline, extension_panels]: [Option<&Panel>; 3],
@@ -117,12 +145,7 @@ pub fn route_panel_key_press_with_extras(
         return None;
     }
     let entry_focused = sidebar.is_some_and(Panel::text_entry_focused);
-    let has_non_shift_mod = state.intersects(
-        gdk::ModifierType::CONTROL_MASK
-            | gdk::ModifierType::ALT_MASK
-            | gdk::ModifierType::SUPER_MASK,
-    );
-    if has_non_shift_mod {
+    if has_panel_chord_modifier(state) {
         return if entry_focused {
             Some(glib::Propagation::Proceed)
         } else {
@@ -144,16 +167,27 @@ pub fn route_panel_key_press_with_extras(
         enum Stop<'a> {
             Editor,
             Panel(&'a Panel),
+            Card {
+                root: gtk::Widget,
+                control: gtk::Widget,
+            },
             Extra(&'a gtk::Widget),
         }
         let mut stops = vec![Stop::Editor];
-        for panel in [sidebar, edit_timeline, extension_panels]
-            .into_iter()
-            .flatten()
-        {
+        for panel in [sidebar, edit_timeline].into_iter().flatten() {
             if panel.has_focusable_control() {
                 stops.push(Stop::Panel(panel));
             }
+        }
+        if let Some(Panel {
+            inner: PanelInner::ExtensionCards(view),
+        }) = extension_panels
+        {
+            stops.extend(
+                view.focus_stops()
+                    .into_iter()
+                    .map(|(root, control)| Stop::Card { root, control }),
+            );
         }
         stops.extend(extra_controls.iter().filter(extra_ready).map(Stop::Extra));
         if stops.len() == 1 {
@@ -164,6 +198,7 @@ pub fn route_panel_key_press_with_extras(
             .position(|stop| match stop {
                 Stop::Editor => false,
                 Stop::Panel(panel) => panel.focus_inside(),
+                Stop::Card { root, .. } => widget_has_focus(root),
                 Stop::Extra(widget) => widget_has_focus(widget),
             })
             .unwrap_or(0);
@@ -182,6 +217,9 @@ pub fn route_panel_key_press_with_extras(
             Stop::Editor => restore_editor_focus(),
             Stop::Panel(panel) => {
                 let _ = panel.focus_first_control();
+            }
+            Stop::Card { control, .. } => {
+                control.grab_focus();
             }
             Stop::Extra(widget) => {
                 if !widget.grab_focus()
@@ -227,24 +265,17 @@ pub fn route_panel_key_press_with_extras(
     {
         return Some(glib::Propagation::Stop);
     }
-    let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
-    let is_nav = matches!(
-        keyval,
-        gdk::Key::Up
-            | gdk::Key::Down
-            | gdk::Key::Left
-            | gdk::Key::Right
-            | gdk::Key::Home
-            | gdk::Key::End
-            | gdk::Key::Page_Up
-            | gdk::Key::Page_Down
-    );
-    let is_activate = matches!(
-        keyval,
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space
-    ) && !state.contains(gdk::ModifierType::SHIFT_MASK);
-    if is_tab || is_nav || is_activate {
+    let native_space = keyval == gdk::Key::space
+        && !extension_focused
+        && !state.contains(gdk::ModifierType::SHIFT_MASK);
+    if panel_keeps_key(keyval, state) || native_space {
         return Some(glib::Propagation::Proceed);
+    }
+    if extension_focused
+        || (sidebar.is_some_and(Panel::extension_rail_has_native_focus)
+            && keyval.to_unicode().is_some_and(|ch| !ch.is_control()))
+    {
+        return None;
     }
     let is_text_or_edit = keyval.to_unicode().is_some()
         || matches!(
@@ -256,6 +287,25 @@ pub fn route_panel_key_press_with_extras(
     } else {
         None
     }
+}
+
+/// Sessions shares surface 7 but has a reserved, deterministic instance ID.
+pub(super) const SESSIONS_INSTANCE: u64 = 726_079_627_764_575_566;
+
+pub fn active_extension_rail(
+    chrome: &crate::shell::chrome::Chrome,
+) -> Option<&StructuredListChrome> {
+    let Some(super::LeadingSidebarSlot::ExtensionSidebar(id)) =
+        super::active_leading_sidebar(chrome)
+    else {
+        return None;
+    };
+    if id == SESSIONS_INSTANCE {
+        return None;
+    }
+    chrome
+        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+        .find(|list| list.visible() && list.drawer.instance_id == id && list.drawer.offer != 0)
 }
 
 struct SidebarStructuredListView {
@@ -1070,6 +1120,45 @@ impl Panel {
             PanelInner::ExtensionCards(view) => view.overlay_widgets().iter().any(widget_has_focus),
             PanelInner::Home(_) | PanelInner::Placeholder(_) => false,
         }
+    }
+
+    pub fn extension_card_keyboard_focus(&self) -> Option<(u64, gtk::Widget)> {
+        match &self.inner {
+            PanelInner::ExtensionCards(view) => view.keyboard_focus(),
+            _ => None,
+        }
+    }
+
+    fn extension_rail_has_native_focus(&self) -> bool {
+        let PanelInner::Sidebar(view) = &self.inner else {
+            return false;
+        };
+        view.root.is_visible()
+            && view.extensions.borrow().iter().any(|(&id, drawer)| {
+                let root = drawer.root_widget();
+                id != SESSIONS_INSTANCE
+                    && root.is_visible()
+                    && widget_has_focus(&root)
+                    && !drawer.query_entry_focused()
+            })
+    }
+
+    pub fn extension_rail_keyboard_focus(
+        &self,
+        chrome: &crate::shell::chrome::Chrome,
+    ) -> Option<(u64, gtk::Widget)> {
+        let PanelInner::Sidebar(view) = &self.inner else {
+            return None;
+        };
+        let list = active_extension_rail(chrome)?;
+        let drawers = view.extensions.borrow();
+        let drawer = drawers.get(&list.drawer.instance_id)?;
+        let root = drawer.root_widget();
+        (view.root.is_visible()
+            && root.is_visible()
+            && widget_has_focus(&root)
+            && !drawer.query_entry_focused())
+        .then_some((list.drawer.offer, root))
     }
 
     /// Mounts each panel overlay child separately so empty editor space remains click-through.

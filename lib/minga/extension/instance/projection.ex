@@ -1,6 +1,7 @@
 defmodule Minga.Extension.Instance.Projection do
   @moduledoc "The sole writer of extension lifecycle fields in `Extension.Registry`."
 
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.Instance.CleanupFailure
   alias Minga.Extension.Instance.PhaseFailure
   alias Minga.Extension.Instance.Runtime
@@ -11,7 +12,26 @@ defmodule Minga.Extension.Instance.Projection do
   @doc "Publishes the current tagged phase as the compatible registry view."
   @spec publish(State.t()) :: :ok | {:error, term()}
   def publish(%State{} = state) do
-    Registry.update(state.registry, state.name, fields(state))
+    Registry.update_current(state.registry, state.name, fields(state), fn entry ->
+      State.declaration_only(entry) == state.declaration
+    end)
+  catch
+    :exit, reason -> {:error, {:projection_unavailable, state.name, reason}}
+  end
+
+  @doc "Accepts the current startup and publishes its running projection in the same Registry turn."
+  @spec publish_started(State.t(), pid(), CodeLease.startup() | nil) :: :ok | {:error, term()}
+  def publish_started(%State{phase: {:running, %Runtime{pid: pid}}} = state, instance, startup) do
+    finalizer = self()
+
+    matches = fn entry ->
+      Process.alive?(instance) and Process.alive?(finalizer) and Process.alive?(pid) and
+        State.declaration_only(entry) == state.declaration and
+        entry.last_error == {:lifecycle_transition, :starting} and
+        CodeLease.accept_startup(startup)
+    end
+
+    Registry.update_current(state.registry, state.name, fields(state), matches, :infinity)
   catch
     :exit, reason -> {:error, {:projection_unavailable, state.name, reason}}
   end

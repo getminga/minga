@@ -39,8 +39,14 @@ defmodule Minga.Protocol.EventContractTest do
         advances::binary>>
 
     assert {:ok, {:gui_action, prompt}} = Protocol.decode_event(measured)
-    actions = for {_, {:gui_action, action}} <- events, do: shape(action)
-    assert MapSet.new([shape(prompt) | actions]) == variants(GUI, :gui_action)
+
+    # Focus observations reuse the surface_action opcode but decode to a separate event.
+    focus_payload = <<0x07, 0x89, 199, 123::64, 5, "enter", 0::64>>
+    assert {:ok, {:gui_action, focus}} = Protocol.decode_event(focus_payload)
+    assert focus == {:extension_focus, :card, :enter, 123}
+
+    actions = for {_, {:gui_action, action}} <- events, do: action
+    assert MapSet.new([prompt, focus | actions], &shape/1) == variants(GUI, :gui_action)
 
     expected = MapSet.union(shapes(events), variants(Parser, :shared_event))
     assert expected == variants(Protocol, :input_event)

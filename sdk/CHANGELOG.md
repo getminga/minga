@@ -6,12 +6,20 @@ All notable changes to `minga_sdk` are documented here. The SDK is versioned sep
 
 | minga_sdk | Minga |
 |-----------|-------|
+| 0.3.0 | First rolling Minga build with [focused extension shortcuts](https://github.com/getminga/minga/issues/6460) |
 | 0.2.2 | First rolling Minga build after [#6415](https://github.com/getminga/minga/pull/6415), which adds session-scoped access to installed Help for registered providers |
 | 0.2.1 | First rolling Minga build after [#5357](https://github.com/getminga/minga/pull/5357), which adds provider model lists and conversation forking |
 | 0.2.0 | First rolling Minga build after [#5353](https://github.com/getminga/minga/pull/5353), which adds extension agent providers |
 | 0.1.2 | First rolling Minga build after [#3819](https://github.com/getminga/minga/pull/3819), which adds the source-owned picker, prompt, and Git workflow APIs |
 | 0.1.1 | Minga builds with the extension notice API and optional extension support (#3764) |
 | 0.1.0 | `main` from getminga/minga#3756 (model routes with setup rows and plan usage) onward; the first rolling build after that merge and later |
+
+## 0.3.0
+
+- Declare a focused sidebar's Normal keys with `keybind {{:sidebar, id}, :normal}, key, command, description, sidebar_action: action`. The displayed action must be enabled. The same bindings appear in which-key and key help and respect user overrides.
+- Focused ordinary and semantic panels use `{:panel, id}` and `{:semantic_panel, id}` respectively, with `panel_action: action`. Each invokes only the enabled plain action on that panel's displayed offer.
+- The new host no longer forwards raw sidebar `"key"` actions. Migrate raw close and refresh handlers to scoped bindings before updating. Close is a host action; use `notify_on_close?: true` for cleanup after the sidebar hides.
+- An actionable sidebar from an extension with no SDK requirement or one that still accepts 0.2.2 needs a scoped binding for its own ID or `pointer_only?: true`. Minga reports both remedies if the extension fails to load.
 
 ## 0.2.2
 

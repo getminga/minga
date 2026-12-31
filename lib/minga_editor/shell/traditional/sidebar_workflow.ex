@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
 
   alias MingaEditor.Commands.{Agent, FileTree}
   alias MingaEditor.CompletionHandling
+  alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Layout
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
@@ -27,6 +28,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @doc "Selects one rail and aligns File Tree focus and the keymap scope."
   @spec select(state(), String.t() | nil) :: state()
   def select(state, id) do
+    state = if id, do: NativeFocus.select_legacy_rail(state), else: state
     state |> apply_selection(id) |> MingaEditor.Extension.Sidebar.View.capture()
   end
 

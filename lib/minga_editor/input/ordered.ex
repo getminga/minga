@@ -11,6 +11,8 @@ defmodule MingaEditor.Input.Ordered do
   import MingaEditor.Input.Interrupt, only: [is_interrupt_key: 2]
 
   alias MingaAgent.Credentials.Secret
+  alias MingaEditor.Extension.NativeFocus
+  alias MingaEditor.Input.ExtensionShortcuts
   alias MingaEditor.Input.Router
   alias MingaEditor.Input.Target
   alias MingaEditor.State
@@ -63,14 +65,58 @@ defmodule MingaEditor.Input.Ordered do
   @spec admit(State.t(), tuple(), dispatch()) :: State.t()
   def admit(state, event, dispatch) do
     event = seal_event(event)
+    admitted = capture_shortcut(state, event)
     state = state |> observe_focus() |> drain(dispatch)
     order = state.interaction.ordered_input
 
     case order.wait do
-      nil -> state |> run(&dispatch.(event, &1)) |> drain(dispatch)
-      _wait -> admit_behind_wait(state, event, order, dispatch)
+      nil -> state |> run(&dispatch.(admitted, &1)) |> drain(dispatch)
+      _wait -> admit_behind_wait(state, event, admitted, order, dispatch)
     end
   end
+
+  @spec capture_shortcut(State.t(), tuple()) :: tuple()
+  defp capture_shortcut(state, event)
+       when elem(event, 0) == :key_press and elem(event, 1) == 27 and elem(event, 2) == 0 do
+    case NativeFocus.capture_escape(state) do
+      nil -> event
+      focus -> {:admitted_extension_key, event, {:native_escape, focus}}
+    end
+  end
+
+  defp capture_shortcut(state, event) when elem(event, 0) == :key_press do
+    codepoint = elem(event, 1)
+    shortcut = ExtensionShortcuts.capture_key(state, {codepoint, elem(event, 2)})
+
+    cond do
+      codepoint == ?\s and NativeFocus.rail_reported?(state) ->
+        {:admitted_extension_key, event, {:reported_rail_space, shortcut}}
+
+      shortcut != nil ->
+        {:admitted_extension_key, event, shortcut}
+
+      true ->
+        event
+    end
+  end
+
+  defp capture_shortcut(state, {:gui_action, {:space_leader_gesture, :begin}}) do
+    owner = NativeFocus.space_owner(state)
+    suffix = if owner != :blocked, do: ExtensionShortcuts.admit_space(state)
+    {:gui_action, {:space_leader_gesture, {:begin, owner, suffix}}}
+  end
+
+  defp capture_shortcut(
+         state,
+         {:gui_action, {:space_leader_gesture, {:chord, codepoint, modifiers}}} = event
+       ) do
+    case ExtensionShortcuts.capture_key(state, {codepoint, modifiers}) do
+      nil -> event
+      shortcut -> {:gui_action, {:space_leader_gesture, {:chord, codepoint, modifiers, shortcut}}}
+    end
+  end
+
+  defp capture_shortcut(_state, event), do: event
 
   @doc "Returns true when the durable input queue contains a credential-bearing onboarding action."
   @spec contains_sensitive?(t()) :: boolean()
@@ -103,8 +149,8 @@ defmodule MingaEditor.Input.Ordered do
   defp sensitive_event?({:gui_action, {:drop_image_data, _, _, _}}), do: true
   defp sensitive_event?(_event), do: false
 
-  @spec admit_behind_wait(State.t(), tuple(), t(), dispatch()) :: State.t()
-  defp admit_behind_wait(state, event, order, dispatch) do
+  @spec admit_behind_wait(State.t(), tuple(), tuple(), t(), dispatch()) :: State.t()
+  defp admit_behind_wait(state, event, admitted, order, dispatch) do
     case event do
       key when elem(key, 0) == :key_press and is_interrupt_key(elem(key, 1), elem(key, 2)) ->
         state
@@ -114,7 +160,7 @@ defmodule MingaEditor.Input.Ordered do
         |> drain(dispatch)
 
       _event ->
-        {event, stamp} = Target.capture(state, event)
+        {event, stamp} = Target.capture(state, admitted)
         put(state, %{order | queue: :queue.in({event, stamp, order.epoch}, order.queue)})
     end
   end

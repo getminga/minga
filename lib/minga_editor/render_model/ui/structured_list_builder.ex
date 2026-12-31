@@ -1446,7 +1446,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       empty: empty,
       hints: [
         %Hint{
-          key: "q",
+          key: "",
           label: "close",
           action_id: "close",
           accessibility_label: "Close #{entry.display_name}"

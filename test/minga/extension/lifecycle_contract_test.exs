@@ -9,6 +9,7 @@ defmodule Minga.Extension.LifecycleContractTest do
   alias Minga.Extension.CodeLease
   alias Minga.Extension.DeferredBatchCompleteEvent
   alias Minga.Extension.Instance
+  alias Minga.Extension.Instance.Source
   alias Minga.Extension.Instance.Worker
   alias Minga.Extension.InstanceRegistry
   alias Minga.Extension.Lazy
@@ -23,6 +24,10 @@ defmodule Minga.Extension.LifecycleContractTest do
   alias Minga.Test.HandledObserver
   alias MingaEditor.Editing
   alias MingaEditor.Extension.PanelOffers
+  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.Sidebar.View, as: SidebarView
+  alias MingaEditor.Extension.SourceFinalizer
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderPipeline.TestHelpers
 
   defmodule Runtime do
@@ -661,7 +666,429 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert :ok = stop_extension(ctx, name, ctx.opts)
   end
 
-  test "Hex application declarations use the same Instance lifecycle", ctx do
+  test "an undeclared actionable path sidebar fails before a live runtime starts", ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+
+    {name, entry, _dir} =
+      path_sidebar_extension(ctx, shortcut: "different-sidebar", pause: :before_action)
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_setup_paused, worker, ^name}
+    assert Publication.sidebar_ids(host) == []
+    send(worker, :resume_setup)
+
+    assert {:error, message} = Task.await(task, wait_timeout())
+    assert message =~ "extension #{name} sidebar \"sdk-sidebar\""
+    assert message =~ "focused keybind"
+    assert message =~ "pointer_only?: true"
+    assert Publication.sidebar_ids(host) == []
+    assert :inactive = CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+    assert :error = CommandRegistry.lookup(ctx.commands, :sdk_sidebar_probe)
+    refute_received {:sdk_sidebar_child_started, ^name}
+  end
+
+  test "a broad SDK requirement cannot bypass editorless setup or be replaced on disk", ctx do
+    {name, entry, dir} = path_sidebar_extension(ctx, requirement: ">= 0.2.0")
+    opts = [publication_owner: :editorless]
+
+    assert {:error, message} = start_extension(ctx, name, entry, opts)
+    assert message =~ "pointer_only?: true"
+    refute_received {:sdk_sidebar_child_started, ^name}
+
+    write_sidebar_sdk_requirement(dir, "~> 0.3.0")
+
+    assert Source.pending_restart?(name, entry, ctx.opts)
+    assert {:error, ^message} = start_extension(ctx, name, entry, opts)
+    refute_received {:sdk_sidebar_child_started, ^name}
+  end
+
+  test "sidebar setup publishes none of its draft if another owner claims an ID", ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, pause: :after_action)
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_setup_paused, worker, ^name}
+    assert Publication.sidebar_ids(host) == []
+    assert :ok = Sidebar.register(host, :config, id: "sdk-sidebar", display_name: "Other owner")
+
+    send(worker, :resume_setup)
+    assert {:error, message} = Task.await(task, wait_timeout())
+    assert message =~ "duplicate_sidebar_id"
+    assert Publication.sidebar_ids(host) == ["sdk-sidebar"]
+    assert %{value: %{display_name: "Other owner"}} = Publication.sidebar(host, "sdk-sidebar")
+    assert_receive {:sdk_sidebar_child_started, ^name}
+  end
+
+  test "accepted sidebar setup remains invisible through a failed runtime child start", ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, fail_child?: true)
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_child_entered, child, ^name}
+    assert Publication.sidebar_ids(host) == []
+    send(child, :fail_child)
+
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    assert Publication.sidebar_ids(host) == []
+    refute_received {:sdk_sidebar_child_started, ^name}
+  end
+
+  test "current SDK sidebar setup stays private until startup is accepted", ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+
+    {name, entry, _dir} =
+      path_sidebar_extension(ctx, requirement: "~> 0.3.0", fail_child?: true)
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_child_entered, child, ^name}
+    assert Publication.sidebar_ids(host) == []
+    send(child, :fail_child)
+
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    assert Publication.sidebar_ids(host) == []
+  end
+
+  test "callbacks remain unavailable while accepted sidebar setup waits to publish", ctx do
+    owner = start_supervised!({Publication, name: nil})
+    {:ok, host} = Publication.host(owner)
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, pause: :after_action)
+    source = {:extension, name}
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_setup_paused, worker, ^name}
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+    assert 1 = :trace.process(trace, worker, true, [:send])
+    :ok = :sys.suspend(owner)
+
+    try do
+      send(worker, :resume_setup)
+
+      assert_receive {:trace, ^worker, :send,
+                      {:"$gen_call", _from, {:mutate, _origin, {:refresh_commands, _}, nil}},
+                      ^owner}
+
+      assert :preparing == CodeLease.source_status(source, server: ctx.code_lease)
+      assert {:ok, command} = CommandRegistry.lookup(ctx.commands, :sdk_sidebar_probe)
+
+      assert {:extension_callback, ^source, _module, :probe, {:error, _reason}} =
+               command.execute.(%{})
+
+      assert Publication.sidebar_ids(host) == []
+    after
+      :sys.resume(owner)
+      :trace.session_destroy(trace)
+    end
+
+    assert {:ok, _runtime} = Task.await(task, wait_timeout())
+    assert :active == CodeLease.source_status(source, server: ctx.code_lease)
+    assert %{value: %{id: "sdk-sidebar"}} = Publication.sidebar(host, "sdk-sidebar")
+    assert :ok = stop_extension(ctx, name, ctx.opts)
+  end
+
+  test "a rejected lease arm cannot project running or publish a staged sidebar", ctx do
+    owner = start_supervised!({Publication, name: nil})
+    {:ok, host} = Publication.host(owner)
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, pause: :after_action)
+    source = {:extension, name}
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_setup_paused, worker, ^name}
+    authority = instance_pid(ctx, name)
+
+    # Keep the Publication origin available while rejecting the captured activation at arming.
+    :sys.replace_state(ctx.code_lease, fn state ->
+      put_in(state.sources[source].activation, make_ref())
+    end)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+    assert 1 = :trace.process(trace, owner, true, [:send])
+    assert 1 = :trace.process(trace, authority, true, [:send])
+    :ok = :sys.suspend(ctx.registry)
+
+    try do
+      send(worker, :resume_setup)
+
+      # Only the Instance's rollback may write to Registry. Publication must never queue running.
+      assert_receive {:trace, ^authority, :send, {:"$gen_call", _from, {:get_and_update, _}},
+                      _target}
+
+      refute_received {:trace, ^owner, :send, {:"$gen_call", _, {:get_and_update, _}}, _}
+      assert Process.alive?(owner)
+      assert Publication.sidebar_ids(host) == []
+
+      assert {:ok, command} = CommandRegistry.lookup(ctx.commands, :sdk_sidebar_probe)
+      assert {:extension_callback, ^source, _, :probe, {:error, _}} = command.execute.(%{})
+    after
+      :sys.resume(ctx.registry)
+      :trace.session_destroy(trace)
+    end
+
+    assert {:error, {:source_not_preparing, ^source}} = Task.await(task, wait_timeout())
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert Publication.sidebar_ids(host) == []
+  end
+
+  test "a queued registry projection cannot activate after its Instance dies", ctx do
+    owner = start_supervised!({Publication, name: nil})
+    {:ok, host} = Publication.host(owner)
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, pause: :after_action)
+    source = {:extension, name}
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_setup_paused, worker, ^name}
+    authority = instance_pid(ctx, name)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+    assert 1 = :trace.process(trace, owner, true, [:send])
+    :ok = :sys.suspend(ctx.registry)
+
+    try do
+      send(worker, :resume_setup)
+      assert_receive {:trace, ^owner, :send, {:"$gen_call", _from, {:get_and_update, _}}, _target}
+      assert :preparing == CodeLease.source_status(source, server: ctx.code_lease)
+
+      ref = Process.monitor(authority)
+      Process.exit(authority, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^authority, :killed}
+    after
+      :sys.resume(ctx.registry)
+      :trace.session_destroy(trace)
+    end
+
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    _replacement = await_new_instance(ctx, name, authority)
+    assert_eventually_phase(ctx, name, :load_error)
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert :inactive == CodeLease.source_status(source, server: ctx.code_lease)
+    assert Process.alive?(owner)
+    assert Publication.sidebar_ids(host) == []
+  end
+
+  test "a queued registry projection cannot activate after publication owner death", ctx do
+    owner = start_supervised!({Publication, name: nil})
+    {:ok, host} = Publication.host(owner)
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, pause: :after_action)
+    source = {:extension, name}
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_setup_paused, worker, ^name}
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+    assert 1 = :trace.process(trace, owner, true, [:send])
+    :ok = :sys.suspend(ctx.registry)
+
+    try do
+      send(worker, :resume_setup)
+      assert_receive {:trace, ^owner, :send, {:"$gen_call", _from, {:get_and_update, _}}, _target}
+
+      ref = Process.monitor(owner)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^owner, :killed}
+    after
+      :sys.resume(ctx.registry)
+      :trace.session_destroy(trace)
+    end
+
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert :inactive == CodeLease.source_status(source, server: ctx.code_lease)
+  end
+
+  test "withdrawal after Registry acceptance suppresses the startup Editor wake", ctx do
+    %{task: task, host: host, name: name, authority: authority, editor: editor} =
+      pause_at_accepted_sidebar(ctx)
+
+    source = {:extension, name}
+    epoch = host.epoch
+
+    try do
+      try do
+        # Registry accepted, but Publication has been suspended before the sidebar insert.
+        assert :preparing == CodeLease.source_status(source, server: ctx.code_lease)
+        assert Publication.sidebar_ids(host) == []
+        assert {:ok, _token} = CodeLease.quiesce_source(source, server: ctx.code_lease)
+      after
+        :erlang.resume_process(host.owner)
+      end
+
+      # Ask Publication itself to send the observer a barrier after it handled startup.
+      # With the Instance still suspended, it cannot have requested the later withdrawal wake.
+      barrier = make_ref()
+
+      :sys.replace_state(host.owner, fn state ->
+        send(editor, {:startup_observer_barrier, barrier})
+        state
+      end)
+
+      assert_receive {:startup_observer_barrier, ^barrier}
+      refute_received {:extension_publication_changed, ^epoch}
+      assert %{value: %{id: "sdk-sidebar"}} = Publication.sidebar(host, "sdk-sidebar")
+    after
+      if Process.alive?(authority), do: :erlang.resume_process(authority)
+    end
+
+    assert {:error, :startup_withdrawn} = Task.await(task, wait_timeout())
+    assert_receive {:extension_publication_changed, ^epoch}
+    assert Publication.sidebar_ids(host) == []
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+  end
+
+  test "withdrawal after the real Editor wake fences the pending Instance success", ctx do
+    {task, host, name, _authority} =
+      interrupt_start_after_sidebar_wake(ctx, fn _host, name, _authority, _runtime ->
+        assert :active == CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+
+        assert {:ok, _token} =
+                 CodeLease.quiesce_source({:extension, name}, server: ctx.code_lease)
+      end)
+
+    assert {:error, :startup_withdrawn} = Task.await(task, wait_timeout())
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert Publication.sidebar_ids(host) == []
+  end
+
+  test "a child exit after the real Editor wake cannot produce startup success", ctx do
+    {task, host, name, _authority} =
+      interrupt_start_after_sidebar_wake(ctx, fn _host, _name, _authority, runtime ->
+        ref = Process.monitor(runtime)
+        Process.exit(runtime, :kill)
+        assert_receive {:DOWN, ^ref, :process, ^runtime, :killed}
+      end)
+
+    assert {:error, :runtime_exited_during_start} = Task.await(task, wait_timeout())
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert Publication.sidebar_ids(host) == []
+  end
+
+  test "Instance recovery settles an unclaimed start so later runtime replacement stays callable",
+       ctx do
+    {task, host, name, authority} =
+      interrupt_start_after_sidebar_wake(ctx, fn host, _name, authority, runtime ->
+        send(self(), {:woken_runtime, runtime})
+        assert Process.alive?(host.owner)
+        Process.exit(authority, :kill)
+      end)
+
+    assert_receive {:woken_runtime, runtime}
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    successor = await_new_instance(ctx, name, authority)
+
+    assert {:ok, ^runtime} = Instance.start(successor)
+    assert %{value: %{id: "sdk-sidebar"}} = Publication.sidebar(host, "sdk-sidebar")
+    assert :active == CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+
+    Process.exit(runtime, :kill)
+    replacement = await_runtime_replacement(ctx, name, runtime)
+    assert Process.alive?(replacement)
+    assert {:ok, command} = CommandRegistry.lookup(ctx.commands, :sdk_sidebar_probe)
+
+    assert {:extension_callback, {:extension, ^name}, _, :probe, {:ok, %{}}} =
+             command.execute.(%{})
+  end
+
+  test "Instance recovery cannot adopt a pending start whose Publication died after the wake",
+       ctx do
+    {task, host, name, authority} =
+      interrupt_start_after_sidebar_wake(ctx, fn host, name, authority, _runtime ->
+        ref = Process.monitor(host.owner)
+        Process.exit(host.owner, :kill)
+        assert_receive {:DOWN, ^ref, :process, _, :killed}
+
+        assert :preparing ==
+                 CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+
+        Process.exit(authority, :kill)
+      end)
+
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    _replacement = await_new_instance(ctx, name, authority)
+    assert_eventually_phase(ctx, name, :load_error)
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert :inactive == CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+    assert Publication.sidebar_ids(host) == []
+  end
+
+  test "a replaced declaration cannot publish the old runtime or sidebar draft", ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    {name, entry, dir} = path_sidebar_extension(ctx, pointer_only?: true, fail_child?: true)
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:sdk_sidebar_child_entered, child, ^name}
+
+    assert :ok = ExtRegistry.register(ctx.registry, name, dir, replacement: true)
+    send(child, :resume_child)
+
+    assert {:error, reason} = Task.await(task, wait_timeout())
+    assert inspect(reason) =~ "extension_declaration_changed"
+    assert Publication.sidebar_ids(host) == []
+
+    assert {:ok, %{status: :stopped, pid: nil, config: [replacement: true]}} =
+             ExtRegistry.get(ctx.registry, name)
+  end
+
+  test "a sidebar setup draft reports live ownership errors on updates and withdrawals", ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    assert :ok = Sidebar.register(host, :config, id: "owner-probe", display_name: "Other owner")
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, check_owner?: true)
+    opts = Keyword.put(ctx.opts, :publication_owner, host)
+
+    assert {:ok, _pid} = start_extension(ctx, name, entry, opts)
+
+    assert_receive {:sdk_sidebar_ownership, {:error, {:owned_by, :config}},
+                    {:error, {:owned_by, :config}}}
+
+    assert %{value: %{display_name: "Other owner"}} = Publication.sidebar(host, "owner-probe")
+    assert :ok = stop_extension(ctx, name, opts)
+  end
+
+  test "pointer-only path sidebars accept clicks and reject undeclared updates", ctx do
+    {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true)
+    opts = Keyword.put(ctx.opts, :publication_owner, host)
+
+    assert {:ok, _pid} = start_extension(ctx, name, entry, opts)
+    assert_receive {:sdk_sidebar_child_started, ^name}
+
+    state = host |> then(&TestHelpers.base_state(panel_publication: &1)) |> SidebarView.capture()
+    {%{offer: offer}, target} = SidebarView.frame(state)
+    state = PanelOffers.frame_applied(state, PanelOffers.frame_binding(state, target))
+
+    result = GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "refresh", 0})
+    assert Editing.active_register(result) == "p"
+    assert %{value: %{display_name: "SDK sidebar"}} = Publication.sidebar(host, "sdk-sidebar")
+    refute Map.has_key?(Publication.sidebar(host, "sdk-sidebar").value, :pointer_only?)
+
+    focused = Sidebar.pointer_focus(result, "sdk-sidebar")
+    assert %{focused?: true} = Sidebar.active_in_editor(focused)
+    assert {:passthrough, unchanged} = MingaEditor.Input.Sidebar.handle_key(focused, ?r, 0)
+    assert Editing.active_register(unchanged) == "p"
+    assert :ok = stop_extension(ctx, name, opts)
+  end
+
+  test "a broad requirement with the exact scoped shortcut can activate", ctx do
+    {name, entry, _dir} =
+      path_sidebar_extension(ctx,
+        requirement: ">= 0.2.0",
+        shortcut: "sdk-sidebar"
+      )
+
+    opts = Keyword.put(ctx.opts, :publication_owner, :editorless)
+
+    assert {:ok, _pid} = start_extension(ctx, name, entry, opts)
+    assert_receive {:sdk_sidebar_child_started, ^name}
+    assert :ok = stop_extension(ctx, name, opts)
+  end
+
+  test "a current-only SDK requirement can activate an actionable sidebar", ctx do
+    {name, entry, _dir} = path_sidebar_extension(ctx, requirement: "~> 0.3.0")
+    opts = Keyword.put(ctx.opts, :publication_owner, :editorless)
+
+    assert {:ok, _pid} = start_extension(ctx, name, entry, opts)
+    assert_receive {:sdk_sidebar_child_started, ^name}
+    assert :ok = stop_extension(ctx, name, opts)
+  end
+
+  test "a Hex declaration cannot start a resident app without an admitted build", ctx do
     name = unique_name(:hex_application_source)
 
     :ok =
@@ -670,21 +1097,10 @@ defmodule Minga.Extension.LifecycleContractTest do
       )
 
     {:ok, entry} = ExtRegistry.get(ctx.registry, name)
-    assert {:ok, pid} = start_extension(ctx, name, entry)
-    assert InstanceRegistry.whereis(instance_registry(ctx), :instance, name)
-    assert {:ok, projection} = ExtRegistry.get(ctx.registry, name)
-    assert projection.status == :running
-    assert projection.pid == pid
-    assert projection.module == Runtime
-    assert projection.manifest.source == :hex
-
-    assert {:ok, modules} =
-             ArtifactAdmission.source_modules({:extension, name}, server: ctx.admission)
-
-    assert modules == Enum.sort([Runtime, RuntimeTwo, RuntimeThree])
-
-    assert :ok = stop_extension(ctx, name, ctx.opts)
-    assert {:ok, %{status: :stopped, pid: nil}} = ExtRegistry.get(ctx.registry, name)
+    assert {:error, message} = start_extension(ctx, name, entry)
+    assert message =~ "no SDK metadata for the selected build"
+    refute List.keymember?(Application.started_applications(), ctx.runtime_application, 0)
+    assert :error = ArtifactAdmission.source_modules({:extension, name}, server: ctx.admission)
   end
 
   test "JSON and resolved Git declarations use the same Instance lifecycle", ctx do
@@ -723,6 +1139,14 @@ defmodule Minga.Extension.LifecycleContractTest do
     end
     """)
 
+    assert {_, 0} = System.cmd("git", ["init", "--quiet"], cd: git_dir)
+    assert {_, 0} = System.cmd("git", ["add", "--", "extension.ex"], cd: git_dir)
+
+    identity = ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false)
+
+    assert {_, 0} =
+             System.cmd("git", identity ++ ~w(commit -q --no-verify -m fixture), cd: git_dir)
+
     :ok = ExtRegistry.register_git(ctx.registry, git_name, "https://example.invalid/repo", [])
 
     :ok =
@@ -733,6 +1157,14 @@ defmodule Minga.Extension.LifecycleContractTest do
       )
 
     {:ok, git_entry} = ExtRegistry.get(ctx.registry, git_name)
+    git_file = Path.join(git_dir, "extension.ex")
+    committed = File.read!(git_file)
+    File.write!(git_file, committed <> "\n# Source-first checkout change\n")
+
+    assert {:error, message} = Source.prepare(git_name, git_entry, ctx.opts)
+    assert message =~ "extension_git_source_changed"
+
+    File.write!(git_file, committed)
     assert {:ok, git_pid} = start_extension(ctx, git_name, git_entry)
     assert InstanceRegistry.whereis(instance_registry(ctx), :instance, git_name)
     assert {:ok, git_projection} = ExtRegistry.get(ctx.registry, git_name)
@@ -1713,6 +2145,50 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert :ok = stop_extension(ctx, name, ctx.opts)
   end
 
+  test "a panel-only startup cannot succeed after losing its captured Publication owner", ctx do
+    name = unique_name(:panel_publication_owner_lost)
+    owner = start_supervised!({Publication, name: nil})
+    {:ok, host} = Publication.host(owner)
+    attempts = start_supervised!({Agent, fn -> 0 end})
+
+    entry =
+      register_module(
+        ctx,
+        name,
+        [attempts: attempts, runtime_test_pid: self(), panel_owner_name: name],
+        BlockedThenStarts
+      )
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:blocked_child_start_mfa, child_start}
+    assert [%{panel: %{title: "Starting"}}] = PanelOffers.cards(panel_state(ctx, host))
+    assert Publication.sidebar_ids(host) == []
+    authority = instance_pid(ctx, name)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+    assert 1 = :trace.process(trace, owner, true, [:send])
+    assert 1 = :trace.process(trace, authority, true, [:send])
+    :ok = :sys.suspend(ctx.registry)
+
+    try do
+      send(child_start, :release_first_child_start)
+
+      assert_receive {:trace, publisher, :send, {:"$gen_call", _from, {:get_and_update, _}}, _}
+                     when publisher in [owner, authority]
+
+      ref = Process.monitor(owner)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^owner, :killed}
+    after
+      :sys.resume(ctx.registry)
+      :trace.session_destroy(trace)
+    end
+
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert :inactive == CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+  end
+
   test "a real blocked child start turns its disabled panel command into a fresh offer", ctx do
     name = unique_name(:panel_command_startup)
 
@@ -2400,6 +2876,228 @@ defmodule Minga.Extension.LifecycleContractTest do
   defp restart_expected?(:permanent, _reason), do: true
   defp restart_expected?(:transient, :abnormal), do: true
   defp restart_expected?(_policy, _reason), do: false
+
+  @spec interrupt_start_after_sidebar_wake(map(), (Publication.t(), atom(), pid(), pid() ->
+                                                     term())) ::
+          {Task.t(), Publication.t(), atom(), pid()}
+  defp interrupt_start_after_sidebar_wake(ctx, interrupt) do
+    %{task: task, host: host, name: name, authority: authority, runtime: runtime} =
+      pause_at_accepted_sidebar(ctx)
+
+    try do
+      :erlang.resume_process(host.owner)
+      epoch = host.epoch
+      assert_receive {:extension_publication_changed, ^epoch}
+      assert %{value: %{id: "sdk-sidebar"}} = Publication.sidebar(host, "sdk-sidebar")
+      interrupt.(host, name, authority, runtime)
+    after
+      if Process.alive?(authority), do: :erlang.resume_process(authority)
+    end
+
+    {task, host, name, authority}
+  end
+
+  @spec pause_at_accepted_sidebar(map()) :: %{
+          task: Task.t(),
+          host: Publication.t(),
+          name: atom(),
+          authority: pid(),
+          runtime: pid(),
+          editor: pid()
+        }
+  defp pause_at_accepted_sidebar(ctx) do
+    owner = start_supervised!({Publication, name: nil})
+    {:ok, host} = Publication.host(owner)
+    test = self()
+    editor = start_supervised!({Task, fn -> observe_startup_editor(test) end})
+    assert :ok = Publication.attach(host, editor)
+
+    {name, entry, _dir} = path_sidebar_extension(ctx, pointer_only?: true, pause: :after_action)
+
+    callbacks = %{
+      editor_effects: &SourceFinalizer.unregister_source/2,
+      editor_extension_unload: &SourceFinalizer.unload_source/2
+    }
+
+    task =
+      Task.async(fn ->
+        start_extension(ctx, name, entry, publication_owner: host, callbacks: callbacks)
+      end)
+
+    assert_receive {:sdk_sidebar_setup_paused, worker, ^name}
+    authority = instance_pid(ctx, name)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+    assert 1 = :trace.process(trace, owner, true, [:send])
+    :ok = :sys.suspend(ctx.registry)
+
+    # Publication is blocked in its Registry call, and Instance is blocked in its Publication call.
+    try do
+      send(worker, :resume_setup)
+      assert_receive {:trace, ^owner, :send, {:"$gen_call", _from, {:get_and_update, _}}, _target}
+      assert :erlang.suspend_process(authority)
+      assert :erlang.suspend_process(owner)
+    after
+      :sys.resume(ctx.registry)
+      :trace.session_destroy(trace)
+    end
+
+    assert {:ok, %{pid: runtime, status: :running}} = ExtRegistry.get(ctx.registry, name)
+
+    %{
+      task: task,
+      host: host,
+      name: name,
+      authority: authority,
+      runtime: runtime,
+      editor: editor
+    }
+  end
+
+  @spec observe_startup_editor(pid()) :: no_return()
+  defp observe_startup_editor(test) do
+    receive do
+      {:extension_publication_changed, _epoch} = wake ->
+        send(test, wake)
+
+      {:startup_observer_barrier, _ref} = barrier ->
+        send(test, barrier)
+
+      {:"$gen_cast", {request, _source, _context, {sender, ref}}}
+      when request in [:finalize_extension_source_request, :unload_extension_source_request] ->
+        send(sender, {:extension_source_finalized, ref, :ok})
+    end
+
+    observe_startup_editor(test)
+  end
+
+  @spec path_sidebar_extension(map(), keyword()) :: {atom(), ExtRegistry.entry(), String.t()}
+  defp path_sidebar_extension(ctx, opts) do
+    name = unique_name(:sdk_sidebar_probe)
+    dir = Minga.Test.TempDir.create!()
+    module = Module.concat(Minga.TestExtensions, Macro.camelize(Atom.to_string(name)))
+    pointer_only? = Keyword.get(opts, :pointer_only?, false)
+    pause = opts |> Keyword.get(:pause) |> inspect()
+    fail_child? = Keyword.get(opts, :fail_child?, false)
+    check_owner? = Keyword.get(opts, :check_owner?, false)
+
+    shortcut =
+      if id = Keyword.get(opts, :shortcut) do
+        """
+        keybind {{:sidebar, #{inspect(id)}}, :normal}, "r", :sdk_sidebar_refresh, "Refresh",
+          sidebar_action: "refresh", default: true
+        """
+      end
+
+    if requirement = Keyword.get(opts, :requirement),
+      do: write_sidebar_sdk_requirement(dir, requirement)
+
+    File.mkdir!(Path.join(dir, "lib"))
+
+    File.write!(Path.join(dir, "lib/extension.ex"), """
+    defmodule #{inspect(module)} do
+      use Minga.Extension
+      alias MingaEditor.Extension.Sidebar
+
+      #{shortcut}
+      command :sdk_sidebar_probe, "Sidebar probe", execute: {__MODULE__, :probe}
+
+      @impl true
+      def name, do: #{inspect(name)}
+      @impl true
+      def description, do: "SDK sidebar probe"
+      @impl true
+      def version, do: "1.0.0"
+
+      @impl true
+      def init(config) do
+        source = {:extension, name()}
+        :ok = Sidebar.register(source, id: "passive", display_name: "Passive")
+        pause_setup(#{pause}, :before_action, config)
+
+        if :ok == Sidebar.register(source, attrs(#{pointer_only?})) do
+          :ok = Sidebar.publish_snapshot(source, "sdk-sidebar", %{
+            controls: [%{action_id: "refresh", label: "Refresh"}]
+          })
+
+          if #{pause} == :after_action do
+            {:ok, %{visible?: true}} = Sidebar.state(source, "sdk-sidebar")
+          end
+        end
+
+        if #{check_owner?} do
+          update = Sidebar.set_visible(source, "owner-probe", false)
+          withdraw = Sidebar.unregister(source, "owner-probe")
+          send(Keyword.fetch!(config, :test_pid), {:sdk_sidebar_ownership, update, withdraw})
+        end
+
+        pause_setup(#{pause}, :after_action, config)
+        {:ok, %{}}
+      end
+
+      defp pause_setup(phase, phase, config) do
+        send(Keyword.fetch!(config, :test_pid), {:sdk_sidebar_setup_paused, self(), name()})
+        receive do: (:resume_setup -> :ok)
+      end
+
+      defp pause_setup(_pause, _phase, _config), do: :ok
+
+      @impl true
+      def child_spec(config) do
+        %{id: __MODULE__, start: {__MODULE__, :start_runtime, [Keyword.fetch!(config, :test_pid), #{fail_child?}]}}
+      end
+
+      def start_runtime(test_pid, true) do
+        send(test_pid, {:sdk_sidebar_child_entered, self(), name()})
+        receive do
+          :fail_child -> {:error, :sdk_probe_failed}
+          :resume_child -> start_runtime(test_pid, false)
+        end
+      end
+
+      def start_runtime(test_pid, false) do
+        send(test_pid, {:sdk_sidebar_child_started, name()})
+        Agent.start_link(fn -> nil end)
+      end
+
+      def probe(state), do: state
+
+      def act(state, "refresh", _context) do
+        result = Sidebar.register({:extension, name()}, %{attrs(false) | display_name: "Updated"})
+        register = if match?({:error, _}, result), do: "p", else: "n"
+        MingaEditor.Editing.set_active_register(state, register)
+      end
+
+      def act(state, "key", _context), do: MingaEditor.Editing.set_active_register(state, "k")
+      def act(state, _action, _context), do: state
+
+      defp attrs(pointer_only?) do
+        %{
+          id: "sdk-sidebar",
+          display_name: "SDK sidebar",
+          visible?: true,
+          focused?: true,
+          pointer_only?: pointer_only?,
+          action_handler: {__MODULE__, :act}
+        }
+      end
+    end
+    """)
+
+    :ok = ExtRegistry.register(ctx.registry, name, dir, test_pid: self())
+    {:ok, entry} = ExtRegistry.get(ctx.registry, name)
+    {name, entry, dir}
+  end
+
+  @spec write_sidebar_sdk_requirement(String.t(), String.t()) :: :ok
+  defp write_sidebar_sdk_requirement(dir, requirement) do
+    File.write!(Path.join(dir, "mix.exs"), """
+    defmodule SidebarSdkProbe.MixProject do
+      use Mix.Project
+      def project, do: [app: :sidebar_sdk_probe, version: "1.0.0", deps: [{:minga_sdk, #{inspect(requirement)}}]]
+    end
+    """)
+  end
 
   @spec register_module(map(), atom(), keyword(), module()) :: ExtRegistry.entry()
   defp register_module(ctx, name, config, module \\ Runtime) do

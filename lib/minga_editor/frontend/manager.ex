@@ -38,6 +38,7 @@ defmodule MingaEditor.Frontend.Manager do
   alias Minga.Telemetry
   alias Minga.Protocol.Opcodes
   alias Minga.Telemetry.StartupTimer
+  alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Frontend.Manager.OutputHandler
   alias MingaEditor.Frontend.Manager.OutputPressure
   alias MingaEditor.Frontend.Protocol
@@ -1073,6 +1074,22 @@ defmodule MingaEditor.Frontend.Manager do
        )
        when displayed != :legacy do
     broadcast(state.subscribers, {:minga_input, {:key_press, cp, mods, seq, offer, displayed}})
+    {:noreply, state}
+  end
+
+  defp handle_decoded_event(
+         {:gui_action, {:extension_focus, surface, :enter, offer}},
+         %{output_pressure: %{in_flight: in_flight}} = state
+       )
+       when in_flight != nil do
+    %{generation: generation, frame_seq: seq, panel_binding: binding} = in_flight
+    pending = NativeFocus.in_flight(binding, {generation, seq}, surface, offer)
+
+    broadcast(
+      state.subscribers,
+      {:minga_input, {:extension_focus_enter, surface, offer, pending}}
+    )
+
     {:noreply, state}
   end
 

@@ -39,6 +39,7 @@ defmodule Minga.Keymap.Active do
 
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
+  alias Minga.Keymap.ExtensionShortcuts
   alias Minga.Keymap.KeyParser
   alias Minga.Keymap.NativeLeaderGroup
   alias Minga.Keymap.NormalPrefixes
@@ -49,7 +50,11 @@ defmodule Minga.Keymap.Active do
 
   Outer key is the scope name, inner key is the vim state.
   """
-  @type scope_overrides :: %{Scope.scope_name() => %{Scope.vim_state() => Bindings.node_t()}}
+  @type scope_overrides :: %{
+          (Scope.scope_name() | ExtensionShortcuts.scope()) => %{
+            Scope.vim_state() => Bindings.node_t()
+          }
+        }
 
   @typedoc "Per-filetype binding tries for SPC m."
   @type filetype_tries :: %{atom() => Bindings.node_t()}
@@ -67,12 +72,21 @@ defmodule Minga.Keymap.Active do
   @normal_overrides_key :normal_overrides
   @routing_revision_key :routing_revision
   @scope_overrides_key :scope_overrides
+  @focused_shortcuts_key :focused_shortcuts
   @normal_prefix_trie_key :normal_prefix_trie
   @filetype_tries_key :filetype_tries
   @filetype_mode_tries_key :filetype_mode_tries
   @mode_tries_key :mode_tries
   @source_bindings_key :source_bindings
   @scope_modules_key :scope_modules
+
+  @typedoc "An explicit scope or a Vim binding mode."
+  @type binding_mode :: atom() | {Scope.scope_name() | ExtensionShortcuts.scope(), atom()}
+
+  require ExtensionShortcuts
+
+  defguardp bindable_scope(scope)
+            when is_atom(scope) or ExtensionShortcuts.focused_scope?(scope)
 
   @typedoc "Source that contributed registry entries."
   @type contribution_source :: :builtin | :config | {:extension, atom()}
@@ -84,7 +98,7 @@ defmodule Minga.Keymap.Active do
           | {:filetype_normal, atom(), [Bindings.key()]}
           | {:filetype_mode, atom(), atom(), [Bindings.key()]}
           | {:mode, atom(), [Bindings.key()]}
-          | {:scope, atom(), atom(), [Bindings.key()]}
+          | {:scope, Scope.scope_name() | ExtensionShortcuts.scope(), atom(), [Bindings.key()]}
 
   @type source_binding :: {contribution_source(), binding_identity()}
 
@@ -227,6 +241,20 @@ defmodule Minga.Keymap.Active do
     :exit, _ -> :unavailable
   end
 
+  @doc "Reads routing data only if the same settled revision brackets the entire read."
+  @spec read_routing(GenServer.server(), (-> result)) ::
+          {:ok, routing_revision(), result} | :unavailable
+        when result: term()
+  def read_routing(server, read) do
+    with {:ok, revision} = observed <- routing_revision(server),
+         data = read.(),
+         ^observed <- routing_revision(server) do
+      {:ok, revision, data}
+    else
+      _changed -> :unavailable
+    end
+  end
+
   @doc "Returns this owner's named scope declarations from its required source selector."
   @spec scope_declarations(GenServer.server()) :: %{Scope.scope_name() => module()}
   def scope_declarations(server) do
@@ -360,8 +388,13 @@ defmodule Minga.Keymap.Active do
 
   Returns an empty trie if no user overrides exist for that combination.
   """
-  @spec scope_trie(Scope.scope_name(), Scope.vim_state()) :: Bindings.node_t()
-  @spec scope_trie(GenServer.server(), Scope.scope_name(), Scope.vim_state()) ::
+  @spec scope_trie(Scope.scope_name() | ExtensionShortcuts.scope(), Scope.vim_state()) ::
+          Bindings.node_t()
+  @spec scope_trie(
+          GenServer.server(),
+          Scope.scope_name() | ExtensionShortcuts.scope(),
+          Scope.vim_state()
+        ) ::
           Bindings.node_t()
   def scope_trie(scope, vim_state), do: scope_trie(__MODULE__, scope, vim_state)
 
@@ -371,6 +404,16 @@ defmodule Minga.Keymap.Active do
     |> Map.get(scope, %{})
     |> Map.get(vim_state, Bindings.new())
   end
+
+  @doc "Returns the defaults and command identities for this exact source and focused scope."
+  @spec focused_shortcuts(
+          GenServer.server(),
+          contribution_source(),
+          ExtensionShortcuts.scope()
+        ) ::
+          ExtensionShortcuts.defaults() | nil
+  def focused_shortcuts(server, source, scope),
+    do: ets_get(server, {@focused_shortcuts_key, {source, scope}}, nil)
 
   @doc "Returns the compiled editor-scope Normal prefix trie, including configured bindings."
   @spec normal_prefix_trie(GenServer.server()) :: Bindings.node_t()
@@ -396,9 +439,9 @@ defmodule Minga.Keymap.Active do
       bind(:insert, "C-j", :next_line, "Next line")
       bind(:visual, "SPC x", :custom_delete, "Custom delete")
   """
-  @spec bind(atom() | {atom(), atom()}, String.t(), atom(), String.t()) ::
+  @spec bind(binding_mode(), String.t(), atom(), String.t()) ::
           :ok | {:error, String.t()}
-  @spec bind(GenServer.server(), atom() | {atom(), atom()}, String.t(), atom(), String.t()) ::
+  @spec bind(GenServer.server(), binding_mode(), String.t(), atom(), String.t()) ::
           :ok | {:error, String.t()}
   def bind(mode, key_str, command, description),
     do: bind(__MODULE__, mode, key_str, command, description)
@@ -418,11 +461,11 @@ defmodule Minga.Keymap.Active do
       bind(:normal, "SPC m t", :mix_test, "Run tests", filetype: :elixir)
       bind(:normal, "SPC m p", :markdown_preview, "Preview", filetype: :markdown)
   """
-  @spec bind(atom() | {atom(), atom()}, String.t(), atom(), String.t(), keyword()) ::
+  @spec bind(binding_mode(), String.t(), atom(), String.t(), keyword()) ::
           :ok | {:error, String.t()}
   @spec bind(
           GenServer.server(),
-          atom() | {atom(), atom()},
+          binding_mode(),
           String.t(),
           atom(),
           String.t(),
@@ -454,8 +497,8 @@ defmodule Minga.Keymap.Active do
       unbind(:normal, "SPC g s")
       unbind(:insert, "C-j")
   """
-  @spec unbind(atom() | {atom(), atom()}, String.t()) :: :ok | {:error, String.t()}
-  @spec unbind(GenServer.server(), atom() | {atom(), atom()}, String.t()) ::
+  @spec unbind(binding_mode(), String.t()) :: :ok | {:error, String.t()}
+  @spec unbind(GenServer.server(), binding_mode(), String.t()) ::
           :ok | {:error, String.t()}
   def unbind(mode, key_str), do: unbind_binding(__MODULE__, mode, key_str, [])
 
@@ -471,8 +514,8 @@ defmodule Minga.Keymap.Active do
 
       unbind(:normal, "SPC m t", filetype: :org)
   """
-  @spec unbind(atom() | {atom(), atom()}, String.t(), keyword()) :: :ok | {:error, String.t()}
-  @spec unbind(GenServer.server(), atom() | {atom(), atom()}, String.t(), keyword()) ::
+  @spec unbind(binding_mode(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  @spec unbind(GenServer.server(), binding_mode(), String.t(), keyword()) ::
           :ok | {:error, String.t()}
   def unbind(mode, key_str, opts), do: unbind(__MODULE__, mode, key_str, opts)
 
@@ -480,6 +523,72 @@ defmodule Minga.Keymap.Active do
       when (is_atom(mode) or is_tuple(mode)) and is_binary(key_str) and is_list(opts) do
     clean_opts = Keyword.delete(opts, :source)
     unbind_binding(server, mode, key_str, clean_opts)
+  end
+
+  @doc "Registers an admitted extension's complete binding set; a rejected declaration writes nothing."
+  @spec register_extension_bindings(
+          GenServer.server(),
+          contribution_source(),
+          [Minga.Extension.keybind_spec()],
+          ExtensionShortcuts.scopes()
+        ) :: :ok | {:error, ExtensionShortcuts.error()}
+  def register_extension_bindings(server, source, regular, focused) do
+    with {:ok, prepared} <- prepare_extension_bindings(server, source, regular) do
+      routing_mutation(server, fn ->
+        install_extension_bindings(server, source, prepared, focused)
+      end)
+    end
+  end
+
+  @typep prepared_binding ::
+           {binding_mode(), [Bindings.key()], atom(), String.t(), keyword(), binding_identity(),
+            NativeLeaderGroup.t() | nil}
+
+  @spec install_extension_bindings(
+          GenServer.server(),
+          contribution_source(),
+          [prepared_binding()],
+          ExtensionShortcuts.scopes()
+        ) :: :ok
+  defp install_extension_bindings(server, source, prepared, focused) do
+    Enum.each(prepared, fn {mode, keys, command, description, opts, identity, group} ->
+      put_native_leader_group(server, identity, group)
+
+      :ok =
+        do_bind_with_opts(server, mode, keys, command, description, opts)
+        |> track_mutation(server, {:bind, source, identity})
+    end)
+
+    rows =
+      for {scope, shortcuts} <- focused,
+          do: {{@focused_shortcuts_key, {source, scope}}, shortcuts}
+
+    :ets.insert(table_name(server), rows)
+
+    :ok
+  end
+
+  @spec prepare_extension_bindings(GenServer.server(), contribution_source(), [
+          Minga.Extension.keybind_spec()
+        ]) ::
+          {:ok, [prepared_binding()]} | {:error, ExtensionShortcuts.error()}
+  defp prepare_extension_bindings(server, source, regular) do
+    Enum.reduce_while(regular, {:ok, []}, fn {mode, key, command, description, opts},
+                                             {:ok, acc} ->
+      with {:ok, keys} <- KeyParser.parse(key),
+           {:ok, identity} <- binding_identity_from_keys(mode, keys, opts),
+           {:ok, group} <- parse_native_leader_group(identity, opts),
+           :ok <- validate_binding_source(server, source, identity, mode, key, keys, opts) do
+        {:cont, {:ok, [{mode, keys, command, description, opts, identity, group} | acc]}}
+      else
+        :keep_config -> {:cont, {:ok, acc}}
+        {:error, reason} -> {:halt, {:error, {:keybind_registration_failed, key, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, prepared} -> {:ok, Enum.reverse(prepared)}
+      error -> error
+    end
   end
 
   @doc "Removes every keybinding contributed by a source."
@@ -493,6 +602,7 @@ defmodule Minga.Keymap.Active do
 
   @spec remove_source_bindings(GenServer.server(), contribution_source()) :: :ok
   defp remove_source_bindings(server, source) do
+    :ets.match_delete(table_name(server), {{@focused_shortcuts_key, {source, :_}}, :_})
     bindings = ets_get(server, @source_bindings_key, [])
 
     Enum.each(bindings, fn
@@ -628,6 +738,7 @@ defmodule Minga.Keymap.Active do
   defp seed_defaults(table) do
     put_leader_trie(table, Defaults.leader_trie())
     :ets.delete(table, @native_gui_leader_trie_key)
+    :ets.match_delete(table, {{@focused_shortcuts_key, :_}, :_})
 
     :ets.insert(table, [
       {@native_gui_leader_groups_key, %{}},
@@ -665,7 +776,7 @@ defmodule Minga.Keymap.Active do
 
   @spec bind_and_track(
           GenServer.server(),
-          atom() | {atom(), atom()},
+          binding_mode(),
           String.t(),
           atom(),
           String.t(),
@@ -739,7 +850,7 @@ defmodule Minga.Keymap.Active do
           GenServer.server(),
           contribution_source(),
           binding_identity(),
-          atom() | {atom(), atom()},
+          binding_mode(),
           String.t(),
           [Bindings.key()],
           keyword()
@@ -766,7 +877,7 @@ defmodule Minga.Keymap.Active do
   @spec validate_untracked_binding_source(
           GenServer.server(),
           contribution_source(),
-          atom() | {atom(), atom()},
+          binding_mode(),
           String.t(),
           [Bindings.key()],
           keyword()
@@ -784,7 +895,7 @@ defmodule Minga.Keymap.Active do
 
   @spec do_bind_with_opts(
           GenServer.server(),
-          atom() | {atom(), atom()},
+          binding_mode(),
           [Bindings.key()],
           atom(),
           String.t(),
@@ -830,7 +941,7 @@ defmodule Minga.Keymap.Active do
     end)
   end
 
-  @spec binding_identity_from_keys(atom() | {atom(), atom()}, [Bindings.key()], keyword()) ::
+  @spec binding_identity_from_keys(binding_mode(), [Bindings.key()], keyword()) ::
           {:ok, binding_identity()} | {:error, String.t()}
   defp binding_identity_from_keys(:normal, [{32, 0} | rest] = keys, opts) when rest != [] do
     case Keyword.get(opts, :filetype) do
@@ -873,8 +984,18 @@ defmodule Minga.Keymap.Active do
     end
   end
 
+  defp binding_identity_from_keys({scope, vim_state}, _keys, _opts)
+       when ExtensionShortcuts.focused_scope?(scope) and vim_state != :normal,
+       do: {:error, "focused extension bindings require Normal mode"}
+
+  defp binding_identity_from_keys({scope, :normal}, keys, _opts)
+       when ExtensionShortcuts.focused_scope?(scope) do
+    with :ok <- ExtensionShortcuts.validate_sequence(keys),
+         do: {:ok, {:scope, scope, :normal, keys}}
+  end
+
   defp binding_identity_from_keys({scope, vim_state}, keys, _opts)
-       when is_atom(scope) and is_atom(vim_state) do
+       when bindable_scope(scope) and is_atom(vim_state) do
     {:ok, {:scope, scope, vim_state, keys}}
   end
 
@@ -882,16 +1003,29 @@ defmodule Minga.Keymap.Active do
     {:error, "keybinding for mode #{inspect(mode)} not yet supported"}
   end
 
-  @spec unbind_binding(GenServer.server(), atom() | {atom(), atom()}, String.t(), keyword()) ::
+  @spec unbind_binding(GenServer.server(), binding_mode(), String.t(), keyword()) ::
           :ok | {:error, String.t()}
   defp unbind_binding(server, mode, key_str, opts) do
     with {:ok, keys} <- KeyParser.parse(key_str),
          {:ok, identity} <- binding_identity_from_keys(mode, keys, opts) do
-      routing_mutation(server, fn ->
-        unbind_native_leader_child(server, identity)
-        do_unbind_identity(server, identity) |> track_mutation(server, {:unbind, identity})
-      end)
+      routing_mutation(server, fn -> unbind_prepared_binding(server, identity) end)
     end
+  end
+
+  @spec unbind_prepared_binding(GenServer.server(), binding_identity()) ::
+          :ok | {:error, String.t()}
+  defp unbind_prepared_binding(server, {:scope, scope, vim_state, keys} = identity)
+       when ExtensionShortcuts.focused_scope?(scope) do
+    update_scope_trie(server, scope, vim_state, fn trie ->
+      Bindings.bind(Bindings.unbind(trie, keys), keys, {:focused_unbound}, "")
+    end)
+
+    remember_source_binding(server, :config, identity)
+  end
+
+  defp unbind_prepared_binding(server, identity) do
+    unbind_native_leader_child(server, identity)
+    do_unbind_identity(server, identity) |> track_mutation(server, {:unbind, identity})
   end
 
   @spec track_mutation(
@@ -948,7 +1082,7 @@ defmodule Minga.Keymap.Active do
 
   @spec binding_resolves_keys?(
           GenServer.server(),
-          atom() | {atom(), atom()},
+          binding_mode(),
           [Bindings.key()],
           keyword()
         ) ::
@@ -998,7 +1132,7 @@ defmodule Minga.Keymap.Active do
   end
 
   defp binding_resolves_keys?(server, {scope, vim_state}, keys, _opts)
-       when is_atom(scope) and is_atom(vim_state) do
+       when bindable_scope(scope) and is_atom(vim_state) do
     sequence_bound?(scope_trie(server, scope, vim_state), keys)
   end
 
@@ -1024,7 +1158,7 @@ defmodule Minga.Keymap.Active do
 
   @spec do_bind(
           GenServer.server(),
-          atom() | {atom(), atom()},
+          binding_mode(),
           [Bindings.key()],
           atom(),
           String.t()
@@ -1061,7 +1195,7 @@ defmodule Minga.Keymap.Active do
 
   # Scope-specific bindings: {scope, vim_state} tuple
   defp do_bind(server, {scope, vim_state}, keys, command, description)
-       when is_atom(scope) and is_atom(vim_state) do
+       when bindable_scope(scope) and is_atom(vim_state) do
     update_scope_trie(server, scope, vim_state, &bind_configured(&1, keys, command, description))
   end
 
@@ -1072,7 +1206,7 @@ defmodule Minga.Keymap.Active do
 
   @spec update_scope_trie(
           GenServer.server(),
-          atom(),
+          Scope.scope_name() | ExtensionShortcuts.scope(),
           atom(),
           (Bindings.node_t() -> Bindings.node_t())
         ) :: :ok
@@ -1186,7 +1320,8 @@ defmodule Minga.Keymap.Active do
     end)
   end
 
-  defp do_unbind(server, {scope, vim_state}, keys) when is_atom(scope) and is_atom(vim_state) do
+  defp do_unbind(server, {scope, vim_state}, keys)
+       when bindable_scope(scope) and is_atom(vim_state) do
     update_scope_trie(server, scope, vim_state, &Bindings.unbind(&1, keys))
   end
 

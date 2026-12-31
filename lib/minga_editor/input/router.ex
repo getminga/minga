@@ -18,10 +18,15 @@ defmodule MingaEditor.Input.Router do
   alias Minga.Editing
   alias Minga.Extension.{CallbackInvoker, InvocationContext, Publication}
   alias MingaEditor
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{NativeFocus, Sidebar}
   alias MingaEditor.FocusOwner
   alias MingaEditor.FocusTree
   alias MingaEditor.FocusTree.Node, as: FocusNode
+  alias MingaEditor.Input.CUA.Dispatch, as: CUADispatch
+  alias MingaEditor.Input.ExtensionShortcuts
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.SessionsSidebar, as: SessionsSidebarInput
+  alias MingaEditor.Input.Sidebar, as: SidebarInput
   alias MingaEditor.Input.Target
   alias MingaEditor.KeystrokeHistory
   alias MingaEditor.LspActions
@@ -36,8 +41,15 @@ defmodule MingaEditor.Input.Router do
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Frontend
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.Mouse, as: MouseState
+
+  @type key_capture ::
+          ExtensionShortcuts.captured()
+          | {:native_escape, NativeFocus.occurrence()}
+          | {:reported_rail_space, ExtensionShortcuts.captured() | nil}
+          | nil
 
   @typedoc "Pre-action snapshot for housekeeping comparisons."
   @type snapshot :: %{
@@ -77,13 +89,60 @@ defmodule MingaEditor.Input.Router do
           non_neg_integer(),
           MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
         ) :: EditorState.t()
-  def dispatch(state, codepoint, modifiers, drawer_binding \\ :legacy) do
+  def dispatch(state, codepoint, modifiers, drawer_binding \\ :legacy),
+    do:
+      dispatch(
+        state,
+        codepoint,
+        modifiers,
+        ExtensionShortcuts.capture_key(state, {codepoint, modifiers}),
+        drawer_binding
+      )
+
+  @doc "Dispatches a physical key with its captured extension and snapshot drawer witnesses."
+  @spec dispatch(
+          EditorState.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          key_capture(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  def dispatch(state, codepoint, modifiers, shortcut, drawer_binding) do
     snapshot = capture_snapshot(state)
 
     state
-    |> route_key(codepoint, modifiers, {0, false}, drawer_binding)
+    |> route_key_with_shortcut(codepoint, modifiers, {0, false}, shortcut, drawer_binding)
     |> post_action_housekeeping(snapshot)
   end
+
+  @doc "Runs ordered Escape and echoes its input sequence only after its owner settles."
+  @spec dispatch_native_escape(
+          EditorState.t(),
+          NativeFocus.occurrence(),
+          non_neg_integer(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  def dispatch_native_escape(state, focus, seq, drawer_binding \\ :legacy) do
+    snapshot = capture_snapshot(state)
+
+    next =
+      route_key_with_shortcut(state, 27, 0, {0, false}, {:native_escape, focus}, drawer_binding)
+
+    next =
+      if Ordered.waiting_for(next) == nil do
+        correlate(next, seq)
+      else
+        Ordered.on_settle(next, fn editor, _result ->
+          editor |> correlate(seq) |> MingaEditor.do_render()
+        end)
+      end
+
+    post_action_housekeeping(next, snapshot)
+  end
+
+  @spec correlate(EditorState.t(), non_neg_integer()) :: EditorState.t()
+  defp correlate(state, seq),
+    do: %{state | frontend: Frontend.correlate_input(state.frontend, seq)}
 
   @doc """
   Returns the first shell handler that claims a key, discarding its returned state.
@@ -94,6 +153,7 @@ defmodule MingaEditor.Input.Router do
   @spec claiming_handler(EditorState.t(), non_neg_integer(), non_neg_integer()) :: module() | nil
   def claiming_handler(%EditorState{} = state, codepoint, modifiers) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
+    shortcut = ExtensionShortcuts.capture_key(state, {codepoint, modifiers})
 
     %{overlay: handlers} =
       MingaEditor.Shell.Runtime.module(state.shell_runtime).input_handlers(state)
@@ -112,7 +172,7 @@ defmodule MingaEditor.Input.Router do
           MingaEditor.Shell.Runtime.module(state.shell_runtime).input_handlers(state)
 
         case find_claiming_handler(
-               key_surface_handlers(state, handlers),
+               key_surface_handlers(state, handlers, shortcut),
                state,
                codepoint,
                modifiers
@@ -180,16 +240,34 @@ defmodule MingaEditor.Input.Router do
         ) ::
           EditorState.t()
   def route_key(state, codepoint, modifiers, tasks_offer),
-    do: route_key(state, codepoint, modifiers, tasks_offer, :legacy)
+    do: route_key_with_shortcut(state, codepoint, modifiers, tasks_offer, nil)
 
-  @spec route_key(
+  @doc "Routes a native gesture's physical key with its existing scoped shortcut capture, if any."
+  @spec route_admitted_key(
+          EditorState.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          ExtensionShortcuts.captured() | nil
+        ) :: EditorState.t()
+  def route_admitted_key(state, codepoint, modifiers, shortcut),
+    do: route_key_with_shortcut(state, codepoint, modifiers, {0, false}, shortcut)
+
+  @spec route_key_with_shortcut(
           EditorState.t(),
           non_neg_integer(),
           non_neg_integer(),
           {non_neg_integer(), boolean()},
+          key_capture(),
           MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
         ) :: EditorState.t()
-  defp route_key(state, codepoint, modifiers, tasks_offer, drawer_binding) do
+  defp route_key_with_shortcut(
+         state,
+         codepoint,
+         modifiers,
+         tasks_offer,
+         shortcut,
+         drawer_binding \\ :legacy
+       ) do
     # Ctrl-G owns explicit notice dismissal in Interrupt. Every other keyboard
     # command acknowledges an ordinary notice before any handler runs.
     state =
@@ -203,7 +281,7 @@ defmodule MingaEditor.Input.Router do
     if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       answer_quit_prompt(state, codepoint, modifiers)
     else
-      route_key_normal(state, codepoint, modifiers, tasks_offer, drawer_binding)
+      route_key_normal(state, codepoint, modifiers, tasks_offer, shortcut, drawer_binding)
     end
   end
 
@@ -212,7 +290,7 @@ defmodule MingaEditor.Input.Router do
   def route_replay_key(state, codepoint, modifiers) do
     if state.session.pending_quit != nil and not conflict_or_picker_active?(state),
       do: answer_quit_prompt(state, codepoint, modifiers),
-      else: dispatch_split(state, codepoint, modifiers, {0, false})
+      else: dispatch_split(state, codepoint, modifiers, {0, false}, nil)
   end
 
   @spec conflict_or_picker_active?(EditorState.t()) :: boolean()
@@ -257,10 +335,10 @@ defmodule MingaEditor.Input.Router do
           non_neg_integer(),
           non_neg_integer(),
           {non_neg_integer(), boolean()},
+          key_capture(),
           MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
-        ) ::
-          EditorState.t()
-  defp route_key_normal(state, codepoint, modifiers, tasks_offer, drawer_binding) do
+        ) :: EditorState.t()
+  defp route_key_normal(state, codepoint, modifiers, tasks_offer, shortcut, drawer_binding) do
     old_mode = Editing.mode(state)
     was_inserting = Editing.inserting?(state)
     record? = not MingaEditor.PromptUI.sensitive_input?(state)
@@ -271,7 +349,7 @@ defmodule MingaEditor.Input.Router do
     leader_key? = leader_panel_takes?(state, {codepoint, modifiers})
 
     state
-    |> dispatch_split(codepoint, modifiers, tasks_offer, drawer_binding)
+    |> dispatch_split(codepoint, modifiers, tasks_offer, shortcut, drawer_binding)
     |> record_keystroke(codepoint, modifiers, old_mode, record?)
     |> then(fn state ->
       if leader_key? or leader_panel_open?(state) or
@@ -316,19 +394,38 @@ defmodule MingaEditor.Input.Router do
           non_neg_integer(),
           non_neg_integer(),
           {non_neg_integer(), boolean()},
+          key_capture(),
           MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
-        ) ::
-          EditorState.t()
+        ) :: EditorState.t()
   defp dispatch_split(
          %EditorState{} = state,
          codepoint,
          modifiers,
          tasks_offer,
+         captured,
          drawer_binding \\ :legacy
        ) do
+    {shortcut, escape, reported_rail_space?} =
+      case captured do
+        {:native_escape, focus} -> {nil, focus, false}
+        {:reported_rail_space, shortcut} -> {shortcut, nil, true}
+        shortcut -> {shortcut, nil, false}
+      end
+
     dispatch_to_handlers(
       state,
       fn
+        MingaEditor.Input.WhichKey, state ->
+          MingaEditor.Input.WhichKey.handle_admitted_key(state, codepoint, modifiers, shortcut)
+
+        handler, state when handler in [SessionsSidebarInput, {SessionsSidebarInput, :builtin}] ->
+          if match?({:card, _, _}, escape) or ExtensionShortcuts.card_input?(state, shortcut),
+            do: {:passthrough, state},
+            else: invoke_key_handler(handler, state, codepoint, modifiers)
+
+        handler, state when handler in [SidebarInput, {SidebarInput, :builtin}] ->
+          ExtensionShortcuts.handle_admitted_key(state, {codepoint, modifiers}, shortcut)
+
         MingaEditor.Input.SnapshotDrawer, state ->
           MingaEditor.Input.SnapshotDrawer.handle_native_key(
             state,
@@ -355,11 +452,29 @@ defmodule MingaEditor.Input.Router do
             MingaEditor.Input.TasksDrawer.handle_key(state, codepoint, modifiers, tasks_offer)
           end)
 
+        handler, state
+        when codepoint == ?\s and handler in [CUADispatch, {CUADispatch, :builtin}] ->
+          if reported_rail_space? or NativeFocus.rail_reported?(state),
+            do: CUADispatch.handle_reported_rail_space(state, modifiers),
+            else: CUADispatch.handle_key(state, codepoint, modifiers)
+
         handler, state ->
-          invoke_key_handler(handler, state, codepoint, modifiers)
+          if escape != nil and native_escape_fallback?(state, handler),
+            do: {:handled, NativeFocus.release(state, escape)},
+            else: invoke_key_handler(handler, state, codepoint, modifiers)
       end,
-      :key
+      :key,
+      shortcut
     )
+  end
+
+  # Overlays and surface handlers get their ordinary chance first. The editing
+  # model still owns pending sequences, selections and non-Normal modes.
+  @spec native_escape_fallback?(EditorState.t(), MingaEditor.Input.dispatch_handler()) ::
+          boolean()
+  defp native_escape_fallback?(state, handler) do
+    handler_module(handler) == MingaEditor.Input.editing_dispatch_handler(state) and
+      not MingaEditor.Editing.owns_escape?(state)
   end
 
   @spec dispatch_paste_split(EditorState.t(), String.t()) :: EditorState.t()
@@ -371,9 +486,14 @@ defmodule MingaEditor.Input.Router do
            (MingaEditor.Input.dispatch_handler(), EditorState.t() ->
               MingaEditor.Input.Handler.result())
 
-  @spec dispatch_to_handlers(EditorState.t(), handler_invocation(), :key | :paste) ::
+  @spec dispatch_to_handlers(
+          EditorState.t(),
+          handler_invocation(),
+          :key | :paste,
+          ExtensionShortcuts.captured() | nil
+        ) ::
           EditorState.t()
-  defp dispatch_to_handlers(state, invoke, kind) do
+  defp dispatch_to_handlers(state, invoke, kind, shortcut \\ nil) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
     %{overlay: overlays} =
@@ -389,7 +509,9 @@ defmodule MingaEditor.Input.Router do
         %{surface: surface} =
           MingaEditor.Shell.Runtime.module(next.shell_runtime).input_handlers(next)
 
-        surface = if kind == :key, do: key_surface_handlers(next, surface), else: surface
+        surface =
+          if kind == :key, do: key_surface_handlers(next, surface, shortcut), else: surface
+
         {_result, next} = walk_handlers(surface, next, invoke)
         next
     end
@@ -443,12 +565,25 @@ defmodule MingaEditor.Input.Router do
       )
   end
 
-  @spec key_surface_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::
+  @spec key_surface_handlers(
+          EditorState.t(),
+          [MingaEditor.Input.dispatch_handler()],
+          ExtensionShortcuts.captured() | nil
+        ) ::
           [MingaEditor.Input.dispatch_handler()]
-  defp key_surface_handlers(state, handlers) do
-    if document_replace_pending?(state) or vim_search_pending?(state),
-      do: [MingaEditor.Input.ModeFSM],
-      else: handlers
+  defp key_surface_handlers(state, handlers, shortcut) do
+    cond do
+      document_replace_pending?(state) or vim_search_pending?(state) ->
+        [MingaEditor.Input.ModeFSM]
+
+      ExtensionShortcuts.card_input?(state, shortcut) ->
+        # A drawer can stay open while the frontend moves keyboard focus to a card.
+        {card, rest} = Enum.split_with(handlers, &(handler_module(&1) == SidebarInput))
+        card ++ rest
+
+      true ->
+        handlers
+    end
   end
 
   @spec vim_search_pending?(EditorState.t()) :: boolean()

@@ -18,8 +18,8 @@ use minga_gtk::assets::AssetCache;
 use minga_gtk::editor::{EditorTheme, FontSpec, GridSize};
 use minga_gtk::shell::chrome::{Chrome, Effect, MAX_FRAME_COMMANDS, MAX_WINDOW_ROWS, effect_of};
 use minga_gtk::shell::composition::Ime;
-use minga_gtk::shell::focus;
-use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::shell::focus::{self, ExtensionFocusStream, LocalExtensionFocus};
+use minga_gtk::shell::intents::{ExtensionFocusClass, IntentSink};
 use minga_gtk::shell::keys::{self, Commit, CommitOwner, KeyRoute};
 use minga_gtk::shell::notifications::DesktopNotifications;
 use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
@@ -160,6 +160,8 @@ pub(crate) struct Shell {
     sidebar_panel: Option<Rc<panels::Panel>>,
     edit_timeline_panel: Option<Rc<panels::Panel>>,
     extension_panels: Option<Rc<panels::Panel>>,
+    extension_focus: RefCell<ExtensionFocusStream>,
+    presenting: Cell<bool>,
     new_project_modal: Rc<new_project_modal::NewProjectModal>,
     onboarding: Rc<onboarding::OnboardingSurface>,
     drawers_box: gtk::Box,
@@ -374,6 +376,8 @@ impl Shell {
             sidebar_panel,
             edit_timeline_panel,
             extension_panels,
+            extension_focus: RefCell::default(),
+            presenting: Cell::new(false),
             new_project_modal,
             onboarding,
             drawers_box,
@@ -587,6 +591,7 @@ impl Shell {
                     &self.halted,
                 );
                 self.assets.reset();
+                self.extension_focus.borrow_mut().reset_connection();
                 if let Some(chat) = &self.agent_chat {
                     chat.reset_connection_state();
                 }
@@ -730,6 +735,7 @@ impl Shell {
             Box::new(move || {
                 shell.run_effects(effects);
                 shell.present();
+                shell.settle_extension_escape();
             }),
         )
     }
@@ -868,6 +874,7 @@ impl Shell {
 
     /// Presents the published model to every surface.
     fn present(&self) {
+        self.presenting.set(true);
         self.apply_theme();
         self.apply_font();
         if let Some(chat) = &self.agent_chat {
@@ -958,10 +965,13 @@ impl Shell {
             {
                 sidebar.clear_pending_focus();
             }
-            if panel_focused {
+            let extension_can_keep_focus = self.local_extension_focus().is_some();
+            if panel_focused && !extension_can_keep_focus {
                 self.restore_primary_focus();
             }
         }
+        self.presenting.set(false);
+        self.sync_extension_focus();
         self.update_primary();
         // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
         self.ime().check_target();
@@ -1027,6 +1037,64 @@ impl Shell {
             which_key_open,
             minibuffer_open,
         )
+    }
+
+    fn local_extension_focus(&self) -> Option<LocalExtensionFocus> {
+        if !self.window.widget().is_active()
+            || self.halted.get()
+            || self.resync.retry_has_focus()
+            || self.new_project_modal.owns_input()
+            || self.onboarding.owns_input()
+        {
+            return None;
+        }
+        let chrome = self.chrome.borrow();
+        if focus_owner_blocks_panel_focus(
+            chrome.focus(),
+            chrome.act_menu().is_some_and(|menu| menu.visible != 0),
+            // A which-key sequence may continue without moving native focus.
+            false,
+            chrome.minibuffer().is_some(),
+        ) {
+            return None;
+        }
+        if let Some((offer, root)) = self
+            .extension_panels
+            .as_deref()
+            .and_then(panels::Panel::extension_card_keyboard_focus)
+        {
+            return Some(LocalExtensionFocus {
+                class: ExtensionFocusClass::Card,
+                offer,
+                root,
+            });
+        }
+        self.sidebar_panel
+            .as_deref()
+            .and_then(|panel| panel.extension_rail_keyboard_focus(&chrome))
+            .map(|(offer, root)| LocalExtensionFocus {
+                class: ExtensionFocusClass::Rail,
+                offer,
+                root,
+            })
+    }
+
+    fn sync_extension_focus(&self) {
+        if !self.presenting.get() {
+            self.extension_focus
+                .borrow_mut()
+                .observe(self.local_extension_focus(), &self.sink);
+        }
+    }
+
+    fn settle_extension_escape(&self) {
+        let released = self
+            .extension_focus
+            .borrow_mut()
+            .settle_escape(&self.chrome.borrow());
+        if released {
+            self.restore_editor_or_chat_focus();
+        }
     }
 
     fn restore_focus_from_panel(&self) {
@@ -1181,6 +1249,12 @@ impl Shell {
 
     fn install_window_signals(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        self.window.widget().connect_focus_widget_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.sync_extension_focus();
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.window.widget().connect_close_request(move |_| {
             let Some(shell) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
@@ -1212,8 +1286,10 @@ impl Shell {
                 if active {
                     shell.ime().focus_in();
                 } else {
+                    shell.extension_focus.borrow_mut().retire_space(&shell.sink);
                     shell.ime().focus_out();
                 }
+                shell.sync_extension_focus();
                 shell.send(&Outbound::FrontendForeground(FrontendForeground {
                     foreground: active,
                 }));
@@ -1290,6 +1366,8 @@ impl Shell {
             let Some(shell) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            shell.sync_extension_focus();
+            let extension_focused = shell.extension_focus.borrow().has_local_focus();
             if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
                 && chat.handle_preview_key(keyval, state)
             {
@@ -1335,6 +1413,43 @@ impl Shell {
             {
                 return propagation;
             }
+            if extension_focused
+                && matches!(
+                    keys::route(keyval, None, state),
+                    KeyRoute::Key {
+                        codepoint: '\u{1b}',
+                        modifiers: 0
+                    }
+                )
+            {
+                let mut focus = shell.extension_focus.borrow_mut();
+                focus.cancel_space(&shell.sink);
+                focus.send_key(&shell.sink, '\x1b', 0);
+                return glib::Propagation::Stop;
+            }
+            if shell.extension_focus.borrow().space_gesture_active() {
+                let mut focus = shell.extension_focus.borrow_mut();
+                if panels::panel_keeps_key(keyval, state) {
+                    focus.cancel_space(&shell.sink);
+                } else {
+                    let unshifted = keys::unshifted_key(
+                        controller,
+                        keycode,
+                        cfg!(feature = "visible-response"),
+                    );
+                    match keys::route(keyval, unshifted, state) {
+                        KeyRoute::Key {
+                            codepoint,
+                            modifiers,
+                        } => {
+                            focus.send_space_chord_key(&shell.sink, codepoint, modifiers);
+                            return glib::Propagation::Stop;
+                        }
+                        KeyRoute::Copy | KeyRoute::Paste => focus.cancel_space(&shell.sink),
+                        KeyRoute::Ignore => {}
+                    }
+                }
+            }
             let mut extra_chat_controls: Vec<gtk::Widget> = Vec::new();
             if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat()) {
                 if let Some(btn) = chat.peek_footer_button() {
@@ -1361,11 +1476,12 @@ impl Shell {
                 || shell.restore_focus_from_panel(),
                 keyval,
                 state,
-                !shell.committed_owner_blocks_panel_focus(),
+                extension_focused || !shell.committed_owner_blocks_panel_focus(),
             ) {
                 return propagation;
             }
-            if let Some(event) = controller.current_event()
+            if !extension_focused
+                && let Some(event) = controller.current_event()
                 && shell.ime().key_pressed(&event)
             {
                 return glib::Propagation::Stop;
@@ -1377,7 +1493,15 @@ impl Shell {
                     codepoint,
                     modifiers,
                 } => {
-                    shell.send_key(codepoint, modifiers);
+                    if extension_focused {
+                        shell.extension_focus.borrow_mut().send_key(
+                            &shell.sink,
+                            codepoint,
+                            modifiers,
+                        );
+                    } else {
+                        shell.send_key(codepoint, modifiers);
+                    }
                 }
                 KeyRoute::Copy => {
                     shell.sink.action(GuiAction::CmdCopy);
@@ -1403,6 +1527,7 @@ impl Shell {
         keys.connect_key_released(move |controller, _, _, _| {
             if let Some(shell) = weak.upgrade()
                 && keys::should_forward_key_release_to_ime(&shell.window_capture_context())
+                && !shell.extension_focus.borrow().has_local_focus()
                 && let Some(event) = controller.current_event()
             {
                 shell.ime().key_released(&event);
@@ -1423,7 +1548,32 @@ impl Shell {
                 drawer.widget(),
             );
         }
-        self.window.widget().add_controller(keys);
+        let weak = Rc::downgrade(self);
+        keys::install_window_key_capture(self.window.widget(), keys, move |event| {
+            let Some(shell) = weak.upgrade() else {
+                return false;
+            };
+            if let keys::PhysicalSpaceEvent::Up { keycode }
+            | keys::PhysicalSpaceEvent::Down {
+                keycode,
+                is_space: false,
+                ..
+            } = event
+                && !shell.extension_focus.borrow().tracks_space_key(keycode)
+            {
+                return false;
+            }
+            shell.sync_extension_focus();
+            let mut focus = shell.extension_focus.borrow_mut();
+            match event {
+                keys::PhysicalSpaceEvent::Down {
+                    keycode,
+                    is_space,
+                    modifiers,
+                } => focus.space_down(&shell.sink, keycode, is_space, modifiers),
+                keys::PhysicalSpaceEvent::Up { keycode } => focus.space_up(&shell.sink, keycode),
+            }
+        });
     }
 
     fn picker_owns_query_input(&self) -> bool {

@@ -3377,6 +3377,13 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         return !StructuredListView.keyboardTargets(for: state.list, rows: state.rows).isEmpty
     }
 
+    package var extensionRailFocusOffer: UInt64? {
+        // Sessions shares surface 7 but has a reserved, deterministic instance ID.
+        guard let list = state?.list, list.surface == .extensionSidebar,
+              list.instanceID != 726_079_627_764_575_566, list.offer != 0 else { return nil }
+        return list.offer
+    }
+
     func configure(
         state: StructuredListState,
         kind: NativePanelFocusKind,
@@ -3511,6 +3518,12 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
             _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
             return
         }
+        if extensionRailFocusOffer != nil,
+           event.keyCode == 49 || (event.keyCode == 53 && mods.isEmpty) {
+            // Space belongs to the scoped keymap (including held-Space), not activation.
+            _ = focusPolicy?.routeExtensionCardKey(event, from: self)
+            return
+        }
         if event.keyCode == 53, mods.isEmpty {
             let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
             if queryControl?.flags.contains(.active) == true, state.list.offer != 0 {
@@ -3563,7 +3576,15 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
                 rowID: resolved.rowID
             ))
         default:
-            break
+            if extensionRailFocusOffer != nil {
+                _ = focusPolicy?.routeExtensionCardKey(event, from: self)
+            }
+        }
+    }
+
+    override package func keyUp(with event: NSEvent) {
+        if extensionRailFocusOffer == nil || focusPolicy?.routeExtensionCardKey(event, from: self) != true {
+            super.keyUp(with: event)
         }
     }
 
