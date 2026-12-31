@@ -5,6 +5,7 @@ defmodule MingaEditor.MCP.Connection do
   Direct callers authenticate with `"hello"` and stdio bridges with `"bridge_hello"`. Both carry the current generation's `core_instance_id` and bearer `token`. Only the bridge advertises routing fields, which it removes before forwarding calls. All envelopes enforce `additionalProperties: false`, cap frames at 128 KiB (`131_072` bytes), and return closed-set error codes.
   """
 
+  alias MingaEditor.MCP.Bridge
   alias MingaEditor.MCP.Identity
   alias MingaEditor.MCP.Tools
 
@@ -307,7 +308,7 @@ defmodule MingaEditor.MCP.Connection do
 
     case handshake do
       "hello" -> tools
-      "bridge_hello" -> Enum.map(tools, &Minga.MCP.Protocol.editor_tool/1)
+      "bridge_hello" -> Enum.map(tools, &Bridge.editor_tool/1)
     end
   end
 

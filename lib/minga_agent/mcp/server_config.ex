@@ -2,11 +2,10 @@ defmodule MingaAgent.MCP.ServerConfig do
   @moduledoc """
   Normalized configuration for one session-scoped MCP server.
 
-  User config may use atom or string keys. The normalized struct keeps the
-  process launch shape explicit so the native provider and MCP client do not
-  pass raw config maps across module boundaries.
+  User config may use atom or string keys. The provider resolves ownership and launch policy here before handing the client an endpoint.
   """
 
+  alias Minga.MCP.Endpoint
   alias MingaAgent.Redaction
 
   @enforce_keys [:name, :command]
@@ -22,6 +21,18 @@ defmodule MingaAgent.MCP.ServerConfig do
           enabled: boolean(),
           source: Minga.Extension.ContributionCleanup.contribution_source()
         }
+
+  @doc "Passes only connection details to MCP. Enablement and contribution ownership stay with the agent."
+  @spec endpoint(t()) :: Endpoint.t()
+  def endpoint(%__MODULE__{} = config) do
+    %Endpoint{
+      name: config.name,
+      command: config.command,
+      args: config.args,
+      env: config.env,
+      cwd: config.cwd
+    }
+  end
 
   @doc "Normalizes a user config map into a `ServerConfig` struct."
   @spec normalize(map() | t() | nil) :: {:ok, t() | nil} | {:error, String.t()}

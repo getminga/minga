@@ -7,9 +7,12 @@ defmodule MingaAgent.MCP.Registry do
   cleanup logic in-process so tool calls do not need another coordinator hop.
   """
 
+  alias Minga.MCP.Client, as: MCPClient
+  alias Minga.MCP.StdioTransport
+  alias Minga.MCP.Tool, as: MCPTool
   alias MingaAgent.Event
-  alias MingaAgent.MCP.Client, as: MCPClient
   alias MingaAgent.MCP.ServerConfig
+  alias MingaAgent.MCP.Tool, as: ProviderTool
   alias MingaAgent.Redaction
   alias ReqLLM.Tool
 
@@ -145,60 +148,24 @@ defmodule MingaAgent.MCP.Registry do
     :ok
   end
 
-  @spec add_client(t(), String.t(), pid(), [Tool.t()], MapSet.t(String.t())) ::
+  @spec add_client(t(), String.t(), pid(), [MCPTool.t()], MapSet.t(String.t())) ::
           {t(), [Tool.t()], MapSet.t(String.t())}
   defp add_client(%__MODULE__{} = registry, server_name, client, tools, seen) do
-    ref = Process.monitor(client)
-    {tool_names, tools, seen} = unique_tool_names(seen, tools)
+    {offered, seen} =
+      ProviderTool.for_provider(server_name, tools, seen, &MCPClient.call_tool(client, &1, &2))
 
-    entry = %{pid: client, ref: ref, tool_names: tool_names}
-
+    entry = %{pid: client, ref: Process.monitor(client), tool_names: Enum.map(offered, & &1.name)}
     registry = %{registry | clients: Map.put(registry.clients, server_name, entry)}
-
-    {registry, tools, seen}
-  end
-
-  @spec unique_tool_names(MapSet.t(String.t()), [Tool.t()]) ::
-          {[String.t()], [Tool.t()], MapSet.t(String.t())}
-  defp unique_tool_names(seen, tools) do
-    {tool_names, tools, seen} =
-      Enum.reduce(tools, {[], [], seen}, fn tool, {names, acc, seen} ->
-        name = unique_tool_name(tool.name, seen)
-        tool = %{tool | name: name}
-        {[name | names], [tool | acc], MapSet.put(seen, name)}
-      end)
-
-    {Enum.reverse(tool_names), Enum.reverse(tools), seen}
-  end
-
-  @spec unique_tool_name(String.t(), MapSet.t(String.t())) :: String.t()
-  defp unique_tool_name(name, seen) do
-    if MapSet.member?(seen, name) do
-      unique_tool_name(name, seen, 2)
-    else
-      name
-    end
-  end
-
-  @spec unique_tool_name(String.t(), MapSet.t(String.t()), pos_integer()) :: String.t()
-  defp unique_tool_name(name, seen, index) do
-    suffix = "_#{index}"
-    max_base_length = max(1, 64 - String.length(suffix))
-    candidate = String.slice(name, 0, max_base_length) <> suffix
-
-    if MapSet.member?(seen, candidate) do
-      unique_tool_name(name, seen, index + 1)
-    else
-      candidate
-    end
+    {registry, offered, seen}
   end
 
   @spec start_one(ServerConfig.t(), pid(), keyword()) ::
-          {:ok, pid(), [Tool.t()]} | {:error, String.t()}
+          {:ok, pid(), [MCPTool.t()]} | {:error, String.t()}
   defp start_one(%ServerConfig{} = config, subscriber, opts) do
     client_opts = [
-      server_config: config,
-      transport: Keyword.get(opts, :transport, MingaAgent.MCP.StdioTransport),
+      endpoint: ServerConfig.endpoint(config),
+      client_info: %{"name" => "minga", "version" => Minga.version()},
+      transport: Keyword.get(opts, :transport, StdioTransport),
       transport_opts: Keyword.get(opts, :transport_opts, []),
       notify_pid: Keyword.get(opts, :notify_pid, self()),
       request_timeout: Keyword.get(opts, :request_timeout, 5_000)
@@ -228,9 +195,9 @@ defmodule MingaAgent.MCP.Registry do
   end
 
   @spec tools_for_started_client(pid(), ServerConfig.t(), pid()) ::
-          {:ok, pid(), [Tool.t()]} | {:error, String.t()}
+          {:ok, pid(), [MCPTool.t()]} | {:error, String.t()}
   defp tools_for_started_client(client, config, subscriber) do
-    case MCPClient.reqllm_tools(client) do
+    case MCPClient.list_tools(client) do
       {:ok, tools} ->
         {:ok, client, tools}
 

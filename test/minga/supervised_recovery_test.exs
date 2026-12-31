@@ -17,13 +17,13 @@ defmodule Minga.SupervisedRecoveryTest do
   alias Minga.LSP.Client.Metadata
   alias Minga.LSP.Supervisor, as: LSPSupervisor
   alias Minga.LSP.SyncServer
+  alias Minga.MCP.Client, as: MCPClient
   alias Minga.Session.Swap
   alias Minga.Test.MockLSPServer
   alias Minga.Test.ProcessTreeSignal
   alias Minga.Test.TempDir
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRouteRegistry
-  alias MingaAgent.MCP.Client, as: MCPClient
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionManager.SessionRestartedEvent
   alias MingaAgent.Test.FixtureInferenceRoute

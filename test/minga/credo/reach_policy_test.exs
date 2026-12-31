@@ -10,7 +10,11 @@ defmodule Minga.Credo.ReachPolicyTest do
   alias Minga.Credo.DependencyDirectionCheck
 
   @policy_path ".reach.exs"
-  @agent_pure_prefixes ["MingaAgent.Session.Transcript"]
+  @agent_pure_prefixes [
+    "MingaAgent.MCP.ServerConfig",
+    "MingaAgent.MCP.Tool",
+    "MingaAgent.Session.Transcript"
+  ]
 
   setup_all do
     {policy, _bindings} = Code.eval_file(@policy_path)

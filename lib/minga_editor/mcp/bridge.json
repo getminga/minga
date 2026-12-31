@@ -1,5 +1,4 @@
 {
-  "protocolVersion": "2026-07-28",
   "instructions": "Use list_instances or select_instance, then pass core_instance_id on every editor call.",
   "tools": [
     {

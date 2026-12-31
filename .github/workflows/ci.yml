@@ -331,7 +331,8 @@ jobs:
 
           # The Rust workspace, and what its generated code and fixture tests are built from.
           RUST = [
-              ".github/workflows/ci.yml", "rust/**", "lib/mcp/bridge.json", "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
+              ".github/workflows/ci.yml", "rust/**", "lib/mcp/version", "lib/minga_editor/mcp/bridge.json",
+              "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
               "docs/design_tokens.toml", "mix/design_token_generator.ex",
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
               "test/fixtures/output_drawer_viewport.tsv",
@@ -839,7 +840,7 @@ jobs:
             priv/minga-lsp-guard
             priv/minga-atomic-save
             priv/minga-read-file
-          key: &linux-native-bins-key linux-elixir-native-bins-v3-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'priv/queries/**', 'config/language_aliases.json', 'lib/mcp/bridge.json', 'docs/protocol_schema.toml', 'mix/compilers/minga_*.ex', 'mix/tasks/native_build*.ex', 'mix/tasks/native_build/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**', 'rust/minga-helpers/**', 'rust/minga-mcp/**', 'rust/minga-parser/**', 'rust/minga-parser-core/**', 'rust/minga-treesitter-sys/**') }}
+          key: &linux-native-bins-key linux-elixir-native-bins-v3-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'priv/queries/**', 'config/language_aliases.json', 'lib/mcp/version', 'lib/minga_editor/mcp/bridge.json', 'docs/protocol_schema.toml', 'mix/compilers/minga_*.ex', 'mix/tasks/native_build*.ex', 'mix/tasks/native_build/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**', 'rust/minga-helpers/**', 'rust/minga-mcp/**', 'rust/minga-parser/**', 'rust/minga-parser-core/**', 'rust/minga-treesitter-sys/**') }}
       - name: Install the pinned Rust toolchain
         if: steps.linux-native-bins.outputs.cache-hit != 'true'
         working-directory: rust

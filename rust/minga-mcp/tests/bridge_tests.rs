@@ -631,9 +631,13 @@ fn test_selection_precedence_and_strict_vs_unattached() {
     assert_eq!(inst.desc.core_instance_id, "inst-b");
 }
 
+fn protocol_version() -> &'static str {
+    include_str!("../../../lib/mcp/version").trim()
+}
+
 fn request(id: u64, method: &str, mut params: Value) -> Value {
     params["_meta"] = json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/protocolVersion": protocol_version(),
         "io.modelcontextprotocol/clientCapabilities": {}
     });
     json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})
@@ -690,11 +694,11 @@ fn only_modern_requests_are_served_without_a_handshake() {
     assert_eq!(replies[1]["error"]["code"], -32022);
     assert_eq!(
         replies[1]["error"]["data"],
-        json!({"supported":["2026-07-28"],"requested":"2025-11-25"})
+        json!({"supported":[protocol_version()],"requested":"2025-11-25"})
     );
     let discovery = &replies[2]["result"];
     assert_eq!(discovery["resultType"], "complete");
-    assert_eq!(discovery["supportedVersions"], json!(["2026-07-28"]));
+    assert_eq!(discovery["supportedVersions"], json!([protocol_version()]));
     assert_eq!(discovery["capabilities"], json!({"tools":{}}));
     assert_eq!(discovery["ttlMs"], 0);
     assert_eq!(discovery["cacheScope"], "private");
@@ -982,7 +986,7 @@ fn queued_cancellation_prevents_dispatch_and_allows_id_reuse() {
     assert_eq!(replies.last().unwrap()["id"], 2);
     assert_eq!(
         replies.last().unwrap()["result"]["supportedVersions"],
-        json!(["2026-07-28"])
+        json!([protocol_version()])
     );
 }
 

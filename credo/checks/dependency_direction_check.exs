@@ -18,6 +18,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
   importing from Layer 2) is flagged as a violation.
 
   Source layers come from paths under `lib/`, never from the checkout directory's name.
+  The generic MCP package under `lib/mcp/` also stays independent of Agent and Editor modules.
 
   See AGENTS.md § "Code Organization" for the full rationale.
   """
@@ -39,6 +40,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
     ]
 
   @reference_forms [:alias, :import, :require, :use]
+  @mcp_source_root "/lib/mcp/"
 
   # Layer 0: Pure foundations. No dependencies on other Minga modules.
   # Entire directories (Minga.Core, Minga.Mode) are Layer 0.
@@ -89,7 +91,12 @@ defmodule Minga.Credo.DependencyDirectionCheck do
     "Minga.Editing.Model",
     "Minga.Editing.LineEdit",
     "Minga.Core",
+    "Minga.MCP.Endpoint",
+    "Minga.MCP.LineDecoder",
     "Minga.MCP.Protocol",
+    "Minga.MCP.Response",
+    "Minga.MCP.Tool",
+    "Minga.MCP.Transport",
     "Minga.Mode",
     "Minga.RenderModel",
     "Minga.Diagnostics.Diagnostic",
@@ -232,7 +239,6 @@ defmodule Minga.Credo.DependencyDirectionCheck do
     "MingaAgent.InternalState",
     "MingaAgent.MCP.ServerConfig",
     "MingaAgent.MCP.Tool",
-    "MingaAgent.MCP.Transport",
     "MingaAgent.Message",
     "MingaAgent.ModelCandidate",
     "MingaAgent.ModelSelection",
@@ -288,16 +294,20 @@ defmodule Minga.Credo.DependencyDirectionCheck do
   @spec run(SourceFile.t(), keyword()) :: [Credo.Issue.t()]
   def run(%SourceFile{} = source_file, params) do
     issue_meta = IssueMeta.for(source_file, params)
-    filename = source_file.filename
+    path = Path.expand(source_file.filename)
 
-    if test_file?(filename) do
+    if test_file?(path) do
       []
     else
-      source_layer = layer_for_file(filename)
-      source_module = source_file_to_module_name(source_file)
+      source_layer = layer_for_file(path)
+
+      source = %{
+        module: source_file_to_module_name(source_file),
+        generic_mcp?: String.contains?(path, @mcp_source_root)
+      }
 
       source_file
-      |> Credo.Code.prewalk(&find_violations(&1, &2, source_layer, source_module, issue_meta))
+      |> Credo.Code.prewalk(&find_violations(&1, &2, source_layer, source, issue_meta))
       |> Enum.filter(&is_map/1)
     end
   end
@@ -306,7 +316,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          {{:., meta, [{:__aliases__, _, ref_parts}, function]}, _, _args} = ast,
          issues,
          source_layer,
-         source_module,
+         source,
          issue_meta
        )
        when source_layer != nil and function != :{} do
@@ -314,7 +324,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
       ref_name = Enum.map_join(ref_parts, ".", &Atom.to_string/1)
 
       issues =
-        check_ref_violations(ast, issues, source_layer, source_module, ref_name, meta, issue_meta)
+        check_ref_violations(ast, issues, source_layer, source, ref_name, meta, issue_meta)
 
       {ast, issues}
     else
@@ -326,11 +336,11 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          {form, meta, _args} = ast,
          issues,
          source_layer,
-         source_module,
+         source,
          issue_meta
        )
        when source_layer != nil and form in [:def, :defp, :defmacro, :defmacrop, :defdelegate] do
-    issues = check_direct_alias_refs(ast, issues, source_layer, source_module, meta, issue_meta)
+    issues = check_direct_alias_refs(ast, issues, source_layer, source, meta, issue_meta)
     {ast, issues}
   end
 
@@ -338,7 +348,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          {:%, meta, [{:__aliases__, _, ref_parts} | _]} = ast,
          issues,
          source_layer,
-         source_module,
+         source,
          issue_meta
        )
        when source_layer != nil do
@@ -346,7 +356,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
       ref_name = Enum.map_join(ref_parts, ".", &Atom.to_string/1)
 
       issues =
-        check_ref_violations(ast, issues, source_layer, source_module, ref_name, meta, issue_meta)
+        check_ref_violations(ast, issues, source_layer, source, ref_name, meta, issue_meta)
 
       {ast, issues}
     else
@@ -358,11 +368,11 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          {form, meta, _args} = ast,
          issues,
          source_layer,
-         source_module,
+         source,
          issue_meta
        )
        when source_layer != nil and form in [:@, :defstruct] do
-    issues = check_direct_alias_refs(ast, issues, source_layer, source_module, meta, issue_meta)
+    issues = check_direct_alias_refs(ast, issues, source_layer, source, meta, issue_meta)
     {ast, issues}
   end
 
@@ -373,7 +383,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
           ]} = ast,
          issues,
          source_layer,
-         source_module,
+         source,
          issue_meta
        )
        when form in @reference_forms and source_layer != nil do
@@ -387,7 +397,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
               ast,
               acc,
               source_layer,
-              source_module,
+              source,
               ref_name,
               meta,
               issue_meta
@@ -407,7 +417,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          {form, meta, [{:__aliases__, _, ref_parts} | _]} = ast,
          issues,
          source_layer,
-         source_module,
+         source,
          issue_meta
        )
        when form in @reference_forms and source_layer != nil do
@@ -415,7 +425,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
       ref_name = Enum.map_join(ref_parts, ".", &Atom.to_string/1)
 
       issues =
-        check_ref_violations(ast, issues, source_layer, source_module, ref_name, meta, issue_meta)
+        check_ref_violations(ast, issues, source_layer, source, ref_name, meta, issue_meta)
 
       {ast, issues}
     else
@@ -423,10 +433,10 @@ defmodule Minga.Credo.DependencyDirectionCheck do
     end
   end
 
-  defp find_violations(ast, issues, _source_layer, _source_module, _issue_meta),
+  defp find_violations(ast, issues, _source_layer, _source, _issue_meta),
     do: {ast, issues}
 
-  defp check_direct_alias_refs(ast, issues, source_layer, source_module, meta, issue_meta) do
+  defp check_direct_alias_refs(ast, issues, source_layer, source, meta, issue_meta) do
     ast
     |> direct_alias_refs()
     |> Enum.reduce(issues, fn {ref_parts, ref_meta}, acc ->
@@ -436,7 +446,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
         ast,
         acc,
         source_layer,
-        source_module,
+        source,
         ref_name,
         ref_meta || meta,
         issue_meta
@@ -461,7 +471,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
   defp direct_alias_refs(list) when is_list(list), do: Enum.flat_map(list, &direct_alias_refs/1)
   defp direct_alias_refs(_), do: []
 
-  defp check_ref_violations(ast, issues, source_layer, source_module, ref_name, meta, issue_meta) do
+  defp check_ref_violations(ast, issues, source_layer, source, ref_name, meta, issue_meta) do
     if cross_cutting?(ref_name) || not minga_module?(ref_name) do
       issues
     else
@@ -472,7 +482,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
           ast,
           issues,
           source_layer,
-          source_module,
+          source,
           target_layer,
           ref_name,
           meta,
@@ -487,13 +497,13 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          ast,
          issues,
          source_layer,
-         source_module,
+         source,
          target_layer,
          ref_name,
          meta,
          issue_meta
        ) do
-    source_agent_level = agent_level_for_module(source_module)
+    source_agent_level = agent_level_for_module(source.module)
     target_agent_level = agent_level_for_module(ref_name)
 
     case agent_level_violation(source_agent_level, target_agent_level, ref_name) do
@@ -512,7 +522,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
           ast,
           issues,
           source_layer,
-          source_module,
+          source,
           target_layer,
           ref_name,
           meta,
@@ -525,7 +535,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          ast,
          issues,
          _source_layer,
-         _source_module,
+         _source,
          nil,
          _ref_name,
          _meta,
@@ -537,64 +547,50 @@ defmodule Minga.Credo.DependencyDirectionCheck do
          ast,
          issues,
          source_layer,
-         source_module,
+         source,
          target_layer,
          ref_name,
          meta,
          issue_meta
        ) do
-    if allowed_reference?(source_module, ref_name) do
-      {ast, issues}
-    else
-      check_top_level_direction(
-        ast,
-        issues,
-        source_layer,
-        target_layer,
-        ref_name,
-        meta,
-        issue_meta
-      )
+    upward =
+      unless allowed_reference?(source.module, ref_name) do
+        layer_violation(source_layer, target_layer, ref_name)
+      end
+
+    case upward || mcp_package_violation(source.generic_mcp?, ref_name) do
+      nil ->
+        {ast, issues}
+
+      message ->
+        issue =
+          format_issue(issue_meta, message: message, trigger: ref_name, line_no: meta[:line])
+
+        {ast, [issue | issues]}
     end
   end
 
-  defp check_top_level_direction(ast, issues, 0, target_layer, ref_name, meta, issue_meta)
-       when target_layer > 0 do
-    issue =
-      format_issue(issue_meta,
-        message:
-          "Layer violation: Layer 0 module references Layer #{target_layer} module #{ref_name}. " <>
-            "Layer 0 (pure) modules must not depend on stateful services or orchestration.",
-        trigger: ref_name,
-        line_no: meta[:line]
-      )
-
-    {ast, [issue | issues]}
+  defp layer_violation(0, target_layer, ref_name) when target_layer > 0 do
+    "Layer violation: Layer 0 module references Layer #{target_layer} module #{ref_name}. " <>
+      "Layer 0 (pure) modules must not depend on stateful services or orchestration."
   end
 
-  defp check_top_level_direction(ast, issues, 1, 2, ref_name, meta, issue_meta) do
-    issue =
-      format_issue(issue_meta,
-        message:
-          "Layer violation: Layer 1 module references Layer 2 module #{ref_name}. " <>
-            "Services must not depend on orchestration/presentation. Pass data as arguments instead.",
-        trigger: ref_name,
-        line_no: meta[:line]
-      )
-
-    {ast, [issue | issues]}
+  defp layer_violation(1, 2, ref_name) do
+    "Layer violation: Layer 1 module references Layer 2 module #{ref_name}. " <>
+      "Services must not depend on orchestration/presentation. Pass data as arguments instead."
   end
 
-  defp check_top_level_direction(
-         ast,
-         issues,
-         _source_layer,
-         _target_layer,
-         _ref_name,
-         _meta,
-         _issue_meta
-       ),
-       do: {ast, issues}
+  defp layer_violation(_source_layer, _target_layer, _ref_name), do: nil
+
+  defp mcp_package_violation(true, ref_name) do
+    if ref_name in ["MingaAgent", "MingaEditor"] or
+         String.starts_with?(ref_name, ["MingaAgent.", "MingaEditor."]) do
+      "MCP package violation: Generic MCP modules must not depend on #{ref_name}. " <>
+        "Keep Agent and Editor integration in their respective namespaces."
+    end
+  end
+
+  defp mcp_package_violation(false, _ref_name), do: nil
 
   defp agent_level_violation(0, target_level, ref_name) when target_level in [1, 2] do
     {:violation,
@@ -610,18 +606,10 @@ defmodule Minga.Credo.DependencyDirectionCheck do
 
   defp agent_level_violation(_source_level, _target_level, _ref_name), do: :ok
 
-  defp test_file?(filename) do
-    String.contains?(Path.expand(filename), "/test/")
-  end
+  defp test_file?(path), do: String.contains?(path, "/test/")
 
   @spec layer_for_file(String.t()) :: 0 | 1 | 2 | nil
-  defp layer_for_file(filename) do
-    filename
-    |> Path.expand()
-    |> layer_for_expanded_file()
-  end
-
-  defp layer_for_expanded_file(path) do
+  defp layer_for_file(path) do
     case layer_0_file?(path) do
       true -> 0
       false -> layer_for_non_layer_0_file(path)
@@ -636,7 +624,7 @@ defmodule Minga.Credo.DependencyDirectionCheck do
   end
 
   defp layer_for_service_file(path) do
-    case String.contains?(path, "/lib/minga_agent/") or String.contains?(path, "/lib/minga/") do
+    case String.contains?(path, ["/lib/minga_agent/", "/lib/minga/", @mcp_source_root]) do
       true -> 1
       false -> nil
     end
@@ -734,6 +722,9 @@ defmodule Minga.Credo.DependencyDirectionCheck do
       String.starts_with?(ref_name, "MingaEditor.") ||
       String.starts_with?(ref_name, "MingaAgent.")
   end
+
+  defp module_to_path_fragment("Minga.MCP." <> module_name),
+    do: "/mcp/" <> Macro.underscore(module_name)
 
   defp module_to_path_fragment(module_name) do
     "/" <> Enum.map_join(String.split(module_name, "."), "/", &Macro.underscore/1)

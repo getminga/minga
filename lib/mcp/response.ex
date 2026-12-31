@@ -1,7 +1,7 @@
-defmodule MingaAgent.MCP.Response do
-  @moduledoc false
+defmodule Minga.MCP.Response do
+  @moduledoc "Validates discovery, tool catalogs and call results before the client exposes them."
 
-  alias MingaAgent.MCP.Tool
+  alias Minga.MCP.Tool
 
   @spec discover(map(), String.t()) :: {:ok, :tools | :no_tools} | {:error, String.t()}
   def discover(result, protocol_version) do

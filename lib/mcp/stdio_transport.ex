@@ -1,4 +1,4 @@
-defmodule MingaAgent.MCP.StdioTransport do
+defmodule Minga.MCP.StdioTransport do
   @moduledoc """
   JSON-lines stdio transport for MCP servers.
 
@@ -16,16 +16,15 @@ defmodule MingaAgent.MCP.StdioTransport do
 
   - **Port piece size:** the port is opened with `{:line, 65_536}`, so the runtime delivers a long line in pieces of at most 64 KiB.
   - **Frame size:** one frame, including its last piece, may hold at most `max_line_bytes` bytes. The default is 10 MiB (10_485_760 bytes). Set `:max_line_bytes` in the transport options, or the `:minga, :mcp_max_line_bytes` application environment value, to change it.
-  - **Retained incomplete-frame bytes:** `MingaAgent.MCP.LineDecoder` retains at most `max_line_bytes` bytes for a frame that has not ended, including a frame that continues across requests.
+  - **Retained incomplete-frame bytes:** `Minga.MCP.LineDecoder` retains at most `max_line_bytes` bytes for a frame that has not ended, including a frame that continues across requests.
 
-  When a frame exceeds the limit, the transport closes the port and reports `{:line_too_long, byte_count}`, as a request error or as a `{:down, reason}` from `handle_transport_info/2`. The rest of that line can no longer be framed safely, so `MingaAgent.MCP.Client` marks only this server down. Other MCP servers keep their own transports.
+  When a frame exceeds the limit, the transport closes the port and reports `{:line_too_long, byte_count}`, as a request error or as a `{:down, reason}` from `handle_transport_info/2`. The rest of that line can no longer be framed safely, so `Minga.MCP.Client` marks only this server down. Other MCP servers keep their own transports.
   """
 
-  @behaviour MingaAgent.MCP.Transport
+  @behaviour Minga.MCP.Transport
 
-  alias MingaAgent.MCP.LineDecoder
-  alias MingaAgent.MCP.ServerConfig
-  alias MingaAgent.Redaction
+  alias Minga.MCP.Endpoint
+  alias Minga.MCP.LineDecoder
 
   @default_max_line_bytes 10_485_760
 
@@ -37,9 +36,9 @@ defmodule MingaAgent.MCP.StdioTransport do
   @typep env_entry :: {charlist(), env_value()}
   @allowlisted_env_keys ~w(PATH HOME LANG LANGUAGE LC_ALL SSL_CERT_FILE SSL_CERT_DIR TMPDIR TEMP TMP XDG_RUNTIME_DIR)
 
-  @impl MingaAgent.MCP.Transport
-  @spec start(ServerConfig.t(), pid(), keyword()) :: {:ok, t()} | {:error, term()}
-  def start(%ServerConfig{} = config, _owner, opts) do
+  @impl Minga.MCP.Transport
+  @spec start(Endpoint.t(), pid(), keyword()) :: {:ok, t()} | {:error, term()}
+  def start(%Endpoint{} = config, _owner, opts) do
     with {:ok, executable} <- resolve_executable(config, Keyword.take(opts, [:path])) do
       port_opts =
         working_directory(config) ++
@@ -57,7 +56,9 @@ defmodule MingaAgent.MCP.StdioTransport do
       {:ok, %__MODULE__{port: port, decoder: decoder}}
     end
   rescue
-    error -> {:error, Redaction.format_error(Exception.message(error))}
+    # Conversion exceptions carry the already decoded part of an environment value.
+    _error in [ArgumentError, UnicodeConversionError] -> {:error, :invalid_stdio_options}
+    ErlangError -> {:error, :stdio_start_failed}
   end
 
   @doc "Wraps an open line-mode port whose response frames may hold at most `max_line_bytes` bytes."
@@ -65,8 +66,8 @@ defmodule MingaAgent.MCP.StdioTransport do
   def new(port, max_line_bytes) when is_port(port),
     do: %__MODULE__{port: port, decoder: LineDecoder.new(max_line_bytes)}
 
-  @impl MingaAgent.MCP.Transport
-  @spec request(t(), map(), timeout()) :: MingaAgent.MCP.Transport.request_result()
+  @impl Minga.MCP.Transport
+  @spec request(t(), map(), timeout()) :: Minga.MCP.Transport.request_result()
   def request(%__MODULE__{port: port} = transport, %{"id" => id} = message, timeout) do
     deadline = deadline(timeout)
 
@@ -76,7 +77,7 @@ defmodule MingaAgent.MCP.StdioTransport do
     end
   end
 
-  @impl MingaAgent.MCP.Transport
+  @impl Minga.MCP.Transport
   @spec stop(t()) :: :ok
   def stop(%__MODULE__{port: port}) do
     Port.close(port)
@@ -87,7 +88,7 @@ defmodule MingaAgent.MCP.StdioTransport do
   end
 
   # Between requests only notifications and late, correlated responses can be ignored.
-  @impl MingaAgent.MCP.Transport
+  @impl Minga.MCP.Transport
   @spec handle_transport_info(term(), t()) :: {:ok, t()} | {:down, term()}
   def handle_transport_info({port, {:data, data}}, %__MODULE__{port: port} = transport) do
     case accept(transport, data) do
@@ -116,9 +117,9 @@ defmodule MingaAgent.MCP.StdioTransport do
 
   # Project declarations with a path arrive with an absolute program that was already examined. A bare name is
   # resolved on the absolute folders of PATH at start; a relative path requires the server's directory.
-  @spec resolve_executable(ServerConfig.t(), keyword()) ::
+  @spec resolve_executable(Endpoint.t(), keyword()) ::
           {:ok, String.t()} | {:error, String.t()}
-  defp resolve_executable(%ServerConfig{command: command, cwd: cwd}, path_opts) do
+  defp resolve_executable(%Endpoint{command: command, cwd: cwd}, path_opts) do
     if Path.type(command) == :absolute do
       {:ok, command}
     else
@@ -130,17 +131,17 @@ defmodule MingaAgent.MCP.StdioTransport do
   end
 
   # The server starts in the directory its config names: the project root. Without one it starts where Minga runs.
-  @spec working_directory(ServerConfig.t()) :: [{:cd, charlist()}]
-  defp working_directory(%ServerConfig{cwd: cwd}) when is_binary(cwd),
+  @spec working_directory(Endpoint.t()) :: [{:cd, charlist()}]
+  defp working_directory(%Endpoint{cwd: cwd}) when is_binary(cwd),
     do: [{:cd, String.to_charlist(cwd)}]
 
-  defp working_directory(%ServerConfig{cwd: nil}), do: []
+  defp working_directory(%Endpoint{cwd: nil}), do: []
 
-  @spec port_env(ServerConfig.t()) :: [env_entry()]
-  def port_env(%ServerConfig{} = config), do: port_env(config, System.get_env())
+  @spec port_env(Endpoint.t()) :: [env_entry()]
+  def port_env(%Endpoint{} = config), do: port_env(config, System.get_env())
 
-  @spec port_env(ServerConfig.t(), %{String.t() => String.t()}) :: [env_entry()]
-  def port_env(%ServerConfig{env: env}, inherited_env) when is_map(inherited_env) do
+  @spec port_env(Endpoint.t(), %{String.t() => String.t()}) :: [env_entry()]
+  def port_env(%Endpoint{env: env}, inherited_env) when is_map(inherited_env) do
     explicit_env = Map.new(env)
 
     inherited_allowlist =
@@ -196,7 +197,7 @@ defmodule MingaAgent.MCP.StdioTransport do
   defp deadline(timeout) when is_integer(timeout) and timeout >= 0,
     do: System.monotonic_time(:millisecond) + timeout
 
-  @spec await_response(t(), term(), deadline()) :: MingaAgent.MCP.Transport.request_result()
+  @spec await_response(t(), term(), deadline()) :: Minga.MCP.Transport.request_result()
   defp await_response(%__MODULE__{port: port} = transport, id, deadline) do
     receive do
       {^port, {:data, data}} ->
@@ -216,7 +217,7 @@ defmodule MingaAgent.MCP.StdioTransport do
     end
   end
 
-  @spec continue_waiting(t(), term(), deadline()) :: MingaAgent.MCP.Transport.request_result()
+  @spec continue_waiting(t(), term(), deadline()) :: Minga.MCP.Transport.request_result()
   defp continue_waiting(transport, id, deadline) do
     case remaining_ms(deadline) do
       0 -> cancel_request(transport, id)
@@ -224,7 +225,7 @@ defmodule MingaAgent.MCP.StdioTransport do
     end
   end
 
-  @spec cancel_request(t(), term()) :: MingaAgent.MCP.Transport.request_result()
+  @spec cancel_request(t(), term()) :: Minga.MCP.Transport.request_result()
   defp cancel_request(%__MODULE__{port: port} = transport, id) do
     message = Minga.MCP.Protocol.cancel(id, "Request timed out")
 
@@ -235,7 +236,7 @@ defmodule MingaAgent.MCP.StdioTransport do
   end
 
   @spec handle_frame(t(), term(), binary(), deadline()) ::
-          MingaAgent.MCP.Transport.request_result()
+          Minga.MCP.Transport.request_result()
   defp handle_frame(transport, id, frame, deadline) do
     case decode_frame(frame) do
       {:result, ^id, result} -> {:ok, result, transport}

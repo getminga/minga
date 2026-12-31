@@ -2,10 +2,10 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
   # async: false because these tests mutate the global MCP server contribution registry.
   use ExUnit.Case, async: false
 
+  alias Minga.MCP.FakeTransport
   alias Minga.Test.Call
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Event
-  alias MingaAgent.MCP.FakeTransport
   alias MingaAgent.MCP.ServerRegistry
   alias MingaAgent.Providers.Native
 

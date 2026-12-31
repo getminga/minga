@@ -54,9 +54,9 @@ defmodule Minga.Test.SessionCase do
       import Minga.Test.SessionCase
 
       alias Minga.Extension.CodeLease
+      alias Minga.MCP.FakeTransport
       alias MingaAgent.Branch
       alias MingaAgent.Event
-      alias MingaAgent.MCP.FakeTransport
       alias MingaAgent.MCP.ServerConfig
       alias MingaAgent.ProviderRegistry
       alias MingaAgent.Providers.Native

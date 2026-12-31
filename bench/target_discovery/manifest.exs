@@ -15,7 +15,7 @@ defmodule Drive.TargetDiscovery.Manifest do
 
     evaluator =
       Enum.map(
-        ~w(bench/target_discovery.exs lib/mcp/bridge.json lib/mcp/protocol.ex),
+        ~w(bench/target_discovery.exs lib/mcp/version lib/mcp/protocol.ex),
         &Path.join(root, &1)
       ) ++
         Path.wildcard(Path.join(root, "bench/target_discovery/*.exs"))
@@ -47,7 +47,7 @@ defmodule Drive.TargetDiscovery.Manifest do
     File.chmod!(out, 0o700)
 
     server_files =
-      for glob <- ~w(scripts/drive/**/*.{exs,json} lib/mcp/{bridge.json,protocol.ex}),
+      for glob <- ~w(scripts/drive/**/*.{exs,json} lib/mcp/{version,protocol.ex}),
           path <- Path.wildcard(Path.join(checkout, glob)),
           into: %{},
           do: {Path.relative_to(path, checkout), sha(path)}

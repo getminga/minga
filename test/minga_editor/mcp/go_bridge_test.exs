@@ -4,6 +4,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
   import MingaAgent.ArtifactRuntimeCase, only: [start_temporary_artifact_runtime: 0]
 
   alias Minga.Config.Options
+  alias Minga.MCP.Protocol
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
   alias Minga.Test.Call
   alias Minga.Test.ScriptedProvider
@@ -11,6 +12,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
   alias MingaAgent.ProviderPacks.StandIn
   alias MingaAgent.SessionManager
   alias MingaEditor.GenerationSupervisor
+  alias MingaEditor.MCP.Bridge
   alias MingaEditor.MCP.Server
   alias MingaEditor.MCP.Tools
 
@@ -95,7 +97,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
 
     try do
       discovery = rpc_call(port, 1, "server/discover", %{})
-      assert discovery["result"]["supportedVersions"] == ["2026-07-28"]
+      assert discovery["result"]["supportedVersions"] == [Protocol.version()]
 
       assert discovery["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] ==
                "minga-mcp"
@@ -114,7 +116,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       assert "send_prompt" in tool_names
 
       for definition <- Tools.tool_definitions(:sessions) do
-        assert Minga.MCP.Protocol.editor_tool(definition) in tools_resp["result"]["tools"]
+        assert Bridge.editor_tool(definition) in tools_resp["result"]["tools"]
       end
 
       for {query, id} <-
@@ -450,7 +452,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
   defp rpc_call(port, id, method, params) do
     params =
       Map.put(params, "_meta", %{
-        "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+        "io.modelcontextprotocol/protocolVersion" => Protocol.version(),
         "io.modelcontextprotocol/clientCapabilities" => %{},
         "io.modelcontextprotocol/clientInfo" => %{"name" => "bridge-test", "version" => "1"}
       })

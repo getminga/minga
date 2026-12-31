@@ -1,12 +1,12 @@
 defmodule MingaAgent.Providers.NativeMCPTest do
   use ExUnit.Case, async: true
 
+  alias Minga.MCP.FakeTransport
   alias Minga.Test.Call
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Event
-  alias MingaAgent.MCP.FakeTransport
   alias MingaAgent.MCP.ServerConfig
   alias MingaAgent.Providers.Native
   alias MingaAgent.Session.Continuation

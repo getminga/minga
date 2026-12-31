@@ -60,6 +60,69 @@ defmodule Minga.Credo.DependencyDirectionCheckTest do
     end
   end
 
+  describe "generic MCP package" do
+    test "classifies the pure modules under lib/mcp, not lib/minga/mcp" do
+      for {module, file} <- [
+            {"Endpoint", "endpoint.ex"},
+            {"LineDecoder", "line_decoder.ex"},
+            {"Protocol", "protocol.ex"},
+            {"Response", "response.ex"},
+            {"Tool", "tool.ex"},
+            {"Transport", "transport.ex"}
+          ] do
+        source = """
+        defmodule Minga.MCP.#{module} do
+          alias Minga.MCP.Protocol
+          alias Minga.MCP.Client
+        end
+        """
+
+        assert [issue] = check(source, "lib/mcp/#{file}")
+        assert issue.message =~ "Layer 0 module references Layer 1"
+        assert issue.trigger == "Minga.MCP.Client"
+
+        source
+        |> check("lib/minga/mcp/#{file}")
+        |> refute_issues()
+      end
+    end
+
+    test "classifies the client and stdio transport as Layer 1" do
+      for {module, file} <- [{"Client", "client.ex"}, {"StdioTransport", "stdio_transport.ex"}] do
+        source = """
+        defmodule Minga.MCP.#{module} do
+          alias Minga.MCP.Protocol
+          alias MingaEditor.State
+        end
+        """
+
+        assert [issue] = check(source, "lib/mcp/#{file}")
+        assert issue.message =~ "Layer 1 module references Layer 2"
+        assert issue.trigger == "MingaEditor.State"
+      end
+    end
+
+    test "rejects Agent and Editor dependencies even when the layer rule allows them" do
+      issues =
+        """
+        defmodule Minga.MCP.Client do
+          alias MingaAgent.MCP.Registry
+          alias MingaAgent.Session.Prefix
+          alias MingaEditor.UI.Picker.Item
+        end
+        """
+        |> check("lib/mcp/client.ex")
+
+      assert Enum.sort(Enum.map(issues, & &1.trigger)) == [
+               "MingaAgent.MCP.Registry",
+               "MingaAgent.Session.Prefix",
+               "MingaEditor.UI.Picker.Item"
+             ]
+
+      assert Enum.all?(issues, &(&1.message =~ "MCP package violation"))
+    end
+  end
+
   describe "Layer 0 violations (pure modules must not depend on Layer 1 or 2)" do
     test "flags Layer 0 module aliasing a Layer 1 module" do
       """

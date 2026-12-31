@@ -70,6 +70,10 @@ The "needs you" alert uses an out-of-band instruction with a kind and an opaque 
 
 An opted-in Minga instance (macOS, GTK4, TUI, or `--headless`, except `--minimal`) can start the unified [BEAM MCP server](MCP.md#drive-minga-from-an-external-harness) (`MingaEditor.MCP.Supervisor` over `MingaEditor.MCP.Tasks` and `MingaEditor.MCP.Server`) inside `MingaEditor.GenerationSupervisor` immediately after `:editor_owner`. Depending on `:mcp_server` (`:read_only` or `:sessions`), external harnesses connect through the `minga mcp` stdio bridge over an authenticated `0o600` Unix socket in a `0o700` per-user directory, rotating `core_instance_id` and bearer token whenever the Editor generation restarts.
 
+Minga also acts as an MCP client. `lib/mcp` owns the protocol, client, stdio transport, framing, tool schemas and response validation. `MingaAgent.MCP` selects the servers a session may use, passes only their connection details to `Minga.MCP.Client`, and presents tools to the model under provider-safe names. The client keeps the server’s original names. The agent stops its clients when the session ends, independently of the editor’s `:mcp_server` setting.
+
+`MingaEditor.MCP` exposes editor operations to outside callers. It owns the live editor adapter, including the permissions and routing fields for those calls. The Rust bridge discovers editors and carries requests, not a second implementation of the commands. Native callers use the same underlying operations without going through MCP. For example, native and external Help both call `Minga.Help.Lookup`.
+
 This isn't a workaround for a limitation. It's the whole point.
 
 ---

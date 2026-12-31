@@ -1,18 +1,18 @@
-defmodule MingaAgent.MCP.StdioTransportTest do
+defmodule Minga.MCP.StdioTransportTest do
   # Spawns real /bin/sh children to verify process-boundary env isolation and MCP framing.
   # OS process tests must not run concurrently because of BEAM child setup races.
   use ExUnit.Case, async: false
 
+  alias Minga.MCP.Client
+  alias Minga.MCP.Endpoint
+  alias Minga.MCP.LineDecoder
+  alias Minga.MCP.StdioTransport
   alias Minga.Test.ProcessTreeSignal
-  alias MingaAgent.MCP.Client
-  alias MingaAgent.MCP.LineDecoder
-  alias MingaAgent.MCP.ServerConfig
-  alias MingaAgent.MCP.StdioTransport
 
   @moduletag timeout: 60_000
 
   test "port_env preserves explicit env, allows startup vars, and unsets disallowed inheritance" do
-    config = %ServerConfig{
+    config = %Endpoint{
       name: "Alpha",
       command: "node",
       env: %{
@@ -44,7 +44,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
   end
 
   test "a spawned child cannot see inherited secrets once the sanitized env is applied" do
-    config = %ServerConfig{
+    config = %Endpoint{
       name: "Alpha",
       command: "/bin/sh",
       args: [
@@ -87,7 +87,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
 
       line_buffer = 64
 
-      config = %ServerConfig{
+      config = %Endpoint{
         name: "echo",
         command: "/bin/sh",
         args: ["-c", "IFS= read -r request || exit 1; printf '%s\\n' '#{json_line}'"],
@@ -146,7 +146,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
 
   describe "start/3" do
     test "takes the frame limit from the transport options, or from the default when none is given" do
-      config = %ServerConfig{name: "drain", command: "/bin/sh", args: ["-c", "cat >/dev/null"]}
+      config = %Endpoint{name: "drain", command: "/bin/sh", args: ["-c", "cat >/dev/null"]}
 
       for {opts, expected} <- [
             {[], StdioTransport.max_line_bytes()},
@@ -179,7 +179,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
 
       client =
         start_supervised!(
-          {Client, server_config: config, notify_pid: self(), request_timeout: wait_timeout()}
+          {Client, endpoint: config, notify_pid: self(), request_timeout: wait_timeout()}
         )
 
       assert {:ok, %{"content" => [%{"text" => text}]}} = Client.call_tool(client, "large", %{})
@@ -207,7 +207,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
       config = shell_config("Legacy", script)
 
       assert {:error, reason} =
-               Client.start(server_config: config, request_timeout: wait_timeout())
+               Client.start(endpoint: config, request_timeout: wait_timeout())
 
       assert reason =~ "requires 2026-07-28"
       assert reason =~ "Method not found"
@@ -242,7 +242,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
           """
 
       config = shell_config("Uncorrelated", script)
-      client = start_supervised!({Client, server_config: config, notify_pid: self()})
+      client = start_supervised!({Client, endpoint: config, notify_pid: self()})
 
       reason = {:uncorrelated_rpc_error, %{"code" => -32_600, "message" => "Message too large"}}
       assert {:error, ^reason} = Client.call_tool(client, "large", %{})
@@ -270,7 +270,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
 
       client =
         start_supervised!(
-          {Client, server_config: config, notify_pid: self(), request_timeout: wait_timeout()}
+          {Client, endpoint: config, notify_pid: self(), request_timeout: wait_timeout()}
         )
 
       assert {:error, :invalid_mcp_message} = Client.call_tool(client, "unexpected", %{})
@@ -481,7 +481,7 @@ defmodule MingaAgent.MCP.StdioTransportTest do
   end
 
   defp shell_config(name, script),
-    do: %ServerConfig{name: name, command: "/bin/sh", args: ["-c", script]}
+    do: %Endpoint{name: name, command: "/bin/sh", args: ["-c", script]}
 
   defp request(id) do
     %{

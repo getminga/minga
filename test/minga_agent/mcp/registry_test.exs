@@ -1,8 +1,8 @@
 defmodule MingaAgent.MCP.RegistryTest do
   use ExUnit.Case, async: true
 
+  alias Minga.MCP.FakeTransport
   alias MingaAgent.Event
-  alias MingaAgent.MCP.FakeTransport
   alias MingaAgent.MCP.Registry
   alias MingaAgent.MCP.ServerConfig
   alias ReqLLM.Tool
@@ -38,6 +38,16 @@ defmodule MingaAgent.MCP.RegistryTest do
 
     alpha_tool = Enum.find(tools, &(&1.name == "mcp_alpha__echo_text"))
     beta_tool = Enum.find(tools, &(&1.name == "mcp_beta__search_code"))
+
+    assert alpha_tool.parameter_schema == tool("echo-text")["inputSchema"]
+
+    assert_receive {:mcp_request,
+                    %{"method" => "server/discover", "params" => %{"_meta" => meta}}}
+
+    assert meta["io.modelcontextprotocol/clientInfo"] == %{
+             "name" => "minga",
+             "version" => Minga.version()
+           }
 
     assert {:ok, _result} = Tool.execute(alpha_tool, %{})
     assert_receive {:mcp_tool_call, "Alpha", "echo-text", %{}}
@@ -116,6 +126,19 @@ defmodule MingaAgent.MCP.RegistryTest do
     assert_receive {:mcp_tool_call, "Local Tools", "echo-text", %{}}
 
     Registry.stop_all(registry)
+  end
+
+  test "invalid environment encoding never puts a credential prefix in startup diagnostics" do
+    server = %ServerConfig{
+      name: "Broken",
+      command: "/bin/sh",
+      env: %{"TOKEN" => <<"private-prefix", 255>>}
+    }
+
+    assert {_, [], [failure]} = Registry.start_all([server], self(), supervisor: nil)
+    assert failure =~ "invalid_stdio_options"
+    refute failure =~ "private-prefix"
+    assert_receive {:agent_provider_lifecycle_event, %Event.Error{message: ^failure}}
   end
 
   test "startup failure is isolated to one server" do

@@ -1,33 +1,27 @@
-defmodule MingaAgent.MCP.Client do
+defmodule Minga.MCP.Client do
   @moduledoc """
-  Session-scoped MCP client used by the native provider.
-
-  The client discovers the server and lists its tools using MCP 2026-07-28.
-  Production uses `MingaAgent.MCP.StdioTransport`; tests inject an in-BEAM
-  transport.
+  Owns one MCP connection and its expiring tool catalog. The caller owns the client lifetime and decides how to present the server's tools.
   """
 
   use GenServer
 
+  alias Minga.MCP.Endpoint
   alias Minga.MCP.Protocol
-  alias MingaAgent.MCP.Response
-  alias MingaAgent.MCP.ServerConfig
-  alias MingaAgent.MCP.StdioTransport
-  alias MingaAgent.MCP.Tool, as: MCPTool
-  alias MingaAgent.Redaction
-  alias ReqLLM.Tool
+  alias Minga.MCP.Response
+  alias Minga.MCP.StdioTransport
+  alias Minga.MCP.Tool
 
   @default_timeout 5_000
   @protocol_version Protocol.version()
   @max_tool_pages 256
 
-  @typep catalog :: %{tools: [MCPTool.t()], expires_at: integer()}
+  @typep catalog :: %{tools: [Tool.t()], expires_at: integer()}
   @typep deadline :: integer() | :infinity
   @typep catalog_result :: {:ok, state()} | {:error, term(), state()}
   @typep cursors :: %{optional(String.t()) => true}
 
   @enforce_keys [
-    :config,
+    :endpoint,
     :transport_mod,
     :transport,
     :catalog,
@@ -39,7 +33,7 @@ defmodule MingaAgent.MCP.Client do
     :monotonic_ms
   ]
   defstruct [
-    :config,
+    :endpoint,
     :transport_mod,
     :transport,
     :catalog,
@@ -53,7 +47,7 @@ defmodule MingaAgent.MCP.Client do
 
   @typedoc "Client process state."
   @type state :: %__MODULE__{
-          config: ServerConfig.t(),
+          endpoint: Endpoint.t(),
           transport_mod: module(),
           transport: term(),
           catalog: :unsupported | catalog(),
@@ -61,7 +55,7 @@ defmodule MingaAgent.MCP.Client do
           notify_pid: pid() | nil,
           alive: boolean(),
           request_timeout: timeout(),
-          client_info: map(),
+          client_info: map() | nil,
           monotonic_ms: (-> integer())
         }
 
@@ -77,13 +71,9 @@ defmodule MingaAgent.MCP.Client do
     GenServer.start(__MODULE__, opts)
   end
 
-  @doc "Returns MCP tools with original and safe names, refreshing an expired catalog."
-  @spec list_tools(GenServer.server()) :: {:ok, [MCPTool.t()]} | {:error, term()}
+  @doc "Returns the server's tool definitions, refreshing an expired catalog."
+  @spec list_tools(GenServer.server()) :: {:ok, [Tool.t()]} | {:error, term()}
   def list_tools(client), do: safe_call(client, :list_tools)
-
-  @doc "Builds ReqLLM tools from the listed MCP tools."
-  @spec reqllm_tools(GenServer.server()) :: {:ok, [Tool.t()]} | {:error, term()}
-  def reqllm_tools(client), do: safe_call(client, :reqllm_tools)
 
   @doc "Calls an MCP tool by its original server-declared name."
   @spec call_tool(GenServer.server(), String.t(), map()) :: {:ok, term()} | {:error, term()}
@@ -94,14 +84,14 @@ defmodule MingaAgent.MCP.Client do
   @impl GenServer
   @spec init(keyword()) :: {:ok, state()} | {:stop, term()}
   def init(opts) do
-    case normalize_config(opts) do
-      {:ok, config} ->
+    case Keyword.get(opts, :endpoint) do
+      %Endpoint{} = endpoint ->
         Process.flag(:trap_exit, true)
         transport_mod = Keyword.get(opts, :transport, StdioTransport)
         transport_opts = Keyword.get(opts, :transport_opts, [])
 
         state = %__MODULE__{
-          config: config,
+          endpoint: endpoint,
           transport_mod: transport_mod,
           transport: nil,
           catalog: :unsupported,
@@ -109,29 +99,28 @@ defmodule MingaAgent.MCP.Client do
           notify_pid: Keyword.get(opts, :notify_pid),
           alive: true,
           request_timeout: Keyword.get(opts, :request_timeout, @default_timeout),
-          client_info: %{"name" => "minga", "version" => Minga.version()},
+          client_info: Keyword.get(opts, :client_info),
           monotonic_ms:
             Keyword.get(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
         }
 
         start_transport(state, transport_opts, deadline(state))
 
-      {:error, reason} ->
-        {:stop, reason}
+      _other ->
+        {:stop, "MCP endpoint is required"}
     end
   end
 
   @impl GenServer
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
-  def handle_call(message, _from, %{alive: false} = state)
-      when message in [:list_tools, :reqllm_tools] do
+  def handle_call(:list_tools, _from, %{alive: false} = state) do
     {:reply, {:error, unavailable_message(state)}, state}
   end
 
-  def handle_call(message, _from, state) when message in [:list_tools, :reqllm_tools] do
+  def handle_call(:list_tools, _from, state) do
     case refresh_catalog(state) do
       {:ok, state} ->
-        {:reply, {:ok, listed_tools(state, message)}, state}
+        {:reply, {:ok, listed_tools(state.catalog)}, state}
 
       {:error, reason, state} ->
         {:reply, {:error, reason}, maybe_mark_transport_down(state, reason)}
@@ -143,7 +132,7 @@ defmodule MingaAgent.MCP.Client do
   end
 
   def handle_call({:call_tool, _name, _args}, _from, %{catalog: :unsupported} = state) do
-    {:reply, {:error, "MCP server #{state.config.name} does not advertise tools"}, state}
+    {:reply, {:error, "MCP server #{state.endpoint.name} does not advertise tools"}, state}
   end
 
   def handle_call({:call_tool, name, args}, _from, state) do
@@ -177,7 +166,7 @@ defmodule MingaAgent.MCP.Client do
 
   @spec start_transport(state(), keyword(), deadline()) :: {:ok, state()} | {:stop, term()}
   defp start_transport(state, transport_opts, deadline) do
-    with {:ok, transport} <- state.transport_mod.start(state.config, self(), transport_opts),
+    with {:ok, transport} <- state.transport_mod.start(state.endpoint, self(), transport_opts),
          {:ok, state} <- discover(%{state | transport: transport}, deadline) do
       {:ok, state}
     else
@@ -187,22 +176,6 @@ defmodule MingaAgent.MCP.Client do
 
       {:error, reason} ->
         {:stop, reason}
-    end
-  end
-
-  @spec normalize_config(keyword()) :: {:ok, ServerConfig.t()} | {:error, String.t()}
-  defp normalize_config(opts) do
-    case Keyword.fetch(opts, :server_config) do
-      {:ok, server_config} ->
-        server_config
-        |> ServerConfig.normalize()
-        |> case do
-          {:ok, nil} -> {:error, "MCP server config is required"}
-          other -> other
-        end
-
-      :error ->
-        {:error, "MCP server config is required"}
     end
   end
 
@@ -218,10 +191,17 @@ defmodule MingaAgent.MCP.Client do
     else
       {:error, reason, state} ->
         {:error,
-         "MCP server/discover failed (requires #{@protocol_version}): #{Redaction.format_error(reason)}",
+         "MCP server/discover failed (requires #{@protocol_version}): #{discovery_error(reason)}",
          state}
     end
   end
+
+  # Do not include arbitrary server error data or launch options in startup diagnostics.
+  @spec discovery_error(term()) :: String.t()
+  defp discovery_error(%{"message" => message}) when is_binary(message), do: message
+  defp discovery_error(reason) when is_binary(reason), do: reason
+  defp discovery_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp discovery_error(_reason), do: "transport error"
 
   @spec tag_error(:ok | {:ok, value} | {:error, term()}, state()) ::
           :ok | {:ok, value} | {:error, term(), state()}
@@ -265,7 +245,7 @@ defmodule MingaAgent.MCP.Client do
   defp collect_page(state, {pages, expires_at}, nil, _seen, deadline) do
     definitions = :lists.append(Enum.reverse(pages))
 
-    with {:ok, tools} <- MCPTool.from_list(state.config.name, definitions),
+    with {:ok, tools} <- Tool.from_list(definitions),
          :ok <- check_deadline(deadline, state.monotonic_ms.()) do
       {:ok, %{state | catalog: %{tools: tools, expires_at: expires_at}}}
     else
@@ -329,27 +309,9 @@ defmodule MingaAgent.MCP.Client do
     end
   end
 
-  @spec listed_tools(state(), :list_tools | :reqllm_tools) :: [MCPTool.t()] | [Tool.t()]
-  defp listed_tools(%{catalog: :unsupported}, _message), do: []
-  defp listed_tools(%{catalog: %{tools: tools}}, :list_tools), do: tools
-
-  defp listed_tools(%{catalog: %{tools: tools}}, :reqllm_tools) do
-    client = self()
-    Enum.map(tools, &to_reqllm_tool(client, &1))
-  end
-
-  @spec to_reqllm_tool(GenServer.server(), MCPTool.t()) :: Tool.t()
-  defp to_reqllm_tool(client, %MCPTool{} = tool) do
-    original_name = tool.name
-
-    Tool.new!(
-      name: tool.safe_name,
-      description:
-        "#{tool.description}\n\nMCP server: #{tool.server_name}. Original tool name: #{tool.name}.",
-      parameter_schema: tool.input_schema,
-      callback: fn args -> call_tool(client, original_name, args || %{}) end
-    )
-  end
+  @spec listed_tools(:unsupported | catalog()) :: [Tool.t()]
+  defp listed_tools(:unsupported), do: []
+  defp listed_tools(%{tools: tools}), do: tools
 
   @spec safe_call(GenServer.server(), term()) :: term()
   defp safe_call(client, message) do
@@ -392,13 +354,13 @@ defmodule MingaAgent.MCP.Client do
   defp transport_down_reason?(_reason), do: false
 
   @spec unavailable_message(state()) :: String.t()
-  defp unavailable_message(state), do: "MCP server #{state.config.name} is unavailable"
+  defp unavailable_message(state), do: "MCP server #{state.endpoint.name} is unavailable"
 
   @spec notify_down(state(), term()) :: :ok
   defp notify_down(%{notify_pid: nil}, _reason), do: :ok
 
   defp notify_down(state, reason) do
-    send(state.notify_pid, {:mcp_client_down, self(), state.config.name, reason})
+    send(state.notify_pid, {:mcp_client_down, self(), state.endpoint.name, reason})
     :ok
   end
 end

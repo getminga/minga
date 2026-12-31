@@ -262,7 +262,7 @@ defmodule Drive.TargetDiscoveryTest do
       assert frozen["agent_sha256"] == digest("agent-binary")
 
       for path <-
-            ~w(bench/target_discovery.exs bench/target_discovery/load.exs bench/target_discovery/proxy.exs lib/mcp/protocol.ex lib/mcp/bridge.json test/drive/quit_prompt_keys.jsonl test/drive/fixtures/project_search.ex.fixture) do
+            ~w(bench/target_discovery.exs bench/target_discovery/load.exs bench/target_discovery/proxy.exs lib/mcp/protocol.ex lib/mcp/version test/drive/quit_prompt_keys.jsonl test/drive/fixtures/project_search.ex.fixture) do
         assert frozen["sha256"][path] == digest(File.read!(Path.join(@root, path)))
       end
 
@@ -272,7 +272,7 @@ defmodule Drive.TargetDiscoveryTest do
         "scripts/drive/server.exs" => "server",
         "scripts/drive/tools.json" => "tools",
         "lib/mcp/protocol.ex" => "protocol",
-        "lib/mcp/bridge.json" => "contract"
+        "lib/mcp/version" => "protocol-version"
       }
 
       binaries = %{

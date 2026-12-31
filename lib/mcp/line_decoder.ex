@@ -1,4 +1,4 @@
-defmodule MingaAgent.MCP.LineDecoder do
+defmodule Minga.MCP.LineDecoder do
   @moduledoc """
   Bounded incremental decoder for one JSON-lines frame.
 
