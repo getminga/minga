@@ -832,8 +832,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
       case unresolved do
         [] -> []
-        [%{path: path}] -> [{"@#{path}", "not found, won't attach"}]
-        many -> [{"#{length(many)} missing", "won't attach"}]
+        [%{path: path}] -> [{"@#{path}", "not in catalog, checked on send"}]
+        many -> [{"#{length(many)} unindexed", "checked on send"}]
       end
     end
   end

@@ -307,7 +307,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
       assert [%{severity: :error, start_col: 0, end_col: 20}] = unresolved.diagnostic_ranges
 
       assert unresolved.accessibility_label ==
-               "Agent prompt, @lib/minga/author.ex not found, will not attach"
+               "Agent prompt, @lib/minga/author.ex not in catalog, checked on send"
 
       partial_ctx = prompt_ctx("@lib/minga/buffer/auth", input_focused: true)
 

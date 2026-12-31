@@ -730,7 +730,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert model.prompt ==
                "see @lib/minga/buffer/author.ex and `@ignored.ex` and @lib/minga/author.ex"
 
-      assert {"@lib/minga/author.ex", "not found, won't attach"} in model.composer_hints
+      assert {"@lib/minga/author.ex", "not in catalog, checked on send"} in model.composer_hints
       refute Enum.any?(model.composer_hints, fn {k, _} -> k == "@ignored.ex" end)
 
       unchecked_panel = %{unresolved_panel | mention_statuses: %{}}

@@ -743,7 +743,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   @spec format_mention_status({token_status(), String.t()}) :: String.t()
   defp format_mention_status({:valid, path}), do: "@#{path} will attach"
   defp format_mention_status({:partial, path}), do: "@#{path} choosing file"
-  defp format_mention_status({:invalid, path}), do: "@#{path} not found, will not attach"
+  defp format_mention_status({:invalid, path}), do: "@#{path} not in catalog, checked on send"
 
   @spec clipped_token_ranges(
           [token_range()],

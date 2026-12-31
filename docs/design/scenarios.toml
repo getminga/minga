@@ -2165,7 +2165,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
-notes = "A matching file mention (`@lib/minga/buffer/author.ex`) locks into a rounded capsule pill with a file icon and hover remove slot, deleted atomically by one Backspace and expanded back to `@path` on send. An unresolved mention (`@lib/minga/author.ex`) stays editable plain text with a wavy error underline and a visible status hint (`not found, won't attach`). Inline backtick spans (`foo @lib/minga/author.ex bar`) stay literal with no popup, no decoration, and no status hint."
+notes = "A matching file mention (`@lib/minga/buffer/author.ex`) locks into a rounded capsule pill with a file icon and hover remove slot, deleted atomically by one Backspace and expanded back to `@path` on send. An unindexed mention (`@lib/minga/author.ex`) stays editable plain text with a wavy underline and a visible status hint (`not in catalog, checked on send`) because ignored files are still checked directly on send. Inline backtick spans (`foo @lib/minga/author.ex bar`) stay literal with no popup, no decoration, and no status hint."
 
 [[scenario]]
 id = "minga.composer.image.draft"

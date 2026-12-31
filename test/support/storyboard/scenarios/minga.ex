@@ -796,7 +796,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert model.ui.agent_chat.prompt ==
                        "Compare @lib/minga/buffer/author.ex with @lib/minga/author.ex and `foo @lib/minga/author.ex bar`"
 
-              assert {"@lib/minga/author.ex", "not found, won't attach"} in model.ui.agent_chat.composer_hints,
+              assert {"@lib/minga/author.ex", "not in catalog, checked on send"} in model.ui.agent_chat.composer_hints,
                      "got hints=#{inspect(model.ui.agent_chat.composer_hints)} completion=#{inspect(model.ui.agent_chat.prompt_completion)}"
 
               assert_mode(model, :insert)
