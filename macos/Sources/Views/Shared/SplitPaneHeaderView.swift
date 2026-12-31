@@ -399,3 +399,130 @@ public struct SplitPaneHeaderView: View {
         return qualifier.isEmpty ? [] : [qualifier]
     }
 }
+
+/// Xcode-style progressive path-then-file breadcrumb (`[folder] seg › … › [doc] leaf`) reused across
+/// Guided Review Tour stops and the composer Changes popover so the filename always follows its path.
+public struct XcodePathBreadcrumbView: View {
+    public let path: String
+    public let emphasized: Bool
+    public let fontStep: Typography.Step
+
+    @Environment(\.themeColors) private var theme
+
+    public init(path: String, emphasized: Bool = true, fontStep: Typography.Step = .body) {
+        self.path = path
+        self.emphasized = emphasized
+        self.fontStep = fontStep
+    }
+
+    public var body: some View {
+        let components = Self.splitPath(path)
+        let folders = components.folders
+        let leaf = components.leaf
+
+        ViewThatFits(in: .horizontal) {
+            if !folders.isEmpty {
+                breadcrumbRow(folders: folders, leaf: leaf, truncateLeaf: false)
+            }
+            if folders.count >= 3 {
+                compressedMiddleRow(first: folders[0], last: folders[folders.count - 1], leaf: leaf)
+            }
+            if folders.count >= 2 {
+                tightParentRow(lastFolder: folders[folders.count - 1], leaf: leaf)
+            }
+            leafView(leaf: leaf, truncate: true)
+        }
+        .accessibilityLabel(path)
+    }
+
+    private func breadcrumbRow(folders: [String], leaf: String, truncateLeaf: Bool) -> some View {
+        HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
+            folderIcon
+            ForEach(Array(folders.enumerated()), id: \.offset) { index, segment in
+                if index > 0 {
+                    chevronIcon
+                }
+                segmentLabel(segment)
+            }
+            chevronIcon
+            leafView(leaf: leaf, truncate: truncateLeaf)
+        }
+    }
+
+    private func compressedMiddleRow(first: String, last: String, leaf: String) -> some View {
+        HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
+            folderIcon
+            segmentLabel(first)
+            chevronIcon
+            segmentLabel("…")
+            chevronIcon
+            segmentLabel(last)
+            chevronIcon
+            leafView(leaf: leaf, truncate: false)
+        }
+    }
+
+    private func tightParentRow(lastFolder: String, leaf: String) -> some View {
+        HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
+            segmentLabel("…")
+            chevronIcon
+            folderIcon
+            segmentLabel(lastFolder)
+            chevronIcon
+            leafView(leaf: leaf, truncate: false)
+        }
+    }
+
+    private func leafView(leaf: String, truncate: Bool) -> some View {
+        HStack(spacing: Spacing.xs) {
+            Image(systemName: "doc.text")
+                .font(Typography.font(.small, weight: .regular))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .accessibilityHidden(true)
+            Text(leaf)
+                .font(Typography.font(fontStep, weight: emphasized ? .semibold : .regular))
+                .foregroundStyle(emphasized ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: !truncate, vertical: false)
+        }
+    }
+
+    private var folderIcon: some View {
+        Image(systemName: "folder")
+            .font(Typography.font(.small, weight: .regular))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .accessibilityHidden(true)
+    }
+
+    private var chevronIcon: some View {
+        Image(systemName: "chevron.right")
+            .font(Typography.font(.caption, weight: .semibold))
+            .foregroundStyle(theme.roleColor(.textMuted).opacity(PaneHeaderMetrics.breadcrumbChevronOpacity))
+            .accessibilityHidden(true)
+    }
+
+    private func segmentLabel(_ segment: String) -> some View {
+        Text(segment)
+            .font(Typography.font(.small, weight: .regular))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    nonisolated public static func splitPath(_ path: String) -> (folders: [String], leaf: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ([], "") }
+        if let colonIndex = trimmed.firstIndex(of: ":"),
+           !trimmed[..<colonIndex].contains("/") {
+            let worktree = String(trimmed[..<colonIndex])
+            let rest = String(trimmed[trimmed.index(after: colonIndex)...])
+            let parts = rest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            guard let leaf = parts.last else { return ([], trimmed) }
+            return ([worktree] + Array(parts.dropLast()), leaf)
+        }
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let leaf = parts.last else { return ([], trimmed) }
+        return (Array(parts.dropLast()), leaf)
+    }
+}

@@ -59,6 +59,8 @@ nonisolated public enum FrontendActionComposition {
                 auxID: UInt64(surface),
                 payload: sha256
             )
+        case .editTimelineAction(let offer, let actionID, let rowID):
+            .surfaceAction(surface: .structuredList(.editTimeline), offer: offer, actionID: actionID, rowID: rowID)
         }
     }
     public static func outbound(_ action: AgentApprovalCard.Action) -> OutboundAction {

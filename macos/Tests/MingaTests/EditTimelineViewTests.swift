@@ -102,6 +102,45 @@ struct EditTimelineViewTests {
         #expect(try selectedLabels() == ["Review Sources/second.swift"])
     }
 
+    @Test("Composer Changes control shows honest counts and Xcode path-then-file splitting")
+    @MainActor func composerChangesControlAndBreadcrumbs() throws {
+        let split = XcodePathBreadcrumbView.splitPath("lib/minga_editor/agent/task_review.ex")
+        #expect(split.folders == ["lib", "minga_editor", "agent"])
+        #expect(split.leaf == "task_review.ex")
+
+        let worktree = XcodePathBreadcrumbView.splitPath("feat-tour:lib/foo.ex")
+        #expect(worktree.folders == ["feat-tour", "lib"])
+        #expect(worktree.leaf == "foo.ex")
+
+        let state = StructuredListState(surface: .editTimeline)
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 7,
+            focused: false,
+            flags: [],
+            status: .ready,
+            statusLabel: "2 files · 1 pending",
+            selectedID: 0,
+            currentID: 1,
+            title: "Changes",
+            subtitle: "2 files",
+            hints: [],
+            controls: [Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .accent, flags: [.actionable], title: "lib/a.ex", subtitle: "2 pending", badge: "/repo/lib/a.ex", meta: "+12 −3"),
+                Wire.StructuredListRow(id: 2, tone: .success, flags: [.actionable], title: "lib/b.ex", subtitle: "reviewed", badge: "/repo/lib/b.ex", meta: "+4 −1")
+            ]
+        ))
+
+        let control = AgentSessionChangesControl(state: state) { _, _, _ in }
+            .environment(\.themeColors, ThemeColors())
+        let button = try control.inspect().find(ViewType.Button.self)
+        #expect(try button.accessibilityLabel().string() == "Session changes")
+        #expect(try button.accessibilityValue().string() == "2 files · 1 pending")
+    }
+
     @MainActor private func timelineState(
         paths: [String], offer: UInt64, status: Wire.StructuredListStatus = .ready, currentID: UInt64 = 0
     ) -> StructuredListState {

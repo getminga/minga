@@ -111,7 +111,8 @@ public final class GUIState {
         subagentPeekState: subagentPeekState,
         conversationDropState: conversationDropState,
         assetThumbnailCache: assetThumbnailCache,
-        emptyStateState: emptyStateState, extensionPanelsState: extensionPanelsState
+        emptyStateState: emptyStateState, extensionPanelsState: extensionPanelsState,
+        editTimelineListState: editTimelineListState
     )
 
     /// Stable editor-overlay-scoped input created and owned by this GUI state.
@@ -448,6 +449,7 @@ public final class EditorHostInput {
     public let assetThumbnailCache: AssetThumbnailCache
     public let emptyStateState: EmptyStateState
     public let extensionPanelsState: PopoverCardCollectionState
+    public let editTimelineListState: StructuredListState
 
     public var currentTheme: ThemeColors { theme.current }
     public var currentWindowContents: [UInt16: any PaneWindowContent] { windows.current }
@@ -461,7 +463,8 @@ public final class EditorHostInput {
         agentQueueState: AgentQueueState, agentHelpState: AgentHelpState,
         subagentPeekState: SubagentPeekState, conversationDropState: ConversationDropState,
         assetThumbnailCache: AssetThumbnailCache,
-        emptyStateState: EmptyStateState, extensionPanelsState: PopoverCardCollectionState
+        emptyStateState: EmptyStateState, extensionPanelsState: PopoverCardCollectionState,
+        editTimelineListState: StructuredListState
     ) {
         self.theme = theme
         self.windows = windows
@@ -476,6 +479,7 @@ public final class EditorHostInput {
         self.assetThumbnailCache = assetThumbnailCache
         self.emptyStateState = emptyStateState
         self.extensionPanelsState = extensionPanelsState
+        self.editTimelineListState = editTimelineListState
     }
 }
 

@@ -302,14 +302,18 @@ public enum PreviewFixtures {
         state.seed(messages: agentChatMessages())
     }
 
-    /// The narrow Agent conversation fixture: no sidebar, and the All Changes row.
+    /// The narrow Agent conversation fixture: no sidebar, and the composer Changes button.
     public static func populateAgentWorkspace(_ gui: GUIState) {
-        let rows: [Wire.StructuredListRow] = ["lib/minga/editor.ex", "macos/Sources/Views/NotificationCenterView.swift"].enumerated().map { index, path in
+        let rows: [Wire.StructuredListRow] = [
             Wire.StructuredListRow(
-                id: UInt64(index + 1), tone: .muted, flags: [.actionable, .titleTruncateHead],
-                title: path, subtitle: "Review", meta: "1 +12/-3"
+                id: 1, tone: .accent, flags: [.actionable, .titleTruncateHead],
+                title: "lib/minga/editor.ex", subtitle: "2 pending", badge: "lib/minga/editor.ex", meta: "+12 −3"
+            ),
+            Wire.StructuredListRow(
+                id: 2, tone: .success, flags: [.actionable, .titleTruncateHead],
+                title: "macos/Sources/Views/NotificationCenterView.swift", subtitle: "reviewed", badge: "macos/Sources/Views/NotificationCenterView.swift", meta: "+8 −1"
             )
-        }
+        ]
         gui.editTimelineListState.update(Wire.StructuredList(
             surface: .editTimeline,
             placement: Wire.StructuredListPlacement.strip.rawValue,
@@ -317,9 +321,11 @@ public enum PreviewFixtures {
             focused: false,
             flags: [],
             status: .ready,
+            statusLabel: "2 files · 1 pending",
             selectedID: 0,
             currentID: 0,
-            title: "Edit Timeline",
+            title: "Changes",
+            subtitle: "2 files",
             hints: [],
             controls: [Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)],
             empty: nil,

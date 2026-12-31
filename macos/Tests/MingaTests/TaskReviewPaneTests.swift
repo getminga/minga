@@ -592,6 +592,85 @@ struct TaskReviewPaneTests {
         _ = sent
     }
 
+    @Test("Guided Review Tour renders Stop selector, Skip/Files pills, Xcode path breadcrumb, and unified @@ diff box")
+    func guidedReviewTourRendersUnifiedDiffStop() throws {
+        let nodes: [Node] = [
+            Node(id: "header", parentID: "", kind: .header, line: 0xFFFFFFF0, flags: 0, fields: [
+                Field(role: .title, state: 0, action: 0, firstByte: 0, lastByte: 14, text: "*minga-review*")
+            ]),
+            Node(id: "actions", parentID: "", kind: .actions, line: 0xFFFFFFF1, flags: 0, fields: [
+                Field(role: .keepKey, state: 0, action: 4, firstByte: 0, lastByte: 1, text: "y"),
+                Field(role: .primaryAction, state: 0, action: 4, firstByte: 1, lastByte: 6, text: " Keep"),
+                Field(role: .rejectKey, state: 0, action: 4, firstByte: 6, lastByte: 7, text: "n"),
+                Field(role: .primaryAction, state: 0, action: 4, firstByte: 7, lastByte: 14, text: " Reject"),
+                Field(role: .key, state: 0, action: 3, firstByte: 14, lastByte: 15, text: "s"),
+                Field(role: .action, state: 0, action: 3, firstByte: 15, lastByte: 20, text: " Skip"),
+                Field(role: .key, state: 0, action: 3, firstByte: 20, lastByte: 21, text: "Y"),
+                Field(role: .action, state: 0, action: 3, firstByte: 21, lastByte: 30, text: " Keep all"),
+                Field(role: .key, state: 0, action: 3, firstByte: 30, lastByte: 33, text: "] F"),
+                Field(role: .action, state: 0, action: 3, firstByte: 33, lastByte: 39, text: " Files"),
+                Field(role: .key, state: 0, action: 3, firstByte: 39, lastByte: 40, text: "q"),
+                Field(role: .action, state: 0, action: 3, firstByte: 40, lastByte: 46, text: " Close")
+            ]),
+            Node(id: "task", parentID: "", kind: .task, line: 0xFFFFFFF2, flags: 0, fields: [
+                Field(role: .title, state: 0, action: 0, firstByte: 0, lastByte: 15, text: "Refactor router")
+            ]),
+            Node(id: "summary", parentID: "task", kind: .summary, line: 0xFFFFFFF3, flags: 0, fields: [
+                Field(role: .current, state: 0, action: 3, firstByte: 0, lastByte: 11, text: "Stop 1 of 2"),
+                Field(role: .meta, state: 0, action: 0, firstByte: 11, lastByte: 21, text: " · 2 files"),
+                Field(role: .addition, state: 0, action: 0, firstByte: 21, lastByte: 24, text: "+10"),
+                Field(role: .removal, state: 0, action: 0, firstByte: 24, lastByte: 28, text: " −2"),
+                Field(role: .meta, state: 0, action: 0, firstByte: 28, lastByte: 49, text: " · 1 of 3 changes kept")
+            ]),
+            Node(id: "file:a", parentID: "pending", kind: .file, line: 0, flags: 0, fields: [
+                Field(role: .file, state: 0, action: 0, firstByte: 0, lastByte: 27, text: "lib/minga_editor/router.ex"),
+                Field(role: .meta, state: 0, action: 0, firstByte: 29, lastByte: 36, text: "2 hunks")
+            ]),
+            Node(id: "change:1", parentID: "file:a", kind: .change, line: 1, flags: 0, fields: [
+                Field(role: .hunk, state: 0, action: 1, firstByte: 0, lastByte: 18, text: "@@ -10,1 +10,2 @@"),
+                Field(role: .meta, state: 0, action: 1, firstByte: 20, lastByte: 34, text: "added 1 line")
+            ]),
+            Node(id: "diff:1", parentID: "change:1", kind: .diff, line: 2, flags: 0, fields: [
+                Field(role: .added, state: 0, action: 0, firstByte: 3, lastByte: 5, text: "+ "),
+                Field(role: .diffCode, state: 0, action: 0, firstByte: 5, lastByte: 19, text: "handle_tour()")
+            ]),
+            Node(id: "change:2", parentID: "file:a", kind: .change, line: 3, flags: 0, fields: [
+                Field(role: .hunk, state: 0, action: 1, firstByte: 0, lastByte: 18, text: "@@ -40,1 +41,1 @@"),
+                Field(role: .meta, state: 0, action: 1, firstByte: 20, lastByte: 40, text: "replaced 1 line with 1")
+            ]),
+            Node(id: "diff:2", parentID: "change:2", kind: .diff, line: 4, flags: 0, fields: [
+                Field(role: .removed, state: 0, action: 0, firstByte: 3, lastByte: 5, text: "- "),
+                Field(role: .diffCode, state: 0, action: 0, firstByte: 5, lastByte: 13, text: "old_fn()")
+            ])
+        ]
+        let update = Wire.TaskReview(windowID: 7, generation: 1, offer: 55, selectedLine: 1, closedGroups: [], replaceNodes: true, nodes: nodes)
+        let doc = try #require(Wire.TaskReviewDocument(update: update, previous: nil))
+        let content = try committed(try windowContent(
+            anchor: 0, resident: true,
+            texts: ["lib/minga_editor/router.ex", "@@ -10,1 +10,2 @@", "   + handle_tour()", "@@ -40,1 +41,1 @@", "   - old_fn()"]
+        ))
+        let pane = TaskReviewPane(document: doc, content: content)
+        let state = TaskReviewPaneState()
+        state.publish([pane])
+        let recorder = AnatomyPartRecorder()
+        let view = TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors(), sendAction: nil)
+        let host = NSHostingView(rootView: view.environment(\.anatomyPartRecorder, recorder))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 540),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+
+        #expect(recorder.frames.contains { $0.name == "review.hintKey" && $0.text == "s" })
+        #expect(recorder.frames.contains { $0.name == "review.hintKey" && $0.text == "] F" })
+        #expect(recorder.frames.contains { $0.name == "review.path" && $0.text == "lib/minga_editor/router.ex" })
+        #expect(recorder.frames.contains { $0.name == "review.change" && $0.text == "@@ -10,1 +10,2 @@" })
+        #expect(recorder.frames.contains { $0.name == "review.change" && $0.text == "@@ -40,1 +41,1 @@" })
+        #expect(recorder.frames.contains { $0.name == "review.current" && $0.text == "current" })
+        #expect(recorder.frames.contains { $0.name == "review.diff" && $0.text == "handle_tour()" })
+        #expect(recorder.frames.contains { $0.name == "review.diff" && $0.text == "old_fn()" })
+    }
+
     private struct MountedReview: View {
         let state: TaskReviewPaneState
         var body: some View {

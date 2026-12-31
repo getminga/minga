@@ -1,3 +1,4 @@
+import MingaProtocol
 import SwiftUI
 
 /// The conversation's model, thinking and command controls, at the composer's foot. They sit with the prompt rather
@@ -769,5 +770,327 @@ package final class AgentWorkingFolderKeyboardResponder: NSView, NativePanelFocu
             return
         }
         super.keyDown(with: event)
+    }
+}
+
+/// Compact neutral Changes control inside the composer control rail (`:edit_timeline` structured list).
+/// Drops smoothly to `4 files` in narrow splits and opens an anchored popover above the button.
+public struct AgentSessionChangesControl: View {
+    public let state: StructuredListState
+    public let onAction: (@MainActor @Sendable (UInt64, String, UInt64) -> Void)?
+
+    @Environment(\.themeColors) private var theme
+    @State private var isHovered: Bool = false
+    @State private var showPopover: Bool = false
+
+    public init(
+        state: StructuredListState,
+        onAction: (@MainActor @Sendable (UInt64, String, UInt64) -> Void)?
+    ) {
+        self.state = state
+        self.onAction = onAction
+    }
+
+    private var fullLabel: String {
+        if !state.list.statusLabel.isEmpty { return state.list.statusLabel }
+        if !state.list.subtitle.isEmpty { return state.list.subtitle }
+        let count = state.rows.count
+        return count == 1 ? "1 file" : "\(count) files"
+    }
+
+    private var compactLabel: String {
+        if !state.list.subtitle.isEmpty { return state.list.subtitle }
+        let count = state.rows.count
+        return count == 1 ? "1 file" : "\(count) files"
+    }
+
+    private var fullAttributedLabel: AttributedString {
+        var result = AttributedString(fullLabel)
+        result.font = Typography.font(.body, weight: .medium)
+        result.foregroundColor = theme.agentSecondaryFg
+        if let range = result.range(of: " · ") {
+            let suffix = range.lowerBound..<result.endIndex
+            result[suffix].font = Typography.font(.body)
+            result[suffix].foregroundColor = theme.agentMutedFg
+        }
+        return result
+    }
+
+    public var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                Image(systemName: "plus.forwardslash.minus")
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(theme.agentMutedFg)
+                    .accessibilityHidden(true)
+
+                ViewThatFits(in: .horizontal) {
+                    Text(fullAttributedLabel)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(compactLabel)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.agentSecondaryFg)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Image(systemName: showPopover ? "chevron.down" : "chevron.up")
+                    .font(Typography.font(.micro, weight: .semibold))
+                    .foregroundStyle(theme.agentMutedFg)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, ConversationMetrics.composerPillPaddingH)
+            .frame(height: ConversationMetrics.composerControlHeight)
+            .background {
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .fill(theme.agentTextFg.opacity(isHovered || showPopover ? HomeMetrics.washOpacity : 0))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .strokeBorder(
+                        theme.roleColor(.border).opacity(HomeMetrics.neutralButtonBorderOpacity),
+                        lineWidth: Spacing.pixel
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .disabled(onAction == nil)
+        .onHover { isHovered = $0 }
+        .onChange(of: state.list.offer) { _, next in
+            if next == 0 { showPopover = false }
+        }
+        .popover(isPresented: $showPopover, arrowEdge: .top) {
+            AgentSessionChangesPopover(
+                state: state,
+                onSelectRow: { offer, rowID in
+                    guard state.list.offer == offer else { return }
+                    showPopover = false
+                    onAction?(offer, "review_file", rowID)
+                },
+                onBrowseAll: { offer in
+                    guard state.list.offer == offer else { return }
+                    showPopover = false
+                    onAction?(offer, "browse_files", 0)
+                }
+            )
+            .environment(\.themeColors, theme)
+            .onExitCommand { showPopover = false }
+        }
+        .help("Session file changes (] F to search all)")
+        .accessibilityLabel("Session changes")
+        .accessibilityValue(fullLabel)
+        .accessibilityHint("Shows files changed in this session; opens Review for pending files or opens settled files directly")
+        .accessibilityAddTraits(.isButton)
+        .modifier(AgentHeaderControlPointingHandModifier(isEnabled: onAction != nil))
+        .anatomyPart("conversation.changes", text: fullLabel, font: .body)
+    }
+}
+
+/// Anchored Changes popover matching `AgentWorkingFolderPopover` surface grammar, with inline filter,
+/// Xcode-style path-then-file breadcrumbs, honest status capsules, and an `All files ] F` footer.
+struct AgentSessionChangesPopover: View {
+    let state: StructuredListState
+    let onSelectRow: (UInt64, UInt64) -> Void
+    let onBrowseAll: (UInt64) -> Void
+
+    @Environment(\.themeColors) private var theme
+    @State private var filterText: String = ""
+    @State private var hoveredRowID: UInt64?
+
+    private var filteredRows: [Wire.StructuredListRow] {
+        let rows = Array(state.rows)
+        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return rows }
+        let lowered = query.localizedLowercase
+        return rows.filter { row in
+            row.title.localizedLowercase.contains(lowered)
+                || row.badge.localizedLowercase.contains(lowered)
+                || row.subtitle.localizedLowercase.contains(lowered)
+        }
+    }
+
+    var body: some View {
+        let capturedOffer = state.list.offer
+
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                HStack(spacing: Spacing.sm) {
+                    Text(state.list.title.isEmpty ? "Changes" : state.list.title)
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .foregroundStyle(theme.popupFg)
+                    Spacer(minLength: Spacing.sm)
+                    if !state.list.statusLabel.isEmpty {
+                        Text(state.list.statusLabel)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.popupMutedFg)
+                            .lineLimit(1)
+                    }
+                }
+
+                HStack(spacing: Spacing.sm) {
+                    Image(systemName: "magnifyingglass")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.popupMutedFg)
+                        .accessibilityHidden(true)
+                    TextField("Filter files…", text: $filterText)
+                        .textFieldStyle(.plain)
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.popupFg)
+                    if !filterText.isEmpty {
+                        Button {
+                            filterText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.popupMutedFg)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear filter")
+                    }
+                }
+                .padding(.horizontal, Spacing.md)
+                .frame(height: ConversationMetrics.changesFilterHeight)
+                .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(theme.popupBorder.opacity(HomeMetrics.borderOpacity), lineWidth: Spacing.pixel)
+                }
+            }
+            .padding(Spacing.lg)
+
+            Rectangle()
+                .fill(theme.popupBorder.opacity(HomeMetrics.dialogHeaderDividerOpacity))
+                .frame(height: Spacing.pixel)
+
+            if filteredRows.isEmpty {
+                Text("No matching files")
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.popupMutedFg)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, Spacing.xl)
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
+                        ForEach(filteredRows, id: \.id) { row in
+                            changeRow(row, offer: capturedOffer)
+                        }
+                    }
+                    .padding(Spacing.sm)
+                }
+                .frame(maxHeight: ConversationMetrics.changesPopoverMaxHeight)
+            }
+
+            Rectangle()
+                .fill(theme.popupBorder.opacity(HomeMetrics.dialogFooterDividerOpacity))
+                .frame(height: Spacing.pixel)
+
+            HStack(spacing: Spacing.sm) {
+                Button {
+                    onBrowseAll(capturedOffer)
+                } label: {
+                    HStack(spacing: Spacing.sm) {
+                        Image(systemName: "magnifyingglass")
+                            .font(Typography.font(.small))
+                            .accessibilityHidden(true)
+                        Text("All files")
+                            .font(Typography.font(.body, weight: .medium))
+                        Spacer(minLength: Spacing.md)
+                        Text("] F")
+                            .font(Typography.monospacedSmall)
+                            .foregroundStyle(theme.popupMutedFg)
+                    }
+                    .foregroundStyle(theme.popupFg)
+                    .padding(.horizontal, Spacing.sm)
+                    .padding(.vertical, Spacing.xs)
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Search all Agent changed files")
+                .accessibilityHint("] F")
+            }
+            .padding(.horizontal, Spacing.md)
+            .padding(.vertical, Spacing.sm)
+            .background(theme.roleColor(.surfaceBar))
+        }
+        .frame(width: ConversationMetrics.changesPopoverWidth, alignment: .leading)
+        .background(theme.popupBg)
+        .clipShape(RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+                .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
+        )
+    }
+
+    private func changeRow(_ row: Wire.StructuredListRow, offer: UInt64) -> some View {
+        let isCurrent = state.list.currentID != 0 && row.id == state.list.currentID
+        let isHovered = hoveredRowID == row.id
+        let rowFill: Color = if isCurrent {
+            theme.roleColor(.focus).opacity(HomeMetrics.focusRowFillOpacity)
+        } else if isHovered {
+            theme.agentTextFg.opacity(HomeMetrics.washOpacity)
+        } else {
+            .clear
+        }
+
+        return Button {
+            onSelectRow(offer, row.id)
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                XcodePathBreadcrumbView(path: row.title, emphasized: true, fontStep: .body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: Spacing.sm) {
+                    if !row.meta.isEmpty {
+                        Text(row.meta)
+                            .font(Typography.monospacedSmall)
+                            .foregroundStyle(theme.popupMutedFg)
+                            .lineLimit(1)
+                    }
+                    if !row.subtitle.isEmpty {
+                        statusCapsule(text: row.subtitle, tone: row.tone)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, Spacing.md)
+            .padding(.vertical, Spacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(rowFill, in: RoundedRectangle(cornerRadius: Radius.sm))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredRowID = hovering ? row.id : (hoveredRowID == row.id ? nil : hoveredRowID)
+        }
+        .help(row.badge.isEmpty ? row.title : row.badge)
+        .accessibilityLabel(rowAccessibilityLabel(row))
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    private func statusCapsule(text: String, tone: Wire.StructuredListTone) -> some View {
+        let tint: Color = switch tone {
+        case .accent: theme.roleColor(.focus)
+        case .success: theme.roleColor(.done)
+        case .error: theme.roleColor(.failure)
+        case .warning: theme.roleColor(.warning)
+        default: theme.roleColor(.textMuted)
+        }
+        return Text(text)
+            .font(Typography.font(.caption, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, Spacing.sm)
+            .padding(.vertical, Spacing.hairline)
+            .background(tint.opacity(ConversationMetrics.changesStatusPillOpacity), in: Capsule())
+    }
+
+    private func rowAccessibilityLabel(_ row: Wire.StructuredListRow) -> String {
+        let fullPath = row.badge.isEmpty ? row.title : row.badge
+        let verb = row.tone == .accent ? "Review" : "Open"
+        let status = row.subtitle.isEmpty ? "" : ", \(row.subtitle)"
+        return "\(verb) \(fullPath)\(status)"
     }
 }
