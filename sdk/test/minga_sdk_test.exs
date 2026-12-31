@@ -73,7 +73,7 @@ defmodule MingaSdkTest do
   end
 
   test "an external extension compiles both bulk editing commands against the standalone SDK" do
-    source = Path.expand("fixtures/sdk_bulk_edit/extension.ex", __DIR__)
+    source = Path.expand("../fixtures/sdk_bulk_edit/extension.ex", __DIR__)
     assert {[_extension], []} = Code.with_diagnostics(fn -> Code.compile_file(source) end)
   end
 

@@ -600,7 +600,7 @@ defmodule Minga.Extension.LifecycleContractTest do
 
   test "a path extension can edit and undo Unicode ranges and batches", ctx do
     name = :sdk_bulk_edit
-    fixture_path = Path.expand("../../../sdk/test/fixtures/sdk_bulk_edit", __DIR__)
+    fixture_path = Path.expand("../../../sdk/fixtures/sdk_bulk_edit", __DIR__)
     assert :ok = ExtRegistry.register(ctx.registry, name, fixture_path, [])
     assert {:ok, entry} = ExtRegistry.get(ctx.registry, name)
     assert {:ok, _pid} = start_extension(ctx, name, entry)
