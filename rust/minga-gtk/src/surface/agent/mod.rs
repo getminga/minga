@@ -36,6 +36,7 @@ use crate::surface::agent_approval_card::AgentApprovalCard;
 use crate::surface::agent_completion::CompletionPopup;
 use crate::surface::agent_composer::{AgentComposer, is_composer_visible};
 use crate::surface::agent_question_card::AgentQuestionCard;
+use crate::surface::drawers::{ListBanner, conversation_banner};
 use crate::surface::editor::fit as fit_editor_grid;
 use crate::surface::fallback::Placeholder;
 use crate::surface::{IntentSink, Presented, Surface, SurfaceKind};
@@ -372,6 +373,7 @@ pub struct AgentChatSurface {
     question: AgentQuestionCard,
     composer_slot: gtk::Box,
     composer: Rc<AgentComposer>,
+    footer_banner: ListBanner,
     completion: CompletionPopup,
     sink: IntentSink,
     last_chat: RefCell<Chat>,
@@ -549,6 +551,12 @@ impl AgentChatSurface {
         question_column.set_child(&question_slot);
         let composer_column = ReadingColumn::new(max_w, inset);
         composer_column.set_child(&composer_slot);
+        let footer_banner = ListBanner::new(sink.clone(), true);
+        footer_banner
+            .button
+            .add_css_class("minga-agent-peek-footer");
+        let footer_column = ReadingColumn::new(max_w, inset);
+        footer_column.set_child(&footer_banner.button);
 
         // Keep lifecycle, transcript, queue, and question slots inside an Overlay above
         // `composer_slot` so the completion popup and drag caption float directly over the
@@ -577,6 +585,7 @@ impl AgentChatSurface {
 
         body_box.append(&upper_overlay);
         body_box.append(&composer_column);
+        body_box.append(&footer_column);
 
         // Wrap ONLY the conversation body in an overlay so drag outlines and `:drop(active)`
         // never leak onto editor panes beside or behind the conversation.
@@ -616,6 +625,7 @@ impl AgentChatSurface {
             question,
             composer_slot,
             composer,
+            footer_banner,
             completion,
             sink,
             last_chat: RefCell::new(Chat::default()),
@@ -1016,7 +1026,7 @@ impl AgentChatSurface {
 
     /// Returns the live, visible, sensitive composer working-folder badge when present (including in disconnected chats).
     pub fn working_folder_button(&self) -> Option<gtk::MenuButton> {
-        if !self.body_box.is_visible() {
+        if !self.body_box.is_visible() || !self.composer_slot.is_visible() {
             return None;
         }
         self.composer.working_folder_button()
@@ -1028,6 +1038,14 @@ impl AgentChatSurface {
             return None;
         }
         self.transcript.error_recovery_button()
+    }
+
+    /// Returns the switch-project control while a read-only conversation is on screen.
+    pub fn peek_footer_button(&self) -> Option<gtk::Button> {
+        self.footer_banner
+            .button
+            .is_visible()
+            .then(|| self.footer_banner.button.clone())
     }
 
     /// Emits `GuiAction::ExecuteCommand` with `name`.
@@ -1081,8 +1099,11 @@ impl AgentChatSurface {
             self.queue_slot.set_visible(false);
         }
 
-        let composer_visible = is_composer_visible(conv.chat())
-            || (conv.chat().visible && conv.chat().working_folder.is_some());
+        let peek_banner = conversation_banner(model);
+        self.footer_banner.present(peek_banner);
+        let composer_visible = peek_banner.is_none()
+            && (is_composer_visible(conv.chat())
+                || (conv.chat().visible && conv.chat().working_folder.is_some()));
         self.composer_slot.set_visible(composer_visible);
         self.composer.present(model);
 

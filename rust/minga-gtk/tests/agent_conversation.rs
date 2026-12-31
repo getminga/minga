@@ -34,11 +34,14 @@ use minga_model::{Frame, FrameEnd, Model};
 use minga_reference::build::theme_slots;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
-use minga_wire::generated::enums::AgentApprovalDecision;
+use minga_wire::generated::enums::{
+    AgentApprovalDecision, AgentWorkingFolderKind, StructuredListPlacement, StructuredListSurface,
+};
 use minga_wire::generated::messages::{
     AgentTranscriptEntryDetails, GuiAgentChatContinueTarget, GuiAgentChatConversationTitle,
     GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentChatTranscriptFocus,
-    GuiAgentTranscriptDetails, GuiSurfaceLayout, Rect, SurfacePlacement,
+    GuiAgentChatWorkingFolder, GuiAgentTranscriptDetails, GuiStructuredList, GuiSurfaceLayout,
+    Rect, StructuredListBanner, SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody,
@@ -2380,11 +2383,79 @@ fn child() {
         );
     }
 
-    // ── 8. Hide surface cleanly ───────────────────────────────────────────────────────────
+    // The read-only conversation hosts the sidebar's switch action at the bottom of Chat.
     publish_frame(
         &mut model,
         &mut chrome,
         20,
+        &frappe.roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::WorkingFolder(GuiAgentChatWorkingFolder {
+                        kind: AgentWorkingFolderKind::Project,
+                        label: "Project · dfiles".as_bytes().to_vec(),
+                        path: b"/projects/dfiles".to_vec(),
+                        ..Default::default()
+                    }),
+                ],
+            }),
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id: StructuredListSurface::ExtensionSidebar,
+                instance_id: 123,
+                placement: StructuredListPlacement::Sidebar,
+                offer: 42,
+                focused: 1,
+                banner: StructuredListBanner {
+                    id: 1,
+                    message: b"Read-only peek belongs to dfiles".to_vec(),
+                    action_label: b"Switch to dfiles".to_vec(),
+                    action_id: b"switch_project".to_vec(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    let switch = chat_impl
+        .peek_footer_button()
+        .expect("read-only peek switch action");
+    let pane = agent_surface.widget();
+    let bounds = switch
+        .compute_bounds(&pane)
+        .expect("action inside the chat pane");
+    assert!(bounds.y() >= (pane.height() - 70) as f32);
+    assert!(!chat_impl.composer().editor_view().is_mapped());
+    assert!(
+        chat_impl.working_folder_button().is_none(),
+        "F6 must skip the working-folder badge while the read-only footer replaces the composer"
+    );
+    sent.borrow_mut().clear();
+    switch.emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id: StructuredListSurface::ExtensionSidebar.to_wire(),
+            offer: 42,
+            action_id: b"switch_project".to_vec(),
+            row_id: 0,
+        })]
+    );
+
+    // ── 8. Hide surface cleanly ───────────────────────────────────────────────────────────
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        21,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
@@ -2398,6 +2469,7 @@ fn child() {
         chrome: &chrome,
     });
     assert!(!chat_impl.is_open());
+    assert!(chat_impl.peek_footer_button().is_none());
 
     window.destroy();
 }

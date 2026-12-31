@@ -421,6 +421,16 @@ fn child() {
         "expected PaneRowFit for window 2, got {row_fits:?}"
     );
 
+    ed_sent.borrow_mut().clear();
+    assert!(editor.request_active_focus());
+    assert_eq!(
+        ed_sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::FocusWindow {
+            window_id: 1,
+            generation: 15,
+        })]
+    );
+
     // Second identical present deduplicates PaneRowFit.
     ed_sent.borrow_mut().clear();
     editor.present(Presented {

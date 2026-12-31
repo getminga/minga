@@ -37,7 +37,9 @@ use minga_model::connection::{
 use minga_model::design_tokens::ColorRole;
 use minga_model::model::Theme;
 use minga_wire::Command;
-use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
+use minga_wire::generated::enums::{
+    FrameRejectionDisposition, FrameRejectionReason, StructuredListSurface,
+};
 use minga_wire::generated::opcodes::PROTOCOL_VERSION;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
@@ -1024,6 +1026,26 @@ impl Shell {
         )
     }
 
+    fn restore_focus_from_panel(&self) {
+        let structured_sidebar_focused = {
+            let chrome = self.chrome.borrow();
+            chrome
+                .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+                .chain(chrome.structured_list(StructuredListSurface::Observatory))
+                .any(|list| list.visible() && list.drawer.focused != 0)
+        };
+        if structured_sidebar_focused
+            && !self.editor.request_active_focus()
+            && let Some(target) = self.chrome.borrow().agent_pane_target()
+        {
+            self.sink.action(GuiAction::FocusWindow {
+                window_id: target.window_id,
+                generation: target.generation,
+            });
+        }
+        self.restore_primary_focus();
+    }
+
     fn restore_editor_or_chat_focus(&self) {
         if let Some(view) = self.editor.active_view() {
             view.grab_focus();
@@ -1304,6 +1326,9 @@ impl Shell {
             }
             let mut extra_chat_controls: Vec<gtk::Widget> = Vec::new();
             if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                if let Some(btn) = chat.peek_footer_button() {
+                    extra_chat_controls.push(btn.upcast());
+                }
                 if let Some(btn) = chat.scratch_move_button() {
                     extra_chat_controls.push(btn.upcast());
                 }
@@ -1322,7 +1347,7 @@ impl Shell {
             if let Some(propagation) = panels::route_panel_key_press_with_extras(
                 shell.panel_focus_targets(),
                 &extra_chat_controls,
-                || shell.restore_primary_focus(),
+                || shell.restore_focus_from_panel(),
                 keyval,
                 state,
                 !shell.committed_owner_blocks_panel_focus(),

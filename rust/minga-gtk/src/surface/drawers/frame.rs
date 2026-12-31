@@ -61,7 +61,16 @@ mod imp {
             let Some(child) = self.obj().first_child() else {
                 return (0, 0, -1, -1);
             };
-            if orientation == gtk::Orientation::Horizontal || self.sidebar_mode.get() {
+            if orientation == gtk::Orientation::Horizontal {
+                // The leading slot reserves its own width. Rows must fit the sash, not push it out.
+                let natural = if self.sidebar_mode.get() {
+                    0
+                } else {
+                    child.measure(orientation, for_size).1
+                };
+                return (0, natural, -1, -1);
+            }
+            if self.sidebar_mode.get() {
                 return (0, child.measure(orientation, for_size).1, -1, -1);
             }
             let available = self.available.get();

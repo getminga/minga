@@ -533,7 +533,7 @@ impl SidebarStructuredListView {
                 let id = list.drawer.instance_id;
                 if let Some(drawer) = exts.get(&id) {
                     if Some(id) == active_ext_id {
-                        drawer.present_chrome(Some(list));
+                        drawer.present_extension(list, model);
                     } else {
                         drawer.present_chrome(None);
                     }

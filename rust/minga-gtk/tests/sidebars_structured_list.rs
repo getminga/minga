@@ -23,6 +23,7 @@ use minga_gtk::surface::panels::{self, Panel};
 use minga_gtk::surface::{
     Chrome, IntentSink, Placement, Presented, Surface, SurfaceKind, SurfacePlacement,
 };
+use minga_model::design_tokens::ColorRole;
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
@@ -142,6 +143,26 @@ fn settle(widget: &impl IsA<gtk::Widget>) {
     }
     clock.disconnect(handler);
     while context.iteration(false) {}
+}
+
+fn header_pixels(window: &gtk::Window, header: &gtk::Widget) -> [[u8; 3]; 4] {
+    let width = header.width() as usize;
+    let height = header.height() as usize;
+    assert_eq!(height, 32, "sidebar header must be 32 logical pixels tall");
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(header)).snapshot(&snapshot, width as f64, height as f64);
+    let node = snapshot.to_node().expect("sidebar header snapshot");
+    let texture = window
+        .renderer()
+        .expect("window renderer")
+        .render_texture(&node, None);
+    let mut downloader = gdk::TextureDownloader::new(&texture);
+    downloader.set_format(gdk::MemoryFormat::R8g8b8a8);
+    let (bytes, stride) = downloader.download_bytes();
+    [0, height - 3, height - 2, height - 1].map(|y| {
+        let start = y * stride + 2 * 4;
+        bytes[start..start + 3].try_into().expect("RGB pixel")
+    })
 }
 
 fn flush() {
@@ -1822,8 +1843,8 @@ fn exercise_surfaces() {
         focused: 1,
         flags: 0,
         status: StructuredListStatus::Waiting,
-        status_label: b"2 waiting".to_vec(),
-        title: b"minga.sessions".to_vec(),
+        selected_id: 1,
+        title: b"minga".to_vec(),
         subtitle: b"\xc2\xb7 Sessions".to_vec(),
         controls: vec![
             StructuredListControl {
@@ -1888,22 +1909,163 @@ fn exercise_surfaces() {
         replace_rows: 1,
         rows: vec![StructuredListRow {
             id: 1,
-            flags: ROW_ACTIONABLE,
+            flags: ROW_ACTIONABLE | 0x04 | 0x08,
+            tone: StructuredListTone::Warning,
             title: b"Audit storyboard spacing".to_vec(),
-            subtitle: b"Editing mod.rs".to_vec(),
+            subtitle: b"Needs you".to_vec(),
+            badge: b"mix test --only integration test/minga_editor/ui/picker/".to_vec(),
+            actions: [
+                (
+                    "approve_once",
+                    "Allow once",
+                    "y",
+                    StructuredListTone::Success,
+                ),
+                ("view_diff", "Diff", "=", StructuredListTone::None),
+                ("deny_once", "Deny", "n", StructuredListTone::Error),
+            ]
+            .into_iter()
+            .map(|(id, label, key, tone)| StructuredListControl {
+                kind: StructuredListControlKind::RowAction,
+                action_id: id.as_bytes().to_vec(),
+                label: label.as_bytes().to_vec(),
+                key: key.as_bytes().to_vec(),
+                tone,
+                ..Default::default()
+            })
+            .collect(),
             ..Default::default()
         }],
         ..Default::default()
     };
+    session.apply_cmd(
+        Command::GuiStructuredList(sessions_scope.clone()),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    let header = widgets_with_class(&sidebar.widget(), "minga-structured-list-header")
+        .into_iter()
+        .find(|widget| widget.is_mapped())
+        .expect("visible Sessions header");
+    let frame = std::iter::successors(header.parent(), gtk::Widget::parent)
+        .find(|widget| widget.has_css_class("minga-structured-list-sidebar"))
+        .expect("Sessions drawer frame");
+    let sidebar_widget = sidebar.widget();
+    let minga_gtk::style::Rgb(r, g, b) = roles.get(ColorRole::Minga);
+    let minga = [r, g, b];
+    let pixels = header_pixels(&window, &header);
+    assert_ne!(pixels[0], minga, "no accent at the top of the sidebar");
+    assert_ne!(pixels[1], minga, "the underline must be exactly 2 px");
+    assert_eq!(pixels[2..], [minga, minga]);
+
+    frame.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    settle(&window);
+    let resting = header_pixels(&window, &header);
+    assert!(
+        !resting.contains(&minga),
+        "inactive window has no underline"
+    );
+    frame.unset_state_flags(gtk::StateFlags::BACKDROP);
+    settle(&window);
+    assert_eq!(header_pixels(&window, &header), pixels);
+
+    assert!(editor.grab_focus());
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            focused: 0,
+            ..sessions_scope.clone()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert_eq!(header_pixels(&window, &header), resting);
+    let header_button = buttons_under(&header).into_iter().next().unwrap();
+    assert!(header_button.grab_focus());
+    settle(&window);
+    assert_eq!(
+        header_pixels(&window, &header),
+        pixels,
+        "native control focus"
+    );
+    assert!(editor.grab_focus());
+    settle(&window);
+    assert!(editor.has_focus(), "editor regains keyboard focus");
+    assert_eq!(
+        header_pixels(&window, &header),
+        resting,
+        "native focus left Sessions"
+    );
+
     session.apply_cmd(
         Command::GuiStructuredList(sessions_scope),
         Some(&file_tree),
         &sidebar,
         &timeline,
     );
-    for width in [288, 200] {
-        sidebar.widget().set_width_request(width);
+    settle(&window);
+    let default_editor_width = editor.width();
+    for width in [288, 200, 180] {
+        assert_eq!(
+            sidebar.drag_sidebar_width(width - sidebar_widget.width()),
+            Some(width)
+        );
         settle(&window);
+        assert_eq!(sidebar_widget.width(), width);
+        assert_eq!(editor.width() - default_editor_width, 288 - width);
+        let header_buttons = buttons_under(&header);
+        assert_eq!(header_buttons.len(), 4);
+        let mut controls: Vec<_> = header_buttons
+            .into_iter()
+            .zip([
+                b"toggle_filter".as_slice(),
+                b"toggle_projects",
+                b"new_session",
+                b"close",
+            ])
+            .map(|(button, action_id)| (button, action_id, 0))
+            .collect();
+        for (label, action_id) in [
+            ("Allow once", b"approve_once".as_slice()),
+            ("Diff", b"view_diff"),
+            ("Deny", b"deny_once"),
+        ] {
+            let button = buttons_under(&sidebar_widget)
+                .into_iter()
+                .find(|button| button_has_text(button, label))
+                .expect("visible approval control");
+            controls.push((button, action_id, 1));
+        }
+        sent.borrow_mut().clear();
+        for (button, action_id, row_id) in controls {
+            let bounds = button
+                .compute_bounds(&sidebar_widget)
+                .expect("control bounds");
+            assert!(button.is_mapped() && button.is_sensitive());
+            assert!(
+                bounds.x() >= 0.0 && bounds.x() + bounds.width() <= width as f32,
+                "control {action_id:?} is clipped at {width}px: {bounds:?}"
+            );
+            assert!(button.grab_focus(), "keyboard must reach {action_id:?}");
+            assert!(button.has_focus());
+            let before_activation = sent.borrow().len();
+            assert!(button.activate(), "keyboard must activate {action_id:?}");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while sent.borrow().len() == before_activation {
+                assert!(
+                    Instant::now() < deadline,
+                    "activation did not send {action_id:?}"
+                );
+                settle(&window);
+            }
+            assert_eq!(
+                sent.borrow().last(),
+                Some(&(7, 501, action_id.to_vec(), row_id))
+            );
+        }
         for expected in ["All", "Active 6", "Archived"] {
             let label_visible = buttons_under(&sidebar.widget()).into_iter().any(|btn| {
                 let mut stack = vec![btn.upcast::<gtk::Widget>()];
@@ -1928,7 +2090,7 @@ fn exercise_surfaces() {
             );
         }
     }
-    sidebar.widget().set_width_request(-1);
+    sidebar.reset_sidebar_width();
 
     // Hide custom extension sidebar before divider resize and current-vs-selected checks.
     session.apply_cmd(
