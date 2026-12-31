@@ -8,6 +8,7 @@ defmodule Minga.Extension.LazyTest do
   import ExUnit.CaptureLog
 
   alias Minga.Command.Registry, as: CommandRegistry
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.DeferredBatchCompleteEvent
   alias Minga.Extension.InstanceRegistry
   alias Minga.Extension.Lazy
@@ -22,18 +23,28 @@ defmodule Minga.Extension.LazyTest do
     sup_name = :"ext_sup_#{System.unique_integer([:positive])}"
     cmd_reg_name = :"cmd_reg_#{System.unique_integer([:positive])}"
     keymap_name = :"keymap_#{System.unique_integer([:positive])}"
+    code_lease_name = :"ext_code_lease_#{System.unique_integer([:positive])}"
 
     {:ok, _} = ExtRegistry.start_link(name: reg_name)
     {:ok, _} = ExtSupervisor.start_link(name: sup_name)
     {:ok, _} = CommandRegistry.start_link(name: cmd_reg_name)
     {:ok, _} = KeymapActive.start_link(name: keymap_name)
+    {:ok, _} = CodeLease.start_link(name: code_lease_name)
 
     {:ok,
-     registry: reg_name, supervisor: sup_name, command_registry: cmd_reg_name, keymap: keymap_name}
+     registry: reg_name,
+     supervisor: sup_name,
+     command_registry: cmd_reg_name,
+     keymap: keymap_name,
+     code_lease: code_lease_name}
   end
 
   defp start_opts(ctx) do
-    [command_registry: ctx.command_registry, keymap: ctx.keymap]
+    [
+      command_registry: ctx.command_registry,
+      keymap: ctx.keymap,
+      code_lease: ctx.code_lease
+    ]
   end
 
   describe "register_stubs/5" do
@@ -396,16 +407,18 @@ defmodule Minga.Extension.LazyTest do
     end
 
     test "autoload ignores changed disk source and uses the admitted VM generation", ctx do
-      module = Minga.TestExtensions.LazyGenerationPinned
+      suffix = System.unique_integer([:positive])
+      module = Module.concat(Minga.TestExtensions, :"LazyGenerationPinned#{suffix}")
+      ext_name = :"lazy_generation_pinned_#{suffix}"
 
       {path, cleanup} =
-        make_extension("LazyGenerationPinned", """
+        make_extension("LazyGenerationPinned#{suffix}", """
         defmodule #{inspect(module)} do
           use Minga.Extension
           load_policy {:on_command, [:lazy_generation_cmd]}
           command :lazy_generation_cmd, "Generation", execute: {#{inspect(module)}, :run}
           @impl true
-          def name, do: :lazy_generation_pinned
+          def name, do: #{inspect(ext_name)}
           @impl true
           def description, do: "Lazy generation"
           @impl true
@@ -423,17 +436,17 @@ defmodule Minga.Extension.LazyTest do
       end)
 
       :ok =
-        ExtRegistry.register(ctx.registry, :lazy_generation_pinned, path,
+        ExtRegistry.register(ctx.registry, ext_name, path,
           load_policy: {:on_command, [:lazy_generation_cmd]}
         )
 
-      {:ok, entry} = ExtRegistry.get(ctx.registry, :lazy_generation_pinned)
+      {:ok, entry} = ExtRegistry.get(ctx.registry, ext_name)
 
       assert :ok =
                Lazy.register_stubs(
                  ctx.supervisor,
                  ctx.registry,
-                 :lazy_generation_pinned,
+                 ext_name,
                  entry,
                  start_opts(ctx)
                )
@@ -446,18 +459,18 @@ defmodule Minga.Extension.LazyTest do
                Lazy.autoload(
                  ctx.supervisor,
                  ctx.registry,
-                 :lazy_generation_pinned,
+                 ext_name,
                  start_opts(ctx)
                )
 
       assert {:ok, command} = CommandRegistry.lookup(ctx.command_registry, :lazy_generation_cmd)
 
-      assert {:extension_callback, {:extension, :lazy_generation_pinned}, ^module, :run,
+      assert {:extension_callback, {:extension, ^ext_name}, ^module, :run,
               {:ok, %{generation: :v1}}} = command.execute.(%{})
 
       assert_receive {:minga_event, :extension_restart_required,
                       %Minga.Events.ExtensionRestartRequiredEvent{
-                        extension: :lazy_generation_pinned,
+                        extension: ^ext_name,
                         reason: :source_changed
                       }}
     end
