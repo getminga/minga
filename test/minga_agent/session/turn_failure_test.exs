@@ -88,6 +88,45 @@ defmodule MingaAgent.Session.TurnFailureTest do
     assert [%{role: :user, content: [%ContentPart{text: "Try a new prompt"}]}] = messages
   end
 
+  for operation <- [:send, :attached_send, :steering, :follow_up] do
+    test "#{operation} reports dispatch ambiguity after a successful slow preflight", context do
+      {session, _provider} =
+        start_session(context, %{get_state: {:delay, 2_000}, send_prompt: :stall})
+
+      assert {:error, :provider_dispatch_unconfirmed} =
+               send_when_idle(session, unquote(operation))
+
+      assert_receive {:provider_call, :send_prompt, _request}
+      assert_fenced(session)
+    end
+  end
+
+  defp send_when_idle(session, :send), do: Session.send_prompt(session, "At most once")
+
+  defp send_when_idle(session, :attached_send),
+    do: Session.send_prompt_as(session, self(), "At most once")
+
+  defp send_when_idle(session, :steering), do: Session.queue_steering(session, "At most once")
+  defp send_when_idle(session, :follow_up), do: Session.queue_follow_up(session, "At most once")
+
+  test "synchronous Continue reports dispatch ambiguity after a successful slow preflight",
+       context do
+    {session, provider} = start_session(context, %{})
+    assert :ok = Session.send_prompt(session, "Start")
+    assert_receive {:provider_call, :send_prompt, request}
+    assert :ok = Session.stop_turn(session, {Session.session_id(session), request.request_id})
+
+    assert :ok =
+             Call.call(
+               provider,
+               {:observe, self(), %{get_state: {:delay, 2_000}, continue: :stall}}
+             )
+
+    assert {:error, :provider_dispatch_unconfirmed} = Session.continue(session)
+    assert_receive {:provider_call, :continue, _request}
+    assert_fenced(session)
+  end
+
   for reason <- [:timeout, :closed] do
     test "an ambiguous #{reason} return is not a refusal or permission to retry", context do
       {session, provider} = start_session(context, %{send_prompt: {:error, unquote(reason)}})
@@ -167,6 +206,42 @@ defmodule MingaAgent.Session.TurnFailureTest do
     assert_fenced(session)
   end
 
+  test "Stop during tool-result grace does not require a second end or report an unknown tool as cancelled",
+       context do
+    {session, _provider} =
+      start_session(context, %{abort: :lose_ack}, external_tool_grace_ms: 30_000)
+
+    assert :ok = Session.send_prompt(session, "Run a tool")
+    assert_receive {:provider_call, :send_prompt, request}
+    assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Keep this queued")
+
+    send(
+      session,
+      {:agent_provider_event, request.request_id,
+       %Event.ToolStart{tool_call_id: "tool", name: "shell", args: %{}}}
+    )
+
+    send(session, {:agent_provider_event, request.request_id, %Event.AgentEnd{}})
+    assert Session.status(session) == :tool_executing
+
+    assert :ok = Session.stop_turn(session, {Session.session_id(session), request.request_id})
+    refute_received {:provider_call, :abort, _}
+    assert Session.get_queued_messages(session) == {[], ["Keep this queued"]}
+    assert %{continue_target: nil} = Session.editor_snapshot(session)
+
+    assert {:tool_call, %ToolCall{status: :error, result: result}} =
+             Enum.find(
+               Session.messages(session),
+               &match?({:tool_call, %ToolCall{id: "tool"}}, &1)
+             )
+
+    assert result =~ "Outcome indeterminate"
+    assert :ok = Session.send_prompt(session, "Inspect the tool's possible changes")
+    assert_receive {:provider_call, :send_prompt, %{request_id: next}}
+    refute next == request.request_id
+  end
+
   test "a completed outcome cannot release a queued turn after the provider reported an error",
        context do
     {session, _provider} = start_session(context, %{})
@@ -191,6 +266,100 @@ defmodule MingaAgent.Session.TurnFailureTest do
     assert Session.status(session) == :error
     assert_receive {:agent_event, ^session, {:error, "Turn interrupted"}}
     refute_received {:provider_call, :send_prompt, _queued}
+  end
+
+  test "AgentEnd before AgentStart fails without sending the queue or wedging a new prompt",
+       context do
+    {session, _provider} = start_session(context, %{send_prompt: :silent})
+    assert :ok = Session.send_prompt(session, "Start the turn")
+    assert_receive {:provider_call, :send_prompt, request}
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Keep this queued")
+    send(session, {:agent_provider_event, request.request_id, %Event.AgentEnd{}})
+
+    assert_receive {:agent_event, ^session, {:error, message}}
+    assert message =~ "before confirming it had started"
+    assert Session.status(session) == :error
+    assert Session.get_queued_messages(session) == {[], ["Keep this queued"]}
+    refute_received {:provider_call, :send_prompt, _}
+    assert :ok = Session.send_prompt(session, "A new prompt")
+    assert_receive {:provider_call, :send_prompt, %{request_id: next}}
+    refute next == request.request_id
+  end
+
+  test "an approval must retire if AgentEnd arrives before AgentStart", context do
+    {session, _provider} = start_session(context, %{send_prompt: :silent})
+    assert :ok = Session.send_prompt(session, "Start the turn")
+    assert_receive {:provider_call, :send_prompt, request}
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Keep this queued")
+
+    approval = %Event.ToolApproval{
+      tool_call_id: "approval-before-start",
+      name: "shell",
+      args: %{"command" => "ls"},
+      reply_to: self()
+    }
+
+    send(session, {:agent_provider_event, request.request_id, approval})
+    assert_receive {:agent_event, ^session, {:approval_pending, _approval}}
+    send(session, {:agent_provider_event, request.request_id, %Event.AgentEnd{}})
+
+    assert_receive {:tool_approval_response, "approval-before-start", :reject}
+    assert_receive {:agent_event, ^session, {:error, message}}
+    assert message =~ "before confirming it had started"
+    assert Session.status(session) == :error
+    assert Session.get_queued_messages(session) == {[], ["Keep this queued"]}
+    refute_received {:provider_call, :send_prompt, _}
+    assert :ok = Session.send_prompt(session, "A new prompt")
+    assert_receive {:provider_call, :send_prompt, %{request_id: next}}
+    refute next == request.request_id
+  end
+
+  @tag :tmp_dir
+  test "Send Now preserves a single admitted prompt and returns uncertainty to the editor",
+       %{tmp_dir: dir} = context do
+    {session, provider} = start_session(context, %{}, persist?: true, session_store_dir: dir)
+    assert :ok = Session.send_prompt(session, "First turn")
+    assert_receive {:provider_call, :send_prompt, request}
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Send now")
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Keep queued")
+    assert :ok = Call.call(provider, {:observe, self(), %{send_prompt: :lose_ack}})
+    id = Session.session_id(session)
+
+    assert {:error, :provider_dispatch_unconfirmed} =
+             Session.send_queued_input_now(session, id, {1, 1})
+
+    request_id = request.request_id
+    assert_receive {:provider_call, :abort, ^request_id}
+    assert_receive {:provider_call, :send_prompt, replacement}
+    assert Session.get_queued_messages(session) == {[], ["Keep queued"]}
+    assert Enum.count(Session.messages(session), &(&1 == {:user, "Send now"})) == 1
+    assert_fenced(session)
+
+    send(session, {:agent_provider_event, replacement.request_id, %Event.AgentEnd{}})
+    assert Session.status(session) == :error
+    assert Session.get_queued_messages(session) == {[], ["Keep queued"]}
+    refute_received {:provider_call, :send_prompt, _}
+  end
+
+  @tag :tmp_dir
+  test "Send Now leaves all queued input alone when the stop could not be confirmed",
+       %{tmp_dir: dir} = context do
+    {session, _provider} =
+      start_session(context, %{abort: :lose_ack}, persist?: true, session_store_dir: dir)
+
+    assert :ok = Session.send_prompt(session, "First turn")
+    assert_receive {:provider_call, :send_prompt, request}
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Send now")
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Keep queued")
+
+    assert {:error, :stop_unconfirmed} =
+             Session.send_queued_input_now(session, Session.session_id(session), {1, 1})
+
+    request_id = request.request_id
+    assert_receive {:provider_call, :abort, ^request_id}
+    assert Session.get_queued_messages(session) == {[], ["Send now", "Keep queued"]}
+    refute {:user, "Send now"} in Session.messages(session)
+    assert_fenced(session)
   end
 
   test "a silent accepted request settles and only its exact end releases the fence", context do
@@ -263,19 +432,44 @@ defmodule MingaAgent.Session.TurnFailureTest do
   end
 
   @tag :tmp_dir
-  test "the next request after reopening a crashed conversation includes one incomplete reply",
+  test "a reopened crash keeps one incomplete reply before a tool and preserves the older branch cut",
        %{tmp_dir: dir} = context do
     {session, provider} = start_session(context, %{}, persist?: true, session_store_dir: dir)
     monitor = Process.monitor(provider)
     id = Session.session_id(session)
+
+    assert :ok = Session.send_prompt(session, "Which folder?")
+    assert_receive {:provider_call, :send_prompt, previous}
+    emit(provider, previous.request_id, %Event.TextDelta{delta: "The project folder."})
+    assert_receive {:agent_event, ^session, {:text_delta, "The project folder."}}
+    send(session, {:agent_provider_event, previous.request_id, %Event.AgentEnd{}})
+    assert Session.status(session) == :idle
+    assert {:ok, %{continuation: older}} = SessionStore.load(id, dir)
+
     assert :ok = Session.send_prompt(session, "Describe the file")
     assert_receive {:provider_call, :send_prompt, request}
     emit(provider, request.request_id, %Event.TextDelta{delta: "The file begins with a heading."})
     assert_receive {:agent_event, ^session, {:text_delta, "The file begins with a heading."}}
+
+    emit(provider, request.request_id, %Event.ToolStart{
+      tool_call_id: "read",
+      name: "read",
+      args: %{}
+    })
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_started, %Event.ToolStart{tool_call_id: "read"}}}
+
     Process.exit(provider, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^provider, :killed}
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _revision}}
-    assert {:ok, %{messages: transcript}} = SessionStore.load(id, dir)
+
+    assert_receive {:agent_event, ^session, {:resumable_boundary, revision}}
+                   when revision > older.revision
+
+    assert {:ok, %{messages: transcript, continuation: crashed}} = SessionStore.load(id, dir)
+    assert List.starts_with?(crashed.boundaries, older.boundaries)
+    assert length(crashed.boundaries) > length(older.boundaries)
+    assert List.starts_with?(crashed.messages, older.messages)
     assert Enum.count(transcript, &(&1 == {:assistant, "The file begins with a heading."})) == 1
     :ok = stop_supervised(Session)
 

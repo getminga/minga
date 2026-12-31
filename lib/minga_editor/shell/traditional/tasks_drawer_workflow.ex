@@ -1138,16 +1138,18 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   end
 
   # The session keeps queued input across a stop and sends it after the next turn.
-  @spec stopped(EditorState.t(), :ok | {:error, :stale_turn | :effect_reconciliation_failed}) ::
-          EditorState.t()
+  @spec stopped(
+          EditorState.t(),
+          :ok | {:error, :stale_turn | :stop_unconfirmed | :effect_reconciliation_failed}
+        ) :: EditorState.t()
   defp stopped(state, :ok),
     do: NoticeWorkflow.publish(state, "Stopped. Queued messages stay queued.")
 
   defp stopped(state, {:error, :stale_turn}),
     do: NoticeWorkflow.publish(state, "That agent is no longer running")
 
-  defp stopped(state, {:error, :effect_reconciliation_failed}),
-    do: NoticeWorkflow.publish(state, ErrorWords.describe(:effect_reconciliation_failed))
+  defp stopped(state, {:error, reason}),
+    do: NoticeWorkflow.publish(state, ErrorWords.describe(reason))
 
   @spec open_row(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp open_row(state, "failed-conversation:" <> id = row) do

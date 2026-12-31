@@ -616,6 +616,12 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   defp refusal(:provider_not_ready),
     do: "The provider is not ready yet. The message stays queued."
 
+  defp refusal(:stop_unconfirmed),
+    do: "Could not confirm the turn stopped. The message stays queued."
+
+  defp refusal(:provider_dispatch_unconfirmed),
+    do: "Could not confirm delivery. The message stays in chat and won't be resent automatically."
+
   defp refusal(:draining), do: "The conversation is shutting down. The message stays queued."
 
   defp refusal(:effect_reconciliation_required),

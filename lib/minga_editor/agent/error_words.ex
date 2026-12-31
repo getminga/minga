@@ -19,6 +19,10 @@ defmodule MingaEditor.Agent.ErrorWords do
   @spec describe(term()) :: String.t()
   def describe(reason) when is_binary(reason), do: reason
 
+  def describe(:stop_unconfirmed),
+    do:
+      "Could not confirm the turn stopped. Review any unfinished tools before starting a new conversation."
+
   def describe(:effect_reconciliation_failed),
     do: "Tool effect reconciliation failed. Reload the conversation to continue safely."
 

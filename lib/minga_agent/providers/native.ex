@@ -135,7 +135,7 @@ defmodule MingaAgent.Providers.Native do
           config: AgentConfig.t(),
           selection: ModelSelection.t(),
           session_manager: pid() | nil,
-          tool_deadline_clock: {pid(), reference(), non_neg_integer()} | nil,
+          tool_deadline_clock: tool_deadline_clock(),
           execution: ExecutionState.t(),
           tools: [term()],
           project_root: String.t(),
@@ -2540,10 +2540,11 @@ defmodule MingaAgent.Providers.Native do
         cleanup_tool_tasks(lctx.provider_pid, tasks)
       end
 
-    case Enum.find(results, fn {_index, result} -> Map.has_key?(result, :persistence_error) end) do
-      nil -> :ok
-      {_index, result} -> {:error, result.persistence_error}
-    end
+    Enum.reduce_while(results, :ok, fn
+      {_index, %{persistence_error: reason}}, _status -> {:halt, {:error, reason}}
+      {_index, %{deadline_exceeded?: true}}, _status -> {:cont, {:error, :tool_execution_overran}}
+      _completed, status -> {:cont, status}
+    end)
   end
 
   @typep approval_mode :: :none | :ask | :ask_all
@@ -2562,7 +2563,8 @@ defmodule MingaAgent.Providers.Native do
            required(:outcome) => MingaAgent.ToolCall.outcome(),
            required(:reason) => MingaAgent.ToolCall.terminal_reason(),
            required(:mutation) => FileMutationResult.t() | nil,
-           optional(:persistence_error) => term()
+           optional(:persistence_error) => term(),
+           optional(:deadline_exceeded?) => true
          }
 
   @typep failed_tool_result :: %{
@@ -2607,10 +2609,10 @@ defmodule MingaAgent.Providers.Native do
                     send(parent, {result_ref, :executing, started_at})
 
                   phase when phase in [:paused, :resumed] ->
-                    send(parent, {result_ref, phase, System.monotonic_time(:millisecond)})
+                    send(parent, {result_ref, phase, tool_clock_now(lctx.tool_deadline_clock)})
 
                   :settling ->
-                    begin_tool_settlement(parent, result_ref)
+                    begin_tool_settlement(parent, result_ref, lctx.tool_deadline_clock)
                 end
 
                 result = execute_tool_call(lctx, checkpoint_id, tool_call, signal_execution)
@@ -2627,10 +2629,12 @@ defmodule MingaAgent.Providers.Native do
     start_registered_tool_tasks(lctx, tasks)
   end
 
-  @spec begin_tool_settlement(pid(), tool_result_ref()) :: term()
-  defp begin_tool_settlement(turn, result_ref) do
+  @spec begin_tool_settlement(pid(), tool_result_ref(), tool_deadline_clock()) :: term()
+  defp begin_tool_settlement(turn, result_ref, clock) do
+    finished_at = tool_clock_now(clock)
+
     case :atomics.compare_exchange(result_ref, 1, @execution_open, @execution_known) do
-      :ok -> send(turn, {result_ref, :settling})
+      :ok -> send(turn, {result_ref, :settling, finished_at})
       @execution_expired -> Process.exit(self(), :kill)
     end
   end
@@ -2643,9 +2647,15 @@ defmodule MingaAgent.Providers.Native do
       unix_ms: System.system_time(:millisecond)
     }
 
+    started_at =
+      case lctx.tool_deadline_clock do
+        nil -> event.monotonic_ms
+        clock -> tool_clock_now(clock)
+      end
+
     # Send from the worker to Session so the clock arrives before that worker's durable result.
     notify(lctx.session_pid, lctx.request.request_id, event)
-    event.monotonic_ms
+    started_at
   end
 
   @spec start_registered_tool_tasks(loop_ctx(), [unstarted_tool_task()]) :: [tool_task()]
@@ -2670,14 +2680,21 @@ defmodule MingaAgent.Providers.Native do
 
   # Waits for every task and returns results in task order.
   # Only execution spends the tool deadline: preflight, human waits, and durable settlement do not.
-  # A timed-out worker must stop without certifying a result, leaving its checkpoint for reconciliation.
+  # Only kill an expired worker if the callback outcome is not yet known.
   @spec await_tool_tasks(loop_ctx(), [tool_task()], pos_integer()) :: [
           {non_neg_integer(), tool_execution_result()}
         ]
   defp await_tool_tasks(lctx, tasks, timeout) do
     waits =
       Map.new(tasks, fn {_index, tool_call, pid, monitor_ref, result_ref} ->
-        {result_ref, %{tool_call: tool_call, pid: pid, monitor_ref: monitor_ref, budget: nil}}
+        {result_ref,
+         %{
+           tool_call: tool_call,
+           pid: pid,
+           monitor_ref: monitor_ref,
+           budget: nil,
+           result_known?: false
+         }}
       end)
 
     monitors =
@@ -2687,7 +2704,7 @@ defmodule MingaAgent.Providers.Native do
 
     case lctx.tool_deadline_clock do
       nil -> :ok
-      {owner, ref, _now} -> send(owner, {ref, :tool_clock_ready, self()})
+      {owner, clock} -> send(owner, {clock, :tool_clock_ready, self()})
     end
 
     results = collect_tool_results(lctx, waits, monitors, timeout, %{})
@@ -2701,7 +2718,8 @@ defmodule MingaAgent.Providers.Native do
            tool_call: map(),
            pid: pid(),
            monitor_ref: reference(),
-           budget: {:running, integer()} | {:paused, pos_integer()} | :settling | nil
+           budget: {:running, integer()} | {:paused, pos_integer()} | :late | :settling | nil,
+           result_known?: boolean()
          }
 
   @typep tool_progress :: :executing | :paused | :resumed
@@ -2723,18 +2741,18 @@ defmodule MingaAgent.Providers.Native do
       {result_ref, :tool_result, result} when is_map_key(waits, result_ref) ->
         {wait, waits} = Map.pop!(waits, result_ref)
         Process.demonitor(wait.monitor_ref, [:flush])
-        collect_tool_results(lctx, waits, monitors, timeout, Map.put(results, result_ref, result))
+        results = record_tool_result(results, result_ref, wait, result)
+        collect_tool_results(lctx, waits, monitors, timeout, results)
 
-      {result_ref, :settling} when is_map_key(waits, result_ref) ->
-        waits = Map.update!(waits, result_ref, &%{&1 | budget: :settling})
+      {result_ref, :settling, finished_at} when is_map_key(waits, result_ref) ->
+        waits = Map.update!(waits, result_ref, &finish_tool_wait(&1, finished_at))
         collect_tool_results(lctx, waits, monitors, timeout, results)
 
       {result_ref, phase, timestamp}
       when is_map_key(waits, result_ref) and phase in [:executing, :paused, :resumed] ->
         wait = Map.fetch!(waits, result_ref)
-        now = if clock, do: tool_clock_now(clock), else: timestamp
 
-        case advance_tool_wait(wait, phase, now, timeout) do
+        case advance_tool_wait(wait, phase, timestamp, timeout) do
           {:waiting, wait} ->
             report_tool_deadline(clock, wait)
 
@@ -2747,14 +2765,12 @@ defmodule MingaAgent.Providers.Native do
             )
 
           :expired ->
-            {expired, waits} = expire_tool_wait(result_ref, wait, {[], waits})
+            {expired, waits} = expire_tool_wait(result_ref, %{wait | budget: :late}, {[], waits})
             results = record_tool_timeouts(lctx, expired, results)
             collect_tool_results(lctx, waits, monitors, timeout, results)
         end
 
-      {ref, :advance_tool_clock, now, ack}
-      when is_tuple(clock) and ref == elem(clock, 1) and now >= elem(clock, 2) ->
-        lctx = %{lctx | tool_deadline_clock: {elem(clock, 0), ref, now}}
+      {ref, :advance_tool_clock, now, ack} when is_tuple(clock) and ref == elem(clock, 1) ->
         {expired, waits} = expire_tool_waits(waits, now)
         results = record_tool_timeouts(lctx, expired, results)
         send(elem(clock, 0), {ack, :tool_clock_advanced, next_tool_deadline_ms(waits, now)})
@@ -2764,7 +2780,8 @@ defmodule MingaAgent.Providers.Native do
         result_ref = Map.fetch!(monitors, monitor_ref)
         {wait, waits} = Map.pop!(waits, result_ref)
         result = receive_tool_result_after_down(lctx, wait.tool_call, result_ref, reason)
-        collect_tool_results(lctx, waits, monitors, timeout, Map.put(results, result_ref, result))
+        results = record_tool_result(results, result_ref, wait, result)
+        collect_tool_results(lctx, waits, monitors, timeout, results)
     after
       tool_receive_timeout(waits, clock) ->
         {expired, waits} = expire_tool_waits(waits, tool_clock_now(clock))
@@ -2794,28 +2811,36 @@ defmodule MingaAgent.Providers.Native do
   defp advance_tool_wait(%{budget: {:paused, remaining}} = wait, :resumed, now, _timeout),
     do: {:waiting, %{wait | budget: {:running, now + remaining}}}
 
-  # A tool may have returned while one of its earlier progress signals was queued.
-  defp advance_tool_wait(%{budget: :settling} = wait, _phase, _now, _timeout),
+  defp advance_tool_wait(%{budget: :late} = wait, _phase, _now, _timeout),
     do: {:waiting, wait}
 
-  @typep tool_deadline_clock :: {pid(), reference(), non_neg_integer()} | nil
+  @spec finish_tool_wait(tool_wait(), integer()) :: tool_wait()
+  defp finish_tool_wait(%{budget: {:running, deadline}} = wait, finished_at)
+       when finished_at >= deadline,
+       do: %{wait | budget: :late}
+
+  defp finish_tool_wait(%{budget: :late} = wait, _finished_at), do: wait
+
+  defp finish_tool_wait(wait, _finished_at), do: %{wait | budget: :settling}
+
+  @typep tool_deadline_clock :: {pid(), :atomics.atomics_ref()} | nil
 
   @spec report_tool_deadline(tool_deadline_clock(), tool_wait()) :: :ok
   defp report_tool_deadline(nil, _wait), do: :ok
 
-  defp report_tool_deadline({owner, ref, _now}, wait) do
+  defp report_tool_deadline({owner, ref}, wait) do
     send(owner, {ref, :tool_deadline, self(), wait.pid, tool_deadline(wait)})
     :ok
   end
 
   @spec tool_clock_now(tool_deadline_clock()) :: integer()
   defp tool_clock_now(nil), do: System.monotonic_time(:millisecond)
-  defp tool_clock_now({_owner, _ref, now}), do: now
+  defp tool_clock_now({_owner, clock}), do: :atomics.get(clock, 1)
 
   @spec tool_receive_timeout(%{tool_result_ref() => tool_wait()}, tool_deadline_clock()) ::
           timeout()
   defp tool_receive_timeout(waits, nil), do: next_tool_deadline_ms(waits, tool_clock_now(nil))
-  defp tool_receive_timeout(_waits, {_owner, _ref, _now}), do: :infinity
+  defp tool_receive_timeout(_waits, {_owner, _clock}), do: :infinity
 
   @spec tool_deadline(tool_wait()) :: integer() | nil
   defp tool_deadline(%{budget: {:running, deadline}}), do: deadline
@@ -2823,7 +2848,10 @@ defmodule MingaAgent.Providers.Native do
 
   @spec next_tool_deadline_ms(%{tool_result_ref() => tool_wait()}, integer()) :: timeout()
   defp next_tool_deadline_ms(waits, now) do
-    case waits |> Map.values() |> Enum.map(&tool_deadline/1) |> Enum.reject(&is_nil/1) do
+    deadlines =
+      for {_ref, %{result_known?: false, budget: {:running, deadline}}} <- waits, do: deadline
+
+    case deadlines do
       [] -> :infinity
       deadlines -> max(Enum.min(deadlines) - now, 0)
     end
@@ -2834,7 +2862,8 @@ defmodule MingaAgent.Providers.Native do
   @spec expire_tool_waits(%{tool_result_ref() => tool_wait()}, integer()) :: tool_expiry()
   defp expire_tool_waits(waits, now) do
     Enum.reduce(waits, {[], waits}, fn
-      {result_ref, %{budget: {:running, deadline}} = wait}, expiry when deadline <= now ->
+      {result_ref, %{result_known?: false, budget: {:running, deadline}} = wait}, expiry
+      when deadline <= now ->
         expire_tool_wait(result_ref, wait, expiry)
 
       _waiting, expiry ->
@@ -2850,9 +2879,24 @@ defmodule MingaAgent.Providers.Native do
         {[{result_ref, wait} | expired], Map.delete(waits, result_ref)}
 
       @execution_known ->
-        {expired, Map.put(waits, result_ref, %{wait | budget: :settling})}
+        # Prior pause/resume signals may still be queued. Keep accounting until the
+        # timestamped return, even though this worker is no longer eligible to kill.
+        {expired, Map.put(waits, result_ref, %{wait | result_known?: true})}
     end
   end
+
+  @spec record_tool_result(
+          %{tool_result_ref() => tool_execution_result()},
+          tool_result_ref(),
+          tool_wait(),
+          tool_execution_result()
+        ) :: %{tool_result_ref() => tool_execution_result()}
+  defp record_tool_result(results, result_ref, %{budget: :late}, result)
+       when not is_map_key(result, :persistence_error),
+       do: Map.put(results, result_ref, Map.put(result, :deadline_exceeded?, true))
+
+  defp record_tool_result(results, result_ref, _wait, result),
+    do: Map.put(results, result_ref, result)
 
   @spec record_tool_timeouts(
           loop_ctx(),
@@ -4619,6 +4663,14 @@ defmodule MingaAgent.Providers.Native do
   end
 
   @spec error_event(String.t(), term(), ModelSelection.t()) :: Event.Error.t()
+  defp error_event(_message, :tool_execution_overran, _selection) do
+    %Event.Error{
+      kind: :tool_error,
+      message:
+        "A tool finished after its deadline. Its result was saved, but the model did not continue."
+    }
+  end
+
   defp error_event(_message, {:tool_task_exit, :timeout}, _selection) do
     %Event.Error{
       kind: :tool_error,

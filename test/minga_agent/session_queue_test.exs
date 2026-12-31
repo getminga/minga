@@ -753,7 +753,7 @@ defmodule MingaAgent.SessionQueueTest do
       SessionSlowMockProvider.proceed(Session.get_provider(session))
     end
 
-    test "send now clears continue_target and leaves stopped status when dispatching the popped prompt fails on a continue-capable provider",
+    test "send now returns a dispatch failure, clears continue_target, and reports an error",
          %{tmp_dir: dir} do
       session =
         start_test_session(
@@ -770,7 +770,7 @@ defmodule MingaAgent.SessionQueueTest do
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "second")
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "third")
 
-      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+      assert {:error, :cost_limit_reached} = Session.send_queued_input_now(session, id, {1, 1})
 
       assert_receive {:agent_event, ^session, {:continue_target_changed, {^id, _stopped_req}}}
       assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}

@@ -359,6 +359,7 @@ defmodule MingaAgent.Session do
 
   @provider_stop_timeout_ms 1_000
   @default_external_turn_call_ms 4_000
+  @default_prompt_call_ms 2 * @default_external_turn_call_ms + 2_000
   @default_external_turn_idle_ms 180_000
   @default_external_turn_end_ms 5_000
   @default_external_tool_grace_ms 5_000
@@ -436,7 +437,7 @@ defmodule MingaAgent.Session do
           String.t() | [ReqLLM.Message.ContentPart.t()],
           non_neg_integer() | :infinity
         ) :: :ok | {:queued, :steering} | {:error, term()}
-  def send_prompt(session, content, timeout \\ 5_000)
+  def send_prompt(session, content, timeout \\ @default_prompt_call_ms)
       when is_binary(content) or is_list(content) do
     GenServer.call(session, {:send_prompt, content}, timeout)
   end
@@ -452,7 +453,7 @@ defmodule MingaAgent.Session do
           String.t() | [ReqLLM.Message.ContentPart.t()]
         ) :: :ok | {:queued, :steering} | {:error, term()}
   def send_prompt_for_id(session, expected_session_id, content) do
-    send_prompt_for_id(session, expected_session_id, content, 5_000)
+    send_prompt_for_id(session, expected_session_id, content, @default_prompt_call_ms)
   end
 
   @doc """
@@ -476,7 +477,7 @@ defmodule MingaAgent.Session do
   @spec send_idle_composer(GenServer.server(), String.t(), TurnExecution.content()) ::
           :ok | {:error, term()}
   def send_idle_composer(session, record_id, content) do
-    GenServer.call(session, {:send_idle_composer, record_id, content})
+    GenServer.call(session, {:send_idle_composer, record_id, content}, @default_prompt_call_ms)
   end
 
   @doc "Submits the displayed set of retained draft attachments to the still-matching local record."
@@ -487,7 +488,11 @@ defmodule MingaAgent.Session do
           String.t() | [ReqLLM.Message.ContentPart.t()]
         ) :: {:ok, non_neg_integer()} | {:accepted, non_neg_integer(), term()} | {:error, term()}
   def send_attached_prompt(session, record_id, [_ | _] = shown, content) do
-    GenServer.call(session, {:send_attached_prompt, record_id, shown, content})
+    GenServer.call(
+      session,
+      {:send_attached_prompt, record_id, shown, content},
+      @default_prompt_call_ms
+    )
   end
 
   @doc """
@@ -561,14 +566,19 @@ defmodule MingaAgent.Session do
   @doc "Continues the exact stopped request for a trusted local caller, preserving draft and queue."
   @spec continue_stopped(GenServer.server(), {String.t(), String.t()}) :: :ok | {:error, term()}
   def continue_stopped(session, {_, _} = target),
-    do: GenServer.call(session, {:continue_stopped, target})
+    do: GenServer.call(session, {:continue_stopped, target}, @default_prompt_call_ms)
 
   @doc "Continues a stopped request as the driver of the exact broker attachment."
   @spec continue_stopped_as(GenServer.server(), {pid(), binary()}, {String.t(), String.t()}) ::
           :ok | {:error, term()}
   def continue_stopped_as(session, {driver, receipt} = authority, {_, _} = target)
       when is_pid(driver) and is_binary(receipt),
-      do: GenServer.call(session, {:continue_stopped_as, authority, target}, 10_000)
+      do:
+        GenServer.call(
+          session,
+          {:continue_stopped_as, authority, target},
+          @default_prompt_call_ms
+        )
 
   @doc "Starts `continue_stopped/2` without blocking the calling Editor."
   @spec request_continue_stopped(pid(), {String.t(), String.t()}) :: :gen_server.request_id()
@@ -581,7 +591,7 @@ defmodule MingaAgent.Session do
           :ok | {:error, term()}
   def retry_send_error(session, offer, message_id)
       when is_integer(offer) and offer > 0 and is_integer(message_id) and message_id > 0,
-      do: GenServer.call(session, {:retry_send_error, offer, message_id}, 10_000)
+      do: GenServer.call(session, {:retry_send_error, offer, message_id}, @default_prompt_call_ms)
 
   @doc "Starts `retry_send_error/3` without blocking the calling Editor."
   @spec request_retry_send_error(pid(), pos_integer(), pos_integer()) :: :gen_server.request_id()
@@ -1466,7 +1476,7 @@ defmodule MingaAgent.Session do
           :ok | {:queued, :steering} | {:error, term()}
   def send_prompt_as(session, client_pid, content)
       when is_pid(client_pid) and (is_binary(content) or is_list(content)) do
-    GenServer.call(session, {:send_prompt_as, client_pid, content})
+    GenServer.call(session, {:send_prompt_as, client_pid, content}, @default_prompt_call_ms)
   end
 
   @doc "Resolves the exact displayed approval as an attached remote driver."
@@ -1761,7 +1771,7 @@ defmodule MingaAgent.Session do
   @doc "Continues from an interrupted stream response."
   @spec continue(GenServer.server()) :: :ok | {:error, term()}
   def continue(session) do
-    GenServer.call(session, :continue)
+    GenServer.call(session, :continue, @default_prompt_call_ms)
   end
 
   @doc "Activates a skill by name."
@@ -2230,9 +2240,7 @@ defmodule MingaAgent.Session do
   """
   @spec queue_steering(GenServer.server(), String.t() | [ReqLLM.Message.ContentPart.t()]) ::
           :ok | {:queued, :steering} | {:error, term()}
-  def queue_steering(session, content) when is_binary(content) or is_list(content) do
-    GenServer.call(session, {:send_prompt, content})
-  end
+  def queue_steering(session, content), do: send_prompt(session, content)
 
   @doc """
   Queues a message as a follow-up (sent automatically once the current agent run finishes).
@@ -2243,7 +2251,7 @@ defmodule MingaAgent.Session do
   @spec queue_follow_up(GenServer.server(), String.t() | [ReqLLM.Message.ContentPart.t()]) ::
           :ok | {:queued, :follow_up} | {:error, term()}
   def queue_follow_up(session, content) when is_binary(content) or is_list(content) do
-    GenServer.call(session, {:send_follow_up, content})
+    GenServer.call(session, {:send_follow_up, content}, @default_prompt_call_ms)
   end
 
   @typedoc """
@@ -6472,8 +6480,21 @@ defmodule MingaAgent.Session do
   defp awaiting_external_turn_end?(_state, _id), do: false
 
   @spec handle_live_provider_event(state(), String.t(), Event.t()) :: state()
-  defp handle_live_provider_event(state, _id, %Event.AgentEnd{} = event),
-    do: handle_provider_event(event, cancel_external_turn_watch(state))
+  defp handle_live_provider_event(
+         %{external_turn_watch: {id, _, _}} = state,
+         id,
+         %Event.AgentEnd{} = event
+       ) do
+    if TurnExecution.awaiting_provider_start?(state.turn_execution) do
+      fail_external_turn(
+        state,
+        id,
+        "The provider ended the turn before confirming it had started."
+      )
+    else
+      handle_provider_event(event, cancel_external_turn_watch(state))
+    end
+  end
 
   defp handle_live_provider_event(
          %{external_turn_watch: {id, _ref, _kind}} = state,
@@ -6534,9 +6555,7 @@ defmodule MingaAgent.Session do
          _,
          execution
        ),
-       do:
-         is_binary(result) and result != "" and
-           List.keymember?(TurnExecution.active_tools(execution), id, 0)
+       do: result != "" and List.keymember?(TurnExecution.active_tools(execution), id, 0)
 
   defp external_turn_progress?(event, previous, execution)
        when is_struct(event, Event.AgentStart) or is_struct(event, Event.ToolStart) or
@@ -6572,14 +6591,17 @@ defmodule MingaAgent.Session do
   end
 
   @spec fail_unsettled_external_turn(state(), String.t(), String.t()) :: state()
-  defp fail_unsettled_external_turn(state, id, reason) do
+  defp fail_unsettled_external_turn(state, id, reason),
+    do: state |> put_provider_turn_fence(id) |> fail_external_turn(id, reason)
+
+  @spec fail_external_turn(state(), String.t(), String.t()) :: state()
+  defp fail_external_turn(state, id, reason) do
     CancellationGate.cancel_turn(self(), {state.session_id, id})
 
     state =
       state
       |> cancel_external_turn_watch()
       |> clear_send_error_recovery()
-      |> put_provider_turn_fence(id)
       |> mark_unsaved_active_tools()
       |> mark_provider_failed(reason)
       |> recover_interrupted_request()
@@ -8931,7 +8953,7 @@ defmodule MingaAgent.Session do
     {:noreply, maybe_publish_resumable_boundary(state, previous_durable_revision)}
   end
 
-  @spec reply_to_continue(state(), TurnExecution.t() | nil) :: {:reply, term(), state()}
+  @spec reply_to_continue(state(), TurnExecution.t()) :: {:reply, term(), state()}
   defp reply_to_continue(state, proposed_execution) do
     content =
       "Your previous response was interrupted mid-stream. Please continue from where you left off. Do not repeat what you already said."
@@ -8955,7 +8977,7 @@ defmodule MingaAgent.Session do
 
   @spec continue_provider_request(
           state(),
-          TurnExecution.t() | nil,
+          TurnExecution.t(),
           String.t() | nil,
           :new_reply | :same_reply
         ) :: {:reply, term(), state()}
@@ -8983,7 +9005,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec dispatch_continue_request(state(), state(), Request.t(), TurnExecution.t() | nil) ::
+  @spec dispatch_continue_request(state(), state(), Request.t(), TurnExecution.t()) ::
           {:reply, term(), state()}
   defp dispatch_continue_request(state, request_state, request, proposed_execution) do
     case invoke_provider_turn(state, :continue, request) do
@@ -9001,13 +9023,11 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec finish_continue(state(), TurnExecution.t() | nil) :: state()
+  @spec finish_continue(state(), TurnExecution.t()) :: state()
   defp finish_continue(state, %TurnExecution{} = execution) do
     state = announce_display_status(state, execution)
     %{state | turn_execution: execution}
   end
-
-  defp finish_continue(state, nil), do: state
 
   @spec active_turn_target(state()) :: stop_target() | nil
   defp active_turn_target(%{provider: provider}) when ProviderLifecycle.is_detached(provider),
@@ -9177,9 +9197,10 @@ defmodule MingaAgent.Session do
            state,
          :stopped
        ) do
-    if effect_persistence_failed?(state),
-      do: %{state | stopped_request_id: nil},
-      else: %{state | stopped_request_id: id}
+    if effect_persistence_failed?(state) or
+         external_results_pending?(state.provider, state.turn_execution),
+       do: %{state | stopped_request_id: nil},
+       else: %{state | stopped_request_id: id}
   end
 
   defp remember_stopped_request(state, _cause), do: %{state | stopped_request_id: nil}
@@ -10704,6 +10725,15 @@ defmodule MingaAgent.Session do
   defp abort_provider(
          %{continuation: %Continuation{active_request: %Request{request_id: request_id}}} = state
        ) do
+    if external_results_pending?(state.provider, state.turn_execution),
+      do: state,
+      else: abort_running_provider(state, request_id)
+  end
+
+  defp abort_provider(state), do: state
+
+  @spec abort_running_provider(state(), String.t()) :: state()
+  defp abort_running_provider(state, request_id) do
     case ProviderLifecycle.pid(state.provider) do
       pid when is_pid(pid) ->
         case invoke_provider_turn(state, :abort, request_id) do
@@ -10716,11 +10746,15 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp abort_provider(state), do: state
+  @spec external_results_pending?(ProviderLifecycle.t(), TurnExecution.t()) :: boolean()
+  defp external_results_pending?(%{module: MingaAgent.Providers.Native}, _execution), do: false
+
+  defp external_results_pending?(_provider, execution),
+    do: TurnExecution.provider_ended?(execution)
 
   @spec interrupt_provider_tools(state(), TurnExecution.t(), interruption()) :: state()
   defp interrupt_provider_tools(state, execution, cause) do
-    if provider_turn_fenced?(state),
+    if provider_turn_fenced?(state) or external_results_pending?(state.provider, execution),
       do: mark_unsaved_active_tools(state),
       else: abort_active_tools(state, execution, false, cause)
   end
@@ -11770,23 +11804,34 @@ defmodule MingaAgent.Session do
   defp interrupt_and_send_queued_now(state, identity) do
     stopped = abort_turn(state, :stopped)
 
-    if is_map(stopped.continuation.tool_checkpoint) or effect_persistence_failed?(stopped) do
-      {:reply, {:error, :effect_reconciliation_required}, stopped}
-    else
-      {:ok, {_id, _rev, content, _attachments, source}, popped_execution} =
-        TurnExecution.send_queued_now(stopped.turn_execution, identity)
+    cond do
+      provider_turn_fenced?(stopped) ->
+        {:reply, {:error, :stop_unconfirmed}, stopped}
 
-      {:ok, started_execution} = TurnExecution.begin_turn(popped_execution)
-      authored_text = queued_entry_authored_text(content, source)
+      is_map(stopped.continuation.tool_checkpoint) or effect_persistence_failed?(stopped) ->
+        {:reply, {:error, :effect_reconciliation_required}, stopped}
 
-      dispatch_sent_now_turn(
-        stopped,
-        %{stopped | turn_execution: popped_execution},
-        started_execution,
-        content,
-        authored_text
-      )
+      true ->
+        send_queued_after_stop(stopped, identity)
     end
+  end
+
+  @spec send_queued_after_stop(state(), {pos_integer(), pos_integer()}) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp send_queued_after_stop(stopped, identity) do
+    {:ok, {_id, _rev, content, _attachments, source}, popped_execution} =
+      TurnExecution.send_queued_now(stopped.turn_execution, identity)
+
+    {:ok, started_execution} = TurnExecution.begin_turn(popped_execution)
+    authored_text = queued_entry_authored_text(content, source)
+
+    dispatch_sent_now_turn(
+      stopped,
+      %{stopped | turn_execution: popped_execution},
+      started_execution,
+      content,
+      authored_text
+    )
   end
 
   @spec queued_entry_authored_text(TurnExecution.content(), TurnExecution.queued_source()) ::
@@ -11834,7 +11879,7 @@ defmodule MingaAgent.Session do
             |> queued_send_failed(started_execution, reason)
             |> Map.put(:stopped_request_id, nil)
 
-          {:reply, :ok, failed}
+          {:reply, {:error, reason}, failed}
       end
     else
       {:error, reason} ->
@@ -17974,7 +18019,7 @@ defmodule MingaAgent.Session do
     partial =
       case state.continuation.active_request do
         %Request{request_id: id} when state.live_request_id == id ->
-          Transcript.partial_answer(state.transcript)
+          interrupted_reply(state)
 
         _not_live ->
           ""
@@ -17994,6 +18039,16 @@ defmodule MingaAgent.Session do
         clear_interrupted_request(state, partial)
     end
   end
+
+  @spec interrupted_reply(state()) :: String.t()
+  defp interrupted_reply(%{
+         provider: %{module: MingaAgent.Providers.Native},
+         transcript: transcript
+       }),
+       do: Transcript.partial_answer(transcript)
+
+  defp interrupted_reply(%{transcript: transcript}),
+    do: Transcript.interrupted_reply(transcript)
 
   @spec interrupted_continuation(state()) :: Continuation.t()
   defp interrupted_continuation(state),

@@ -325,6 +325,13 @@ defmodule MingaAgent.Session.TurnExecution do
   def continue_turn(%__MODULE__{}),
     do: {:error, :turn_not_stopped}
 
+  @doc "Returns whether the provider still owes a start, even if an interaction covers it."
+  @spec awaiting_provider_start?(t()) :: boolean()
+  def awaiting_provider_start?(%__MODULE__{phase: {:active, :starting, _interaction, _error}}),
+    do: true
+
+  def awaiting_provider_start?(%__MODULE__{}), do: false
+
   @doc "Accepts the provider's turn-start event."
   @spec provider_started(t()) :: {:ok, t()} | {:error, :invalid_phase}
   def provider_started(%__MODULE__{phase: {:active, :starting, nil, _error}} = execution),

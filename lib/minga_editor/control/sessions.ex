@@ -808,8 +808,9 @@ defmodule MingaEditor.Control.Sessions do
       {:reply, {:error, :stale_turn}} ->
         settle_stale_cancel(state, mcp, req, now_ms)
 
-      {:reply, {:error, :effect_reconciliation_failed}} ->
-        settle_blocked_cancel(state, mcp, req, now_ms)
+      {:reply, {:error, reason}}
+      when reason in [:stop_unconfirmed, :effect_reconciliation_failed] ->
+        settle_failed_cancel(state, mcp, req, reason, now_ms)
 
       {:error, _reason} ->
         {mcp, settled, waiters} =
@@ -876,10 +877,15 @@ defmodule MingaEditor.Control.Sessions do
     EditorState.put_mcp_sessions(state, mcp)
   end
 
-  @spec settle_blocked_cancel(EditorState.t(), MCPSessions.t(), map(), integer()) ::
-          EditorState.t()
-  defp settle_blocked_cancel(state, mcp, req, now_ms) do
-    message = MingaEditor.Agent.ErrorWords.describe(:effect_reconciliation_failed)
+  @spec settle_failed_cancel(
+          EditorState.t(),
+          MCPSessions.t(),
+          map(),
+          :stop_unconfirmed | :effect_reconciliation_failed,
+          integer()
+        ) :: EditorState.t()
+  defp settle_failed_cancel(state, mcp, req, reason, now_ms) do
+    message = MingaEditor.Agent.ErrorWords.describe(reason)
 
     {mcp, settled, waiters} =
       MCPSessions.settle_turn_status(mcp, req.turn_handle, :failed, message, now_ms)

@@ -381,6 +381,29 @@ defmodule MingaAgent.Session.Transcript do
   end
 
   defp partial_answer(_active, _ordinal, _start, parts), do: parts
+  @doc "Returns the live request’s visible assistant text, including text before tool rows."
+  @spec interrupted_reply(t()) :: String.t()
+  def interrupted_reply(%__MODULE__{request_start: nil}), do: ""
+
+  def interrupted_reply(%__MODULE__{active: active, request_start: {start, _first_id}}) do
+    active
+    |> interrupted_parts(Active.size(active) - 1, start, [])
+    |> Enum.join("\n\n")
+  end
+
+  @spec interrupted_parts(Active.t(), integer(), non_neg_integer(), [String.t()]) ::
+          [String.t()]
+  defp interrupted_parts(active, ordinal, start, parts) when ordinal >= start do
+    case Active.at(active, ordinal) do
+      %Entry{message: {:assistant, text}} ->
+        interrupted_parts(active, ordinal - 1, start, [text | parts])
+
+      _other_row ->
+        interrupted_parts(active, ordinal - 1, start, parts)
+    end
+  end
+
+  defp interrupted_parts(_active, _ordinal, _start, parts), do: parts
 
   @doc "Returns the transcript mutation revision."
   @spec revision(t()) :: non_neg_integer()

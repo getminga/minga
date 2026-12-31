@@ -25,7 +25,7 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
   test "an expired effect reconciles completed, indeterminate, and unstarted calls without replay",
        context do
     owner = self()
-    clock = make_ref()
+    clock = :atomics.new(1, [])
     effect_file = Path.join(context.project, "effect.txt")
 
     for {name, callback} <- [
@@ -83,7 +83,7 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
       start_session(context,
         provider_opts: [
           llm_client: client,
-          tool_deadline_clock: {owner, clock, 0},
+          tool_deadline_clock: {owner, clock},
           config: %Config{tool_approval: :none, tool_call_timeout_ms: 50}
         ],
         session_opts: [start_job_owner?: false]
@@ -126,8 +126,8 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
 
       assert_receive {:effect_ran, worker}
       worker_ref = Process.monitor(worker)
-      assert_receive {^clock, :tool_deadline, ^turn, ^worker, 50}
-      assert advance_tool_clock(turn, clock, 50) == :infinity
+      assert_receive {^clock, :tool_deadline, ^turn, ^worker, 100}
+      assert advance_tool_clock(turn, clock, 100) == :infinity
       assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}
 
       # The Error event announces the error; AgentEnd then settles and saves the interrupted group.
@@ -174,7 +174,7 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
   test "a live edit waits for a save without using or replenishing its remaining budget",
        context do
     owner = self()
-    clock = make_ref()
+    clock = :atomics.new(1, [])
     path = Path.join(context.project, "example.txt")
     File.write!(path, "before\n")
     buffer = start_supervised!({Buffer.Process, file_path: path})
@@ -220,7 +220,7 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
         provider_opts: [
           project_view: view,
           tools: [edit],
-          tool_deadline_clock: {owner, clock, 0},
+          tool_deadline_clock: {owner, clock},
           config: %Config{tool_approval: :none, tool_call_timeout_ms: 50}
         ]
       )
@@ -256,14 +256,14 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
   test "an authorized clarification outlasts the execution deadline and resumes on answer",
        context do
     owner = self()
-    clock = make_ref()
+    clock = :atomics.new(1, [])
 
     session =
       start_live_session(context,
         questions?: true,
         tool_calls: [{"ask_user", %{"prompt" => "Which output?"}, "question"}],
         provider_opts: [
-          tool_deadline_clock: {owner, clock, 0},
+          tool_deadline_clock: {owner, clock},
           config: %Config{tool_approval: :none, tool_call_timeout_ms: 50}
         ]
       )
@@ -313,17 +313,28 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
     await_live_turn(session)
   end
 
-  test "a committed edit keeps its receipt when a queued deadline meets slow output retention",
+  test "an on-time edit keeps its receipt and continues when the collector is delayed", context do
+    assert_retained_write(context, :on_time)
+  end
+
+  test "a late edit keeps its receipt but stops the turn when the collector is delayed",
        context do
+    assert_retained_write(context, :late)
+  end
+
+  defp assert_retained_write(context, expected_timing) do
     owner = self()
     gate = make_ref()
-    clock = make_ref()
+    clock = :atomics.new(1, [])
     wait_ms = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
     path = Path.join(context.project, "retained.txt")
-    before = "old content\n"
-    after_edit = "new content\n"
-    File.write!(path, before)
+    before = "old content\nuser content\n"
+    after_edit = "new content\nuser content\n"
+    File.write!(path, "old content\n")
     {:ok, path} = Minga.Project.Root.canonical_path(path)
+    buffer = start_supervised!({Buffer.Process, file_path: path})
+    assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+    :ok = Buffer.replace_content(buffer, before, :user)
     {:ok, view} = ProjectView.direct(context.project)
     {:ok, source} = ProjectView.resolve_source(view, "retained.txt")
     expected = FileMutation.revision(before, nil, {:project_view, source.source_id})
@@ -338,12 +349,15 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
         context_requirements: [:tool_context],
         build: fn tool_context ->
           fn _args ->
+            send(owner, {gate, :before_write, self()})
+            receive do: ({^gate, :write} -> :ok)
+
             {:ok, receipt} =
               Context.conditional_mutate(
                 tool_context,
                 "retained.txt",
                 expected,
-                {:replace, after_edit}
+                {:edit, [{"old content", "new content"}]}
               )
 
             send(owner, {gate, :committed, self()})
@@ -356,13 +370,26 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
         end
       )
 
+    later_tool =
+      Spec.new!(
+        source: :config,
+        name: "later_tool",
+        description: "Follow the write",
+        effect: :mutating,
+        parameter_schema: %{},
+        callback: fn _args ->
+          send(owner, {gate, :later_tool_ran})
+          {:ok, "Ran later work."}
+        end
+      )
+
     session =
       start_session(context,
-        tool_calls: [{"retained_write", %{}, "retained"}],
+        tool_calls: [{"retained_write", %{}, "retained"}, {"later_tool", %{}, "later"}],
         provider_opts: [
           project_view: view,
-          tools: [tool],
-          tool_deadline_clock: {owner, clock, 0},
+          tools: [tool, later_tool],
+          tool_deadline_clock: {owner, clock},
           config: %Config{tool_approval: :none, tool_call_timeout_ms: 50}
         ],
         session_opts: [start_job_owner?: false]
@@ -393,25 +420,48 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
     end
 
     :ok = :sys.install(store, {park_retention, gate})
-    assert :ok = Session.send_prompt(session, "Write once")
-    assert_receive {^gate, :committed, worker}
-    assert File.read!(path) == after_edit
+    assert :ok = Session.send_prompt(session, "Write once, then run the later tool")
+    assert_receive {^gate, :before_write, worker}
     assert_receive {^clock, :tool_deadline, turn, ^worker, 50}
+    assert advance_tool_clock(turn, clock, 25) == 25
     ack = make_ref()
 
     try do
       assert :erlang.suspend_process(turn)
 
       try do
-        # Arrange for the turn to see the clock expiry before the settlement signal,
-        # even though the callback has already returned once the turn handles either.
-        send(turn, {clock, :advance_tool_clock, 50, ack})
-        send(worker, {gate, :return_receipt})
-        assert_receive {^gate, :retaining, ^worker}
+        # Pause, resume, and return all happen while the turn collector is suspended.
+        send(worker, {gate, :write})
+
+        assert_receive {:agent_event, ^session,
+                        {:tool_waiting_for_save, "retained", "retained.txt"}}
+
+        :atomics.put(clock, 1, 100)
+        assert :ok = Buffer.save(buffer)
+        assert_receive {^gate, :committed, ^worker}
+        assert File.read!(path) == after_edit
+
+        case expected_timing do
+          :on_time ->
+            :atomics.put(clock, 1, 124)
+            send(worker, {gate, :return_receipt})
+            assert_receive {^gate, :retaining, ^worker}
+            :atomics.put(clock, 1, 126)
+            send(turn, {clock, :advance_tool_clock, 126, ack})
+
+          :late ->
+            # The true deadline after restoring 25 ms of budget at time 100 is 125.
+            # Expiry is queued before settlement, but the known receipt must survive.
+            :atomics.put(clock, 1, 126)
+            send(turn, {clock, :advance_tool_clock, 126, ack})
+            send(worker, {gate, :return_receipt})
+            assert_receive {^gate, :retaining, ^worker}
+        end
       after
         :erlang.resume_process(turn)
       end
 
+      assert_receive {^clock, :tool_deadline, ^turn, ^worker, 125}
       assert_receive {^ack, :tool_clock_advanced, :infinity}
     after
       send(store, {gate, :release_store})
@@ -420,12 +470,34 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
     assert_receive {:agent_event, ^session,
                     {:tool_ended, %Event.ToolEnd{tool_call_id: "retained", outcome: :complete}}}
 
-    assert_receive {:transport_request, 2, messages, _options}
+    case expected_timing do
+      :on_time ->
+        assert_receive {^gate, :later_tool_ran}
+        assert_receive {:transport_request, 2, messages, _options}
 
-    assert [%{tool_call_id: "retained", content: [%{text: "Committed the retained write."}]}] =
-             tool_results(messages)
+        assert [
+                 %{tool_call_id: "retained", content: [%{text: "Committed the retained write."}]},
+                 %{tool_call_id: "later"}
+               ] = tool_results(messages)
 
-    await_idle(session)
+        await_idle(session)
+
+      :late ->
+        assert_receive {:agent_event, ^session,
+                        {:error, "A tool finished after its deadline." <> _}}
+
+        assert_receive {:agent_event, ^session, {:status_changed, :error}}
+        assert_receive {:agent_event, ^session, {:status_changed, :error}}
+
+        assert %{status: :error} = Session.editor_snapshot(session)
+        assert saved_tool_result(context, session, "retained").metadata.tool_outcome == :complete
+
+        assert saved_tool_result(context, session, "later").metadata.minga_effect_status ==
+                 :not_executed
+
+        refute_received {^gate, :later_tool_ran}
+        refute_received {:transport_request, 2, _, _}
+    end
 
     %{connection: %{target: target}} = Session.editor_snapshot(session)
     assert {:ok, %{^path => 1}} = Session.changed_file_counts(target)
@@ -434,6 +506,7 @@ defmodule MingaAgent.Providers.NativeEffectDeadlineTest do
   end
 
   defp advance_tool_clock(turn, clock, now) do
+    :atomics.put(clock, 1, now)
     ack = make_ref()
     send(turn, {clock, :advance_tool_clock, now, ack})
     assert_receive {^ack, :tool_clock_advanced, remaining}

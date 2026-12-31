@@ -2759,6 +2759,7 @@ defmodule MingaAgent.Providers.NativeTest do
   end
 
   defp advance_tool_clock(turn, clock, now) do
+    :atomics.put(clock, 1, now)
     ack = make_ref()
     send(turn, {clock, :advance_tool_clock, now, ack})
     assert_receive {^ack, :tool_clock_advanced, next}
@@ -2978,7 +2979,7 @@ defmodule MingaAgent.Providers.NativeTest do
     test "hung concurrent calls share one batch deadline and are stopped", %{tmp_dir: dir} do
       test_pid = self()
       gate = make_ref()
-      clock = make_ref()
+      clock = :atomics.new(1, [])
       timeout_ms = 250
       names = Enum.map(1..8, &"hung_read_#{&1}")
 
@@ -2989,7 +2990,7 @@ defmodule MingaAgent.Providers.NativeTest do
           tmp_dir: dir,
           llm_client: tool_call_batch_client(names),
           tools: tools,
-          tool_deadline_clock: {test_pid, clock, 0},
+          tool_deadline_clock: {test_pid, clock},
           config: agent_config(tool_call_timeout_ms: timeout_ms)
         )
 
@@ -3054,7 +3055,7 @@ defmodule MingaAgent.Providers.NativeTest do
       test name, %{tmp_dir: dir} do
         test_pid = self()
         gate = make_ref()
-        clock = make_ref()
+        clock = :atomics.new(1, [])
 
         tools = [
           declared_tool("hung_read", :read_only, gated_callback(test_pid, gate, "hung_read")),
@@ -3067,7 +3068,7 @@ defmodule MingaAgent.Providers.NativeTest do
             llm_client: tool_call_batch_client(["hung_read", "held_read"]),
             tools: tools,
             approval_tools: ["held_read"],
-            tool_deadline_clock: {test_pid, clock, 0},
+            tool_deadline_clock: {test_pid, clock},
             config: agent_config(tool_call_timeout_ms: 200, approval_timeout_ms: 10_000)
           )
 
@@ -3102,7 +3103,7 @@ defmodule MingaAgent.Providers.NativeTest do
       tmp_dir: dir
     } do
       test_pid = self()
-      approval = make_ref()
+      approval = :atomics.new(1, [])
       tool_timeout = 200
 
       writer =
@@ -3117,7 +3118,7 @@ defmodule MingaAgent.Providers.NativeTest do
           llm_client: tool_call_batch_client(["approved_write"]),
           tools: [writer],
           approval_tools: ["approved_write"],
-          tool_deadline_clock: {test_pid, approval, 0},
+          tool_deadline_clock: {test_pid, approval},
           config: agent_config(tool_call_timeout_ms: tool_timeout, approval_timeout_ms: 10_000)
         )
 
@@ -3149,7 +3150,7 @@ defmodule MingaAgent.Providers.NativeTest do
     } do
       test_pid = self()
       gate = make_ref()
-      clock = make_ref()
+      clock = :atomics.new(1, [])
 
       batch_client = tool_call_batch_client(["long_write", "later_write"])
 
@@ -3174,7 +3175,7 @@ defmodule MingaAgent.Providers.NativeTest do
           tmp_dir: dir,
           llm_client: client,
           tools: tools,
-          tool_deadline_clock: {test_pid, clock, 0},
+          tool_deadline_clock: {test_pid, clock},
           config: agent_config(tool_call_timeout_ms: 50)
         )
 
