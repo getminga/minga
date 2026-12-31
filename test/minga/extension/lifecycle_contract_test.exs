@@ -598,6 +598,56 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert :ok = stop_extension(ctx, path_name, ctx.opts)
   end
 
+  test "a path extension can edit and undo Unicode ranges and batches", ctx do
+    name = :sdk_bulk_edit
+    fixture_path = Path.expand("../../../sdk/test/fixtures/sdk_bulk_edit", __DIR__)
+    assert :ok = ExtRegistry.register(ctx.registry, name, fixture_path, [])
+    assert {:ok, entry} = ExtRegistry.get(ctx.registry, name)
+    assert {:ok, _pid} = start_extension(ctx, name, entry)
+
+    fixture = Minga.Test.PickerProjectFixture.start()
+    original = "* éøx\n* z"
+
+    {editor, _advice} =
+      EditorCase.start_advised_editor(original,
+        command_registry: ctx.commands,
+        events_registry: fixture.events_registry,
+        keymap_server: ctx.keymap,
+        options_server: fixture.options_server,
+        project_server: fixture.project_server,
+        rendering: :disabled
+      )
+
+    EditorCase.send_keys_sync(editor, " ze")
+    assert EditorCase.buffer_content(editor) == "* é字x\n* z"
+    assert :ok = Minga.Buffer.undo(editor.buffer)
+    assert EditorCase.buffer_content(editor) == original
+
+    EditorCase.send_keys_sync(editor, " zb")
+    assert EditorCase.buffer_content(editor) == "+ éøx\n+ z"
+    assert :ok = Minga.Buffer.undo(editor.buffer)
+    assert EditorCase.buffer_content(editor) == original
+
+    assert :ok = Minga.Buffer.set_read_only(editor.buffer, true)
+
+    for keys <- [" ze", " zb"] do
+      EditorCase.send_keys_sync(editor, keys)
+      assert EditorCase.notice_message(editor) == "Edit refused: :read_only"
+      assert EditorCase.buffer_content(editor) == original
+    end
+
+    assert :ok = Minga.Buffer.set_read_only(editor.buffer, false)
+    assert :ok = stop_extension(ctx, name, ctx.opts)
+    assert :error = CommandRegistry.lookup(ctx.commands, :sdk_bulk_edit_batch)
+    EditorCase.send_keys_sync(editor, " ze")
+    assert EditorCase.buffer_content(editor) == original
+
+    assert {:ok, _pid} = start_extension(ctx, name, entry)
+    EditorCase.send_keys_sync(editor, " ze")
+    assert EditorCase.buffer_content(editor) == "* é字x\n* z"
+    assert :ok = stop_extension(ctx, name, ctx.opts)
+  end
+
   test "Hex application declarations use the same Instance lifecycle", ctx do
     name = unique_name(:hex_application_source)
 

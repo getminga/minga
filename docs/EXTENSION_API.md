@@ -785,7 +785,11 @@ Minga.Buffer.move_to(buf, {line, col})
 
 **Use `apply_edit/6` for all text changes**, even single characters. Don't loop over `insert_char` for multi-character text; that creates pathological undo stack growth and is O(n²) on the gap buffer.
 
-Ranges are inclusive, and a column past the end of its line means the line end. `apply_edits/3` is all or nothing: if any edit would leave the buffer as invalid UTF-8, for example two overlapping edits that split a character, it returns `{:error, {:edit_failed, index, :invalid_utf8}}` with `index` pointing into your list, and the buffer is unchanged.
+`apply_edit/6` and `apply_edits/2` take zero-based line indices and byte columns, not character counts or display columns. The range includes the character at its end. A line past the buffer means the final line; a column past the line means the line end. An endpoint at the line end includes its line break, if present, but an endpoint at EOF does not consume anything past it. For example, in `* éx`, `é` starts at byte column 2 and `x` starts at byte column 4.
+
+Both functions return `:ok` on success or `{:error, :read_only}` if the buffer is read-only. A single edit returns `{:error, :malformed_edit}` for malformed positions or text, or `{:error, :invalid_utf8}` if the result would not be valid UTF-8.
+
+The batch sorts edits from the end of the document toward the start and applies each to the result of the previous edit. The whole batch records one undo entry. If any edit fails, the buffer stays unchanged and the error is `{:error, {:edit_failed, index, reason}}`. The zero-based `index` refers to the original input list, and `reason` is either `:malformed_edit` or `:invalid_utf8`.
 
 **Create a wrapper module.** Put all your `Buffer` calls behind a thin delegator module (e.g., `MyExtension.Buffer`). This isolates you from API changes and gives you a natural seam for [test stubs](#testing).
 
