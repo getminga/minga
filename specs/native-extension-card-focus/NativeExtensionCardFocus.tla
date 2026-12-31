@@ -5,22 +5,29 @@ CONSTANT Defect, Scenarios
 VARIABLE s
 vars == <<s>>
 
-(* Native focus ingress for the surface-131 keyboard contract.
+(* Native focus ingress for extension cards (131) and the extension sidebar (7).
  * Action/source table:
  * Produce     | macOS EditorFocusPolicy / PopoverFooterKeyboardResponder and GTK PopoverCard focus observation emit actual focus edges.
  *             | Native view teardown must match the current local observation.
+ *             | macOS EditorFocusPolicy / StructuredListView and GTK window focus observation also report the committed extension rail.
  * Receive     | ProtocolWriter and GTK IntentSink.action/key through IntentSink.send preserve focus, ACK, and key order.
  *             | Manager.handle_decoded_event forwards input.
  *             | OutputHandler.frame_applied uses OutputPressure.acknowledge before PanelOffers.frame_applied installs the acknowledged binding.
+ *             | PanelOffers.frame_applied also installs the rail acknowledgement. Sidebar.Offers binds the displayed rail and resolves its extension provider.
  * Observe     | MingaEditor.handle_info observes focus at input ingress even while an effect is parked.
  * Capture     | Input.Ordered.admit takes the witness before observing or draining.
  * Drain       | The ordered key queue dispatches through the focused input path.
  *             | PanelOffers.displayed_action and Publication.current? validate the same acknowledged target as the independent pointer path.
+ *             | The rail uses Sidebar.Offers with the same provider and publication checks as the pointer path.
  *)
 
 NoOffer == 0
-Offers == 1..3
 Replacement == 3
+ExtensionRail == 4
+SessionsRail == 5
+ExtensionOffers == {1, 2, Replacement, ExtensionRail}
+(* These are model identities. The card and rail can have equal numeric offer tokens on the wire. *)
+WireOffer(offer) == IF offer = ExtensionRail THEN 1 ELSE offer
 Other(offer) == IF offer = 1 THEN 2 ELSE 1
 NoWitness == [offer |-> NoOffer, lineage |-> 0]
 
@@ -54,6 +61,17 @@ Plan(caseName, first) ==
       [] caseName = "wrong-ack" ->
            <<Event("replace", second, 0), Enter(Replacement, 2),
              Simple("wrong-ack"), Key, Simple("ack"), Key, Resume>>
+      [] caseName = "card-to-rail" ->
+           <<Key, Enter(ExtensionRail, 2), Key, Resume>>
+      [] caseName = "rail-to-card" ->
+           <<Key, Enter(first, 2), Key, Resume>>
+      [] caseName = "rail-to-card-roundtrip" ->
+           <<Key, Enter(first, 2), Key, Enter(ExtensionRail, 3), Leave(ExtensionRail, 1), Key, Resume>>
+      [] caseName = "sessions-replacement" ->
+           <<Key, Event("replace-rail", ExtensionRail, 0), Simple("ack"),
+             Event("sessions-focus", SessionsRail, 2), Key, Resume>>
+      [] caseName = "unacknowledged-rail" ->
+           <<Key, Enter(ExtensionRail, 2), Key, Resume, Simple("ack"), Key>>
 
 Expected(caseName, first) ==
     CASE caseName = "switch" -> <<NoOffer, Other(first)>>
@@ -62,15 +80,24 @@ Expected(caseName, first) ==
       [] caseName \in {"late-ack", "focused-replacement"} ->
            <<NoOffer, NoOffer, Replacement>>
       [] caseName = "wrong-ack" -> <<NoOffer, Replacement>>
+      [] caseName = "card-to-rail" -> <<NoOffer, ExtensionRail>>
+      [] caseName = "rail-to-card" -> <<NoOffer, first>>
+      [] caseName = "rail-to-card-roundtrip" -> <<NoOffer, NoOffer, ExtensionRail>>
+      [] caseName = "sessions-replacement" -> <<NoOffer, NoOffer>>
+      [] caseName = "unacknowledged-rail" -> <<NoOffer, NoOffer, ExtensionRail>>
 
 Init ==
     \E caseName \in Scenarios, first \in {1, 2}:
-        s = [caseName |-> caseName, first |-> first,
+      LET initial == IF caseName \in {"rail-to-card", "rail-to-card-roundtrip", "sessions-replacement"}
+                     THEN ExtensionRail ELSE first
+      IN s = [caseName |-> caseName, first |-> first,
              produced |-> 0, wire |-> <<>>, pending |-> <<>>, results |-> <<>>,
-             native |-> [offer |-> first, owner |-> 1],
-             observed |-> [offer |-> first, lineage |-> 1],
+             native |-> [offer |-> initial, owner |-> 1],
+             observed |-> [offer |-> initial, lineage |-> 1],
              deferredFocus |-> NoOffer,
-             parked |-> TRUE, ack |-> {1, 2}, live |-> {1, 2}]
+             parked |-> TRUE,
+             ack |-> IF caseName = "unacknowledged-rail" THEN {1, 2} ELSE {1, 2, ExtensionRail},
+             live |-> {1, 2, ExtensionRail}]
 
 Produce ==
     LET plan == Plan(s.caseName, s.first) IN
@@ -97,6 +124,8 @@ Produce ==
                       /\ (s.native.owner = event.owner \/ Defect = "stale-teardown")
                    THEN [send EXCEPT !.native = [offer |-> NoOffer, owner |-> 0]]
                    ELSE next
+              [] event.kind = "sessions-focus" ->
+                   [send EXCEPT !.native = [offer |-> SessionsRail, owner |-> event.owner]]
               [] event.kind = "footer" -> next
               [] OTHER -> send
 
@@ -105,7 +134,7 @@ Observe(state, offer) ==
     THEN [state EXCEPT !.deferredFocus = offer]
     ELSE IF Defect = "queue-focus" /\ state.parked
     THEN [state EXCEPT !.deferredFocus = offer]
-    ELSE IF offer = state.observed.offer
+    ELSE IF offer = state.observed.offer \/ (Defect = "untagged-offer" /\ WireOffer(offer) = WireOffer(state.observed.offer))
          THEN state
          ELSE [state EXCEPT !.observed = [offer |-> offer, lineage |-> @.lineage + 1]]
 
@@ -130,6 +159,13 @@ Receive ==
                    IF s.observed.offer = event.offer THEN Observe(received, NoOffer) ELSE received
               [] event.kind = "replace" ->
                    [received EXCEPT !.live = (@ \ {event.offer}) \cup {Replacement}]
+              [] event.kind = "replace-rail" ->
+                   LET current == IF s.observed.offer = event.offer THEN Observe(received, NoOffer) ELSE received
+                   IN [current EXCEPT !.live = (@ \ {event.offer}) \cup {SessionsRail}]
+              [] event.kind = "sessions-focus" ->
+                   (* Inject a rail_enter for the acknowledged Sessions offer to check BEAM's provider gate. *)
+                   IF event.offer \in ExtensionOffers \/ Defect = "admit-sessions-rail"
+                   THEN Observe(received, event.offer) ELSE received
               [] event.kind = "ack" \/ (event.kind = "wrong-ack" /\ Defect = "ignore-ack-id") ->
                    Acknowledge(received)
               [] event.kind = "wrong-ack" -> received

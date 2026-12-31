@@ -1,0 +1,19 @@
+# Ordered Escape dispatch, host focus presentation, and native responder changes.
+lib/minga_editor.ex
+lib/minga_editor/input/ordered.ex
+lib/minga_editor/input/router.ex
+lib/minga_editor/input/sidebar.ex
+lib/minga_editor/shell/traditional/sidebar_workflow.ex
+lib/minga_editor/render_model/ui/structured_list_builder.ex
+lib/minga_editor/render_model/ui/popover_card_builder.ex
+lib/minga_editor/extension/panel_offers.ex
+lib/minga_editor/frontend/emit.ex
+macos/Sources/Renderer/CommandDispatcher.swift
+macos/Sources/Views/Editor/EditorFocusPolicy.swift
+macos/Sources/Views/EditorChrome/StructuredListView.swift
+macos/Sources/Views/Overlays/PopoverCardView.swift
+rust/minga-gtk/src/app.rs
+rust/minga-gtk/src/shell/intents.rs
+rust/minga-gtk/src/surface/panels.rs
+rust/minga-gtk/src/surface/popover_card.rs
+docs/GUI_PROTOCOL.md
