@@ -39,19 +39,22 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
         click_reach: describe_function_clicks,
         recognize: &(Model.open?(&1, :picker) and &1.picker_title == "Describe function"),
         checks: [
-          Check.new("the macro and general function each have their own section", fn model ->
-            assert %{items: [macro | _] = items, row_layout: :aligned_rail} = model.ui.picker
+          Check.new(
+            "the supported macro and public reference function have separate sections",
+            fn model ->
+              assert %{items: [macro | _] = items, row_layout: :aligned_rail} = model.ui.picker
 
-            assert %{label: @command_id, group: "Supported configuration", annotation: "macro"} =
-                     macro
+              assert %{label: @command_id, group: "Supported configuration", annotation: "macro"} =
+                       macro
 
-            assert Enum.any?(items, fn item ->
-                     item.label == "Minga.Config.register_command/3" and
-                       item.group == "General symbols" and item.annotation == "function"
-                   end)
+              assert Enum.any?(items, fn item ->
+                       item.label == "Minga.Config.register_command/3" and
+                         item.group == "Public reference" and item.annotation == "function"
+                     end)
 
-            model
-          end)
+              model
+            end
+          )
         ]
       ),
       Entry.built("settings.command_reference",
@@ -84,26 +87,26 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           Check.new(
             "operation rows identify the different authoring contexts and restart prerequisite",
             fn model ->
-              assert %{items: [config, config_options, extension | _], row_layout: :inline} =
-                       model.ui.picker
+              assert %{items: [config | _] = items, row_layout: :inline} = model.ui.picker
 
-              assert %{label: @command_options_id, status: "Config"} = config_options
+              assert Enum.any?(
+                       items,
+                       &match?(%{label: @command_options_id, status: "Config"}, &1)
+                     )
 
               assert %{
                        label: @command_id,
-                       group: "Supported operations",
+                       group: "Help reference",
                        status: "Config",
                        description: ""
                      } =
                        config
 
-              assert %{
-                       label: @extension_command_id,
-                       group: "Supported operations",
-                       status: "Extension"
-                     } = extension
+              assert Enum.any?(items, fn item ->
+                       item.label == @extension_command_id and item.group == "Help reference" and
+                         item.status == "Extension" and item.description =~ @restart_prerequisite
+                     end)
 
-              assert extension.description =~ @restart_prerequisite
               model
             end
           )
@@ -130,6 +133,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
               assert model.help_text =~ "Origin:      Built-in"
               assert model.help_text =~ "Keybinding:  SPC h b"
               assert model.help_text =~ "Dispatch:    Eligible in this context"
+              assert model.help_text =~ "Minga.Config.advise/3"
               model
             end
           )

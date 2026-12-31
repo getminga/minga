@@ -375,6 +375,10 @@ def validate_build(build, context, filename, target, schema, pins):
         identity = item.get("id")
         require(isinstance(identity, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", identity), "invalid evidence identity")
         require(identity not in ids and item.get("result") == "passed", "duplicate or failed validation evidence")
+        if "help_inventory_sha256" in item:
+            digest = item["help_inventory_sha256"]
+            require(identity == "package-contents" and isinstance(digest, str) and HEX.fullmatch(digest),
+                    "invalid externally verified Help inventory digest")
         ids.add(identity)
     required = {"package-contents", "native-architecture", "package-boot"}
     if filename == "Minga.dmg":

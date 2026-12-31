@@ -171,6 +171,8 @@ The local-only `scripts/release_candidate.py` also supports the workflow's `chec
 
 `scripts/check-release-contents` checks concrete resource presence, release/app metadata, native headers and package containment. Standalone preparation also supplies `--runtime-receipt` to inspect actual ERTS and NIF library dependencies, ELF interpreter binding or Mach-O minimum OS, and reject unbundled or build-root dependencies. The workflow additionally boots final standalone bytes or the final mounted signed DMG's terminal launcher, checks packaged ERTS, verifies a fixed-result OTP crypto hash and opens/closes the SQLite NIF. These checks identify what ran; they do not claim native GUI interaction, an installed authored-source workflow, sustained use or release approval.
 
+For Help format 3, pass `--help-inventory-sha256` so the checker can detect missing documentation even if the archive's own inventory and checksum agree. Use the digest from the matching payload's `package-contents` evidence in the verified manifest, or, if you built the release yourself, from the file Mix wrote beside the release before packaging: `_build/prod/rel/minga.help-inventory.sha256` for standalone or `_build/prod/rel/minga_macos.help-inventory.sha256` for the app. Never calculate the expected digest from the received archive. Older Help formats do not require the flag.
+
 Package smoke commands run with a private home, XDG directories, and temporary directory so they do not use the runner's Minga profile. The signed DMG smoke probes a private IPC directory when the packaged helper supports it. For older packages, the workflow checks nonce generation and argument rejection without probing the installed endpoint.
 
 Before promoting a stable candidate, qualify the exact unchanged candidate from clean user state without a development checkout or build caches. Retain the full runtime/recovery, Swift GUI and Go TUI interaction, programmability/X0 and installed-distribution evidence required by [the v0.1.0 plan](https://github.com/getminga/minga/issues/3542). Verify the actual minimum supported OS and every architecture-specific package. Development-build evidence is not installed-package evidence.
@@ -181,13 +183,21 @@ Stable release approval must name the exact source, candidate handle, run/attemp
 
 Use the verified standalone tarballs as inputs, not a separately rebuilt release. Ubuntu packages install `minga` on `PATH` and keep the bundled runtime together under `/usr/lib/minga`. On macOS, the Homebrew formula installs the same runtime under Homebrew's private package directory and links `minga` into Homebrew's `bin`.
 
-Check out the commit that produced the candidate. Use the release workflow's pinned Python and set `assets` to the directory containing the verified tarballs. On Ubuntu, install `dpkg-deb` (from `dpkg`) and `rpmbuild` (from `rpm`). Pass the candidate's version and full source commit SHA so package verification checks the files that candidate was built to ship:
+Check out the commit that produced the candidate. Use the release workflow's pinned Python and set `assets` to the directory containing the verified tarballs. On Ubuntu, install `dpkg-deb` (from `dpkg`), `rpmbuild` (from `rpm`) and `jq`. Pass the candidate's version, full source commit SHA and the verified Help inventory digest for each tarball. For older candidates without Help format 3, omit `--help-inventory-sha256`.
 
 ```bash
 assets=/absolute/path/to/verified/assets
+manifest=/absolute/path/to/verified/manifest.json
 SOURCE_SHA=$(git rev-parse HEAD)
-scripts/build-linux-packages "$assets/minga_linux_x86_64.tar.gz" --version 0.1.0 --source-revision "$SOURCE_SHA" --arch x86_64 --output "$assets"
-scripts/build-linux-packages "$assets/minga_linux_aarch64.tar.gz" --version 0.1.0 --source-revision "$SOURCE_SHA" --arch aarch64 --output "$assets"
+help_inventory_sha256() {
+  jq -er --arg filename "$1" \
+    '.payloads[] | select(.filename == $filename) | .build.evidence[] | select(.id == "package-contents") | .help_inventory_sha256' "$manifest"
+}
+for arch in x86_64 aarch64; do
+  payload="minga_linux_$arch.tar.gz"
+  scripts/build-linux-packages "$assets/$payload" --version 0.1.0 --source-revision "$SOURCE_SHA" \
+    --help-inventory-sha256 "$(help_inventory_sha256 "$payload")" --arch "$arch" --output "$assets"
+done
 scripts/render-tui-formula --version 0.1.0 --arm64 "$assets/minga_macos_aarch64.tar.gz" --dmg "$assets/Minga.dmg" --output "$assets"
 ```
 
@@ -215,6 +225,7 @@ The `minga-gtk` companion opens Minga in a native desktop window without changin
 make native.gtk
 scripts/build-linux-packages "$assets/minga_linux_x86_64.tar.gz" \
   --version 0.1.0 --source-revision "$SOURCE_SHA" --arch x86_64 --output "$assets" \
+  --help-inventory-sha256 "$(help_inventory_sha256 minga_linux_x86_64.tar.gz)" \
   --gtk-renderer "$PWD/priv/minga-renderer-gtk"
 scripts/smoke-linux-gtk-package "$assets" 0.1.0 amd64
 scripts/smoke-fedora-gtk-package "$assets" 0.1.0 x86_64

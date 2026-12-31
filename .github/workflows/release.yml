@@ -200,6 +200,7 @@ jobs:
       OTP_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).otp }}
       TARGET_OS: ${{ matrix.os }}
       TARGET_ARCH: ${{ matrix.arch }}
+      SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
       CANDIDATE_CONTEXT: ${{ needs.validate.outputs.context }}
       PAYLOAD: ${{ matrix.filename }}
       CARGO_INCREMENTAL: "0"
@@ -218,7 +219,6 @@ jobs:
         working-directory: trusted
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
         run: |
           set -euo pipefail
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
@@ -512,8 +512,10 @@ jobs:
           if [ -n "${MINGA_ROLLING_VERSION:-}" ]; then
             "$GITHUB_WORKSPACE/trusted/scripts/stamp-rolling-app" "$app" "$MINGA_ROLLING_VERSION"
           fi
-          version_args=(--target macos_aarch64 --app "$app" --source-tree "$GITHUB_WORKSPACE/source")
+          version_args=(--target macos_aarch64 --app "$app" --source-revision "$SOURCE_SHA")
           if [ -n "${MINGA_ROLLING_VERSION:-}" ]; then version_args+=(--rolling-version "$MINGA_ROLLING_VERSION"); fi
+          help_receipt=_build/prod/rel/minga_macos.help-inventory.sha256
+          if [ -f "$help_receipt" ]; then version_args+=(--help-inventory-sha256 "$(cat "$help_receipt")"); fi
           "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$app/Contents/Resources/release" "${version_args[@]}"
           xcodebuild -version > "$CANDIDATE_ROOT/xcode.txt"
           jq --arg xcode "$(cat "$CANDIDATE_ROOT/xcode.txt")" '. + {xcode:$xcode}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains-dmg.json"
@@ -631,7 +633,14 @@ jobs:
               archive.extractall(sys.argv[2], filter=package_member)
           PY
           package="$unpacked/minga"
-          "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-tree "$GITHUB_WORKSPACE/source" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT"
+          help_args=()
+          help_inventory_sha256=""
+          help_receipt=_build/prod/rel/minga.help-inventory.sha256
+          if [ -f "$help_receipt" ]; then
+            help_inventory_sha256=$(cat "$help_receipt")
+            help_args=(--help-inventory-sha256 "$help_inventory_sha256")
+          fi
+          "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-revision "$SOURCE_SHA" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT" "${help_args[@]}"
           cd "$CANDIDATE_ROOT"
           smoke_env=(env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR"
             XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME"
@@ -646,7 +655,8 @@ jobs:
           export RELEASE_COOKIE
           "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'$'\n'"${HELP_REFERENCE_PROBE:-}"
           evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"package-runtime-abi","result":"passed"}]'
-          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
+          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" --arg help "$help_inventory_sha256" \
+            '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:($evidence | map(if .id == "package-contents" and $help != "" then .help_inventory_sha256 = $help else . end))}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
       - name: Package and verify standalone macOS release
         if: matrix.gui
         run: |
@@ -672,7 +682,14 @@ jobs:
               archive.extractall(sys.argv[2], filter=package_member)
           PY
           package="$unpacked/minga"
-          "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-tree "$GITHUB_WORKSPACE/source" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT"
+          help_args=()
+          help_inventory_sha256=""
+          help_receipt=_build/prod/rel/minga.help-inventory.sha256
+          if [ -f "$help_receipt" ]; then
+            help_inventory_sha256=$(cat "$help_receipt")
+            help_args=(--help-inventory-sha256 "$help_inventory_sha256")
+          fi
+          "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-revision "$SOURCE_SHA" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT" "${help_args[@]}"
           cd "$CANDIDATE_ROOT"
           smoke_env=(env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR"
             XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME"
@@ -684,7 +701,8 @@ jobs:
           export RELEASE_COOKIE
           "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'$'\n'"${HELP_REFERENCE_PROBE:-}"
           evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"package-runtime-abi","result":"passed"}]'
-          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
+          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" --arg help "$help_inventory_sha256" \
+            '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:($evidence | map(if .id == "package-contents" and $help != "" then .help_inventory_sha256 = $help else . end))}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
       - name: Upload immutable headless payload and sanitized evidence
         uses: actions/upload-artifact@v4
         with:
@@ -751,15 +769,17 @@ jobs:
         env:
           DEB_ARCH: ${{ matrix.gtk_debarch }}
           VERSION: ${{ needs.validate.outputs.version }}
-          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
         run: |
           set -euo pipefail
           test "$(dpkg --print-architecture)" = "$DEB_ARCH"
           make native.gtk
           packaging="$GITHUB_WORKSPACE/trusted/scripts"
+          help_inventory_sha256=$(jq -r '.evidence[] | select(.id == "package-contents") | .help_inventory_sha256 // empty' "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json")
+          help_args=()
+          if [ -n "$help_inventory_sha256" ]; then help_args=(--help-inventory-sha256 "$help_inventory_sha256"); fi
           "$packaging/build-linux-packages" "$CANDIDATE_ROOT/out-headless/$PAYLOAD" --version "$VERSION" \
             --source-revision "$SOURCE_SHA" --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/debs" \
-            --gtk-renderer "$PWD/priv/minga-renderer-gtk"
+            --gtk-renderer "$PWD/priv/minga-renderer-gtk" "${help_args[@]}"
           smoke_dir=$(mktemp -d "$RUNNER_TEMP/gtk-smoke.XXXXXX")
           "$packaging/smoke-linux-gtk-package" "$CANDIDATE_ROOT/debs" "$VERSION" "$DEB_ARCH" >"$smoke_dir/deb.log" 2>&1 &
           pid_deb=$!
@@ -811,8 +831,14 @@ jobs:
           app="$mount/Minga.app"
           codesign --verify --deep --strict "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | grep -F 'Authority=Developer ID Application'
-          version_args=(--target macos_aarch64 --app "$app" --source-tree "$GITHUB_WORKSPACE/source")
+          version_args=(--target macos_aarch64 --app "$app" --source-revision "$SOURCE_SHA")
           if [ -n "${MINGA_ROLLING_VERSION:-}" ]; then version_args+=(--rolling-version "$MINGA_ROLLING_VERSION"); fi
+          help_inventory_sha256=""
+          help_receipt=_build/prod/rel/minga_macos.help-inventory.sha256
+          if [ -f "$help_receipt" ]; then
+            help_inventory_sha256=$(cat "$help_receipt")
+            version_args+=(--help-inventory-sha256 "$help_inventory_sha256")
+          fi
           "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$app/Contents/Resources/release" "${version_args[@]}"
           helper="$app/Contents/Resources/bin/minga-ipc"
           codesign --verify --strict "$helper"
@@ -841,12 +867,14 @@ jobs:
           MINGA_APP_PATH="$app" "$app/Contents/Resources/bin/minga" --version > "$CANDIDATE_ROOT/gui-version.txt"
           cmp "$CANDIDATE_ROOT/version.txt" "$CANDIDATE_ROOT/gui-version.txt"
           "$app/Contents/Resources/release/bin/minga_macos" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, "aarch64-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'$'\n'"${HELP_REFERENCE_PROBE:-}"
+          printf 'VERIFIED_DMG_HELP_INVENTORY_SHA256=%s\n' "$help_inventory_sha256" >> "$GITHUB_ENV"
       - name: Record actual successful DMG evidence
         if: matrix.gui
         run: |
           set -euo pipefail
           evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"signature","result":"passed"},{"id":"notarization","result":"passed"},{"id":"stapling","result":"passed"}]'
-          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-dmg.json" --arg filename Minga.dmg --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-dmg/Minga.dmg.build.json"
+          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-dmg.json" --arg filename Minga.dmg --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" --arg help "$VERIFIED_DMG_HELP_INVENTORY_SHA256" \
+            '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:($evidence | map(if .id == "package-contents" and $help != "" then .help_inventory_sha256 = $help else . end))}' > "$CANDIDATE_ROOT/out-dmg/Minga.dmg.build.json"
       - name: Upload immutable DMG payload and sanitized evidence
         if: matrix.gui
         uses: actions/upload-artifact@v4
@@ -1128,8 +1156,13 @@ jobs:
             sudo apt-get install -y --no-install-recommends --no-upgrade rpm
           fi
           for arch in x86_64 aarch64; do
+            # Staging authenticated this manifest against the preparation receipt and exact payload ZIPs.
+            help_inventory_sha256=$(jq -r --arg filename "minga_linux_$arch.tar.gz" \
+              '.payloads[] | select(.filename == $filename) | .build.evidence[] | select(.id == "package-contents") | .help_inventory_sha256 // empty' recipes/manifest.json)
+            help_args=()
+            if [ -n "$help_inventory_sha256" ]; then help_args=(--help-inventory-sha256 "$help_inventory_sha256"); fi
             scripts/build-linux-packages "bundle/minga_${VERSION}_linux_$arch.tar.gz" --version "$VERSION" \
-              --source-revision "$SOURCE_SHA" --arch "$arch" --output linux-packages &
+              --source-revision "$SOURCE_SHA" --arch "$arch" --output linux-packages "${help_args[@]}" &
           done
           wait_status=0
           for job in $(jobs -p); do

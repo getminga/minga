@@ -26,12 +26,15 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
       counts =
         for candidate <- candidates do
           text = Enum.map_join(candidate, "\n\n", &Enum.at(texts, &1))
-          div(byte_size(text), 4) + 250 * length(tools)
+          prefix_tokens(text, tools)
         end
 
       {:ok, %{counts: counts, context: 4_096}}
     end
   end
+
+  defp prefix_tokens(instructions, tools),
+    do: div(byte_size(instructions), 4) + 200 * length(tools)
 
   defp apple_selection do
     {:ok, selection} =
@@ -148,13 +151,10 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
 
       if unquote(route) == :apple do
         # One count covers every candidate, with the compact tool set and reserve a dispatch sends.
-        assert_received {:counted, tools, 512, parts, candidates}
+        assert_received {:counted, tools, 512, _parts, candidates}
         refute_received {:counted, _tools, _reserve, _parts, _candidates}
         assert Enum.sort(tools) == ~w(edit_file find grep minga_help read_file write_file)
-
-        if text,
-          do: assert({parts, candidates} == {3, [[0, 1], [0, 1, 2]]}),
-          else: assert({parts, candidates} == {2, [[0, 1]]})
+        assert length(candidates) == if(text, do: 2, else: 1)
       else
         refute_received {:counted, _tools, _reserve, _parts, _candidates}
       end
@@ -171,11 +171,31 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
     {five, nil} = AppleHelpFixture.capture(context, counter(self()), measure, false)
     {six, follow_up} = AppleHelpFixture.capture(context, counter(self()), measure, true)
 
-    assert five.instructions == six.instructions
+    refute five.instructions =~ "## Extending Minga"
+    assert six.instructions =~ "Inspect the running editor and installed Help first."
     assert follow_up.instructions =~ AppleHelpFixture.project_rules()
 
     refute_received {:agent_event, _session,
                      {:warning, "Apple Intelligence (On Device) is not sending" <> _}}
+  end
+
+  @tag share_builtin_tool_registry: false
+  test "the first compact model request keeps Help guidance when project instructions are omitted",
+       context do
+    oversized = @rules <> "\n" <> String.duplicate("Only use the inventory database.\n", 3_000)
+
+    measure = fn [%{role: :system, content: content} | _], tools, _reserve ->
+      prefix = content |> Enum.map_join("", & &1.text) |> prefix_tokens(tools)
+      {:ok, %{instructions: prefix, transcript: prefix + 200, context: 4_096}}
+    end
+
+    {first, _follow_up} =
+      AppleHelpFixture.capture(context, counter(self()), measure, true, oversized)
+
+    refute first.instructions =~ @rules
+    assert first.instructions =~ "Inspect the running editor and installed Help first."
+    assert first.instructions =~ "unless introspection reports live facts for this conversation."
+    assert first.counts.context - first.counts.instructions - 512 >= 1_536
   end
 
   test "an Apple prefix that cannot fit its reserve refuses with Apple's counts", %{tmp_dir: dir} do

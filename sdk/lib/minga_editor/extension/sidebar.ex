@@ -22,13 +22,22 @@ defmodule MingaEditor.Extension.Sidebar do
   """
   @type register_attrs :: map() | keyword()
 
+  @doc """
+  Registers an extension sidebar on the left. This build has no right-sidebar placement.
+
+  From an admitted extension callback, use `{:extension, name}` as the source, with the name from the extension declaration. Supply a unique string `id`, a `display_name`, and `placement: :left`. To handle actions, supply `action_handler: {Module, :function}` with arguments `(editor, action, context)`. See `t:register_attrs/0` and the [sidebar contributions guide](../../../../docs/EXTENSION_API.md#sidebar-contributions).
+  """
   @spec register(source(), register_attrs()) :: :ok | {:error, term()}
   def register(_source, _attrs), do: raise("minga_sdk is compile-time only")
 
   @spec unregister(source(), String.t()) :: :ok | {:error, term()}
   def unregister(_source, _id), do: raise("minga_sdk is compile-time only")
 
-  @doc "Publishes cached rows for this activation. Rejected input leaves the last valid snapshot in place."
+  @doc """
+  Publishes cached rows for this sidebar activation. Rejected input leaves the last valid snapshot in place.
+
+  Pass `%{rows: [%{id: "section-1", text: "Section 1"}]}` with stable, unique string IDs. When an action targets a rendered row, use `context.item_id` to resolve it back to your own data. Use `selected_id` or a row's `selected?: true` flag to publish selection.
+  """
   @spec publish_snapshot(source(), String.t(), snapshot()) :: :ok | {:error, term()}
   def publish_snapshot(_source, _id, _snapshot), do: raise("minga_sdk is compile-time only")
 

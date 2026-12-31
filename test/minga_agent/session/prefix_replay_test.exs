@@ -24,6 +24,20 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   @moduletag :share_builtin_tool_registry
   @moduletag start_job_owner?: false
 
+  @extending_minga """
+  ## Extending Minga
+
+  You are running inside a programmable, self-documenting editor.
+
+  When asked to customize, extend or explain Minga:
+  - Inspect the running editor and installed Help first.
+  - Treat the running editor as authoritative for available capabilities, active configuration and supported APIs.
+  - Discover existing extension points, hooks and overrides before proposing new infrastructure.
+  - Prefer composing existing capabilities over recreating them.
+  - Verify changes against the running editor whenever possible.
+  - If introspection cannot answer a question, identify the specific gap. Do not silently substitute external documentation or repository source.
+  """
+
   @tag share_builtin_tool_registry: false
   test "Responses Lite restores its historical wire prefix and opaque reasoning", context do
     model_id = "gpt-5.6-luna"
@@ -853,7 +867,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, _skill} = Session.activate_skill(session, "selected")
   end
 
-  test "the first request offers installed Help and the next includes its complete example",
+  test "the first request guides discovery through installed Help and the next includes its complete example",
        context do
     {:ok, reference} = Minga.Help.Reference.load()
     id = "Minga.Config.command/3"
@@ -882,8 +896,11 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert_receive {:wire_request, 1, first_wire}
     assert_receive {:wire_request, 2, next_wire}
-    assert Enum.count(first_wire["tools"], &(&1["name"] == "minga_help")) == 1
-    assert wire_prefix(first_wire) == wire_prefix(next_wire)
+    {instructions, tools} = wire_prefix(first_wire)
+    assert Enum.count(tools, &(&1["name"] == "minga_help")) == 1
+    assert instructions =~ @extending_minga
+    assert instructions =~ "Treat active configuration and behavior as unverified"
+    assert wire_prefix(next_wire) == {instructions, tools}
 
     assert Enum.any?(next_wire["input"], fn item ->
              item["type"] == "function_call_output" and item["call_id"] == "help-first" and
@@ -927,6 +944,16 @@ defmodule MingaAgent.Session.PrefixReplayTest do
         )
 
       assert :ok = Session.send_prompt(session, "Look up Help and read the fixture")
+      assert_receive {:transport_request, 1, [system | _], options}
+      assert Enum.any?(options[:tools], &(&1.name == "minga_help"))
+      instructions = Enum.map_join(system.content, "", & &1.text)
+
+      if unquote(permission) == :deny do
+        refute instructions =~ "## Extending Minga"
+      else
+        assert instructions =~ @extending_minga
+      end
+
       assert_receive {:transport_request, 2, messages, _options}
       assert tool_text(messages, read_id) =~ "fixture text"
 

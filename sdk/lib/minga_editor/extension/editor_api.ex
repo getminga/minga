@@ -37,6 +37,11 @@ defmodule MingaEditor.Extension.EditorAPI do
   @spec focus_buffer(state(), pid()) :: state()
   def focus_buffer(_state, _buffer_pid), do: raise("minga_sdk is compile-time only")
 
+  @doc """
+  Opens a file and navigates to a zero-based line and column in its active buffer.
+
+  Return the updated editor state from the callback. Match headings against the current buffer contents if the file is open, not an older disk copy. This function moves to coordinates; it does not verify that a location still names the same heading.
+  """
   @spec navigate_to(state(), String.t(), non_neg_integer(), non_neg_integer()) :: state()
   def navigate_to(_state, _path, _line, _col \\ 0), do: raise("minga_sdk is compile-time only")
 

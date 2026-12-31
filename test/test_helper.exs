@@ -99,6 +99,9 @@ ExUnit.start(
       parser_exclude ++ c_compiler_exclude ++ sandbox_exclude
 )
 
+# Warm default Help and prepare read-only build fixtures before any async test can spawn an SDK compiler.
+Code.require_file("fixtures/help/artifacts.exs", __DIR__)
+
 # A test that leaves `:standard_error` unregistered makes a later write by Mix kill the VM with no test result (#4289).
 # Fail the run readably at the end of the suite instead.
 Minga.Test.ConsoleGuard.install()

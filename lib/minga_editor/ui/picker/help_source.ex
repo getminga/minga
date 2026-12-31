@@ -1,12 +1,13 @@
 defmodule MingaEditor.UI.Picker.HelpSource do
   @moduledoc """
-  Picker source for the supported API reference and loaded Elixir symbols.
+  Picker source for the installed Help reference and separate general Elixir symbols.
   """
 
   @behaviour MingaEditor.UI.Picker.Source
 
   alias Minga.Help.Docs
   alias Minga.Help.Reference
+  alias Minga.Help.Search
   alias MingaEditor.Commands.Help
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
@@ -16,7 +17,13 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   @type module_exports :: {module(), [{atom(), arity_t()}]}
 
   @cache_key {__MODULE__, :candidates}
-  @reference_unavailable "This installation is missing a valid configuration reference. Reinstall Minga to restore its Help pages."
+
+  @reference_groups %{
+    "config" => "Supported configuration",
+    "command" => "Supported custom commands",
+    "extension" => "Supported extensions",
+    "reference" => "Public reference"
+  }
 
   @impl true
   @spec title() :: String.t()
@@ -30,7 +37,7 @@ defmodule MingaEditor.UI.Picker.HelpSource do
         title()
 
       {:error, :reference_unavailable} ->
-        "Describe function · Configuration reference unavailable"
+        "Describe function · Help reference unavailable"
     end
   end
 
@@ -48,21 +55,30 @@ defmodule MingaEditor.UI.Picker.HelpSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(%Context{}) do
+  def candidates(%Context{} = context), do: elem(prepare(context), 0)
+
+  @doc "Loads the installed reference for browsing symbols and resolving pasted Help links."
+  @spec prepare(Context.t()) :: {[Item.t()], MingaEditor.UI.Picker.search_mode()}
+  def prepare(%Context{}) do
     general = module_exports() |> cached_candidates()
 
     case Reference.load() do
-      {:ok, reference} -> include_reference(general, reference)
-      {:error, :reference_unavailable} -> Enum.reject(general, &reference_module_function?/1)
+      {:ok, reference} -> {include_reference(general, reference), {:help, reference}}
+      {:error, :reference_unavailable} = error -> {general, {:help, error}}
     end
   end
 
-  @doc "Adds supported reference items before general symbols, replacing general items with the same callable label."
+  @doc "Lists installed reference IDs first and deduplicates labels in the general symbol browser."
   @spec include_reference([Item.t()], Reference.t()) :: [Item.t()]
   def include_reference(general, reference) do
-    supported = reference |> Reference.entries() |> Enum.flat_map(&reference_items/1)
-    supported_labels = MapSet.new(supported, & &1.label)
-    supported ++ Enum.reject(general, &MapSet.member?(supported_labels, &1.label))
+    documented =
+      reference
+      |> Reference.entries()
+      |> Enum.flat_map(&reference_items/1)
+      |> Enum.sort_by(& &1.label)
+
+    documented_labels = MapSet.new(documented, & &1.label)
+    documented ++ Enum.reject(general, &MapSet.member?(documented_labels, &1.label))
   end
 
   @impl true
@@ -72,6 +88,7 @@ defmodule MingaEditor.UI.Picker.HelpSource do
       items
       |> Enum.flat_map(&item_module/1)
       |> Enum.uniq()
+      |> Enum.reject(&installed_module?/1)
       |> Map.new(fn module -> {module, Docs.fetch_summaries(module)} end)
 
     Enum.map(items, &apply_summary(&1, summaries_by_module))
@@ -83,64 +100,92 @@ defmodule MingaEditor.UI.Picker.HelpSource do
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()
-  def on_select(%Item{id: {:reference, id}}, state) when is_binary(id) do
-    content =
-      with {:ok, reference} <- Reference.load(),
-           {:ok, entry} <- Reference.lookup(reference, id) do
-        Docs.format_reference(entry)
-      else
-        {:error, :reference_unavailable} -> @reference_unavailable
-        :not_found -> "No supported documentation is available for `#{id}`."
-      end
+  def on_select(%Item{id: {:reference, id}}, state) when is_binary(id),
+    do: show_installed_page(state, id, :unknown)
 
-    Help.show_in_help_buffer(state, content, filetype: :markdown)
+  def on_select(%Item{id: {:module, module}, label: id}, state) when is_atom(module) do
+    if installed_module?(module),
+      do: show_installed_page(state, id, :present),
+      else: Help.show_in_help_buffer(state, Docs.format_module(module), filetype: :markdown)
   end
 
-  def on_select(%Item{id: {:module, module}}, state) when is_atom(module) do
-    Help.show_in_help_buffer(state, Docs.format_module(module), filetype: :markdown)
-  end
-
-  def on_select(%Item{id: {:function, module, function, arity}}, state)
+  def on_select(%Item{id: {:function, module, function, arity}, label: id}, state)
       when is_atom(module) and is_atom(function) and is_integer(arity) and arity >= 0 do
-    Help.show_in_help_buffer(state, Docs.format_function(module, function, arity),
-      filetype: :markdown
-    )
+    if installed_module?(module) do
+      show_installed_page(state, id, :present)
+    else
+      Help.show_in_help_buffer(state, Docs.format_function(module, function, arity),
+        filetype: :markdown
+      )
+    end
   end
 
   def on_select(_item, state), do: state
 
-  @spec reference_items(Reference.entry()) :: [Item.t()]
-  defp reference_items(
-         %{
-           "id" => id,
-           "aliases" => aliases,
-           "kind" => kind,
-           "summary" => summary,
-           "search_phrases" => phrases
-         } = entry
-       ) do
-    group =
-      if entry["context"] == "extension",
-        do: "Supported extensions",
-        else: "Supported configuration"
+  @spec installed_module?(module()) :: boolean()
+  defp installed_module?(module), do: Application.get_application(module) == :minga
 
-    Enum.map([id | aliases], fn callable ->
-      %Item{
-        id: {:reference, callable},
-        label: callable,
-        description: summary,
-        annotation: kind,
-        group: group,
-        search_text: Enum.join(phrases, " ")
-      }
-    end)
+  @spec show_installed_page(term(), String.t(), :present | :unknown) :: term()
+  defp show_installed_page(state, target, symbol) do
+    {id, heading} =
+      case Search.section_query(target) do
+        {id, heading, _offset} -> {id, heading}
+        nil -> {target, nil}
+      end
+
+    {content, line} = installed_page(id, heading, symbol)
+    Help.show_in_help_buffer(state, content, filetype: :markdown, cursor_line: line)
   end
 
-  @spec reference_module_function?(Item.t()) :: boolean()
-  defp reference_module_function?(%Item{id: {:function, module, _function, _arity}}),
-    do: module in Reference.modules()
+  @spec installed_page(String.t(), String.t() | nil, :present | :unknown) ::
+          {String.t(), non_neg_integer()}
+  defp installed_page(id, heading, symbol) do
+    with {:ok, reference} <- Reference.load(),
+         {:ok, entry} <- Reference.lookup(reference, id) do
+      entry |> Docs.format_reference(Reference.build(reference)) |> locate_heading(heading)
+    else
+      {:error, :reference_unavailable} ->
+        {Docs.unavailable_reference_message(), 0}
 
-  defp reference_module_function?(_item), do: false
+      :not_found when symbol == :present ->
+        {"`#{id}` exists, but has no public documentation in this build’s Help reference.", 0}
+
+      :not_found ->
+        {"`#{id}` is not listed in this build’s Help reference.", 0}
+    end
+  end
+
+  @spec locate_heading(String.t(), String.t() | nil) :: {String.t(), non_neg_integer()}
+  defp locate_heading(content, heading) when heading in [nil, "page"], do: {content, 0}
+
+  defp locate_heading(content, heading) do
+    case Docs.heading(content, heading) do
+      {line, _text} -> {content, line}
+      nil -> {"No section `#{heading}` in this Help page.\n\n" <> content, 0}
+    end
+  end
+
+  @spec reference_items(Reference.entry()) :: [Item.t()]
+  defp reference_items(%{"id" => id, "aliases" => aliases} = entry) do
+    canonical = reference_item(entry, id)
+    [canonical | Enum.map(aliases, &%{canonical | id: {:reference, &1}, label: &1})]
+  end
+
+  @doc "Displays an installed target, including its heading when opened from a link."
+  @spec reference_item(Reference.entry(), String.t()) :: Item.t()
+  def reference_item(
+        %{"kind" => kind, "summary" => summary, "search_phrases" => phrases} = entry,
+        target
+      ) do
+    %Item{
+      id: {:reference, target},
+      label: target,
+      description: summary,
+      annotation: kind,
+      group: Map.fetch!(@reference_groups, entry["context"]),
+      search_text: Enum.join(phrases, " ")
+    }
+  end
 
   @spec cached_candidates([module_exports()]) :: [Item.t()]
   defp cached_candidates(entries) do

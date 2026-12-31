@@ -456,6 +456,16 @@ defmodule Minga.Config do
 
   Use `:before` or `:after` to transform editor state, `:override` to replace the operation, and `:around` to decide whether to call the original. Before, after, and override callbacks receive the editor state. Around callbacks receive the original operation and state. A third argument receives an on-completion function for commands, or the action context for sidebars. Before and after advice run in registration order, the first around advice is outermost, and the last override wins.
 
+  Declare advice in trusted `config.exs`. For a command, pass its registered command atom, not the name of the Elixir module that implements it. For example, if Help identifies the command as `command:my_command`, this runs the original and then returns its resulting editor state:
+
+  ```elixir
+  advise :around, :my_command, fn original, editor ->
+    updated_editor = original.(editor)
+    Minga.API.message("Command finished")
+    updated_editor
+  end
+  ```
+
   Use `{:sidebar, id, action}` to address a sidebar action. For Sessions, `"activate"` opens the sidebar, `"toggle"` toggles it, `"reveal"` follows a notification, and `"view_diff"` opens approval review. To choose another Sessions implementation, register a sidebar and call `MingaEditor.Extension.Sidebar.replace("sessions", your_id)` in trusted config.
 
   ## Wrap approval review
@@ -469,6 +479,8 @@ defmodule Minga.Config do
   @doc minga_help: :config,
        minga_search: [
          "override a built-in command",
+         "wrap an existing sidebar action",
+         "run around an existing command without losing the original behavior",
          "override the built-in sessions sidebar",
          "customize how the sidebar session list looks",
          "replace the sessions sidebar launcher"

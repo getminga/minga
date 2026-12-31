@@ -1,6 +1,6 @@
 defmodule Minga.Help.Docs do
   @moduledoc """
-  Formats the supported reference and general symbol documentation for the Help buffer.
+  Formats the installed reference and general symbol documentation for the Help buffer.
   """
 
   alias Minga.Help.Reference
@@ -14,7 +14,7 @@ defmodule Minga.Help.Docs do
         }
   @type doc_content :: map() | String.t() | :none | :hidden | nil
   @type doc_entry :: {doc_id(), term(), [String.t()], doc_content(), map()}
-  @type doc_id :: {:function | :macro | :callback | :macrocallback, atom(), arity_t()}
+  @type doc_id :: {:function | :macro | :callback | :macrocallback | :type, atom(), arity_t()}
   @type summaries :: {String.t(), %{{atom(), arity_t()} => String.t()}}
   @type spec_entry :: {{atom(), arity_t()}, [tuple()]}
 
@@ -57,8 +57,17 @@ defmodule Minga.Help.Docs do
     end
   end
 
-  @doc "Formats one canonical entry from the supported reference as markdown."
+  @doc "Explains a failed installation separately from a missing page or symbol."
+  @spec unavailable_reference_message() :: String.t()
+  def unavailable_reference_message do
+    "This installation is missing a valid Help reference for its build. Reinstall Minga to restore its Help pages."
+  end
+
+  @doc "Formats one canonical entry from the installed reference as markdown."
   @spec format_reference(Reference.entry()) :: String.t()
+  @spec format_reference(Reference.entry(), String.t() | nil) :: String.t()
+  def format_reference(entry, build \\ nil)
+
   def format_reference(
         %{
           "id" => id,
@@ -68,19 +77,23 @@ defmodule Minga.Help.Docs do
           "signature" => signatures,
           "spec" => specs,
           "markdown" => markdown
-        } = entry
+        } = entry,
+        build
       ) do
     aliases = Enum.map_join(aliases, ", ", &"`#{&1}`")
-    signatures_and_specs = [fenced_elixir(signatures), if(specs != [], do: fenced_elixir(specs))]
+    declarations = for lines <- [signatures, specs], lines != [], do: fenced_elixir(lines)
+    markdown = reference_documentation(entry, markdown)
 
     body =
       if context == "extension" and map_size(entry["examples"]) > 0,
-        do: [markdown | signatures_and_specs],
-        else: signatures_and_specs ++ [markdown]
+        do: [markdown | declarations],
+        else: declarations ++ [markdown]
 
     [
       "# #{id}",
       reference_context(kind, context),
+      reference_sources(entry["sources"]),
+      if(build, do: "Installed build: #{build}. Live availability is not checked by this page."),
       entry["prerequisite"],
       if(aliases != "", do: "Also available as #{aliases}.")
       | body
@@ -98,7 +111,86 @@ defmodule Minga.Help.Docs do
 
   defp reference_context(kind, "extension"), do: "Supported #{kind} for extensions."
 
-  defp reference_context(kind, _context), do: "Supported #{kind}."
+  defp reference_context("guide", "reference"), do: "Guide for this build."
+
+  defp reference_context(kind, "reference"),
+    do: "Reference-only #{kind}. Not a supported customization API."
+
+  @spec reference_sources([String.t()]) :: String.t()
+  defp reference_sources(sources) do
+    "Documentation: " <>
+      Enum.map_join(sources, ", ", fn
+        "minga" -> "Minga"
+        "minga_sdk" -> "Minga SDK"
+      end) <> "."
+  end
+
+  @spec reference_documentation(Reference.entry(), String.t()) :: String.t()
+  defp reference_documentation(%{"documentation" => "missing"}, _markdown),
+    do:
+      "This symbol is present in the installed reference, but no public documentation was supplied."
+
+  defp reference_documentation(_entry, markdown), do: markdown
+
+  @doc "Finds a Markdown heading outside code fences, returning its line and the page from there."
+  @spec heading(String.t(), String.t()) :: {non_neg_integer(), String.t()} | nil
+  def heading(markdown, anchor), do: find_heading(markdown, anchor, nil, 0)
+
+  @spec find_heading(String.t(), String.t(), String.t() | nil, non_neg_integer()) ::
+          {non_neg_integer(), String.t()} | nil
+  defp find_heading("", _anchor, _fence, _line), do: nil
+
+  defp find_heading(markdown, anchor, fence, index) do
+    [line | rest] = :binary.split(markdown, "\n")
+    next = List.first(rest, "")
+
+    case Regex.run(~r/\A {0,3}(`{3,}|~{3,})(.*)\z/, line, capture: :all_but_first) do
+      [marker, suffix] ->
+        find_heading(next, anchor, next_fence(fence, marker, suffix), index + 1)
+
+      nil ->
+        if is_nil(fence) and heading_matches?(line, anchor),
+          do: {index, markdown},
+          else: find_heading(next, anchor, fence, index + 1)
+    end
+  end
+
+  @spec next_fence(String.t() | nil, String.t(), String.t()) :: String.t() | nil
+  defp next_fence(nil, marker, _suffix), do: marker
+
+  defp next_fence(fence, marker, suffix) do
+    if String.starts_with?(marker, fence) and String.trim(suffix) == "", do: nil, else: fence
+  end
+
+  @spec heading_matches?(String.t(), String.t()) :: boolean()
+  defp heading_matches?(line, anchor) do
+    case Regex.run(~r/\A {0,3}\#{1,6}[ \t]+(.+)\z/u, line, capture: :all_but_first) do
+      [heading] ->
+        text = String.replace(heading, ~r/\[([^\]]+)\]\([^)]+\)/u, "\\1")
+        heading_id(text) == anchor or exdoc_heading_id(text) == anchor
+
+      nil ->
+        false
+    end
+  end
+
+  @spec heading_id(String.t()) :: String.t()
+  defp heading_id(heading) do
+    heading
+    |> String.replace(~r/[^\p{L}\p{N}\s_-]/u, "")
+    |> String.replace(~r/[\s-]+/u, "-")
+    |> String.trim("-")
+    |> String.downcase()
+  end
+
+  @spec exdoc_heading_id(String.t()) :: String.t()
+  defp exdoc_heading_id(heading) do
+    heading
+    |> String.replace(~r/&#\d+;|&[A-Za-z0-9]+;/, "")
+    |> String.replace(~r/\W+/u, "-")
+    |> String.trim("-")
+    |> String.downcase()
+  end
 
   @doc "Returns the first non-empty line of the moduledoc and each function doc for `module`, or empty fallbacks when unavailable."
   @spec fetch_summaries(module()) :: summaries()

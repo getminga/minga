@@ -54,6 +54,14 @@ defmodule Minga.MixProject do
     ]
   end
 
+  @doc false
+  @spec help_sources(Path.t(), String.t()) :: [map()]
+  def help_sources(ebin, app_version) do
+    Code.require_file("mix/help_sources.exs", __DIR__)
+    selector = Code.ensure_loaded!(Minga.Mix.HelpSources)
+    selector.collect!(__DIR__, ebin, app_version, docs())
+  end
+
   @spec docs() :: keyword()
   defp docs do
     module_groups = docs_module_groups()
@@ -474,6 +482,15 @@ defmodule Minga.MixProject do
       Mix.raise("Release output must be inside #{build_path}; refusing to clean #{release.path}")
     end
 
+    # A failed --overwrite must not leave an earlier successful Help receipt.
+    receipt = help_inventory_receipt(release)
+
+    case File.rm(receipt) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, reason} -> raise File.Error, reason: reason, action: "remove", path: receipt
+    end
+
     # --overwrite replaces current versions but leaves obsolete versions alongside them.
     File.mkdir_p!(release.path)
 
@@ -502,7 +519,7 @@ defmodule Minga.MixProject do
       Mix.raise("Expected a copied release priv directory: #{priv_dir}")
     end
 
-    for {path, bytes} <- release_help_reference(release) do
+    for {path, bytes} <- Map.values(release_help_reference(release)) do
       File.rm_rf!(path)
       File.write!(path, bytes, [:exclusive])
     end
@@ -522,29 +539,85 @@ defmodule Minga.MixProject do
 
   @spec verify_release_help_reference!(Mix.Release.t()) :: Mix.Release.t()
   defp verify_release_help_reference!(release) do
-    for {path, expected} <- release_help_reference(release) do
-      if File.read(path) != {:ok, expected} do
-        Mix.raise("Packaged Help reference differs from the unstripped build: #{path}")
-      end
-    end
+    files = release_help_reference(release)
+    {path, expected} = files.reference
+    {_inventory_path, expected_inventory} = files.inventory
+    %{"modules" => modules, "app_version" => version} = JSON.decode!(expected)
+    inventory = JSON.decode!(expected_inventory)
+    names = Enum.map(modules, & &1["module"])
+    ebin = Path.expand("../ebin", Path.dirname(path))
+    reference = Code.ensure_loaded!(Minga.Help.Reference)
+    digests = installed_help_digests!(reference, ebin, names)
 
-    release
+    with {:ok, bytes} <- File.read(path),
+         {:ok, payload} <- JSON.decode(bytes),
+         :ok <- reference.check(payload, version, digests, inventory) do
+      verify_help_file!(path, expected, {:ok, bytes})
+
+      for {file, original} <- [files.receipt, files.inventory] do
+        verify_help_file!(file, original, File.read(file))
+      end
+
+      # Fingerprint the independently rebuilt inventory, not the copy in the release.
+      # External verifiers receive this through the trusted build's evidence.
+      digest = :crypto.hash(:sha256, expected_inventory) |> Base.encode16(case: :lower)
+      File.write!(help_inventory_receipt(release), digest <> "\n", [:exclusive])
+      release
+    else
+      {:error, reason} ->
+        problem = if is_binary(reason), do: reason, else: inspect(reason)
+
+        Mix.raise(
+          "Packaged Help reference differs from the unstripped build: #{path}: #{problem}"
+        )
+    end
   end
 
-  @spec release_help_reference(Mix.Release.t()) :: [{Path.t(), binary()}]
+  @spec help_inventory_receipt(Mix.Release.t()) :: Path.t()
+  defp help_inventory_receipt(release), do: Path.expand(release.path) <> ".help-inventory.sha256"
+
+  @spec verify_help_file!(Path.t(), binary(), {:ok, binary()} | {:error, File.posix()}) :: :ok
+  defp verify_help_file!(_path, expected, {:ok, expected}), do: :ok
+
+  defp verify_help_file!(path, _expected, _actual),
+    do: Mix.raise("Packaged Help reference differs from the unstripped build: #{path}")
+
+  @spec installed_help_digests!(module(), Path.t(), [String.t()]) :: [map()]
+  defp installed_help_digests!(reference, ebin, names) do
+    case reference.module_digests(ebin, names) do
+      {:ok, digests} ->
+        digests
+
+      {:error, _reason} ->
+        missing = Enum.reject(names, &File.regular?(Path.join(ebin, "Elixir.#{&1}.beam")))
+
+        if missing == [] do
+          Mix.raise("Invalid runtime BEAMs for packaged Help reference: #{ebin}")
+        else
+          Mix.raise(
+            "Packaged Help reference is missing runtime modules: #{Enum.join(missing, ", ")}"
+          )
+        end
+    end
+  end
+
+  @spec release_help_reference(Mix.Release.t()) :: %{atom() => {Path.t(), binary()}}
   defp release_help_reference(release) do
     minga = Map.fetch!(release.applications, :minga)
     version = minga |> Keyword.fetch!(:vsn) |> to_string()
     source_ebin = Path.join(Keyword.fetch!(minga, :path), "ebin")
     destination = Path.join([release.path, "lib", "minga-#{version}"])
+    sources = help_sources(source_ebin, version)
     # Mix loads this project file before compiling the application's builder.
-    bytes = apply(Minga.Help.Reference.Builder, :build!, [source_ebin, version])
+    builder = Code.ensure_loaded!(Minga.Help.Reference.Builder)
+    {bytes, inventory} = builder.build!(sources, version)
     digest = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
-    [
-      {Path.join(destination, "priv/help-reference.json"), bytes},
-      {Path.join(destination, "help-reference.sha256"), digest <> "\n"}
-    ]
+    %{
+      reference: {Path.join(destination, "priv/help-reference.json"), bytes},
+      receipt: {Path.join(destination, "help-reference.sha256"), digest <> "\n"},
+      inventory: {Path.join(destination, "help-reference.inventory.json"), inventory}
+    }
   end
 
   defp aliases do

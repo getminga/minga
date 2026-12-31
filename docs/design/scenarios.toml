@@ -3939,7 +3939,7 @@ exits = [
   { key = "/3 ↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "The picker aligns callable IDs, summaries and symbol kinds. Supported configuration, supported extensions and general symbols have distinct section headings. Picking either callable arity opens its canonical Help page."
+notes = "The picker aligns IDs, summaries and symbol kinds. It separates supported APIs, public reference material, and the general symbol browser. Picking either callable arity opens its canonical Help page and identifies the documentation source."
 
 [[scenario]]
 id = "settings.command_reference"
@@ -3973,7 +3973,7 @@ exits = [
   { key = "⌃u describe_bindings ↩", click = "Describe bindings row", to = "settings.live_command_help" },
   { key = "esc", click = "click outside", to = "edit.plain", back = true },
 ]
-notes = "The blank query lists commands, options, then supported operations. Once you type, supported operations come first. Config, Custom command, and Extension identify the authoring contexts, and the first extension hit shows the shared restart prerequisite. Command rows show their action and effective shortcut in the pane that opened Help. Option rows show the option name and value. An exact callable name or alias selects its canonical Help entry."
+notes = "The blank query lists commands, options, supported operations and public reference. A task query ranks Help entries together without hiding reference-only matches. Config, Custom command, and Extension identify authoring contexts, while Guide and Reference only identify reading material. The first supported extension hit shows the restart prerequisite. Commands show the effective shortcut for the pane that opened Help. Exact names and callable aliases resolve to the canonical Help entry."
 
 [[scenario]]
 id = "settings.live_command_help"
@@ -3987,7 +3987,7 @@ boards = { macos = "Apropos.dc.html", tui = "Apropos.dc.html" }
 exits = [
   { key = "q", click = "close", to = "edit.plain" },
 ]
-notes = "The read-only command page identifies the registration's origin, shows the effective shortcut for the pane that opened Help and states whether the current scope and buffer pass dispatch checks. Both keyboard and mouse selection open the page without executing the described command."
+notes = "The read-only command page identifies the registration's origin, shows the effective shortcut for the pane that opened Help and states whether the current scope and buffer pass dispatch checks. It points to the installed command advice contract without exposing advice callbacks. Both keyboard and mouse selection open the page without executing the described command."
 
 [[scenario]]
 id = "settings.extension_command_reference"

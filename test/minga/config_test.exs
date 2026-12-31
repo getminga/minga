@@ -13,6 +13,7 @@ defmodule Minga.ConfigTest do
   alias Minga.Keymap.Active, as: KeymapActive
   alias Minga.Keymap.Bindings
   alias Minga.Popup.Registry, as: PopupRegistry
+  alias Minga.Test.HelpArtifacts
 
   setup do
     # Per-test isolated singletons keep this suite async-safe. Tests that
@@ -330,19 +331,23 @@ defmodule Minga.ConfigTest do
     File.mkdir_p!(ebin)
     File.mkdir_p!(Path.join(app_dir, "priv"))
 
-    for module <- [Reference, Search, Search.Index | Reference.modules()] do
-      filename = "#{module}.beam"
+    {json, inventory} = HelpArtifacts.package()
+
+    names = Enum.map(JSON.decode!(json)["modules"], & &1["module"])
+
+    for name <- Enum.map([Reference, Search, Search.Index], &inspect/1) ++ names do
+      filename = "Elixir.#{name}.beam"
       original = File.read!(Path.join(original_ebin, filename))
-      {:ok, {^module, stripped}} = :beam_lib.strip(original)
+      {:ok, {_module, stripped}} = :beam_lib.strip(original)
       assert :beam_lib.md5(original) == :beam_lib.md5(stripped)
       File.write!(Path.join(ebin, filename), stripped)
     end
 
     File.cp!(Path.join(original_ebin, "minga.app"), Path.join(ebin, "minga.app"))
 
-    json = Reference.Builder.build!(original_ebin, version)
     json_path = Path.join(app_dir, "priv/help-reference.json")
     receipt_path = Path.join(app_dir, "help-reference.sha256")
+    File.write!(Path.join(app_dir, "help-reference.inventory.json"), inventory)
 
     probe = ~S"""
     alias Minga.Help.Reference
@@ -367,10 +372,19 @@ defmodule Minga.ConfigTest do
     receipt = digest.(json)
     changed = String.replace(json, "Nonblank lines:", "Count:")
     malformed = ~s({"format_version":1)
+    payload = JSON.decode!(json)
+
+    incomplete =
+      put_in(
+        payload["entries"],
+        Enum.reject(payload["entries"], &(&1["id"] == "guide:minga/projects"))
+      )
+      |> JSON.encode!()
 
     for {data, stored_digest, expected} <- [
           {json, receipt, "reference loaded"},
           {changed, receipt, "reference unavailable"},
+          {incomplete, digest.(incomplete), "reference unavailable"},
           {malformed, digest.(malformed), "reference unavailable"},
           {json, "corrupt", "reference unavailable"},
           {json, nil, "reference unavailable"},

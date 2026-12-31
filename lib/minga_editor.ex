@@ -28,6 +28,7 @@ defmodule MingaEditor do
   alias Minga.Editing.Completion
   alias Minga.Events, as: EventBus
   alias Minga.Git
+  alias Minga.Help.Lookup, as: HelpLookup
 
   alias Minga.Diagnostics.Decorations, as: DiagDecorations
   alias MingaEditor.Commands
@@ -38,6 +39,7 @@ defmodule MingaEditor do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.SourceFinalizer
   alias MingaEditor.FileWatcherHelpers
+  alias MingaEditor.Help.CommandFacts
   alias MingaEditor.HighlightSync
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Layout
@@ -204,6 +206,36 @@ defmodule MingaEditor do
         ) :: {:ok, map()} | {:error, atom()}
   def native_inspect(identity, continuation, choice_limit, server \\ __MODULE__) do
     GenServer.call(server, {:native_inspect, identity, continuation, choice_limit}, 15_000)
+  end
+
+  @doc """
+  Reads installed Help in a local editor context without dispatching any action.
+
+  Pass the running editor and either `:active` or `{:window, id}`. For example,
+  `MingaEditor.help_lookup("command:format_buffer", {MingaEditor, :active})`.
+  Exact API lookups and continuations use the installed reference without inspecting a pane.
+  This local Elixir API is not a tool grant.
+  """
+  @spec help_lookup(String.t(), {GenServer.server(), :active | {:window, Window.id()}}) ::
+          {:ok, HelpLookup.answer()} | {:error, :invalid_arguments}
+  def help_lookup(query, {server, pane})
+      when pane == :active or
+             (is_tuple(pane) and tuple_size(pane) == 2 and
+                elem(pane, 0) == :window and is_integer(elem(pane, 1))) do
+    HelpLookup.call(%{"query" => query}, :host, fn selection ->
+      read_help_commands(server, pane, selection)
+    end)
+  end
+
+  @spec read_help_commands(
+          GenServer.server(),
+          :active | {:window, Window.id()},
+          CommandFacts.selection()
+        ) :: {:ok, [HelpLookup.command_fact()]} | {:error, CommandFacts.reason()}
+  defp read_help_commands(server, pane, selection) do
+    GenServer.call(server, {:read_local_help_commands, pane, selection})
+  catch
+    :exit, _ -> {:error, :unverified}
   end
 
   @doc "Applies one exact semantic navigation request and records its receipt."
@@ -697,6 +729,21 @@ defmodule MingaEditor do
     state = MingaEditor.Extension.Sidebar.View.capture(state)
     {:reply, state.extension_surfaces.sidebar_view.selected == key, state}
   end
+
+  def handle_call({:read_local_help_commands, pane, selection}, {reader, _tag}, state)
+      when node(reader) == node() do
+    origin = CommandFacts.capture(state, pane)
+
+    reply =
+      with {:ok, snapshot} <- CommandFacts.read(state, origin, :native, selection) do
+        {:ok, Enum.map(snapshot.commands, &CommandFacts.public_fact/1)}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:read_local_help_commands, _pane, _selection}, _from, state),
+    do: {:reply, {:error, :no_subject}, state}
 
   def handle_call(
         {:read_attached_command_help, session, generation, worker, request},

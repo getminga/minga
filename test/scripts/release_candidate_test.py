@@ -51,7 +51,7 @@ class ReleaseCandidateTest(unittest.TestCase):
             f"erlang {otp_version}\nelixir 1.20.5-otp-29\n"
         )
 
-    def prepare_candidate(self, otp_version, runtime=None):
+    def prepare_candidate(self, otp_version, runtime=None, *, help_inventory_sha256=None):
         self.write_source_pins(otp_version)
         if runtime is not None:
             (self.root / "source.runtime-pins.json").write_text(json.dumps(runtime))
@@ -80,6 +80,8 @@ class ReleaseCandidateTest(unittest.TestCase):
                 "filename": filename, "target": target, "toolchains": tools,
                 "evidence": [{"id": identity, "result": "passed"} for identity in ids],
             }
+            if help_inventory_sha256 is not None:
+                build["evidence"][0]["help_inventory_sha256"] = help_inventory_sha256
             self.builds[filename] = build
             entries = [(filename, ("fixture final bytes: " + filename).encode()), (filename + ".build.json", json.dumps(build).encode())]
             if filename in candidate.PAYLOADS:
@@ -186,6 +188,8 @@ class ReleaseCandidateTest(unittest.TestCase):
         self.reject("wrong build provenance")
 
     def test_complete_round_trip_emits_exact_handle_and_received_byte_hashes(self):
+        expected_inventory = hashlib.sha256(b"independent input inventory").hexdigest()
+        self.prepare_candidate("29.1.3", help_inventory_sha256=expected_inventory)
         self.verify(success=True, cli=True)
         receipt = json.loads((self.root / "receipt.json").read_text())
         self.assertEqual(receipt["handle"], {"manifest_artifact_id": self.handle_id, "manifest_sha256": self.handle_sha})
@@ -199,6 +203,9 @@ class ReleaseCandidateTest(unittest.TestCase):
             actual = self.entries[payload["filename"]][0][1]
             self.assertEqual(payload["size"], len(actual))
             self.assertEqual(payload["sha256"], hashlib.sha256(actual).hexdigest())
+        build = next(row["build"] for row in self.manifest["payloads"] if row["filename"] == "minga_linux_x86_64.tar.gz")
+        contents = next(item for item in build["evidence"] if item["id"] == "package-contents")
+        self.assertEqual(contents["help_inventory_sha256"], expected_inventory)
         self.assertNotIn("handle", self.manifest)
         self.assertLess((self.root / "receipt.json").stat().st_size, 8192)
 
@@ -458,7 +465,7 @@ class ReleaseCandidateTest(unittest.TestCase):
                 self.context[field] = original
 
     def test_manifest_inventory_hashes_and_evidence_are_compared_to_received_bytes(self):
-        for mutation in ("missing", "duplicate", "unexpected", "hash", "evidence"):
+        for mutation in ("missing", "duplicate", "unexpected", "hash", "evidence", "help-digest"):
             with self.subTest(mutation=mutation):
                 original = json.loads(json.dumps(self.manifest))
                 if mutation == "missing":
@@ -469,11 +476,25 @@ class ReleaseCandidateTest(unittest.TestCase):
                     self.manifest["unexpected"] = "not accepted"
                 elif mutation == "hash":
                     self.manifest["payloads"][0]["sha256"] = "0" * 64
+                elif mutation == "help-digest":
+                    self.manifest["payloads"][0]["build"]["evidence"][0]["help_inventory_sha256"] = "0" * 64
                 else:
                     self.manifest["payloads"][0]["build"]["evidence"][0]["id"] = "invented-check"
                 self.replace_manifest()
                 self.reject("manifest inventory")
                 self.manifest = original
+
+    def test_help_inventory_digest_must_be_bound_to_passing_package_contents(self):
+        label = "minga_linux_x86_64.tar.gz"
+        evidence = self.builds[label]["evidence"]
+        evidence[0]["help_inventory_sha256"] = "not a SHA-256"
+        self.replace_build(label)
+        self.reject("invalid externally verified Help inventory digest")
+
+        del evidence[0]["help_inventory_sha256"]
+        evidence[1]["help_inventory_sha256"] = "0" * 64
+        self.replace_build(label)
+        self.reject("invalid externally verified Help inventory digest")
 
     def test_checksum_inventory_is_exact(self):
         self.entries["checksums"][0] = ("SHA256SUMS.txt", self.entries["checksums"][0][1] + b"0  unexpected\n")

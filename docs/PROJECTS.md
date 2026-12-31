@@ -139,9 +139,9 @@ Minga caches the file list for the current project so the file finder opens inst
 
 The cache rebuilds automatically when you switch projects or detect a new one. Use `SPC p i` to force a rebuild, for example after creating new files outside the editor.
 
-## File tree visual quality
+## Open the file tree
 
-The file tree is the project cockpit: it shows root context, hierarchy, active file, selection, focus, dirty buffers, git state, diagnostics, and common actions in one surface.
+Use `SPC p .` to open or focus the file tree for the current project, or `SPC o p` to show or hide it. The tree shows the project root, open and modified files, Git changes and diagnostics. See [File Tree keys](AGENTIC-KEYMAP.md#file-tree) for navigation and file operations.
 
 ## Architecture
 

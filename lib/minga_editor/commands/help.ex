@@ -10,6 +10,7 @@ defmodule MingaEditor.Commands.Help do
   alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Core.Plural
+  alias Minga.Help.Lookup
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Defaults
@@ -100,7 +101,7 @@ defmodule MingaEditor.Commands.Help do
     describe_option_named(state, name)
   end
 
-  @doc "Shows content in the shared `*Help*` buffer."
+  @doc "Shows content in the shared `*Help*` buffer, optionally starting at `:cursor_line`."
   @spec show_in_help_buffer(state(), String.t()) :: state()
   @spec show_in_help_buffer(state(), String.t(), keyword()) :: state()
   def show_in_help_buffer(state, content, opts \\ []) do
@@ -942,7 +943,8 @@ defmodule MingaEditor.Commands.Help do
     apply_help_options(buffer, opts)
     state = MingaEditor.Commands.BufferManagement.show_special_buffer(state, name, buffer)
 
-    if state.workspace.buffers.active == buffer, do: Buffer.move_to(buffer, {0, 0})
+    if state.workspace.buffers.active == buffer,
+      do: Buffer.move_to(buffer, {Keyword.get(opts, :cursor_line, 0), 0})
 
     state
     |> MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss()
@@ -1123,16 +1125,16 @@ defmodule MingaEditor.Commands.Help do
         keys -> Enum.join(keys, ", ")
       end
 
-    scope = if detail.scope, do: Atom.to_string(detail.scope), else: "any"
-
     [
       "# Command: #{detail.name}",
       "",
       "Description: #{detail.description}",
       "Origin:      #{detail.origin}",
       "Keybinding:  #{bindings}",
-      "Scope:       #{scope}",
+      "Scope:       #{CommandFacts.scope_name(detail)}",
       "Dispatch:    #{CommandFacts.explain_eligibility(detail.eligibility)}",
+      "",
+      Lookup.command_customization(),
       ""
     ]
     |> Enum.join("\n")

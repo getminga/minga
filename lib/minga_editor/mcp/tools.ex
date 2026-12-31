@@ -633,6 +633,7 @@ defmodule MingaEditor.MCP.Tools do
   end
 
   @spec dispatch_tool(String.t(), map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  # An MCP connection permits reading installed Help, not inspecting a command Help pane.
   defp dispatch_tool(@help_tool_name, args, _ctx), do: Lookup.call(args, :host)
 
   defp dispatch_tool("get_context", args, ctx) do

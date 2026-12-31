@@ -5,6 +5,7 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
 
   alias Minga.Help.Reference
   alias Minga.Help.Search
+  alias MingaEditor.Target
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Item
@@ -13,7 +14,7 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
   @phrases Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
   @picker_id "MingaEditor.Extension.Picker.open/3"
 
-  test "native query edits preserve every supported rank and clearing restores browsing" do
+  test "native query edits preserve every Help rank and clearing restores browsing" do
     assert {:ok, ref} = Reference.load()
     corpus = Reference.entries(ref)
     ctx = start_editor("source")
@@ -21,7 +22,7 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
 
     empty = picker(ctx)
     original_rows = Picker.all_matches(empty)
-    assert supported_ids(empty) == Enum.map(corpus, & &1["id"])
+    assert Enum.sort(reference_ids(empty)) == Enum.map(corpus, & &1["id"])
     assert Enum.any?(original_rows, &match?(%Item{id: {:command, _}}, &1))
     assert Enum.any?(original_rows, &match?(%Item{id: {:option, _}}, &1))
 
@@ -33,7 +34,7 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
       edit_query(ctx, query)
       typed = picker(ctx)
       assert typed.query == query
-      assert supported_ids(typed) == expected
+      assert reference_ids(typed) == expected
 
       assert Picker.count_matching(typed, &match?(%Item{id: {:reference, _}}, &1)) ==
                length(expected)
@@ -62,9 +63,82 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
     assert {:matches, [%{"id" => @picker_id}]} = Search.query(ref, query, 1)
   end
 
+  test "pasting a sidebar Help link into Describe Function or Apropos opens its guide at the heading" do
+    ctx = start_editor("unchanged")
+    open_help(ctx, "MingaEditor.Extension.Sidebar.register/2")
+    help = active_window_buffer(ctx)
+
+    assert Minga.Buffer.buffer_name(help) == "*Help*"
+    assert active_content(ctx) =~ "# MingaEditor.Extension.Sidebar.register/2"
+
+    assert [_, link] =
+             Regex.run(~r/\[sidebar contributions guide\]\((help:[^)]+)\)/, active_content(ctx))
+
+    assert link == "help:guide:minga/extension_api#sidebar-contributions"
+
+    send_keys_sync(ctx, "<SPC>hf")
+    paste(ctx, link)
+    send_keys_sync(ctx, "<CR>")
+    assert active_window_buffer(ctx) == help
+    assert_heading(ctx, "### Sidebar contributions")
+
+    send_keys_sync(ctx, "<SPC>ha")
+    paste(ctx, link)
+    %{activation_offer: offer} = modal_picker!(ctx).picker_ui
+    assert [{row_id, _, _}] = offer.items
+
+    send_gui_action_sync(ctx, %Target{
+      surface: :picker,
+      intent: :activate_item,
+      generation: offer.generation,
+      item_id: <<row_id::32>>
+    })
+
+    assert active_window_buffer(ctx) == help
+    assert_heading(ctx, "### Sidebar contributions")
+    assert buffer_content(ctx) == "unchanged"
+  end
+
+  test "SDK links lead from installed pages to a published guide and an ExDoc type" do
+    ctx = start_editor("source")
+    open_help(ctx, "help:guide:minga_sdk/readme")
+    readme = active_content(ctx)
+    assert readme =~ "[Extension API](help:guide:minga/extension_api)"
+
+    assert [_, guide_link] = Regex.run(~r/\[Model routes\]\((help:[^)]+)\)/, readme)
+    open_help(ctx, guide_link)
+    assert_heading(ctx, "## Model routes")
+
+    open_help(ctx, "help:MingaEditor.Extension.Sidebar.register/2")
+
+    assert [_, type_link] =
+             Regex.run(~r/\[`t:register_attrs\/0`\]\((help:[^)]+)\)/, active_content(ctx))
+
+    open_help(ctx, type_link)
+    assert active_content(ctx) =~ "# t:MingaEditor.Extension.Sidebar.register_attrs/0"
+    assert active_content(ctx) =~ "@type register_attrs()"
+  end
+
+  defp assert_heading(ctx, heading) do
+    content = active_content(ctx)
+    assert String.starts_with?(content, "# guide:minga/extension_api\n")
+
+    {line, 0} = ctx |> active_window_buffer() |> Minga.Buffer.cursor()
+    assert line > 0
+    assert content |> String.split("\n") |> Enum.at(line) == heading
+  end
+
+  defp open_help(ctx, query) do
+    send_keys_sync(ctx, "<SPC>ha")
+    paste(ctx, query)
+    send_keys_sync(ctx, "<CR>")
+  end
+
+  defp paste(ctx, text), do: send(ctx.editor, {:minga_input, {:paste_event, text}})
+
   defp picker(ctx), do: modal_picker!(ctx).picker_ui.picker
 
-  defp supported_ids(picker) do
+  defp reference_ids(picker) do
     for %Item{id: {:reference, id}} <- Picker.all_matches(picker), do: id
   end
 

@@ -2,7 +2,7 @@ defmodule MingaAgent.Providers.Native.SystemPrompt do
   @moduledoc """
   Composes the native system prompt and fits it to a measured prefix budget.
 
-  Required parts (the base prompt and route guidance) are always sent. Optional parts (project instructions, active skills, and the append prompt) are sent in that order only while the measured prefix stays within the budget. Every part left out is reported so the caller can record and disclose it; nothing is dropped silently.
+  Required parts (the base prompt, route guidance and any guidance for available Minga Help) are always sent. Optional parts (project instructions, active skills, and the append prompt) are sent in that order only while the measured prefix stays within the budget. Every part left out is reported so the caller can record and disclose it; nothing is dropped silently.
 
   The budget keeps room for conversation history: a prefix fits when it leaves at least `history_floor` tokens of the context after the output reserve. A prefix that does not fit even with every optional part omitted is refused when it leaves no room for the reserve at all.
   """
@@ -45,9 +45,27 @@ defmodule MingaAgent.Providers.Native.SystemPrompt do
           context: pos_integer()
         }
 
-  @doc "Builds prompt parts, dropping empty values."
-  @spec new([String.t() | nil], [{Prefix.omittable(), String.t() | nil}]) :: t()
-  def new(required, optional) do
+  @minga_help_guidance String.trim_trailing("""
+                       ## Extending Minga
+
+                       You are running inside a programmable, self-documenting editor.
+
+                       When asked to customize, extend or explain Minga:
+                       - Inspect the running editor and installed Help first.
+                       - Treat the running editor as authoritative for available capabilities, active configuration and supported APIs.
+                       - Discover existing extension points, hooks and overrides before proposing new infrastructure.
+                       - Prefer composing existing capabilities over recreating them.
+                       - Verify changes against the running editor whenever possible.
+                       - If introspection cannot answer a question, identify the specific gap. Do not silently substitute external documentation or repository source.
+
+                       Installed Help documents this build's contracts. Treat active configuration and behavior as unverified unless introspection reports live facts for this conversation.
+                       """)
+
+  @doc "Builds prompt parts, requiring Minga Help guidance only when Help is available."
+  @spec new([String.t() | nil], [{Prefix.omittable(), String.t() | nil}], boolean()) :: t()
+  def new(required, optional, help_available? \\ false) do
+    required = if help_available?, do: required ++ [@minga_help_guidance], else: required
+
     %__MODULE__{
       required: Enum.reject(required, &blank?/1),
       optional: Enum.reject(optional, fn {_part, text} -> blank?(text) end)

@@ -3,6 +3,8 @@ defmodule Minga.Help.ReferenceTest do
 
   alias Minga.Help.Reference
   alias Minga.Help.Reference.Builder
+  alias Minga.Mix.HelpSources
+  alias Minga.Test.HelpArtifacts
 
   test "the installed corpus includes the supported definitions and resolves every callable alias" do
     assert {:ok, ref} = Reference.load()
@@ -38,24 +40,21 @@ defmodule Minga.Help.ReferenceTest do
     ids = Enum.map(Reference.entries(ref), & &1["id"])
     assert ids == Enum.sort(ids)
 
-    origins = Enum.map(Reference.modules(), &inspect/1)
-
-    for entry <- Reference.entries(ref) do
-      assert entry["origin"] in origins
-      assert entry["context"] in ["config", "command", "extension"]
+    for %{"id" => canonical, "aliases" => aliases} = entry <- Reference.entries(ref) do
+      assert entry["context"] in ["config", "command", "extension", "reference"]
       assert String.trim(entry["summary"]) != ""
 
-      for id <- [entry["id"] | entry["aliases"]] do
-        assert {:ok, ^entry} = Reference.lookup(ref, id)
+      for id <- [canonical | aliases] do
+        assert {:ok, %{"id" => ^canonical}} = Reference.lookup(ref, id)
       end
     end
 
     assert {:ok, %{"id" => "Minga.Config.bind/4"}} = Reference.lookup(ref, "Minga.Config.bind/4")
     assert {:ok, %{"id" => "Minga.Config.bind/5"}} = Reference.lookup(ref, "Minga.Config.bind/5")
-    assert :not_found = Reference.lookup(ref, "Minga.Config.register_command/3")
-    assert :not_found = Reference.lookup(ref, "Minga.Config.__keymap_scope__/2")
-    assert :not_found = Reference.lookup(ref, "Minga.Extension.Editor.__before_compile__/1")
-    assert :not_found = Reference.lookup(ref, "Minga.Extension.Editor.keybind/5")
+
+    assert {:ok, %{"context" => "reference"}} =
+             Reference.lookup(ref, "Minga.Config.register_command/3")
+
     assert :not_found = Reference.lookup(ref, "MingaEditor.PickerUI.open/2")
     assert :not_found = Reference.lookup(ref, "MingaEditor.UI.Picker.Source.candidates/2")
     assert :not_found = Reference.lookup(ref, "ModuleWithNoSuchAtom.some_function/0")
@@ -91,21 +90,61 @@ defmodule Minga.Help.ReferenceTest do
     end
   end
 
-  test "builds identical bytes and rejects ambiguous IDs, missing operations and a missing example" do
+  test "installed Help describes sidebar placement, rows and navigation without SDK beams at runtime" do
+    assert {:ok, reference} = Reference.load()
+
+    for {id, phrase} <- [
+          {"MingaEditor.Extension.Sidebar.register/2", "placement: :left"},
+          {"MingaEditor.Extension.Sidebar.publish_snapshot/3", "context.item_id"},
+          {"MingaEditor.Extension.EditorAPI.navigate_to/4", "unsaved edits"}
+        ] do
+      assert {:ok, %{"context" => "extension", "sources" => ["minga", "minga_sdk"]} = entry} =
+               Reference.lookup(reference, id)
+
+      assert entry["markdown"] =~ phrase
+    end
+
+    assert {:ok, navigation} =
+             Reference.lookup(reference, "MingaEditor.Extension.EditorAPI.navigate_to/3")
+
+    assert {:ok, ^navigation} =
+             Reference.lookup(reference, "MingaEditor.Extension.EditorAPI.navigate_to/4")
+
+    assert {:ok, %{"kind" => "guide", "sources" => ["minga_sdk"]}} =
+             Reference.lookup(reference, "guide:minga_sdk/readme")
+
+    assert {:ok, guide} = Reference.lookup(reference, "guide:minga/reference")
+    assert guide["markdown"] =~ "[Projects](help:guide:minga/projects)"
+  end
+
+  test "an explicit SDK arity shares the host's defaulted page without losing SDK constraints" do
+    assert {:ok, reference} = Reference.load()
+    assert {:ok, entry} = Reference.lookup(reference, "Minga.Buffer.replace_content_if_version/3")
+
+    assert {:ok, ^entry} =
+             Reference.lookup(reference, "Minga.Buffer.replace_content_if_version/4")
+
+    assert entry["id"] == "Minga.Buffer.replace_content_if_version/4"
+    assert entry["markdown"] =~ "The SDK declaration differs from the Minga declaration."
+    assert entry["markdown"] =~ "SDK reference"
+  end
+
+  test "builds identical bytes and rejects ambiguous IDs, missing public docs and a missing example" do
     version = to_string(Application.spec(:minga, :vsn))
-    ebin = Application.app_dir(:minga, "ebin")
-    bytes = Builder.build!(ebin, version)
-    assert Builder.build!(ebin, version) == bytes
+    {bytes, receipt} = HelpArtifacts.package()
+    assert Builder.build!(HelpArtifacts.sources(), version) == {bytes, receipt}
+    inventory = JSON.decode!(receipt)
 
     %{"entries" => [first | _] = entries, "modules" => digests} = payload = JSON.decode!(bytes)
 
-    assert {:ok, _} = Reference.validate(payload, version, digests)
+    assert {:ok, _} = Reference.validate(payload, version, digests, inventory)
 
     corrupt_entries = [
       [first | entries],
       List.update_at(entries, 0, &Map.update!(&1, "aliases", fn _ -> [first["id"]] end)),
       Enum.reject(entries, &(&1["id"] == "Minga.API.content/1")),
       Enum.reject(entries, &(&1["id"] == "MingaEditor.Extension.Picker.open/3")),
+      Enum.reject(entries, &(&1["id"] == "guide:minga_sdk/readme")),
       Enum.map(entries, fn
         %{"context" => "extension"} = entry -> Map.delete(entry, "prerequisite")
         entry -> entry
@@ -118,52 +157,79 @@ defmodule Minga.Help.ReferenceTest do
 
     for changed <- corrupt_entries do
       assert {:error, :reference_unavailable} =
-               Reference.validate(%{payload | "entries" => changed}, version, digests)
+               Reference.validate(%{payload | "entries" => changed}, version, digests, inventory)
     end
 
-    assert {:error, :reference_unavailable} = Reference.validate(payload, version, [])
+    assert {:error, :reference_unavailable} = Reference.validate(payload, version, [], inventory)
+
+    changed = Enum.reject(entries, &(&1["id"] == "guide:minga_sdk/readme"))
+
+    assert {:error, problem} =
+             Reference.check(%{payload | "entries" => changed}, version, digests, inventory)
+
+    assert problem =~ "guide:minga_sdk/readme"
   end
 
-  test "builds documented macros and groups generated default arities from BEAM metadata" do
-    beam = beam_path(Minga.Test.HelpDefaultsFixture)
+  test "SDK discovery includes a new module and a new callable on an already published module" do
+    version = to_string(Application.spec(:minga, :vsn))
+    [host, sdk] = HelpArtifacts.sources()
 
-    exclusions = %{{:function, :discovery_helper, 1} => "Used by the loader"}
-    assert [entry] = Builder.entries!(beam, exclusions)
-    assert entry["id"] == "Minga.Test.HelpDefaultsFixture.step/2"
-    assert entry["aliases"] == ["Minga.Test.HelpDefaultsFixture.step/1"]
-    assert entry["kind"] == "macro"
-    assert Enum.any?(entry["spec"], &String.starts_with?(&1, "@spec step("))
+    revised_sdk =
+      HelpSources.discover!("minga_sdk", sdk.version, sdk.root, HelpArtifacts.revised_sdk_ebin(),
+        extras: sdk.extras,
+        groups_for_modules: [Extension: [Minga.Extension.Badge]]
+      )
 
-    assert_raise ArgumentError, ~r/stale or unexplained Help exclusion/, fn ->
-      Builder.entries!(beam, Map.put(exclusions, {:function, :discovery_helper, 0}, "Generated"))
-    end
+    reference = build_reference([host, revised_sdk], version)
+    id = "Minga.Test.HelpDefaultsFixture"
 
-    assert_raise ArgumentError, ~r/ambiguous or invalid Help decision/, fn ->
-      Builder.entries!(beam, Map.put(exclusions, {:macro, :step, 2}, "Also excluded"))
-    end
+    assert {:ok,
+            %{"kind" => "function", "sources" => ["minga_sdk"], "context" => "reference"} =
+              refresh} = Reference.lookup(reference, "Minga.Extension.Badge.refresh_badges/0")
+
+    assert refresh["markdown"] =~ "Refreshes badges after a theme change."
+
+    assert {:ok, %{"kind" => "function"}} =
+             Reference.lookup(reference, "Minga.Extension.Badge.set_file/3")
+
+    assert {:ok,
+            %{"kind" => "module", "markdown" => "A fixture outside the published module list."}} =
+             Reference.lookup(reference, id)
+
+    assert {:ok, %{"kind" => "macro"} = macro} = Reference.lookup(reference, "#{id}.step/1")
+    assert {:ok, ^macro} = Reference.lookup(reference, "#{id}.step/2")
+    assert Enum.any?(macro["spec"], &String.starts_with?(&1, "@spec step("))
+
+    assert {:ok, %{"kind" => "callback", "spec" => ["@callback resume(step()) :: :ok"]}} =
+             Reference.lookup(reference, "c:#{id}.resume/1")
+
+    assert {:ok, %{"kind" => "type", "spec" => ["@type step() :: atom()"]}} =
+             Reference.lookup(reference, "t:#{id}.step/0")
+
+    assert {:ok, %{"markdown" => deprecated}} = Reference.lookup(reference, "#{id}.short_name/0")
+    assert deprecated =~ "Deprecated: Use the identifier instead."
+
+    assert {:ok, %{"documentation" => "missing"}} =
+             Reference.lookup(reference, "#{id}.undocumented/0")
+
+    assert :not_found = Reference.lookup(reference, "#{id}.discovery_helper/0")
+
+    assert {:ok, original} = Reference.load()
+
+    assert {:ok, %{"kind" => "function"}} =
+             Reference.lookup(original, "Minga.Extension.Badge.set_file/3")
+
+    assert :not_found = Reference.lookup(original, "Minga.Extension.Badge.refresh_badges/0")
+    assert :not_found = Reference.lookup(original, id)
   end
 
-  test "rejects unclassified functions and macros and supported definitions without docs" do
-    function = beam_path(Minga.Test.HelpUnclassifiedFunctionFixture)
-    macro = beam_path(Minga.Test.HelpUnclassifiedMacroFixture)
-    unsupported_docs = beam_path(Minga.Test.HelpMissingDocsFixture)
+  defp build_reference(sources, version) do
+    {bytes, inventory} = Builder.build!(sources, version)
+    payload = JSON.decode!(bytes)
 
-    assert_raise ArgumentError,
-                 ~r/unclassified Help export Minga.Test.HelpUnclassifiedFunctionFixture.new_function\/0/,
-                 fn ->
-                   Builder.entries!(function, %{})
-                 end
+    assert {:ok, reference} =
+             Reference.validate(payload, version, payload["modules"], JSON.decode!(inventory))
 
-    assert_raise ArgumentError,
-                 ~r/unclassified Help export Minga.Test.HelpUnclassifiedMacroFixture.new_macro\/1/,
-                 fn ->
-                   Builder.entries!(macro, %{})
-                 end
-
-    assert_raise ArgumentError, ~r/supported Help export .* needs docs/, fn ->
-      Builder.entries!(unsupported_docs, %{})
-    end
+    reference
   end
-
-  defp beam_path(module), do: :code.which(module) |> to_string()
 end

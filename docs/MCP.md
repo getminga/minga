@@ -138,7 +138,7 @@ Pass the exact `core_instance_id` in the arguments of every editor tool, even wh
 
 | Tool | What it does |
 |---|---|
-| `minga_help` | Searches this instance’s installed Help by task or exact ID with a single `query` string. Returns up to three supported operations or one operation’s contract and example. |
+| `minga_help` | Searches the Minga and SDK reference shipped with this build, by task or exact ID in `query`. Returns up to three matches or a bounded part of the selected page. |
 | `get_context` | Inspects live editor context: active file, cursor position, visual selection, open tabs and windows, workspace root, editor mode, and frontend capabilities. |
 | `read_buffer` | Reads bounded lines (up to 200 lines / 32 KiB) from an open buffer (including unsaved edits) or a file pinned inside `workspace_root`. |
 | `list_diagnostics` | Lists warm LSP diagnostics directly from ETS without blocking the editor mailbox, optionally filtered by `path`, `severity`, and `limit`. |
@@ -173,6 +173,8 @@ When enabled, `MingaEditor.GenerationSupervisor` starts `MingaEditor.MCP.Supervi
 ### Security boundaries
 
 `minga_help` follows the selected instance and works without a workspace. Its answer includes the installed build and marks current availability as unverified. A lookup returns static documentation and grants no authority to run the operation it describes. Providers that need Help for their own active conversation use the [provider interface](EXTENSION_API.md#installed-help-for-external-providers).
+
+Use the canonical ID to open a result. For a long entry, ask for `ID#page` or copy its `More Help` query into the next call. A `help:` link in an answer is also a lookup target, so you can read the linked guide or API without opening the website.
 
 The BEAM MCP server is designed for local, single-user access only:
 

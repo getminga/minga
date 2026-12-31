@@ -4,6 +4,7 @@ defmodule MingaAgent.Tools.MingaHelpTest do
   alias Minga.Help.Lookup
   alias Minga.Help.Reference
   alias Minga.Help.Search
+  alias Minga.Test.HelpArtifacts
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Executor
   alias MingaAgent.Tool.Spec
@@ -12,6 +13,7 @@ defmodule MingaAgent.Tools.MingaHelpTest do
 
   @phrases Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
   @command "Minga.Config.command/3"
+  @guide "guide:minga/architecture"
   @findings "Minga.API.findings/3"
   @picker "MingaEditor.Extension.Picker.open/3"
 
@@ -125,6 +127,22 @@ defmodule MingaAgent.Tools.MingaHelpTest do
     assert byte_size(example) <= 2_048
   end
 
+  test "scratch Help finds the installed wrapping contract without claiming to inspect formatting" do
+    query =
+      "What handles formatting here, and how can I run something around it without losing the original behavior?"
+
+    assert {:ok, %{"text" => text}} = answer(query)
+    assert text =~ "Minga.Config.advise/3"
+    assert text =~ "No attached editor pane"
+    refute text =~ "Effective keys"
+
+    assert {:ok, %{"status" => "entry", "text" => contract}} =
+             answer("Minga.Config.advise/3#usage")
+
+    assert contract =~ ":around"
+    assert contract =~ ":override"
+  end
+
   test "scratch/static Help explains unsupported inline reply widgets while offering separate surfaces" do
     assert {:ok, reference} = Reference.load()
     context = Context.new(project_root: nil)
@@ -197,9 +215,9 @@ defmodule MingaAgent.Tools.MingaHelpTest do
   test "misses, unsupported tasks, malformed arguments and unavailable reference are distinct" do
     for query <- [
           " \n ",
-          "Minga.Buffer.content/1",
+          "Minga.Config.nonexistent_operation/99",
           "no hopefully invalid quux",
-          "Minga.Buffer.content/1#example",
+          "Minga.Config.register_declared_command/5#example",
           @command <> "#unknown"
         ] do
       assert {:ok, %{"status" => "not_found"}} = answer(query)
@@ -229,29 +247,69 @@ defmodule MingaAgent.Tools.MingaHelpTest do
     assert unavailable =~ "Installed Help is unavailable."
   end
 
-  test "long documentation leaves complete sections and stable retrieval IDs" do
-    ebin = Application.app_dir(:minga, "ebin")
-    assert {:ok, digests} = Reference.module_digests(ebin)
+  test "public type and callback IDs stay exact when retrieving sections" do
+    assert {:ok, reference} = Reference.load()
+    entries = Reference.entries(reference)
+
+    for {kind, prefix} <- [{"type", "t:"}, {"callback", "c:"}] do
+      assert %{"id" => id, "markdown" => markdown} =
+               Enum.find(entries, &(&1["kind"] == kind and &1["documentation"] == "available"))
+
+      assert String.starts_with?(id, prefix)
+
+      assert {:ok, %{"status" => "entry", "text" => text}} =
+               answer("help:" <> id <> "#page")
+
+      assert text =~ id
+      assert text =~ String.slice(String.trim(markdown), 0, 60)
+    end
+  end
+
+  test "an internal contract is reference only and a hidden callable has no public entry" do
+    assert {:ok, %{"status" => "entry", "text" => text}} =
+             answer("Minga.Config.config_code_folder/1")
+
+    assert text =~ "reference only; not a supported API"
+    assert text =~ "Sources: minga"
+
+    assert {:ok, %{"status" => "not_found", "text" => text}} =
+             answer("Minga.Config.register_declared_command/5")
+
+    assert text =~ "No public entry with that identity"
+  end
+
+  test "long pages and named examples can be retrieved completely through bounded continuations" do
+    {json, receipt} = HelpArtifacts.package()
     build = "0.1.0-long-help-fixture"
-    payload = Reference.Builder.payload!(ebin, build, digests)
+    payload = json |> JSON.decode!() |> Map.replace!("app_version", build)
+    inventory = receipt |> JSON.decode!() |> Map.replace!("app_version", build)
+    pages = String.duplicate("Long page 🧪\n", 500)
+    example = String.duplicate("IO.puts(\"Hello 🧪\")\n", 250)
 
     entries =
-      Enum.map(payload["entries"], fn entry ->
-        if entry["id"] == @command do
-          Map.update!(
-            entry,
-            "markdown",
-            &(&1 <> "\n" <> String.duplicate("Long Help text 🧪. ", 250))
-          )
-        else
+      Enum.map(payload["entries"], fn
+        %{"id" => @command} = entry ->
           entry
-        end
+          |> Map.update!("markdown", &(&1 <> "\n" <> pages))
+          |> Map.update!("examples", &Map.put(&1, "zz_long", example))
+
+        %{"id" => @guide} = entry ->
+          %{entry | "guide_body" => ("🧪\n" <> pages) |> :zlib.gzip() |> Base.encode64()}
+
+        entry ->
+          entry
       end)
 
     assert {:ok, reference} =
-             Reference.validate(%{payload | "entries" => entries}, build, digests)
+             Reference.validate(
+               %{payload | "entries" => entries},
+               build,
+               payload["modules"],
+               inventory
+             )
 
     assert {:ok, entry} = Reference.lookup(reference, @command)
+    assert {:ok, guide} = Reference.lookup(reference, @guide)
     load = fn -> {:ok, reference} end
 
     assert {:ok, %{"status" => "entry", "text" => text}} =
@@ -260,10 +318,49 @@ defmodule MingaAgent.Tools.MingaHelpTest do
     assert text =~ @command <> "#usage"
     assert text =~ fenced_example(entry["examples"]["count_nonblank"])
     assert byte_size(text) <= 2_048
-    assert String.valid?(text)
 
-    assert {:ok, %{"status" => "section_too_large"}} =
-             Lookup.resolve(%{"query" => @command <> "#usage"}, :worker, load)
+    assert read_sections(@guide <> "#page", @guide, load) == guide["markdown"]
+    assert read_sections(@command <> "#page", @command, load) == entry["markdown"]
+
+    assert String.ends_with?(
+             read_sections(@command <> "#usage", @command, load),
+             String.trim(pages)
+           )
+
+    assert read_sections(@command <> "#example-zz_long", @command, load) ==
+             "Example\n" <> fenced_example(example)
+
+    assert {:ok, %{"status" => "not_found", "text" => invalid}} =
+             Lookup.resolve(%{"query" => @guide <> "#page/1"}, :worker, load)
+
+    assert invalid =~ "No such section or continuation"
+  end
+
+  test "an unreadable guide reports unavailable documentation instead of an absent entry" do
+    {json, receipt} = HelpArtifacts.package()
+    %{"app_version" => build} = payload = JSON.decode!(json)
+    inventory = JSON.decode!(receipt)
+
+    entries =
+      Enum.map(payload["entries"], fn
+        %{"id" => @guide} = entry -> %{entry | "guide_body" => Base.encode64("not gzip")}
+        entry -> entry
+      end)
+
+    assert {:ok, reference} =
+             Reference.validate(
+               %{payload | "entries" => entries},
+               build,
+               payload["modules"],
+               inventory
+             )
+
+    for query <- [@guide, @guide <> "#page"] do
+      assert {:ok, %{"status" => "unavailable", "text" => text}} =
+               Lookup.resolve(%{"query" => query}, :host, fn -> {:ok, reference} end)
+
+      assert text =~ "Installed Help is unavailable."
+    end
   end
 
   test "a supported worker response identifies the executing reference without a machine or path" do
@@ -294,6 +391,29 @@ defmodule MingaAgent.Tools.MingaHelpTest do
   defp answer(query), do: Lookup.call(%{"query" => query}, :host)
 
   defp fenced_example(source), do: "```elixir\n" <> String.trim_trailing(source) <> "\n```"
+
+  defp read_sections(query, id, load, chunks \\ []) do
+    assert Enum.count_until(chunks, 12) < 12
+
+    assert {:ok, %{"status" => "entry", "text" => text} = answer} =
+             Lookup.resolve(%{"query" => query}, :worker, load)
+
+    assert byte_size(text) <= 2_048
+    assert String.valid?(text)
+    [header, heading, chunk] = String.split(text, "\n\n", parts: 3)
+    assert header =~ "0.1.0-long-help-fixture"
+    assert String.starts_with?(heading, id <> "\n")
+
+    case answer do
+      %{"next" => cursor} ->
+        assert String.starts_with?(cursor, id <> "#")
+        chunk = String.replace_suffix(chunk, "\n\nMore Help: " <> cursor, "")
+        read_sections(cursor, id, load, [chunk | chunks])
+
+      _last ->
+        [chunk | chunks] |> Enum.reverse() |> IO.iodata_to_binary()
+    end
+  end
 
   defp rank(ids, id), do: Enum.find_index(ids, &(&1 == id)) || length(ids)
 end
