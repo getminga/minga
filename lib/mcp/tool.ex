@@ -117,21 +117,24 @@ defmodule Minga.MCP.Tool do
     "expected a value of type #{types}"
   end
 
-  defp argument_error_detail(%{kind: :enum, args: args}) do
-    {preview, rest} = Enum.split(Map.new(args).enum, @max_enum_choices)
-    choices = Enum.flat_map(preview, &enum_choice_preview/1)
+  defp argument_error_detail(%{kind: :enum, args: args}),
+    do: choice_detail(Map.new(args).enum)
 
-    case choices do
-      [] ->
-        "expected one of the declared enum choices (too large to show)"
+  defp argument_error_detail(%{kind: :const, args: args}),
+    do: choice_detail([Map.new(args).const])
 
-      choices ->
-        suffix =
-          if rest != [] or length(choices) != length(preview),
-            do: " (more choices omitted)",
-            else: ""
+  defp argument_error_detail(%{kind: :anyOf, args: args, data_path: path}) do
+    branches =
+      Enum.reduce_while(Map.new(args).invalidated, [], fn {_index, errors}, branches ->
+        case branch_choices(errors, path) do
+          nil -> {:halt, nil}
+          values -> {:cont, [values | branches]}
+        end
+      end)
 
-        "expected one of: #{Enum.join(choices, ", ")}#{suffix}"
+    case branches do
+      nil -> "did not satisfy anyOf"
+      branches -> branches |> Enum.reverse() |> Stream.concat() |> choice_detail()
     end
   end
 
@@ -153,8 +156,41 @@ defmodule Minga.MCP.Tool do
 
   defp argument_error_detail(%{kind: kind}), do: "did not satisfy #{kind}"
 
-  @spec enum_choice_preview(term()) :: [String.t()]
-  defp enum_choice_preview(choice) do
+  # Only list a disjunction's choices when every branch is restricted to literals or null.
+  @spec branch_choices([JSV.Validator.Error.t()], list()) :: [term()] | nil
+  defp branch_choices([%{kind: :type, data_path: path, args: args}], path) do
+    if Map.new(args).type == :null, do: [nil]
+  end
+
+  defp branch_choices(errors, path) do
+    Enum.find_value(errors, fn
+      %{kind: :enum, data_path: ^path, args: args} -> Map.new(args).enum
+      %{kind: :const, data_path: ^path, args: args} -> [Map.new(args).const]
+      _error -> nil
+    end)
+  end
+
+  @spec choice_detail(Enumerable.t()) :: String.t()
+  defp choice_detail(values) do
+    {preview, rest} = values |> Enum.take(@max_enum_choices + 1) |> Enum.split(@max_enum_choices)
+    choices = Enum.flat_map(preview, &choice_preview/1)
+
+    case choices do
+      [] ->
+        "expected one of the declared choices (too large to show)"
+
+      choices ->
+        suffix =
+          if rest != [] or length(choices) != length(preview),
+            do: " (more choices omitted)",
+            else: ""
+
+        "expected one of: #{Enum.join(choices, ", ")}#{suffix}"
+    end
+  end
+
+  @spec choice_preview(term()) :: [String.t()]
+  defp choice_preview(choice) do
     # Skip large terms before encoding and cap the result in case JSON escaping expands it.
     with size when size <= @max_enum_choice_bytes <- :erlang.external_size(choice),
          encoded when byte_size(encoded) <= @max_enum_choice_bytes <- JSON.encode!(choice) do

@@ -407,15 +407,17 @@ defmodule MingaAgent.Providers.NativeMCPTest do
            end)
   end
 
-  test "an agent can correct an enum argument that was not explained in discovery", %{
+  test "an agent can correct a nullable enum argument that was not explained in discovery", %{
     tmp_dir: dir
   } do
     tool = %{mcp_tool_def("report") | "description" => "Generate a report"}
 
     tool =
       put_in(tool, ["inputSchema", "properties", "mode"], %{
-        "type" => "string",
-        "enum" => ["summary", "detail"]
+        "anyOf" => [
+          %{"type" => "string", "enum" => ["summary", "detail"]},
+          %{"type" => "null"}
+        ]
       })
 
     {:ok, provider} =
@@ -430,7 +432,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
                {:call_mcp_tool, "Local Tools", "report", %{"mode" => "rejected-value"}}
              )
 
-    assert message =~ ~s("mode": expected one of: "summary", "detail")
+    assert message =~ ~s("mode": expected one of: "summary", "detail", null)
     refute message =~ "rejected-value"
     refute_received {:mcp_tool_call, "Local Tools", "report", _}
 

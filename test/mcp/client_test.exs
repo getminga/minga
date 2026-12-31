@@ -137,6 +137,40 @@ defmodule Minga.MCP.ClientTest do
     refute_received {:mcp_request, %{"method" => "tools/call"}}
   end
 
+  test "reports a required const without echoing the rejected value or oversized literals" do
+    oversized = String.duplicate("x", 128)
+    tool = put_in(tool_def(), ["inputSchema", "properties", "text"], %{"const" => "summary"})
+
+    long =
+      put_in(%{tool_def() | "name" => "long"}, ["inputSchema", "properties", "text"], %{
+        "const" => oversized
+      })
+
+    client = start_client(tools: [tool, long], test_pid: self())
+    args = %{"text" => "rejected-value"}
+
+    assert {:error, message} = Client.call_tool(client, "echo-text", args)
+    assert message =~ ~s("text": expected one of: "summary")
+    refute message =~ "rejected-value"
+
+    assert {:error, message} = Client.call_tool(client, "long", args)
+    assert message =~ "too large to show"
+    refute message =~ oversized
+    refute message =~ "rejected-value"
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+  end
+
+  test "does not describe an open disjunction as a closed list of choices" do
+    schema = %{"anyOf" => [%{"const" => "summary"}, %{"type" => "number"}]}
+    tool = put_in(tool_def(), ["inputSchema", "properties", "text"], schema)
+    client = start_client(tools: [tool], test_pid: self())
+
+    assert {:error, message} = Client.call_tool(client, "echo-text", %{"text" => "invalid"})
+    assert message =~ "did not satisfy anyOf"
+    refute message =~ "expected one of"
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+  end
+
   test "explains numeric schema failures without changing valid numbers on the wire" do
     properties = %{
       "text" => %{"type" => "string"},
