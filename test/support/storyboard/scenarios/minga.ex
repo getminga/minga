@@ -84,6 +84,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
+  @spec skill_completion_scene() :: keyword()
+  defp skill_completion_scene do
+    [
+      messages: finished_steps(),
+      notices: [{@long_notice, :info}],
+      draft: "Also show the reset time in the modeline.",
+      open?: true,
+      turn: :idle,
+      native_models?: true,
+      skills: [
+        {"minga-elixir-review", "Review Elixir pull requests for clarity and OTP ownership."},
+        {"minga-ticket-runner", "Build one Minga ticket end to end in its own worktree."},
+        {"minga-ux", "Run evidence-backed UX reviews and visual verification."}
+      ]
+    ]
+  end
+
   @spec finished_steps() :: [MingaAgent.Message.t()]
   defp finished_steps do
     [
@@ -174,9 +191,22 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp model_completion_open?(%Model{}), do: false
 
+  @spec skill_completion_open?(Model.t()) :: boolean()
+  defp skill_completion_open?(%Model{
+         ui: %{
+           agent_chat: %{
+             prompt_completion: %{type: :slash, candidates: [%{id: "skill:" <> _} | _]}
+           }
+         }
+       }),
+       do: true
+
+  defp skill_completion_open?(%Model{}), do: false
+
   @spec slash_open?(Model.t()) :: boolean()
   defp slash_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :slash}}}} = model) do
-    not model_completion_open?(model) and not model_levels_open?(model)
+    not model_completion_open?(model) and not model_levels_open?(model) and
+      not skill_completion_open?(model)
   end
 
   defp slash_open?(%Model{}), do: false
@@ -1711,6 +1741,44 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                        {"esc", "close"}
                      ],
                      "got composer_hints=#{inspect(model.ui.agent_chat.composer_hints)}"
+
+              assert_mode(model, :insert)
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.conversation.skill_completion",
+        start: [conversation: skill_completion_scene()],
+        reach: "esc cc /skill:",
+        recognize: &skill_completion_open?/1,
+        checks: [
+          Check.new(
+            "/skill: lists discovered skills under Skills with descriptions and source tags",
+            fn model ->
+              completion = model.ui.agent_chat.prompt_completion
+              assert completion.type == :slash
+
+              assert Enum.map(completion.candidates, & &1.name) == [
+                       "minga-elixir-review",
+                       "minga-ticket-runner",
+                       "minga-ux"
+                     ]
+
+              assert Enum.all?(completion.candidates, &(&1.group == "Skills"))
+              assert Enum.all?(completion.candidates, &(&1.tag == "project"))
+              assert Enum.all?(completion.candidates, &(&1.detail != ""))
+
+              model
+            end
+          ),
+          Check.new(
+            "the composer border names the popup keys and keeps Insert mode",
+            fn model ->
+              assert model.ui.agent_chat.composer_hints == [
+                       {"↑↓", "move"},
+                       {"⇥", "select"},
+                       {"esc", "close"}
+                     ]
 
               assert_mode(model, :insert)
             end

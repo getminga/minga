@@ -2568,6 +2568,23 @@ exits = [
 notes = "Drilling into a multi-level model replaces the list with that model's supported thinking levels under the heading \"Thinking · Model on Provider\", marking the active or remembered level with current. Pressing ← returns to the model list while keeping the highlighted model and filter text; pressing ↩ (or clicking a row) switches the session to that model and thinking level and remembers the override."
 
 [[scenario]]
+id = "minga.conversation.skill_completion"
+journey = "minga"
+title = "Typing /skill: in the composer lists discovered skills"
+surfaces = ["split:conversation", "composer", "popover:slash"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Chrome_Chat_Complete.dc.html", tui = "Chrome_Chat_Complete.dc.html" }
+reached_by = "typing /skill: at the start of an empty composer"
+transient = true
+exits = [
+  { key = "⇥ or ↩", click = "a skill row", to = "minga.conversation", note = "inserts /skill:<name> followed by a space and closes the popup; exact /skill:plan submits plan mode on Enter" },
+  { key = "esc", click = "", to = "minga.conversation", keyboard_only = "Escape closes the popup and keeps the draft." },
+]
+notes = "Discovered skills for the active conversation appear under the Skills heading with their one-line descriptions and source tags (project, personal, extension). Typing narrows by skill name with prefix matches first and highlights matched letters inside each name. Lookup runs on a worker without blocking typing, and /skill: highlights as a valid slash token while typing."
+
+[[scenario]]
 id = "minga.conversation.whole_window"
 journey = "minga"
 title = "A new agent opened from the project home fills the window"

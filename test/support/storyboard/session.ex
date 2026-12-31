@@ -862,6 +862,7 @@ defmodule Minga.Test.Storyboard.Session do
           questions: [map()],
           thinking_change: String.t() | nil,
           native_models?: boolean(),
+          skills: [{String.t(), String.t()}] | nil,
           open?: boolean(),
           whole_window?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil,
@@ -872,6 +873,8 @@ defmodule Minga.Test.Storyboard.Session do
   defp conversation_editor_opts(nil, _root), do: {[], []}
 
   defp conversation_editor_opts(conversation, root) do
+    prepare_conversation_skills(root, conversation[:skills])
+
     cond do
       conversation[:peek?] ->
         native_conversation_fixture(root, Minga.Test.Storyboard.SubagentPeekProvider)
@@ -904,6 +907,27 @@ defmodule Minga.Test.Storyboard.Session do
            agent_arrival_budget_ms: 4_000
          ], children}
     end
+  end
+
+  @spec prepare_conversation_skills(Path.t(), [{String.t(), String.t()}] | nil) :: :ok
+  defp prepare_conversation_skills(_root, nil), do: :ok
+
+  defp prepare_conversation_skills(root, skills) when is_list(skills) do
+    for {name, description} <- skills do
+      dir = Path.join([root, ".agents", "skills", name])
+      File.mkdir_p!(dir)
+
+      File.write!(Path.join(dir, "SKILL.md"), """
+      ---
+      name: #{name}
+      description: #{description}
+      ---
+
+      Instructions for #{name}.
+      """)
+    end
+
+    :ok
   end
 
   @spec native_conversation_fixture(Path.t(), module()) :: {keyword(), [term()]}
@@ -1285,6 +1309,7 @@ defmodule Minga.Test.Storyboard.Session do
         questions: nil,
         thinking_change: nil,
         native_models?: false,
+        skills: nil,
         open?: false,
         whole_window?: false,
         review_edits: nil,

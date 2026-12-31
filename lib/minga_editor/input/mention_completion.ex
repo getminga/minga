@@ -78,6 +78,25 @@ defmodule MingaEditor.Input.MentionCompletion do
        when cp in [@enter, 9],
        do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
+  # Plain Enter on an exact reserved /skill:plan or /skill:off:plan command must submit it
+  # instead of replacing it with a longer matching skill name; Tab and mouse click still select.
+  defp complete_or_pass(
+         %{
+           workspace: %{
+             agent_ui: %{panel: %{mention_completion: %{skill_session: _, prefix: prefix}}}
+           }
+         } = state,
+         @enter,
+         0
+       )
+       when is_binary(prefix) do
+    if String.downcase(prefix) in ["skill:plan", "skill:off:plan"] do
+      {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
+    else
+      {:handled, AgentCommands.handle_mention_key(state, @enter, 0)}
+    end
+  end
+
   # In model completion, → opens the selected model's thinking levels, and ← returns from them.
   defp complete_or_pass(
          %{workspace: %{agent_ui: %{panel: %{mention_completion: %{model_level_choice: _}}}}} =

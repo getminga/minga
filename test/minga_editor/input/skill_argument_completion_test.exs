@@ -272,6 +272,38 @@ defmodule MingaEditor.Input.SkillArgumentCompletionTest do
     assert Session.status(session) == :plan
   end
 
+  test "plain Enter on /skill:plan submits plan mode even when a longer skill matches while Tab and mouse still select",
+       %{tmp_dir: dir} do
+    write_skill(dir, "planning-review", "Review a plan")
+    session = start_native_session(dir, dir)
+
+    {enter_state, enter_scheduler} = composer(session)
+    enter_state = type(enter_state, "/skill:plan")
+    enter_state = land_lookup(enter_state, enter_scheduler)
+    assert completion(enter_state).candidates == ["skill:planning-review"]
+
+    # Plain Enter dismisses the popup and submits /skill:plan to enter plan mode.
+    {:handled, after_enter} = walk_surface_handlers(enter_state, 13, 0)
+    assert completion(after_enter) == nil
+    assert Session.status(session) == :plan
+
+    # Tab still selects the matching skill into the composer.
+    {tab_state, tab_scheduler} = composer(session)
+    tab_state = type(tab_state, "/skill:plan")
+    tab_state = land_lookup(tab_state, tab_scheduler)
+    {:handled, after_tab} = walk_surface_handlers(tab_state, 9, 0)
+    assert PromptBuffer.input_text(after_tab.workspace.agent_ui) == "/skill:planning-review "
+    assert completion(after_tab) == nil
+
+    # Mouse click still selects the matching skill into the composer.
+    {mouse_state, mouse_scheduler} = composer(session)
+    mouse_state = type(mouse_state, "/skill:plan")
+    mouse_state = land_lookup(mouse_state, mouse_scheduler)
+    after_click = AgentSubStates.accept_completion_at(mouse_state, 0)
+    assert PromptBuffer.input_text(after_click.workspace.agent_ui) == "/skill:planning-review "
+    assert completion(after_click) == nil
+  end
+
   test "moving session schedules no skill lookup" do
     session = start_supervised!({DeferredSkills, self()})
     {state, _scheduler} = composer(session)
