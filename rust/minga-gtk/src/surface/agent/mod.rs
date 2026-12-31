@@ -1026,7 +1026,7 @@ impl AgentChatSurface {
 
     /// Returns the live, visible, sensitive composer working-folder badge when present (including in disconnected chats).
     pub fn working_folder_button(&self) -> Option<gtk::MenuButton> {
-        if !self.body_box.is_visible() {
+        if !self.body_box.is_visible() || !self.composer_slot.is_visible() {
             return None;
         }
         self.composer.working_folder_button()

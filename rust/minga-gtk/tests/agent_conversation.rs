@@ -35,13 +35,13 @@ use minga_reference::build::theme_slots;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    AgentApprovalDecision, StructuredListPlacement, StructuredListSurface,
+    AgentApprovalDecision, AgentWorkingFolderKind, StructuredListPlacement, StructuredListSurface,
 };
 use minga_wire::generated::messages::{
     AgentTranscriptEntryDetails, GuiAgentChatContinueTarget, GuiAgentChatConversationTitle,
     GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentChatTranscriptFocus,
-    GuiAgentTranscriptDetails, GuiStructuredList, GuiSurfaceLayout, Rect, StructuredListBanner,
-    SurfacePlacement,
+    GuiAgentChatWorkingFolder, GuiAgentTranscriptDetails, GuiStructuredList, GuiSurfaceLayout,
+    Rect, StructuredListBanner, SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody,
@@ -2391,10 +2391,18 @@ fn child() {
         &frappe.roles,
         vec![
             Command::GuiAgentChat(GuiAgentChat {
-                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
-                    visible: 1,
-                    status: 0,
-                })],
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::WorkingFolder(GuiAgentChatWorkingFolder {
+                        kind: AgentWorkingFolderKind::Project,
+                        label: "Project · dfiles".as_bytes().to_vec(),
+                        path: b"/projects/dfiles".to_vec(),
+                        ..Default::default()
+                    }),
+                ],
             }),
             Command::GuiStructuredList(GuiStructuredList {
                 surface_id: StructuredListSurface::ExtensionSidebar,
@@ -2427,6 +2435,10 @@ fn child() {
         .expect("action inside the chat pane");
     assert!(bounds.y() >= (pane.height() - 70) as f32);
     assert!(!chat_impl.composer().editor_view().is_mapped());
+    assert!(
+        chat_impl.working_folder_button().is_none(),
+        "F6 must skip the working-folder badge while the read-only footer replaces the composer"
+    );
     sent.borrow_mut().clear();
     switch.emit_clicked();
     assert_eq!(
