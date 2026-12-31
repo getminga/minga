@@ -235,15 +235,12 @@ fn caption_cols(label: &str, start_col: u32, strip_brackets: bool) -> Option<(u3
             )
         });
     }
-    let mut chars = label.char_indices();
-    let _icon = chars.next()?;
-    let after_icon = chars.next().map_or(label.len(), |(idx, ch)| {
-        if ch.is_whitespace() {
-            idx + ch.len_utf8()
-        } else {
-            idx
-        }
-    });
+    let icon = label.chars().next()?;
+    let after_icon_raw = icon.len_utf8();
+    let after_icon = match label[after_icon_raw..].find(|ch: char| !ch.is_whitespace()) {
+        Some(offset) => after_icon_raw + offset,
+        None => label.len(),
+    };
     let trimmed_end = label.trim_end().len();
     (after_icon < trimmed_end).then(|| {
         (
@@ -569,10 +566,10 @@ mod tests {
 
     #[test]
     fn an_image_or_paste_caption_sits_inside_its_brackets() {
-        assert_eq!(caption_cols("󰋩 [Image 1]", 10), Some((13, 20)));
-        assert_eq!(caption_cols("󰆏 [pasted 12 lines]", 0), Some((3, 18)));
-        assert_eq!(caption_cols("󰆏 [pasted 1 line]", 0), Some((3, 16)));
-        assert_eq!(caption_cols("plain", 0), None);
+        assert_eq!(caption_cols("󰋩 [Image 1]", 10, true), Some((13, 20)));
+        assert_eq!(caption_cols("󰆏 [pasted 12 lines]", 0, true), Some((3, 18)));
+        assert_eq!(caption_cols("󰆏 [pasted 1 line]", 0, true), Some((3, 16)));
+        assert_eq!(caption_cols("plain", 0, true), None);
     }
 
     #[test]
@@ -597,11 +594,11 @@ mod tests {
             Some(CapsuleKind::File)
         );
         assert_eq!(
-            caption_cols("󰈔 lib/minga/buffer/author.ex", 0, false),
+            caption_cols("󰈔  lib/minga/buffer/author.ex", 0, false),
             Some((3, 29))
         );
         assert_eq!(
-            caption_cols("󰈔 app/pages/[id].tsx", 0, false),
+            caption_cols("󰈔  app/pages/[id].tsx", 0, false),
             Some((3, 21))
         );
         assert_eq!(CapsuleKind::from_wire(0), None);

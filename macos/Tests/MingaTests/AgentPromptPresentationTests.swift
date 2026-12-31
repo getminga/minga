@@ -1267,14 +1267,14 @@ struct AgentPromptPresentationTests {
         #expect(ThemeColors.contrastRatio(fallback.inkRGB, fallback.fillRGB) >= 4.5)
     }
 
-    @Test("locked file mention inline object uses wire kind 3, preserves bracketed paths, hits remove on icon only, and exposes Remove accessibility action")
+    @Test("locked file mention inline object uses wire kind 3, preserves bracketed paths, hits remove on icon only, never drags, and exposes Remove accessibility action")
     func fileMentionInlineObject() {
         #expect(GUIInlineObject.Kind.file.rawValue == 3)
 
-        let normal = CoreTextMetalRenderer.inlineObjectCaption("󰈔 lib/minga/buffer/author.ex", stripBrackets: false)
+        let normal = CoreTextMetalRenderer.inlineObjectCaption("󰈔  lib/minga/buffer/author.ex", stripBrackets: false)
         #expect(normal.text == "lib/minga/buffer/author.ex")
 
-        let bracketed = CoreTextMetalRenderer.inlineObjectCaption("󰈔 app/pages/[id].tsx", stripBrackets: false)
+        let bracketed = CoreTextMetalRenderer.inlineObjectCaption("󰈔  app/pages/[id].tsx", stripBrackets: false)
         #expect(bracketed.text == "app/pages/[id].tsx")
 
         let rect = CGRect(x: 20, y: 10, width: 160, height: 18)
@@ -1282,12 +1282,27 @@ struct AgentPromptPresentationTests {
         let edge = EditorTextTarget(windowID: 65534, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
         let obj = PresentedEditorGeometry.InlineObject(
             windowID: 65534, objectID: 0x20001, kind: .file, rect: rect, iconRect: iconRect,
-            start: edge, end: edge, label: "󰈔 lib/minga/buffer/author.ex",
+            start: edge, end: edge, label: "󰈔  lib/minga/buffer/author.ex",
             accessibilityLabel: "File mention: lib/minga/buffer/author.ex"
         )
         #expect(obj.part(at: CGPoint(x: 30, y: 18)) == .remove)
         #expect(obj.part(at: CGPoint(x: 100, y: 18)) == .body)
         #expect(obj.part(at: CGPoint(x: 5, y: 18)) == nil)
+
+        var filePress = EditorInlineObjectState.Press(object: obj, part: .remove, origin: CGPoint(x: 30, y: 18))
+        let fileDragging = filePress.advanceDrag(to: CGPoint(x: 80, y: 18), threshold: Spacing.xs)
+        #expect(!fileDragging)
+        #expect(!filePress.dragging)
+
+        let imageObj = PresentedEditorGeometry.InlineObject(
+            windowID: 65534, objectID: 1, kind: .image, rect: rect, iconRect: iconRect,
+            start: edge, end: edge, label: "󰋩 [Image 1]",
+            accessibilityLabel: "Image 1"
+        )
+        var imagePress = EditorInlineObjectState.Press(object: imageObj, part: .remove, origin: CGPoint(x: 30, y: 18))
+        let imageDragging = imagePress.advanceDrag(to: CGPoint(x: 80, y: 18), threshold: Spacing.xs)
+        #expect(imageDragging)
+        #expect(imagePress.dragging)
 
         let element = EditorInlineObjectAccessibilityElement(objectID: 0x20001, kind: .file) { _ in }
         #expect(element.accessibilityRole() == .button)

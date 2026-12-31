@@ -48,13 +48,34 @@ package struct InlineObjectFade: Equatable {
 }
 
 /// The editor view's drop and inline object state. Only the editor view writes it.
-struct EditorInlineObjectState {
-    /// A press on a capsule: released in place it clicks; moved, it drags the object.
-    struct Press {
+package struct EditorInlineObjectState {
+    /// A press on a capsule: released in place it clicks; moved, it drags image objects only.
+    package struct Press {
         let object: PresentedEditorGeometry.InlineObject
         let part: PresentedEditorGeometry.InlineObject.Part
         let origin: CGPoint
-        var dragging = false
+        package var dragging = false
+
+        package init(
+            object: PresentedEditorGeometry.InlineObject,
+            part: PresentedEditorGeometry.InlineObject.Part,
+            origin: CGPoint,
+            dragging: Bool = false
+        ) {
+            self.object = object
+            self.part = part
+            self.origin = origin
+            self.dragging = dragging
+        }
+
+        /// Advances drag state past `threshold` points for draggable (`.image`) capsules only.
+        package mutating func advanceDrag(to point: CGPoint, threshold: CGFloat) -> Bool {
+            guard object.kind == .image else { return false }
+            if !dragging, hypot(point.x - origin.x, point.y - origin.y) >= threshold {
+                dragging = true
+            }
+            return dragging
+        }
     }
 
     /// Promised files being received for one drop before it is sent.
@@ -914,15 +935,13 @@ extension EditorNSView {
         return true
     }
 
-    /// Moves a capsule press; past a few points it becomes a drag that shows where the object would land. Returns whether it took the event.
+    /// Moves a capsule press; past a few points an image press becomes a drag that shows where the object would land. File mentions never drag. Returns whether it took the event.
     func continueInlineObjectPress(_ event: NSEvent) -> Bool {
         guard var press = inlineObjectState.press else { return false }
         let point = convert(event.locationInWindow, from: nil)
-        if !press.dragging, hypot(point.x - press.origin.x, point.y - press.origin.y) >= Spacing.xs {
-            press.dragging = true
-        }
+        let dragging = press.advanceDrag(to: point, threshold: Spacing.xs)
         inlineObjectState.press = press
-        guard press.dragging else { return true }
+        guard dragging else { return true }
         let landing = composerLanding(at: point)
         let caret = landing.flatMap { dispatcher.visibleEditorPresentation?.textLayout?.caretRect(for: $0) }
         dispatcher.guiState.conversationDropState.showMoveCaret(caret.flatMap(conversationLocal))

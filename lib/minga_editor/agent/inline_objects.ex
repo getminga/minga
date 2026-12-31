@@ -17,7 +17,6 @@ defmodule MingaEditor.Agent.InlineObjects do
   alias Minga.Frontend.Adapter.GUI.AssetEncoder
   alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
-  alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages.Image
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.ImageOpen

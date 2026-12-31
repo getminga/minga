@@ -99,8 +99,40 @@ pub enum InlineObjectEvent {
 #[derive(Clone, Copy, Debug)]
 struct CapsulePress {
     object_id: u32,
+    kind: CapsuleKind,
     on_remove: bool,
     dragging: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapsuleRelease {
+    Move,
+    Remove,
+    Open,
+}
+
+impl CapsulePress {
+    fn advance_drag(&mut self, dx: f64, dy: f64) -> bool {
+        if self.kind != CapsuleKind::Image {
+            return false;
+        }
+        if !self.dragging && dx.hypot(dy) >= CAPSULE_DRAG_THRESHOLD {
+            self.dragging = true;
+        }
+        self.dragging
+    }
+
+    fn release_action(self) -> Option<CapsuleRelease> {
+        if self.dragging && self.kind == CapsuleKind::Image {
+            Some(CapsuleRelease::Move)
+        } else if self.on_remove {
+            Some(CapsuleRelease::Remove)
+        } else if self.kind == CapsuleKind::Image {
+            Some(CapsuleRelease::Open)
+        } else {
+            None
+        }
+    }
 }
 
 /// What the widget drew last, in the coordinates input uses.
@@ -1236,6 +1268,7 @@ impl EditorView {
                     }
                     self.state_mut().capsule_press = Some(CapsulePress {
                         object_id: cap.object_id,
+                        kind: cap.kind,
                         on_remove,
                         dragging: false,
                     });
@@ -1296,10 +1329,7 @@ impl EditorView {
             let Some(press) = state.capsule_press.as_mut() else {
                 return false;
             };
-            if !press.dragging && dx.hypot(dy) >= CAPSULE_DRAG_THRESHOLD {
-                press.dragging = true;
-            }
-            press.dragging
+            press.advance_drag(dx, dy)
         };
         if dragging {
             let inside = px >= 0.0
@@ -1320,26 +1350,31 @@ impl EditorView {
             return false;
         };
         self.clear_drop_caret();
-        if press.dragging {
-            let inside = px >= 0.0
-                && py >= 0.0
-                && px <= f64::from(self.width())
-                && py <= f64::from(self.height());
-            if inside {
-                let (cell, _) = self.snapped_cell_at(px, py);
-                self.emit_inline_object(&InlineObjectEvent::Move {
+        match press.release_action() {
+            Some(CapsuleRelease::Move) => {
+                let inside = px >= 0.0
+                    && py >= 0.0
+                    && px <= f64::from(self.width())
+                    && py <= f64::from(self.height());
+                if inside {
+                    let (cell, _) = self.snapped_cell_at(px, py);
+                    self.emit_inline_object(&InlineObjectEvent::Move {
+                        object_id: press.object_id,
+                        cell,
+                    });
+                }
+            }
+            Some(CapsuleRelease::Remove) => {
+                self.emit_inline_object(&InlineObjectEvent::Remove {
                     object_id: press.object_id,
-                    cell,
                 });
             }
-        } else if press.on_remove {
-            self.emit_inline_object(&InlineObjectEvent::Remove {
-                object_id: press.object_id,
-            });
-        } else {
-            self.emit_inline_object(&InlineObjectEvent::Open {
-                object_id: press.object_id,
-            });
+            Some(CapsuleRelease::Open) => {
+                self.emit_inline_object(&InlineObjectEvent::Open {
+                    object_id: press.object_id,
+                });
+            }
+            None => {}
         }
         true
     }
@@ -2674,5 +2709,36 @@ mod tests {
         assert!(selection_covers_capsule(block_sel, 1, 0, 19));
         assert!(!selection_covers_capsule(block_sel, 1, 10, 19));
         assert!(!selection_covers_capsule(None, 1, 0, 19));
+    }
+
+    #[test]
+    fn file_mention_remove_press_never_drags_or_emits_move() {
+        let mut file_press = CapsulePress {
+            object_id: 0x20001,
+            kind: CapsuleKind::File,
+            on_remove: true,
+            dragging: false,
+        };
+        assert!(!file_press.advance_drag(CAPSULE_DRAG_THRESHOLD + 4.0, 0.0));
+        assert!(!file_press.dragging);
+        assert_eq!(file_press.release_action(), Some(CapsuleRelease::Remove));
+
+        let file_body = CapsulePress {
+            object_id: 0x20001,
+            kind: CapsuleKind::File,
+            on_remove: false,
+            dragging: false,
+        };
+        assert_eq!(file_body.release_action(), None);
+
+        let mut image_press = CapsulePress {
+            object_id: 1,
+            kind: CapsuleKind::Image,
+            on_remove: true,
+            dragging: false,
+        };
+        assert!(image_press.advance_drag(CAPSULE_DRAG_THRESHOLD + 4.0, 0.0));
+        assert!(image_press.dragging);
+        assert_eq!(image_press.release_action(), Some(CapsuleRelease::Move));
     }
 }
