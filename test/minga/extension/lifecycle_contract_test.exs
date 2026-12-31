@@ -599,9 +599,22 @@ defmodule Minga.Extension.LifecycleContractTest do
   end
 
   test "a path extension can edit and undo Unicode ranges and batches", ctx do
-    name = :sdk_bulk_edit
-    fixture_path = Path.expand("../../../sdk/fixtures/sdk_bulk_edit", __DIR__)
-    assert :ok = ExtRegistry.register(ctx.registry, name, fixture_path, [])
+    name = unique_name(:sdk_bulk_edit)
+    module = Module.concat(Minga.TestExtensions, Macro.camelize(Atom.to_string(name)))
+    fixture_dir = Minga.Test.TempDir.create!()
+
+    source =
+      "../../../sdk/fixtures/sdk_bulk_edit/extension.ex"
+      |> Path.expand(__DIR__)
+      |> File.read!()
+      |> String.replace(
+        "defmodule Minga.TestExtensions.SdkBulkEdit do",
+        "defmodule #{inspect(module)} do"
+      )
+      |> String.replace("def name, do: :sdk_bulk_edit", "def name, do: #{inspect(name)}")
+
+    File.write!(Path.join(fixture_dir, "extension.ex"), source)
+    assert :ok = ExtRegistry.register(ctx.registry, name, fixture_dir, [])
     assert {:ok, entry} = ExtRegistry.get(ctx.registry, name)
     assert {:ok, _pid} = start_extension(ctx, name, entry)
 
