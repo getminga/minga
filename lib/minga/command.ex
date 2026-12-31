@@ -53,9 +53,15 @@ defmodule Minga.Command do
     :execute,
     :option_toggle,
     :scope,
+    :input_schema,
     requires_buffer: false,
     agent_help: false
   ]
+
+  @typedoc """
+  Optional JSON-Schema-compatible input object schema for operations that accept typed arguments.
+  """
+  @type input_schema :: map() | nil
 
   @typedoc """
   Descriptor for commands that toggle buffer-local options.
@@ -81,6 +87,7 @@ defmodule Minga.Command do
           requires_buffer: boolean(),
           option_toggle: option_toggle() | nil,
           scope: atom() | nil,
+          input_schema: input_schema(),
           agent_help: boolean()
         }
 

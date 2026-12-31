@@ -139,19 +139,34 @@ defmodule MingaEditor.Extension.AsyncJob do
 
   @doc "Schedules an admitted async job, or displays a notice describing why it could not run."
   @spec submit(EditorState.t(), CallbackInvoker.source(), t()) :: EditorState.t()
-  def submit(%EditorState{} = state, source, %__MODULE__{source: source} = job) do
-    with {:ok, job} <- bind_panel(job),
-         :ok <- admission_status(state, job),
-         {:ok, _id, _phase} <- EffectScheduler.schedule(state.effect_scheduler, request(job)) do
-      state
-    else
-      {:error, :queue_full} -> EditorAPI.notice(state, job.busy_message)
-      {:error, _reason} -> EditorAPI.notice(state, "Async job was not scheduled")
+  def submit(%EditorState{} = state, source, %__MODULE__{} = job) do
+    case submit_result(state, source, job) do
+      {:ok, next} -> next
+      {:error, _reason, next} -> next
     end
   end
 
-  def submit(%EditorState{} = state, _source, %__MODULE__{}),
-    do: EditorAPI.notice(state, "Async job does not belong to this extension")
+  @doc "Schedules an admitted async job and reports whether scheduling succeeded alongside the updated state."
+  @spec submit_result(EditorState.t(), CallbackInvoker.source(), t()) ::
+          {:ok, EditorState.t()} | {:error, term(), EditorState.t()}
+  def submit_result(%EditorState{} = state, source, %__MODULE__{source: source} = job) do
+    with {:ok, job} <- bind_panel(job),
+         :ok <- admission_status(state, job),
+         {:ok, _id, _phase} <- EffectScheduler.schedule(state.effect_scheduler, request(job)) do
+      {:ok, state}
+    else
+      {:error, :queue_full} ->
+        {:error, :queue_full, EditorAPI.notice(state, job.busy_message)}
+
+      {:error, reason} ->
+        {:error, reason, EditorAPI.notice(state, "Async job was not scheduled")}
+    end
+  end
+
+  def submit_result(%EditorState{} = state, _source, %__MODULE__{}) do
+    {:error, :source_mismatch,
+     EditorAPI.notice(state, "Async job does not belong to this extension")}
+  end
 
   @spec bind_panel(t()) :: {:ok, t()} | {:error, :stale_activation}
   defp bind_panel(%__MODULE__{source: source, activation: activation, admission: admission} = job) do

@@ -56,8 +56,6 @@ defmodule MingaEditor do
   alias MingaEditor.PresentationTarget
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol, as: FrontendProtocol
-  alias MingaEditor.Control
-  alias MingaEditor.Control.Command, as: ControlCommand
   alias MingaEditor.Control.Navigate, as: ControlNavigate
   alias MingaEditor.Control.Sessions, as: ControlSessions
   alias MingaEditor.MCP.Tools, as: MCPTools
@@ -128,7 +126,6 @@ defmodule MingaEditor do
 
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Mouse, as: MouseState
-  alias MingaEditor.State.Windows
 
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
@@ -787,6 +784,47 @@ defmodule MingaEditor do
     {:reply, MCPTools.build_context(state, scope_id, continuation, choice_limit), state}
   end
 
+  def handle_call({:mcp_discover_operations, scope_id, args, deps}, _from, state) do
+    {:reply, MingaEditor.MCP.Operations.discover(state, scope_id, args, deps), state}
+  end
+
+  def handle_call({:mcp_invoke_operation, scope_id, args, deps}, {caller, _}, state)
+      when node(caller) == node() do
+    deps = Map.put(deps, :observe_focus, &observe_input_focus/1)
+    {reply, next} = MingaEditor.MCP.Operations.invoke(state, caller, scope_id, args, deps)
+    {:reply, reply, next}
+  end
+
+  def handle_call({:mcp_invoke_operation, _scope_id, _args, _deps}, _from, state),
+    do: {:reply, {:error, :not_available}, state}
+
+  def handle_call({:mcp_authorize_operation, operation_id}, {caller, _}, state)
+      when node(caller) == node() do
+    case MingaEditor.MCP.Control.authorize_operation(state, operation_id) do
+      {:ok, grant, next} -> {:reply, {:ok, grant}, next}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:mcp_authorize_operation, _operation_id}, _from, state),
+    do: {:reply, {:error, :not_available}, state}
+
+  def handle_call({:mcp_revoke_operation, operation_id}, {caller, _}, state)
+      when node(caller) == node() do
+    {:reply, :ok, MingaEditor.MCP.Control.revoke_operation(state, operation_id)}
+  end
+
+  def handle_call({:mcp_revoke_operation, _operation_id}, _from, state),
+    do: {:reply, {:error, :not_available}, state}
+
+  def handle_call(:mcp_revoke_all_operations, {caller, _}, state)
+      when node(caller) == node() do
+    {:reply, :ok, MingaEditor.MCP.Control.revoke_all_operations(state)}
+  end
+
+  def handle_call(:mcp_revoke_all_operations, _from, state),
+    do: {:reply, {:error, :not_available}, state}
+
   def handle_call({:mcp_start_session, args}, {caller, _}, state) when node(caller) == node() do
     {reply, next} = ControlSessions.start_session(state, caller, args)
     {:reply, reply, next |> schedule_render(16)}
@@ -1224,7 +1262,7 @@ defmodule MingaEditor do
     with {:ok, opened_state, buffer_pid, _status} <-
            BufferRegistry.open_or_activate_path(state, canonical_path, existing_target: :tab),
          {:ok, command} <-
-           build_mcp_goto_command(opened_state, scope_id, buffer_pid, line, column),
+           ControlNavigate.build_goto_command(opened_state, scope_id, buffer_pid, line, column),
          {:ok, navigated_state, _apply_result} <-
            ControlNavigate.apply(opened_state, scope_id, command) do
       finish_mcp_open_location(
@@ -1237,55 +1275,6 @@ defmodule MingaEditor do
       )
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
-    end
-  end
-
-  @spec build_mcp_goto_command(state(), String.t(), pid(), pos_integer(), non_neg_integer()) ::
-          {:ok, ControlCommand.t()} | {:error, atom()}
-  defp build_mcp_goto_command(state, scope_id, buffer_pid, line, column) do
-    tab_bar = Control.tab_bar(state)
-    tab_id = Control.active_tab_id(tab_bar)
-
-    if is_integer(tab_id) do
-      case fetch_pane_for_buffer(state, buffer_pid) do
-        {:ok, pane_id, window} ->
-          {buffer_revision, buffer_sequence} = Buffer.sync_revision(buffer_pid)
-
-          {:ok,
-           %ControlCommand{
-             kind: :goto_location,
-             target_token: Control.pane_token(scope_id, tab_id, window),
-             tab_id: tab_id,
-             pane_id: pane_id,
-             buffer_id: Control.buffer_id(scope_id, buffer_pid),
-             buffer_revision: buffer_revision,
-             buffer_sequence: buffer_sequence,
-             line: line,
-             column: column
-           }}
-
-        {:error, _reason} = error ->
-          error
-      end
-    else
-      {:error, :tab_not_found}
-    end
-  catch
-    :exit, _reason -> {:error, :buffer_unavailable}
-  end
-
-  @spec fetch_pane_for_buffer(state(), pid()) ::
-          {:ok, pos_integer(), Window.t()} | {:error, atom()}
-  defp fetch_pane_for_buffer(state, buffer_pid) do
-    case Windows.find_by_buffer(state.workspace.windows, buffer_pid) do
-      {pane_id, %Window{} = window} ->
-        {:ok, pane_id, window}
-
-      nil ->
-        case Windows.fetch(state.workspace.windows, state.workspace.windows.active) do
-          {:ok, %Window{} = window} -> {:ok, window.id, window}
-          :error -> {:error, :pane_not_found}
-        end
     end
   end
 
@@ -1462,6 +1451,10 @@ defmodule MingaEditor do
 
   def handle_cast({:mcp_cancel_presentation_wait, ref}, state) when is_reference(ref) do
     {:noreply, EditorState.cancel_presentation_waiter(state, ref)}
+  end
+
+  def handle_cast({:mcp_cancel_operation_wait, ref}, state) when is_reference(ref) do
+    {:noreply, CommandFindingsWorkflow.cancel_waiter(state, ref)}
   end
 
   def handle_cast({:mcp_cancel_turn_waiter, ref}, state) when is_reference(ref) do
@@ -2957,6 +2950,26 @@ defmodule MingaEditor do
        do: new_state == state
 
   defp unchanged_geometry_report?(_tag, _state, _new_state), do: false
+
+  @doc "Authorizes one exact MCP operation registration on this local editor."
+  @spec authorize_mcp_operation(GenServer.server(), String.t()) ::
+          {:ok, MingaEditor.State.Session.mcp_operation_grant()}
+          | {:error, MingaEditor.MCP.Control.grant_error()}
+  def authorize_mcp_operation(server, operation_id) when is_binary(operation_id) do
+    GenServer.call(server, {:mcp_authorize_operation, operation_id})
+  end
+
+  @doc "Revokes one explicit MCP operation grant on this local editor."
+  @spec revoke_mcp_operation(GenServer.server(), String.t()) :: :ok
+  def revoke_mcp_operation(server, operation_id) when is_binary(operation_id) do
+    GenServer.call(server, {:mcp_revoke_operation, operation_id})
+  end
+
+  @doc "Revokes all explicit MCP operation grants on this local editor."
+  @spec revoke_all_mcp_operations(GenServer.server()) :: :ok
+  def revoke_all_mcp_operations(server) do
+    GenServer.call(server, :mcp_revoke_all_operations)
+  end
 
   @doc "Reports whether the published sidebar owns keyboard focus in the Editor."
   @spec sidebar_focused?(GenServer.server(), Minga.Extension.Publication.key()) :: boolean()

@@ -23,6 +23,7 @@ defmodule MingaEditor.MCP.Tools do
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.MCP.Commands
   alias MingaEditor.MCP.Identity
+  alias MingaEditor.MCP.Operations
   alias MingaEditor.State, as: EditorState
 
   @max_read_lines 200
@@ -88,6 +89,7 @@ defmodule MingaEditor.MCP.Tools do
     choice_not_found: "no such choice in the open list",
     choice_not_allowed:
       "that choice acts on an account, a key or a list rather than selecting; it is not on the MCP command list",
+    stale_cursor: "discovery cursor is stale; repeat discover_operations without a cursor",
     internal_error: "internal error"
   }
 
@@ -95,6 +97,8 @@ defmodule MingaEditor.MCP.Tools do
   @read_only_tool_names [
     @help_tool_name,
     "get_context",
+    "discover_operations",
+    "invoke_operation",
     "read_buffer",
     "list_diagnostics",
     "get_messages",
@@ -148,6 +152,7 @@ defmodule MingaEditor.MCP.Tools do
           | :unknown_or_expired
           | :waiter_capacity
           | :commands_disabled
+          | :stale_cursor
           | Commands.refusal()
           | :internal_error
 
@@ -232,6 +237,46 @@ defmodule MingaEditor.MCP.Tools do
           "properties" => %{
             "continuation" => %{"type" => "string"},
             "choice_limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 25}
+          }
+        }
+      },
+      %{
+        "name" => "discover_operations",
+        "description" =>
+          "Discover the chosen Minga instance, workspace, visible surfaces, focused pane, document, relevant targets, and live per-target operation availability with bounded pagination. Returns signed offers for invoke_operation without exposing private content or internal session tools.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "query" => %{"type" => "string", "minLength" => 1, "maxLength" => 256},
+            "purpose" => %{"type" => "string", "enum" => Operations.purposes()},
+            "target" => %{"type" => "string", "minLength" => 1, "maxLength" => 256},
+            "availability" => %{"type" => "string", "enum" => Operations.availabilities()},
+            "require_presented" => %{"type" => "boolean"},
+            "limit" => %{
+              "type" => "integer",
+              "minimum" => 1,
+              "maximum" => elem(Operations.page_limits(), 1)
+            },
+            "cursor" => %{"type" => "string", "minLength" => 1, "maxLength" => 512}
+          }
+        }
+      },
+      %{
+        "name" => "invoke_operation",
+        "description" =>
+          "Invoke one discovered operation using its exact operation ID and signed offer from discover_operations. Revalidates instance, target, operation registration, eligibility, and authorization at execution time, and returns a structured verification receipt (applied, presented, timeout, refused, stale, or failed).",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["operation", "offer"],
+          "properties" => %{
+            "operation" => %{"type" => "string", "minLength" => 1, "maxLength" => 256},
+            "offer" => %{"type" => "string", "minLength" => 1, "maxLength" => 4_096},
+            "arguments" => %{"type" => "object"},
+            "wait_for" => %{"type" => "string", "enum" => ["applied", "presented"]},
+            "require_presented" => %{"type" => "boolean"},
+            "timeout_ms" => %{"type" => "integer", "minimum" => 50, "maximum" => 10_000}
           }
         }
       },
@@ -476,6 +521,82 @@ defmodule MingaEditor.MCP.Tools do
     end
   end
 
+  defp do_validate_arguments("discover_operations", args) do
+    {default_limit, max_limit} = Operations.page_limits()
+
+    purpose_map = Map.new(Operations.purposes(), &{&1, &1})
+
+    availability_map = %{
+      "all" => :all,
+      "available" => :available,
+      "unavailable" => :unavailable
+    }
+
+    with :ok <-
+           allow_only_keys(args, [
+             "query",
+             "purpose",
+             "target",
+             "availability",
+             "require_presented",
+             "limit",
+             "cursor"
+           ]),
+         {:ok, query} <- optional_bounded_string(args, "query", 1, 256),
+         {:ok, purpose} <- optional_enum(args, "purpose", purpose_map),
+         {:ok, target} <- optional_bounded_string(args, "target", 1, 256),
+         {:ok, availability} <- optional_enum(args, "availability", availability_map, :all),
+         {:ok, require_presented} <- optional_boolean(args, "require_presented", false),
+         {:ok, limit} <- optional_int_range(args, "limit", 1, max_limit, default_limit),
+         {:ok, cursor} <- optional_bounded_string(args, "cursor", 1, 512) do
+      {:ok,
+       %{
+         query: query,
+         purpose: purpose,
+         target: target,
+         availability: availability,
+         require_presented: require_presented,
+         limit: limit,
+         cursor: cursor
+       }}
+    end
+  end
+
+  defp do_validate_arguments("invoke_operation", args) do
+    with :ok <-
+           allow_only_keys(args, [
+             "operation",
+             "offer",
+             "arguments",
+             "wait_for",
+             "require_presented",
+             "timeout_ms"
+           ]),
+         {:ok, operation} <- required_bounded_string(args, "operation", 1, 256),
+         {:ok, offer} <- required_bounded_string(args, "offer", 1, 4_096),
+         {:ok, op_args} <- optional_map(args, "arguments", %{}),
+         {:ok, wait_for} <-
+           optional_enum(
+             args,
+             "wait_for",
+             %{"applied" => :applied, "presented" => :presented},
+             :applied
+           ),
+         {:ok, require_presented} <- optional_boolean(args, "require_presented", false),
+         {:ok, timeout_ms} <-
+           optional_int_range(args, "timeout_ms", 50, 10_000, @default_open_timeout_ms) do
+      {:ok,
+       %{
+         operation: operation,
+         offer: offer,
+         arguments: op_args,
+         wait_for: wait_for,
+         require_presented: require_presented,
+         timeout_ms: timeout_ms
+       }}
+    end
+  end
+
   defp do_validate_arguments("read_buffer", args) do
     with :ok <- allow_only_keys(args, ["path", "start_line", "line_count"]),
          {:ok, path} <- required_non_empty_string(args, "path"),
@@ -644,6 +765,23 @@ defmodule MingaEditor.MCP.Tools do
     |> normalize_inspect_error()
   catch
     :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  defp dispatch_tool("discover_operations", args, ctx) do
+    messages_pid = Map.get(ctx, :messages_buffer) || MessagesBuffer.pid()
+    deps = %{messages_available?: is_pid(messages_pid)}
+
+    GenServer.call(
+      ctx.editor,
+      {:mcp_discover_operations, ctx.identity.core_instance_id, args, deps},
+      @editor_call_timeout
+    )
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  defp dispatch_tool("invoke_operation", args, ctx) do
+    invoke_operation_on_editor(args, ctx)
   end
 
   defp dispatch_tool("read_buffer", args, ctx) do
@@ -817,8 +955,9 @@ defmodule MingaEditor.MCP.Tools do
 
   defp active_buffer_context(%EditorState{}), do: {nil, nil, nil}
 
+  @doc "Converts a buffer line and byte column to a 0-based UTF-16 column."
   @spec utf16_column_for_line(pid(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
-  defp utf16_column_for_line(buf, line, byte_col) do
+  def utf16_column_for_line(buf, line, byte_col) do
     case Buffer.lines(buf, line, 1) do
       [line_text] ->
         case PositionEncoding.to_lsp({line, byte_col}, line_text, :utf16) do
@@ -936,13 +1075,14 @@ defmodule MingaEditor.MCP.Tools do
     :exit, _reason -> {:error, :buffer_unavailable}
   end
 
+  @doc "Returns true when `name` is a denied non-file special buffer name."
   @spec denied_buffer_name?(String.t() | nil) :: boolean()
-  defp denied_buffer_name?(name) when is_binary(name) do
+  def denied_buffer_name?(name) when is_binary(name) do
     String.starts_with?(name, "*Agent") or String.starts_with?(name, "*Messages") or
       String.starts_with?(name, "terminal://")
   end
 
-  defp denied_buffer_name?(_name), do: false
+  def denied_buffer_name?(_name), do: false
 
   @spec read_open_buffer_or_disk(String.t(), String.t(), pos_integer(), pos_integer()) ::
           {:ok, map()} | {:error, error_code()}
@@ -1337,6 +1477,101 @@ defmodule MingaEditor.MCP.Tools do
     Enum.filter(lines, fn %{"text" => text} -> String.contains?(String.downcase(text), needle) end)
   end
 
+  # ── Operations: discover_operations & invoke_operation ───────────────────────
+
+  @spec invoke_operation_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp invoke_operation_on_editor(args, ctx) do
+    messages_pid = Map.get(ctx, :messages_buffer) || MessagesBuffer.pid()
+    deps = %{messages_available?: is_pid(messages_pid)}
+
+    case GenServer.call(
+           ctx.editor,
+           {:mcp_invoke_operation, ctx.identity.core_instance_id, args, deps},
+           @editor_call_timeout
+         ) do
+      {:ok, receipt} ->
+        {:ok, receipt}
+
+      {:wait_presented, ref, base_receipt} ->
+        await_operation_presentation(ctx.editor, ref, base_receipt, args.timeout_ms)
+
+      {:wait_operation, ref, meta} ->
+        await_async_operation(ctx.editor, ref, meta, args.timeout_ms)
+
+      {:dispatch_off_mailbox, tool_name, op_args, meta} ->
+        outcome =
+          case validate_arguments(tool_name, op_args) do
+            {:ok, normalized} -> dispatch_tool(tool_name, normalized, ctx)
+            {:error, code} -> {:error, code}
+          end
+
+        Operations.finish_off_mailbox(meta, outcome)
+
+      {:dispatch_session_tool, tool_name, op_args, meta} ->
+        outcome =
+          case validate_arguments(tool_name, op_args) do
+            {:ok, normalized} -> dispatch_tool(tool_name, normalized, ctx)
+            {:error, code} -> {:error, code}
+          end
+
+        Operations.finish_session_tool(meta, outcome)
+
+      {:error, code} ->
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec await_operation_presentation(pid(), reference(), map(), non_neg_integer()) :: {:ok, map()}
+  defp await_operation_presentation(editor, ref, base_receipt, timeout_ms) do
+    receive do
+      {:mcp_presented, ^ref, observation} ->
+        Operations.finish_presented(base_receipt, observation)
+    after
+      timeout_ms ->
+        GenServer.cast(editor, {:mcp_cancel_presentation_wait, ref})
+
+        receive do
+          {:mcp_presented, ^ref, observation} ->
+            Operations.finish_presented(base_receipt, observation)
+        after
+          0 ->
+            Operations.finish_presentation_timeout(base_receipt)
+        end
+    end
+  end
+
+  @spec await_async_operation(pid(), reference(), map(), pos_integer()) :: {:ok, map()}
+  defp await_async_operation(editor, ref, meta, timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+
+    receive do
+      {:mcp_operation_settled, ^ref, {:await_presented, pres_ref, summary}} ->
+        remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+        base_receipt = Operations.build_async_pending_presentation_receipt(meta, summary)
+        await_operation_presentation(editor, pres_ref, base_receipt, remaining)
+
+      {:mcp_operation_settled, ^ref, outcome} ->
+        Operations.finish_async_operation(meta, outcome)
+    after
+      timeout_ms ->
+        GenServer.cast(editor, {:mcp_cancel_operation_wait, ref})
+
+        receive do
+          {:mcp_operation_settled, ^ref, {:await_presented, pres_ref, summary}} ->
+            base_receipt = Operations.build_async_pending_presentation_receipt(meta, summary)
+            await_operation_presentation(editor, pres_ref, base_receipt, 0)
+
+          {:mcp_operation_settled, ^ref, outcome} ->
+            Operations.finish_async_operation(meta, outcome)
+        after
+          0 ->
+            Operations.finish_async_timeout(meta)
+        end
+    end
+  end
+
   # ── Tool 5: open_location (serialized via MingaEditor + Control.Navigate) ───
 
   @spec open_location_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
@@ -1365,8 +1600,9 @@ defmodule MingaEditor.MCP.Tools do
     :exit, _reason -> {:error, :editor_unavailable}
   end
 
+  @doc "Returns `:ok` when `canonical_path` is a regular file on disk or already open in a buffer."
   @spec ensure_openable_target(String.t()) :: :ok | {:error, :not_found}
-  defp ensure_openable_target(canonical_path) do
+  def ensure_openable_target(canonical_path) do
     if File.regular?(canonical_path) or match?({:ok, _}, Buffer.pid_for_file(canonical_path)) do
       :ok
     else
@@ -1607,11 +1843,12 @@ defmodule MingaEditor.MCP.Tools do
 
   # ── Path Pinning & Sensitive File Guardrails ─────────────────────────────────
 
+  @doc "Resolves `path` canonically and pins it inside `workspace_root`."
   @spec resolve_pinned_path(String.t(), String.t() | nil) ::
           {:ok, String.t(), String.t()} | {:error, error_code()}
-  defp resolve_pinned_path(_path, nil), do: {:error, :workspace_required}
+  def resolve_pinned_path(_path, nil), do: {:error, :workspace_required}
 
-  defp resolve_pinned_path(path, workspace_root) when is_binary(workspace_root) do
+  def resolve_pinned_path(path, workspace_root) when is_binary(workspace_root) do
     with {:ok, canonical_root} <- Root.canonical_path(workspace_root, allow_missing: false),
          expanded = expand_within_root(path, canonical_root),
          {:ok, canonical_path} <- Root.canonical_path(expanded, allow_missing: true) do
@@ -1640,9 +1877,10 @@ defmodule MingaEditor.MCP.Tools do
       String.starts_with?(canonical_path, String.trim_trailing(canonical_root, "/") <> "/")
   end
 
+  @doc "Rejects sensitive filenames (`.env*`, SSH keys, `authorized_keys`, `known_hosts`, `.pem`, `.key`, `.ppk`)."
   @spec reject_sensitive_filename(String.t(), String.t()) ::
           :ok | {:error, :sensitive_path_denied}
-  defp reject_sensitive_filename(raw_path, canonical_path) do
+  def reject_sensitive_filename(raw_path, canonical_path) do
     if sensitive_basename?(Path.basename(raw_path)) or
          sensitive_basename?(Path.basename(canonical_path)) do
       {:error, :sensitive_path_denied}
@@ -1786,6 +2024,48 @@ defmodule MingaEditor.MCP.Tools do
     case Map.fetch(args, key) do
       :error -> {:ok, default}
       {:ok, value} when is_boolean(value) -> {:ok, value}
+      _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec required_bounded_string(map(), String.t(), pos_integer(), pos_integer()) ::
+          {:ok, String.t()} | {:error, :invalid_arguments}
+  defp required_bounded_string(args, key, min_len, max_bytes) do
+    case Map.fetch(args, key) do
+      {:ok, value}
+      when is_binary(value) and byte_size(value) <= max_bytes ->
+        if String.valid?(value) and String.length(value) >= min_len,
+          do: {:ok, value},
+          else: {:error, :invalid_arguments}
+
+      _other ->
+        {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_bounded_string(map(), String.t(), pos_integer(), pos_integer()) ::
+          {:ok, String.t() | nil} | {:error, :invalid_arguments}
+  defp optional_bounded_string(args, key, min_len, max_bytes) do
+    case Map.fetch(args, key) do
+      :error ->
+        {:ok, nil}
+
+      {:ok, value}
+      when is_binary(value) and byte_size(value) <= max_bytes ->
+        if String.valid?(value) and String.length(value) >= min_len,
+          do: {:ok, value},
+          else: {:error, :invalid_arguments}
+
+      _other ->
+        {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_map(map(), String.t(), map()) :: {:ok, map()} | {:error, :invalid_arguments}
+  defp optional_map(args, key, default) do
+    case Map.fetch(args, key) do
+      :error -> {:ok, default}
+      {:ok, value} when is_map(value) -> {:ok, value}
       _other -> {:error, :invalid_arguments}
     end
   end

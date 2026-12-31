@@ -35,6 +35,14 @@ defmodule MingaEditor.State.Session do
           clients: non_neg_integer()
         }
 
+  @type mcp_operation_grant :: %{
+          operation_id: String.t(),
+          source: Minga.Command.Registry.contribution_source() | :mcp_command,
+          command_name: atom() | String.t(),
+          registration_id: reference() | nil,
+          granted_at: integer()
+        }
+
   @type t :: %__MODULE__{
           timer: reference() | nil,
           swap_dir: String.t() | nil,
@@ -48,7 +56,8 @@ defmodule MingaEditor.State.Session do
           application_quit_format: application_quit_format(),
           pending_extension_updates: [Minga.Mode.ExtensionConfirmState.update_entry()],
           last_test_command: last_test_command(),
-          mcp_server: mcp_server() | nil
+          mcp_server: mcp_server() | nil,
+          mcp_grants: %{optional(String.t()) => mcp_operation_grant()}
         }
 
   defstruct timer: nil,
@@ -63,7 +72,8 @@ defmodule MingaEditor.State.Session do
             application_quit_format: nil,
             pending_extension_updates: [],
             last_test_command: nil,
-            mcp_server: nil
+            mcp_server: nil,
+            mcp_grants: %{}
 
   @doc "Creates a new session state from startup options."
   @spec new(keyword()) :: t()
@@ -96,7 +106,8 @@ defmodule MingaEditor.State.Session do
         application_quit_format: current.application_quit_format,
         pending_extension_updates: current.pending_extension_updates,
         last_test_command: current.last_test_command,
-        mcp_server: current.mcp_server
+        mcp_server: current.mcp_server,
+        mcp_grants: current.mcp_grants
     }
   end
 
@@ -484,7 +495,11 @@ defmodule MingaEditor.State.Session do
   @spec accept_mcp_server(t(), pid(), reference(), mcp_mode()) :: t()
   def accept_mcp_server(%__MODULE__{} = session, pid, monitor, mode)
       when is_pid(pid) and is_reference(monitor) and mode in [:read_only, :sessions] do
-    %{session | mcp_server: %{pid: pid, monitor: monitor, mode: mode, clients: 0}}
+    %{
+      session
+      | mcp_server: %{pid: pid, monitor: monitor, mode: mode, clients: 0},
+        mcp_grants: %{}
+    }
   end
 
   @doc "Records how many authenticated clients the active MCP server `pid` reports; a report from another server is ignored."
@@ -501,9 +516,37 @@ defmodule MingaEditor.State.Session do
   def mcp_client_count(%__MODULE__{mcp_server: %{clients: count}}), do: count
   def mcp_client_count(%__MODULE__{}), do: 0
 
-  @doc "Clears the active BEAM MCP server handle when stopped or exited."
+  @doc "Clears the active BEAM MCP server handle when stopped or exited, revoking ephemeral operation grants."
   @spec clear_mcp_server(t()) :: t()
-  def clear_mcp_server(%__MODULE__{} = session), do: %{session | mcp_server: nil}
+  def clear_mcp_server(%__MODULE__{} = session),
+    do: %{session | mcp_server: nil, mcp_grants: %{}}
+
+  @doc "Records an exact-registration MCP operation grant for this server generation."
+  @spec grant_mcp_operation(t(), mcp_operation_grant()) :: t()
+  def grant_mcp_operation(%__MODULE__{mcp_grants: grants} = session, %{operation_id: id} = grant)
+      when is_binary(id) do
+    %{session | mcp_grants: Map.put(grants, id, grant)}
+  end
+
+  @doc "Revokes one MCP operation grant by operation ID."
+  @spec revoke_mcp_operation(t(), String.t()) :: t()
+  def revoke_mcp_operation(%__MODULE__{mcp_grants: grants} = session, operation_id)
+      when is_binary(operation_id) do
+    %{session | mcp_grants: Map.delete(grants, operation_id)}
+  end
+
+  @doc "Revokes all MCP operation grants for this editor session."
+  @spec revoke_all_mcp_operations(t()) :: t()
+  def revoke_all_mcp_operations(%__MODULE__{} = session), do: %{session | mcp_grants: %{}}
+
+  @doc "Looks up an explicit MCP operation grant by operation ID."
+  @spec mcp_grant(t(), String.t()) :: {:ok, mcp_operation_grant()} | :error
+  def mcp_grant(%__MODULE__{mcp_grants: grants}, operation_id) when is_binary(operation_id),
+    do: Map.fetch(grants, operation_id)
+
+  @doc "Returns all active explicit MCP operation grants."
+  @spec mcp_grants(t()) :: %{optional(String.t()) => mcp_operation_grant()}
+  def mcp_grants(%__MODULE__{mcp_grants: grants}), do: grants
 
   @doc "Returns the active MCP server handle, or nil."
   @spec mcp_server(t()) :: mcp_server() | nil

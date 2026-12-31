@@ -251,26 +251,40 @@ defmodule Minga.Extension.Instance.Contributions do
   defp command_from_spec({name, description, command_opts}, extension, opts) do
     {module, function} = Keyword.fetch!(command_opts, :execute)
     admission = code_lease(opts)
+    input_schema = Keyword.get(command_opts, :input_schema)
+
+    execute =
+      if is_map(input_schema) do
+        fn state, args ->
+          source = {:extension, extension}
+          result = invoke_command(source, module, function, [state, args], admission)
+          {:extension_callback, source, module, function, result}
+        end
+      else
+        fn state ->
+          source = {:extension, extension}
+          result = invoke_command(source, module, function, [state], admission)
+          {:extension_callback, source, module, function, result}
+        end
+      end
 
     %Command{
       name: name,
       description: description,
+      scope: Keyword.get(command_opts, :scope),
+      input_schema: input_schema,
       requires_buffer: Keyword.get(command_opts, :requires_buffer, false),
       agent_help: Keyword.get(command_opts, :agent_help, false),
-      execute: fn state ->
-        source = {:extension, extension}
-        result = invoke_command(source, module, function, state, admission)
-        {:extension_callback, source, module, function, result}
-      end
+      execute: execute
     }
   end
 
-  @spec invoke_command(CallbackInvoker.source(), module(), atom(), term(), GenServer.server()) ::
+  @spec invoke_command(CallbackInvoker.source(), module(), atom(), [term()], GenServer.server()) ::
           CallbackInvoker.result(term())
-  defp invoke_command(source, module, function, state, admission) do
+  defp invoke_command(source, module, function, args, admission) do
     case InvocationContext.current_panel() do
       nil ->
-        CallbackInvoker.invoke(source, module, function, [state], :command, admission)
+        CallbackInvoker.invoke(source, module, function, args, :command, admission)
 
       {_, {%{source: ^source, host: host, activation: activation} = origin, _binding}} ->
         case CodeLease.publication_origin(source, host, server: admission) do
@@ -280,7 +294,7 @@ defmodule Minga.Extension.Instance.Contributions do
               activation,
               module,
               function,
-              [state],
+              args,
               :command,
               origin.admission
             )
@@ -366,18 +380,18 @@ defmodule Minga.Extension.Instance.Contributions do
     Enum.reduce_while(schema(artifact.module, :__command_schema__), :ok, fn
       {name, description, command_opts}, :ok ->
         requires_buffer = Keyword.get(command_opts, :requires_buffer, false)
+        input_schema = Keyword.get(command_opts, :input_schema)
+        stub_ctx = {instance, extension, declaration, artifact, registry, name}
+        execute = stub_execute_fun(input_schema, stub_ctx)
 
         command = %Command{
           name: name,
           description: description,
+          scope: Keyword.get(command_opts, :scope),
+          input_schema: input_schema,
           requires_buffer: requires_buffer,
           agent_help: Keyword.get(command_opts, :agent_help, false),
-          execute: fn state ->
-            case safe_lazy_start(instance, declaration, extension) do
-              {:ok, _pid} -> execute_autoloaded(registry, extension, name, state)
-              {:error, _reason} -> state
-            end
-          end
+          execute: execute
         }
 
         case Command.Registry.register_command(
@@ -390,6 +404,36 @@ defmodule Minga.Extension.Instance.Contributions do
           {:error, reason} -> {:halt, {:error, {:stub_command_rejected, name, reason}}}
         end
     end)
+  end
+
+  @spec stub_execute_fun(
+          Command.input_schema(),
+          {GenServer.server(), atom(), Minga.Extension.Entry.t(), Artifact.t(),
+           GenServer.server(), atom()}
+        ) :: (term() -> term()) | (term(), map() -> term())
+  defp stub_execute_fun(input_schema, stub_ctx) when is_map(input_schema) do
+    fn state, args -> run_stub_command(stub_ctx, state, args) end
+  end
+
+  defp stub_execute_fun(_input_schema, stub_ctx) do
+    fn state -> run_stub_command(stub_ctx, state, nil) end
+  end
+
+  @spec run_stub_command(
+          {GenServer.server(), atom(), Minga.Extension.Entry.t(), Artifact.t(),
+           GenServer.server(), atom()},
+          term(),
+          map() | nil
+        ) :: term()
+  defp run_stub_command({instance, extension, declaration, artifact, registry, name}, state, args) do
+    case safe_lazy_start(instance, declaration, extension) do
+      {:ok, _pid} ->
+        execute_autoloaded(registry, artifact, extension, name, state, args)
+
+      {:error, reason} ->
+        {:extension_callback, artifact.source, artifact.module, name,
+         {:error, {:lazy_activation_failed, extension, reason}}}
+    end
   end
 
   @spec safe_lazy_start(GenServer.server(), Minga.Extension.Entry.t(), atom()) ::
@@ -410,11 +454,21 @@ defmodule Minga.Extension.Instance.Contributions do
       {:error, failure}
   end
 
-  @spec execute_autoloaded(GenServer.server(), atom(), atom(), term()) :: term()
-  defp execute_autoloaded(registry, extension, name, state) do
+  @spec execute_autoloaded(
+          GenServer.server(),
+          Artifact.t(),
+          atom(),
+          atom(),
+          term(),
+          map() | nil
+        ) :: term()
+  defp execute_autoloaded(registry, artifact, extension, name, state, args) do
     case Command.Registry.lookup(registry, name) do
-      {:ok, command} ->
-        command.execute.(state)
+      {:ok, %Command{execute: fun}} when is_function(fun, 2) ->
+        fun.(state, args || %{})
+
+      {:ok, %Command{execute: fun}} ->
+        fun.(state)
 
       :error ->
         Log.warning(
@@ -422,21 +476,24 @@ defmodule Minga.Extension.Instance.Contributions do
           "Extension #{extension} lazy activation missing command #{name} after start"
         )
 
-        state
+        {:extension_callback, artifact.source, artifact.module, name,
+         {:error, {:missing_autoloaded_command, extension, name}}}
     end
   rescue
     error ->
       reason = {:command_activation_exception, Exception.message(error)}
       log_lazy_command_failure(extension, name, reason)
-      state
+      {:extension_callback, artifact.source, artifact.module, name, {:error, reason}}
   catch
     :exit, reason ->
-      log_lazy_command_failure(extension, name, {:command_activation_exit, reason})
-      state
+      failure = {:command_activation_exit, reason}
+      log_lazy_command_failure(extension, name, failure)
+      {:extension_callback, artifact.source, artifact.module, name, {:error, failure}}
 
     kind, reason ->
-      log_lazy_command_failure(extension, name, {kind, reason})
-      state
+      failure = {kind, reason}
+      log_lazy_command_failure(extension, name, failure)
+      {:extension_callback, artifact.source, artifact.module, name, {:error, failure}}
   end
 
   @spec log_lazy_command_failure(atom(), atom(), term()) :: :ok

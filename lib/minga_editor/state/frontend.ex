@@ -31,7 +31,7 @@ defmodule MingaEditor.State.Frontend do
   @type foreground_status :: :foreground | :background | :unknown
 
   @type presentation_waiter ::
-          {reference(), pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
+          {reference(), pid(), non_neg_integer() | :any, non_neg_integer(), non_neg_integer()}
 
   @type t :: %__MODULE__{
           backend: backend(),
@@ -206,12 +206,12 @@ defmodule MingaEditor.State.Frontend do
       ),
       do: %{frontend | native_presentation: observation}
 
-  @doc "Registers a bounded presentation waiter for an in-flight navigation target."
+  @doc "Registers a bounded presentation waiter for an in-flight navigation target or operation."
   @spec register_presentation_waiter(
           t(),
           reference(),
           pid(),
-          non_neg_integer(),
+          non_neg_integer() | :any,
           non_neg_integer(),
           non_neg_integer()
         ) :: t()
@@ -237,7 +237,7 @@ defmodule MingaEditor.State.Frontend do
       ) do
     {matched, remaining} =
       Enum.split_with(waiters, fn {_ref, _pid, token, window_id, revision} ->
-        obs.target_token == token and obs.window_id == window_id and
+        (token == :any or obs.target_token == token) and obs.window_id == window_id and
           obs.application_revision >= revision
       end)
 

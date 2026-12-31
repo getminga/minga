@@ -283,12 +283,30 @@ defmodule MingaEditor.State do
     %{state | session: EditorSessionState.clear_mcp_server(state.session)}
   end
 
-  @doc "Registers a presentation waiter for a correlated native navigation jump."
+  @doc "Records an exact-registration MCP operation grant."
+  @spec grant_mcp_operation(t(), EditorSessionState.mcp_operation_grant()) :: t()
+  def grant_mcp_operation(%__MODULE__{} = state, grant) do
+    %{state | session: EditorSessionState.grant_mcp_operation(state.session, grant)}
+  end
+
+  @doc "Revokes one MCP operation grant by operation ID."
+  @spec revoke_mcp_operation(t(), String.t()) :: t()
+  def revoke_mcp_operation(%__MODULE__{} = state, operation_id) do
+    %{state | session: EditorSessionState.revoke_mcp_operation(state.session, operation_id)}
+  end
+
+  @doc "Revokes all MCP operation grants for this editor session."
+  @spec revoke_all_mcp_operations(t()) :: t()
+  def revoke_all_mcp_operations(%__MODULE__{} = state) do
+    %{state | session: EditorSessionState.revoke_all_mcp_operations(state.session)}
+  end
+
+  @doc "Registers a presentation waiter for a correlated native navigation jump or operation."
   @spec register_presentation_waiter(
           t(),
           reference(),
           pid(),
-          non_neg_integer(),
+          non_neg_integer() | :any,
           non_neg_integer(),
           non_neg_integer()
         ) :: t()

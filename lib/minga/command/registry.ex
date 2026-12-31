@@ -39,6 +39,19 @@ defmodule Minga.Command.Registry do
           requires_buffer: boolean()
         }
 
+  @type external_detail :: %{
+          id: String.t(),
+          name: atom(),
+          description: String.t(),
+          source: contribution_source(),
+          origin: String.t(),
+          registration: registration_id(),
+          visibility: visibility(),
+          scope: atom() | nil,
+          requires_buffer: boolean(),
+          input_schema: Command.input_schema()
+        }
+
   @typedoc "Identifies one insertion, even when the same command is registered again."
   @type registration_id :: reference()
   @typep registration_row ::
@@ -253,6 +266,54 @@ defmodule Minga.Command.Registry do
     )
   end
 
+  @doc "Reads externally discoverable authored commands (`:config` and `{:extension, _}`) admitted for `project_root`."
+  @spec external_details(server(), String.t() | nil) :: [external_detail()]
+  def external_details(server, project_root) do
+    table = ets_table_name(server)
+    subject = {:agent, project_root}
+
+    :ets.foldl(
+      fn
+        {@ready_key, true}, acc ->
+          acc
+
+        {_name, :builtin, _cmd, _registration, _visibility, _approved}, acc ->
+          acc
+
+        {_name, source, cmd, registration, visibility, approved}, acc ->
+          if visible?(subject, visibility, approved) do
+            [project_external_detail(source, cmd, registration, visibility) | acc]
+          else
+            acc
+          end
+      end,
+      [],
+      table
+    )
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc "Looks up one externally discoverable authored command by exact source and command name."
+  @spec lookup_external(server(), String.t() | nil, contribution_source(), atom()) ::
+          {:ok, external_detail(), Command.t()} | :error
+  def lookup_external(server, project_root, source, name)
+      when source != :builtin and is_atom(name) do
+    case :ets.lookup(ets_table_name(server), name) do
+      [{^name, ^source, cmd, registration, visibility, approved}] ->
+        if visible?({:agent, project_root}, visibility, approved) do
+          {:ok, project_external_detail(source, cmd, registration, visibility), cmd}
+        else
+          :error
+        end
+
+      _other ->
+        :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
   @doc "Reads the insertion identities of only the selected, visible rows."
   @spec visible_registrations(server(), subject(), :all | {:name, String.t()}) ::
           [{String.t(), registration_id()}]
@@ -294,6 +355,34 @@ defmodule Minga.Command.Registry do
       requires_buffer: command.requires_buffer
     }
   end
+
+  @spec project_external_detail(
+          contribution_source(),
+          Command.t(),
+          registration_id(),
+          visibility()
+        ) :: external_detail()
+  defp project_external_detail(source, command, registration, visibility) do
+    %{
+      id: external_operation_id(source, command.name),
+      name: command.name,
+      description: command.description,
+      source: source,
+      origin: origin(source, visibility),
+      registration: registration,
+      visibility: visibility,
+      scope: command.scope,
+      requires_buffer: command.requires_buffer,
+      input_schema: command.input_schema
+    }
+  end
+
+  @spec external_operation_id(contribution_source(), atom()) :: String.t()
+  defp external_operation_id({:extension, ext_name}, command_name),
+    do: "extension:#{ext_name}:#{command_name}"
+
+  defp external_operation_id(:config, command_name),
+    do: "config:#{command_name}"
 
   @spec origin(contribution_source(), visibility()) :: String.t()
   defp origin(:builtin, _visibility), do: "Built-in"

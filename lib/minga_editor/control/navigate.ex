@@ -42,6 +42,61 @@ defmodule MingaEditor.Control.Navigate do
 
   @type apply_result :: :editor_visible_focused | :beam_applied | MatchEffect.t()
 
+  @doc "Builds a validated `:goto_location` command for `buffer_pid` in the active tab."
+  @spec build_goto_command(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          pos_integer(),
+          non_neg_integer()
+        ) :: {:ok, Command.t()} | {:error, atom()}
+  def build_goto_command(%EditorState{} = state, scope_id, buffer_pid, line, column)
+      when is_binary(scope_id) and is_pid(buffer_pid) do
+    tab_id = Control.active_tab_id(Control.tab_bar(state))
+
+    if is_integer(tab_id) do
+      case fetch_pane_for_buffer(state, buffer_pid) do
+        {:ok, pane_id, window} ->
+          {buffer_revision, buffer_sequence} = Buffer.sync_revision(buffer_pid)
+
+          {:ok,
+           %Command{
+             kind: :goto_location,
+             target_token: Control.pane_token(scope_id, tab_id, window),
+             tab_id: tab_id,
+             pane_id: pane_id,
+             buffer_id: Control.buffer_id(scope_id, buffer_pid),
+             buffer_revision: buffer_revision,
+             buffer_sequence: buffer_sequence,
+             line: line,
+             column: column
+           }}
+
+        {:error, _reason} = error ->
+          error
+      end
+    else
+      {:error, :tab_not_found}
+    end
+  catch
+    :exit, _reason -> {:error, :buffer_unavailable}
+  end
+
+  @spec fetch_pane_for_buffer(EditorState.t(), pid()) ::
+          {:ok, pos_integer(), Window.t()} | {:error, atom()}
+  defp fetch_pane_for_buffer(state, buffer_pid) do
+    case Windows.find_by_buffer(state.workspace.windows, buffer_pid) do
+      {pane_id, %Window{} = window} ->
+        {:ok, pane_id, window}
+
+      nil ->
+        case Windows.fetch(state.workspace.windows, state.workspace.windows.active) do
+          {:ok, %Window{} = window} -> {:ok, window.id, window}
+          :error -> {:error, :pane_not_found}
+        end
+    end
+  end
+
   @doc "Validates and applies one frontend-agnostic semantic navigation command inside the serialized Editor owner."
   @spec apply(EditorState.t(), String.t(), Command.t()) ::
           {:ok, EditorState.t(), apply_result()} | {:error, apply_failure()}

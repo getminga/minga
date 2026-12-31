@@ -3,6 +3,8 @@ defmodule MingaEditor.MCP.GoBridgeTest do
 
   import MingaAgent.ArtifactRuntimeCase, only: [start_temporary_artifact_runtime: 0]
 
+  alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Options
   alias Minga.MCP.Protocol
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
@@ -275,6 +277,225 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     end
   end
 
+  test "bridged discover_operations and invoke_operation support paging, two editors, duplicate names, stale offers, and permission changes on one connection",
+       ctx do
+    reg_a = :"bridge_op_reg_a_#{System.unique_integer([:positive])}"
+    reg_b = :"bridge_op_reg_b_#{System.unique_integer([:positive])}"
+    start_supervised!(Supervisor.child_spec({CommandRegistry, name: reg_a}, id: :bridge_op_a))
+    start_supervised!(Supervisor.child_spec({CommandRegistry, name: reg_b}, id: :bridge_op_b))
+
+    test_pid = self()
+
+    notebook_a = %Command{
+      name: :open_notebook,
+      description: "Open Notebook",
+      agent_help: true,
+      input_schema: %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{"heading" => %{"type" => "string", "minLength" => 1}}
+      },
+      execute: fn state, args ->
+        send(test_pid, {:bridge_notebook, :a, args})
+        {:ok, state, %{status_note: Map.get(args, "heading", "root")}}
+      end
+    }
+
+    notebook_b = %Command{
+      name: :open_notebook,
+      description: "Open Notebook",
+      agent_help: true,
+      execute: fn state ->
+        send(test_pid, {:bridge_notebook, :b})
+        state
+      end
+    }
+
+    assert :ok =
+             CommandRegistry.register_command(reg_a, {:extension, :notebook}, notebook_a, :user)
+
+    assert :ok =
+             CommandRegistry.register_command(reg_b, {:extension, :notebook}, notebook_b, :user)
+
+    opts_a = start_options!(ctx, :bridge_op_a)
+    opts_b = start_options!(ctx, :bridge_op_b)
+
+    %{editor: editor_a, info: info_a} =
+      start_generation_mcp!(ctx, :op_a,
+        workspace: ctx.workspace_a,
+        options: opts_a,
+        mode: :read_only,
+        command_registry: reg_a
+      )
+
+    %{info: info_b} =
+      start_generation_mcp!(ctx, :op_b,
+        workspace: ctx.workspace_b,
+        options: opts_b,
+        mode: :read_only,
+        command_registry: reg_b
+      )
+
+    id_a = info_a.identity.core_instance_id
+    id_b = info_b.identity.core_instance_id
+
+    port = open_bridge_port(ctx.mcp_bin, ["--runtime-dir", ctx.runtime_dir])
+
+    try do
+      # MCP 2026-07-28 caching rules: tools/list has ttlMs: 0, cacheScope: "private",
+      # exposes discover_operations & invoke_operation, and NEVER adds a dedicated open_notebook tool.
+      tools1 = rpc_call(port, 1, "tools/list", %{})
+      assert tools1["result"]["ttlMs"] == 0
+      assert tools1["result"]["cacheScope"] == "private"
+      tool_names = Enum.map(tools1["result"]["tools"], & &1["name"])
+      assert "discover_operations" in tool_names
+      assert "invoke_operation" in tool_names
+      refute "open_notebook" in tool_names
+
+      # Bounded pagination over the bridge on Editor A
+      p1 =
+        rpc_call(port, 2, "tools/call", %{
+          "name" => "discover_operations",
+          "arguments" => %{"core_instance_id" => id_a, "limit" => 4}
+        })
+
+      refute p1["result"]["isError"] == true
+      body1 = p1["result"]["structuredContent"]
+      assert body1["instance"]["core_instance_id"] == id_a
+      assert body1["page"]["returned"] == 4
+      assert body1["page"]["truncated"] == true
+      assert is_binary(body1["page"]["next_cursor"])
+
+      p2 =
+        rpc_call(port, 3, "tools/call", %{
+          "name" => "discover_operations",
+          "arguments" => %{
+            "core_instance_id" => id_a,
+            "limit" => 4,
+            "cursor" => body1["page"]["next_cursor"]
+          }
+        })
+
+      refute p2["result"]["isError"] == true
+      body2 = p2["result"]["structuredContent"]
+      assert body2["page"]["offset"] == 4
+
+      # Invoke built-in open_location via bridged discover + invoke
+      nav =
+        rpc_call(port, 4, "tools/call", %{
+          "name" => "discover_operations",
+          "arguments" => %{
+            "core_instance_id" => id_a,
+            "purpose" => "navigation",
+            "query" => "open_location"
+          }
+        })
+
+      [open_op] = nav["result"]["structuredContent"]["operations"]
+      assert open_op["availability"]["status"] == "available"
+
+      opened =
+        rpc_call(port, 5, "tools/call", %{
+          "name" => "invoke_operation",
+          "arguments" => %{
+            "core_instance_id" => id_a,
+            "operation" => "builtin:open_location",
+            "offer" => open_op["offer"],
+            "arguments" => %{"path" => "hello.ex", "line" => 1, "column" => 0}
+          }
+        })
+
+      refute opened["result"]["isError"] == true
+      assert opened["result"]["structuredContent"]["status"] == "applied"
+      assert opened["result"]["structuredContent"]["affected"]["relative_path"] == "hello.ex"
+
+      # Discover Open Notebook on Editor A (permission_required before grant)
+      nb1 =
+        rpc_call(port, 6, "tools/call", %{
+          "name" => "discover_operations",
+          "arguments" => %{"core_instance_id" => id_a, "query" => "notebook"}
+        })
+
+      [nb_op1] = nb1["result"]["structuredContent"]["operations"]
+      assert nb_op1["id"] == "extension:notebook:open_notebook"
+      assert nb_op1["availability"]["status"] == "permission_required"
+
+      # Authorize on Editor A only -> fresh discovery on the SAME bridge connection shows available
+      assert {:ok, _} =
+               MingaEditor.authorize_mcp_operation(editor_a, "extension:notebook:open_notebook")
+
+      nb2 =
+        rpc_call(port, 7, "tools/call", %{
+          "name" => "discover_operations",
+          "arguments" => %{"core_instance_id" => id_a, "query" => "notebook"}
+        })
+
+      [nb_op2] = nb2["result"]["structuredContent"]["operations"]
+      assert nb_op2["availability"]["status"] == "available"
+
+      inv_a =
+        rpc_call(port, 8, "tools/call", %{
+          "name" => "invoke_operation",
+          "arguments" => %{
+            "core_instance_id" => id_a,
+            "operation" => "extension:notebook:open_notebook",
+            "offer" => nb_op2["offer"],
+            "arguments" => %{"heading" => "Decisions"}
+          }
+        })
+
+      assert inv_a["result"]["structuredContent"]["status"] == "applied"
+      assert inv_a["result"]["structuredContent"]["affected"]["status_note"] == "Decisions"
+      assert_receive {:bridge_notebook, :a, %{"heading" => "Decisions"}}
+
+      # Replaying Editor A's offer against Editor B fails with instance_mismatch
+      inv_b =
+        rpc_call(port, 9, "tools/call", %{
+          "name" => "invoke_operation",
+          "arguments" => %{
+            "core_instance_id" => id_b,
+            "operation" => "extension:notebook:open_notebook",
+            "offer" => nb_op2["offer"]
+          }
+        })
+
+      assert inv_b["result"]["structuredContent"]["status"] == "stale"
+      assert inv_b["result"]["structuredContent"]["reason_code"] == "instance_mismatch"
+      refute_receive {:bridge_notebook, :b}
+
+      # Replacing registration on Editor A invalidates offer & strips authorization, while tools/list stays stable
+      assert :ok =
+               CommandRegistry.register_command(reg_a, {:extension, :notebook}, notebook_a, :user)
+
+      stale =
+        rpc_call(port, 10, "tools/call", %{
+          "name" => "invoke_operation",
+          "arguments" => %{
+            "core_instance_id" => id_a,
+            "operation" => "extension:notebook:open_notebook",
+            "offer" => nb_op2["offer"]
+          }
+        })
+
+      assert stale["result"]["structuredContent"]["status"] == "stale"
+      assert stale["result"]["structuredContent"]["reason_code"] == "registration_replaced"
+
+      nb3 =
+        rpc_call(port, 11, "tools/call", %{
+          "name" => "discover_operations",
+          "arguments" => %{"core_instance_id" => id_a, "query" => "notebook"}
+        })
+
+      [nb_op3] = nb3["result"]["structuredContent"]["operations"]
+      assert nb_op3["availability"]["status"] == "permission_required"
+
+      tools2 = rpc_call(port, 12, "tools/list", %{})
+      assert tools2["result"] == tools1["result"]
+    after
+      close_port_safely(port)
+    end
+  end
+
   defp ensure_mcp_binary! do
     priv_bin = Path.join(File.cwd!(), "priv/minga-mcp")
 
@@ -356,27 +577,36 @@ defmodule MingaEditor.MCP.GoBridgeTest do
         )
       )
 
-    editor_opts = [
-      name: {:global, {__MODULE__, tag, suffix, :editor}},
-      backend: :headless,
-      redirect_console: false,
-      rendering: :disabled,
-      port_manager: nil,
-      events_registry: events_registry,
-      options_server: options_server,
-      suppress_tool_prompts: true,
-      project_root: workspace,
-      agent_session_manager: session_manager,
-      agent_provider_module: Keyword.get(opts, :agent_provider_module, ScriptedProvider),
-      agent_provider_opts: Keyword.get(opts, :agent_provider_opts, [])
-    ]
+    mode = Keyword.get(opts, :mode, :sessions)
+    command_registry = Keyword.get(opts, :command_registry)
+
+    editor_opts =
+      [
+        name: {:global, {__MODULE__, tag, suffix, :editor}},
+        backend: :headless,
+        redirect_console: false,
+        rendering: :disabled,
+        port_manager: nil,
+        events_registry: events_registry,
+        options_server: options_server,
+        suppress_tool_prompts: true,
+        project_root: workspace,
+        agent_session_manager: session_manager,
+        agent_provider_module: Keyword.get(opts, :agent_provider_module, ScriptedProvider),
+        agent_provider_opts: Keyword.get(opts, :agent_provider_opts, [])
+      ]
+      |> then(fn list ->
+        if command_registry,
+          do: Keyword.put(list, :command_registry, command_registry),
+          else: list
+      end)
 
     sup_opts = [
       name: nil,
       task_supervisor_name: {:global, {__MODULE__, tag, suffix, :tasks}},
       scheduler_name: {:global, {__MODULE__, tag, suffix, :scheduler}},
       options_server: options_server,
-      mcp_server: [mode: :sessions, runtime_dir: ctx.runtime_dir],
+      mcp_server: [mode: mode, runtime_dir: ctx.runtime_dir],
       editor: {MingaEditor, editor_opts}
     ]
 
