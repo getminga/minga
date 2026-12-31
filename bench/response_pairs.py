@@ -114,8 +114,10 @@ def focus_interruption(message):
         r'editor responder=true, size=\(960\.0, 680\.0\)"\)', message))
 
 
-def collect(root, folder, since):
+def collect(root, folder, since, *, raw=False):
     command = [sys.executable, "bench/visible_response.py", "--pair", folder.name.split("-")[1], "--no-build", "--out", str(folder)]
+    if raw:
+        command.append("--raw")
     with replay.capture_process(command, cwd=root) as process:
         try:
             while True:
@@ -138,7 +140,7 @@ def collect(root, folder, since):
                 if error.exists() and focus_interruption(reason := error.read_text().strip()):
                     raise InterruptedError(f"{folder.name}/{fixture}: {reason}")
             raise RuntimeError(f"Incomplete replay in {folder.name}")
-    # The reducer checks image count, shape and stride. Read back every reduced ledger before unlinking pixels.
+    # The reducer checks image count, shape and stride. Read back every reduced ledger before finalizing.
     summary = json.loads((folder / "summary.json").read_text())
     for fixture in FIXTURES:
         section = summary[fixture]
@@ -147,10 +149,9 @@ def collect(root, folder, since):
             with (folder / fixture / f"{filename}.jsonl").open() as f:
                 if not expected or sum(1 for _ in map(json.loads, f)) != expected:
                     raise ValueError(f"Incomplete {fixture} {filename}")
-    digest = receipt(folder)
-    for fixture in FIXTURES:
-        (folder / fixture / "window.bgra").unlink()
-    return digest
+        if not raw and (folder / fixture / "window.bgra").exists():
+            raise ValueError(f"Unexpected raw pixel recording in stream mode: {fixture}/window.bgra")
+    return receipt(folder)
 
 
 def resume(out, conditions, order):
@@ -176,6 +177,7 @@ def main():
     parser.add_argument("--pairs", type=int, default=MIN_PAIRS)
     parser.add_argument("--head", type=Path, help="candidate checkout with a prepared Release build")
     parser.add_argument("--resume", action="store_true", help="continue an interrupted foreground session with identical settings")
+    parser.add_argument("--raw", action="store_true", help="record full raw window.bgra files for offline pixel replay")
     args = parser.parse_args()
     os.umask(0o077)
     # Match the private launch, which pins MIX_ENV and omits caller-supplied code paths.
@@ -197,7 +199,7 @@ def main():
         builds[root] = build
     out = args.out.resolve()
     order = list(schedule(args.pairs))
-    conditions = dict(pairs=args.pairs, controls=args.head is None, ruler=base_ruler, displays=displays(),
+    conditions = dict(pairs=args.pairs, controls=args.head is None, raw=args.raw, ruler=base_ruler, displays=displays(),
                       builds={"base": builds[base], "head": builds[head]})
     if args.resume:
         manifest = resume(out, conditions, order)
@@ -225,7 +227,7 @@ def main():
             print(name, flush=True)
             root = head if name.startswith("head") else base
             verify(root, builds[root])
-            manifest["runs"][name] = collect(root, folder, since)
+            manifest["runs"][name] = collect(root, folder, since, raw=args.raw)
             verify(root, builds[root])
         except InterruptedError as error:
             if (folder / "summary.json").exists():

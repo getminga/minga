@@ -108,6 +108,7 @@ def collection(out, controls):
         folder = out / name
         folder.mkdir()
         info = dict(checkout=build["commit"], rendererBuild=build, model="unit", chip="unit", macOS="test", smoke=False,
+                    pixelMode="stream", rawRecording=False,
                     build="Release, MINGA_VISIBLE_RESPONSE; source BEAM", config=replay.CONFIG,
                     input="synthetic AppKit NSWindow.sendEvent, US keys and precise point deltas",
                     fixtures={f: hashlib.sha256(replay.fixture(f == "wrapped").encode()).hexdigest() for f in pairs.FIXTURES})
@@ -167,6 +168,43 @@ class PinnedComparisonTest(unittest.TestCase):
             broken = budgets.compare(controls, trial, pin)
             self.assertEqual(broken["verdict"], "insufficient-evidence")
             self.assertIn("Changed receipt", broken["reason"])
+
+    def test_stream_collection_succeeds_without_raw_file_and_rejects_unexpected_bgra(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            collection(root / "batch", True)
+            folder = root / "batch" / "base-1"
+            summary_path = folder / "summary.json"
+            summary = json.loads(summary_path.read_text())
+            for fixture in pairs.FIXTURES:
+                s_count = len((folder / fixture / "samples.jsonl").read_text().splitlines())
+                a_count = len((folder / fixture / "actions.jsonl").read_text().splitlines())
+                summary[fixture]["cold"] = {"isolated": {"counts": {"matched": s_count}, "actions": {"matched": a_count}}}
+                summary[fixture]["warm"] = {}
+            summary_path.write_text(json.dumps(summary))
+
+            class DummyProcess:
+                def wait(self, timeout=None):
+                    return 0
+
+                def poll(self):
+                    return 0
+
+            from contextlib import contextmanager
+            from unittest.mock import patch
+
+            @contextmanager
+            def fake_capture(command, cwd=None):
+                self.assertNotIn("--raw", command)
+                yield DummyProcess()
+
+            with patch.object(replay, "capture_process", fake_capture):
+                digest = pairs.collect(replay.ROOT, folder, lambda: 10.0)
+            self.assertEqual(digest, pairs.receipt(folder))
+            (folder / "numbered" / "window.bgra").write_bytes(b"unexpected")
+            with patch.object(replay, "capture_process", fake_capture):
+                with self.assertRaisesRegex(ValueError, "Unexpected raw pixel recording"):
+                    pairs.collect(replay.ROOT, folder, lambda: 10.0)
 
 
 if __name__ == "__main__":

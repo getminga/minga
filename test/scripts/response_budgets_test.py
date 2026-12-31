@@ -221,14 +221,16 @@ class ResponseBudgetTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             order = list(response_pairs.schedule(3))
-            checkpoint = dict(displays="same", runs={}, interruptions=[dict(before="base-1")])
+            checkpoint = dict(displays="same", raw=False, runs={}, interruptions=[dict(before="base-1")])
             (out / "interrupted.json").write_text(json.dumps(checkpoint))
             with self.assertRaisesRegex(ValueError, "conditions"):
-                response_pairs.resume(out, dict(displays="different"), order)
+                response_pairs.resume(out, dict(displays="different", raw=False), order)
+            with self.assertRaisesRegex(ValueError, "conditions"):
+                response_pairs.resume(out, dict(displays="same", raw=True), order)
             checkpoint["interruptions"][0]["before"] = "head-1"
             (out / "interrupted.json").write_text(json.dumps(checkpoint))
             with self.assertRaisesRegex(ValueError, "order"):
-                response_pairs.resume(out, dict(displays="same"), order)
+                response_pairs.resume(out, dict(displays="same", raw=False), order)
 
     def test_completed_launch_survives_resume_but_cannot_be_substituted(self):
         with tempfile.TemporaryDirectory() as tmp:

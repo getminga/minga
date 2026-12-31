@@ -146,21 +146,49 @@ def capture_process(command, **options):
             raise SystemExit(128 + interrupted)
 
 
-def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG, actions=None):
+def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG, actions=None,
+            raw=False, observer_factory=None, extent_factory=None):
     out.mkdir(mode=0o700)
     # Preserve the same intervening edits and gestures in both observer controls.
     if actions is None:
         actions = list(plan(source, smoke))
     (out / "plan.json").write_text(json.dumps(actions, indent=2))
+    env = dict(gtk_env) if gtk_env is not None else {"MINGA_GUI_RENDERER": str(APP)}
+    is_gtk = "MINGA_GTK_RENDERER" in env
+    server = None
+    if pixels and not is_gtk:
+        if "MINGA_RESPONSE_BUFFER_BYTES" in os.environ:
+            env["MINGA_RESPONSE_BUFFER_BYTES"] = os.environ["MINGA_RESPONSE_BUFFER_BYTES"]
+        if raw:
+            env["MINGA_RESPONSE_RAW_PIXELS"] = "1"
+        else:
+            from visible_response_report import PixelStreamServer, VisibleResponseObserver
+            factory = observer_factory or (lambda window, ring: VisibleResponseObserver(
+                window, actions, wrapped=bool(source), ring=ring))
+            server = PixelStreamServer(out, factory, extent_factory=extent_factory)
+            env["MINGA_RESPONSE_PIXEL_SOCKET"] = str(server.socket_path)
     request = dict(out=str(out.resolve()), source=bool(source), sample=fixture(source), config=config_text,
-                   env=gtk_env if gtk_env is not None else {"MINGA_GUI_RENDERER": str(APP)},
-                   trace=trace, pixels=pixels, timeout_ms=30_000 + 1000 * len(actions))
-    with capture_process(["elixir", "scripts/drive/response.exs"], cwd=ROOT, stdin=subprocess.PIPE) as process:
-        process.communicate(json.dumps(request).encode())
-    if (out / "error.txt").exists():
-        raise RuntimeError((out / "error.txt").read_text())
-    if process.returncode or not (out / "events.json").exists():
-        raise RuntimeError(f"Release replay exited {process.returncode}, see {out / 'launcher.log'}")
+                   env=env, trace=trace, pixels=pixels, timeout_ms=30_000 + 1000 * len(actions))
+    process_error = None
+    try:
+        with capture_process(["elixir", "scripts/drive/response.exs"], cwd=ROOT, stdin=subprocess.PIPE) as process:
+            process.communicate(json.dumps(request).encode())
+        if (out / "error.txt").exists():
+            process_error = (out / "error.txt").read_text().strip()
+        elif process.returncode or not (out / "events.json").exists():
+            process_error = f"Release replay exited {process.returncode}, see {out / 'launcher.log'}"
+    except BaseException as exc:
+        if server is not None:
+            server.finish(failure_reason=str(exc) or type(exc).__name__)
+        raise
+    if server is not None:
+        server.finish(failure_reason=process_error)
+        if process_error is not None:
+            raise RuntimeError(process_error)
+        if server.error is not None:
+            raise RuntimeError(f"Pixel stream consumer failed: {server.error}")
+    elif process_error is not None:
+        raise RuntimeError(process_error)
 
 
 def main():
@@ -170,6 +198,7 @@ def main():
     mode.add_argument("--smoke", action="store_true", help="short numbered-file diagnostic, not a baseline")
     mode.add_argument("--pair", type=int, help="paired workloads at matching refresh phases, without observer controls")
     parser.add_argument("--no-build", action="store_true", help="reuse the traced Release build during development")
+    parser.add_argument("--raw", action="store_true", help="write complete raw window.bgra recordings for offline pixel replay")
     args = parser.parse_args()
     os.umask(0o077)
     out = args.out.resolve()
@@ -182,6 +211,7 @@ def main():
     info = {"checkout": revision(), "model": command("sysctl", "-n", "hw.model"),
             "chip": command("sysctl", "-n", "machdep.cpu.brand_string"), "macOS": platform.mac_ver()[0],
             "build": "Release, MINGA_VISIBLE_RESPONSE; source BEAM", "smoke": args.smoke, "reusedBuild": args.no_build,
+            "pixelMode": "raw" if args.raw else "stream", "rawRecording": args.raw,
             "rendererBuild": receipt, "config": CONFIG,
             "input": "synthetic AppKit NSWindow.sendEvent, US keys and precise point deltas",
             "fixtures": {name: hashlib.sha256(fixture(src).encode()).hexdigest() for name, src in [("numbered", False), ("wrapped", True)]}}
@@ -190,11 +220,11 @@ def main():
     def workload(source):
         return list(paired_plan(source, args.pair)) if args.pair is not None else None
 
-    capture(out / "numbered", smoke=args.smoke, actions=workload(False))
+    capture(out / "numbered", smoke=args.smoke, actions=workload(False), raw=args.raw)
     if not args.smoke:
-        capture(out / "wrapped", source=True, actions=workload(True))
+        capture(out / "wrapped", source=True, actions=workload(True), raw=args.raw)
         if args.pair is None:
-            capture(out / "pixels_only", trace=False)
+            capture(out / "pixels_only", trace=False, raw=args.raw)
             capture(out / "stages_only", pixels=False)
     from visible_response_report import report
     report(out)

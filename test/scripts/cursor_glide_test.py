@@ -1,15 +1,20 @@
 """Offline edge cases for the cursor-glide comparison. No window or input required."""
 
+import json
 from pathlib import Path
+import socket
 import sys
+import tempfile
 import time
 import unittest
+import unittest.mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 import cursor_glide_report as glide
 from cursor_glide import check_activity, check_window
+import visible_response_report as response
 
 
 def observation(i, y, changed=False, position=False):
@@ -125,6 +130,173 @@ class CursorGlideTest(unittest.TestCase):
             check_window(window, window, "on", window)
         with self.assertRaisesRegex(ValueError, "Changed display"):
             check_window(dict(window, display=2), window, "reduced", window)
+
+    def test_cursor_glide_stream_and_raw_agree_on_calibration_and_scoring(self):
+        window = dict(display=1, foreground=True, reduceMotion=False, cursorPreference=False, cursorReduceMotion=False,
+                      cursorAnimate=False, width=960, height=680, scale=2, font="Menlo", fontSize=14,
+                      cell=[8, 20], origin=[80, 35], rows=30, cols=106, totalLines=200, visualRows=200,
+                      lowPower=False, cursorDuration=.035, hostMinusCASeconds=[0, 0])
+
+        def frame_at(row):
+            img = np.full((680, 960, 3), 48, dtype=np.uint8)
+            y = 35 + row * 20
+            img[y:y + 20, 80:904] = [65, 69, 89]
+            img[y:y + 20, 80:88] = [0, 115, 250]
+            response.Pixels.pill(img)[:] = [140, 170, 238]
+            glide.position(img)[:] = [50 + row * 20, 60, 70]
+            return img
+
+        f0 = frame_at(0)
+        f1 = frame_at(1)
+        plan = [
+            dict(action="key", case="reset", keys="l0", run=0, row=0),
+            dict(action="key", case="isolated", keys="j", run=0, row=1),
+            dict(action="key", case="isolated", keys="k", run=0, row=0),
+            dict(action="key", case="isolated", keys="j", run=1, row=1),
+            dict(action="key", case="idle", keys="j", run=1, row=1),
+        ]
+        sequence = [
+            ("input", 0, 0, 0.90),
+            ("sample", 0.98, f0, False),
+            ("input", 1, 0, 1.00),
+            ("sample", 1.02, f1, False),
+            ("input", 2, 0, 1.10),
+            ("sample", 1.12, f0, False),
+            ("input", 3, 0, 1.20),
+            ("draw", 1.202, 1, 1, 1, 0, 10),
+            ("sample", 1.216, f1, False),
+            ("sample", 1.232, None, True),
+            ("sample", 1.248, None, True),
+            ("input", 4, 0, 1.30),
+            ("sample", 1.60, f1, False),
+        ]
+        events = [dict(t=0.8 + i * 0.016, event=dict(refresh=dict(timestamp=0.8 + i * 0.016))) for i in range(60)]
+        raw_chunks = []
+        stream_records = []
+        sidx = 0
+        for item in sequence:
+            if item[0] == "input":
+                _, a, s, t = item
+                events.append(dict(t=t, event=dict(input=dict(action=a, step=s))))
+                if a == 3:
+                    events.append(dict(t=t + 0.0002, event=dict(key=dict(input=10))))
+                events.append(dict(t=t + 0.0005, event=dict(dispatched=dict(action=a, step=s))))
+                stream_records.append(("input", a, s, t))
+            elif item[0] == "draw":
+                _, t, gen, frm, row, col, seq = item
+                events.append(dict(t=t - 0.0005, event=dict(apply=dict(generation=gen, frame=frm, input=seq, mode="NORMAL", drawer=False))))
+                events.append(dict(t=t, event=dict(draw=dict(generation=gen, frame=frm, attempt=1, row=row, col=col, origin=0, offset=0.0))))
+                events.append(dict(t=t + 0.0005, event=dict(submit=dict(attempt=1, copy=False))))
+            else:
+                _, t, rgb, idle = item
+                if rgb is not None:
+                    bgra = np.empty((680, 960, 4), dtype=np.uint8)
+                    bgra[:, :, :3] = rgb[:, :, ::-1]
+                    bgra[:, :, 3] = 255
+                    payload = np.ascontiguousarray(bgra).tobytes()
+                    raw_chunks.append(payload)
+                    w, h, stride, status, flags = 960, 680, 960 * 4, 0, 0
+                else:
+                    payload = b""
+                    w = h = stride = 0
+                    status, flags = 1, 1
+                events.append(dict(t=t + 0.0005, event=dict(pixels=dict(
+                    status=status, time=t, width=w, height=h, stride=stride, idle=idle))))
+                stream_records.append(("sample", status, w, h, stride, flags, len(payload), sidx, t, t + 0.0005, payload))
+                sidx += 1
+        events.sort(key=lambda e: e["t"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_dir, stream_dir = root / "raw", root / "stream"
+            raw_dir.mkdir()
+            stream_dir.mkdir()
+            for folder in (raw_dir, stream_dir):
+                (folder / "window.json").write_text(json.dumps(window))
+                (folder / "plan.json").write_text(json.dumps(plan))
+                (folder / "events.json").write_text(json.dumps(events))
+            (raw_dir / "window.bgra").write_bytes(b"".join(raw_chunks))
+            server = response.PixelStreamServer(
+                stream_dir,
+                lambda w, ring: glide.CursorGlideObserver(w, plan, source=False, ring=ring),
+            )
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.socket_path))
+            try:
+                for rec in stream_records:
+                    if rec[0] == "input":
+                        client.sendall(response.STREAM_HEADER.pack(1, rec[1], rec[2], 0, 0, 0, 0, 0, rec[3], 0.0))
+                    else:
+                        client.sendall(response.STREAM_HEADER.pack(0, *rec[1:10]))
+                        if rec[10]:
+                            client.sendall(rec[10])
+            finally:
+                client.close()
+            server.finish()
+            raw_summary = glide.reduce_run(raw_dir, False)
+            stream_summary = glide.reduce_run(stream_dir, False)
+            self.assertEqual((stream_dir / "samples.jsonl").read_text(), (raw_dir / "samples.jsonl").read_text())
+            self.assertEqual(stream_summary["counts"], raw_summary["counts"])
+            self.assertEqual(stream_summary["blink"], raw_summary["blink"])
+            self.assertEqual(stream_summary["evidence"]["mode"], "stream")
+            self.assertFalse(stream_summary["evidence"]["raw_recording"])
+            self.assertEqual(raw_summary["evidence"]["mode"], "raw")
+            self.assertTrue(raw_summary["evidence"]["raw_recording"])
+            self.assertFalse((stream_dir / "window.bgra").exists())
+            self.assertFalse((stream_dir / "diagnostics").exists())
+
+    def test_streaming_video_uses_refresh_fps_independent_lead_in_rejects_gaps_and_closes(self):
+        class FakeWriter:
+            def __init__(self):
+                self.frames = []
+                self.closed = False
+
+            def send(self, frame):
+                if frame is not None:
+                    self.frames.append(frame)
+
+            def close(self):
+                self.closed = True
+
+        created = {}
+
+        class FakeFFmpeg:
+            @staticmethod
+            def write_frames(path, size, fps, **kwargs):
+                writer = FakeWriter()
+                created["fps"] = fps
+                created["writer"] = writer
+                created["kwargs"] = kwargs
+                return writer
+
+        frame = np.zeros((20, 20, 3), dtype=np.uint8)
+        with unittest.mock.patch.dict(sys.modules, {"imageio_ffmpeg": FakeFFmpeg}):
+            vid = glide._StreamingVideo(Path("out.mp4"), 20, 20)
+            # Buffer 24 lead-in frames at 120 Hz (> 12 diagnostic ring frames).
+            for i in range(24):
+                vid.buffer_lead_in(1.0 + i / 120.0, frame)
+            refreshes = [1.0 + i / 120.0 for i in range(30)]
+            vid.start(1.18, refreshes)
+            self.assertAlmostEqual(created["fps"], 120.0, places=2)
+            self.assertIn("-preset", created["kwargs"]["output_params"])
+            vid.advance(1.20, frame)
+            # A missing sample inside the playback window must fail like offline video().
+            vid.advance(1.21, None, missing=True)
+            with self.assertRaisesRegex(ValueError, "Incomplete paired playback"):
+                vid.advance(1.23, frame)
+            vid.close()
+            self.assertTrue(created["writer"].closed)
+
+            # One complete frame followed by idle samples spanning >120 ms before warm_start
+            # must carry the evicted complete frame forward instead of raising Incomplete paired playback.
+            vid2 = glide._StreamingVideo(Path("out2.mp4"), 20, 20)
+            vid2.buffer_lead_in(1.016, frame)
+            vid2.buffer_lead_in(1.032, None, idle=True)
+            vid2.buffer_lead_in(1.160, None, idle=True)
+            vid2.start(1.180, refreshes)
+            vid2.advance(1.200, None)
+            self.assertGreater(len(created["writer"].frames), 0)
+            vid2.close()
+            self.assertTrue(created["writer"].closed)
 
 
 if __name__ == "__main__":
