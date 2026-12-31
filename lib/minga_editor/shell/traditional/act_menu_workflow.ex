@@ -87,13 +87,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec current(State.t()) :: ActMenu.t() | nil
   def current(%State{} = state) do
     case installed_menu(state) do
-      %ActMenu{} = menu ->
+      nil ->
+        nil
+
+      menu ->
         if FocusOwner.exclusive_modal(state) in [:conflict, :new_project, :onboarding],
           do: nil,
           else: menu
-
-      nil ->
-        nil
     end
   end
 
@@ -101,12 +101,12 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec bound_keyboard_menu(State.t(), pos_integer()) :: ActMenu.t() | nil
   def bound_keyboard_menu(%State{} = state, offer) do
     case installed_menu(state) do
-      %ActMenu{} = menu ->
-        if ActMenu.owns_bound_key?(menu, offer) and FocusOwner.exclusive_modal(state) == :act_menu,
-          do: menu
-
       nil ->
         nil
+
+      menu ->
+        if ActMenu.owns_bound_key?(menu, offer) and FocusOwner.exclusive_modal(state) == :act_menu,
+          do: menu
     end
   end
 
