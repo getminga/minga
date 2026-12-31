@@ -17975,8 +17975,8 @@ defmodule MingaAgent.Session do
     announce_model_limit(state, event, message)
   end
 
-  @spec classify_timeout_recovery(state(), Event.Error.t()) ::
-          {:retry_round | :continue_partial,
+  @typep timeout_mode :: :retry_round | :continue_partial
+  @typep timeout_safety ::
            :safe
            | :saved_round
            | :indeterminate
@@ -17984,31 +17984,37 @@ defmodule MingaAgent.Session do
            | :tool_activity
            | :opaque_provider
            | :no_checkpoint
-           | :no_continue}
+           | :no_continue
+
+  @spec classify_timeout_recovery(state(), Event.Error.t()) :: {timeout_mode(), timeout_safety()}
   defp classify_timeout_recovery(state, event) do
     mode = if event.recovery == :continue, do: :continue_partial, else: :retry_round
+    {mode, timeout_recovery_safety(state, mode)}
+  end
 
+  @spec timeout_recovery_safety(state(), timeout_mode()) :: timeout_safety()
+  defp timeout_recovery_safety(state, mode) do
     cond do
       mode == :continue_partial and not function_exported?(state.provider.module, :continue, 2) ->
-        {mode, :no_continue}
+        :no_continue
 
       is_map(state.continuation.tool_checkpoint) ->
-        {mode, checkpoint_recovery_safety(state.continuation.tool_checkpoint)}
+        checkpoint_recovery_safety(state.continuation.tool_checkpoint)
 
       TurnExecution.active_tools(state.turn_execution) != [] ->
-        {mode, :indeterminate}
+        :indeterminate
 
       is_map(state.last_turn_origin) and state.last_turn_origin.tool_activity? ->
-        {mode, :tool_activity}
+        :tool_activity
 
       mode == :retry_round and is_registered_external_provider(state.provider) ->
-        {mode, :opaque_provider}
+        :opaque_provider
 
       is_map(state.round_retry_origin) and not state.round_retry_origin.tool_activity? ->
-        {mode, :saved_round}
+        :saved_round
 
       true ->
-        {mode, :no_checkpoint}
+        :no_checkpoint
     end
   end
 
@@ -18022,7 +18028,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec timeout_error_message(:retry_round | :continue_partial, atom()) :: String.t()
+  @spec timeout_error_message(timeout_mode(), timeout_safety()) :: String.t()
   defp timeout_error_message(_mode, :opaque_provider),
     do:
       "The model response timed out. Minga cannot safely retry because it cannot verify whether this provider ran any tools."

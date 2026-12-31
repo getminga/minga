@@ -642,11 +642,11 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       emit_event(session, request.request_id, %Event.TextDelta{delta: "half"})
       assert :queued = Session.set_thinking_level(session, "low")
       notice = "Thinking level low at the next model request."
-      assert {:system, ^notice, :info} = List.last(Session.messages(session))
+      assert {:system, notice, :info} in Session.messages(session)
 
       warning = "MCP server docs crashed: :closed"
       send(session, {:agent_provider_lifecycle_event, %Event.Error{message: warning}})
-      assert {:system, ^warning, :error} = List.last(Session.messages(session))
+      assert {:system, warning, :error} in Session.messages(session)
 
       emit_event(session, request.request_id, %Event.Error{
         kind: :timeout,

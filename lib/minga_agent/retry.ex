@@ -149,26 +149,24 @@ defmodule MingaAgent.Retry do
         ) :: {:ok, term()} | {:error, term()}
   defp attempt(fun, attempt_num, max_retries, on_retry, base_delay) do
     # Catch only this invocation, not an exception escaping a later attempt with an exhausted budget.
-    try do
-      fun.()
-    rescue
-      e ->
-        maybe_retry_exception(
-          fun,
-          e,
-          __STACKTRACE__,
-          attempt_num,
-          max_retries,
-          on_retry,
-          base_delay
-        )
-    else
-      {:ok, result} ->
-        {:ok, result}
+    fun.()
+  rescue
+    e ->
+      maybe_retry_exception(
+        fun,
+        e,
+        __STACKTRACE__,
+        attempt_num,
+        max_retries,
+        on_retry,
+        base_delay
+      )
+  else
+    {:ok, result} ->
+      {:ok, result}
 
-      {:error, reason} ->
-        maybe_retry_error(fun, reason, attempt_num, max_retries, on_retry, base_delay)
-    end
+    {:error, reason} ->
+      maybe_retry_error(fun, reason, attempt_num, max_retries, on_retry, base_delay)
   end
 
   @spec maybe_retry_error(

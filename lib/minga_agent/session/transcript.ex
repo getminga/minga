@@ -358,7 +358,7 @@ defmodule MingaAgent.Session.Transcript do
   def partial_answer(%__MODULE__{active: active} = transcript) do
     active
     |> partial_answer(Active.size(active) - 1, request_start(transcript) || 0, [])
-    |> IO.iodata_to_binary()
+    |> :erlang.iolist_to_binary()
   end
 
   defp partial_answer(active, ordinal, start, parts) when ordinal >= start do
