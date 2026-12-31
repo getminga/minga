@@ -76,40 +76,184 @@ defmodule MingaAgent.Tools.Grep do
     end
   end
 
+  @typep search_target ::
+           {:file, String.t(), String.t(), String.t()} | {:dir, String.t(), String.t()}
+  @typep search_query :: {String.t(), String.t() | nil, boolean(), non_neg_integer()}
+  @typep limits :: {pos_integer(), pos_integer()}
+  @typep sandbox_ctx :: {SandboxPolicy.t(), [SandboxResolver.option()]}
+  @typep file_eligibility ::
+           :eligible
+           | :ineligible
+           | {:incomplete, Output.capture_status()}
+           | {:error, String.t()}
+
   @spec collect(String.t(), String.t(), map(), exec_opts()) :: SearchRoot.collect_result()
   defp collect(pattern, path, opts, exec_opts) do
-    glob = Map.get(opts, "glob")
-    case_sensitive = Map.get(opts, "case_sensitive", true)
-    context_lines = Map.get(opts, "context_lines", 0)
+    query = {
+      pattern,
+      Map.get(opts, "glob"),
+      Map.get(opts, "case_sensitive", true),
+      Map.get(opts, "context_lines", 0)
+    }
+
     filter_root = Keyword.get(exec_opts, :filter_root, path)
-    max_bytes = Keyword.fetch!(exec_opts, :max_output_bytes)
-    timeout_ms = Keyword.get(exec_opts, :timeout_ms, OutputLimit.default_timeout_ms())
-    {search_dir, search_target, filter_dir} = search_target(path, filter_root)
-    {cmd, args} = build_command(pattern, search_target, glob, case_sensitive, context_lines)
+
+    limits = {
+      Keyword.fetch!(exec_opts, :max_output_bytes),
+      Keyword.get(exec_opts, :timeout_ms, OutputLimit.default_timeout_ms())
+    }
+
+    target = search_target(path, filter_root)
 
     with {:ok, sandbox} <- SearchRoot.sandbox_policy(path, exec_opts) do
-      run_collect(
-        cmd,
-        args,
-        search_dir,
-        {sandbox, SandboxResolver.command_options(exec_opts)},
-        filter_dir,
-        max_bytes,
-        timeout_ms
-      )
+      sandbox_ctx = {sandbox, SandboxResolver.command_options(exec_opts)}
+      run_target(target, query, sandbox_ctx, limits)
     end
   rescue
     error in ErlangError -> {:error, "Search command not found: #{Exception.message(error)}"}
   end
 
-  @spec search_target(String.t(), String.t()) :: {String.t(), String.t(), String.t()}
+  @spec search_target(String.t(), String.t()) :: search_target()
   defp search_target(path, filter_root) do
     if File.regular?(path) do
-      {Path.dirname(path), Path.basename(path), Path.dirname(filter_root)}
+      {:file, Path.dirname(path), Path.basename(path), Path.dirname(filter_root)}
     else
-      {path, ".", filter_root}
+      {:dir, path, filter_root}
     end
   end
+
+  @spec run_target(search_target(), search_query(), sandbox_ctx(), limits()) ::
+          SearchRoot.collect_result()
+  defp run_target(
+         {:dir, search_dir, filter_dir},
+         {pattern, glob, case_sensitive, context_lines},
+         sandbox_ctx,
+         {max_bytes, timeout_ms}
+       ) do
+    {cmd, args} = build_command(pattern, ".", glob, case_sensitive, context_lines)
+    run_collect(cmd, args, search_dir, sandbox_ctx, filter_dir, max_bytes, timeout_ms)
+  end
+
+  defp run_target(
+         {:file, search_dir, file_name, filter_dir} = target,
+         {pattern, glob, case_sensitive, context_lines} = query,
+         sandbox_ctx,
+         {max_bytes, timeout_ms} = limits
+       ) do
+    case System.find_executable("rg") do
+      nil ->
+        {cmd, args} = build_grep_command(pattern, file_name, glob, case_sensitive, context_lines)
+        run_collect(cmd, args, search_dir, sandbox_ctx, filter_dir, max_bytes, timeout_ms)
+
+      rg ->
+        run_rg_file(rg, target, query, sandbox_ctx, limits)
+    end
+  end
+
+  @spec run_rg_file(String.t(), search_target(), search_query(), sandbox_ctx(), limits()) ::
+          SearchRoot.collect_result()
+  defp run_rg_file(
+         rg,
+         {:file, search_dir, file_name, filter_dir},
+         {pattern, glob, case_sensitive, context_lines},
+         sandbox_ctx,
+         {max_bytes, timeout_ms} = limits
+       ) do
+    # Ripgrep exempts explicit file operands from ignore and glob filtering,
+    # so verify directory-walk eligibility on the parent directory first.
+    case rg_file_eligible?(rg, search_dir, file_name, glob, sandbox_ctx, limits) do
+      :eligible ->
+        {cmd, args} =
+          build_rg_command(rg, pattern, file_name, glob, case_sensitive, context_lines)
+
+        run_collect(cmd, args, search_dir, sandbox_ctx, filter_dir, max_bytes, timeout_ms)
+
+      :ineligible ->
+        {:ok, [], :complete}
+
+      {:incomplete, capture} ->
+        {:ok, [], capture}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec rg_file_eligible?(
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t() | nil,
+          sandbox_ctx(),
+          limits()
+        ) :: file_eligibility()
+  defp rg_file_eligible?(rg, search_dir, file_name, glob, sandbox_ctx, limits) do
+    with :eligible <- rg_lists_file?(rg, search_dir, file_name, nil, sandbox_ctx, limits) do
+      if is_binary(glob) do
+        rg_lists_file?(rg, search_dir, file_name, glob, sandbox_ctx, limits)
+      else
+        :eligible
+      end
+    end
+  end
+
+  @spec rg_lists_file?(
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t() | nil,
+          sandbox_ctx(),
+          limits()
+        ) :: file_eligibility()
+  defp rg_lists_file?(
+         rg,
+         search_dir,
+         file_name,
+         glob,
+         {sandbox, resolver_opts},
+         {max_bytes, timeout_ms}
+       ) do
+    args =
+      Enum.concat([
+        ["--files", "--null", "--max-depth", "1"],
+        if(glob, do: ["--glob", glob], else: []),
+        rg_ignore_args(),
+        ["."]
+      ])
+
+    case OutputLimit.collect_command(rg, args,
+           cd: search_dir,
+           stderr_to_stdout: true,
+           max_bytes: max_bytes,
+           timeout_ms: timeout_ms,
+           sandbox: sandbox,
+           sandbox_resolver_opts: resolver_opts
+         ) do
+      %Result{output: output, status: status, capture: :complete} when status in [0, 1] ->
+        if file_listed?(output, file_name), do: :eligible, else: :ineligible
+
+      %Result{status: status, capture: capture}
+      when status in [0, 1, :terminated, :timeout] and capture != :complete ->
+        {:incomplete, capture}
+
+      %Result{output: output, status: status} ->
+        {:error, failure("Search failed: #{String.trim(output)}", sandbox, resolver_opts, status)}
+    end
+  end
+
+  @spec file_listed?(binary(), String.t()) :: boolean()
+  defp file_listed?(output, file_name) do
+    output
+    |> :binary.split(<<0>>, [:global])
+    |> Enum.any?(fn
+      "" -> false
+      entry -> strip_dot_slash(entry) == file_name
+    end)
+  end
+
+  @spec strip_dot_slash(binary()) :: binary()
+  defp strip_dot_slash("./" <> rest), do: rest
+  defp strip_dot_slash(entry), do: entry
 
   @spec run_collect(
           String.t(),

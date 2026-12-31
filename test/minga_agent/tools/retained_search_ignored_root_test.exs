@@ -113,14 +113,19 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
     project = Path.join(dir, "project")
     File.mkdir_p!(project)
     assert {_output, 0} = System.cmd("git", ["init", "-q", project])
-    File.write!(Path.join(project, ".gitignore"), "ignored.txt\n")
+    File.write!(Path.join(project, ".gitignore"), "ignored.txt\ncafé.txt\n")
+    File.write!(Path.join(project, ".rgignore"), "rgignored.txt\n")
 
     target = Path.join(project, "target.txt")
     adjacent = Path.join(project, "adjacent.txt")
     ignored = Path.join(project, "ignored.txt")
+    rgignored = Path.join(project, "rgignored.txt")
+    non_ascii_ignored = Path.join(project, "café.txt")
     File.write!(target, "alpha\nneedle\n")
     File.write!(adjacent, "needle\n")
     File.write!(ignored, "needle\n")
+    File.write!(rgignored, "needle\n")
+    File.write!(non_ascii_ignored, "needle\n")
 
     assert {:ok, %Output{} = hit} =
              Grep.capture("needle", target, %{},
@@ -147,17 +152,35 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
     assert miss.reference.items == 0
     assert miss.view == "No matches found."
 
-    assert {:ok, %Output{} = skipped} =
-             Grep.capture("needle", ignored, %{},
+    for {label, file} <- [
+          {"file-ignored", ignored},
+          {"file-rgignored", rgignored},
+          {"file-non-ascii-ignored", non_ascii_ignored}
+        ] do
+      assert {:ok, %Output{} = skipped} =
+               Grep.capture("needle", file, %{},
+                 artifact_store: store,
+                 capture_key: {:delivery, label, "grep"},
+                 filter_root: file,
+                 sandbox_root: project
+               )
+
+      assert skipped.capture == :complete
+      assert skipped.reference.items == 0
+      assert skipped.view == "No matches found."
+    end
+
+    assert {:ok, %Output{} = glob_miss} =
+             Grep.capture("needle", target, %{"glob" => "*.ex"},
                artifact_store: store,
-               capture_key: {:delivery, "file-ignored", "grep"},
-               filter_root: ignored,
+               capture_key: {:delivery, "file-glob-miss", "grep"},
+               filter_root: target,
                sandbox_root: project
              )
 
-    assert skipped.capture == :complete
-    assert skipped.reference.items == 0
-    assert skipped.view == "No matches found."
+    assert glob_miss.capture == :complete
+    assert glob_miss.reference.items == 0
+    assert glob_miss.view == "No matches found."
   end
 
   defp start_store(dir) do

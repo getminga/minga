@@ -294,18 +294,46 @@ defmodule MingaAgent.Tools.GrepTest do
       target = Path.join(dir, "target.ex")
       File.write!(target, "def completions, do: :ok\n")
 
-      grep = """
+      bin_dir =
+        Path.join(System.tmp_dir!(), "minga-grep-fallback-#{:erlang.unique_integer([:positive])}")
+
+      File.mkdir_p!(bin_dir)
+      on_exit(fn -> File.rm_rf!(bin_dir) end)
+
+      grep_path = Path.join(bin_dir, "grep")
+
+      File.write!(grep_path, """
       #!/bin/sh
       case "$*" in
         *"-H"*" -- def completions target.ex") printf 'target.ex:1:def completions, do: :ok\n' ;;
         *) echo "bad args: $*" >&2; exit 2 ;;
       esac
+      """)
+
+      File.chmod!(grep_path, 0o755)
+
+      if git = System.find_executable("git") do
+        File.ln_s!(git, Path.join(bin_dir, "git"))
+      end
+
+      elixir = System.find_executable("elixir") || raise "elixir executable not found"
+
+      code_path_args =
+        :code.get_path()
+        |> Enum.flat_map(fn path -> ["-pa", List.to_string(path)] end)
+
+      script = """
+      System.put_env("PATH", #{inspect(bin_dir)})
+      {:ok, "target.ex:1:def completions, do: :ok"} =
+        MingaAgent.Tools.Grep.execute("def completions", #{inspect(target)})
       """
 
-      with_fake_path(%{"grep" => grep}, fn ->
-        assert {:ok, "target.ex:1:def completions, do: :ok"} =
-                 Grep.execute("def completions", target)
-      end)
+      {output, status} =
+        System.cmd(elixir, ["--erl", "+S 1:1" | code_path_args] ++ ["-e", script],
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, output
     end
 
     test "supports context_lines and case_sensitive on an explicit file path", %{dir: dir} do
@@ -333,18 +361,38 @@ defmodule MingaAgent.Tools.GrepTest do
 
     test "omits directly requested ignored files", %{dir: dir} do
       {_out, 0} = System.cmd("git", ["init"], cd: dir, stderr_to_stdout: true)
-      File.write!(Path.join(dir, ".gitignore"), "ignored.log\n")
+      File.write!(Path.join(dir, ".gitignore"), "ignored.log\ncafé.txt\n")
+      File.write!(Path.join(dir, ".ignore"), "dotignored.txt\n")
+      File.write!(Path.join(dir, ".rgignore"), "rgignored.txt\n")
 
       ignored_log = Path.join(dir, "ignored.log")
+      non_ascii_ignored = Path.join(dir, "café.txt")
+      dotignored = Path.join(dir, "dotignored.txt")
+      rgignored = Path.join(dir, "rgignored.txt")
       env_file = Path.join(dir, ".env.local")
       nested_dir = Path.join([dir, "node_modules", "pkg"])
       File.mkdir_p!(nested_dir)
       nested_file = Path.join(nested_dir, "leaked.txt")
 
-      for file <- [ignored_log, env_file, nested_file] do
+      for file <- [ignored_log, non_ascii_ignored, dotignored, rgignored, env_file, nested_file] do
         File.write!(file, "secret_token\n")
         assert {:ok, "No matches found."} = Grep.execute("secret_token", file)
       end
+
+      assert {:ok, "No matches found."} = Grep.execute("secret_token", dir)
+    end
+
+    test "applies glob eligibility to an explicit file target", %{dir: dir} do
+      txt_file = Path.join(dir, "note.txt")
+      ex_file = Path.join(dir, "code.ex")
+      File.write!(txt_file, "matching_token\n")
+      File.write!(ex_file, "matching_token\n")
+
+      assert {:ok, "No matches found."} =
+               Grep.execute("matching_token", txt_file, %{"glob" => "*.ex"})
+
+      assert {:ok, "code.ex:1:matching_token"} =
+               Grep.execute("matching_token", ex_file, %{"glob" => "*.ex"})
     end
 
     test "resolves relative sandbox deny_read entries against sandbox_root for a file target", %{
