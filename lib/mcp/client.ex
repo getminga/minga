@@ -191,7 +191,7 @@ defmodule Minga.MCP.Client do
     end
   end
 
-  # OTP can log an init stop reason before the caller sees it. Only local validation messages and protocol codes are safe here.
+  # OTP logs init failures before the caller can redact them. Never forward a server's error text.
   @spec startup_error(term()) :: String.t() | atom()
   defp startup_error({:request_failed, "server/discover", reason}) do
     "MCP server/discover failed (requires #{@protocol_version}): #{request_diagnostic(reason)}"
@@ -283,17 +283,20 @@ defmodule Minga.MCP.Client do
         {:error, :timeout, state}
 
       remaining ->
-        case send_request(state, method, params, remaining) do
-          {:ok, result, state} ->
-            received_at = state.monotonic_ms.()
-
-            with :ok <- tag_error(check_deadline(deadline, received_at), state) do
-              {:ok, result, received_at, state}
-            end
-
-          {:error, reason, state} ->
-            {:error, {:request_failed, method, reason}, state}
+        with {:ok, result, state} <- catalog_request(state, method, params, remaining),
+             received_at = state.monotonic_ms.(),
+             :ok <- tag_error(check_deadline(deadline, received_at), state) do
+          {:ok, result, received_at, state}
         end
+    end
+  end
+
+  @spec catalog_request(state(), String.t(), map(), timeout()) ::
+          {:ok, map(), state()} | {:error, {:request_failed, String.t(), term()}, state()}
+  defp catalog_request(state, method, params, timeout) do
+    case send_request(state, method, params, timeout) do
+      {:error, reason, state} -> {:error, {:request_failed, method, reason}, state}
+      success -> success
     end
   end
 
