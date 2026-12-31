@@ -377,6 +377,82 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       assert SlashCommand.completion_candidates(mock_state(), "thinking ") == []
     end
 
+    test "skill_argument_input?/1 recognizes /skill: completion queries" do
+      assert SlashCommand.skill_argument_input?("skill:")
+      assert SlashCommand.skill_argument_input?("skill:minga-t")
+      refute SlashCommand.skill_argument_input?("skill")
+      refute SlashCommand.skill_argument_input?("skills")
+      refute SlashCommand.skill_argument_input?("model skill:")
+    end
+
+    test "skill_completion_candidates/2 filters, ranks prefixes first, highlights matches, and tags sources" do
+      skills = [
+        %{name: "my-ticket-helper", description: "Helper\nwith newline", source: :global},
+        %{name: "minga-ticket-runner", description: "Run one ticket", source: :project},
+        %{name: "minga-ux", description: "UX review", source: :extension}
+      ]
+
+      assert [
+               %{
+                 label: "minga-ticket-runner",
+                 insert: "skill:minga-ticket-runner",
+                 tag: "project",
+                 group: "Skills",
+                 matches: []
+               },
+               %{
+                 label: "minga-ux",
+                 insert: "skill:minga-ux",
+                 tag: "extension",
+                 group: "Skills",
+                 matches: []
+               },
+               %{
+                 label: "my-ticket-helper",
+                 insert: "skill:my-ticket-helper",
+                 description: "Helper with newline",
+                 tag: "personal",
+                 group: "Skills",
+                 matches: []
+               }
+             ] = SlashCommand.skill_completion_candidates("skill:", skills)
+
+      assert [
+               %{label: "minga-ticket-runner", matches: [0, 1, 2, 3, 4, 5, 6]}
+             ] = SlashCommand.skill_completion_candidates("skill:minga-t", skills)
+
+      assert [
+               %{label: "minga-ticket-runner", matches: [6, 7, 8, 9, 10, 11]},
+               %{label: "my-ticket-helper", matches: [3, 4, 5, 6, 7, 8]}
+             ] = SlashCommand.skill_completion_candidates("skill:ticket", skills)
+    end
+
+    test "completion_candidates/2 returns cached skills for the active session without blocking",
+         %{tmp_dir: dir} do
+      session = start_session(dir)
+      state = mock_state(session: session)
+      assert SlashCommand.completion_candidates(state, "skill:") == []
+
+      skills = [%{name: "minga-ticket-runner", description: "Run one ticket", source: :project}]
+
+      cached_state =
+        put_in(state.workspace.agent_ui.panel.mention_completion, %{
+          skill_session: session,
+          skill_lookup: {:ready, session, skills}
+        })
+
+      assert [%{label: "minga-ticket-runner", insert: "skill:minga-ticket-runner"}] =
+               SlashCommand.completion_candidates(cached_state, "skill:minga-t")
+
+      other_session_state =
+        put_in(state.workspace.agent_ui.panel.mention_completion, %{
+          skill_session: self(),
+          skill_lookup: {:ready, self(), skills}
+        })
+
+      assert SlashCommand.completion_candidates(other_session_state, "skill:") == []
+    end
+
     test "returns exact model route candidates after model and a space", %{tmp_dir: dir} do
       session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
       assert {:ok, [candidate], _, _} = Session.cached_available_models(session)
