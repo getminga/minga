@@ -402,6 +402,30 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
     send(server, :close)
   end
 
+  test "preserves :timeout when a gateway stream times out after opening and emitting text" do
+    caller = self()
+
+    base_url =
+      gateway(fn conn -> conn |> sse([choice(%{"content" => "first"})]) |> hold_open(caller) end)
+
+    assert {:ok, response} =
+             ChatCompletions.stream(
+               base_url,
+               @token,
+               request([]),
+               receive_timeout: 50
+             )
+
+    assert Enum.to_list(response.events) == [{:text, "first"}, {:finish, {:error, :timeout}}]
+
+    assert {:timeout, message} = MingaAgent.ModelGateway.Route.classify_error(:timeout)
+    assert message =~ "timed out"
+    refute message =~ "network connection"
+
+    assert_receive {:gateway_waiting, server}
+    send(server, :close)
+  end
+
   defp gateway(plug) do
     {:ok, pid} =
       start_supervised(

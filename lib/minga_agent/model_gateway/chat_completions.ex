@@ -70,12 +70,30 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
 
   @doc "Starts an SSE reply using the route's exact model ID, context, and output cap."
   @spec stream(String.t(), String.t(), Request.t()) :: {:ok, Response.t()} | {:error, atom()}
-  def stream(base_url, token, %Request{} = request) do
+  @spec stream(String.t(), String.t(), Request.t(), keyword()) ::
+          {:ok, Response.t()} | {:error, atom()}
+  def stream(base_url, token, %Request{} = request, opts \\ []) do
+    receive_timeout = Keyword.get(opts, :receive_timeout, @stream_timeout)
+    connect_timeout = Keyword.get(opts, :connect_timeout, @stream_connect_timeout)
+    deadline = Keyword.get(opts, :stream_deadline, @stream_deadline)
+    timer = Keyword.get(opts, :schedule_deadline, &schedule_deadline/3)
+
     with {:ok, body} <- encode_request(request) do
       {worker, reply, result} =
-        start_request(@stream_deadline, fn reply ->
-          request_stream(base_url <> "/chat/completions", body, token, reply)
-        end)
+        start_request(
+          deadline,
+          fn reply ->
+            request_stream(
+              base_url <> "/chat/completions",
+              body,
+              token,
+              reply,
+              receive_timeout,
+              connect_timeout
+            )
+          end,
+          timer
+        )
 
       case result do
         :ready ->
@@ -243,7 +261,7 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
   # consumer demand. The watcher can stop the HTTP/1 checkout even during recv.
   @spec start_request(pos_integer(), (reference() -> term()), deadline_timer()) ::
           {pid(), reference(), :ready | catalog_result()}
-  defp start_request(timeout, run, timer \\ &schedule_deadline/3) do
+  defp start_request(timeout, run, timer) do
     owner = self()
     deadline = System.monotonic_time(:millisecond) + timeout
     reply = Process.alias([:reply])
@@ -284,10 +302,17 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     Process.send_after(watcher, message, deadline, abs: true)
   end
 
-  @spec request_stream(String.t(), iodata(), String.t(), reference()) :: term()
-  defp request_stream(url, body, token, reply) do
+  @spec request_stream(
+          String.t(),
+          iodata(),
+          String.t(),
+          reference(),
+          timeout(),
+          timeout()
+        ) :: term()
+  defp request_stream(url, body, token, reply, receive_timeout, connect_timeout) do
     headers = [{"accept", "text/event-stream"}, {"content-type", "application/json"}]
-    opts = http_options(token, headers, @stream_timeout, @stream_connect_timeout)
+    opts = http_options(token, headers, receive_timeout, connect_timeout)
     into = fn chunk, acc -> stream_chunk(chunk, acc, reply, token) end
 
     case Req.post(@http_request, [url: url, body: body, into: into] ++ opts) do
@@ -304,13 +329,19 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
         send(reply, {reply, :ready})
         finish_at_eof(reply, ChatCompletionEvents.new(token))
 
-      {:error, _exception} ->
+      {:error, exception} ->
+        reason = stream_transport_error(exception)
         # Before readiness this is a start error; after readiness the reply
         # alias is inactive and only the waiting stream consumer gets the error.
-        send(reply, {reply, {:error, :unavailable}})
-        send(await_reader(reply), {reply, {:finished, [{:finish, {:error, :unavailable}}]}})
+        send(reply, {reply, {:error, reason}})
+        send(await_reader(reply), {reply, {:finished, [{:finish, {:error, reason}}]}})
     end
   end
+
+  @spec stream_transport_error(term()) :: :timeout | :unavailable
+  defp stream_transport_error(%Req.TransportError{reason: :timeout}), do: :timeout
+  defp stream_transport_error(%{reason: :timeout}), do: :timeout
+  defp stream_transport_error(_exception), do: :unavailable
 
   @spec stream_chunk({:data, binary()}, http_acc(), reference(), String.t()) ::
           {:cont | :halt, http_acc()}
