@@ -272,11 +272,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
             copy_upgrade_cmd(state, row_id)
 
           GroupedDrawer.has_action?(actions, "upgrade_host") ->
-            RemoteUpgrade.schedule(
-              state,
-              name,
-              if(row, do: Keyword.put(opts, :destination, row), else: opts)
-            )
+            RemoteUpgrade.schedule(state, name, upgrade_options(opts, row))
 
           true ->
             state
@@ -286,6 +282,10 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerWorkflow do
         state
     end
   end
+
+  @spec upgrade_options(keyword(), ConnectionManager.destination() | nil) :: keyword()
+  defp upgrade_options(opts, nil), do: opts
+  defp upgrade_options(opts, row), do: Keyword.put(opts, :destination, row)
 
   @doc "Copies the terminal upgrade command for the selected host to the clipboard."
   @spec copy_upgrade_cmd(EditorState.t(), non_neg_integer()) :: EditorState.t()

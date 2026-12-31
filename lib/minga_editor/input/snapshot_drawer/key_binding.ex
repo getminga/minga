@@ -125,10 +125,9 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
 
   @spec keyed_target(t(), String.t(), String.t() | nil) :: intent() | :unbound
   defp keyed_target(binding, key, shortcut) do
-    if action = Enum.find(binding.controls, &(&1.key == key and &1.action_id != "set_query")) do
-      offered(binding.offer, action, 0)
-    else
-      keyed_row_or_empty(binding, key, shortcut)
+    case Enum.find(binding.controls, &(&1.key == key and &1.action_id != "set_query")) do
+      nil -> keyed_row_or_empty(binding, key, shortcut)
+      action -> offered(binding.offer, action, 0)
     end
   end
 
