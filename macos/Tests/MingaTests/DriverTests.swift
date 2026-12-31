@@ -486,6 +486,40 @@ struct DriverHandlerTests {
         #expect(input == ["enter 10", "r", "q", "enter 20", "q", "ack 2", "enter 21", "space down", "space tap", "r", "space down", "space-r chord", "enter 10", "r", "activate close 10", "\u{1b}"])
     }
 
+    @Test("Focused extension cards report window resignation and reintroduce focus to a replacement connection")
+    func extensionCardFocusAcrossWindowAndConnectionChanges() async throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let policy = mounted.editor.focusPolicy
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 0))
+        let card = PopoverFooterKeyboardResponder()
+        mounted.editor.addSubview(card)
+        card.configure(cardID: 1, offer: 10, intents: [
+            .trigger(surface: .extensionPanel, offer: 10, actionID: "refresh", rowID: 0),
+        ], focusPolicy: policy, sendAction: { _ in }, onFocusChange: { _ in })
+
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"<F6>"}"#))
+        #expect(mounted.window.firstResponder === card)
+        policy.windowDidResignKey()
+        policy.windowDidBecomeKey()
+
+        func input(_ encoder: SpyEncoder) -> [String] {
+            encoder.actions.compactMap { action in
+                switch action {
+                case .surfaceAction(.singleton(.extensionCardFocus), let offer, let verb, 0): "\(verb) \(offer)"
+                case .keyPress(114, 0, _, 0): "r"
+                default: nil
+                }
+            }
+        }
+        #expect(input(mounted.spy) == ["enter 10", "leave 10", "enter 10"])
+
+        let replacement = SpyEncoder()
+        mounted.editor.installConnectionEncoder(replacement)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"r"}"#))
+        #expect(input(replacement) == ["enter 10", "r"])
+    }
+
     @Test("rapid Escape uses the second ordered key and the exact committed card")
     func extensionEscapeCommit() async throws {
         let mounted = try mount()
