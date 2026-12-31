@@ -9,7 +9,9 @@ Render             | RenderModel.UI.Builder / StructuredListBuilder and FocusOwn
                    | project the drawer and its keyboard ownership from one intent.
                    | Frontend.Emit.emit_encoded_frame -> Manager.PendingFrame.from_commands
                    | -> OutputPressure admission associates the projection with the
-                   | one Port-admitted frame. No drawer change inherits the projection.
+                   | one Port-admitted frame. An omitted drawer command inherits it;
+                   | StructuredListEncoder can instead update selected_id with
+                   | replace_rows = 0 under the same offer and resident rows.
 StartNative,       | AppKit: CommandDispatcher.install / settleDeliveries call settle.
 MacPublish,        | Split synchronous input-visible publication (publishApplied,
 MacAck, MacEffects | publish, applyListDrawers and the focus-owner projection) from
@@ -54,12 +56,33 @@ NativeReady        | OutputPressure.revoke_frames retains the exact Port-written
                    | The native ResetProbe handler queues Ready behind older ACKs;
                    | Manager's in-place reset preserves the input display evidence.
                    | Manager.handle_info's exact Port match excludes retired Ports.
-FinishWait,        | MingaEditor durable input -> Input.Ordered.admit/drain; completion
-Dispatch           | of an earlier wait can change the modal owner before dispatch.
-                   | Input.Router/WhichKey and Input.key_sequence_pending? (Vim includes
-                   | Describe Key) run first. Then Input.SnapshotDrawer may resolve
-                   | against the stamped projection and require its offer to remain
-                   | current before using the existing drawer action validator
+RestartManager,    | Manager.start_port(:connected) opens the inherited fd and
+Reconnect          | probes without a prior flight; AppKit retains its projection.
+                   | Supervisor's rest_for_one restarts the downstream Editor too;
+                   | Ready reports dimensions/capabilities and the epoch, not a drawer.
+                   | CommandDispatcher.replaceConnection/GUIState.resetProtocolConnection
+                   | clear AppKit's projection on true transport replacement. But
+                   | Manager.start_port(:connected) and ready_origin :new_connection
+                   | do not prove which attachment this is. Either connected
+                   | startup has unknown evidence until an exact applied ACK.
+                   | Manager knows a freshly spawned GTK child has empty chrome.
+EnableMacInput     | On true AppKit replacement, EditorNSView.invalidateConnection
+                   | rejects user input and beginHandshake only installs a handshake
+                   | encoder. MingaApp.installStartupFrameCallback installs the raw
+                   | encoder on first publication. That callback is in MacEffects,
+                   | after ACK enqueue in the target fence. On a surviving socket
+                   | this gate never closes merely because Manager restarted.
+StartOwner,        | Earlier input in the new Editor can open a modal sequence; no
+FinishWait,        | pending sequence is inherited from a crashed Editor. Completion
+Dispatch           | of an Ordered wait can also change the owner before dispatch.
+                   | Input.Router/WhichKey and Vim Describe Key take the next key
+                   | before drawer arbitration and keep ownership on a prefix.
+                   | Ctrl-G keeps its existing interrupt route. A confirmed unowned
+                   | key follows its usual route. Unknown evidence neither grants
+                   | a drawer action nor implies normal fallback for an ambiguous
+                   | drawer key. Then Input.SnapshotDrawer may resolve against the
+                   | stamped projection and validate its original offer/action/row
+                   | (not the current selection) using the existing drawer validator
                    | (SnapshotDrawer.click / allowed?). Remove the
                    | eager native snapshotShortcut / activate_snapshot_shortcut route.
 Pointer            | StructuredListView.emit / DrawerActions.send_for_offer emit the
@@ -69,9 +92,19 @@ Pointer            | StructuredListView.emit / DrawerActions.send_for_offer emit
 
 This slice refines FrameProtocol's ClientApply/ClientAcknowledge only where
 raw input can observe their ordering. Its FIFO collapses writer + live Port;
-its bound starts at an acknowledged scene. The live reset slice covers the
-ordered Ready handoff and rejects input authority from a retired Port packet.
-A new Port starts empty; a Ready alone cannot supply a new drawer projection.
+its bound starts at an acknowledged scene, or models one startup handshake
+after at most one Manager/transport replacement. On a surviving socket, the
+new Manager and Editor can see identical Ready and raw key bytes whether
+AppKit retained a focused drawer with no eligible action or was unowned.
+Neither process can choose ordinary routing from that evidence. The proposed
+product rule for review is to retire only ambiguous drawer attempts in that
+interval (including after Ready), until the first exact applied keyframe.
+On that surviving socket, leave the raw path open: proven pending owners and
+independent routes such as Ctrl-G still run. On true AppKit replacement, the
+existing startup gate admits no raw packet until the first committed frame's
+callback; its ACK is ahead of the first accepted key even if still buffered.
+A freshly spawned GTK child is independently known empty. No new startup
+gate, first-attachment flag or wire field is required.
 FrameProtocol also models a deliberately dropped result. A sender that silently
 drops an applied status and keeps sending raw keys on that same Port would
 make attribution impossible; the live writer must admit the durable ACK
@@ -84,15 +117,25 @@ offer/filter alias checks. This slice uses an ordinary pointer row: it neither
 changes nor re-proves the special held-row or filter receipt predicates.
 *)
 
-CONSTANTS Frontends, InitialViews, Frames, Owners, Waits, MaxInputs, Probes, Fault
+CONSTANTS Frontends, InitialViews, Frames, Owners, Waits, MaxInputs, Recovery, Fault
 VARIABLES native, manager, frame, editor, wire, captures
 vars == <<native, manager, frame, editor, wire, captures>>
 
-\* Unowned can be a visible, blurred drawer: pointer hits don't require keyboard focus.
-Views == {"unowned", "old-miss", "old-hit", "new-hit"}
+\* A blurred drawer can still receive actual clicks; an empty projection has no rows.
+Unowned(view) == view \in {"unowned", "empty"}
 PendingOwners == {"describe", "leader", "pending"}
-Aim(view) == IF view = "old-hit" THEN <<17, "old-action", 1>> ELSE <<21, "new-action", 2>>
-PointerAim(view) == IF view = "new-hit" THEN <<21, "new-action", 2>> ELSE <<17, "old-action", 1>>
+PrefixLen(owner) == IF owner \in {"describe", "leader"} THEN 2 ELSE IF owner = "pending" THEN 1 ELSE 0
+RowA == <<17, "old-action", 1>>
+RowB == <<17, "old-action", 2>>
+NewRow == <<21, "new-action", 2>>
+Aim(view) == CASE view = "old-hit" -> RowA
+                  [] view = "old-selection" -> RowB
+                  [] OTHER -> NewRow
+Offered(view) == CASE view = "empty" -> {}
+                      [] view = "new-hit" -> {NewRow}
+                      [] OTHER -> {RowA, RowB}
+PointerAim(view) == IF view = "new-hit" THEN NewRow ELSE RowA
+AppliedFrameKinds == {"same", "selection", "replace", "clear"}
 OldFrame == <<4, 1>>
 NextFrame == <<4, 2>>
 NoFrame == [kind |-> "none", id |-> <<0, 0>>, delta |-> "unchanged"]
@@ -105,22 +148,33 @@ ToSet(seq) == {seq[i] : i \in DOMAIN seq}
 Init ==
     \E f \in Frontends, v \in InitialViews, w \in Waits, p \in Owners :
       /\ native = [frontend |-> f, shown |-> v, stage |-> "idle", key |-> 0,
-                    accepted |-> <<>>, replied |-> FALSE]
-      /\ manager = [shown |-> v, last |-> OldFrame, flight |-> FALSE,
+                    accepted |-> <<>>, replied |-> FALSE, inputEnabled |-> TRUE]
+      /\ manager = [shown |-> v, last |-> OldFrame, flight |-> FALSE, origin |-> "steady",
                      renderBase |-> OldFrame, probe |-> "none", injected |-> FALSE]
       /\ frame = NoFrame
-      /\ editor = [live |-> v, waiting |-> w, owner |-> p, queue |-> <<>>, done |-> <<>>]
+      /\ editor = [live |-> v, waiting |-> w, owner |-> p, remaining |-> PrefixLen(p),
+                    queue |-> <<>>, done |-> <<>>]
       /\ wire = <<>>
       /\ captures = <<>>
 
 ApplyDelta(shown) == IF frame.delta = "unchanged" THEN shown ELSE frame.delta
+AwaitingReady == manager.probe \in {"waiting", "restart"}
+InitialIdentity == IF manager.origin = "steady" THEN OldFrame ELSE NoFrame.id
+ConnectedStartup == manager.origin \in {"restart", "connected-fresh"}
+KnownInputView == ~ConnectedStartup \/ manager.last # NoFrame.id
 
 Render ==
     /\ frame = NoFrame
+    /\ ~AwaitingReady
     /\ \E k \in Frames :
-         /\ frame' = [kind |-> k, id |-> NextFrame,
-                      delta |-> IF k = "same" THEN "unchanged" ELSE "new-hit"]
-         /\ editor' = [editor EXCEPT !.live = IF k = "same" THEN @ ELSE "new-hit"]
+         /\ k = "selection" => editor.live = "old-hit"
+         /\ manager.origin # "steady" => k \in {"replace", "clear", "reject"}
+         /\ LET delta == CASE k = "same" -> "unchanged"
+                             [] k = "selection" -> "old-selection"
+                             [] k = "clear" -> "empty"
+                             [] OTHER -> "new-hit"
+            IN /\ frame' = [kind |-> k, id |-> NextFrame, delta |-> delta]
+               /\ editor' = [editor EXCEPT !.live = IF k = "same" THEN @ ELSE delta]
     /\ manager' = [manager EXCEPT !.flight = TRUE]
     /\ native' = [native EXCEPT !.stage = "inbound"]
     /\ UNCHANGED <<wire, captures>>
@@ -146,8 +200,15 @@ MacAck ==
     /\ native' = [native EXCEPT !.stage = IF Fault = "mac-replay-before-ack" THEN "idle" ELSE "mac-effects"]
     /\ UNCHANGED <<manager, frame, editor, captures>>
 
+EnableMacInput ==
+    /\ native.stage \in {"mac-effects", "mac-early-effects"}
+    /\ ~native.inputEnabled
+    /\ native' = [native EXCEPT !.inputEnabled = TRUE]
+    /\ UNCHANGED <<manager, frame, editor, wire, captures>>
+
 MacEffects ==
     /\ native.stage \in {"mac-effects", "mac-early-effects"}
+    /\ native.inputEnabled
     /\ native' = [native EXCEPT !.stage = IF @ = "mac-early-effects" THEN "mac-ack" ELSE "idle"]
     /\ UNCHANGED <<manager, frame, editor, wire, captures>>
 
@@ -173,18 +234,45 @@ RejectFrame ==
     /\ native' = [native EXCEPT !.stage = "idle"]
     /\ UNCHANGED <<manager, frame, editor, captures>>
 
-NativeStep == StartNative \/ MacPublish \/ MacAck \/ MacEffects
+NativeStep == StartNative \/ MacPublish \/ MacAck \/ EnableMacInput \/ MacEffects
               \/ GtkAck \/ GtkEffects \/ GtkPresent \/ RejectFrame
 
 SendProbe ==
-    /\ Probes
+    /\ "probe" \in Recovery
     /\ manager.flight
     /\ manager.probe = "none"
     /\ manager' = [manager EXCEPT !.probe = "waiting"]
     /\ UNCHANGED <<native, frame, editor, wire, captures>>
 
+StartReplacement ==
+    /\ frame = NoFrame
+    /\ manager.probe = "none"
+    /\ captures = <<>>
+    /\ wire = <<>>
+
+RestartManager ==
+    /\ "restart" \in Recovery
+    /\ native.frontend = "macos"
+    /\ StartReplacement
+    /\ manager' = [manager EXCEPT !.shown = "unknown", !.last = NoFrame.id,
+                     !.renderBase = NoFrame.id, !.probe = "restart", !.origin = "restart"]
+    /\ editor' = [editor EXCEPT !.live = "empty", !.owner = "none", !.remaining = 0, !.waiting = FALSE]
+    /\ UNCHANGED <<native, frame, wire, captures>>
+
+Reconnect ==
+    /\ "reconnect" \in Recovery
+    /\ StartReplacement
+    /\ LET spawned == native.frontend = "gtk" IN
+         /\ manager' = [manager EXCEPT !.shown = IF spawned THEN "empty" ELSE "unknown",
+                          !.last = NoFrame.id, !.renderBase = NoFrame.id, !.probe = "restart",
+                          !.origin = IF spawned THEN "reconnect" ELSE "connected-fresh"]
+         /\ native' = [native EXCEPT !.shown = "empty", !.replied = spawned, !.inputEnabled = spawned]
+         /\ wire' = IF spawned THEN <<Ready(ProbeEpoch)>> ELSE <<>>
+    /\ editor' = [editor EXCEPT !.live = "empty", !.owner = "none", !.remaining = 0, !.waiting = FALSE]
+    /\ UNCHANGED <<frame, captures>>
+
 NativeReady ==
-    /\ manager.probe = "waiting"
+    /\ AwaitingReady
     /\ native.stage = "idle"
     /\ ~native.replied
     /\ wire' = Append(wire, Ready(ProbeEpoch))
@@ -194,34 +282,38 @@ NativeReady ==
 \* Model a possible old data envelope delivered to Manager as a merged receive
 \* event; its trusted Port tag is not part of its status bytes.
 InjectStatus ==
-    /\ frame # NoFrame
+    /\ frame # NoFrame \/ manager.origin # "steady"
     /\ ~manager.injected
     /\ \/ \E id \in {<<3, 2>>, <<4, 3>>, OldFrame} :
                wire' = Append(wire, LiveStatus("applied", id))
-       \/ (wire' = Append(wire, Status("applied", frame.id, "retired")))
-       \/ (manager.last = frame.id /\ wire' = Append(wire, LiveStatus("applied", frame.id)))
-       \/ (manager.probe = "waiting" /\ wire' = Append(wire, Ready(ProbeEpoch - 1)))
+       \/ (manager.origin \in {"reconnect", "connected-fresh"}
+           /\ wire' = Append(wire, Status("applied", NextFrame, "retired")))
+       \/ (frame # NoFrame /\ manager.last = frame.id /\ wire' = Append(wire, LiveStatus("applied", frame.id)))
+       \/ (AwaitingReady /\ wire' = Append(wire, Ready(ProbeEpoch - 1)))
     /\ manager' = [manager EXCEPT !.injected = TRUE]
     /\ UNCHANGED <<native, frame, editor, captures>>
 
-\* No desktop key callback runs inside the safe commit interval. This is
-\* exclusion, not eventual scheduling or a transition that discards a key.
-InputTurn == native.stage \in {"idle", "inbound", "mac-effects", "mac-early-effects"}
-             \/ (Fault = "gtk-key-inside-presentation" /\ native.stage \in {"gtk-effects", "gtk-present"})
+\* The existing startup gate is independent of commit-turn exclusion. Once
+\* enabled, the commit turn excludes reentry; it does not discard a raw key.
+InputTurn ==
+    /\ native.inputEnabled
+    /\ \/ native.stage \in {"idle", "inbound", "mac-effects", "mac-early-effects"}
+       \/ (Fault = "gtk-key-inside-presentation" /\ native.stage \in {"gtk-effects", "gtk-present"})
 CanCapture == Len(captures) < MaxInputs
 
 CaptureKey ==
     /\ CanCapture
     /\ native.key = 0
     /\ InputTurn
-    /\ captures' = Append(captures, [kind |-> "key", view |-> native.shown, at |-> native.stage])
+    /\ \E key \in IF Recovery \cap {"restart", "reconnect"} # {} THEN {"candidate", "interrupt"} ELSE {"candidate"} :
+          captures' = Append(captures, [kind |-> "key", key |-> key, view |-> native.shown, at |-> native.stage])
     /\ native' = [native EXCEPT !.key = Len(captures')]
     /\ UNCHANGED <<manager, frame, editor, wire>>
 
 EnqueueKey ==
     /\ native.key # 0
     /\ InputTurn
-    /\ wire' = Append(wire, [kind |-> "key", id |-> native.key])
+    /\ wire' = Append(wire, [kind |-> "key", id |-> native.key, key |-> captures[native.key].key])
     /\ native' = [native EXCEPT !.key = 0, !.accepted = Append(@, native.key)]
     /\ UNCHANGED <<manager, frame, editor, captures>>
 
@@ -231,6 +323,8 @@ EnqueueKey ==
 Pointer ==
     /\ CanCapture
     /\ InputTurn
+    /\ native.frontend # "gtk" \/ native.key = 0
+    /\ native.shown # "empty"
     /\ captures' = Append(captures, [kind |-> "pointer", view |-> native.shown, at |-> native.stage])
     /\ wire' = Append(wire, [kind |-> "pointer", id |-> Len(captures'), target |-> PointerAim(native.shown)])
     /\ native' = [native EXCEPT !.accepted = Append(@, Len(captures'))]
@@ -239,8 +333,9 @@ Pointer ==
 ReceiveStatus(p) ==
     CASE p.port # "live" /\ Fault # "retired-port-promotes" -> manager
       [] p.kind = "ready" ->
-         IF manager.probe = "waiting" /\ p.epoch = ProbeEpoch
-         THEN [manager EXCEPT !.probe = "done", !.flight = FALSE, !.renderBase = NoFrame.id]
+         IF AwaitingReady /\ p.epoch = ProbeEpoch
+         THEN [manager EXCEPT !.probe = "done", !.flight = FALSE, !.renderBase = NoFrame.id,
+                 !.shown = IF @ = "unknown" /\ Fault = "ready-is-unowned" THEN "empty" ELSE @]
          ELSE manager
       [] ~manager.flight \/ (p.identity # frame.id /\ Fault # "wrong-status-promotes") -> manager
       [] manager.probe = "waiting" ->
@@ -261,6 +356,7 @@ Receive ==
          IF p.kind \in {"key", "pointer"}
          THEN /\ editor' = [editor EXCEPT !.queue = Append(@,
                     [id |-> p.id, kind |-> p.kind, waited |-> editor.waiting,
+                     known |-> KnownInputView, key |-> IF p.kind = "key" THEN p.key ELSE "pointer",
                      binding |-> IF p.kind = "key" THEN manager.shown ELSE p.target])]
               /\ UNCHANGED manager
          ELSE /\ manager' = ReceiveStatus(p)
@@ -268,19 +364,34 @@ Receive ==
     /\ wire' = Tail(wire)
     /\ UNCHANGED <<native, frame, captures>>
 
+\* An earlier independent command can establish a prefix in the new Editor.
+StartOwner ==
+    /\ ConnectedStartup
+    /\ manager.probe = "done"
+    /\ captures = <<>>
+    /\ editor.owner = "none"
+    /\ \E p \in Owners \cap PendingOwners :
+         editor' = [editor EXCEPT !.owner = p, !.remaining = PrefixLen(p)]
+    /\ UNCHANGED <<native, manager, frame, wire, captures>>
+
 FinishWait ==
     /\ editor.waiting
-    /\ \E p \in Owners : editor' = [editor EXCEPT !.waiting = FALSE, !.owner = p]
+    /\ \E p \in Owners : editor' = [editor EXCEPT !.waiting = FALSE, !.owner = p, !.remaining = PrefixLen(p)]
     /\ UNCHANGED <<native, manager, frame, wire, captures>>
 
 Route(p) ==
-    IF p.kind = "pointer" THEN IF p.binding = PointerAim(editor.live) THEN p.binding ELSE <<"inert">>
-    ELSE IF editor.owner # "none" /\ Fault # "drawer-before-modal-owner" THEN <<editor.owner>>
-    ELSE LET v == IF Fault = "resolve-against-live-drawer" /\ p.waited /\ manager.last = NextFrame
-                  THEN editor.live ELSE p.binding IN
-         CASE v = "unowned" -> <<"normal">>
-           [] v = "old-miss" \/ v # editor.live -> <<"inert">>
-           [] OTHER -> Aim(v)
+    CASE p.kind = "pointer" -> IF p.binding \in Offered(editor.live) THEN p.binding ELSE <<"inert">>
+      [] p.key = "interrupt" -> <<"normal">>
+      [] /\ editor.owner # "none" /\ Fault # "drawer-before-modal-owner"
+         /\ ~(Fault = "lose-prefix-owner" /\ PrefixLen(editor.owner) = 2 /\ editor.remaining = 1)
+         -> <<editor.owner>>
+      [] OTHER ->
+         LET v == IF Fault = "resolve-against-live-drawer" /\ p.waited /\ manager.last = NextFrame
+                  THEN editor.live ELSE p.binding
+         IN CASE Unowned(v) -> <<"normal">>
+              [] v \in {"unknown", "old-miss"} \/ Unowned(editor.live)
+                 \/ Aim(v) \notin Offered(editor.live) -> <<"inert">>
+              [] OTHER -> Aim(v)
 
 Dispatch ==
     /\ ~editor.waiting
@@ -288,34 +399,51 @@ Dispatch ==
     /\ LET p == Head(editor.queue) IN
          editor' = [editor EXCEPT !.queue = Tail(@),
                        !.done = Append(@, [id |-> p.id, kind |-> p.kind, view |-> editor.live,
-                                           owner |-> editor.owner, waited |-> p.waited, result |-> Route(p)]),
-                       !.owner = IF p.kind = "key" THEN "none" ELSE @]
+                                           owner |-> editor.owner, remaining |-> editor.remaining,
+                                           waited |-> p.waited, known |-> p.known, key |-> p.key, result |-> Route(p)]),
+                       !.owner = IF p.kind = "key" /\ (editor.remaining = 1 \/ p.key = "interrupt") THEN "none" ELSE @,
+                       !.remaining = CASE p.key = "interrupt" -> 0
+                                        [] p.kind = "key" /\ @ > 0 -> @ - 1
+                                        [] OTHER -> @]
     /\ UNCHANGED <<native, manager, frame, wire, captures>>
 
 Next == Render \/ NativeStep \/ CaptureKey \/ EnqueueKey \/ Pointer \/ InjectStatus
-        \/ SendProbe \/ NativeReady \/ Receive \/ FinishWait \/ Dispatch
+        \/ SendProbe \/ RestartManager \/ Reconnect \/ NativeReady \/ Receive
+        \/ StartOwner \/ FinishWait \/ Dispatch
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(NativeStep) /\ WF_vars(NativeReady) /\ WF_vars(EnqueueKey) /\ WF_vars(Receive)
         /\ WF_vars(FinishWait) /\ WF_vars(Dispatch)
 
 Expected(d) ==
     LET view == captures[d.id].view IN
-      CASE d.kind = "pointer" -> IF PointerAim(view) = PointerAim(d.view) THEN PointerAim(view) ELSE <<"inert">>
+      CASE d.kind = "pointer" -> IF PointerAim(view) \in Offered(d.view) THEN PointerAim(view) ELSE <<"inert">>
+        [] d.key = "interrupt" -> <<"normal">>
         [] d.owner \in PendingOwners -> <<d.owner>>
-        [] view = "unowned" -> <<"normal">>
-        [] view \in {"old-hit", "new-hit"} /\ view = d.view -> Aim(view)
+        [] ~d.known -> <<"inert">>
+        [] Unowned(view) -> <<"normal">>
+        [] view \in {"old-hit", "old-selection", "new-hit"} /\ ~Unowned(d.view)
+           /\ Aim(view) \in Offered(d.view) -> Aim(view)
         [] OTHER -> <<"inert">>
 
 UsesDisplayedFrame ==
-    /\ \A p \in ToSet(editor.queue) : p.kind = "key" => p.binding = captures[p.id].view
+    /\ \A p \in ToSet(editor.queue) : p.kind = "key" =>
+         p.binding = IF p.known THEN captures[p.id].view ELSE "unknown"
     /\ \A d \in ToSet(editor.done) : d.result = Expected(d)
     /\ \A i \in DOMAIN editor.done : editor.done[i].id = native.accepted[i]
 
 StatusKeepsPublication ==
-    /\ manager.probe # "waiting" =>
-         manager.last = IF ~manager.flight /\ frame.kind \in {"same", "replace"} THEN frame.id ELSE OldFrame
+    /\ ~AwaitingReady =>
+         manager.last = IF ~manager.flight /\ frame.kind \in AppliedFrameKinds THEN frame.id ELSE InitialIdentity
+    /\ manager.probe = "restart" => ~manager.flight /\ manager.last = NoFrame.id
     /\ manager.probe = "waiting" => manager.flight /\ manager.renderBase = OldFrame
-    /\ manager.probe = "done" => ~manager.flight /\ manager.renderBase = NoFrame.id
+    /\ manager.probe = "done" /\ manager.origin = "steady" =>
+         ~manager.flight /\ manager.renderBase = NoFrame.id
+
+\* The writer may still hold the ACK when the callback first enables keys.
+FreshAppKitInputFollowsAck ==
+    (manager.origin = "connected-fresh" /\ native.inputEnabled) =>
+      (frame.kind \in AppliedFrameKinds /\
+       (manager.last = frame.id \/ LiveStatus("applied", frame.id) \in ToSet(wire)))
 
 NoLostInput ==
     \A i \in 1..MaxInputs : (i \in DOMAIN captures) ~> (\E d \in ToSet(editor.done) : d.id = i)
