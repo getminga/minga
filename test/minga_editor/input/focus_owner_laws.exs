@@ -10,6 +10,7 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
+  alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.State
   alias MingaEditor.State.Windows
 
@@ -49,6 +50,9 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
     cutoff(&MingaEditor.Input.InlineAsk.spec/1)
     cutoff(&MingaEditor.Layout.GUI.diagnostics_available?/1)
     cutoff(&MingaEditor.Shell.Traditional.ModalWorkflow.completion_generation/1)
+    # All states start without a snapshot drawer; these menu, quit and pane transitions
+    # cannot end a drawer edit or allocate a new drawer offer.
+    cutoff(&GroupedDrawer.next_offer/0)
 
     law(stale_escape_does_not_close_new_menu(pid),
       requires: is_pid(pid),

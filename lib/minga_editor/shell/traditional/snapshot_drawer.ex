@@ -192,12 +192,26 @@ defmodule MingaEditor.Shell.Traditional.SnapshotDrawer do
   end
 
   @spec query_enabled?(StructuredList.t()) :: boolean()
-  defp query_enabled?(model) do
-    Enum.count(model.controls, fn control ->
-      control.kind == :filter and control.action_id == "set_query" and
-        Bitwise.band(control.flags, StructuredList.control_disabled()) == 0
-    end) == 1
+  defp query_enabled?(%StructuredList{controls: controls}),
+    do: one_query_control?(controls, false)
+
+  @spec one_query_control?([StructuredList.Control.t()], boolean()) :: boolean()
+  defp one_query_control?([], found?), do: found?
+
+  defp one_query_control?([%{kind: :filter, action_id: "set_query", flags: flags} | rest], found?) do
+    cond do
+      Bitwise.band(flags, StructuredList.control_disabled()) != 0 ->
+        one_query_control?(rest, found?)
+
+      found? ->
+        false
+
+      true ->
+        one_query_control?(rest, true)
+    end
   end
+
+  defp one_query_control?([_other | rest], found?), do: one_query_control?(rest, found?)
 
   @doc "Issues one filter offer for an eligible field, independently of its rows."
   @spec offer_filter(t()) :: t()
