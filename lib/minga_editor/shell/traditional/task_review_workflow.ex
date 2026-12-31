@@ -1240,7 +1240,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
            not TaskReview.has_preview?(review, review.selected)
 
   defp missing_tour_preview?(review, view, _folds, {:command, :task_review_keep_all}),
-    do: tour_view?(review, view) and map_size(review.file_diff_errors) > 0
+    do:
+      tour_view?(review, view) and review.unavailable == [] and
+        not TaskReview.all_previews_ready?(review)
 
   defp missing_tour_preview?(_review, _view, _folds, _action), do: false
 
@@ -1331,7 +1333,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp action_available?(review, view, _folds, {:command, :task_review_keep_all}),
     do:
       review.pending != [] and review.unavailable == [] and
-        (not tour_view?(review, view) or map_size(review.file_diff_errors) == 0)
+        (not tour_view?(review, view) or TaskReview.all_previews_ready?(review))
 
   defp action_available?(
          %TaskReview{pending: [], unavailable: [], decisions: [_ | _]},
@@ -1937,9 +1939,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec confirm_keep_all(State.t()) :: State.t()
   defp confirm_keep_all(state) do
     case {focused_current(state), mounted(state.workspace)} do
-      {{%TaskReview{pending: [_ | _], unavailable: [], file_diff_errors: errors}, _}, _}
-      when map_size(errors) > 0 ->
-        if native_gui?(state) do
+      {{%TaskReview{pending: [_ | _], unavailable: []} = review, _}, _} ->
+        if native_gui?(state) and not TaskReview.all_previews_ready?(review) do
           NoticeWorkflow.publish(
             state,
             "Keep all is unavailable while a change's diff preview cannot be shown."
@@ -1947,9 +1948,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         else
           open_keep_all_prompt(state)
         end
-
-      {{%TaskReview{pending: [_ | _], unavailable: []}, _}, _} ->
-        open_keep_all_prompt(state)
 
       {{%TaskReview{unavailable: [_ | _]}, _}, _} ->
         NoticeWorkflow.publish(
@@ -1979,9 +1977,19 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def keep_confirmed(state, %{tab: tab_id, offer: offer, pane: pane}) do
     case {focused_current(state), mounted(state.workspace)} do
       {{review, ^pane}, {_, ^pane, _, %{offer: ^offer}, _}} when offer > 0 ->
-        if tab_id == tab(state),
-          do: schedule_action(state, review, pane, {:decide, pane, :keep, review.all}),
-          else: NoticeWorkflow.publish(state, "The review changed. Confirm Keep all again.")
+        cond do
+          tab_id != tab(state) ->
+            NoticeWorkflow.publish(state, "The review changed. Confirm Keep all again.")
+
+          native_gui?(state) and not TaskReview.all_previews_ready?(review) ->
+            NoticeWorkflow.publish(
+              state,
+              "Keep all is unavailable while a change's diff preview cannot be shown."
+            )
+
+          true ->
+            schedule_action(state, review, pane, {:decide, pane, :keep, review.all})
+        end
 
       _ ->
         NoticeWorkflow.publish(state, "The review changed. Confirm Keep all again.")
@@ -2052,8 +2060,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   end
 
   @spec maybe_preload_stop_diffs(State.t(), TaskReview.t(), pane()) :: State.t()
-  defp maybe_preload_stop_diffs(state, %TaskReview{diffs_hidden?: true}, _pane), do: state
-
   defp maybe_preload_stop_diffs(state, %TaskReview{} = review, pane) do
     if native_gui?(state), do: preload_stop_if_missing(state, review, pane), else: state
   end
@@ -2673,7 +2679,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @spec maybe_preload_review_diffs(TaskReview.t(), boolean()) :: TaskReview.t()
   defp maybe_preload_review_diffs(review, false), do: review
-  defp maybe_preload_review_diffs(%TaskReview{diffs_hidden?: true} = review, true), do: review
   defp maybe_preload_review_diffs(%TaskReview{pending: []} = review, true), do: review
 
   defp maybe_preload_review_diffs(%TaskReview{pending: pending} = review, true) do
@@ -3623,8 +3628,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           do: rebuild_review_view(review, view.offer, :description, pin_summary?),
           else: rebuild_review_view(review, nil, :rebuilt, pin_summary?)
 
-      prior.selected != review.selected and not is_nil(review.selected) and pin_summary? and
-          not Map.has_key?(view.changes, review.selected) ->
+      prior.selected != review.selected and pin_summary? and
+          ((not is_nil(review.selected) and not Map.has_key?(view.changes, review.selected)) or
+             TaskReview.has_preview?(prior, prior.selected) !=
+               TaskReview.has_preview?(review, review.selected)) ->
         rebuild_review_view(review, nil, :rebuilt, pin_summary?)
 
       prior.selected != review.selected ->

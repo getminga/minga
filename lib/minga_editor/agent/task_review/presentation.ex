@@ -543,7 +543,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     preview_ready? = TaskReview.has_preview?(review, review.selected)
 
     keep_all =
-      if review.unavailable == [] and map_size(review.file_diff_errors) == 0,
+      if review.unavailable == [] and TaskReview.all_previews_ready?(review),
         do: [{"Y", "Keep all", :key, :task_review_keep_all, false}],
         else: []
 
@@ -740,7 +740,15 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   end
 
   @spec tour_hunk_diff_lines(TaskReview.t(), TaskReview.key()) :: [TaskReview.diff_line()]
-  defp tour_hunk_diff_lines(%TaskReview{diffs_hidden?: true}, _key), do: []
+  defp tour_hunk_diff_lines(
+         %TaskReview{diffs_hidden?: true, file_diff_errors: file_diff_errors},
+         key
+       ) do
+    case Map.fetch(file_diff_errors, key) do
+      {:ok, reason} -> [{:note, reason}]
+      :error -> []
+    end
+  end
 
   defp tour_hunk_diff_lines(
          %TaskReview{

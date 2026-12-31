@@ -2304,4 +2304,138 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert NoticeWorkflow.message(refused) =~
              "Preview unavailable: your edit overlaps this change."
   end
+
+  test "stepping from an overlapped hunk to a reviewable hunk rebuilds Tour actions so Keep and Reject re-enable (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    # Two pending hunks in the same file; overlap and save only the first hunk.
+    edit(buffer, @first, "first-hunk")
+    edit(buffer, @both, "second-hunk")
+
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {_id, _, _, view1, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    # First hunk has no preview, so Keep and Reject are withheld.
+    refute Enum.any?(view1.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    refute Enum.any?(view1.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_reject}))
+           end)
+
+    # Stepping to the second hunk (which has a loaded preview) rebuilds the chrome with Keep and Reject.
+    stepped = opened |> TaskReviewWorkflow.navigate(:next) |> settle()
+    {id, _, _, view2, _, _} = TaskReviewWorkflow.document(stepped.workspace)
+    assert view2.generation != view1.generation
+    assert view2.offer != view1.offer
+
+    assert Enum.any?(view2.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    assert Enum.any?(view2.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_reject}))
+           end)
+
+    # Stepping back to the overlapped first hunk removes Keep and Reject again.
+    back = stepped |> TaskReviewWorkflow.navigate(:previous) |> settle()
+    {_, _, _, view3, _, _} = TaskReviewWorkflow.document(back.workspace)
+
+    refute Enum.any?(view3.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    # Moving back to the second hunk and keeping settles only the second hunk.
+    kept =
+      stepped
+      |> TaskReviewWorkflow.decide_presented(
+        id,
+        view2.generation,
+        view2.offer,
+        :task_review_keep
+      )
+      |> finish(:decide)
+      |> settle()
+
+    assert {[_overlapped_first], _, {1, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    {_, _, _, kept_view, _, _} = TaskReviewWorkflow.document(kept.workspace)
+
+    refute Enum.any?(kept_view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+  end
+
+  test "collapsing the diff with = does not bypass Keep all or Keep preview guards after a saved overlap refresh (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "agent-edit")
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "+ FIRST"
+
+    # Collapse the diff with `=`.
+    collapsed = opened |> TaskReviewWorkflow.toggle_diff() |> settle()
+    refute Buffer.content(review_buf) =~ "+ FIRST"
+
+    # Save an overlapping manual edit and refresh Review while diffs remain collapsed.
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    refreshed =
+      collapsed
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> finish(:refresh)
+      |> settle()
+
+    assert Buffer.content(review_buf) =~ "Preview unavailable: your edit overlaps this change."
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(refreshed.workspace)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Pressing Y must NOT open the Keep all prompt or settle the change.
+    refused_all =
+      TaskReviewWorkflow.decide_presented(
+        refreshed,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    refute PromptUI.open?(refused_all)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused_all) =~
+             "Keep all is unavailable while a change's diff preview cannot be shown."
+  end
 end

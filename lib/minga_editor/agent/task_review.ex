@@ -97,6 +97,7 @@ defmodule MingaEditor.Agent.TaskReview do
         selected: retained_selection(review.selected, pending),
         inline_diff: nil,
         file_diffs: %{},
+        file_diff_errors: %{},
         celebrate?: celebrate?
     }
   end
@@ -264,6 +265,13 @@ defmodule MingaEditor.Agent.TaskReview do
 
   def has_preview?(%__MODULE__{file_diffs: file_diffs, inline_diff: inline_diff}, key) do
     Map.has_key?(file_diffs, key) or match?({^key, _lines}, inline_diff)
+  end
+
+  @doc "True when every pending change has a verified diff preview and no preview errors exist."
+  @spec all_previews_ready?(t()) :: boolean()
+  def all_previews_ready?(%__MODULE__{pending: pending, file_diff_errors: errors} = review) do
+    pending != [] and map_size(errors) == 0 and
+      Enum.all?(pending, fn {key, _, _, _, _} -> has_preview?(review, key) end)
   end
 
   @doc "Stores preloaded unified diffs for pending entries whose accepted `target` still matches."
