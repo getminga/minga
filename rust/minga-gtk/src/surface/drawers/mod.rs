@@ -1028,22 +1028,6 @@ impl RowWidgets {
             }
             *self.last_row_actions.borrow_mut() = row.actions.clone();
         }
-        let desired_parent = if state.is_extension_sidebar {
-            &self.outer
-        } else {
-            &self.main_row
-        };
-        if self.actions_box.parent().as_ref() != Some(desired_parent.upcast_ref::<gtk::Widget>()) {
-            if self.actions_box.parent().as_ref() == Some(self.main_row.upcast_ref::<gtk::Widget>())
-            {
-                self.main_row.remove(&self.actions_box);
-            } else if self.actions_box.parent().as_ref()
-                == Some(self.outer.upcast_ref::<gtk::Widget>())
-            {
-                self.outer.remove(&self.actions_box);
-            }
-            desired_parent.append(&self.actions_box);
-        }
         self.actions_box
             .widget()
             .set_visible(!row.actions.is_empty() && !state.is_output);
