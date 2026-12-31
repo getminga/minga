@@ -131,6 +131,7 @@ jobs:
               ".github/workflows/ci.yml", "scripts/ci_conformance_beam.py",
               "scripts/collect_rejection_sessions.py", "scripts/dev_profile.py", "bin/minga",
               "scripts/test_macos_unit", "scripts/xcode_build_settings.py", "scripts/install_xcodegen", ".xcodegen-version",
+              "design/tools/storyboard/renders.py", "design/tools/storyboard/selection.py",
               "test/fixtures/native_approval_geometry_observer.py",
               "test/scripts/ci_classify_test.py", "test/scripts/ci_conformance_beam_test.py",
               "test/scripts/collect_rejection_sessions_test.py", "test/scripts/dev_profile_test.py",

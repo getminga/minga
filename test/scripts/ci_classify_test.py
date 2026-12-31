@@ -307,6 +307,14 @@ class ClassifyChangedPathsTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.classify(path)["lint_tools"], "true")
 
+    def test_storyboard_arguments_are_checked_without_a_macos_runner(self):
+        for path in ("design/tools/storyboard/renders.py", "design/tools/storyboard/selection.py"):
+            with self.subTest(path=path):
+                decisions = self.classify(path)
+                self.assertEqual(decisions["lint"], "true")
+                self.assertEqual(decisions["lint_tools"], "true")
+                self.assertEqual(decisions["swift"], "false")
+
     def test_launcher_changes_run_launcher_tests_without_building_linux_packages(self):
         for path in ("bin/lib/source-cli.sh", "macos/Resources/bin/minga"):
             with self.subTest(path=path):
