@@ -1006,6 +1006,19 @@ ExtensionEditorIsolation == Publication!EditorIsolation
 ExtensionOwnerLossIsClean == Publication!OwnerLossIsClean
 ExtensionIdleConvergence == Publication!IdleConvergence
 
+\* Startup checks the decision and local finalization before the other publication slices begin.
+Startup == INSTANCE ExtensionStartup WITH startup <- publication
+ExtensionStartup == (Init /\ Startup!Init) /\ [][UNCHANGED vars /\ Startup!Next]_AllVars
+
+StartupRegistryAndSidebarRequireAcceptance == Startup!RegistryAndSidebarRequireAcceptance
+StartupReadyFollowsLocalCommit == Startup!ReadyFollowsLocalCommit
+StartupDecisionChecksExactPeers == Startup!DecisionChecksExactPeers
+StartupCallbackFollowsLocalCommit == Startup!CallbackFollowsLocalCommit
+StartupWakeRequiresReady == Startup!WakeRequiresReady
+StartupReplyRequiresReady == Startup!ReplyRequiresReady
+StartupRecoveryRequiresReady == Startup!RecoveryRequiresReady
+StartupStaleWorkIsInert == Startup!StaleWorkIsInert
+
 \* The surface-7 admission slices reuse the otherwise frozen publication slot.
 Sidebar == INSTANCE SidebarAdmission WITH sidebar <- publication
 SidebarInit(slice) == Init /\ Sidebar!Init(slice)

@@ -46,6 +46,7 @@ lib/minga/extension/contribution_cleanup.ex
 lib/minga/extension/instance.ex
 lib/minga/extension/instance/**
 lib/minga/extension/panel.ex
+lib/minga/extension/registry.ex
 lib/minga/frontend/adapter/gui/popover_card_encoder.ex
 lib/minga/render_model/ui/popover_card.ex
 lib/minga_editor/agent/semantic_ui/**
