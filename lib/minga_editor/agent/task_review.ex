@@ -29,6 +29,7 @@ defmodule MingaEditor.Agent.TaskReview do
           selected: key() | nil,
           inline_diff: {key(), [diff_line()]} | nil,
           file_diffs: %{optional(key()) => [diff_line()]},
+          file_diff_errors: %{optional(key()) => String.t()},
           diffs_hidden?: boolean(),
           celebrate?: boolean(),
           multiple_agents?: boolean()
@@ -43,6 +44,7 @@ defmodule MingaEditor.Agent.TaskReview do
     :selected,
     :inline_diff,
     file_diffs: %{},
+    file_diff_errors: %{},
     diffs_hidden?: false,
     pending: [],
     decisions: [],
@@ -119,26 +121,62 @@ defmodule MingaEditor.Agent.TaskReview do
   defp retain_inline_diff(review, _prior), do: review
 
   @spec retain_file_diffs(t(), t()) :: t()
-  defp retain_file_diffs(review, %__MODULE__{file_diffs: prior_diffs} = prior)
-       when map_size(prior_diffs) > 0 do
+  defp retain_file_diffs(
+         review,
+         %__MODULE__{file_diffs: prior_diffs, file_diff_errors: prior_errors} = prior
+       )
+       when map_size(prior_diffs) > 0 or map_size(prior_errors) > 0 do
     prior_offers = Map.new(prior.pending, fn {key, _, _, offer, _} -> {key, offer} end)
+    known_keys = MapSet.new(Map.keys(review.file_diffs) ++ Map.keys(review.file_diff_errors))
 
-    retained =
-      Enum.reduce(review.pending, review.file_diffs, fn {key, _, _, offer, _}, acc ->
-        with false <- Map.has_key?(acc, key),
-             {:ok, ^offer} <- Map.fetch(prior_offers, key),
-             {:ok, lines} <- Map.fetch(prior_diffs, key) do
-          Map.put(acc, key, lines)
-        else
-          _ -> acc
-        end
-      end)
+    retained_diffs =
+      retain_matching_entries(
+        review.pending,
+        review.file_diffs,
+        known_keys,
+        prior_offers,
+        prior_diffs
+      )
 
-    %{review | file_diffs: retained, diffs_hidden?: prior.diffs_hidden?}
+    retained_errors =
+      retain_matching_entries(
+        review.pending,
+        review.file_diff_errors,
+        known_keys,
+        prior_offers,
+        prior_errors
+      )
+
+    %{
+      review
+      | file_diffs: retained_diffs,
+        file_diff_errors: retained_errors,
+        diffs_hidden?: prior.diffs_hidden?
+    }
   end
 
   defp retain_file_diffs(review, %__MODULE__{diffs_hidden?: hidden?}),
     do: %{review | diffs_hidden?: hidden?}
+
+  @spec retain_matching_entries(
+          [entry()],
+          %{optional(key()) => val},
+          MapSet.t(key()),
+          %{optional(key()) => BufferProcess.review_target()},
+          %{optional(key()) => val}
+        ) :: %{optional(key()) => val}
+        when val: var
+  defp retain_matching_entries(pending, current_map, known_keys, prior_offers, prior_map) do
+    Enum.reduce(pending, current_map, fn {key, _, _, offer, _}, acc ->
+      with false <- MapSet.member?(known_keys, key),
+           {:ok, ^offer} <- Map.fetch(prior_offers, key),
+           {:ok, value} <- Map.fetch(prior_map, key) do
+        Map.put(acc, key, value)
+      else
+        _ -> acc
+      end
+    end)
+  end
 
   @spec first_position([{Document.position(), Document.position()}]) :: Document.position() | nil
   defp first_position([{position, _} | _]), do: position
@@ -220,26 +258,61 @@ defmodule MingaEditor.Agent.TaskReview do
   @spec hide_diff(t()) :: t()
   def hide_diff(%__MODULE__{} = review), do: %{review | inline_diff: nil}
 
+  @doc "True when a diff preview has been loaded for `key`."
+  @spec has_preview?(t(), key() | nil) :: boolean()
+  def has_preview?(%__MODULE__{}, nil), do: false
+
+  def has_preview?(%__MODULE__{file_diffs: file_diffs, inline_diff: inline_diff}, key) do
+    Map.has_key?(file_diffs, key) or match?({^key, _lines}, inline_diff)
+  end
+
   @doc "Stores preloaded unified diffs for pending entries whose accepted `target` still matches."
   @spec put_file_diffs(t(), %{optional(key()) => {BufferProcess.review_target(), [diff_line()]}}) ::
           t()
   def put_file_diffs(%__MODULE__{} = review, diffs) when is_map(diffs) do
-    pending_targets = Map.new(review.pending, fn {key, _, _, target, _} -> {key, target} end)
+    filtered = filter_matching_targets(review.pending, diffs)
+    next_errors = Map.drop(review.file_diff_errors, Map.keys(filtered))
 
-    filtered =
-      Enum.reduce(diffs, %{}, fn
-        {key, {target, lines}}, acc ->
-          if Map.fetch(pending_targets, key) == {:ok, target} do
-            Map.put(acc, key, lines)
-          else
-            acc
-          end
+    %{
+      review
+      | file_diffs: Map.merge(review.file_diffs, filtered),
+        file_diff_errors: next_errors
+    }
+  end
 
-        _, acc ->
-          acc
-      end)
+  @doc "Stores preview refusal reasons for pending entries whose accepted `target` still matches."
+  @spec put_file_diff_errors(t(), %{
+          optional(key()) => {BufferProcess.review_target(), String.t()}
+        }) ::
+          t()
+  def put_file_diff_errors(%__MODULE__{} = review, errors) when is_map(errors) do
+    filtered = filter_matching_targets(review.pending, errors)
+    next_diffs = Map.drop(review.file_diffs, Map.keys(filtered))
 
-    %{review | file_diffs: Map.merge(review.file_diffs, filtered)}
+    %{
+      review
+      | file_diffs: next_diffs,
+        file_diff_errors: Map.merge(review.file_diff_errors, filtered)
+    }
+  end
+
+  @spec filter_matching_targets(
+          [entry()],
+          %{optional(key()) => {BufferProcess.review_target(), val}}
+        ) :: %{optional(key()) => val}
+        when val: var
+  defp filter_matching_targets(pending, entries) do
+    pending_targets = Map.new(pending, fn {key, _, _, target, _} -> {key, target} end)
+
+    Enum.reduce(entries, %{}, fn
+      {key, {target, value}}, acc ->
+        if Map.fetch(pending_targets, key) == {:ok, target},
+          do: Map.put(acc, key, value),
+          else: acc
+
+      _, acc ->
+        acc
+    end)
   end
 
   @doc "Sets whether Tour inline diffs are collapsed."

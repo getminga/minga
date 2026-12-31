@@ -2125,4 +2125,183 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[], _, {1, 0, _}} = Buffer.task_review_entries(buffer, @task)
     assert TaskReviewWorkflow.focused(decided) != nil
   end
+
+  test "Guided Review Tour blocks Keep/Reject and shows the reason when preview generation fails on a saved overlap (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "agent-edit")
+    # Human edits the same line as the pending agent change and saves.
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    content = Buffer.content(review_buf)
+    assert content =~ "Preview unavailable: your edit overlaps this change."
+
+    # Keep, Reject, and Keep all are withheld from offered Tour actions when the preview is missing.
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_reject}))
+           end)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Pressing y via decide_presented must NOT settle the edit and explains why.
+    refused =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep
+      )
+
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused) =~
+             "Preview unavailable: your edit overlaps this change."
+
+    # Pressing Y via decide_presented also refuses while any preview failed.
+    refused_all =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    refute PromptUI.open?(refused_all)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused_all) =~
+             "Keep all is unavailable while a change's diff preview cannot be shown."
+  end
+
+  test "stale Keep click or key captured before a background refresh is refused with a visible reason and Reload action (#6695, #6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "one")
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    stale_keep = semantic_target(opened, :task_review_keep)
+    {id, stale_gen, _line, _field, stale_offer} = stale_keep
+
+    # Another agent edit arrives in the background and refreshes Review to a newer generation.
+    edit(buffer, @both, "two")
+
+    refreshed =
+      opened
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> finish(:refresh)
+      |> settle()
+
+    {^id, _, _, current_view, _, _} = TaskReviewWorkflow.document(refreshed.workspace)
+    assert current_view.generation != stale_gen
+
+    # Replaying the stale Keep click refuses the decision and offers Reload.
+    from_click = press(refreshed, stale_keep)
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert NoticeWorkflow.message(from_click) =~ "Review updated after a background change."
+
+    assert [%{id: "notice_action:" <> _ = reload_id, label: "Reload"}] =
+             StatusData.notice_actions(from_click)
+
+    # Replaying the stale Keep key also refuses and offers Reload.
+    from_key =
+      TaskReviewWorkflow.decide_presented(
+        refreshed,
+        id,
+        stale_gen,
+        stale_offer,
+        :task_review_keep
+      )
+
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert NoticeWorkflow.message(from_key) =~ "Review updated after a background change."
+
+    assert [%{id: "notice_action:" <> _, label: "Reload"}] =
+             StatusData.notice_actions(from_key)
+
+    # Clicking Reload refreshes the mounted Review cleanly.
+    reloaded =
+      from_click
+      |> GuiActionHandler.dispatch({:execute_command, reload_id})
+      |> finish(:open)
+      |> settle()
+
+    assert TaskReviewWorkflow.focused(reloaded) != nil
+  end
+
+  test "refreshing Guided Review Tour after a saved overlap replaces the cached diff with the preview error (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "agent-edit")
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "+ FIRST"
+
+    # Human overlaps the pending change after Review already cached its clean preview.
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    refreshed =
+      opened
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> finish(:refresh)
+      |> settle()
+
+    content = Buffer.content(review_buf)
+    refute content =~ "+ FIRST"
+    assert content =~ "Preview unavailable: your edit overlaps this change."
+
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(refreshed.workspace)
+
+    refused =
+      TaskReviewWorkflow.decide_presented(
+        refreshed,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep
+      )
+
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused) =~
+             "Preview unavailable: your edit overlaps this change."
+  end
 end

@@ -540,8 +540,10 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   defp shortcut_groups(%TaskReview{pending: []}, _pin_summary?), do: [[close_shortcut()]]
 
   defp shortcut_groups(%TaskReview{} = review, true) do
+    preview_ready? = TaskReview.has_preview?(review, review.selected)
+
     keep_all =
-      if review.unavailable == [],
+      if review.unavailable == [] and map_size(review.file_diff_errors) == 0,
         do: [{"Y", "Keep all", :key, :task_review_keep_all, false}],
         else: []
 
@@ -556,11 +558,17 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
     files = [{"] F", "Files", :key, :timeline_browse_files, false}]
 
-    decisions =
-      [
-        {"y", "Keep", :keep_key, :task_review_keep, true},
-        {"n", "Reject", :reject_key, :task_review_reject, true}
-      ] ++ skip ++ keep_all ++ files
+    keep_reject =
+      if preview_ready? do
+        [
+          {"y", "Keep", :keep_key, :task_review_keep, true},
+          {"n", "Reject", :reject_key, :task_review_reject, true}
+        ]
+      else
+        []
+      end
+
+    decisions = keep_reject ++ skip ++ keep_all ++ files
 
     close = close_shortcut()
 
@@ -734,9 +742,28 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   @spec tour_hunk_diff_lines(TaskReview.t(), TaskReview.key()) :: [TaskReview.diff_line()]
   defp tour_hunk_diff_lines(%TaskReview{diffs_hidden?: true}, _key), do: []
 
-  defp tour_hunk_diff_lines(%TaskReview{file_diffs: file_diffs, inline_diff: inline_diff}, key) do
+  defp tour_hunk_diff_lines(
+         %TaskReview{
+           file_diffs: file_diffs,
+           file_diff_errors: file_diff_errors,
+           inline_diff: inline_diff
+         },
+         key
+       ) do
     case Map.fetch(file_diffs, key) do
       {:ok, lines} -> lines
+      :error -> preview_fallback_lines(file_diff_errors, inline_diff, key)
+    end
+  end
+
+  @spec preview_fallback_lines(
+          %{optional(TaskReview.key()) => String.t()},
+          {TaskReview.key(), [TaskReview.diff_line()]} | nil,
+          TaskReview.key()
+        ) :: [TaskReview.diff_line()]
+  defp preview_fallback_lines(file_diff_errors, inline_diff, key) do
+    case Map.fetch(file_diff_errors, key) do
+      {:ok, reason} -> [{:note, reason}]
       :error -> inline_diff_for_key(inline_diff, key)
     end
   end
