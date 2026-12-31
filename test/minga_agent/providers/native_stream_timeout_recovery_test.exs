@@ -632,7 +632,7 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
     end
 
-    test "Continue keeps the whole answer across thinking and the queued thinking-level notice" do
+    test "Continue keeps the whole answer across thinking, queued settings, and an MCP warning" do
       session = start_timeout_session()
       assert :ok = Session.send_prompt(session, "Write a note")
       request = await_request()
@@ -644,10 +644,9 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       notice = "Thinking level low at the next model request."
       assert {:system, ^notice, :info} = List.last(Session.messages(session))
 
-      emit_event(session, request.request_id, %Event.SystemMessage{
-        message: "Thinking level low at the next model request.",
-        level: :info
-      })
+      warning = "MCP server docs crashed: :closed"
+      send(session, {:agent_provider_lifecycle_event, %Event.Error{message: warning}})
+      assert {:system, ^warning, :error} = List.last(Session.messages(session))
 
       emit_event(session, request.request_id, %Event.Error{
         kind: :timeout,
@@ -675,7 +674,7 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
                %{text: text} ->
                  text =~ "First half" and text =~ "continue from where you left off" and
                    not String.contains?(text, "Private reasoning") and
-                   not String.contains?(text, notice)
+                   not String.contains?(text, [notice, warning])
 
                _ ->
                  false

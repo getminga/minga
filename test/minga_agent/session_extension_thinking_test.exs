@@ -162,7 +162,7 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
     send(
       session,
       {:agent_provider_event, request_id,
-       %Event.Error{kind: :timeout, message: "Request timed out"}}
+       %Event.Error{kind: :timeout, message: "The Antigravity response timed out."}}
     )
 
     send(session, {:agent_provider_event, request_id, %Event.AgentEnd{usage: nil}})

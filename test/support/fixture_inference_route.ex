@@ -115,7 +115,7 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
   def classify_error(:usage_limit_reached),
     do: {:usage_limit_reached, "Fixture plan is out of usage until next week."}
 
-  def classify_error(:timeout), do: {:timeout, "The fixture stream timed out."}
+  def classify_error(:timeout), do: {:unreachable, "The fixture provider did not start in time."}
 
   def classify_error(_reason), do: {:provider_error, "The fixture route failed."}
 

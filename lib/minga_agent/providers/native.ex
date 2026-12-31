@@ -4649,28 +4649,38 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  # A contributed route classifies its own failures; admission and tool-state failures keep core wording.
+  # A contributed route classifies its own failures unless the core already knows the meaning.
   @spec route_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
   defp route_error_event(
-         %{selection: %{route: %{request_provider: :contributed}}} = lctx,
+         %{
+           selection: %{
+             route: %{request_provider: :contributed, origin: {:contributed, route_id, _}}
+           }
+         } =
+           lctx,
          message,
          reason
        ) do
-    case error_event(message, reason, lctx.selection) do
-      %Event.Error{kind: kind} = event when kind in [:tool_error, :request_admission_refused] ->
+    event = error_event(message, reason, lctx.selection)
+    route_reason = route_failure(reason)
+
+    case {event, route_reason} do
+      {%Event.Error{kind: kind}, _} when kind in [:tool_error, :request_admission_refused] ->
         event
 
+      {%Event.Error{kind: :timeout}, :timeout} ->
+        %{event | provider: route_id}
+
       _route_failure ->
-        contributed_error_event(lctx, reason)
+        contributed_error_event(lctx, route_id, route_reason)
     end
   end
 
   defp route_error_event(lctx, message, reason), do: error_event(message, reason, lctx.selection)
 
-  @spec contributed_error_event(loop_ctx(), term()) :: Event.Error.t()
-  defp contributed_error_event(lctx, reason) do
-    {:contributed, route_id, _model_id} = lctx.selection.route.origin
-    {kind, message} = contributed_error(lctx.inference_routes, route_id, route_failure(reason))
+  @spec contributed_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
+  defp contributed_error_event(lctx, route_id, reason) do
+    {kind, message} = contributed_error(lctx.inference_routes, route_id, reason)
     now = DateTime.utc_now()
 
     case contributed_usage_limit(kind, lctx.inference_routes, route_id, now) do

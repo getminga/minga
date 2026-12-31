@@ -372,7 +372,7 @@ defmodule MingaAgent.Session.Transcript do
       %Entry{message: {:usage, _}} ->
         partial_answer(active, ordinal - 1, start, parts)
 
-      %Entry{message: {:system, _, :info}} ->
+      %Entry{message: {:system, _, _}} ->
         partial_answer(active, ordinal - 1, start, parts)
 
       _boundary ->

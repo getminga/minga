@@ -343,7 +343,7 @@ defmodule MingaAgent.Session.GatewayReplayTest do
     assert_gateway_switch_rejected(session, gateway_model)
   end
 
-  test "an extension stream retries before any answer and offers Continue after partial output",
+  test "an extension's canonical stream timeout recovers despite a legacy route classifier",
        context do
     {context, gateway_model, _other_model, _replace_installation} =
       gateway_replay_fixture(context, [
