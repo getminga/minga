@@ -2,7 +2,7 @@ defmodule MingaAgent.Provider do
   @moduledoc """
   Behaviour for AI agent provider backends.
 
-  This is a compile-time stub. At runtime, Minga's `MingaAgent.Session` calls these callbacks and receives `{:agent_provider_event, request_id, event}` messages.
+  This is a compile-time stub. At runtime, Minga's `MingaAgent.Session` calls these callbacks and receives `{:agent_provider_event, request_id, event}` messages. A provider that accepts a request must emit `Event.AgentEnd` for that request, even after `Event.Error`. If a provider stops reporting progress or never ends after an error, the host may fail that turn and refuse further work until the provider confirms the turn ended.
 
   Registered providers receive a private `:help_binding` with their `:subscriber` in `start_link/1`. Use `MingaAgent.Provider.Help.list_for_session/2` after startup to read the permitted descriptors. Call `MingaAgent.Provider.Help.call_for_session/5` from a transport worker with the active Minga request ID. Session owns policy and approval. Keep the binding local and refresh it after restart.
   """
@@ -40,7 +40,7 @@ defmodule MingaAgent.Provider do
   @doc "Starts the provider process."
   @callback start_link(opts()) :: GenServer.on_start()
 
-  @doc "Starts work from an immutable, versioned request snapshot."
+  @doc "Starts work from an immutable, versioned request snapshot. Return `{:error, {:request_admission_refused, reason}}` if the provider rejected the request before beginning any work. A transport failure is not evidence of refusal."
   @callback send_prompt(provider(), term()) :: :ok | {:error, term()}
 
   @doc "Cancels the work admitted for `request_id`."
@@ -49,7 +49,7 @@ defmodule MingaAgent.Provider do
   @doc "Resets provider runtime state for a fresh Session-owned conversation."
   @callback new_session(provider()) :: :ok | {:error, term()}
 
-  @doc "Continues work from an immutable, versioned request snapshot."
+  @doc "Continues work from an immutable, versioned request snapshot, with the same admission contract as `send_prompt/2`."
   @callback continue(provider(), term()) :: :ok | {:error, term()}
 
   @doc "Returns the function that runs one compaction summary request on this provider's current route."

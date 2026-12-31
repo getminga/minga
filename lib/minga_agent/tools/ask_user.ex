@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.AskUser do
   @moduledoc "Pauses a native turn for a clarification without granting tool permissions."
 
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Spec
 
   @doc "Declares the clarification tool. Only an admitted Session invocation can ask."
@@ -76,8 +77,8 @@ defmodule MingaAgent.Tools.AskUser do
   end
 
   @spec request(Context.t()) :: {:ok, String.t()} | {:error, term()}
-  defp request(%Context{session_invocation: {session, invocation}}) do
-    case GenServer.call(session, {:question_invocation, invocation}, :infinity) do
+  defp request(%Context{session_invocation: {session, invocation}, metadata: metadata}) do
+    case await_question(session, invocation, Map.get(metadata, :tool_wait_signal)) do
       {:ok, {:answered, answers}} when is_list(answers) ->
         {:ok, JSON.encode!(%{status: "answered", answers: answers})}
 
@@ -96,4 +97,38 @@ defmodule MingaAgent.Tools.AskUser do
   end
 
   defp request(_context), do: {:error, :session_invocation_required}
+
+  @typep wait_signal :: (:paused | :resumed -> term()) | nil
+
+  @spec await_question(GenServer.server(), Invocation.t(), wait_signal()) :: term()
+  defp await_question(session, invocation, signal) do
+    token = make_ref()
+    request = :gen_server.send_request(session, {:question_invocation, invocation, token})
+
+    receive do
+      {:question_parked, ^token} ->
+        signal_wait(signal, :paused)
+
+        try do
+          question_reply(:gen_server.receive_response(request, :infinity))
+        after
+          signal_wait(signal, :resumed)
+        end
+
+      # Before park the only other messages we accept belong to this OTP request.
+      {[:alias | ^request], _reply} = message ->
+        question_reply(:gen_server.check_response(message, request))
+
+      {:DOWN, ^request, :process, _session, _reason} = message ->
+        question_reply(:gen_server.check_response(message, request))
+    end
+  end
+
+  @spec question_reply({:reply, term()} | {:error, {term(), term()}}) :: term()
+  defp question_reply({:reply, reply}), do: reply
+  defp question_reply({:error, {reason, _session}}), do: exit(reason)
+
+  @spec signal_wait(wait_signal(), :paused | :resumed) :: term()
+  defp signal_wait(nil, _phase), do: :ok
+  defp signal_wait(signal, phase), do: signal.(phase)
 end

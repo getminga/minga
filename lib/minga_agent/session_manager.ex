@@ -326,13 +326,14 @@ defmodule MingaAgent.SessionManager do
   end
 
   @doc "Aborts the current operation on a session by ID."
-  @spec abort(String.t()) :: :ok | {:error, :not_found}
+  @spec abort(String.t()) :: :ok | {:error, :not_found | :session_id_changed | :stop_unconfirmed}
   def abort(session_id) when is_binary(session_id) do
     abort(__MODULE__, session_id)
   end
 
   @doc "Aborts the current operation on a session by ID through the given manager."
-  @spec abort(GenServer.server(), String.t()) :: :ok | {:error, :not_found | :session_id_changed}
+  @spec abort(GenServer.server(), String.t()) ::
+          :ok | {:error, :not_found | :session_id_changed | :stop_unconfirmed}
   def abort(manager, session_id) when is_binary(session_id), do: abort(manager, session_id, nil)
 
   @doc """
@@ -341,7 +342,7 @@ defmodule MingaAgent.SessionManager do
   With a request id, only the turn running that request stops; a late abort returns `{:error, :stale_turn}` and leaves a later turn running. With `nil`, whatever is running stops.
   """
   @spec abort(GenServer.server(), String.t(), String.t() | nil) ::
-          :ok | {:error, :not_found | :session_id_changed | :stale_turn}
+          :ok | {:error, :not_found | :session_id_changed | :stale_turn | :stop_unconfirmed}
   def abort(manager, session_id, request_id)
       when is_binary(session_id) and (is_binary(request_id) or is_nil(request_id)) do
     with {:ok, pid} <- get_session(manager, session_id) do

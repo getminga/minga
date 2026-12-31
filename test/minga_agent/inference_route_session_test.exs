@@ -181,17 +181,12 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       ])
 
     session = start_route_session(ctx)
-    provider = Session.get_provider(session)
-    :erlang.trace(provider, true, [:receive])
 
     assert :ok = Session.send_prompt(session, "warm up")
     turn_request = assert_request(ctx.model_id)
     await_turn_complete()
-    # The Session can announce idle before Native consumes the turn task's result.
-    assert_receive {:trace, ^provider, :receive, {ref, :ok}} when is_reference(ref)
 
-    :erlang.trace(provider, false, [:receive])
-
+    provider = Session.get_provider(session)
     assert {:ok, summarize} = MingaAgent.Providers.Native.compaction_summarizer(provider)
 
     assert {:ok, "Summary of the earlier conversation", _usage} =

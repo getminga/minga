@@ -72,7 +72,7 @@ defmodule MingaAgent.Providers.Native.LoopCtx do
           max_cost: float() | nil,
           session_pid: pid(),
           turn_pid: pid() | nil,
-          tool_deadline_clock: {pid(), reference(), non_neg_integer()} | nil,
+          tool_deadline_clock: {pid(), :atomics.atomics_ref()} | nil,
           inference_routes: GenServer.server(),
           history_projection:
             :unchanged | {:ok, non_neg_integer(), [ReqLLM.Message.t()]} | {:error, term()},

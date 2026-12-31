@@ -681,9 +681,9 @@ defmodule MingaAgent.Session.Continuation do
   def next_boundary_floor(%__MODULE__{} = continuation),
     do: max(continuation.next_boundary_id, max_recorded_boundary_id(continuation) + 1)
 
-  @doc "Preserves the active request and its gateway installation as the basis for a later continuation."
-  @spec interrupt_request(t(), ModelSelection.t() | Stored.t() | nil) :: t()
-  def interrupt_request(continuation, selection \\ nil)
+  @doc "Preserves an interrupted request. Visible partial output is kept as incomplete context, not as a completed outcome."
+  @spec interrupt_request(t(), ModelSelection.t() | Stored.t() | nil, String.t()) :: t()
+  def interrupt_request(continuation, selection \\ nil, partial \\ "")
 
   def interrupt_request(
         %__MODULE__{
@@ -695,7 +695,8 @@ defmodule MingaAgent.Session.Continuation do
           },
           revision: conv_rev
         } = continuation,
-        selection
+        selection,
+        partial
       ) do
     revision = continuation.revision + 1
     messages = PortableHistory.stamp_gateway_input(messages, selection, prefix)
@@ -723,7 +724,8 @@ defmodule MingaAgent.Session.Continuation do
 
     %{
       continuation
-      | messages: messages,
+      | messages:
+          if(is_nil(active_request), do: append_partial(messages, partial), else: messages),
         revision: revision,
         active_request: active_request,
         dispatch: nil,
@@ -732,10 +734,23 @@ defmodule MingaAgent.Session.Continuation do
     }
   end
 
-  def interrupt_request(%__MODULE__{active_request: %Request{}} = continuation, _selection),
-    do: %{continuation | dispatch: nil}
+  def interrupt_request(
+        %__MODULE__{active_request: %Request{}} = continuation,
+        _selection,
+        _partial
+      ),
+      do: %{continuation | dispatch: nil}
 
-  def interrupt_request(%__MODULE__{} = continuation, _selection), do: continuation
+  def interrupt_request(%__MODULE__{} = continuation, _selection, _partial), do: continuation
+
+  @spec append_partial([Message.t()], String.t()) :: [Message.t()]
+  defp append_partial(messages, ""), do: messages
+
+  defp append_partial(messages, partial) do
+    Enum.concat(messages, [
+      Context.assistant("Interrupted assistant response (incomplete):\n\n" <> partial)
+    ])
+  end
 
   @doc "Returns whether a Native tool start belongs to an admitted dispatch or its resulting tool checkpoint."
   @spec tool_start_admitted?(t(), Event.ToolStart.t()) :: boolean()
@@ -1928,18 +1943,23 @@ defmodule MingaAgent.Session.Continuation do
   end
 
   @doc "Applies prepared reconciliation outcomes at `transcript_id`, clearing request and checkpoint atomically."
-  @spec finish_reconciliation(t(), {[Message.t()], [map()]}, pos_integer()) :: {t(), [map()]}
+  @spec finish_reconciliation(t(), {[Message.t()], [map()]}, pos_integer(), String.t()) ::
+          {t(), [map()]}
+  def finish_reconciliation(continuation, prepared, transcript_id, partial \\ "")
+
   def finish_reconciliation(
         %__MODULE__{tool_checkpoint: nil} = continuation,
         {_result_messages, _reconciliation},
-        _transcript_id
+        _transcript_id,
+        _partial
       ),
       do: {continuation, []}
 
   def finish_reconciliation(
         %__MODULE__{active_request: %Request{}, tool_checkpoint: checkpoint} = continuation,
         {result_messages, reconciliation},
-        transcript_id
+        transcript_id,
+        partial
       )
       when is_integer(transcript_id) and transcript_id > 0 and is_list(result_messages) and
              is_list(reconciliation) do
@@ -1947,17 +1967,18 @@ defmodule MingaAgent.Session.Continuation do
     inputs = frozen_inputs(checkpoint)
     floor_id = max(checkpoint.tail, max_recorded_boundary_id(continuation) + 1)
     boundary_transcript_id = max(transcript_id, floor_id)
+    messages = append_partial(checkpoint.messages ++ result_messages ++ inputs, partial)
 
     boundary = %{
       transcript_id: boundary_transcript_id,
-      message_count: length(checkpoint.messages) + length(result_messages) + length(inputs),
+      message_count: length(messages),
       revision: revision,
       epoch_id: Map.get(checkpoint, :epoch_id, :unknown)
     }
 
     reconciled = %{
       continuation
-      | messages: checkpoint.messages ++ result_messages ++ inputs,
+      | messages: messages,
         revision: revision,
         active_request: nil,
         tool_checkpoint: nil,

@@ -22,6 +22,7 @@ defmodule MingaAgent.Providers.NativeTest do
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.Session.FileChange
+  alias MingaAgent.Session.Outcome
   alias MingaAgent.Session.Request
   alias MingaAgent.Tool.Spec
   alias MingaAgent.Test.NativeProviderFixture
@@ -125,6 +126,8 @@ defmodule MingaAgent.Providers.NativeTest do
        ) do
     receive do
       {:agent_provider_event, request_id, %Event.AgentEnd{outcome: outcome} = event} ->
+        if handoff = Process.delete({:terminal_handoff, request_id}), do: handoff.(outcome)
+
         send(owner, {:native_test_outcome, request_id, outcome})
         send(owner, {:agent_provider_event, event})
 
@@ -306,7 +309,38 @@ defmodule MingaAgent.Providers.NativeTest do
         )
 
       {:"$gen_call", from, {:begin_native_dispatch, request_id, source}} ->
-        GenServer.reply(from, begin_test_dispatch(request_id, source))
+        {:ok, _dispatch, messages} = begun = begin_test_dispatch(request_id, source)
+
+        reply =
+          if match?({:checkpoint, _}, source) and Process.get({:yield_after_round, request_id}),
+            do: {:yield, messages},
+            else: begun
+
+        GenServer.reply(from, reply)
+
+        effect_barrier_subscriber_loop(
+          owner,
+          owner_ref,
+          checkpoint_reply,
+          admission_reply,
+          terminal_replies
+        )
+
+      {:"$gen_call", from, {:terminal_handoff, request_id, yielded?, handoff}} ->
+        Process.put({:terminal_handoff, request_id}, handoff)
+        Process.put({:yield_after_round, request_id}, yielded?)
+        GenServer.reply(from, :ok)
+
+        effect_barrier_subscriber_loop(
+          owner,
+          owner_ref,
+          checkpoint_reply,
+          admission_reply,
+          terminal_replies
+        )
+
+      {:task_result_received, _ref} = observed ->
+        send(owner, observed)
 
         effect_barrier_subscriber_loop(
           owner,
@@ -2617,6 +2651,91 @@ defmodule MingaAgent.Providers.NativeTest do
     end
   end
 
+  describe "terminal handoff" do
+    for yielded? <- [false, true] do
+      @tag yielded?: yielded?
+      test "a subscriber can dispatch from AgentEnd (yielded: #{yielded?})", %{
+        tmp_dir: dir,
+        yielded?: yielded?
+      } do
+        owner = self()
+        observed = make_ref()
+        subscriber = start_effect_barrier_subscriber(owner, {:ok, "checkpoint"}, {:ok, nil})
+
+        client =
+          if yielded?,
+            do: tool_call_batch_client(["probe"]),
+            else:
+              fake_llm_client(
+                [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})],
+                %{input_tokens: 5, output_tokens: 2, total_cost: 0.001}
+              )
+
+        {:ok, provider} =
+          start_provider(
+            tmp_dir: dir,
+            subscriber: subscriber,
+            llm_client: client,
+            tools: [inline_probe_tool()]
+          )
+
+        assert {:ok, prefix} = admitted_prefix(provider)
+        request = Request.new("first", 1, 0, [Context.user("First")], prefix)
+        request_id = request.request_id
+
+        handoff = fn %Outcome{} = outcome ->
+          send(owner, {:terminal_observed, observed})
+          messages = if outcome.yielded?, do: outcome.messages, else: [Context.user("Follow up")]
+          next_request = Request.new("replacement", 2, 1, messages, prefix)
+          :ok = remember_request(next_request)
+
+          reply =
+            if outcome.yielded?,
+              do: Native.continue(provider, next_request),
+              else: Native.send_prompt(provider, next_request)
+
+          send(owner, {:terminal_dispatch, reply})
+        end
+
+        assert :ok =
+                 Call.call(subscriber, {:terminal_handoff, request_id, yielded?, handoff})
+
+        observe_result = fn
+          ref, {:in, {task_ref, _result}}, _provider when is_reference(task_ref) ->
+            send(subscriber, {:task_result_received, ref})
+            ref
+
+          ref, _event, _provider ->
+            ref
+        end
+
+        :ok = :sys.install(provider, {observe_result, observed})
+        assert :ok = dispatch_registered(provider, request, &Native.send_prompt/2)
+
+        # Both observations cross the same subscriber. Previously the worker's AgentEnd was
+        # forwarded before the owner ever handled its task result, even if the next call got lucky.
+        assert_receive {event, ^observed}
+        assert event == :task_result_received
+        assert_receive {:terminal_dispatch, :ok}
+
+        events = collect_run_events()
+
+        assert %Event.AgentEnd{outcome: %Outcome{request_id: ^request_id, yielded?: ^yielded?}} =
+                 List.last(events)
+
+        if yielded? do
+          assert Enum.any?(events, &match?(%Event.ToolEnd{name: "probe", is_error: false}, &1))
+        else
+          assert Enum.any?(events, &match?(%Event.TextDelta{delta: "done"}, &1))
+          assert %Event.AgentEnd{usage: %TurnUsage{cost: 0.001}} = List.last(events)
+        end
+
+        assert %Event.AgentEnd{outcome: %Outcome{request_id: "replacement", yielded?: false}} =
+                 List.last(collect_run_events())
+      end
+    end
+  end
+
   # The manager sees the entire batch before any of its workers can start. Snapshot how many
   # earlier effects returned so a later batch starting prematurely cannot hide in mailbox order.
   defp observe_effect_batches(gate) do
@@ -2640,8 +2759,9 @@ defmodule MingaAgent.Providers.NativeTest do
   end
 
   defp advance_tool_clock(turn, clock, now) do
+    :atomics.put(clock, 1, now)
     ack = make_ref()
-    send(turn, {clock, :advance_tool_clock, now, ack})
+    send(turn, {:advance_tool_clock, self(), now, ack})
     assert_receive {^ack, :tool_clock_advanced, next}
     next
   end
@@ -2859,7 +2979,7 @@ defmodule MingaAgent.Providers.NativeTest do
     test "hung concurrent calls share one batch deadline and are stopped", %{tmp_dir: dir} do
       test_pid = self()
       gate = make_ref()
-      clock = make_ref()
+      clock = :atomics.new(1, [])
       timeout_ms = 250
       names = Enum.map(1..8, &"hung_read_#{&1}")
 
@@ -2870,7 +2990,7 @@ defmodule MingaAgent.Providers.NativeTest do
           tmp_dir: dir,
           llm_client: tool_call_batch_client(names),
           tools: tools,
-          tool_deadline_clock: {test_pid, clock, 0},
+          tool_deadline_clock: {test_pid, clock},
           config: agent_config(tool_call_timeout_ms: timeout_ms)
         )
 
@@ -2935,7 +3055,7 @@ defmodule MingaAgent.Providers.NativeTest do
       test name, %{tmp_dir: dir} do
         test_pid = self()
         gate = make_ref()
-        clock = make_ref()
+        clock = :atomics.new(1, [])
 
         tools = [
           declared_tool("hung_read", :read_only, gated_callback(test_pid, gate, "hung_read")),
@@ -2948,7 +3068,7 @@ defmodule MingaAgent.Providers.NativeTest do
             llm_client: tool_call_batch_client(["hung_read", "held_read"]),
             tools: tools,
             approval_tools: ["held_read"],
-            tool_deadline_clock: {test_pid, clock, 0},
+            tool_deadline_clock: {test_pid, clock},
             config: agent_config(tool_call_timeout_ms: 200, approval_timeout_ms: 10_000)
           )
 
@@ -2979,37 +3099,38 @@ defmodule MingaAgent.Providers.NativeTest do
       end
     end
 
-    test "a read held for Session approval does not spend its tool-call timeout waiting", %{
+    test "a sequential write held for approval does not spend its tool-call timeout waiting", %{
       tmp_dir: dir
     } do
       test_pid = self()
-      approval = make_ref()
+      approval = :atomics.new(1, [])
       tool_timeout = 200
 
-      reader =
-        declared_tool("approved_read", :read_only, fn _args ->
+      writer =
+        declared_tool("approved_write", :mutating, fn _args ->
           send(test_pid, {approval, :executed})
-          inline_tool_result("read")
+          inline_tool_result("wrote")
         end)
 
       {:ok, pid} =
         start_scheduling_provider(
           tmp_dir: dir,
-          llm_client: tool_call_batch_client(["approved_read"]),
-          tools: [reader],
-          approval_tools: ["approved_read"],
-          tool_deadline_clock: {test_pid, approval, 0},
+          llm_client: tool_call_batch_client(["approved_write"]),
+          tools: [writer],
+          approval_tools: ["approved_write"],
+          tool_deadline_clock: {test_pid, approval},
           config: agent_config(tool_call_timeout_ms: tool_timeout, approval_timeout_ms: 10_000)
         )
 
-      assert :ok = send_prompt(pid, "Read with approval")
+      assert :ok = send_prompt(pid, "Write with approval")
 
       assert_receive {:agent_provider_event,
-                      %Event.ToolApproval{tool_call_id: "tc_approved_read", reply_to: worker}}
+                      %Event.ToolApproval{tool_call_id: "tc_approved_write", reply_to: worker}}
 
       assert_receive {^approval, :tool_clock_ready, turn}
       assert advance_tool_clock(turn, approval, 201) == :infinity
-      send(worker, {:tool_approval_response, "tc_approved_read", :approve})
+      refute_received {^approval, :executed}
+      send(worker, {:tool_approval_response, "tc_approved_write", :approve})
 
       assert_receive {^approval, :executed}
       assert_receive {^approval, :tool_deadline, ^turn, ^worker, 401}
@@ -3017,35 +3138,71 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert Enum.any?(
                events,
-               &match?(%Event.ToolEnd{name: "approved_read", is_error: false, result: "read"}, &1)
+               &match?(
+                 %Event.ToolEnd{name: "approved_write", is_error: false, result: "wrote"},
+                 &1
+               )
              )
     end
 
-    test "a sequential call runs past the tool-call timeout until it finishes", %{tmp_dir: dir} do
+    test "a timed-out sequential effect stops before later tools and the next model round", %{
+      tmp_dir: dir
+    } do
       test_pid = self()
       gate = make_ref()
-      clock = make_ref()
+      clock = :atomics.new(1, [])
 
-      tool = declared_tool("long_write", :mutating, gated_callback(test_pid, gate, "long_write"))
+      batch_client = tool_call_batch_client(["long_write", "later_write"])
+
+      client = fn model, messages, opts ->
+        send(test_pid, {gate, :model_dispatch})
+        batch_client.(model, messages, opts)
+      end
+
+      later_tool =
+        declared_tool("later_write", :mutating, fn _args ->
+          send(test_pid, {gate, :later_effect})
+          inline_tool_result("later")
+        end)
+
+      tools = [
+        declared_tool("long_write", :mutating, gated_callback(test_pid, gate, "long_write")),
+        later_tool
+      ]
 
       {:ok, pid} =
         start_scheduling_provider(
           tmp_dir: dir,
-          llm_client: tool_call_batch_client(["long_write"]),
-          tools: [tool],
-          tool_deadline_clock: {test_pid, clock, 0},
+          llm_client: client,
+          tools: tools,
+          tool_deadline_clock: {test_pid, clock},
           config: agent_config(tool_call_timeout_ms: 50)
         )
 
-      assert :ok = send_prompt(pid, "Run one long write")
-      worker = assert_tool_started(gate, "long_write")
-      assert_receive {^clock, :tool_clock_ready, turn}
-      assert_receive {^clock, :tool_deadline, ^turn, ^worker, nil}
-      assert advance_tool_clock(turn, clock, 150) == :infinity
-      release_tool(gate, worker)
+      {events, _log} =
+        with_log(fn ->
+          assert :ok = send_prompt(pid, "Run both writes")
+          assert_receive {^gate, :model_dispatch}
 
-      events = collect_run_events()
-      assert Enum.any?(events, &match?(%Event.ToolEnd{name: "long_write", is_error: false}, &1))
+          worker = assert_tool_started(gate, "long_write")
+          monitor = Process.monitor(worker)
+          assert_receive {^clock, :tool_clock_ready, turn}
+          assert_receive {^clock, :tool_deadline, ^turn, ^worker, 50}
+          assert advance_tool_clock(turn, clock, 49) == 1
+          assert advance_tool_clock(turn, clock, 50) == :infinity
+          assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+          collect_run_events()
+        end)
+
+      assert [%Event.Error{kind: :tool_error, recovery: nil}] =
+               Enum.filter(events, &match?(%Event.Error{}, &1))
+
+      assert %Event.AgentEnd{outcome: nil} = List.last(events)
+      refute Enum.any?(events, &match?(%Event.ToolEnd{}, &1))
+      assert_received {:effect_admitted, "tc_long_write"}
+      refute_received {:effect_admitted, "tc_later_write"}
+      refute_received {^gate, :later_effect}
+      refute_received {^gate, :model_dispatch}
     end
   end
 

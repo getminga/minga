@@ -75,7 +75,7 @@ defmodule MingaAgent.SessionExternalToolGraceTest do
     {session, provider, request}
   end
 
-  test "settles orphaned external tools after grace timeout and completes the turn to idle" do
+  test "missing external tool outcomes fail the turn without releasing the queued prompt" do
     {session, provider, request} = start_grace_session(external_tool_grace_ms: 0)
 
     send(
@@ -105,6 +105,7 @@ defmodule MingaAgent.SessionExternalToolGraceTest do
     assert_receive {:agent_event, ^session,
                     {:tool_started, %Event.ToolStart{tool_call_id: "t-drop-2"}}}
 
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Next step")
     usage = %TurnUsage{input: 100, output: 25}
 
     outcome =
@@ -126,7 +127,7 @@ defmodule MingaAgent.SessionExternalToolGraceTest do
                        outcome: :error,
                        is_error: true,
                        result:
-                         "partial lines\n\nTurn ended before the provider reported this tool's completion."
+                         "partial lines\n\nTool outcome is unknown. Turn ended before the provider reported this tool's completion."
                      }}}
 
     assert_receive {:agent_event, ^session,
@@ -136,12 +137,14 @@ defmodule MingaAgent.SessionExternalToolGraceTest do
                        name: "run_command",
                        outcome: :error,
                        is_error: true,
-                       result: "Turn ended before the provider reported this tool's completion."
+                       result:
+                         "Tool outcome is unknown. Turn ended before the provider reported this tool's completion."
                      }}}
 
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
-    assert Session.status(session) == :idle
+    assert_receive {:agent_event, ^session, {:status_changed, :error}}
+    assert Session.status(session) == :error
     assert %{input: 100, output: 25} = Session.usage(session)
+    refute_received {:provider_started, ^provider, _next_request}
   end
 
   test "cancels grace timer when late ToolEnd arrives within the grace window" do

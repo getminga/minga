@@ -19,13 +19,16 @@ defmodule MingaEditor.MCP.SessionsTest do
   alias MingaAgent.TurnUsage
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.Test.NativeProviderFixture
+  alias MingaAgent.Test.TurnRecoveryProvider
   alias MingaEditor.Agent.MCPSessions
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.AgentSession
+  alias MingaEditor.Control.Sessions, as: ControlSessions
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.MCP.Server
   alias MingaEditor.MCP.Tools
+  alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.State.Conversations
 
   @max_frame 131_072
@@ -100,6 +103,44 @@ defmodule MingaEditor.MCP.SessionsTest do
       options: options,
       session_manager: session_manager
     }
+  end
+
+  defp cancel_fixture(phase, reason) do
+    session_id = "blocked-session"
+    turn = "blocked-turn"
+    request_id = "blocked-request"
+    call = if phase == :starting, do: :abort, else: {:stop_turn, {session_id, request_id}}
+
+    session =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             {:"$gen_call", from, ^call} -> GenServer.reply(from, {:error, reason})
+           end
+         end}
+      )
+
+    state = TestHelpers.base_state(buffer: nil)
+    waiter = %{ref: make_ref(), session_id: session_id, pid: self(), monitor: make_ref()}
+
+    starting =
+      MCPSessions.register_starting(
+        state.agent_connection.mcp_sessions,
+        session_id,
+        [now_ms: 0],
+        waiter
+      )
+
+    {bound, ^waiter, entry} =
+      MCPSessions.bind_session(starting, session_id, session, Process.monitor(session), nil, nil)
+
+    {mcp, _turn} = MCPSessions.start_turn(bound, entry, turn, "run tool", uuid(1), 0)
+
+    mcp =
+      if phase == :working, do: MCPSessions.accept_turn(mcp, session, turn, request_id), else: mcp
+
+    {MingaEditor.State.put_mcp_sessions(state, mcp), session_id, turn}
   end
 
   defp start_mcp_generation!(ctx, opts) do
@@ -935,53 +976,72 @@ defmodule MingaEditor.MCP.SessionsTest do
     end
   end
 
+  test "MCP Clear refuses to erase the conversation when the provider never confirmed the previous turn",
+       ctx do
+    %{editor: editor, info: info} =
+      start_mcp_generation!(ctx, mode: :sessions, agent_provider_module: TurnRecoveryProvider)
+
+    {sock, %{"ok" => true}} = connect_and_hello(info)
+
+    assert %{"ok" => true, "result" => %{"session_id" => id}} =
+             call_tool(sock, "start-unconfirmed", "start_session", %{
+               "label" => "Unconfirmed turn"
+             })
+
+    assert {:ok, %{session: session}} = Conversations.fetch(Call.state(editor), id)
+    provider = Session.get_provider(session)
+    assert :ok = Call.call(provider, {:observe, self(), %{send_prompt: :disconnect}})
+
+    assert {:error, :provider_dispatch_unconfirmed} =
+             Session.send_prompt(session, "Keep my prompt")
+
+    assert_receive {:provider_call, :send_prompt, _request}
+
+    assert %{"ok" => false, "code" => "provider_turn_unconfirmed", "message" => message} =
+             call_tool(sock, "clear-unconfirmed", "clear_session", %{"session_id" => id})
+
+    assert message =~ "The conversation was not cleared."
+    assert {:user, "Keep my prompt"} in Session.messages(session)
+    assert {:error, refusal} = Session.send_prompt(session, "Don't start another turn")
+    assert refusal =~ "cannot confirm"
+    refute_received {:provider_call, :send_prompt, _}
+    :gen_tcp.close(sock)
+  end
+
   describe "idempotency, concurrency, cancel_turn, list_sessions, and non-blocking waiters" do
-    test "cancel reports a blocked tool reconciliation as a failed turn", ctx do
-      %{editor: editor} = start_mcp_generation!(ctx, mode: :sessions)
-      session_id = "blocked-session"
-      turn = "blocked-turn"
-      target = {session_id, "blocked-request"}
+    for {phase, reason, guidance} <- [
+          {:starting, :stop_unconfirmed, "Review any unfinished tools"},
+          {:working, :stop_unconfirmed, "Review any unfinished tools"},
+          {:working, :effect_reconciliation_failed, "Reload the conversation"}
+        ] do
+      test "cancel reports #{reason} for a #{phase} turn as failed, not cancelled" do
+        reason = unquote(reason)
+        {ready, session_id, turn} = cancel_fixture(unquote(phase), reason)
 
-      {session, monitor} =
-        spawn_monitor(fn ->
-          receive do
-            {:"$gen_call", from, {:stop_turn, ^target}} ->
-              GenServer.reply(from, {:error, :effect_reconciliation_failed})
-          end
-        end)
+        assert {{:wait, read_ref, _}, ready} =
+                 ControlSessions.read_turn(ready, self(), turn, true)
 
-      on_exit(fn -> Process.exit(session, :kill) end)
-      state = Call.state(editor)
-      waiter = %{ref: make_ref(), session_id: session_id, pid: self(), monitor: make_ref()}
+        assert {{:wait, cancel_ref}, requested} =
+                 ControlSessions.cancel_turn(ready, self(), session_id)
 
-      starting =
-        MCPSessions.register_starting(
-          state.agent_connection.mcp_sessions,
-          session_id,
-          [now_ms: 0],
-          waiter
-        )
+        assert_receive {[:alias | _], {:error, ^reason}} = reply
+        assert {:handled, updated} = ControlSessions.response(requested, reply)
 
-      {bound, ^waiter, entry} =
-        MCPSessions.bind_session(starting, session_id, session, monitor, nil, nil)
+        assert_receive {:mcp_cancel_ready, ^cancel_ref,
+                        {:ok,
+                         %{
+                           "turn_handle" => ^turn,
+                           "state" => "failed",
+                           "cancelled" => false,
+                           "message" => message
+                         }}}
 
-      {working, _turn} = MCPSessions.start_turn(bound, entry, turn, "run tool", uuid(1), 0)
-      accepted = MCPSessions.accept_turn(working, session, turn, elem(target, 1))
-      ready = MingaEditor.State.put_mcp_sessions(state, accepted)
+        assert message =~ unquote(guidance)
+        assert_receive {:mcp_turn_ready, ^read_ref, %{"state" => "failed", "result" => ^message}}
 
-      assert {{:wait, ref}, requested} =
-               MingaEditor.Control.Sessions.cancel_turn(ready, self(), session_id)
-
-      assert_receive {[:alias | _], {:error, :effect_reconciliation_failed}} = reply
-      assert {:handled, updated} = MingaEditor.Control.Sessions.response(requested, reply)
-
-      assert_receive {:mcp_cancel_ready, ^ref,
-                      {:ok, %{"state" => "failed", "cancelled" => false, "message" => message}}}
-
-      assert message =~ "Reload the conversation"
-
-      assert {:ok, %{state: :failed}} =
-               MCPSessions.fetch_turn(updated.agent_connection.mcp_sessions, turn)
+        assert {{:ok, %{"state" => "failed", "result" => ^message}}, _} =
+                 ControlSessions.read_turn(updated, self(), turn, false)
+      end
     end
 
     test "enforces submission_id idempotency, session_busy, cancel_turn, non-blocking editor mailbox, and waiter cap",

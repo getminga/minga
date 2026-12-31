@@ -23,6 +23,7 @@ defmodule MingaEditor.Control.Sessions do
   @type session_error ::
           :not_found
           | :not_mcp_session
+          | :provider_turn_unconfirmed
           | :session_busy
           | :session_capacity
           | :session_start_failed
@@ -808,8 +809,9 @@ defmodule MingaEditor.Control.Sessions do
       {:reply, {:error, :stale_turn}} ->
         settle_stale_cancel(state, mcp, req, now_ms)
 
-      {:reply, {:error, :effect_reconciliation_failed}} ->
-        settle_blocked_cancel(state, mcp, req, now_ms)
+      {:reply, {:error, reason}}
+      when reason in [:stop_unconfirmed, :effect_reconciliation_failed] ->
+        settle_failed_cancel(state, mcp, req, reason, now_ms)
 
       {:error, _reason} ->
         {mcp, settled, waiters} =
@@ -841,10 +843,17 @@ defmodule MingaEditor.Control.Sessions do
 
     outcome =
       case reply do
-        {:reply, :ok} -> {:ok, %{"session_id" => session_id, "cleared" => true}}
-        {:reply, {:error, :session_busy}} -> {:error, :session_busy}
-        {:reply, {:error, _reason}} -> {:error, :session_unavailable}
-        {:error, _reason} -> {:error, :session_unavailable}
+        {:reply, :ok} ->
+          {:ok, %{"session_id" => session_id, "cleared" => true}}
+
+        {:reply, {:error, code}} when code in [:session_busy, :provider_turn_unconfirmed] ->
+          {:error, code}
+
+        {:reply, {:error, _reason}} ->
+          {:error, :session_unavailable}
+
+        {:error, _reason} ->
+          {:error, :session_unavailable}
       end
 
     if is_pid(req.waiter_pid),
@@ -876,10 +885,15 @@ defmodule MingaEditor.Control.Sessions do
     EditorState.put_mcp_sessions(state, mcp)
   end
 
-  @spec settle_blocked_cancel(EditorState.t(), MCPSessions.t(), map(), integer()) ::
-          EditorState.t()
-  defp settle_blocked_cancel(state, mcp, req, now_ms) do
-    message = MingaEditor.Agent.ErrorWords.describe(:effect_reconciliation_failed)
+  @spec settle_failed_cancel(
+          EditorState.t(),
+          MCPSessions.t(),
+          map(),
+          :stop_unconfirmed | :effect_reconciliation_failed,
+          integer()
+        ) :: EditorState.t()
+  defp settle_failed_cancel(state, mcp, req, reason, now_ms) do
+    message = MingaEditor.Agent.ErrorWords.describe(reason)
 
     {mcp, settled, waiters} =
       MCPSessions.settle_turn_status(mcp, req.turn_handle, :failed, message, now_ms)

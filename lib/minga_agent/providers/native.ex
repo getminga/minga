@@ -135,7 +135,7 @@ defmodule MingaAgent.Providers.Native do
           config: AgentConfig.t(),
           selection: ModelSelection.t(),
           session_manager: pid() | nil,
-          tool_deadline_clock: {pid(), reference(), non_neg_integer()} | nil,
+          tool_deadline_clock: tool_deadline_clock(),
           execution: ExecutionState.t(),
           tools: [term()],
           project_root: String.t(),
@@ -1417,19 +1417,11 @@ defmodule MingaAgent.Providers.Native do
     {:noreply, %{state | execution: execution}}
   end
 
-  def handle_info({ref, :ok}, state) when is_reference(ref) do
+  def handle_info({ref, {disposition, _event} = result}, state)
+      when is_reference(ref) and disposition in [:complete, :interrupted, :failed] do
     if ref == ExecutionState.task_ref(state.execution) do
       Process.demonitor(ref, [:flush])
-      {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
-    else
-      {:noreply, state}
-    end
-  end
-
-  def handle_info({ref, {:error, reason}}, state) when is_reference(ref) do
-    if ref == ExecutionState.task_ref(state.execution) do
-      Process.demonitor(ref, [:flush])
-      handle_task_error(state, reason)
+      {:noreply, retire_turn(state, result)}
     else
       {:noreply, state}
     end
@@ -1468,13 +1460,11 @@ defmodule MingaAgent.Providers.Native do
     {:stop, stop_reason, %{state | execution: execution}}
   end
 
-  def handle_info({:DOWN, _ref, :process, pid, reason}, state) when is_pid(pid) do
-    if pid == ExecutionState.task_pid(state.execution) do
-      stop_registered_tool_workers(ExecutionState.workers(state.execution))
+  def handle_info({:DOWN, ref, :process, pid, reason}, state) when is_pid(pid) do
+    if ref == ExecutionState.task_ref(state.execution) do
       Log.error(:agent, "[Agent.Native] agent task crashed: #{inspect(reason)}")
-      notify_active(state, %Event.Error{message: "Agent task crashed: #{inspect(reason)}"})
-      notify_active(state, %Event.AgentEnd{usage: nil})
-      {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
+      error = %Event.Error{message: "Agent task crashed: #{inspect(reason)}"}
+      {:noreply, retire_turn(state, {:failed, error})}
     else
       handle_non_task_down(state, pid, reason)
     end
@@ -1510,38 +1500,35 @@ defmodule MingaAgent.Providers.Native do
 
   # ── Task result dispatch ──────────────────────────────────────────────────
 
-  @spec handle_task_error(state(), term()) :: {:noreply, state()}
-  defp handle_task_error(state, :stream_interrupted) do
-    stop_registered_tool_workers(ExecutionState.workers(state.execution))
-    {:noreply, %{state | execution: ExecutionState.interrupt(state.execution)}}
-  end
+  @typep turn_result ::
+           {:complete | :interrupted, Event.AgentEnd.t()} | {:failed, Event.Error.t()}
 
-  defp handle_task_error(state, :turn_limit_reached) do
-    stop_registered_tool_workers(ExecutionState.workers(state.execution))
-    {:noreply, %{state | execution: ExecutionState.interrupt(state.execution)}}
-  end
+  @spec retire_turn(state(), turn_result()) :: state()
+  defp retire_turn(state, {:failed, error}),
+    do: retire_turn(state, {:complete, %Event.AgentEnd{usage: nil}}, error)
 
-  defp handle_task_error(state, :cost_limit_reached) do
-    stop_registered_tool_workers(ExecutionState.workers(state.execution))
-    {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
-  end
+  defp retire_turn(state, result), do: retire_turn(state, result, nil)
 
-  defp handle_task_error(state, {:reported, %Event.Error{} = event}) do
-    # Publish the terminal events from the task result handler so a recovery call cannot race a still-active worker.
+  @spec retire_turn(
+          state(),
+          {:complete | :interrupted, Event.AgentEnd.t()},
+          Event.Error.t() | nil
+        ) :: state()
+  defp retire_turn(state, {disposition, event}, error) do
+    %Request{request_id: request_id} = ExecutionState.request(state.execution)
     stop_registered_tool_workers(ExecutionState.workers(state.execution))
-    notify_active(state, event)
-    notify_active(state, %Event.AgentEnd{usage: nil})
-    {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
-  end
 
-  defp handle_task_error(state, reason) do
-    # Safety net: an error reached the Task without the loop reporting it.
-    stop_registered_tool_workers(ExecutionState.workers(state.execution))
-    formatted = format_error(reason)
-    Log.error(:agent, "[Agent.Native] agent loop error: #{formatted}")
-    notify_active(state, %Event.Error{message: formatted})
-    notify_active(state, %Event.AgentEnd{usage: nil})
-    {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
+    execution =
+      case disposition do
+        :complete -> ExecutionState.complete(state.execution)
+        :interrupted -> ExecutionState.interrupt(state.execution)
+      end
+
+    # The owner publishes completion only after retiring the request. A subscriber
+    # may dispatch its next request as soon as it receives AgentEnd.
+    if error, do: notify(state.subscriber, request_id, error)
+    notify(state.subscriber, request_id, event)
+    %{state | execution: execution}
   end
 
   @spec handle_non_task_down(state(), pid(), term()) :: {:noreply, state()}
@@ -1861,7 +1848,7 @@ defmodule MingaAgent.Providers.Native do
 
   # ── Agent turn loop (runs in a Task) ────────────────────────────────────────
 
-  @spec run_agent_loop(loop_ctx(), Dispatch.source()) :: :ok | {:error, term()}
+  @spec run_agent_loop(loop_ctx(), Dispatch.source()) :: turn_result()
   defp run_agent_loop(lctx, source) do
     case check_safety_limits(lctx) do
       :ok ->
@@ -1870,13 +1857,11 @@ defmodule MingaAgent.Providers.Native do
       {:turn_limit, message} ->
         emit(lctx, %Event.TextDelta{delta: "\n\n⚠️ #{message}"})
         emit(lctx, %Event.TurnLimitReached{current: lctx.turn_count, limit: lctx.max_turns})
-        emit(lctx, %Event.AgentEnd{usage: nil})
-        {:error, :turn_limit_reached}
+        {:interrupted, %Event.AgentEnd{usage: nil}}
 
       {:cost_limit, message} ->
         emit(lctx, %Event.TextDelta{delta: "\n\n⚠️ #{message}"})
-        emit(lctx, %Event.AgentEnd{usage: nil})
-        {:error, :cost_limit_reached}
+        {:complete, %Event.AgentEnd{usage: nil}}
     end
   end
 
@@ -1894,7 +1879,7 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec do_agent_loop(loop_ctx(), Dispatch.source()) :: :ok | {:error, term()}
+  @spec do_agent_loop(loop_ctx(), Dispatch.source()) :: turn_result()
   defp do_agent_loop(lctx, source) do
     case ReqLLMAdapter.validate_selection(lctx.selection) do
       :ok -> do_agent_loop_validated(lctx, source)
@@ -1902,7 +1887,7 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec do_agent_loop_validated(loop_ctx(), Dispatch.source()) :: :ok | {:error, term()}
+  @spec do_agent_loop_validated(loop_ctx(), Dispatch.source()) :: turn_result()
   defp do_agent_loop_validated(lctx, source) do
     execute_stream_request(lctx, source)
   rescue
@@ -1913,7 +1898,7 @@ defmodule MingaAgent.Providers.Native do
       reported_error(lctx, inspect(reason), reason)
   end
 
-  @spec execute_stream_request(loop_ctx(), Dispatch.source()) :: :ok | {:error, term()}
+  @spec execute_stream_request(loop_ctx(), Dispatch.source()) :: turn_result()
   defp execute_stream_request(lctx, source) do
     on_retry = fn attempt, delay_ms, reason ->
       emit(lctx, %Event.RetryScheduled{attempt: attempt, delay_ms: delay_ms, reason: reason})
@@ -2251,10 +2236,9 @@ defmodule MingaAgent.Providers.Native do
 
   # The request ends after its completed tool round, with no new response, so Session can compact
   # the conversation or switch its model and resume it. The outcome is exactly the round's dispatch source.
-  @spec yield_round(loop_ctx(), [ReqLLM.Message.t()]) :: :ok
+  @spec yield_round(loop_ctx(), [ReqLLM.Message.t()]) :: turn_result()
   defp yield_round(lctx, messages) do
-    emit(lctx, %Event.AgentEnd{usage: nil, outcome: Outcome.yielded(lctx.request, messages)})
-    :ok
+    {:complete, %Event.AgentEnd{usage: nil, outcome: Outcome.yielded(lctx.request, messages)}}
   end
 
   # Consumes a stream response inside the retry boundary so transient failures before any answer
@@ -2305,7 +2289,7 @@ defmodule MingaAgent.Providers.Native do
 
   # Streamed text is already projected to the user. Do not append an incomplete
   # assistant response to the model context as if it were a completed turn.
-  @spec handle_stream_error(loop_ctx(), String.t(), term(), boolean()) :: {:error, term()}
+  @spec handle_stream_error(loop_ctx(), String.t(), term(), boolean()) :: turn_result()
   # A length stop before the model wrote much means the input left no room for output: it is
   # reported as an overflow, which Session recovers with one compaction and one retry.
   defp handle_stream_error(
@@ -2334,8 +2318,7 @@ defmodule MingaAgent.Providers.Native do
           "No assistant turn was added. Send a follow-up to try again."
     })
 
-    emit(lctx, %Event.AgentEnd{usage: nil})
-    {:error, :stream_interrupted}
+    {:interrupted, %Event.AgentEnd{usage: nil}}
   end
 
   defp handle_stream_error(
@@ -2358,16 +2341,14 @@ defmodule MingaAgent.Providers.Native do
               "Partial response preserved. Send a follow-up to try again."
         })
 
-        emit(lctx, %Event.AgentEnd{usage: nil})
-        {:error, :stream_interrupted}
+        {:interrupted, %Event.AgentEnd{usage: nil}}
 
       true ->
         reported_error(lctx, format_error(reason), reason)
     end
   end
 
-  @spec dispatch_result(loop_ctx(), Context.t(), ReqLLMAdapter.turn_result()) ::
-          :ok | {:error, term()}
+  @spec dispatch_result(loop_ctx(), Context.t(), ReqLLMAdapter.turn_result()) :: turn_result()
   defp dispatch_result(
          lctx,
          context,
@@ -2381,8 +2362,7 @@ defmodule MingaAgent.Providers.Native do
     normalized = normalize_usage(usage, lctx.selection)
     report_turn_cost(lctx, normalized)
     outcome = Outcome.new(lctx.request, updated_context.messages)
-    emit(lctx, %Event.AgentEnd{usage: normalized, outcome: outcome})
-    :ok
+    {:complete, %Event.AgentEnd{usage: normalized, outcome: outcome}}
   end
 
   defp dispatch_result(
@@ -2528,9 +2508,8 @@ defmodule MingaAgent.Providers.Native do
   end
 
   defp execute_effect_runs(lctx, checkpoint_id, [{:sequential, call} | rest]) do
-    case execute_sequential_tool_task(lctx, checkpoint_id, call) do
-      {_index, %{persistence_error: reason}} -> {:error, reason}
-      _result -> execute_effect_runs(lctx, checkpoint_id, rest)
+    with :ok <- execute_tool_batch(lctx, checkpoint_id, [call]) do
+      execute_effect_runs(lctx, checkpoint_id, rest)
     end
   end
 
@@ -2542,42 +2521,39 @@ defmodule MingaAgent.Providers.Native do
     batch
     |> Enum.chunk_every(@max_concurrent_reads)
     |> Enum.reduce_while(:ok, fn chunk, :ok ->
-      tasks = start_concurrent_tool_tasks(lctx, checkpoint_id, chunk)
-
-      results =
-        try do
-          await_tool_tasks(lctx, tasks, lctx.config.tool_call_timeout_ms)
-        after
-          cleanup_concurrent_tool_tasks(lctx.provider_pid, tasks)
-        end
-
-      case Enum.find(results, fn {_index, result} -> Map.has_key?(result, :persistence_error) end) do
-        nil -> {:cont, :ok}
-        {_index, result} -> {:halt, {:error, result.persistence_error}}
+      case execute_tool_batch(lctx, checkpoint_id, chunk) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
       end
     end)
   end
 
-  @spec execute_sequential_tool_task(loop_ctx(), String.t(), indexed_tool_call()) ::
-          {non_neg_integer(), tool_execution_result()}
-  defp execute_sequential_tool_task(lctx, checkpoint_id, call) do
-    tasks = start_concurrent_tool_tasks(lctx, checkpoint_id, [call])
+  @spec execute_tool_batch(loop_ctx(), String.t(), [indexed_tool_call()]) ::
+          :ok | {:error, term()}
+  defp execute_tool_batch(lctx, checkpoint_id, calls) do
+    tasks = start_tool_tasks(lctx, checkpoint_id, calls)
 
-    try do
-      [result] = await_tool_tasks(lctx, tasks, :infinity)
-      result
-    after
-      cleanup_concurrent_tool_tasks(lctx.provider_pid, tasks)
-    end
+    results =
+      try do
+        await_tool_tasks(lctx, tasks, lctx.config.tool_call_timeout_ms)
+      after
+        cleanup_tool_tasks(lctx.provider_pid, tasks)
+      end
+
+    Enum.reduce_while(results, :ok, fn
+      {_index, %{persistence_error: reason}}, _status -> {:halt, {:error, reason}}
+      {_index, %{deadline_exceeded?: true}}, _status -> {:cont, {:error, :tool_execution_overran}}
+      _completed, status -> {:cont, status}
+    end)
   end
 
   @typep approval_mode :: :none | :ask | :ask_all
   @typep indexed_tool_call :: {ReqLLMAdapter.ToolCall.t(), non_neg_integer()}
-  # Called by the executor immediately before invoking the tool callback.
-  @typep execution_signal :: (-> term())
+  @typep execution_signal :: (:executing | :paused | :resumed | :settling -> term())
+  @typep tool_result_ref :: :atomics.atomics_ref()
   @typep unstarted_tool_task ::
-           {non_neg_integer(), map(), pid(), reference(), reference(), reference()}
-  @typep tool_task :: {non_neg_integer(), map(), pid(), reference(), reference()}
+           {non_neg_integer(), map(), pid(), reference(), tool_result_ref(), reference()}
+  @typep tool_task :: {non_neg_integer(), map(), pid(), reference(), tool_result_ref()}
   @typep settled_tool_result :: %{
            required(:admitted?) => boolean(),
            required(:tool_call) => map(),
@@ -2587,7 +2563,8 @@ defmodule MingaAgent.Providers.Native do
            required(:outcome) => MingaAgent.ToolCall.outcome(),
            required(:reason) => MingaAgent.ToolCall.terminal_reason(),
            required(:mutation) => FileMutationResult.t() | nil,
-           optional(:persistence_error) => term()
+           optional(:persistence_error) => term(),
+           optional(:deadline_exceeded?) => true
          }
 
   @typep failed_tool_result :: %{
@@ -2607,35 +2584,40 @@ defmodule MingaAgent.Providers.Native do
            formatted_tool_result()
            | {formatted_tool_result(), FileMutationResult.t()}
 
-  @spec start_concurrent_tool_tasks(
-          loop_ctx(),
-          String.t(),
-          [indexed_tool_call()]
-        ) :: [tool_task()]
-  defp start_concurrent_tool_tasks(
-         lctx,
-         checkpoint_id,
-         calls
-       ) do
+  @execution_open 0
+  @execution_known 1
+  @execution_expired 2
+
+  @spec start_tool_tasks(loop_ctx(), String.t(), [indexed_tool_call()]) :: [tool_task()]
+  defp start_tool_tasks(lctx, checkpoint_id, calls) do
     parent = self()
 
     tasks =
       Enum.map(calls, fn {tool_call, index} ->
-        result_ref = make_ref()
+        # Also arbitrates expiry against the callback's return, before either side
+        # can kill the worker or start retaining its known result.
+        result_ref = :atomics.new(1, [])
         start_ref = make_ref()
 
         pid =
           spawn_link(fn ->
             receive do
               {^start_ref, :run} ->
-                signal_execution = fn ->
-                  signal_tool_execution(lctx, checkpoint_id, tool_call.id)
-                  send(parent, {result_ref, :executing})
+                signal_execution = fn
+                  :executing ->
+                    started_at = signal_tool_execution(lctx, checkpoint_id, tool_call.id)
+                    send(parent, {result_ref, :executing, started_at})
+
+                  phase when phase in [:paused, :resumed] ->
+                    send(parent, {result_ref, phase, tool_clock_now(lctx.tool_deadline_clock)})
+
+                  :settling ->
+                    begin_tool_settlement(parent, result_ref, lctx.tool_deadline_clock)
                 end
 
                 result = execute_tool_call(lctx, checkpoint_id, tool_call, signal_execution)
-
-                send(parent, {result_ref, :tool_result, result})
+                settled = settle_tool_execution_result(lctx, checkpoint_id, result)
+                send(parent, {result_ref, :tool_result, settled})
             end
           end)
 
@@ -2647,7 +2629,17 @@ defmodule MingaAgent.Providers.Native do
     start_registered_tool_tasks(lctx, tasks)
   end
 
-  @spec signal_tool_execution(loop_ctx(), String.t(), String.t()) :: :ok
+  @spec begin_tool_settlement(pid(), tool_result_ref(), tool_deadline_clock()) :: term()
+  defp begin_tool_settlement(turn, result_ref, clock) do
+    finished_at = tool_clock_now(clock)
+
+    case :atomics.compare_exchange(result_ref, 1, @execution_open, @execution_known) do
+      :ok -> send(turn, {result_ref, :settling, finished_at})
+      @execution_expired -> Process.exit(self(), :kill)
+    end
+  end
+
+  @spec signal_tool_execution(loop_ctx(), String.t(), String.t()) :: integer()
   defp signal_tool_execution(lctx, checkpoint_id, id) do
     event = %Event.ToolExecuting{
       invocation_key: Invocation.key(lctx.request.request_id, checkpoint_id, to_string(id)),
@@ -2655,9 +2647,15 @@ defmodule MingaAgent.Providers.Native do
       unix_ms: System.system_time(:millisecond)
     }
 
+    started_at =
+      case lctx.tool_deadline_clock do
+        nil -> event.monotonic_ms
+        clock -> tool_clock_now(clock)
+      end
+
     # Send from the worker to Session so the clock arrives before that worker's durable result.
     notify(lctx.session_pid, lctx.request.request_id, event)
-    :ok
+    started_at
   end
 
   @spec start_registered_tool_tasks(loop_ctx(), [unstarted_tool_task()]) :: [tool_task()]
@@ -2681,17 +2679,22 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # Waits for every task and returns results in task order.
-  # A task's clock starts at the callback, so approval, hooks, and admission do not count.
-  # Tasks that began together share one deadline, so N hung reads cost one timeout rather than N.
-  # An expired task is stopped at once and reported as timed out, so it cannot finish later beside a slower sibling.
-  # With :infinity (sequential effects), only the task's own result or exit ends the wait.
-  @spec await_tool_tasks(loop_ctx(), [tool_task()], timeout()) :: [
+  # Only execution spends the tool deadline: preflight, human waits, and durable settlement do not.
+  # Only kill an expired worker if the callback outcome is not yet known.
+  @spec await_tool_tasks(loop_ctx(), [tool_task()], pos_integer()) :: [
           {non_neg_integer(), tool_execution_result()}
         ]
   defp await_tool_tasks(lctx, tasks, timeout) do
     waits =
       Map.new(tasks, fn {_index, tool_call, pid, monitor_ref, result_ref} ->
-        {result_ref, %{tool_call: tool_call, pid: pid, monitor_ref: monitor_ref, deadline: nil}}
+        {result_ref,
+         %{
+           tool_call: tool_call,
+           pid: pid,
+           monitor_ref: monitor_ref,
+           budget: nil,
+           result_known?: false
+         }}
       end)
 
     monitors =
@@ -2701,7 +2704,7 @@ defmodule MingaAgent.Providers.Native do
 
     case lctx.tool_deadline_clock do
       nil -> :ok
-      {owner, ref, _now} -> send(owner, {ref, :tool_clock_ready, self()})
+      {owner, clock} -> send(owner, {clock, :tool_clock_ready, self()})
     end
 
     results = collect_tool_results(lctx, waits, monitors, timeout, %{})
@@ -2715,16 +2718,19 @@ defmodule MingaAgent.Providers.Native do
            tool_call: map(),
            pid: pid(),
            monitor_ref: reference(),
-           deadline: integer() | nil
+           budget: {:running, integer()} | {:paused, pos_integer()} | :late | :settling | nil,
+           result_known?: boolean()
          }
+
+  @typep tool_progress :: :executing | :paused | :resumed
 
   @spec collect_tool_results(
           loop_ctx(),
-          %{reference() => tool_wait()},
-          %{reference() => reference()},
-          timeout(),
-          %{reference() => tool_execution_result()}
-        ) :: %{reference() => tool_execution_result()}
+          %{tool_result_ref() => tool_wait()},
+          %{reference() => tool_result_ref()},
+          pos_integer(),
+          %{tool_result_ref() => tool_execution_result()}
+        ) :: %{tool_result_ref() => tool_execution_result()}
   defp collect_tool_results(_lctx, waits, _monitors, _timeout, results) when map_size(waits) == 0,
     do: results
 
@@ -2735,84 +2741,179 @@ defmodule MingaAgent.Providers.Native do
       {result_ref, :tool_result, result} when is_map_key(waits, result_ref) ->
         {wait, waits} = Map.pop!(waits, result_ref)
         Process.demonitor(wait.monitor_ref, [:flush])
-        collect_tool_results(lctx, waits, monitors, timeout, Map.put(results, result_ref, result))
-
-      {result_ref, :executing} when is_map_key(waits, result_ref) ->
-        waits = Map.update!(waits, result_ref, &start_tool_clock(&1, timeout, clock))
-        report_tool_deadline(clock, Map.fetch!(waits, result_ref))
+        results = record_tool_result(results, result_ref, wait, result)
         collect_tool_results(lctx, waits, monitors, timeout, results)
 
-      {ref, :advance_tool_clock, now, ack}
-      when is_tuple(clock) and ref == elem(clock, 1) and now >= elem(clock, 2) ->
-        lctx = %{lctx | tool_deadline_clock: {elem(clock, 0), ref, now}}
-        {expired, waits} = expire_tool_waits(lctx, waits)
-        send(elem(clock, 0), {ack, :tool_clock_advanced, next_tool_deadline_ms(waits, now)})
-        collect_tool_results(lctx, waits, monitors, timeout, Map.merge(results, expired))
+      {result_ref, :settling, finished_at} when is_map_key(waits, result_ref) ->
+        waits = Map.update!(waits, result_ref, &finish_tool_wait(&1, finished_at))
+        collect_tool_results(lctx, waits, monitors, timeout, results)
+
+      {result_ref, phase, timestamp}
+      when is_map_key(waits, result_ref) and phase in [:executing, :paused, :resumed] ->
+        wait = Map.fetch!(waits, result_ref)
+
+        case advance_tool_wait(wait, phase, timestamp, timeout) do
+          {:waiting, wait} ->
+            report_tool_deadline(clock, wait)
+
+            collect_tool_results(
+              lctx,
+              Map.put(waits, result_ref, wait),
+              monitors,
+              timeout,
+              results
+            )
+
+          :expired ->
+            {expired, waits} = expire_tool_wait(result_ref, %{wait | budget: :late}, {[], waits})
+            results = record_tool_timeouts(lctx, expired, results)
+            collect_tool_results(lctx, waits, monitors, timeout, results)
+        end
+
+      {:advance_tool_clock, owner, now, ack} when is_tuple(clock) and owner == elem(clock, 0) ->
+        {expired, waits} = expire_tool_waits(waits, now)
+        results = record_tool_timeouts(lctx, expired, results)
+        send(owner, {ack, :tool_clock_advanced, next_tool_deadline_ms(waits, now)})
+        collect_tool_results(lctx, waits, monitors, timeout, results)
 
       {:DOWN, monitor_ref, :process, _pid, reason} when is_map_key(monitors, monitor_ref) ->
         result_ref = Map.fetch!(monitors, monitor_ref)
         {wait, waits} = Map.pop!(waits, result_ref)
         result = receive_tool_result_after_down(lctx, wait.tool_call, result_ref, reason)
-        collect_tool_results(lctx, waits, monitors, timeout, Map.put(results, result_ref, result))
+        results = record_tool_result(results, result_ref, wait, result)
+        collect_tool_results(lctx, waits, monitors, timeout, results)
     after
       tool_receive_timeout(waits, clock) ->
-        {expired, waits} = expire_tool_waits(lctx, waits)
-        collect_tool_results(lctx, waits, monitors, timeout, Map.merge(results, expired))
+        {expired, waits} = expire_tool_waits(waits, tool_clock_now(clock))
+
+        collect_tool_results(
+          lctx,
+          waits,
+          monitors,
+          timeout,
+          record_tool_timeouts(lctx, expired, results)
+        )
     end
   end
 
-  @typep tool_deadline_clock :: {pid(), reference(), non_neg_integer()} | nil
+  @spec advance_tool_wait(tool_wait(), tool_progress(), integer(), pos_integer()) ::
+          {:waiting, tool_wait()} | :expired
+  defp advance_tool_wait(%{budget: {:running, deadline}}, _phase, now, _timeout)
+       when now >= deadline,
+       do: :expired
 
-  @spec start_tool_clock(tool_wait(), timeout(), tool_deadline_clock()) :: tool_wait()
-  defp start_tool_clock(wait, :infinity, _clock), do: wait
+  defp advance_tool_wait(%{budget: nil} = wait, :executing, now, timeout),
+    do: {:waiting, %{wait | budget: {:running, now + timeout}}}
 
-  defp start_tool_clock(wait, timeout_ms, clock),
-    do: %{wait | deadline: tool_clock_now(clock) + timeout_ms}
+  defp advance_tool_wait(%{budget: {:running, deadline}} = wait, :paused, now, _timeout),
+    do: {:waiting, %{wait | budget: {:paused, deadline - now}}}
+
+  defp advance_tool_wait(%{budget: {:paused, remaining}} = wait, :resumed, now, _timeout),
+    do: {:waiting, %{wait | budget: {:running, now + remaining}}}
+
+  defp advance_tool_wait(%{budget: :late} = wait, _phase, _now, _timeout),
+    do: {:waiting, wait}
+
+  @spec finish_tool_wait(tool_wait(), integer()) :: tool_wait()
+  defp finish_tool_wait(%{budget: {:running, deadline}} = wait, finished_at)
+       when finished_at >= deadline,
+       do: %{wait | budget: :late}
+
+  defp finish_tool_wait(%{budget: :late} = wait, _finished_at), do: wait
+
+  defp finish_tool_wait(wait, _finished_at), do: %{wait | budget: :settling}
+
+  @typep tool_deadline_clock :: {pid(), :atomics.atomics_ref()} | nil
 
   @spec report_tool_deadline(tool_deadline_clock(), tool_wait()) :: :ok
   defp report_tool_deadline(nil, _wait), do: :ok
 
-  defp report_tool_deadline({owner, ref, _now}, wait) do
-    send(owner, {ref, :tool_deadline, self(), wait.pid, wait.deadline})
+  defp report_tool_deadline({owner, ref}, wait) do
+    send(owner, {ref, :tool_deadline, self(), wait.pid, tool_deadline(wait)})
     :ok
   end
 
   @spec tool_clock_now(tool_deadline_clock()) :: integer()
   defp tool_clock_now(nil), do: System.monotonic_time(:millisecond)
-  defp tool_clock_now({_owner, _ref, now}), do: now
+  defp tool_clock_now({_owner, clock}), do: :atomics.get(clock, 1)
 
-  @spec tool_receive_timeout(%{reference() => tool_wait()}, tool_deadline_clock()) :: timeout()
+  @spec tool_receive_timeout(%{tool_result_ref() => tool_wait()}, tool_deadline_clock()) ::
+          timeout()
   defp tool_receive_timeout(waits, nil), do: next_tool_deadline_ms(waits, tool_clock_now(nil))
-  defp tool_receive_timeout(_waits, {_owner, _ref, _now}), do: :infinity
+  defp tool_receive_timeout(_waits, {_owner, _clock}), do: :infinity
 
-  @spec next_tool_deadline_ms(%{reference() => tool_wait()}, integer()) :: timeout()
+  @spec tool_deadline(tool_wait()) :: integer() | nil
+  defp tool_deadline(%{budget: {:running, deadline}}), do: deadline
+  defp tool_deadline(%{budget: _inactive}), do: nil
+
+  @spec next_tool_deadline_ms(%{tool_result_ref() => tool_wait()}, integer()) :: timeout()
   defp next_tool_deadline_ms(waits, now) do
-    case waits |> Map.values() |> Enum.map(& &1.deadline) |> Enum.reject(&is_nil/1) do
+    deadlines =
+      for {_ref, %{result_known?: false, budget: {:running, deadline}}} <- waits, do: deadline
+
+    case deadlines do
       [] -> :infinity
       deadlines -> max(Enum.min(deadlines) - now, 0)
     end
   end
 
-  @spec expire_tool_waits(loop_ctx(), %{reference() => tool_wait()}) ::
-          {%{reference() => tool_execution_result()}, %{reference() => tool_wait()}}
-  defp expire_tool_waits(lctx, waits) do
-    now = tool_clock_now(lctx.tool_deadline_clock)
+  @typep tool_expiry :: {[{tool_result_ref(), tool_wait()}], %{tool_result_ref() => tool_wait()}}
 
-    {expired, remaining} =
-      Map.split_with(waits, fn {_result_ref, wait} ->
-        is_integer(wait.deadline) and wait.deadline <= now
-      end)
+  @spec expire_tool_waits(%{tool_result_ref() => tool_wait()}, integer()) :: tool_expiry()
+  defp expire_tool_waits(waits, now) do
+    Enum.reduce(waits, {[], waits}, fn
+      {result_ref, %{result_known?: false, budget: {:running, deadline}} = wait}, expiry
+      when deadline <= now ->
+        expire_tool_wait(result_ref, wait, expiry)
 
-    results =
-      Map.new(expired, fn {result_ref, wait} ->
-        Process.unlink(wait.pid)
-        Process.demonitor(wait.monitor_ref, [:flush])
-        stop_tool_worker(wait.pid)
-        {result_ref, tool_task_failed(lctx, wait.tool_call, :timeout)}
-      end)
+      _waiting, expiry ->
+        expiry
+    end)
+  end
 
-    unregister_tool_workers(lctx.provider_pid, Enum.map(expired, fn {_ref, wait} -> wait.pid end))
-    {results, remaining}
+  @spec expire_tool_wait(tool_result_ref(), tool_wait(), tool_expiry()) :: tool_expiry()
+  defp expire_tool_wait(result_ref, wait, {expired, waits}) do
+    case :atomics.compare_exchange(result_ref, 1, @execution_open, @execution_expired) do
+      :ok ->
+        Process.exit(wait.pid, :kill)
+        {[{result_ref, wait} | expired], Map.delete(waits, result_ref)}
+
+      @execution_known ->
+        # Prior pause/resume signals may still be queued. Keep accounting until the
+        # timestamped return, even though this worker is no longer eligible to kill.
+        {expired, Map.put(waits, result_ref, %{wait | result_known?: true})}
+    end
+  end
+
+  @spec record_tool_result(
+          %{tool_result_ref() => tool_execution_result()},
+          tool_result_ref(),
+          tool_wait(),
+          tool_execution_result()
+        ) :: %{tool_result_ref() => tool_execution_result()}
+  defp record_tool_result(results, result_ref, %{budget: :late}, result)
+       when not is_map_key(result, :persistence_error),
+       do: Map.put(results, result_ref, Map.put(result, :deadline_exceeded?, true))
+
+  defp record_tool_result(results, result_ref, _wait, result),
+    do: Map.put(results, result_ref, result)
+
+  @spec record_tool_timeouts(
+          loop_ctx(),
+          [{tool_result_ref(), tool_wait()}],
+          %{tool_result_ref() => tool_execution_result()}
+        ) :: %{tool_result_ref() => tool_execution_result()}
+  defp record_tool_timeouts(lctx, expired, results) do
+    Enum.reduce(expired, results, fn {result_ref, wait}, results ->
+      Map.put(results, result_ref, tool_timeout_after_down(lctx, wait))
+    end)
+  end
+
+  @spec tool_timeout_after_down(loop_ctx(), tool_wait()) :: tool_execution_result()
+  defp tool_timeout_after_down(lctx, %{pid: pid, monitor_ref: ref, tool_call: tool_call}) do
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> tool_task_failed(lctx, tool_call, :timeout)
+    end
   end
 
   @spec register_session_effect_workers(state(), [pid()]) :: :ok | {:error, term()}
@@ -2855,8 +2956,8 @@ defmodule MingaAgent.Providers.Native do
     :ok
   end
 
-  @spec cleanup_concurrent_tool_tasks(pid(), [tool_task()]) :: :ok
-  defp cleanup_concurrent_tool_tasks(provider_pid, tasks) do
+  @spec cleanup_tool_tasks(pid(), [tool_task()]) :: :ok
+  defp cleanup_tool_tasks(provider_pid, tasks) do
     worker_pids =
       Enum.map(tasks, fn {_index, _tool_call, pid, monitor_ref, _result_ref} ->
         Process.unlink(pid)
@@ -2914,7 +3015,7 @@ defmodule MingaAgent.Providers.Native do
     :ok
   end
 
-  @spec receive_tool_result_after_down(loop_ctx(), map(), reference(), term()) ::
+  @spec receive_tool_result_after_down(loop_ctx(), map(), tool_result_ref(), term()) ::
           tool_execution_result()
   defp receive_tool_result_after_down(lctx, tool_call, result_ref, reason) do
     receive do
@@ -2993,101 +3094,98 @@ defmodule MingaAgent.Providers.Native do
   defp execute_tool_call(lctx, checkpoint_id, tool_call, signal_execution) do
     tool_call = Map.put(tool_call, :effect_checkpoint_id, checkpoint_id)
 
-    result =
-      try do
-        {root, view, metadata} = tool_worktree_context(lctx, checkpoint_id, tool_call)
+    try do
+      {root, view, metadata} = tool_worktree_context(lctx, checkpoint_id, tool_call)
 
-        tool_context =
-          native_tool_context(
-            root,
-            view,
-            lctx.git_backend,
-            metadata,
-            ModelSelection.image_tool_result_delivery(lctx.selection)
-          )
-          |> ToolContext.put_working_folder(lctx.working_folder)
+      tool_context =
+        native_tool_context(
+          root,
+          view,
+          lctx.git_backend,
+          metadata,
+          ModelSelection.image_tool_result_delivery(lctx.selection)
+        )
+        |> ToolContext.put_working_folder(lctx.working_folder)
 
-        execution = execute_with_approval(lctx, tool_call, tool_context, signal_execution)
+      execution = execute_with_approval(lctx, tool_call, tool_context, signal_execution)
 
-        if tool_call.name in ["shell", "job_status", "job_cancel", "task_wait"] do
-          GenServer.call(lctx.provider_pid, :invalidate_worktree_scope)
-        end
-
-        {{admitted?, {result_text, outcome, reason, post_dispatched?, output}}, mutation} =
-          case execution do
-            {admitted?, {formatted, %MingaAgent.Tool.FileMutationResult{} = receipt}} ->
-              {{admitted?, formatted}, receipt}
-
-            {admitted?, formatted} ->
-              {{admitted?, formatted}, nil}
-          end
-
-        {result_text, output} = worktree_result(tool_call, metadata, result_text, output)
-
-        output = output || deterministic_output(result_text)
-        is_error = outcome != :complete
-
-        unless post_dispatched? do
-          dispatch_post_tool_use(tool_call, result_text, is_error, output, lctx.config)
-        end
-
-        %{
-          admitted?: admitted?,
-          tool_call: tool_call,
-          result_text: result_text,
-          output: output,
-          is_error: is_error,
-          mutation: mutation,
-          outcome: outcome,
-          reason: reason
-        }
-      rescue
-        e ->
-          result_text = "Tool '#{tool_call.name}' failed after admission; outcome is unknown."
-
-          %{
-            tool_call: tool_call,
-            result_text: result_text,
-            output: deterministic_output(result_text),
-            is_error: true,
-            persistence_error: {:tool_execution_exception, Exception.message(e)}
-          }
-      catch
-        :throw, {:effect_admission_failed, reason} ->
-          result_text = "Tool admission failed: #{inspect(reason)}"
-
-          %{
-            tool_call: tool_call,
-            result_text: result_text,
-            output: deterministic_output(result_text),
-            is_error: true,
-            persistence_error: {:effect_admission_failed, reason}
-          }
-
-        :throw, {:tool_storage_failed, reason} ->
-          result_text = "Tool storage failed: #{inspect(reason)}"
-
-          %{
-            tool_call: tool_call,
-            result_text: result_text,
-            output: deterministic_output(result_text),
-            is_error: true,
-            persistence_error: {:tool_storage_failed, reason}
-          }
-
-        kind, reason ->
-          result_text = "Tool '#{tool_call.name}' failed after admission; outcome is unknown."
-
-          %{
-            tool_call: tool_call,
-            result_text: result_text,
-            output: deterministic_output(result_text),
-            is_error: true,
-            persistence_error: {:tool_execution_throw, kind, inspect(reason)}
-          }
+      if tool_call.name in ["shell", "job_status", "job_cancel", "task_wait"] do
+        GenServer.call(lctx.provider_pid, :invalidate_worktree_scope)
       end
 
-    settle_tool_execution_result(lctx, checkpoint_id, result)
+      {{admitted?, {result_text, outcome, reason, post_dispatched?, output}}, mutation} =
+        case execution do
+          {admitted?, {formatted, %MingaAgent.Tool.FileMutationResult{} = receipt}} ->
+            {{admitted?, formatted}, receipt}
+
+          {admitted?, formatted} ->
+            {{admitted?, formatted}, nil}
+        end
+
+      {result_text, output} = worktree_result(tool_call, metadata, result_text, output)
+
+      output = output || deterministic_output(result_text)
+      is_error = outcome != :complete
+
+      unless post_dispatched? do
+        dispatch_post_tool_use(tool_call, result_text, is_error, output, lctx.config)
+      end
+
+      %{
+        admitted?: admitted?,
+        tool_call: tool_call,
+        result_text: result_text,
+        output: output,
+        is_error: is_error,
+        mutation: mutation,
+        outcome: outcome,
+        reason: reason
+      }
+    rescue
+      e ->
+        result_text = "Tool '#{tool_call.name}' failed after admission; outcome is unknown."
+
+        %{
+          tool_call: tool_call,
+          result_text: result_text,
+          output: deterministic_output(result_text),
+          is_error: true,
+          persistence_error: {:tool_execution_exception, Exception.message(e)}
+        }
+    catch
+      :throw, {:effect_admission_failed, reason} ->
+        result_text = "Tool admission failed: #{inspect(reason)}"
+
+        %{
+          tool_call: tool_call,
+          result_text: result_text,
+          output: deterministic_output(result_text),
+          is_error: true,
+          persistence_error: {:effect_admission_failed, reason}
+        }
+
+      :throw, {:tool_storage_failed, reason} ->
+        result_text = "Tool storage failed: #{inspect(reason)}"
+
+        %{
+          tool_call: tool_call,
+          result_text: result_text,
+          output: deterministic_output(result_text),
+          is_error: true,
+          persistence_error: {:tool_storage_failed, reason}
+        }
+
+      kind, reason ->
+        result_text = "Tool '#{tool_call.name}' failed after admission; outcome is unknown."
+
+        %{
+          tool_call: tool_call,
+          result_text: result_text,
+          output: deterministic_output(result_text),
+          is_error: true,
+          persistence_error: {:tool_execution_throw, kind, inspect(reason)}
+        }
+    end
   end
 
   @spec settle_tool_execution_result(loop_ctx(), String.t(), tool_execution_result()) ::
@@ -3501,14 +3599,16 @@ defmodule MingaAgent.Providers.Native do
   @spec execute_live_tool(loop_ctx(), map(), Invocation.t(), ToolContext.t(), execution_signal()) ::
           {boolean(), approved_tool_result()}
   defp execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution) do
-    tool_context = tool_context_with_call_metadata(tool_context, tool_call, lctx)
+    tool_context =
+      tool_context_with_call_metadata(tool_context, tool_call, lctx, signal_execution)
 
     {admitted?, result, mutation} =
       ToolExecutor.execute_session(lctx.session_pid, invocation,
         config: lctx.config,
         hook_runner: lctx.hook_runner,
         tool_context: tool_context,
-        on_execution_start: signal_execution,
+        on_execution_start: fn -> signal_execution.(:executing) end,
+        on_execution_end: fn -> signal_execution.(:settling) end,
         dispatch_post_hook: false
       )
 
@@ -3543,23 +3643,34 @@ defmodule MingaAgent.Providers.Native do
 
   defp emit_file_changed(_lctx, _tool_call, _mutation), do: :ok
 
-  @spec tool_context_with_call_metadata(ToolContext.t(), map(), loop_ctx()) :: ToolContext.t()
-  defp tool_context_with_call_metadata(%ToolContext{} = context, tool_call, lctx) do
+  @spec tool_context_with_call_metadata(ToolContext.t(), map(), loop_ctx(), execution_signal()) ::
+          ToolContext.t()
+  defp tool_context_with_call_metadata(
+         %ToolContext{} = context,
+         tool_call,
+         lctx,
+         signal_execution
+       ) do
     %LoopCtx{provider_pid: provider_pid, request: request} = lctx
 
     # A file edit that waits for the user to save shows it as the call's partial result (ADR-0012, decision 4).
     save_wait_callback = fn path, buffer ->
+      signal_execution.(:paused)
+
       send_agent_event(provider_pid, request, %Event.ToolWaitingForSave{
         tool_call_id: tool_call.id,
         name: tool_call.name,
         path: path,
         buffer: buffer
       })
+
+      {:resume, fn -> signal_execution.(:resumed) end}
     end
 
     metadata =
       context.metadata
       |> Map.put(:save_wait_callback, save_wait_callback)
+      |> Map.put(:tool_wait_signal, signal_execution)
       |> put_lease_holder(lctx.turn_pid)
       |> put_shell_output_callback(tool_call, provider_pid, request)
 
@@ -4551,8 +4662,7 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # Logs the diagnostic from the worker and hands the user-facing error to the process that settles the worker.
-  @spec reported_error(loop_ctx(), String.t(), term(), Event.Error.recovery()) ::
-          {:error, {:reported, Event.Error.t()}}
+  @spec reported_error(loop_ctx(), String.t(), term(), Event.Error.recovery()) :: turn_result()
   defp reported_error(lctx, message, reason, recovery \\ nil) do
     event =
       case {loop_error_event(lctx, message, reason), recovery} do
@@ -4567,10 +4677,25 @@ defmodule MingaAgent.Providers.Native do
 
     Log.error(:agent, "[Agent.Native] agent loop detail: #{detail}")
     Log.error(:agent, "[Agent.Native] agent loop error: #{event.message}")
-    {:error, {:reported, event}}
+    {:failed, event}
   end
 
   @spec error_event(String.t(), term(), ModelSelection.t()) :: Event.Error.t()
+  defp error_event(_message, :tool_execution_overran, _selection) do
+    %Event.Error{
+      kind: :tool_error,
+      message:
+        "A tool finished after its deadline. Its result was saved, but the model did not continue."
+    }
+  end
+
+  defp error_event(_message, {:tool_task_exit, :timeout}, _selection) do
+    %Event.Error{
+      kind: :tool_error,
+      message: "A tool timed out and its outcome could not be confirmed. It was not retried."
+    }
+  end
+
   defp error_event(_message, {kind, _reason}, _selection)
        when kind in [
               :tool_outcome_persistence_failed,
@@ -5158,14 +5283,6 @@ defmodule MingaAgent.Providers.Native do
   defp notify(subscriber, request_id, event) do
     send(subscriber, {:agent_provider_event, request_id, event})
     event
-  end
-
-  @spec notify_active(state(), Event.t()) :: Event.t()
-  defp notify_active(state, event) do
-    case ExecutionState.request(state.execution) do
-      %Request{request_id: request_id} -> notify(state.subscriber, request_id, event)
-      nil -> notify(state.subscriber, event)
-    end
   end
 
   @spec send_agent_event(pid(), Request.t(), Event.t()) :: :ok

@@ -138,6 +138,34 @@ defmodule MingaEditor.Agent.QueueWorkflowTest do
              "Stopped the current turn and sent the queued message."
   end
 
+  test "Send Now presents an unconfirmed dispatch without telling the user to retry" do
+    session = self()
+    id = "conv-unconfirmed-send"
+    origin = {id, session, id}
+
+    surface =
+      %QueueSurface{}
+      |> QueueSurface.bind(origin)
+      |> QueueSurface.refresh(origin, %{pending: [row(1)], removed: []})
+      |> QueueSurface.open(:composer)
+
+    state = editor_state(id, session, surface)
+
+    effect = %QueueWorkflow{
+      origin: origin,
+      authority: :local,
+      operation: {:send_queued_input_now, {1, 1}}
+    }
+
+    request = Request.new(effect, {:queue_change, origin}, Policy.fifo(0))
+
+    {next, _outcome} =
+      QueueWorkflow.apply(state, Outcome.failed(request, :provider_dispatch_unconfirmed))
+
+    assert next.shell_runtime.state.notice.message ==
+             "Could not confirm delivery. The message stays in chat and won't be resent automatically."
+  end
+
   test "stale pencil click reports that the message already left the queue in both collapsed and expanded states" do
     session = self()
     id = "conv-stale-edit"
