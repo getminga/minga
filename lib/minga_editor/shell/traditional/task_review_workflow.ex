@@ -84,11 +84,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
            | {:decide, pane() | nil, TaskReview.decision(), [decision_job()]}
            | {:refresh, pane() | nil}
            | {:diff, pane(), TaskReview.entry()}
+           | {:file_diffs, pane(), Path.t(), [TaskReview.entry()]}
            | {:source_projection, source_selection(), reference()}
   @typep result ::
            {:opened, TaskReview.t()}
+           | {:open_settled_file, Path.t(), TaskReview.t()}
            | {:decided, TaskReview.t(), [{failed_file(), term()}]}
            | {:diff, TaskReview.key(), BufferProcess.review_target(), [TaskReview.diff_line()]}
+           | {:file_diffs, Path.t(),
+              %{
+                optional(TaskReview.key()) =>
+                  {BufferProcess.review_target(), [TaskReview.diff_line()]}
+              }}
            | {:source_projection, TaskReview.SourceProjection.t() | nil}
   @type t :: %__MODULE__{
           tab: Tab.id(),
@@ -105,6 +112,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           paths: [String.t()],
           project_root: String.t() | nil,
           file_options: keyword(),
+          preload_file_diffs?: boolean(),
           action: action(),
           writer: pid() | nil,
           deferred_open:
@@ -139,6 +147,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     :paths,
     :file_options,
     project_root: nil,
+    preload_file_diffs?: false,
     origin: :manual,
     action: :open,
     writer: nil,
@@ -343,6 +352,34 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         0
     end
   end
+
+  @doc "Returns non-blocking mounted review pending and decision counts keyed by expanded file path."
+  @spec review_counts_for_task(SessionState.t(), String.t() | nil) ::
+          {boolean(), %{optional(String.t()) => pos_integer()},
+           %{optional(String.t()) => {non_neg_integer(), non_neg_integer()}}}
+  def review_counts_for_task(%SessionState{} = workspace, task_id) when is_binary(task_id) do
+    root = SessionState.project_root(workspace) || "."
+
+    case mounted_review(workspace) do
+      {%TaskReview{task: ^task_id, pending: pending, decisions: decisions}, _, _, _, _} ->
+        pending_counts =
+          Enum.reduce(pending, %{}, fn {_, path, _, _, _}, acc ->
+            Map.update(acc, Path.expand(path, root), 1, &(&1 + 1))
+          end)
+
+        decision_counts =
+          Map.new(decisions, fn {path, kept, rejected, _lines} ->
+            {Path.expand(path, root), {kept, rejected}}
+          end)
+
+        {true, pending_counts, decision_counts}
+
+      _other ->
+        {false, %{}, %{}}
+    end
+  end
+
+  def review_counts_for_task(%SessionState{}, _task_id), do: {false, %{}, %{}}
 
   @doc "Reports admitted review work and any follow-up refresh waiting for admission."
   @spec pending?(State.t()) :: boolean()
@@ -1178,6 +1215,21 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       else: state
   end
 
+  defp press_focused_action(
+         %{surface: :agent, window_id: window},
+         state,
+         review,
+         {_, _, _, target, _} = pane,
+         action,
+         click_count
+       ) do
+    if Conversations.window_id(state.workspace.windows, window) == target.session_id do
+      press_editor_action(state, review, pane, action, click_count)
+    else
+      state
+    end
+  end
+
   defp press_focused_action(_focus, state, _review, _pane, _action, _click_count), do: state
 
   @spec press_editor_action(
@@ -1370,7 +1422,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         ) :: TaskReview.key() | nil
   defp cursor_selection(_review, _view, _folds, %{id: {:change, key}}), do: key
   defp cursor_selection(_review, _view, _folds, %{parent: {:change, key}}), do: key
-  defp cursor_selection(_review, _view, _folds, %{kind: :file}), do: nil
+
+  defp cursor_selection(review, view, folds, %{kind: :file, id: id}) do
+    if Map.has_key?(view.groups, id) do
+      nil
+    else
+      if selected_visible?(view, folds, review.selected), do: review.selected
+    end
+  end
 
   defp cursor_selection(review, view, folds, _node) do
     if selected_visible?(view, folds, review.selected), do: review.selected
@@ -1454,9 +1513,11 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     if empty_review?(review) do
       empty_action_lines(view)
     else
+      tour? = tour_view?(review, view)
+
       rows =
         for %{kind: kind, line: line} <- view.nodes,
-            kind in [:file, :change],
+            kind == :change or (kind == :file and not tour?),
             line < @chrome_first,
             not FoldMap.folded?(folds, line),
             do: line
@@ -1464,6 +1525,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       if rows == [], do: empty_action_lines(view), else: rows
     end
   end
+
+  @spec tour_view?(TaskReview.t(), ReviewPresentation.t()) :: boolean()
+  defp tour_view?(%TaskReview{pending: [_ | _]}, view),
+    do: not Enum.any?(Map.keys(view.groups), &match?({:file, :unreviewed, _}, &1))
+
+  defp tour_view?(_review, _view), do: false
 
   @spec empty_action_lines(ReviewPresentation.t()) :: [non_neg_integer()]
   defp empty_action_lines(view) do
@@ -1536,8 +1603,35 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec navigate(State.t(), :next | :previous) :: State.t()
   def navigate(state, direction) do
     case focused_current(state) do
-      {review, pane} -> display(state, pane, TaskReview.navigate(review, direction))
-      nil -> state
+      {review, pane} ->
+        next = TaskReview.navigate(review, direction)
+
+        state
+        |> display(pane, next)
+        |> maybe_preload_stop_diffs(next, pane)
+
+      nil ->
+        state
+    end
+  end
+
+  @doc "Advances the Guided Review Tour to the next pending file stop, wrapping around."
+  @spec skip_file(State.t()) :: State.t()
+  def skip_file(state) do
+    case focused_current(state) do
+      {review, pane} ->
+        next = TaskReview.skip_file(review)
+
+        if next == review do
+          state
+        else
+          state
+          |> display(pane, next)
+          |> maybe_preload_stop_diffs(next, pane)
+        end
+
+      nil ->
+        state
     end
   end
 
@@ -1670,15 +1764,51 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @spec toggle_diff(State.t()) :: State.t()
   def toggle_diff(state) do
-    case focused_current(state) do
-      {%TaskReview{inline_diff: {_, _}} = review, pane} ->
-        display(state, pane, TaskReview.hide_diff(review))
+    case mounted_current(state) do
+      {%TaskReview{} = review, pane} ->
+        if native_gui?(state) do
+          toggled = TaskReview.set_diffs_hidden(review, not review.diffs_hidden?)
 
-      {review, pane} ->
-        case TaskReview.selected(review) do
-          nil -> state
-          entry -> schedule_action(state, review, pane, {:diff, pane, entry})
+          state
+          |> display(pane, toggled)
+          |> maybe_preload_stop_diffs(toggled, pane)
+        else
+          toggle_terminal_diff(state, review, pane)
         end
+
+      nil ->
+        state
+    end
+  end
+
+  @spec toggle_terminal_diff(State.t(), TaskReview.t(), pane()) :: State.t()
+  defp toggle_terminal_diff(state, %TaskReview{inline_diff: {_, _}} = review, pane),
+    do: display(state, pane, TaskReview.hide_diff(review))
+
+  defp toggle_terminal_diff(state, review, pane) do
+    case TaskReview.selected(review) do
+      nil -> state
+      entry -> schedule_action(state, review, pane, {:diff, pane, entry})
+    end
+  end
+
+  @spec maybe_preload_stop_diffs(State.t(), TaskReview.t(), pane()) :: State.t()
+  defp maybe_preload_stop_diffs(state, %TaskReview{diffs_hidden?: true}, _pane), do: state
+
+  defp maybe_preload_stop_diffs(state, %TaskReview{} = review, pane) do
+    if native_gui?(state), do: preload_stop_if_missing(state, review, pane), else: state
+  end
+
+  @spec preload_stop_if_missing(State.t(), TaskReview.t(), pane()) :: State.t()
+  defp preload_stop_if_missing(state, review, pane) do
+    case TaskReview.active_stop(review) do
+      {_idx, _total, path, entries} ->
+        missing =
+          Enum.reject(entries, fn {key, _, _, _, _} -> Map.has_key?(review.file_diffs, key) end)
+
+        if missing == [],
+          do: state,
+          else: schedule_action(state, review, pane, {:file_diffs, pane, path, missing})
 
       nil ->
         state
@@ -1920,6 +2050,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       buffers: buffers,
       paths: Enum.map(EditTimeline.file_summaries(timeline), &Path.expand(&1.path, root || ".")),
       project_root: root,
+      preload_file_diffs?: native_gui?(state),
       file_options: [
         history_attribution: :caller_managed,
         options_server: state.interaction.options_server,
@@ -2209,7 +2340,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         do: select_anchor_change(review, effect.anchor_content),
         else: review
 
-    {:ok, {:opened, review}}
+    {:ok, {:opened, maybe_preload_review_diffs(review, effect.preload_file_diffs?)}}
   end
 
   def run(%__MODULE__{action: :open_with_quickfix} = effect),
@@ -2220,25 +2351,29 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     review = inventory(effect)
 
     case Enum.find(review.pending, fn {_, entry_path, _, _, _} -> entry_path == path end) do
-      {key, _, _, _, _} = entry ->
-        with {:ok, {:diff, ^key, _, lines}} <- preview_entry(entry) do
-          review = review |> TaskReview.select(key) |> TaskReview.show_diff(key, lines)
-          {:ok, {:opened, review}}
-        end
+      {_key, _, _, _, _} = entry ->
+        open_pending_file(review, entry, effect.preload_file_diffs?)
 
       nil ->
-        {:error, :no_pending_change_in_file}
+        {:ok,
+         {:open_settled_file, path,
+          maybe_preload_review_diffs(review, effect.preload_file_diffs?)}}
     end
   end
 
   def run(%__MODULE__{action: {:refresh, _}} = effect),
-    do: {:ok, {:opened, inventory(effect)}}
+    do:
+      {:ok, {:opened, maybe_preload_review_diffs(inventory(effect), effect.preload_file_diffs?)}}
 
   def run(%__MODULE__{action: {:source_projection, selection, _}}) do
     {:ok, {:source_projection, TaskReview.SourceProjection.fetch(selection)}}
   end
 
   def run(%__MODULE__{action: {:diff, _, entry}}), do: preview_entry(entry)
+
+  def run(%__MODULE__{action: {:file_diffs, _, path, entries}}) do
+    {:ok, {:file_diffs, path, load_entry_diffs(entries)}}
+  end
 
   def run(%__MODULE__{action: {:decide, _, decision, jobs}} = effect) do
     paths = review_paths(effect)
@@ -2249,7 +2384,60 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           refusal <- refusals,
           do: {file, refusal}
 
-    {:ok, {:decided, inventory(effect), failures}}
+    review = maybe_preload_review_diffs(inventory(effect), effect.preload_file_diffs?)
+    {:ok, {:decided, review, failures}}
+  end
+
+  @spec open_pending_file(TaskReview.t(), TaskReview.entry(), boolean()) ::
+          {:ok, result()} | {:error, term()}
+  defp open_pending_file(review, {key, _, _, _, _}, true) do
+    review =
+      review
+      |> TaskReview.select(key)
+      |> TaskReview.set_diffs_hidden(false)
+      |> maybe_preload_review_diffs(true)
+
+    {:ok, {:opened, review}}
+  end
+
+  defp open_pending_file(review, {key, _, _, _, _} = entry, false) do
+    with {:ok, {:diff, ^key, _, lines}} <- preview_entry(entry) do
+      review = review |> TaskReview.select(key) |> TaskReview.show_diff(key, lines)
+      {:ok, {:opened, review}}
+    end
+  end
+
+  @max_eager_file_diffs 50
+
+  @spec maybe_preload_review_diffs(TaskReview.t(), boolean()) :: TaskReview.t()
+  defp maybe_preload_review_diffs(review, false), do: review
+  defp maybe_preload_review_diffs(%TaskReview{diffs_hidden?: true} = review, true), do: review
+  defp maybe_preload_review_diffs(%TaskReview{pending: []} = review, true), do: review
+
+  defp maybe_preload_review_diffs(%TaskReview{pending: pending} = review, true) do
+    entries =
+      if length(pending) <= @max_eager_file_diffs do
+        pending
+      else
+        {_idx, _total, _path, stop_entries} = TaskReview.active_stop(review)
+        stop_entries
+      end
+
+    TaskReview.put_file_diffs(review, load_entry_diffs(entries))
+  end
+
+  @spec load_entry_diffs([TaskReview.entry()]) ::
+          %{
+            optional(TaskReview.key()) =>
+              {BufferProcess.review_target(), [TaskReview.diff_line()]}
+          }
+  defp load_entry_diffs(entries) do
+    Enum.reduce(entries, %{}, fn entry, acc ->
+      case preview_entry(entry) do
+        {:ok, {:diff, key, target, lines}} -> Map.put(acc, key, {target, lines})
+        {:error, _refusal} -> acc
+      end
+    end)
   end
 
   @spec review_paths(t()) :: %{pid() => Path.t()}
@@ -2339,7 +2527,11 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     Enum.flat_map(hunks, fn hunk ->
       old = Enum.map(hunk.old_lines, &{:removed, &1})
       new = Enum.map(Enum.slice(lines, hunk.start_line, hunk.count), &{:added, &1})
-      [{:hunk, Integer.to_string(hunk.start_line + 1)} | old ++ new]
+
+      header =
+        "-#{hunk.old_start + 1},#{hunk.old_count} +#{hunk.start_line + 1},#{hunk.count} @@"
+
+      [{:hunk, header} | old ++ new]
     end)
   end
 
@@ -2523,7 +2715,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp apply_completed(state, outcome, effect, result) do
     generation = review_timeline(state, effect.review.task).generation
 
-    if elem(result, 0) != :diff and generation != effect.generation do
+    if elem(result, 0) not in [:diff, :file_diffs] and generation != effect.generation do
       case {result, effect.action} do
         {{:decided, _, failures}, {:decide, pane, _, jobs}} ->
           followup(decision_feedback(state, failures, jobs), outcome, effect, {:refresh, pane})
@@ -2578,8 +2770,28 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   defp install_result(state, effect, {:opened, review}) do
     review = describe_review(state, review, review.root)
-    state = mount(state, effect.anchor, review, effect.target, effect.origin)
+    retain? = not match?({:open_file, _}, effect.action)
+    state = mount(state, effect.anchor, review, effect.target, effect.origin, retain?)
     publish_quickfix(state, review)
+  end
+
+  defp install_result(state, _effect, {:open_settled_file, path, review}) do
+    state =
+      case presentation(state) do
+        {_, pane} -> publish_inventory(state, review, pane)
+        nil -> state
+      end
+
+    case BufferRegistry.open_or_activate_path(state, path) do
+      {:ok, opened, _pid, _status} ->
+        NoticeWorkflow.publish(
+          opened,
+          "No pending changes in #{Path.basename(path)}; opened the file."
+        )
+
+      {:error, _reason} ->
+        NoticeWorkflow.publish(state, "No pending changes in #{Path.basename(path)}.")
+    end
   end
 
   defp install_result(state, %{action: {:decide, pane, _, jobs}}, {:decided, review, failures}) do
@@ -2602,6 +2814,17 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
+  defp install_result(state, %{action: {:file_diffs, pane, path, _}}, {:file_diffs, path, diffs}) do
+    case presentation(state) do
+      {review, ^pane} ->
+        updated = TaskReview.put_file_diffs(review, diffs)
+        if updated == review, do: state, else: display(state, pane, updated, false)
+
+      _ ->
+        state
+    end
+  end
+
   @spec publish_inventory(State.t(), TaskReview.t(), pane() | nil) :: State.t()
   defp publish_inventory(state, review, pane) do
     review = describe_review(state, review, review.root)
@@ -2615,9 +2838,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           |> retain_current_selection(current)
           |> TaskReview.retain_preview(current)
 
-        if refreshed == current,
-          do: refresh_projection(state, true),
-          else: display(state, pane, refreshed, false)
+        if refreshed == current do
+          refresh_projection(state, true)
+        else
+          state
+          |> display(pane, refreshed, false)
+          |> maybe_preload_stop_diffs(refreshed, pane)
+        end
       else
         state
       end
@@ -2838,6 +3065,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   defp action_current?(state, %{action: {:diff, pane, _}}), do: pane_present?(state, pane)
 
+  defp action_current?(state, %{action: {:file_diffs, pane, _, _}}),
+    do: pane_present?(state, pane)
+
   @spec open_origin_current?(State.t(), t()) :: boolean()
   defp open_origin_current?(_state, %{origin: :manual}), do: true
 
@@ -2910,13 +3140,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec mount(State.t(), Window.id(), TaskReview.t(), ConnectionTarget.t(), origin()) :: State.t()
-  defp mount(state, anchor, review, target, origin) do
+  @spec mount(State.t(), Window.id(), TaskReview.t(), ConnectionTarget.t(), origin(), boolean()) ::
+          State.t()
+  defp mount(state, anchor, review, target, origin, retain?) do
     with {current, {buffer, window, _, _, _} = mounted} <- presentation(state),
          {:ok, %Window{content: {:buffer, ^buffer}}} <-
            Windows.fetch(state.workspace.windows, window) do
       pane = {buffer, window, anchor, target, origin}
-      display(state, pane, retain_selection(review, pane, current, mounted), :reopen)
+      next_review = if retain?, do: retain_selection(review, pane, current, mounted), else: review
+      display(state, pane, next_review, :reopen)
     else
       _ -> mount_new(state, anchor, review, target, origin)
     end
@@ -3100,6 +3332,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         if TaskReview.describe(prior, review.title, review.root, review.status) == review,
           do: rebuild_review_view(review, view.offer, :description, pin_summary?),
           else: rebuild_review_view(review, nil, :rebuilt, pin_summary?)
+
+      prior.selected != review.selected and not is_nil(review.selected) and pin_summary? and
+          not Map.has_key?(view.changes, review.selected) ->
+        rebuild_review_view(review, nil, :rebuilt, pin_summary?)
 
       prior.selected != review.selected ->
         view =
@@ -3366,9 +3602,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec failure(State.t(), term()) :: State.t()
   defp failure(state, :review_write_pending),
     do: NoticeWorkflow.publish(state, "A review decision is still pending for one of these files")
-
-  defp failure(state, :no_pending_change_in_file),
-    do: NoticeWorkflow.publish(state, "That file has no pending changes for this task.")
 
   defp failure(state, reason),
     do: NoticeWorkflow.publish_failure(state, "Task review failed: #{inspect(reason)}")

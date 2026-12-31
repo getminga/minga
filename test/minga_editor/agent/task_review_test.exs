@@ -367,7 +367,7 @@ defmodule MingaEditor.Agent.TaskReviewTest do
            ]
   end
 
-  test "pin_summary moves task and summary to chrome rows, drops In a file hints, and indexes kept/rejected section folds" do
+  test "pin_summary renders Guided Review Tour stops in chrome + body and indexes settled section folds" do
     first = changed_buffer("first")
     last = changed_buffer("last")
     files = fn -> [offer(last, "z.ex"), offer(first, "a.ex")] end
@@ -377,19 +377,47 @@ defmodule MingaEditor.Agent.TaskReviewTest do
       |> TaskReview.describe("Fix retries", nil, {:done, 5_000})
       |> TaskReview.refresh(files.(), [])
 
+    assert {1, 2, "a.ex", [_]} = TaskReview.active_stop(review)
+
+    skipped = TaskReview.skip_file(review)
+    assert {2, 2, "z.ex", [_]} = TaskReview.active_stop(skipped)
+    assert {1, 2, "a.ex", [_]} = TaskReview.active_stop(TaskReview.skip_file(skipped))
+
     assert {{^first, _}, "a.ex", _, target, _} = TaskReview.selected(review)
     assert :ok = Buffer.decide_review(first, target, :keep)
     review = TaskReview.refresh(review, files.(), [])
 
-    pinned = Presentation.build(review, pin_summary?: true)
+    {z_key, "z.ex", _, z_target, _} = TaskReview.selected(review)
+
+    stale_rejected =
+      TaskReview.put_file_diffs(review, %{
+        z_key => {:stale_target, [{:removed, "stale"}, {:added, "bad"}]},
+        {self(), 999} => {nil, [{:removed, "unknown"}, {:added, "nil"}]}
+      })
+
+    assert stale_rejected.file_diffs == %{}
+
+    review_with_diff =
+      TaskReview.put_file_diffs(review, %{
+        z_key => {z_target, [{:hunk, "-1,1 +1,1 @@"}, {:removed, "original"}, {:added, "last"}]}
+      })
+
+    pinned = Presentation.build(review_with_diff, pin_summary?: true)
     refute pinned.text =~ "In a file:"
     refute pinned.text =~ "Fix retries"
-    assert String.starts_with?(pinned.text, "Unreviewed · 1 change")
+    assert String.starts_with?(pinned.text, "z.ex  1 hunk")
+    assert pinned.text =~ "@@ -1,1 +1,1 @@"
+    assert pinned.text =~ "- original"
+    assert pinned.text =~ "+ last"
     assert %{kind: :task, line: task_line} = Enum.find(pinned.nodes, &(&1.kind == :task))
     assert %{kind: :summary, line: summary_line} = Enum.find(pinned.nodes, &(&1.kind == :summary))
     assert task_line >= 0xFFFFFFF0
     assert summary_line == task_line + 1
-    assert Map.has_key?(pinned.groups, {:section, :kept})
+
+    assert Enum.any?(
+             Enum.find(pinned.nodes, &(&1.kind == :summary)).fields,
+             &(&1.text == "Stop 1 of 1")
+           )
 
     assert {:ok, [_]} = Buffer.decide_review(last, elem(TaskReview.selected(review), 3), :reject)
     settled = TaskReview.refresh(review, files.(), [])
@@ -399,6 +427,7 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     assert settled_pinned.text =~ "Kept · 1 change"
     assert settled_pinned.text =~ "Rejected · 1 change"
     assert settled_pinned.text =~ "Kept lines stay marked until your next commit."
+    assert Map.has_key?(settled_pinned.groups, {:section, :kept})
     task_node = Enum.find(settled_pinned.nodes, &(&1.kind == :task))
     assert Enum.any?(task_node.fields, &(&1.role == :done and &1.text =~ "Passt."))
   end

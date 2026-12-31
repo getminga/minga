@@ -105,7 +105,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
     end
   end
 
-  test "a real completed edit reserves the measured native timeline row without changing the TUI grid" do
+  test "a real completed edit publishes the session changes model inside the composer without shrinking the grid" do
     session = Registry.drive("minga.conversation.source_link")
 
     try do
@@ -113,7 +113,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       assert Model.open?(model, :agent_chat)
       assert Model.open?(model, :edit_timeline)
 
-      assert %{grid_cols: 183, grid_rows: 43, prompt_fit: {85, 8}} =
+      assert %{grid_cols: 183, grid_rows: 45, prompt_fit: {85, 8}} =
                Render.fitted_target(target(:macos, "1440"), model)
 
       assert %{grid_cols: 120, grid_rows: 40, prompt_fit: nil} =

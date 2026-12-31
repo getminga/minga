@@ -412,7 +412,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {state, review, window, _} = open_review(state)
     old_reject = semantic_target(state, :task_review_reject)
     {model, _} = TaskReviewWorkflow.focused(state)
-    {last, _, {2, 0}, _, _} = List.last(model.pending)
+    [_, {last, _, {2, 0}, _, _}] = model.pending
     {^window, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
     {^version, sequence} = Buffer.sync_revision(review)
 
@@ -486,7 +486,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {first, _, {0, 0}, _, _} = TaskReview.selected(initial)
     {^id, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
     {^version, sequence} = Buffer.sync_revision(review)
-    {last, _, {2, 0}, _, _} = List.last(initial.pending)
+    [_, {last, _, {2, 0}, _, _}] = initial.pending
     line = Map.fetch!(view.changes, last)
 
     target =
@@ -1943,5 +1943,186 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     {final_review, _} = TaskReviewWorkflow.focused(rejected)
     assert final_review.pending == []
+  end
+
+  test "native GUI Guided Review Tour opens one file stop at a time with preloaded diffs, skips stops, and opens settled files directly (#6697, #6696)",
+       %{state: state, buffer: buffer} = ctx do
+    second = file_buffer(ctx, "z_second.ex", "alpha\nbeta")
+    state = add_background(state, second)
+
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "one")
+    change(second, "ALPHA\nbeta", "two")
+
+    {opened, review, _win, _source} = open_review(state)
+    content = Buffer.content(review)
+    assert content =~ "review.ex"
+    assert content =~ "@@ -1,1 +1,1 @@"
+    assert content =~ "- first"
+    assert content =~ "+ FIRST"
+    refute content =~ "z_second.ex"
+
+    skipped = opened |> TaskReviewWorkflow.skip_file() |> settle()
+    skipped_content = Buffer.content(review)
+    assert skipped_content =~ "z_second.ex"
+    assert skipped_content =~ "@@ -1,1 +1,1 @@"
+    assert skipped_content =~ "- alpha"
+    assert skipped_content =~ "+ ALPHA"
+    refute skipped_content =~ "review.ex"
+
+    # Stepping up or moving cursor onto line 0 (:file) on Stop 2 must stay on Stop 2 without teleporting back to Stop 1.
+    stepped_up = skipped |> TaskReviewWorkflow.step_row(:previous) |> settle()
+    assert Buffer.content(review) =~ "z_second.ex"
+    refute Buffer.content(review) =~ "review.ex"
+    {stepped_review, _} = TaskReviewWorkflow.focused(stepped_up)
+    assert stepped_review.selected != nil
+
+    :ok = Buffer.move_to(review, {0, 0})
+    synced_top = stepped_up |> TaskReviewWorkflow.sync_cursor() |> settle()
+    assert Buffer.content(review) =~ "z_second.ex"
+    refute Buffer.content(review) =~ "review.ex"
+    {synced_review, _} = TaskReviewWorkflow.focused(synced_top)
+    assert synced_review.selected == stepped_review.selected
+
+    # Explicitly opening another pending file while Review is already mounted switches stops instead of snapping back.
+    first_path = Buffer.file_path(buffer)
+    second_path = Buffer.file_path(second)
+
+    jumped_first =
+      synced_top
+      |> TaskReviewWorkflow.open_file(first_path)
+      |> finish(:open_file)
+      |> settle()
+
+    assert Buffer.content(review) =~ "review.ex"
+    refute Buffer.content(review) =~ "z_second.ex"
+
+    jumped_second =
+      jumped_first
+      |> TaskReviewWorkflow.open_file(second_path)
+      |> finish(:open_file)
+      |> settle()
+
+    assert Buffer.content(review) =~ "z_second.ex"
+    refute Buffer.content(review) =~ "review.ex"
+
+    # Opening AgentChangesSource (`] F`) while Review owns focus lists session files.
+    timeline =
+      MingaEditor.Agent.EditTimeline.new()
+      |> MingaEditor.Agent.EditTimeline.record_edit(%MingaEditor.Agent.FileChange{
+        path: first_path,
+        tool_call_id: "tc-1",
+        tool_name: "edit_file",
+        before_content: "first\n",
+        after_content: "FIRST\n"
+      })
+      |> MingaEditor.Agent.EditTimeline.record_edit(%MingaEditor.Agent.FileChange{
+        path: second_path,
+        tool_call_id: "tc-2",
+        tool_name: "edit_file",
+        before_content: "alpha\n",
+        after_content: "ALPHA\n"
+      })
+
+    with_timeline =
+      put_in(jumped_second.workspace.agent_ui.edit_timeline, timeline)
+
+    picker_opened = MingaEditor.Commands.execute(with_timeline, :timeline_browse_files)
+    assert {:picker, %{picker_ui: picker_ui}} = picker_opened.shell_runtime.state.modal
+    assert picker_ui.source == MingaEditor.UI.Picker.AgentChangesSource
+    assert [_, _] = picker_ui.picker.items
+
+    first_idx = Enum.find_index(picker_ui.picker.items, &(&1.id == first_path))
+    assert is_integer(first_idx)
+    first_item = Enum.at(picker_ui.picker.items, first_idx)
+
+    picked_first =
+      MingaEditor.PickerUI.activate_item(picker_opened, first_idx, first_item)
+      |> finish(:open_file)
+      |> settle()
+
+    assert Buffer.content(review) =~ "review.ex"
+    refute Buffer.content(review) =~ "z_second.ex"
+
+    # Decide all changes in z_second.ex, then open_file on it directly without a dead-end error (#6696).
+    settled_second =
+      picked_first
+      |> TaskReviewWorkflow.skip_file()
+      |> settle()
+      |> decision(:task_review_keep)
+      |> finish(:decide)
+      |> settle()
+
+    reopened =
+      settled_second
+      |> TaskReviewWorkflow.open_file(second_path)
+      |> finish(:open_file)
+      |> settle()
+
+    assert reopened.workspace.buffers.active == second
+    assert NoticeWorkflow.message(reopened) =~ "No pending changes in z_second.ex"
+  end
+
+  test "clicking Keep or toggling inline diff in a mounted Review pane succeeds even when Agent Chat owns focus (#6695)",
+       %{state: state, buffer: buffer} do
+    edit(buffer, @first, "one")
+
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    # Mount Agent Chat alongside the buffer and open Review.
+    state =
+      state
+      |> then(fn s ->
+        conv =
+          Conversation.new(@task, s.workspace.agent_ui)
+          |> Conversation.attach(s.workspace.agent_ui.connection.target.session)
+
+        s = Conversations.open(s, conv)
+        {chat_id, windows} = Windows.allocate_id(s.workspace.windows)
+        {:ok, tree} = WindowTree.split(windows.tree, windows.active, :vertical, chat_id)
+        chat_window = Window.new_agent_chat(chat_id, @task, Viewport.new(24, 80), nil)
+        windows = windows |> Windows.set_tree(tree) |> Windows.add_window(chat_window)
+        %{s | workspace: SessionState.set_windows(s.workspace, windows)}
+      end)
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "@@ -1,1 +1,1 @@"
+
+    # Move focus to Agent Chat, toggle inline diff via overflow command (:task_review_diff), and verify it works.
+    {chat_id, _} = Windows.find_conversation(opened.workspace.windows, @task)
+    chat_focused = WindowFocus.focus(opened, chat_id)
+    assert MingaEditor.FocusOwner.derive(chat_focused).surface == :agent
+
+    toggled = MingaEditor.Commands.execute(chat_focused, :task_review_diff) |> settle()
+    refute Buffer.content(review_buf) =~ "- first"
+
+    # Move focus back to Agent Chat, then click Keep in the visible Review pane.
+    keep_target = semantic_target(toggled, :task_review_keep)
+    chat_focused_again = WindowFocus.focus(toggled, chat_id)
+    assert MingaEditor.FocusOwner.derive(chat_focused_again).surface == :agent
+
+    decided =
+      chat_focused_again
+      |> press(keep_target)
+      |> finish(:decide)
+      |> settle()
+
+    assert {[], _, {1, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert TaskReviewWorkflow.focused(decided) != nil
   end
 end

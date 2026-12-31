@@ -6,6 +6,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias Minga.RenderModel.UI.StructuredList.{Control, Hint, Row, Sample}
   alias Minga.SystemObserver.TreeNode
   alias MingaEditor.Agent.EditTimeline
+  alias MingaEditor.Agent.SessionChanges
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Observatory.Data, as: ObservatoryData
@@ -1262,17 +1263,17 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp format_bytes(bytes) when bytes >= 1024, do: "#{Float.round(bytes / 1024.0, 1)} KB"
   defp format_bytes(bytes), do: "#{bytes} B"
 
-  @doc "Returns true when Edit Timeline has entries and the active window mounts the Agent Chat strip."
+  @doc "Returns true when Edit Timeline has entries and any visible window mounts Agent Chat."
   @spec edit_timeline_visible?(map(), term()) :: boolean()
-  def edit_timeline_visible?(windows, %EditTimeline{
+  def edit_timeline_visible?(%{map: window_map}, %EditTimeline{
         entries: entries,
         recovered_files: recovered
       })
-      when map_size(entries) > 0 or map_size(recovered) > 0 do
-    case Map.get(windows.map, windows.active) do
+      when (map_size(entries) > 0 or map_size(recovered) > 0) and is_map(window_map) do
+    Enum.any?(Map.values(window_map), fn
       %{content: content} -> Content.agent_chat?(content)
       _ -> false
-    end
+    end)
   end
 
   def edit_timeline_visible?(_windows, _timeline), do: false
@@ -1284,12 +1285,13 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
     if edit_timeline_visible?(windows, timeline) do
       selected_path =
-        case workspace.review_source do
+        case Map.get(workspace, :review_source) do
           {_id, _buffer, path, _offer, _index, _total} when is_binary(path) -> path
           _ -> nil
         end
 
-      {:edit_timeline, timeline.generation, selected_path, timeline.entries}
+      {:edit_timeline, timeline.generation, selected_path, timeline.entries,
+       timeline.recovered_files, Map.get(workspace, :review_change_state)}
     else
       :hidden
     end
@@ -1316,16 +1318,18 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @spec build_visible_edit_timeline(Context.t(), EditTimeline.t()) :: StructuredList.t()
   defp build_visible_edit_timeline(ctx, timeline) do
     offer = max(timeline.generation, 1)
-    summaries = EditTimeline.file_summaries(timeline)
+    review_state = Map.get(ctx.workspace, :review_change_state)
+    summary = SessionChanges.build(timeline, review_state)
+    root = if is_map(review_state), do: Map.get(review_state, :project_root), else: nil
 
     selected_path =
-      case ctx.workspace.review_source do
+      case Map.get(ctx.workspace, :review_source) do
         {_id, _buffer, path, _offer, _index, _total} when is_binary(path) -> path
         _ -> nil
       end
 
-    if summaries != [] do
-      {rows, current_id} = project_timeline_files(summaries, selected_path)
+    if summary.entries != [] do
+      {rows, current_id} = project_timeline_files(summary.entries, selected_path, root)
 
       %StructuredList{
         surface_id: :edit_timeline,
@@ -1333,8 +1337,10 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         placement: :strip,
         offer: offer,
         status: :ready,
+        status_label: summary.button_label,
+        subtitle: summary.compact_label,
         current_id: current_id,
-        title: "Edit Timeline",
+        title: "Changes",
         controls: [@edit_timeline_browse],
         rows: rows
       }
@@ -1346,41 +1352,35 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         offer: offer,
         status: :empty,
         subtitle: "No changed files",
-        title: "Edit Timeline",
+        title: "Changes",
         controls: [@edit_timeline_browse],
         rows: []
       }
     end
   end
 
-  @spec project_timeline_files([EditTimeline.file_summary()], String.t() | nil) ::
+  @spec project_timeline_files([SessionChanges.file_entry()], String.t() | nil, String.t() | nil) ::
           {[Row.t()], non_neg_integer()}
-  defp project_timeline_files(summaries, selected_path) do
+  defp project_timeline_files(entries, selected_path, root) do
     flags = Bitwise.bor(StructuredList.row_actionable(), 0x02)
+    expanded_selected = if is_binary(selected_path), do: Path.expand(selected_path, root || ".")
 
     {rows, current_id} =
-      summaries
-      |> Enum.with_index(1)
-      |> Enum.reduce({[], 0}, fn {summary, id}, {acc, cur} ->
-        reviewing? = not is_nil(selected_path) and summary.path == selected_path
-        next_cur = if reviewing?, do: id, else: cur
+      Enum.reduce(entries, {[], 0}, fn entry, {acc, cur} ->
+        reviewing? =
+          not is_nil(selected_path) and
+            (entry.path == selected_path or entry.expanded_path == expanded_selected)
 
-        meta =
-          case summary.review_status do
-            :counts_unavailable ->
-              "#{summary.entry_count} edits"
-
-            _ ->
-              "#{summary.entry_count} +#{summary.lines_added}/-#{summary.lines_removed}"
-          end
+        next_cur = if reviewing?, do: entry.timeline_index, else: cur
 
         row = %Row{
-          id: id,
+          id: entry.timeline_index,
           flags: flags,
-          tone: :muted,
-          title: summary.path,
-          subtitle: "Review",
-          meta: meta
+          tone: entry.tone,
+          title: entry.display_path,
+          subtitle: entry.status_label,
+          badge: entry.expanded_path,
+          meta: entry.meta
         }
 
         {[row | acc], next_cur}

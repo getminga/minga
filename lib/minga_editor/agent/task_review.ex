@@ -28,6 +28,8 @@ defmodule MingaEditor.Agent.TaskReview do
           all: [{pid(), BufferProcess.review_target()}],
           selected: key() | nil,
           inline_diff: {key(), [diff_line()]} | nil,
+          file_diffs: %{optional(key()) => [diff_line()]},
+          diffs_hidden?: boolean(),
           celebrate?: boolean(),
           multiple_agents?: boolean()
         }
@@ -40,6 +42,8 @@ defmodule MingaEditor.Agent.TaskReview do
     :status,
     :selected,
     :inline_diff,
+    file_diffs: %{},
+    diffs_hidden?: false,
     pending: [],
     decisions: [],
     unavailable: [],
@@ -90,21 +94,51 @@ defmodule MingaEditor.Agent.TaskReview do
         unavailable: Enum.sort(unavailable),
         selected: retained_selection(review.selected, pending),
         inline_diff: nil,
+        file_diffs: %{},
         celebrate?: celebrate?
     }
   end
 
-  @doc "Preserves a preview through refresh only while its displayed offer is unchanged."
+  @doc "Preserves inline previews through refresh only while their displayed offers are unchanged."
   @spec retain_preview(t(), t()) :: t()
-  def retain_preview(review, %__MODULE__{inline_diff: {key, _} = diff} = prior) do
-    {^key, _, _, offer, _} = selected(prior)
-
-    if match?({^key, _, _, ^offer, _}, selected(review)),
-      do: %{review | inline_diff: diff},
-      else: review
+  def retain_preview(%__MODULE__{} = review, %__MODULE__{} = prior) do
+    review = retain_inline_diff(review, prior)
+    retain_file_diffs(review, prior)
   end
 
-  def retain_preview(review, %__MODULE__{}), do: review
+  @spec retain_inline_diff(t(), t()) :: t()
+  defp retain_inline_diff(review, %__MODULE__{inline_diff: {key, _} = diff} = prior) do
+    with {^key, _, _, offer, _} <- selected(prior),
+         {^key, _, _, ^offer, _} <- selected(review) do
+      %{review | inline_diff: diff}
+    else
+      _ -> review
+    end
+  end
+
+  defp retain_inline_diff(review, _prior), do: review
+
+  @spec retain_file_diffs(t(), t()) :: t()
+  defp retain_file_diffs(review, %__MODULE__{file_diffs: prior_diffs} = prior)
+       when map_size(prior_diffs) > 0 do
+    prior_offers = Map.new(prior.pending, fn {key, _, _, offer, _} -> {key, offer} end)
+
+    retained =
+      Enum.reduce(review.pending, review.file_diffs, fn {key, _, _, offer, _}, acc ->
+        with false <- Map.has_key?(acc, key),
+             {:ok, ^offer} <- Map.fetch(prior_offers, key),
+             {:ok, lines} <- Map.fetch(prior_diffs, key) do
+          Map.put(acc, key, lines)
+        else
+          _ -> acc
+        end
+      end)
+
+    %{review | file_diffs: retained, diffs_hidden?: prior.diffs_hidden?}
+  end
+
+  defp retain_file_diffs(review, %__MODULE__{diffs_hidden?: hidden?}),
+    do: %{review | diffs_hidden?: hidden?}
 
   @spec first_position([{Document.position(), Document.position()}]) :: Document.position() | nil
   defp first_position([{position, _} | _]), do: position
@@ -179,12 +213,87 @@ defmodule MingaEditor.Agent.TaskReview do
 
   @spec show_diff(t(), key(), [diff_line()]) :: t()
   def show_diff(%__MODULE__{selected: key} = review, key, lines),
-    do: %{review | inline_diff: {key, lines}}
+    do: %{review | inline_diff: {key, lines}, diffs_hidden?: false}
 
   def show_diff(%__MODULE__{} = review, _superseded, _lines), do: review
 
   @spec hide_diff(t()) :: t()
   def hide_diff(%__MODULE__{} = review), do: %{review | inline_diff: nil}
+
+  @doc "Stores preloaded unified diffs for pending entries whose accepted `target` still matches."
+  @spec put_file_diffs(t(), %{optional(key()) => {BufferProcess.review_target(), [diff_line()]}}) ::
+          t()
+  def put_file_diffs(%__MODULE__{} = review, diffs) when is_map(diffs) do
+    pending_targets = Map.new(review.pending, fn {key, _, _, target, _} -> {key, target} end)
+
+    filtered =
+      Enum.reduce(diffs, %{}, fn
+        {key, {target, lines}}, acc ->
+          if Map.fetch(pending_targets, key) == {:ok, target} do
+            Map.put(acc, key, lines)
+          else
+            acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    %{review | file_diffs: Map.merge(review.file_diffs, filtered)}
+  end
+
+  @doc "Sets whether Tour inline diffs are collapsed."
+  @spec set_diffs_hidden(t(), boolean()) :: t()
+  def set_diffs_hidden(%__MODULE__{} = review, hidden?) when is_boolean(hidden?),
+    do: %{
+      review
+      | diffs_hidden?: hidden?,
+        inline_diff: if(hidden?, do: nil, else: review.inline_diff)
+    }
+
+  @doc "Returns the active 1-based Guided Review Tour file stop `{index, total, path, entries}`."
+  @spec active_stop(t()) :: {pos_integer(), pos_integer(), Path.t(), [entry()]} | nil
+  def active_stop(%__MODULE__{pending: []}), do: nil
+
+  def active_stop(%__MODULE__{pending: pending, selected: selected}) do
+    pending
+    |> Enum.chunk_by(&elem(&1, 1))
+    |> active_stop_from_stops(selected)
+  end
+
+  @doc "Advances selection to the first pending change of the next pending file stop, wrapping around."
+  @spec skip_file(t()) :: t()
+  def skip_file(%__MODULE__{pending: []} = review), do: review
+
+  def skip_file(%__MODULE__{pending: pending, selected: selected} = review) do
+    case Enum.chunk_by(pending, &elem(&1, 1)) do
+      [_, _ | _] = stops ->
+        {index, total, _path, _entries} = active_stop_from_stops(stops, selected)
+        next_index = rem(index, total)
+        [{next_key, _, _, _, _} | _] = Enum.at(stops, next_index)
+        %{review | selected: next_key, inline_diff: nil}
+
+      _single ->
+        review
+    end
+  end
+
+  @spec active_stop_from_stops([[entry()]], key() | nil) ::
+          {pos_integer(), pos_integer(), Path.t(), [entry()]}
+  defp active_stop_from_stops(stops, selected) do
+    total = length(stops)
+
+    {stop_entries, index} =
+      stops
+      |> Enum.with_index(1)
+      |> Enum.find(fn {entries, _idx} ->
+        Enum.any?(entries, fn {key, _, _, _, _} -> key == selected end)
+      end)
+      |> Kernel.||({hd(stops), 1})
+
+    [{_, path, _, _, _} | _] = stop_entries
+    {index, total, path, stop_entries}
+  end
 
   @doc "The shared locations projection includes only unreviewed changes, in tree order."
   @spec locations(t()) :: [location()]

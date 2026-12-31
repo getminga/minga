@@ -1373,7 +1373,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: fn model ->
           model.minibuffer_prompt == nil and is_binary(model.review_text) and
             match?(%{selected_line: line} when is_integer(line), model.ui.task_review) and
-            not inline_review_diff?(model)
+            if(tour_review?(model),
+              do: inline_review_diff?(model),
+              else: not inline_review_diff?(model)
+            )
         end,
         checks: [
           Check.new(
@@ -1478,7 +1481,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.review.diff_inline",
         start: review_start(true),
         reach: "] h y =",
-        recognize: &inline_review_diff?/1,
+        recognize: fn model ->
+          if tour_review?(model) do
+            model.minibuffer_prompt == nil and is_binary(model.review_text) and
+              match?(%{selected_line: line} when is_integer(line), model.ui.task_review) and
+              not inline_review_diff?(model)
+          else
+            inline_review_diff?(model)
+          end
+        end,
         checks: [
           Check.new("the inline diff includes original and changed text", fn model ->
             assert review_text_has?(model, "\n   - ")
@@ -2311,6 +2322,19 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     end
   end
 
+  @spec tour_review?(Model.t()) :: boolean()
+  defp tour_review?(%Model{ui: %{task_review: %{nodes: nodes}}}) when is_list(nodes) do
+    Enum.any?(nodes, fn
+      %{kind: :summary, fields: fields} ->
+        Enum.any?(fields, &String.starts_with?(&1.text, "Stop "))
+
+      _other ->
+        false
+    end)
+  end
+
+  defp tour_review?(%Model{}), do: false
+
   @spec inline_review_diff?(Model.t()) :: boolean()
   defp inline_review_diff?(%Model{} = model) do
     case Model.popover_card(model, :hover) do
@@ -2417,7 +2441,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ~r/\AKeep all \d+ changes? in \d+ files?\? Kept changes stay marked until your next commit\.\z/,
       prompt
     ) and
-      review_text_has?(model, "Unreviewed")
+      (review_text_has?(model, "Unreviewed") or tour_review?(model))
   end
 
   defp keep_all_prompt?(%Model{}), do: false

@@ -130,7 +130,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
           :header,
           {header_fields, false, :header}
         )
-        | shortcuts(review)
+        | shortcuts(review, pin_summary?)
       ] ++ if(pin_summary?, do: task_chrome, else: [])
 
     {_chrome_text, {_, _, _, _, _, chrome_nodes}} =
@@ -142,7 +142,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
       List.flatten([
         if(pin_summary?, do: [], else: task_chrome),
         tag_rows({:outcome}, nil, :outcome, outcome(review, outcomes, pin_summary?)),
-        pending_rows(review, pending_files),
+        pending_rows(review, pending_files, pin_summary?),
         unavailable_rows(review),
         decision_rows(review, outcomes, pin_summary?)
       ])
@@ -154,7 +154,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
     body_nodes = Enum.reverse(nodes)
     nodes = chrome_nodes ++ body_nodes
-    {groups, changes} = index_nodes(body_nodes)
+    {groups, changes} = index_nodes(body_nodes, pin_summary?)
 
     %__MODULE__{
       text: IO.iodata_to_binary(Enum.intersperse(text, "\n")),
@@ -225,8 +225,8 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
   def node_at(_view, _line), do: nil
 
-  @spec index_nodes([document_node()]) :: {map(), map()}
-  defp index_nodes(nodes) do
+  @spec index_nodes([document_node()], boolean()) :: {map(), map()}
+  defp index_nodes(nodes, pin_summary?) do
     {groups, changes, _group} =
       Enum.reduce(nodes, {%{}, %{}, nil}, fn
         %{kind: :section, id: {:section, section} = id, line: line}, {groups, changes, _}
@@ -239,14 +239,22 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
           {Map.put(groups, id, FoldRange.new!(first, line)), changes, group}
 
         %{kind: :file, id: {:file, :unreviewed, _} = id, line: line}, {groups, changes, _} ->
-          {groups, changes, {id, line}}
+          if pin_summary?,
+            do: {groups, changes, nil},
+            else: {groups, changes, {id, line}}
 
         %{kind: :change, id: {:change, key}, parent: id, line: line},
         {groups, changes, {id, first} = group} ->
           {Map.put(groups, id, FoldRange.new!(first, line)), Map.put(changes, key, line), group}
 
+        %{kind: :change, id: {:change, key}, line: line}, {groups, changes, group} ->
+          {groups, Map.put(changes, key, line), group}
+
         %{kind: :diff, line: line}, {groups, changes, {id, first} = group} ->
           {Map.put(groups, id, FoldRange.new!(first, line)), changes, group}
+
+        %{kind: :diff}, {groups, changes, group} ->
+          {groups, changes, group}
 
         _, {groups, changes, _} ->
           {groups, changes, nil}
@@ -358,8 +366,21 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
         []
       end
 
-    summary = Enum.reject([status, count(MapSet.size(paths), "file")], &is_nil/1)
-    summary = [{"  " <> Enum.join(summary, " · "), :meta} | summary_totals(review)]
+    summary_parts =
+      case {pin_summary?, TaskReview.active_stop(review)} do
+        {true, {stop_index, total_stops, _path, _entries}} ->
+          [
+            {"  ", :plain},
+            {"Stop #{stop_index} of #{total_stops}", :current, {:command, :timeline_browse_files},
+             false},
+            {" · " <> count(MapSet.size(paths), "file"), :meta}
+            | summary_totals(review)
+          ]
+
+        _ ->
+          summary = Enum.reject([status, count(MapSet.size(paths), "file")], &is_nil/1)
+          [{"  " <> Enum.join(summary, " · "), :meta} | summary_totals(review)]
+      end
 
     [
       tag(
@@ -368,7 +389,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
         :task,
         {[{"  ", :plain} | mark] ++ [{title(review, paths), :title}] ++ celebration, false, nil}
       ),
-      tag({:summary}, {:task}, :summary, {summary ++ progress(review), false, nil})
+      tag({:summary}, {:task}, :summary, {summary_parts ++ progress(review), false, nil})
     ]
   end
 
@@ -489,33 +510,81 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
            {String.t(), String.t(), :key | :primary_key | :keep_key | :reject_key, atom(),
             boolean()}
 
-  @spec shortcuts(TaskReview.t()) :: [row()]
-  defp shortcuts(review),
+  @spec shortcuts(TaskReview.t(), boolean()) :: [row()]
+  defp shortcuts(review, pin_summary?),
     do:
       tag_rows(
         {:actions},
         {:header},
         :actions,
-        Enum.map(shortcut_groups(review), &shortcut_row/1)
+        Enum.map(shortcut_groups(review, pin_summary?), &shortcut_row/1)
       )
 
   @doc "Stationary terminal hints use the same offers as the painted actions."
   @spec footer(TaskReview.t()) :: {String.t(), String.t()}
   def footer(review) do
-    [primary | _] = shortcut_groups(review)
+    [primary | _] = shortcut_groups(review, false)
     hints = for {key, label, _, _, _} <- primary, do: {key, label}
 
     {Enum.map_join(hints, "  ", fn {key, label} -> key <> " " <> label end),
      Enum.map_join(hints, " ", &elem(&1, 0))}
   end
 
-  @spec shortcut_groups(TaskReview.t()) :: [[shortcut()]]
-  defp shortcut_groups(%TaskReview{pending: [], unavailable: [], decisions: [_ | _]}),
-    do: [[{"↩", "Reply to Minga", :key, :task_review_jump, false}, close_shortcut()]]
+  @spec shortcut_groups(TaskReview.t(), boolean()) :: [[shortcut()]]
+  defp shortcut_groups(
+         %TaskReview{pending: [], unavailable: [], decisions: [_ | _]},
+         _pin_summary?
+       ),
+       do: [[{"↩", "Reply to Minga", :key, :task_review_jump, false}, close_shortcut()]]
 
-  defp shortcut_groups(%TaskReview{pending: []}), do: [[close_shortcut()]]
+  defp shortcut_groups(%TaskReview{pending: []}, _pin_summary?), do: [[close_shortcut()]]
 
-  defp shortcut_groups(%TaskReview{} = review) do
+  defp shortcut_groups(%TaskReview{} = review, true) do
+    keep_all =
+      if review.unavailable == [],
+        do: [{"Y", "Keep all", :key, :task_review_keep_all, false}],
+        else: []
+
+    skip =
+      case TaskReview.active_stop(review) do
+        {_, total, _, _} when total > 1 ->
+          [{"s", "Skip", :key, :task_review_skip_file, false}]
+
+        _ ->
+          []
+      end
+
+    files = [{"] F", "Files", :key, :timeline_browse_files, false}]
+
+    decisions =
+      [
+        {"y", "Keep", :keep_key, :task_review_keep, true},
+        {"n", "Reject", :reject_key, :task_review_reject, true}
+      ] ++ skip ++ keep_all ++ files
+
+    close = close_shortcut()
+
+    locations =
+      if Enum.any?(review.pending, fn {_, _, position, _, _} -> position != nil end),
+        do: [{"↩", "Go to", :key, :task_review_jump, true}, close],
+        else: [close]
+
+    diff_label = if review.diffs_hidden?, do: "Diff", else: "Hide diff"
+    diff = [{"=", diff_label, :key, :task_review_diff, true}]
+
+    next =
+      if match?([_, _ | _], review.pending),
+        do: [{"]h", "Next", :key, :task_review_next, false}],
+        else: []
+
+    previous = if next != [], do: [{"[h", "Prev", :key, :task_review_previous, false}], else: []
+    talk = {"Tab", "Talk", :key, :task_review_conversation, false}
+    quickfix = {":Minga review", "Quickfix", :key, :task_review_quickfix, false}
+
+    [decisions ++ locations, diff ++ next ++ previous ++ [talk, quickfix]]
+  end
+
+  defp shortcut_groups(%TaskReview{} = review, false) do
     keep_all =
       if review.unavailable == [],
         do: [{"Y", "Keep all", :key, :task_review_keep_all, false}],
@@ -568,10 +637,20 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     {parts, selected?, if(selected?, do: :selected, else: :header)}
   end
 
-  @spec pending_rows(TaskReview.t(), [[TaskReview.entry()]]) :: [row()]
-  defp pending_rows(_review, []), do: []
+  @spec pending_rows(TaskReview.t(), [[TaskReview.entry()]], boolean()) :: [row()]
+  defp pending_rows(_review, [], _pin_summary?), do: []
 
-  defp pending_rows(review, files) do
+  defp pending_rows(review, _files, true) do
+    case TaskReview.active_stop(review) do
+      {_stop_index, _total_stops, path, stop_entries} ->
+        tour_stop_rows(path, stop_entries, review)
+
+      nil ->
+        []
+    end
+  end
+
+  defp pending_rows(review, files, false) do
     heading = "Unreviewed · #{count(length(review.pending), "change")}"
     scope = " / #{count(length(files), "file")}"
     last = length(files) - 1
@@ -588,6 +667,108 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
           file_rows(file, review, index == last)
         end)
     ]
+  end
+
+  @spec tour_stop_rows(Path.t(), [TaskReview.entry()], TaskReview.t()) :: [row()]
+  defp tour_stop_rows(path, entries, review) do
+    hunk_count = length(entries)
+    created? = Enum.any?(entries, fn {_, _, _, _, {created?, _, _}} -> created? end)
+    badge = if created?, do: "new · #{count(hunk_count, "hunk")}", else: count(hunk_count, "hunk")
+    totals = tour_file_totals(entries)
+    id = {:file, :unreviewed, path}
+
+    file_parts =
+      [
+        {display_path(path, review.root), :file},
+        {"  ", :plain},
+        {badge, if(created?, do: :addition, else: :meta)}
+      ] ++ totals
+
+    file_row =
+      tag(
+        id,
+        {:section, :unreviewed},
+        :file,
+        {file_parts, false, nil},
+        %{new_file: created?, count: hunk_count}
+      )
+
+    hunk_rows = Enum.flat_map(entries, &tour_hunk_rows(&1, review))
+    [file_row | hunk_rows]
+  end
+
+  @spec tour_file_totals([TaskReview.entry()]) :: [part()]
+  defp tour_file_totals(entries) do
+    case Enum.reduce(entries, {0, 0, 0}, &add_pending_count/2) do
+      {0, _, _} -> []
+      {_, added, removed} -> line_totals({added, removed}, " · ")
+    end
+  end
+
+  @spec tour_hunk_rows(TaskReview.entry(), TaskReview.t()) :: [row()]
+  defp tour_hunk_rows({key, path, position, _, detail}, review) do
+    selected? = key == review.selected
+    action = {:select, key}
+    diff_lines = tour_hunk_diff_lines(review, key)
+    {header_parts, body_lines} = tour_hunk_header(diff_lines, position, detail, action)
+
+    change =
+      tag(
+        {:change, key},
+        {:file, :unreviewed, path},
+        :change,
+        {header_parts, selected?, if(selected?, do: :selected)},
+        %{position: position}
+      )
+
+    diff_nodes =
+      body_lines
+      |> Enum.with_index()
+      |> Enum.map(fn {line, index} ->
+        tag({:diff, key, index}, {:change, key}, :diff, diff_row(line))
+      end)
+
+    [change | diff_nodes]
+  end
+
+  @spec tour_hunk_diff_lines(TaskReview.t(), TaskReview.key()) :: [TaskReview.diff_line()]
+  defp tour_hunk_diff_lines(%TaskReview{diffs_hidden?: true}, _key), do: []
+
+  defp tour_hunk_diff_lines(%TaskReview{file_diffs: file_diffs, inline_diff: inline_diff}, key) do
+    case Map.fetch(file_diffs, key) do
+      {:ok, lines} -> lines
+      :error -> inline_diff_for_key(inline_diff, key)
+    end
+  end
+
+  @spec inline_diff_for_key({TaskReview.key(), [TaskReview.diff_line()]} | nil, TaskReview.key()) ::
+          [TaskReview.diff_line()]
+  defp inline_diff_for_key({key, lines}, key), do: lines
+  defp inline_diff_for_key(_other, _key), do: []
+
+  @spec tour_hunk_header(
+          [TaskReview.diff_line()],
+          Minga.Buffer.Document.position() | nil,
+          Minga.Buffer.Process.task_review_detail(),
+          action()
+        ) :: {[part()], [TaskReview.diff_line()]}
+  defp tour_hunk_header([{:hunk, header} | rest], _position, detail, action) do
+    {[
+       {"@@ " <> header, :hunk, action},
+       {"  ", :plain, action},
+       {describe_change(detail), :meta, action}
+     ], rest}
+  end
+
+  defp tour_hunk_header(other, {line, col}, detail, action) do
+    {[
+       {"L#{line + 1}:#{col + 1} ", :position, action},
+       {describe_change(detail), :current, action}
+     ], other}
+  end
+
+  defp tour_hunk_header(other, nil, detail, action) do
+    {[{describe_change(detail), :current, action}], other}
   end
 
   @spec file_rows([TaskReview.entry()], TaskReview.t(), boolean()) :: [row()]
@@ -772,7 +953,9 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     [blank() | outcomes] ++ tag_rows({:strand}, {:task}, :hint, strand)
   end
 
-  defp decision_rows(review, {kept, rejected}, _pin_summary?),
+  defp decision_rows(_review, _totals, true), do: []
+
+  defp decision_rows(review, {kept, rejected}, false),
     do: decision_bucket_groups(review, {kept, rejected})
 
   @spec decision_bucket_groups(TaskReview.t(), {non_neg_integer(), non_neg_integer()}) :: [row()]

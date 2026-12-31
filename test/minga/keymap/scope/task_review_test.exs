@@ -10,7 +10,9 @@ defmodule Minga.Keymap.Scope.TaskReviewTest do
     bindings = [
       {~k(y), :task_review_keep},
       {~k(n), :task_review_reject},
+      {~k(s), :task_review_skip_file},
       {~k(=), :task_review_diff},
+      {~k(] F), :timeline_browse_files},
       {~k(] h), :task_review_next},
       {~k([ h), :task_review_previous},
       {~k(] q), :quickfix_next},
