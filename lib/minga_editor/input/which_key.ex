@@ -61,8 +61,31 @@ defmodule MingaEditor.Input.WhichKey do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  def handle_key(state, codepoint, modifiers),
-    do: handle_admitted_key(state, codepoint, modifiers, nil)
+  def handle_key(
+        %{shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{owner: :mode_prefix}}}} =
+          state,
+        _codepoint,
+        _modifiers
+      ),
+      do: {:passthrough, state}
+
+  def handle_key(
+        %{
+          shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{node: node} = whichkey}}
+        } =
+          state,
+        codepoint,
+        modifiers
+      )
+      when node != nil do
+    if whichkey_blocked?(state, whichkey) do
+      {:passthrough, state}
+    else
+      handle_active_whichkey(state, whichkey, codepoint, modifiers)
+    end
+  end
+
+  def handle_key(state, _codepoint, _modifiers), do: {:passthrough, state}
 
   @doc "Routes a physical key through an open Which-key using the key's ingress capture."
   @spec handle_admitted_key(
@@ -72,52 +95,30 @@ defmodule MingaEditor.Input.WhichKey do
           ExtensionShortcuts.captured() | nil
         ) :: MingaEditor.Input.Handler.result()
   def handle_admitted_key(
-        %{shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{owner: :mode_prefix}}}} =
-          state,
-        _codepoint,
-        _modifiers,
-        _captured
-      ),
-      do: {:passthrough, state}
-
-  def handle_admitted_key(
         %{
-          shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{node: node} = whichkey}}
-        } =
-          state,
+          shell_runtime: %{
+            state: %{
+              whichkey: %WhichKey{owner: :scope, node: node, extension_scope: scope} = help
+            }
+          }
+        } = state,
         codepoint,
         modifiers,
         captured
       )
-      when node != nil do
-    if whichkey_blocked?(state, whichkey) do
-      {:passthrough, state}
-    else
-      handle_active_whichkey(state, whichkey, codepoint, modifiers, captured)
-    end
+      when codepoint != @key_escape and node != nil and scope != nil do
+    if whichkey_blocked?(state, help),
+      do: {:passthrough, state},
+      else: continue_scope(state, help, {codepoint, modifiers}, captured)
   end
 
-  def handle_admitted_key(state, _codepoint, _modifiers, _captured), do: {:passthrough, state}
+  def handle_admitted_key(state, codepoint, modifiers, _captured),
+    do: handle_key(state, codepoint, modifiers)
 
-  @spec handle_active_whichkey(
-          state(),
-          MingaEditor.State.WhichKey.t(),
-          non_neg_integer(),
-          non_neg_integer(),
-          ExtensionShortcuts.captured() | nil
-        ) :: MingaEditor.Input.Handler.result()
-  defp handle_active_whichkey(state, _whichkey, @key_escape, _modifiers, _captured),
+  @spec handle_active_whichkey(state(), WhichKey.t(), non_neg_integer(), non_neg_integer()) ::
+          MingaEditor.Input.Handler.result()
+  defp handle_active_whichkey(state, _whichkey, @key_escape, _modifiers),
     do: {:handled, WhichKeyWorkflow.abandon_sequence(state)}
-
-  defp handle_active_whichkey(
-         state,
-         %WhichKey{extension_scope: scope} = whichkey,
-         cp,
-         mods,
-         captured
-       )
-       when scope != nil,
-       do: continue_scope(state, whichkey, {cp, mods}, captured)
 
   # A prompt or picker's own keys, opened by the mode pill, give every other key back to that prompt or picker
   # and close.
@@ -125,12 +126,11 @@ defmodule MingaEditor.Input.WhichKey do
          state,
          %MingaEditor.State.WhichKey{owner: :scope},
          _codepoint,
-         _modifiers,
-         _captured
+         _modifiers
        ),
        do: {:passthrough, WhichKeyWorkflow.dismiss(state)}
 
-  defp handle_active_whichkey(state, whichkey, codepoint, modifiers, _captured) do
+  defp handle_active_whichkey(state, whichkey, codepoint, modifiers) do
     if which_key_leader?(state),
       do: continue_leader(state, whichkey, {codepoint, modifiers}),
       else: {:passthrough, state}
