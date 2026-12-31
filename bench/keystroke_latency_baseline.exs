@@ -86,7 +86,8 @@ defmodule Minga.Bench.KeystrokeLatencyBaseline do
 
   @warmup_keys 20
   @measured_keys 120
-  @baseline_path Path.join([__DIR__, "baselines", "keystroke_latency.json"])
+  # Both sides load this file from HEAD, but each writes into its own Mix project.
+  @baseline_path Path.expand("bench/baselines/keystroke_latency.json")
 
   @gui_caps %Capabilities{
     frontend_type: :native_gui,
@@ -317,8 +318,8 @@ defmodule Minga.Bench.KeystrokeLatencyBaseline do
     turns = div(max_scroll_top(ctx), div(content_rows(ctx), 2))
 
     Stream.cycle(
-      List.duplicate(&send_key(ctx, ?d, &1, :next, @ctrl), turns) ++
-        List.duplicate(&send_key(ctx, ?u, &1, :next, @ctrl), turns)
+      List.duplicate(&send_key(ctx, ?d, &1, @ctrl), turns) ++
+        List.duplicate(&send_key(ctx, ?u, &1, @ctrl), turns)
     )
   end
 
@@ -326,7 +327,7 @@ defmodule Minga.Bench.KeystrokeLatencyBaseline do
   # The intent carries no input sequence, so the frame is the next one after the Editor has taken it.
   @spec send_wheel(map(), pos_integer(), integer(), non_neg_integer()) :: map()
   defp send_wheel(%{editor: editor, port: port}, window, lines, _seq) do
-    ref = prepare_key_frame(editor, port, 0, :next)
+    ref = prepare_key_frame(editor, port, 0)
     direction = if lines < 0, do: :up, else: :down
     started_at = System.monotonic_time(:microsecond)
     send(editor, {:minga_input, {:scroll_batch, window, lines, direction}})
@@ -432,7 +433,7 @@ defmodule Minga.Bench.KeystrokeLatencyBaseline do
             send(producer, {:benchmark_stream_chunk, self()})
             await_forwarded_chunk(ingest)
             queue_len = editor_queue_len(ctx)
-            Map.put(send_key(ctx, ?a, seq, :exact), :queue_len, queue_len)
+            Map.put(send_key(ctx, ?a, seq), :queue_len, queue_len)
           end)
 
         samples
@@ -614,17 +615,14 @@ defmodule Minga.Bench.KeystrokeLatencyBaseline do
     |> summarize()
   end
 
-  # Injects a key press carrying the correlation sequence and waits for the
-  # resulting frame. Verifies the echoed sequence on commit_frame matches, proving
-  # the round-trip correlation (ticket #2215 acceptance; commit_frame absorbed the
-  # echo from batch_end in #2219).
-  @spec send_key(map(), non_neg_integer(), non_neg_integer(), :next | :exact, non_neg_integer()) ::
+  # A streaming update can commit first. Only the commit echoing this key ends its measurement.
+  @spec send_key(map(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
           %{
             wall_us: non_neg_integer(),
             correlated: boolean()
           }
-  defp send_key(%{editor: editor, port: port}, codepoint, seq, correlation \\ :next, mods \\ 0) do
-    ref = prepare_key_frame(editor, port, seq, correlation)
+  defp send_key(%{editor: editor, port: port}, codepoint, seq, mods \\ 0) do
+    ref = prepare_key_frame(editor, port, seq)
     started_at = System.monotonic_time(:microsecond)
     send(editor, {:minga_input, {:key_press, codepoint, mods, seq}})
 
@@ -638,10 +636,12 @@ defmodule Minga.Bench.KeystrokeLatencyBaseline do
     end
   end
 
-  @spec prepare_key_frame(pid(), pid(), non_neg_integer(), :next | :exact) :: reference()
-  defp prepare_key_frame(_editor, port, seq, :exact), do: HeadlessPort.prepare_await(port, seq)
+  @spec prepare_key_frame(pid(), pid(), non_neg_integer()) :: reference()
+  defp prepare_key_frame(_editor, port, seq) when seq > 0,
+    do: HeadlessPort.prepare_await(port, seq)
 
-  defp prepare_key_frame(editor, port, _seq, :next) do
+  # Setup, warmup and wheel events have no unique sequence.
+  defp prepare_key_frame(editor, port, 0) do
     _ = :sys.get_state(editor, 30_000)
     HeadlessPort.prepare_await(port)
   end
@@ -658,6 +658,10 @@ defmodule Minga.Bench.KeystrokeLatencyBaseline do
   defp summarize(samples) do
     wall = Enum.map(samples, & &1.wall_us)
     correlated = Enum.count(samples, & &1.correlated)
+
+    if correlated != length(samples) do
+      raise "only #{correlated} of #{length(samples)} measured frames matched their inputs"
+    end
 
     base = %{
       samples: length(samples),

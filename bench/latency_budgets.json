@@ -1,5 +1,5 @@
 {
-  "description": "Keystroke latency gate config. On pull_request CI runs we collect alternating base/HEAD benchmark rounds on the SAME runner, then compare the median round-level metric for each revision. This cancels runner speed and reduces order effects. Relative p50 is the merge gate; p99 is retained as an advisory until each benchmark run has enough observations to make p99 stable. Absolute ceilings remain catastrophic sanity bounds.",
+  "description": "Pull requests, main and release qualification compare the medians of alternating base and HEAD rounds on the same runner. Relative p50 blocks regressions. Relative p99 is advisory because each round has only 120 observations. Absolute ceilings still block extreme latency.",
   "relative": {
     "p50_pct": 10,
     "p99_pct": 20,
@@ -19,8 +19,9 @@
         "p99_us": 6000
       },
       "agent_stream": {
+        "_note": "Across 27 main CI artifacts from Dec 27-31, 2026 the median round-aggregated p99 was 3246.5us. The backstop is twice that typical value, rounded up to the next 100us. Those runs measured the next frame; check the calibration again once exact input matches have a comparable history.",
         "p50_us": 4000,
-        "p99_us": 6000
+        "p99_us": 6500
       },
       "syntax_typing": {
         "_note": "Typing (every tenth key Enter) into a 7,000-line Elixir buffer with seeded syntax (#4562). Measured on Apple M-series at base 28626c4fb: p50 2008-2126us, p99 2871-3066us; after #4562: p50 2061-2187us, p99 2812-3097us. Bounds are about 2.3x those reads.",

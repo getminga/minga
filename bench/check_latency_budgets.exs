@@ -18,8 +18,8 @@ defmodule Minga.Bench.CheckLatencyBudgets do
         --head /tmp/head-1.json --head /tmp/head-2.json \
         --comparison-output bench/baselines/keystroke_latency_comparison.json
 
-  Without `--base`, only absolute sanity bounds are enforced. This is used for
-  push-to-main trend recording and when a base revision cannot be benchmarked.
+  Without `--base`, only absolute sanity bounds are enforced. Main and release
+  qualification require a measured base, even when the benchmark itself changes.
 
   `--highlight-counts PATH` (repeatable) gates the deterministic counts of
   `bench/highlight_pipeline.exs` runs against the `highlight_counts` budgets

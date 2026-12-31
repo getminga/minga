@@ -232,6 +232,7 @@ jobs:
           KEYSTROKE = ALWAYS + [
               "lib/**", "config/**", "generated/**", "sdk/lib/declarations/**",
               "bench/**", "scripts/bench_keystroke_latency_ab", "test/scripts/keystroke_latency_runner_test.py",
+              ".github/scripts/keystroke_base.py", ".github/scripts/release_ci_coverage.py",
           ]
 
           # Swift correctness: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
@@ -1088,17 +1089,15 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.keystroke == 'true' }}
     runs-on: ubuntu-latest
-    # Symmetric same-runner A/B latency gate. The reusable runner alternates
-    # base→HEAD and HEAD→base rounds, warms both revisions through the same
-    # benchmark path, and compares median round-level metrics. p50 is the strict
-    # relative merge gate; p99 is reported as advisory until per-run sampling is
-    # large enough to stabilize it. Absolute ceilings remain catastrophic sanity
-    # bounds. If base cannot be measured, it records a HEAD sanity-only trend.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
-          # Need the merge-base revision available to bench the base side.
+          # Both the PR merge base and earlier main revisions must be available locally.
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: erlef/setup-beam@v1
         with:
@@ -1116,6 +1115,15 @@ jobs:
       - name: Test keystroke benchmark orchestration
         run: python3 -m unittest discover -s test/scripts -p keystroke_latency_runner_test.py
 
+      - name: Find an earlier main revision with full release coverage
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: latency_base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(python3 .github/scripts/keystroke_base.py)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
       - name: Record and compare keystroke latency rounds
         run: |
           HEAD_REF=$(git rev-parse HEAD)
@@ -1123,6 +1131,8 @@ jobs:
             BASE_SHA=$(git merge-base origin/main "$HEAD_REF")
             echo "Merge-base: $BASE_SHA"
             bash scripts/bench_keystroke_latency_ab "$BASE_SHA" "$HEAD_REF"
+          elif [ "$GITHUB_REF" = refs/heads/main ]; then
+            bash scripts/bench_keystroke_latency_ab --require-base "${{ steps.latency_base.outputs.sha }}" "$HEAD_REF"
           else
             bash scripts/bench_keystroke_latency_ab --head-only "$HEAD_REF"
           fi

@@ -14,7 +14,7 @@ case "$*" in
   deps.get) printf 'prepare %s\n' "$side" >> "$EVENTS" ;;
   codegen) ;;
   compile)
-    if [[ $side == head && $MODE != changed-lock && $MODE != head-only ]]; then
+    if [[ $side == head && $MODE != changed-lock && $MODE != head-only* ]]; then
       [[ $(cat _build/test/lib/example/priv/value) == base ]]
       [[ ! -e _build/test/lib/minga ]]
       printf 'head\n' > deps/example/priv/value
@@ -25,11 +25,12 @@ case "$*" in
       ln -s ../../../../deps/example/priv _build/test/lib/example/priv
     fi
     git rev-parse HEAD > .prepared ;;
-  'run --no-compile -e Minga.Git.Stub.ensure_table(); Code.require_file("bench/keystroke_latency_baseline.exs")')
+  'run --no-compile -e Minga.Git.Stub.ensure_table(); Code.require_file("../head/bench/keystroke_latency_baseline.exs")')
+    [[ $(cat ../head/bench/keystroke_latency_baseline.exs) == current ]]
     [[ $(cat .prepared) == "$(git rev-parse HEAD)" ]]
     [[ $(cat _build/test/lib/example/priv/value) == "$side" ]]
     printf 'sample %s\n' "$side" >> "$EVENTS"
-    if [[ $MODE == failed-base && $side == base ]]; then exit 1; fi
+    if [[ $MODE == failed-base* && $side == base ]]; then exit 1; fi
     if [[ $MODE == missing-head && $side == head && ! -e .first-head ]]; then
       touch .first-head
     else
@@ -40,8 +41,13 @@ case "$*" in
     output=$5
     shift 5
     printf 'check %s\n' "$(( $# / 2 ))" >> "$EVENTS"
+    if [[ $MODE == checker-error ]]; then exit 1; fi
     printf '{"samples":%s}\n' "$(( $# / 2 ))" > "$output"
-    [[ $MODE != confirm || $# != 8 ]] ;;
+    case "$MODE" in
+      confirm) [[ $# != 8 ]] ;;
+      head-only-confirm) [[ $# != 4 ]] ;;
+      persistent) exit 1 ;;
+    esac ;;
   *) exit 91 ;;
 esac
 '''
@@ -63,7 +69,8 @@ class KeystrokeLatencyRunnerTest(unittest.TestCase):
             if mode == "changed-lock":
                 (source / "mix.lock").write_text("head\n")
                 self.git(source, "add", "mix.lock")
-            self.git(source, "commit", "--allow-empty", "-qm", "head")
+            (source / "bench/keystroke_latency_baseline.exs").write_text("current")
+            self.git(source, "commit", "-qam", "head")
             binary = root / "bin"
             binary.mkdir()
             (binary / "mix").write_text(MIX)
@@ -72,8 +79,10 @@ class KeystrokeLatencyRunnerTest(unittest.TestCase):
             temp.mkdir()
             events = root / "events"
             env = dict(os.environ, PATH=f"{binary}:{os.environ['PATH']}", TMPDIR=str(temp), GITHUB_WORKSPACE=str(root), EVENTS=str(events), MODE=mode, MINGA_LATENCY_AB_ROUNDS="2", MINGA_LATENCY_AB_CONFIRMATION_ROUNDS="2")
-            base = "--head-only" if mode == "head-only" else "HEAD^"
-            result = subprocess.run(["bash", str(RUNNER), base, "HEAD"], cwd=source, env=env, text=True, capture_output=True, timeout=30)
+            base = ["--head-only"] if mode.startswith("head-only") else ["HEAD^"]
+            if mode in ("confirm", "persistent", "failed-base-required"):
+                base.insert(0, "--require-base")
+            result = subprocess.run(["bash", str(RUNNER), *base, "HEAD"], cwd=source, env=env, text=True, capture_output=True, timeout=30)
             self.assertEqual([], list(temp.iterdir()), result.stdout + result.stderr)
             comparison = root / "keystroke_latency_comparison.json"
             return result, events.read_text().splitlines(), json.loads(comparison.read_text()) if comparison.exists() else None
@@ -95,6 +104,31 @@ class KeystrokeLatencyRunnerTest(unittest.TestCase):
         pair = ["sample base", "sample head", "sample head", "sample base"]
         self.assertEqual(["prepare base", "prepare head", *pair, "check 4", *pair, "check 8"], events)
         self.assertEqual({"samples": 8}, comparison)
+
+    def test_main_requires_both_sides_and_never_retries_a_failed_measurement(self):
+        result, events, comparison = self.run_comparison("failed-base-required")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(["prepare base", "prepare head", "sample base"], events)
+        self.assertIsNone(comparison)
+
+    def test_persistent_breach_fails_after_one_confirmation_with_all_samples(self):
+        result, events, comparison = self.run_comparison("persistent")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(["check 4", "check 8"], [event for event in events if event.startswith("check")])
+        self.assertEqual({"samples": 8}, comparison)
+
+    def test_checker_failure_without_a_verdict_does_not_trigger_confirmation(self):
+        result, events, comparison = self.run_comparison("checker-error")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(1, events.count("check 4"))
+        self.assertEqual(2, events.count("sample head"))
+        self.assertIsNone(comparison)
+
+    def test_sanity_only_confirmation_includes_the_original_rounds(self):
+        result, events, comparison = self.run_comparison("head-only-confirm")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(["prepare head", "sample head", "sample head", "check 2", "sample head", "sample head", "check 4"], events)
+        self.assertEqual({"samples": 4}, comparison)
 
     def test_changed_lockfile_builds_dependencies_independently(self):
         result, _, comparison = self.run_comparison("changed-lock")
