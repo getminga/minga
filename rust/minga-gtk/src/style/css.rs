@@ -2603,14 +2603,54 @@ button.minga-review-decision-pill:disabled label {{
   padding-left: {row_pad_change}px;
 }}
 .minga-review-row-selected {{
-  background-color: @minga_minga_shade;
+  background-color: alpha(@minga_focus, 0.14);
   border-radius: {radius_sm}px;
 }}
 .minga-review-unfocused .minga-review-row-selected {{
-  background-color: alpha(@minga_minga_shade, 0.50);
+  background-color: alpha(@minga_text, 0.08);
 }}
 .minga-task-review:backdrop .minga-review-row-selected {{
-  background-color: alpha(@minga_minga_shade, 0.35);
+  background-color: alpha(@minga_focus, 0.08);
+}}
+button.minga-review-stop-pill {{
+  min-height: 20px;
+  padding: 2px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_surface, 0.85);
+  border: {pixel}px solid alpha(@minga_border, 0.45);
+  background-image: none;
+  box-shadow: none;
+}}
+button.minga-review-stop-pill:hover {{
+  background-color: alpha(@minga_text, 0.08);
+}}
+.minga-review-tour-hunk-sep {{
+  min-height: {hairline_h}px;
+  background-color: alpha(@minga_border, {hairline_op});
+}}
+button.minga-review-tour-hunk {{
+  min-height: 26px;
+  padding: 0 {md}px;
+  border-radius: 0;
+  background-color: alpha(@minga_surface, 0.45);
+  background-image: none;
+  box-shadow: none;
+}}
+button.minga-review-tour-hunk:hover {{
+  background-color: alpha(@minga_text, 0.08);
+}}
+button.minga-review-tour-hunk.minga-review-tour-hunk-selected {{
+  background-color: alpha(@minga_focus, 0.14);
+}}
+.minga-review-unfocused button.minga-review-tour-hunk.minga-review-tour-hunk-selected {{
+  background-color: alpha(@minga_text, 0.08);
+}}
+.minga-review-tour-hunk-title-selected {{
+  color: @minga_focus;
+}}
+.minga-review-hunk-dot-muted {{
+  border-radius: 9999px;
+  background-color: alpha(@minga_text_muted, 0.45);
 }}
 button.minga-review-row-btn {{
   min-height: {row_pitch}px;
@@ -4262,6 +4302,83 @@ popover.minga-chat-folder-popover-card > contents {{
 }}
 .minga-chat-folder-heading {{
   font-weight: 600;
+}}
+menubutton.minga-composer-changes-btn {{
+  padding: 0;
+}}
+.minga-composer-changes-btn > button {{
+  min-height: {target_h}px;
+  padding: 0 {md}px;
+  border-radius: {btn_r}px;
+  background-color: transparent;
+  border: 1px solid alpha(@minga_border, 0.34);
+  color: @minga_text;
+  font-size: {body}px;
+  font-weight: 500;
+}}
+.minga-composer-changes-btn > button:hover {{
+  background-color: alpha(@minga_text, 0.08);
+}}
+popover.minga-chat-changes-popover-card > contents {{
+  min-width: 360px;
+  padding: 0;
+}}
+.minga-composer-changes-popover-header {{
+  padding: 12px 12px 8px 12px;
+}}
+.minga-composer-changes-search {{
+  margin: 0 12px 10px 12px;
+  min-height: 28px;
+  border-radius: 6px;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.42);
+}}
+.minga-composer-changes-list {{
+  padding: 6px;
+}}
+button.minga-composer-changes-row {{
+  min-height: 28px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}}
+button.minga-composer-changes-row:hover {{
+  background-color: alpha(@minga_text, 0.08);
+}}
+button.minga-composer-changes-row.minga-composer-changes-row-current {{
+  background-color: alpha(@minga_focus, 0.14);
+}}
+.minga-composer-changes-pill {{
+  padding: 2px 6px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+}}
+.minga-composer-changes-pill-accent {{
+  color: @minga_focus;
+  background-color: alpha(@minga_focus, 0.12);
+}}
+.minga-composer-changes-pill-success {{
+  color: @minga_done;
+  background-color: alpha(@minga_done, 0.12);
+}}
+.minga-composer-changes-pill-error {{
+  color: @minga_failure;
+  background-color: alpha(@minga_failure, 0.12);
+}}
+.minga-composer-changes-pill-warning {{
+  color: @minga_warning;
+  background-color: alpha(@minga_warning, 0.12);
+}}
+.minga-composer-changes-pill-muted {{
+  color: @minga_text_muted;
+  background-color: alpha(@minga_text_muted, 0.12);
+}}
+.minga-composer-changes-footer {{
+  padding: 6px 10px;
+  background-color: @minga_surface_bar;
 }}
 button.minga-home-provider-btn {{
   min-height: {target_h}px;

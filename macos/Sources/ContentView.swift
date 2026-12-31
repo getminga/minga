@@ -848,14 +848,6 @@ public struct ContentView<EditorSurface: View>: View {
                 onAgentChatVisibleChange(visible)
             }
 
-            if input.editTimelineListState.list.offer != 0 {
-                StructuredListView(
-                    state: input.editTimelineListState,
-                    sendAction: translatedAction(FrontendActionComposition.outbound),
-                    availableHeight: 24
-                )
-            }
-
             // The drawers and bottom panels as one measured stack, so notification cards can stand above it.
             VStack(spacing: 0) {
                 if input.pickerState.switcherVisible {
@@ -1118,6 +1110,7 @@ public struct ContentView<EditorSurface: View>: View {
                     peekState: peek,
                     dropState: input.conversationDropState,
                     assetThumbnailCache: input.assetThumbnailCache,
+                    editTimelineListState: input.editTimelineListState,
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )

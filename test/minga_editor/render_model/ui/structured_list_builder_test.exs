@@ -450,7 +450,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     })
   end
 
-  test "build_edit_timeline tracks selection with current_id instead of row tone" do
+  test "build_edit_timeline tracks selection with current_id and honest per-file status tones" do
     alias MingaEditor.Agent.{EditTimeline, FileChange}
     alias MingaEditor.State.Windows
     alias MingaEditor.Window.Content
@@ -485,14 +485,29 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
       title: "",
       workspace: %{
         agent_ui: %{edit_timeline: timeline},
-        review_source: {:review, self(), "lib/b.ex", 1, 0, 2}
+        review_source: {:review, self(), "lib/b.ex", 1, 0, 2},
+        review_change_state: %{
+          project_root: nil,
+          pending_counts: %{Path.expand("lib/b.ex") => 2},
+          decision_counts: %{Path.expand("lib/a.ex") => {1, 0}},
+          index_pending_paths: nil,
+          mounted_for_task?: true
+        }
       }
     }
 
     model = StructuredListBuilder.build_edit_timeline(ctx)
     assert model.surface_id == :edit_timeline
     assert model.placement == :strip
+    assert model.status_label == "2 files · 1 pending"
+    assert model.subtitle == "2 files"
     assert model.current_id == 2
-    assert Enum.all?(model.rows, &(&1.tone == :muted))
+    assert [pending_row, reviewed_row] = model.rows
+    assert pending_row.id == 2
+    assert pending_row.tone == :accent
+    assert pending_row.subtitle == "2 pending"
+    assert reviewed_row.id == 1
+    assert reviewed_row.tone == :success
+    assert reviewed_row.subtitle == "reviewed"
   end
 end

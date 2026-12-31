@@ -11,6 +11,7 @@ defmodule MingaEditor.Commands.EditTimeline do
   alias Minga.Buffer
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Agent.EditTimeline
+  alias MingaEditor.Agent.SessionChanges
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Handlers.BufferRegistry
@@ -118,6 +119,28 @@ defmodule MingaEditor.Commands.EditTimeline do
   @doc "Opens grouped Review on the first pending attributed change in this file."
   @spec review_file(EditorState.t(), String.t()) :: EditorState.t()
   def review_file(state, path) when is_binary(path), do: TaskReviewWorkflow.open_file(state, path)
+
+  @doc "Opens Review when the file has pending changes for this task, otherwise opens the file directly."
+  @spec open_or_review_file(EditorState.t(), String.t()) :: EditorState.t()
+  def open_or_review_file(state, path) when is_binary(path) do
+    if SessionChanges.file_reviewable?(state, path) do
+      review_file(state, path)
+    else
+      open_file(state, path)
+    end
+  end
+
+  @doc "Opens a changed file buffer directly without starting a Review flow."
+  @spec open_file(EditorState.t(), String.t()) :: EditorState.t()
+  def open_file(state, path) when is_binary(path) do
+    root = MingaEditor.Session.State.project_root(state.workspace)
+    expanded = Path.expand(path, root || ".")
+
+    case BufferRegistry.open_or_activate_path(state, expanded) do
+      {:ok, opened, _pid, _status} -> opened
+      {:error, _reason} -> NoticeWorkflow.publish(state, "Could not open #{path}")
+    end
+  end
 
   defp with_timeline(state, fun) do
     buf = state.workspace.buffers.active

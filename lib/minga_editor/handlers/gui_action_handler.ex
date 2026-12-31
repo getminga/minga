@@ -2088,7 +2088,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp handle_edit_timeline_surface_action(state, timeline, action_id, row_id)
        when action_id in ["review_file", "visit"] and row_id > 0 do
     case Enum.at(MingaEditor.Agent.EditTimeline.file_summaries(timeline), row_id - 1) do
-      %{path: path} -> Commands.EditTimeline.review_file(state, path)
+      %{path: path} -> Commands.EditTimeline.open_or_review_file(state, path)
       nil -> state
     end
   end

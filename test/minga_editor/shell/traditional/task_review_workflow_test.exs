@@ -412,7 +412,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {state, review, window, _} = open_review(state)
     old_reject = semantic_target(state, :task_review_reject)
     {model, _} = TaskReviewWorkflow.focused(state)
-    {last, _, {2, 0}, _, _} = List.last(model.pending)
+    [_, {last, _, {2, 0}, _, _}] = model.pending
     {^window, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
     {^version, sequence} = Buffer.sync_revision(review)
 
@@ -486,7 +486,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {first, _, {0, 0}, _, _} = TaskReview.selected(initial)
     {^id, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
     {^version, sequence} = Buffer.sync_revision(review)
-    {last, _, {2, 0}, _, _} = List.last(initial.pending)
+    [_, {last, _, {2, 0}, _, _}] = initial.pending
     line = Map.fetch!(view.changes, last)
 
     target =
@@ -1943,5 +1943,683 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     {final_review, _} = TaskReviewWorkflow.focused(rejected)
     assert final_review.pending == []
+  end
+
+  test "native GUI Guided Review Tour opens one file stop at a time with preloaded diffs, skips stops, and opens settled files directly (#6697, #6696)",
+       %{state: state, buffer: buffer} = ctx do
+    second = file_buffer(ctx, "z_second.ex", "alpha\nbeta")
+    state = add_background(state, second)
+
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "one")
+    change(second, "ALPHA\nbeta", "two")
+
+    {opened, review, _win, _source} = open_review(state)
+    content = Buffer.content(review)
+    assert content =~ "review.ex"
+    assert content =~ "@@ -1,1 +1,1 @@"
+    assert content =~ "- first"
+    assert content =~ "+ FIRST"
+    refute content =~ "z_second.ex"
+
+    skipped = opened |> TaskReviewWorkflow.skip_file() |> settle()
+    skipped_content = Buffer.content(review)
+    assert skipped_content =~ "z_second.ex"
+    assert skipped_content =~ "@@ -1,1 +1,1 @@"
+    assert skipped_content =~ "- alpha"
+    assert skipped_content =~ "+ ALPHA"
+    refute skipped_content =~ "review.ex"
+
+    # Stepping up or moving cursor onto line 0 (:file) on Stop 2 must stay on Stop 2 without teleporting back to Stop 1.
+    stepped_up = skipped |> TaskReviewWorkflow.step_row(:previous) |> settle()
+    assert Buffer.content(review) =~ "z_second.ex"
+    refute Buffer.content(review) =~ "review.ex"
+    {stepped_review, _} = TaskReviewWorkflow.focused(stepped_up)
+    assert stepped_review.selected != nil
+
+    :ok = Buffer.move_to(review, {0, 0})
+    synced_top = stepped_up |> TaskReviewWorkflow.sync_cursor() |> settle()
+    assert Buffer.content(review) =~ "z_second.ex"
+    refute Buffer.content(review) =~ "review.ex"
+    {synced_review, _} = TaskReviewWorkflow.focused(synced_top)
+    assert synced_review.selected == stepped_review.selected
+
+    # Explicitly opening another pending file while Review is already mounted switches stops instead of snapping back.
+    first_path = Buffer.file_path(buffer)
+    second_path = Buffer.file_path(second)
+
+    jumped_first =
+      synced_top
+      |> TaskReviewWorkflow.open_file(first_path)
+      |> finish(:open_file)
+      |> settle()
+
+    assert Buffer.content(review) =~ "review.ex"
+    refute Buffer.content(review) =~ "z_second.ex"
+
+    jumped_second =
+      jumped_first
+      |> TaskReviewWorkflow.open_file(second_path)
+      |> finish(:open_file)
+      |> settle()
+
+    assert Buffer.content(review) =~ "z_second.ex"
+    refute Buffer.content(review) =~ "review.ex"
+
+    # Opening AgentChangesSource (`] F`) while Review owns focus lists session files.
+    timeline =
+      MingaEditor.Agent.EditTimeline.new()
+      |> MingaEditor.Agent.EditTimeline.record_edit(%MingaEditor.Agent.FileChange{
+        path: first_path,
+        tool_call_id: "tc-1",
+        tool_name: "edit_file",
+        before_content: "first\n",
+        after_content: "FIRST\n"
+      })
+      |> MingaEditor.Agent.EditTimeline.record_edit(%MingaEditor.Agent.FileChange{
+        path: second_path,
+        tool_call_id: "tc-2",
+        tool_name: "edit_file",
+        before_content: "alpha\n",
+        after_content: "ALPHA\n"
+      })
+
+    with_timeline =
+      put_in(jumped_second.workspace.agent_ui.edit_timeline, timeline)
+
+    picker_opened = MingaEditor.Commands.execute(with_timeline, :timeline_browse_files)
+    assert {:picker, %{picker_ui: picker_ui}} = picker_opened.shell_runtime.state.modal
+    assert picker_ui.source == MingaEditor.UI.Picker.AgentChangesSource
+    assert [_, _] = picker_ui.picker.items
+
+    first_idx = Enum.find_index(picker_ui.picker.items, &(&1.id == first_path))
+    assert is_integer(first_idx)
+    first_item = Enum.at(picker_ui.picker.items, first_idx)
+
+    picked_first =
+      MingaEditor.PickerUI.activate_item(picker_opened, first_idx, first_item)
+      |> finish(:open_file)
+      |> settle()
+
+    assert Buffer.content(review) =~ "review.ex"
+    refute Buffer.content(review) =~ "z_second.ex"
+
+    # Decide all changes in z_second.ex, then open_file on it directly without a dead-end error (#6696).
+    settled_second =
+      picked_first
+      |> TaskReviewWorkflow.skip_file()
+      |> settle()
+      |> decision(:task_review_keep)
+      |> finish(:decide)
+      |> settle()
+
+    reopened =
+      settled_second
+      |> TaskReviewWorkflow.open_file(second_path)
+      |> finish(:open_file)
+      |> settle()
+
+    assert reopened.workspace.buffers.active == second
+    assert NoticeWorkflow.message(reopened) =~ "No pending changes in z_second.ex"
+  end
+
+  test "clicking Keep or toggling inline diff in a mounted Review pane succeeds even when Agent Chat owns focus (#6695)",
+       %{state: state, buffer: buffer} do
+    edit(buffer, @first, "one")
+
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    # Mount Agent Chat alongside the buffer and open Review.
+    state =
+      state
+      |> then(fn s ->
+        conv =
+          Conversation.new(@task, s.workspace.agent_ui)
+          |> Conversation.attach(s.workspace.agent_ui.connection.target.session)
+
+        s = Conversations.open(s, conv)
+        {chat_id, windows} = Windows.allocate_id(s.workspace.windows)
+        {:ok, tree} = WindowTree.split(windows.tree, windows.active, :vertical, chat_id)
+        chat_window = Window.new_agent_chat(chat_id, @task, Viewport.new(24, 80), nil)
+        windows = windows |> Windows.set_tree(tree) |> Windows.add_window(chat_window)
+        %{s | workspace: SessionState.set_windows(s.workspace, windows)}
+      end)
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "@@ -1,1 +1,1 @@"
+
+    # Move focus to Agent Chat, toggle inline diff via overflow command (:task_review_diff), and verify it works.
+    {chat_id, _} = Windows.find_conversation(opened.workspace.windows, @task)
+    chat_focused = WindowFocus.focus(opened, chat_id)
+    assert MingaEditor.FocusOwner.derive(chat_focused).surface == :agent
+
+    toggled = MingaEditor.Commands.execute(chat_focused, :task_review_diff) |> settle()
+    refute Buffer.content(review_buf) =~ "- first"
+
+    # Move focus back to Agent Chat, then click Keep in the visible Review pane.
+    keep_target = semantic_target(toggled, :task_review_keep)
+    chat_focused_again = WindowFocus.focus(toggled, chat_id)
+    assert MingaEditor.FocusOwner.derive(chat_focused_again).surface == :agent
+
+    decided =
+      chat_focused_again
+      |> press(keep_target)
+      |> finish(:decide)
+      |> settle()
+
+    assert {[], _, {1, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert TaskReviewWorkflow.focused(decided) != nil
+  end
+
+  test "Guided Review Tour blocks Keep/Reject and shows the reason when preview generation fails on a saved overlap (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "agent-edit")
+    # Human edits the same line as the pending agent change and saves.
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    content = Buffer.content(review_buf)
+    assert content =~ "Preview unavailable: your edit overlaps this change."
+
+    # Keep, Reject, and Keep all are withheld from offered Tour actions when the preview is missing.
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_reject}))
+           end)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Pressing y via decide_presented must NOT settle the edit and explains why.
+    refused =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep
+      )
+
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused) =~
+             "Preview unavailable: your edit overlaps this change."
+
+    # Pressing Y via decide_presented also refuses while any preview failed.
+    refused_all =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    refute PromptUI.open?(refused_all)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused_all) =~
+             "Keep all is unavailable while a change's diff preview cannot be shown."
+  end
+
+  test "stale Keep click or key captured before a background refresh is refused with a visible reason and Reload action (#6695, #6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "one")
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    stale_keep = semantic_target(opened, :task_review_keep)
+    {id, stale_gen, _line, _field, stale_offer} = stale_keep
+
+    # Another agent edit arrives in the background and refreshes Review to a newer generation.
+    edit(buffer, @both, "two")
+
+    refreshed =
+      opened
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> finish(:refresh)
+      |> settle()
+
+    {^id, _, _, current_view, _, _} = TaskReviewWorkflow.document(refreshed.workspace)
+    assert current_view.generation != stale_gen
+
+    # Replaying the stale Keep click refuses the decision and offers Reload.
+    from_click = press(refreshed, stale_keep)
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert NoticeWorkflow.message(from_click) =~ "Review updated after a background change."
+
+    assert [%{id: "notice_action:" <> _ = reload_id, label: "Reload"}] =
+             StatusData.notice_actions(from_click)
+
+    # Replaying the stale Keep key also refuses and offers Reload.
+    from_key =
+      TaskReviewWorkflow.decide_presented(
+        refreshed,
+        id,
+        stale_gen,
+        stale_offer,
+        :task_review_keep
+      )
+
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert NoticeWorkflow.message(from_key) =~ "Review updated after a background change."
+
+    assert [%{id: "notice_action:" <> _, label: "Reload"}] =
+             StatusData.notice_actions(from_key)
+
+    # Clicking Reload refreshes the mounted Review cleanly.
+    reloaded =
+      from_click
+      |> GuiActionHandler.dispatch({:execute_command, reload_id})
+      |> finish(:open)
+      |> settle()
+
+    assert TaskReviewWorkflow.focused(reloaded) != nil
+  end
+
+  test "refreshing Guided Review Tour after a saved overlap replaces the cached diff with the preview error (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "agent-edit")
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "+ FIRST"
+
+    # Human overlaps the pending change after Review already cached its clean preview.
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    refreshed =
+      opened
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> finish(:refresh)
+      |> settle()
+
+    content = Buffer.content(review_buf)
+    refute content =~ "+ FIRST"
+    assert content =~ "Preview unavailable: your edit overlaps this change."
+
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(refreshed.workspace)
+
+    refused =
+      TaskReviewWorkflow.decide_presented(
+        refreshed,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep
+      )
+
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused) =~
+             "Preview unavailable: your edit overlaps this change."
+  end
+
+  test "stepping from an overlapped hunk to a reviewable hunk rebuilds Tour actions so Keep and Reject re-enable (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    # Two pending hunks in the same file; overlap and save only the first hunk.
+    edit(buffer, @first, "first-hunk")
+    edit(buffer, @both, "second-hunk")
+
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {_id, _, _, view1, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    # First hunk has no preview, so Keep and Reject are withheld.
+    refute Enum.any?(view1.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    refute Enum.any?(view1.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_reject}))
+           end)
+
+    # Stepping to the second hunk (which has a loaded preview) rebuilds the chrome with Keep and Reject.
+    stepped = opened |> TaskReviewWorkflow.navigate(:next) |> settle()
+    {id, _, _, view2, _, _} = TaskReviewWorkflow.document(stepped.workspace)
+    assert view2.generation != view1.generation
+    assert view2.offer != view1.offer
+
+    assert Enum.any?(view2.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    assert Enum.any?(view2.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_reject}))
+           end)
+
+    # Stepping back to the overlapped first hunk removes Keep and Reject again.
+    back = stepped |> TaskReviewWorkflow.navigate(:previous) |> settle()
+    {_, _, _, view3, _, _} = TaskReviewWorkflow.document(back.workspace)
+
+    refute Enum.any?(view3.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    # Moving back to the second hunk and keeping settles only the second hunk.
+    kept =
+      stepped
+      |> TaskReviewWorkflow.decide_presented(
+        id,
+        view2.generation,
+        view2.offer,
+        :task_review_keep
+      )
+      |> finish(:decide)
+      |> settle()
+
+    assert {[_overlapped_first], _, {1, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    {_, _, _, kept_view, _, _} = TaskReviewWorkflow.document(kept.workspace)
+
+    refute Enum.any?(kept_view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+  end
+
+  test "collapsing the diff with = does not bypass Keep all or Keep preview guards after a saved overlap refresh (#6697)",
+       %{state: state, buffer: buffer} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "agent-edit")
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "+ FIRST"
+
+    # Collapse the diff with `=`.
+    collapsed = opened |> TaskReviewWorkflow.toggle_diff() |> settle()
+    refute Buffer.content(review_buf) =~ "+ FIRST"
+
+    # Save an overlapping manual edit and refresh Review while diffs remain collapsed.
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    refreshed =
+      collapsed
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> finish(:refresh)
+      |> settle()
+
+    assert Buffer.content(review_buf) =~ "Preview unavailable: your edit overlaps this change."
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(refreshed.workspace)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep}))
+           end)
+
+    refute Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Pressing Y must NOT open the Keep all prompt or settle the change.
+    refused_all =
+      TaskReviewWorkflow.decide_presented(
+        refreshed,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    refute PromptUI.open?(refused_all)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert NoticeWorkflow.message(refused_all) =~
+             "Keep all is unavailable while a change's diff preview cannot be shown."
+  end
+
+  test "Keep all on a clean 26-file (52-hunk) review checks uncached previews before opening confirmation and settles cleanly (#6697)",
+       %{state: state, buffer: buffer} = ctx do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    # 26 files x 2 clean hunks = 52 pending hunks (> @max_eager_file_diffs of 50).
+    edit(buffer, @first, "file-01-a")
+    edit(buffer, @both, "file-01-b")
+
+    {state, extra_buffers} =
+      Enum.reduce(2..26, {state, []}, fn idx, {acc_state, bufs} ->
+        name = "batch_#{String.pad_leading(Integer.to_string(idx), 2, "0")}.ex"
+        buf = file_buffer(ctx, name, @original)
+        edit(buf, @first, "file-#{idx}-a")
+        edit(buf, @both, "file-#{idx}-b")
+        {add_background(acc_state, buf), [buf | bufs]}
+      end)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    # Keep all is offered because no preview has failed.
+    assert Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Invoking Y schedules off-mailbox preview verification for the 50 uncached hunks, then opens confirmation.
+    verifying =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    refute PromptUI.open?(verifying)
+    prompted = verifying |> finish(:verify_keep_all) |> settle()
+    assert PromptUI.open?(prompted)
+    %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: prompt}}}}} = prompted
+
+    assert prompt.label ==
+             "Keep all 52 changes in 26 files? Kept changes stay marked until your next commit."
+
+    # Confirming Yes settles all 52 pending hunks across all 26 files.
+    confirm_target = %MingaEditor.Target{
+      surface: :command_completion,
+      intent: :accept,
+      generation: prompt.generation,
+      item_id: "Yes"
+    }
+
+    decided =
+      prompted
+      |> GuiActionHandler.dispatch(confirm_target)
+      |> finish(:decide)
+      |> settle()
+
+    assert {[], _, {2, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    for buf <- extra_buffers do
+      assert {[], _, {2, 0, _}} = Buffer.task_review_entries(buf, @task)
+    end
+
+    assert TaskReviewWorkflow.focused(decided) != nil
+  end
+
+  test "Keep all on a 26-file (52-hunk) review refuses confirmation when an uncached file has a saved overlap (#6697)",
+       %{state: state, buffer: buffer} = ctx do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "file-01-a")
+    edit(buffer, @both, "file-01-b")
+
+    {state, last_buf} =
+      Enum.reduce(2..26, {state, nil}, fn idx, {acc_state, _last} ->
+        name = "overlap_#{String.pad_leading(Integer.to_string(idx), 2, "0")}.ex"
+        buf = file_buffer(ctx, name, @original)
+        edit(buf, @first, "file-#{idx}-a")
+        edit(buf, @both, "file-#{idx}-b")
+        {add_background(acc_state, buf), buf}
+      end)
+
+    # Create a saved overlap on the last file (which is not eagerly preloaded on open).
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(
+               last_buf,
+               Buffer.version(last_buf),
+               {0, 1},
+               1,
+               "!"
+             )
+
+    assert :ok = Buffer.save(last_buf)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    # Invoking Y checks uncached targets, discovers the overlap, withholds Keep all, and refuses confirmation.
+    refused =
+      opened
+      |> TaskReviewWorkflow.decide_presented(
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+      |> finish(:verify_keep_all)
+      |> settle()
+
+    refute PromptUI.open?(refused)
+
+    assert NoticeWorkflow.message(refused) =~
+             "Keep all is unavailable while a change's diff preview cannot be shown."
+
+    {_, _, _, updated_view, _, _} = TaskReviewWorkflow.document(refused.workspace)
+
+    refute Enum.any?(updated_view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Nothing was settled.
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(last_buf, @task)
+  end
+
+  test "Keep all verification refuses to open confirmation when the Review offer changes in flight (#6697)",
+       %{state: state, buffer: buffer} = ctx do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "file-01-a")
+    edit(buffer, @both, "file-01-b")
+
+    state =
+      Enum.reduce(2..26, state, fn idx, acc_state ->
+        name = "stale_#{String.pad_leading(Integer.to_string(idx), 2, "0")}.ex"
+        buf = file_buffer(ctx, name, @original)
+        edit(buf, @first, "file-#{idx}-a")
+        edit(buf, @both, "file-#{idx}-b")
+        add_background(acc_state, buf)
+      end)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    verifying =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    verified = candidate(verifying, :verify_keep_all)
+
+    # Moving selection while verification is in flight bumps the presented offer.
+    moved = TaskReviewWorkflow.navigate(verifying, :next)
+    applied = moved |> apply_candidate(verified) |> settle()
+
+    refute PromptUI.open?(applied)
+    assert NoticeWorkflow.message(applied) == "The review changed. Confirm Keep all again."
   end
 end

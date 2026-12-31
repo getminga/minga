@@ -3,29 +3,34 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
   @behaviour MingaEditor.UI.Picker.Source
 
   alias Minga.Clipboard
+  alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Tools.OutputLimit
   alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.EditTimeline
+  alias MingaEditor.Agent.SessionChanges
+  alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands.EditTimeline, as: TimelineCommands
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.UI.Picker.{Context, Item, Source}
+  alias MingaEditor.UI.Picker.Item.Status
 
   @doc "Opens a searchable list bound to the displayed conversation and Changes generation."
   @spec open(EditorState.t()) :: EditorState.t()
   def open(state) do
     timeline = state.workspace.agent_ui.edit_timeline
 
-    with {:ok, id, %{target: target}} <- ConnectionAction.origin(state),
-         [_ | _] = files <- EditTimeline.file_summaries(timeline) do
+    with {:ok, id, %{target: target}} <- changes_origin(state),
+         %{entries: [_ | _] = entries} <- SessionChanges.from_editor_state(state) do
       PickerUI.open(state, __MODULE__, %{
-        files: files,
+        files: entries,
         origin: {id, target, timeline.generation}
       })
     else
-      [] ->
+      %{entries: []} ->
         NoticeWorkflow.publish(state, "No attributed file changes in this conversation.")
 
       {:error, _reason} ->
@@ -39,7 +44,7 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
 
   @impl true
   @spec confirm_word() :: String.t()
-  def confirm_word, do: "review"
+  def confirm_word, do: "open"
 
   @impl true
   @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
@@ -48,18 +53,55 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{picker_ui: %{context: %{files: files, origin: origin}}}) do
-    base = shared_directory(files)
-
-    Enum.map(files, fn %{path: path, entry_count: count} ->
-      %Item{
-        id: path,
-        label: path_label(Path.relative_to(path, base)),
-        search_text: path,
-        description: "Edits: #{count}",
-        meta: %{origin: origin}
-      }
-    end)
+    if Enum.any?(files, &(not Map.has_key?(&1, :display_path))) do
+      base = shared_directory(files)
+      Enum.map(files, &build_candidate(&1, origin, base))
+    else
+      Enum.map(files, &build_candidate(&1, origin, "."))
+    end
   end
+
+  @spec build_candidate(map(), term(), String.t()) :: Item.t()
+  defp build_candidate(
+         %{
+           path: raw_path,
+           expanded_path: expanded_path,
+           display_path: display_path,
+           meta: meta_text,
+           status_label: status_label,
+           tone: tone,
+           reviewable?: reviewable?,
+           group: group
+         },
+         origin,
+         _base
+       ) do
+    %Item{
+      id: expanded_path,
+      label: path_label(display_path),
+      search_text: expanded_path,
+      description: meta_text,
+      status: picker_status(tone, status_label),
+      group: group,
+      meta: %{origin: origin, raw_path: raw_path, reviewable?: reviewable?}
+    }
+  end
+
+  defp build_candidate(%{path: path, entry_count: count}, origin, base) do
+    %Item{
+      id: path,
+      label: path_label(Path.relative_to(path, base)),
+      search_text: path,
+      description: "Edits: #{count}",
+      meta: %{origin: origin, raw_path: path, reviewable?: true}
+    }
+  end
+
+  @spec picker_status(SessionChanges.tone(), String.t()) :: Status.t()
+  defp picker_status(:accent, label), do: Status.new(:warn, label)
+  defp picker_status(:success, label), do: Status.new(:ready, label)
+  defp picker_status(:error, label), do: Status.new(:error, label)
+  defp picker_status(:muted, label), do: Status.new(:neutral, label)
 
   @spec shared_directory([%{required(:path) => String.t(), optional(atom()) => term()}]) ::
           String.t()
@@ -92,14 +134,15 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
 
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
-  def on_select(%Item{id: path, meta: %{origin: {id, target, generation}}}, state)
+  def on_select(%Item{id: path, meta: %{origin: {id, target, generation}} = meta}, state)
       when is_binary(path) do
     timeline = state.workspace.agent_ui.edit_timeline
+    timeline_path = Map.get(meta, :raw_path, path)
 
-    with {:ok, ^id, %{target: ^target}} <- ConnectionAction.origin(state),
+    with {:ok, ^id, %{target: ^target}} <- changes_origin(state),
          ^generation <- timeline.generation,
-         :ok <- current_file(timeline, path) do
-      TimelineCommands.review_file(state, path)
+         :ok <- current_file(timeline, timeline_path) do
+      TimelineCommands.open_or_review_file(state, timeline_path)
     else
       _stale ->
         NoticeWorkflow.publish(
@@ -109,8 +152,52 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
     end
   end
 
+  # Works whether Agent Chat, `*minga-review*`, or a code pane owns focus.
+  @spec changes_origin(EditorState.t()) ::
+          {:ok, Conversation.id(), ConnectionSnapshot.t()} | {:error, :connection_unavailable}
+  defp changes_origin(%EditorState{} = state) do
+    case ConnectionAction.origin(state) do
+      {:ok, id, snapshot} ->
+        {:ok, id, snapshot}
+
+      {:error, :connection_unavailable} ->
+        connected_origin(state)
+    end
+  end
+
+  @spec connected_origin(EditorState.t()) ::
+          {:ok, Conversation.id(), ConnectionSnapshot.t()} | {:error, :connection_unavailable}
+  defp connected_origin(%EditorState{workspace: %{agent_ui: agent_ui}} = state) do
+    with %ConnectionSnapshot{target: %{session: session, session_id: id} = target} = snapshot
+         when is_binary(id) <- agent_ui.connection,
+         ^id <- UIState.task_id(agent_ui),
+         :ok <- verify_conversation_target(state, id, session, target) do
+      {:ok, id, snapshot}
+    else
+      _unavailable -> {:error, :connection_unavailable}
+    end
+  end
+
+  @spec verify_conversation_target(EditorState.t(), Conversation.id(), pid() | nil, term()) ::
+          :ok | :error
+  defp verify_conversation_target(state, id, session, target) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session, ui: %{connection: %{target: ^target}}}} -> :ok
+      :error -> :ok
+      _mismatch -> :error
+    end
+  end
+
   @impl true
   @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: path, meta: %{reviewable?: false}}) when is_binary(path) do
+    [
+      {"Open file", :open},
+      {"Open in split", :open_split},
+      {"Copy path", :copy_path}
+    ]
+  end
+
   def actions(%Item{id: path}) when is_binary(path) do
     [
       {"Review changes", :review},

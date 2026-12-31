@@ -331,6 +331,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :launchpad,
                :mouse,
                :peek_transcript,
+               :review_change_state,
                :review_frames,
                :review_projection,
                :review_source,

@@ -229,12 +229,15 @@ public struct AgentChatView: View {
         case acceptPromptCompletion(id: String)
         /// Opens a stored image copy from a sent transcript message (`surface = 0`) or queued row (`surface = 1`) (#5299).
         case openMessageImage(surface: UInt8, messageID: UInt64, sha256: String)
+        /// Triggers an action on the session Changes control (`:edit_timeline` structured list).
+        case editTimelineAction(offer: UInt64, actionID: String, rowID: UInt64)
     }
 
     public init(
         state: AgentChatState, queueState: AgentQueueState? = nil, peekState: SubagentPeekState? = nil,
         dropState: ConversationDropState? = nil,
         assetThumbnailCache: AssetThumbnailCache? = nil,
+        editTimelineListState: StructuredListState? = nil,
         isInsertMode: Bool, sendAction: ViewActionHandler<Action>?
     ) {
         self.state = state
@@ -242,6 +245,7 @@ public struct AgentChatView: View {
         self.peekState = peekState
         self.dropState = dropState
         self.assetThumbnailCache = assetThumbnailCache
+        self.editTimelineListState = editTimelineListState
         self.isInsertMode = isInsertMode
         self.sendAction = sendAction
     }
@@ -264,6 +268,8 @@ public struct AgentChatView: View {
     private let dropState: ConversationDropState?
     /// Shared in-memory thumbnail cache and per-message image spans (#5298, #5299).
     private let assetThumbnailCache: AssetThumbnailCache?
+    /// Session file changes surfaced directly inside the composer control rail (`:edit_timeline`).
+    private let editTimelineListState: StructuredListState?
     @Environment(\.themeColors) private var theme
 
     public let isInsertMode: Bool
@@ -318,7 +324,7 @@ public struct AgentChatView: View {
 
             // Prompt (completion popup + input capsule)
             if state.lifecycle == .conversation || state.promptVisibleRows > 0 {
-                AgentPromptView(state: state, isInsertMode: isInsertMode, sendAction: childAction { action in
+                AgentPromptView(state: state, editTimelineListState: editTimelineListState, isInsertMode: isInsertMode, sendAction: childAction { action in
                     switch action {
                     case .submit(let generation, let offer): .composerSubmit(generation: generation, offer: offer)
                     case .queue(let generation, let offer, let followUp, let target): .composerQueue(generation: generation, offer: offer, followUp: followUp, target: target)
@@ -327,6 +333,7 @@ public struct AgentChatView: View {
                     case .attachments: .executeCommand(name: "agent_draft_attachments")
                     case .executeCommand(let name): .executeCommand(name: name)
                     case .acceptCompletion(let id): .acceptPromptCompletion(id: id)
+                    case .editTimelineAction(let offer, let actionID, let rowID): .editTimelineAction(offer: offer, actionID: actionID, rowID: rowID)
                     }
                 }, maximumHeight: max(0, availableHeight))
                 .layoutPriority(state.question != nil ? 3 : (queue == nil ? 0 : 2))

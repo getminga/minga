@@ -31,7 +31,15 @@ defmodule MingaEditor.Commands.Tasks do
     execute: &TaskReviewWorkflow.unwitnessed_decision/1
   )
 
-  command(:task_review_diff, "Toggle inline diff", execute: &TaskReviewWorkflow.toggle_diff/1)
+  command(:task_review_skip_file, "Skip to next file",
+    execute: &TaskReviewWorkflow.skip_file/1,
+    requires_buffer: false
+  )
+
+  command(:task_review_diff, "Toggle inline diff",
+    execute: &TaskReviewWorkflow.toggle_diff/1,
+    requires_buffer: false
+  )
 
   command(:task_review_keep_all, "Keep all changes",
     execute: &TaskReviewWorkflow.unwitnessed_decision/1

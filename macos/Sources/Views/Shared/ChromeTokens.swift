@@ -149,6 +149,14 @@ public enum ConversationMetrics {
     public static let hoverCardWidth: CGFloat = 340
     /// 3pt: vertical padding inside model hover card rows.
     public static let hoverRowPaddingV: CGFloat = Spacing.xs - Spacing.pixel
+    /// 380pt: ideal width of the composer Changes popover.
+    public static let changesPopoverWidth: CGFloat = 380
+    /// 300pt: maximum scroll height of the file list inside the composer Changes popover.
+    public static let changesPopoverMaxHeight: CGFloat = 300
+    /// 28pt: height of the inline filter field inside the composer Changes popover.
+    public static let changesFilterHeight: CGFloat = 28
+    /// 0.12: translucent fill opacity for borderless status capsules in the Changes popover.
+    public static let changesStatusPillOpacity: Double = 0.12
     /// 900,000 ms (15 min): quiet gap threshold before inserting a relative-time divider between exchanges.
     public static let timeGapThresholdMs: UInt64 = 15 * 60 * 1_000
 
@@ -400,4 +408,27 @@ public enum OnboardingMetrics {
     public static let shadowRadius: CGFloat = Radius.md
     public static let shadowYOffset: CGFloat = Spacing.hairline
     public static let shadowOpacity: Double = 0.14
+}
+
+extension TaskReviewMetrics {
+    /// 26pt: height of clickable @@ hunk separator rows inside the unified Tour diff box.
+    public static let hunkHeaderHeight: CGFloat = 26
+    /// 0.11: subtle tint fill for contiguous added/removed lines inside the unified diff box.
+    public static let diffLineFillOpacity: Double = 0.11
+    /// 0.45: subtle surface tint for unselected @@ hunk separators.
+    public static let unselectedHunkFillOpacity: Double = 0.45
+    /// 0.14: soft fill opacity for Keep button and status badges.
+    public static let highlightFillOpacity: Double = 0.14
+    /// 0.35: border opacity for Keep button and inactive tracks.
+    public static let highlightBorderOpacity: Double = 0.35
+    /// 0.45: standard subtle button border opacity.
+    public static let subtleBorderOpacity: Double = 0.45
+    /// 0.55: disabled pill opacity.
+    public static let disabledPillOpacity: Double = 0.55
+    /// 0.85: translucent card/pill surface opacity.
+    public static let cardSurfaceOpacity: Double = 0.85
+    /// 0.75: rejected progress segment opacity.
+    public static let rejectedSegmentOpacity: Double = 0.75
+    /// 0.80: rejected mark opacity.
+    public static let rejectedMarkOpacity: Double = 0.80
 }

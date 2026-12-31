@@ -5,6 +5,7 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
   The retained Agent transcript never crosses the boundary inside `agent_ui`. `agent_ui` carries an index-free snapshot and `agent_transcript_lines` carries the bounded scroll fact. `agent_transcript` has three phases: the Editor's `{:source, projection}` reference, `nil` while packed in a `MingaEditor.Renderer.Submission`, and the renderer-local `MingaEditor.RenderModel.UI.AgentChatResident` root after admission.
   """
 
+  alias MingaEditor.Agent.SessionChanges
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.RenderModel.UI.AgentChatResident
@@ -42,6 +43,7 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
                 review_source: nil,
                 review_projection: nil,
                 review_frames: %{},
+                review_change_state: nil,
                 task_review: nil
               ]
 
@@ -66,6 +68,7 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
           review_source: TaskReviewWorkflow.source_selection() | nil,
           review_projection: MingaEditor.Agent.TaskReview.SourceProjection.t() | nil,
           review_frames: %{optional(MingaEditor.Window.id()) => TaskReviewWorkflow.frame_labels()},
+          review_change_state: SessionChanges.review_state() | nil,
           task_review: Minga.RenderModel.UI.TaskReview.t() | nil
         }
 
@@ -105,6 +108,7 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
       review_source: TaskReviewWorkflow.source_selection(workspace),
       review_projection: TaskReviewWorkflow.source_projection(workspace),
       review_frames: TaskReviewWorkflow.frame_labels(workspace),
+      review_change_state: SessionChanges.render_review_state(workspace),
       task_review: TaskReviewBuilder.build(workspace)
     }
   end

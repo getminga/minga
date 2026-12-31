@@ -1919,9 +1919,12 @@ fn verify_task_review_wheel_scroll(
     );
     assert!(
         find_descendant(&body_root, |l: &gtk::Label| l.text().as_str()
-            == "lib/minga_agent/usage_limit.ex")
-        .is_some(),
-        "scrolled review viewport at anchor_top=3 must show line 3"
+            == "lib › minga_agent ›")
+        .is_some()
+            && find_descendant(&body_root, |l: &gtk::Label| l.text().as_str()
+                == "usage_limit.ex")
+            .is_some(),
+        "scrolled review viewport at anchor_top=3 must show line 3 as path-then-file breadcrumb"
     );
 
     // An authoritative jump/epoch advance updates the fences stamped on the next wheel and clears stale remainder.

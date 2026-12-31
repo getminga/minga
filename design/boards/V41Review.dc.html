@@ -25,23 +25,54 @@ a{color:#ecebe8;text-decoration:none}a:hover{color:#ffffff}
   <div style="display:flex;gap:8px"><span style="width:12px;height:12px;border-radius:6px;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:6px;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:6px;background:#28c840"></span></div>
   <span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:16px;color:#8f8d88">minga</span>
   <div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none"><span style="font-weight:600">chrome_state.ex</span>  <span style="color:#8f8d88">review · lib/minga_editor/session</span></div>
-</div><div style="flex:1;display:flex;min-height:0"><div style="width:460px;flex:none;background:#23242a;border-right:1px solid rgba(255,255,255,0.07);display:flex;flex-direction:column;font-size:13px">
-  <div class="mono" style="padding:12px 18px 8px;border-bottom:1px solid rgba(255,255,255,0.07);background:#26272e"><div style="color:#ecebe8;font-size:12px;font-weight:600">*minga-review* <span style="color:#8f8d88;font-weight:400">· SPC a r</span></div><div style="margin-top:6px;font-size:11.5px;color:#a5a39e;display:flex;flex-wrap:nowrap;gap:4px 10px;white-space:nowrap"><span><span class="k" style="color:#7fbf7a">y</span>keep</span><span><span class="k" style="color:#e5707a">n</span>reject</span><span><span class="k" style="color:#b98cf0">=</span>diff</span><span><span class="k" style="color:#7fbf7a">Y</span>keep all</span><span><span class="k" style="color:#b98cf0">]h</span>next</span><span><span class="k" style="color:#b98cf0">↩</span>go to</span><span><span class="k" style="color:#a5a39e">q</span>close</span></div></div>
-  <div style="padding:6px 18px 12px">
-    <div style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px"><svg width="14" height="14" viewBox="0 0 16 16" aria-label="Done" style="flex:none;vertical-align:-2px"><circle cx="8" cy="8" r="3.4" fill="#7fbf7a"/></svg>Show the plan limit instead of “rate limited”</div>
-    <div style="color:#a5a39e;font-size:12px;margin:4px 0 0 22px">Done 3 min ago · 3 files · <span style="color:#7fbf7a">+40</span> <span style="color:#e5707a">−12</span> · 2 of 4 changes kept</div>
+</div><div style="flex:1;display:flex;min-height:0"><div style="width:460px;flex:none;background:#303446;border-right:1px solid rgba(131,139,167,0.28);display:flex;flex-direction:column;font-size:13px;color:#c6d0f5">
+  <div style="height:32px;padding:0 16px;background:#2d3041;border-bottom:2px solid #ca9ee6;display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0">
+      <span style="color:#ca9ee6;font-weight:700">✓</span>
+      <span style="font-size:13px;font-weight:600;color:#c6d0f5">Review</span>
+      <span style="font-size:12px;color:#949cbb">2 of 4 decided</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex:none">
+      <span style="color:#949cbb;padding:0 4px">···</span>
+      <span style="height:24px;padding:0 8px;border-radius:6px;background:#303446;border:1px solid rgba(131,139,167,0.45);color:#949cbb;display:inline-flex;align-items:center;gap:8px;font-size:12px">Close <span class="mono">q</span></span>
+    </div>
   </div>
-  <div class="mono" style="padding:0 10px;display:flex;flex-direction:column;gap:1px;font-size:12.5px">
-    <div style="padding:8px 8px 4px;color:#a5a39e;font-family:-apple-system,sans-serif;font-size:12px;font-weight:600">Unreviewed (2 changes in 2 files)</div>
-    <div style="display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:5px;background:rgba(164,99,230,0.16)"><span style="color:#8f8d88">▾</span><span style="flex:1">lib/minga_editor/session/chrome_state.ex</span><span style="color:#8f8d88">1</span></div>
-    <div style="display:flex;align-items:center;gap:8px;padding:3px 8px 3px 44px;color:#dcdce2"><span style="color:#b98cf0">›</span><span style="flex:1">@@ 231 replaced 1 line with 3</span><span style="color:#b98cf0;font-family:-apple-system,sans-serif;font-size:11px">current</span></div>
-    
-    <div style="display:flex;align-items:center;gap:8px;padding:4px 8px"><span style="color:#8f8d88">▸</span><span style="flex:1">lib/minga_agent/usage_limit.ex</span><span style="color:#7fbf7a">new · 1</span></div>
-    <div style="padding:12px 8px 4px;color:#a5a39e;font-family:-apple-system,sans-serif;font-size:12px;font-weight:600">Kept (2 changes)</div>
-    <div style="display:flex;align-items:center;gap:8px;padding:4px 8px;color:#a5a39e"><span style="color:#8f8d88">▸</span><span style="flex:1">lib/minga_agent/retry.ex</span><span>+6 −9</span></div><div style="display:flex;align-items:center;gap:8px;padding:4px 8px;color:#a5a39e"><span style="color:#8f8d88">▸</span><span style="flex:1">lib/minga_editor/session/chrome_state.ex</span><span>@@ 239</span></div>
+  <div style="padding:10px 12px 0;flex:none">
+    <div style="padding:10px 12px;border-radius:8px;background:#292c3c;border:1px solid rgba(131,139,167,0.28);display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <span style="height:22px;padding:0 7px;border-radius:6px;background:rgba(198,208,245,0.06);border:1px solid rgba(131,139,167,0.28);color:#c6d0f5;font-size:12px;font-weight:500;display:inline-flex;align-items:center;white-space:nowrap">Stop 1 of 2 ▾</span>
+          <span style="font-size:12px;color:#949cbb;white-space:nowrap">lib › … › session ›</span>
+          <span style="font-size:13px;font-weight:600;color:#c6d0f5;white-space:nowrap">chrome_state.ex</span>
+        </div>
+        <span class="mono" style="font-size:12px;white-space:nowrap"><span style="color:#a6d189">+40</span> <span style="color:#f8adb0">−12</span></span>
+      </div>
+      <div style="height:4px;border-radius:999px;background:rgba(131,139,167,0.28);overflow:hidden;display:flex">
+        <div style="width:50%;background:#a6d189"></div>
+      </div>
+    </div>
   </div>
-  <div style="flex:1"></div>
-  
+  <div style="padding:8px 12px 10px;border-bottom:1px solid rgba(131,139,167,0.28);display:flex;align-items:center;justify-content:space-between;gap:6px;flex:none">
+    <div style="display:flex;align-items:center;gap:6px">
+      <span style="height:25px;padding:0 9px;border-radius:6px;background:rgba(166,209,137,0.14);border:1px solid rgba(166,209,137,0.35);color:#a6d189;display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:500">Keep <span class="mono" style="opacity:0.75">y</span></span>
+      <span style="height:25px;padding:0 9px;border-radius:6px;background:#303446;border:1px solid rgba(131,139,167,0.45);color:#c6d0f5;display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:500">Reject <span class="mono" style="color:#949cbb">n</span></span>
+      <span style="height:25px;padding:0 9px;border-radius:6px;background:#303446;border:1px solid rgba(131,139,167,0.45);color:#c6d0f5;display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:500">Skip <span class="mono" style="color:#949cbb">s</span></span>
+      <span style="height:25px;padding:0 9px;border-radius:6px;background:#303446;border:1px solid rgba(131,139,167,0.45);color:#c6d0f5;display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:500">Keep all <span class="mono" style="color:#949cbb">Y</span></span>
+    </div>
+    <span style="height:25px;padding:0 9px;border-radius:6px;background:#303446;border:1px solid rgba(131,139,167,0.45);color:#c6d0f5;display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:500">Files <span class="mono" style="color:#949cbb">] F</span></span>
+  </div>
+  <div style="flex:1;padding:12px;overflow:hidden">
+    <div style="border-radius:6px;border:1px solid rgba(131,139,167,0.28);background:#292c3c;overflow:hidden">
+      <div class="mono" style="display:flex;align-items:center;justify-content:space-between;padding:0 10px;height:24px;background:rgba(140,170,238,0.12);font-size:12px">
+        <span style="color:#c6d0f5">@@ -231,1 +232,3 @@ workspace_payload</span>
+        <span style="font-family:-apple-system,sans-serif;color:#ca9ee6;font-weight:500">current</span>
+      </div>
+      <div class="mono" style="display:flex;gap:8px;padding:0 10px;height:20px;line-height:20px;background:rgba(248,173,176,0.11);font-size:12px"><span style="width:26px;text-align:right;color:#838ba7">231</span><span style="color:#f8adb0">−</span><span style="color:#949cbb">ws.payload.agent_status |&gt; status_label()</span></div>
+      <div class="mono" style="display:flex;gap:8px;padding:0 10px;height:20px;line-height:20px;background:rgba(166,209,137,0.11);font-size:12px"><span style="width:26px;text-align:right;color:#838ba7">232</span><span style="color:#a6d189">+</span><span style="color:#c6d0f5">ws |&gt; payload() |&gt; AgentPresence.of()</span></div>
+      <div class="mono" style="display:flex;gap:8px;padding:0 10px;height:20px;line-height:20px;background:rgba(166,209,137,0.11);font-size:12px"><span style="width:26px;text-align:right;color:#838ba7">233</span><span style="color:#a6d189">+</span><span style="color:#c6d0f5">  |&gt; AgentPresence.state()</span></div>
+      <div class="mono" style="display:flex;gap:8px;padding:0 10px;height:20px;line-height:20px;background:rgba(166,209,137,0.11);font-size:12px"><span style="width:26px;text-align:right;color:#838ba7">234</span><span style="color:#a6d189">+</span><span style="color:#c6d0f5"># one owner, see AgentPresence</span></div>
+    </div>
+  </div>
 </div><div style="flex:1;display:flex;flex-direction:column;min-width:0">
   <div class="mono" style="height:28px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;color:#a5a39e"><span style="color:#ecebe8">chrome_state.ex</span><span>change 1 of 2</span></div>
   <div style="flex:1;padding-top:14px;font-size:13px;color:#c9c7c2;position:relative"><div style="position:absolute;right:24px;bottom:20px;width:470px;background:#26272e;border:1px solid rgba(255,255,255,0.09);border-radius:10px;padding:12px 14px;font-size:12px;color:#a5a39e">

@@ -41,15 +41,19 @@ public struct AgentPromptView: View {
         case executeCommand(String)
         /// Accepts the completion row whose BEAM-authored id this is, as Enter does.
         case acceptCompletion(String)
+        /// Triggers an action on the session Changes control (`:edit_timeline` structured list).
+        case editTimelineAction(offer: UInt64, actionID: String, rowID: UInt64)
     }
 
-    public init(state: AgentChatState, isInsertMode: Bool, sendAction: ViewActionHandler<Action>?, maximumHeight: CGFloat = 0) {
+    public init(state: AgentChatState, editTimelineListState: StructuredListState? = nil, isInsertMode: Bool, sendAction: ViewActionHandler<Action>?, maximumHeight: CGFloat = 0) {
         self.state = state
+        self.editTimelineListState = editTimelineListState
         self.isInsertMode = isInsertMode
         self.sendAction = sendAction
         self.maximumHeight = maximumHeight
     }
     public let state: AgentChatState
+    public let editTimelineListState: StructuredListState?
     @Environment(\.themeColors) private var theme
 
     public let isInsertMode: Bool
@@ -195,6 +199,18 @@ public struct AgentPromptView: View {
                     }
                 })
                 Spacer(minLength: 0)
+                if let editTimelineListState,
+                   editTimelineListState.list.offer != 0,
+                   !editTimelineListState.rows.isEmpty {
+                    AgentSessionChangesControl(
+                        state: editTimelineListState,
+                        onAction: sendAction.map { send in
+                            { offer, actionID, rowID in
+                                send(.editTimelineAction(offer: offer, actionID: actionID, rowID: rowID))
+                            }
+                        }
+                    )
+                }
                 AgentPromptActionButtons(state: state, sendAction: sendAction)
             }
             .padding(.horizontal, Spacing.lg)

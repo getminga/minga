@@ -109,12 +109,7 @@ public struct TaskReviewPaneView: View {
                         } else {
                             row(bodyRow.node, bodyRow: bodyRow, selectionVisible: selectionVisible)
                                 .background {
-                                    if document.selectedLine == bodyRow.node.line,
-                                       let presentation = state.presentation(for: pane.id) {
-                                        ApprovalKeyboardDrawProbe(state: presentation.selection, offer: document.offer, ownsKeyboard: focused)
-                                            .id(ReviewDrawIdentity(generation: document.generation, offer: document.offer))
-                                            .allowsHitTesting(false)
-                                    }
+                                    selectionDrawProbe(for: bodyRow.node.line)
                                 }
                         }
 
@@ -122,6 +117,15 @@ public struct TaskReviewPaneView: View {
                         inlineDiffBox(diffRows, availableWidth: max(0, geo.size.width - TaskReviewMetrics.cardOuterMarginH * 2))
                             .padding(.horizontal, TaskReviewMetrics.cardOuterMarginH)
                             .padding(.vertical, Spacing.hairline)
+
+                    case .tourDiffBlock(_, let sections):
+                        tourDiffBox(
+                            sections,
+                            availableWidth: max(0, geo.size.width - TaskReviewMetrics.cardOuterMarginH * 2)
+                        )
+                        .padding(.horizontal, TaskReviewMetrics.cardOuterMarginH)
+                        .padding(.top, Spacing.xs)
+                        .padding(.bottom, Spacing.sm)
                     }
                 }
                 Spacer(minLength: 0)
@@ -233,6 +237,13 @@ public struct TaskReviewPaneView: View {
 
     private func overflowMenu(pendingCount: Int) -> some View {
         Menu {
+            Button("All changed files (] F)") {
+                sendAction?(.executeCommand(name: "timeline_browse_files"))
+            }
+            Button("Toggle inline diff (=)") {
+                sendAction?(.executeCommand(name: "task_review_diff"))
+            }
+            Divider()
             Button("Expand all files") {
                 sendAction?(.executeCommand(name: "task_review_expand_all"))
             }
@@ -309,7 +320,35 @@ public struct TaskReviewPaneView: View {
     private func taskSummaryCard(_ data: ReviewSummaryData) -> some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             HStack(spacing: Spacing.xs) {
-                kickerLabel(for: data)
+                if let stop = data.stopField, !data.allSettled {
+                    Button {
+                        press(stop.node, index: stop.index)
+                    } label: {
+                        HStack(spacing: Spacing.xs) {
+                            Text(stop.label)
+                                .font(Typography.font(.small, weight: .semibold))
+                                .foregroundStyle(theme.roleColor(.text))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(Typography.font(.micro, weight: .semibold))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, Spacing.sm)
+                        .padding(.vertical, Spacing.hairline)
+                        .background(theme.roleColor(.surface).opacity(TaskReviewMetrics.cardSurfaceOpacity), in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: Radius.sm)
+                                .strokeBorder(theme.roleColor(.border).opacity(TaskReviewMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(stop.label), browse all changed files")
+                    .accessibilityHint("] F")
+                } else {
+                    kickerLabel(for: data)
+                }
                 Spacer(minLength: Spacing.sm)
                 if !data.metaSummary.isEmpty {
                     Text(data.metaSummary)
@@ -452,7 +491,20 @@ public struct TaskReviewPaneView: View {
     }
 
     private func resolveDecisionActions(in actionRows: [Wire.TaskReview.Node]) -> [DecisionPillItem] {
-        let specs: [(String, String)] = [("y", "Keep"), ("n", "Reject"), ("=", "Diff"), ("Y", "Keep all")]
+        let isTour = findAction(key: "] F", in: actionRows) != nil
+        let specs: [(String, String)] = if isTour {
+            [
+                ("y", "Keep"),
+                ("n", "Reject"),
+                ("s", "Skip"),
+                ("Y", "Keep all"),
+                ("] F", "Files")
+            ].filter { key, _ in
+                key != "s" || findAction(key: "s", in: actionRows) != nil
+            }
+        } else {
+            [("y", "Keep"), ("n", "Reject"), ("=", "Diff"), ("Y", "Keep all")]
+        }
         let resolved = specs.map { key, label in
             DecisionPillItem(key: key, fallbackLabel: label, match: findAction(key: key, in: actionRows))
         }
@@ -592,21 +644,60 @@ public struct TaskReviewPaneView: View {
 
     // MARK: - Body Grouping & Diff Container
 
+    private struct TourHunkSection: Identifiable {
+        let header: TaskReviewBodyRow
+        let diffRows: [TaskReviewBodyRow]
+        var id: String { header.id }
+    }
+
     private enum BodySegment: Identifiable {
         case row(TaskReviewBodyRow)
         case diffBlock(id: String, rows: [TaskReviewBodyRow])
+        case tourDiffBlock(id: String, sections: [TourHunkSection])
 
         var id: String {
             switch self {
             case .row(let row): row.id
             case .diffBlock(let id, _): "diff:\(id)"
+            case .tourDiffBlock(let id, _): "tour:\(id)"
             }
         }
+    }
+
+    @ViewBuilder
+    private func selectionDrawProbe(for line: UInt32) -> some View {
+        if document.selectedLine == line,
+           let presentation = state.presentation(for: pane.id) {
+            ApprovalKeyboardDrawProbe(state: presentation.selection, offer: document.offer, ownsKeyboard: focused)
+                .id(ReviewDrawIdentity(generation: document.generation, offer: document.offer))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func isTourHunkChange(_ node: Wire.TaskReview.Node) -> Bool {
+        node.kind == .change && node.fields.contains { $0.role == .hunk }
     }
 
     private func groupBodyRows(_ rows: [TaskReviewBodyRow]) -> [BodySegment] {
         var result: [BodySegment] = []
         var pendingDiffs: [TaskReviewBodyRow] = []
+        var pendingTourSections: [TourHunkSection] = []
+        var activeTourHeader: TaskReviewBodyRow?
+        var activeTourDiffs: [TaskReviewBodyRow] = []
+
+        func flushTourSection() {
+            guard let header = activeTourHeader else { return }
+            pendingTourSections.append(TourHunkSection(header: header, diffRows: activeTourDiffs))
+            activeTourHeader = nil
+            activeTourDiffs.removeAll(keepingCapacity: true)
+        }
+
+        func flushTourBlock() {
+            flushTourSection()
+            guard let first = pendingTourSections.first else { return }
+            result.append(.tourDiffBlock(id: first.id, sections: pendingTourSections))
+            pendingTourSections.removeAll(keepingCapacity: true)
+        }
 
         func flushDiffs() {
             guard let first = pendingDiffs.first else { return }
@@ -615,15 +706,129 @@ public struct TaskReviewPaneView: View {
         }
 
         for row in rows {
-            if row.node.kind == .diff {
-                pendingDiffs.append(row)
+            if isTourHunkChange(row.node) {
+                flushDiffs()
+                flushTourSection()
+                activeTourHeader = row
+            } else if row.node.kind == .diff {
+                if activeTourHeader != nil {
+                    activeTourDiffs.append(row)
+                } else {
+                    flushTourBlock()
+                    pendingDiffs.append(row)
+                }
             } else {
+                flushTourBlock()
                 flushDiffs()
                 result.append(.row(row))
             }
         }
+        flushTourBlock()
         flushDiffs()
         return result
+    }
+
+    /// Unified recessed diff container holding all pending hunks of the active file stop
+    /// separated directly by clickable `@@` rows, with outer-only rounded corners and zero per-line notches (#6695).
+    private func tourDiffBox(_ sections: [TourHunkSection], availableWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                if index > 0 {
+                    Rectangle()
+                        .fill(theme.roleColor(.border).opacity(PaneHeaderMetrics.unfocusedHairlineOpacity))
+                        .frame(height: PaneHeaderMetrics.hairlineHeight)
+                }
+
+                tourHunkHeaderRow(section.header)
+
+                if !section.diffRows.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(section.diffRows) { diffRow in
+                                diffLineRow(diffRow)
+                            }
+                        }
+                        .frame(minWidth: availableWidth, alignment: .leading)
+                        .modernOverlayScrollbars()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.roleColor(.surfaceBar))
+        .clipShape(RoundedRectangle(cornerRadius: TaskReviewMetrics.diffContainerRadius))
+        .overlay {
+            RoundedRectangle(cornerRadius: TaskReviewMetrics.diffContainerRadius)
+                .strokeBorder(theme.roleColor(.border).opacity(PaneHeaderMetrics.unfocusedHairlineOpacity), lineWidth: Spacing.pixel)
+        }
+    }
+
+    private func tourHunkHeaderRow(_ bodyRow: TaskReviewBodyRow) -> some View {
+        let node = bodyRow.node
+        let selected = document.selectedLine == node.line
+        let hunkField = node.fields.first { $0.role == .hunk }
+        let metaField = node.fields.first { $0.role == .meta || $0.role == .current }
+        let actionIndex = node.fields.firstIndex { $0.action != 0 } ?? 0
+
+        let rowFill: Color = if selected {
+            theme.roleColor(.focus).opacity(focused ? HomeMetrics.focusRowFillOpacity : HomeMetrics.washOpacity)
+        } else {
+            theme.roleColor(.surface).opacity(TaskReviewMetrics.unselectedHunkFillOpacity)
+        }
+
+        return Button {
+            press(node, index: actionIndex)
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                Circle()
+                    .fill(selected ? theme.roleColor(.minga) : theme.roleColor(.textMuted).opacity(TaskReviewMetrics.subtleBorderOpacity))
+                    .frame(width: TaskReviewMetrics.pendingDotSize, height: TaskReviewMetrics.pendingDotSize)
+                    .accessibilityHidden(true)
+
+                if let hunkField {
+                    Text(attributed(hunkField, bodyRow: bodyRow))
+                        .font(Typography.font(.small, weight: selected ? .semibold : .medium, design: .monospaced))
+                        .foregroundStyle(selected ? theme.roleColor(.focus) : theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                        .anatomyPart("review.change", text: hunkField.text, font: .small)
+                }
+
+                if let metaField {
+                    let metaText = metaField.text.trimmingCharacters(in: .whitespaces)
+                    if !metaText.isEmpty {
+                        Text(metaText)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+
+                Spacer(minLength: Spacing.xs)
+
+                if selected {
+                    Text("current")
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.minga))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .anatomyPart("review.current", text: "current", font: .small)
+                }
+            }
+            .padding(.horizontal, Spacing.md)
+            .frame(height: TaskReviewMetrics.hunkHeaderHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(rowFill)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background {
+            selectionDrawProbe(for: node.line)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .anatomyPart("listRow")
+        .anatomyPart("review.row")
     }
 
     private func inlineDiffBox(_ diffRows: [TaskReviewBodyRow], availableWidth: CGFloat) -> some View {
@@ -634,12 +839,11 @@ public struct TaskReviewPaneView: View {
                 }
             }
             .frame(minWidth: availableWidth, alignment: .leading)
-            .padding(.top, Spacing.hairline)
-            .padding(.bottom, Spacing.sm)
             .modernOverlayScrollbars()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: TaskReviewMetrics.diffContainerRadius))
+        .background(theme.roleColor(.surfaceBar))
+        .clipShape(RoundedRectangle(cornerRadius: TaskReviewMetrics.diffContainerRadius))
         .overlay {
             RoundedRectangle(cornerRadius: TaskReviewMetrics.diffContainerRadius)
                 .strokeBorder(theme.roleColor(.border).opacity(PaneHeaderMetrics.unfocusedHairlineOpacity), lineWidth: Spacing.pixel)
@@ -695,12 +899,13 @@ public struct TaskReviewPaneView: View {
     }
 
     private func row(_ node: Wire.TaskReview.Node, bodyRow: TaskReviewBodyRow?, selectionVisible: Bool) -> some View {
-        let selectedFile = node.kind == .file && pane.selectedFileID == node.id
+        // Parent file headers must never share the child's selection fill when a change is selected (#6695).
+        let selectedFile = node.kind == .file && document.selectedLine == nil && pane.selectedFileID == node.id
         let selectedChange = node.kind == .change && document.selectedLine == node.line
         let selectedEmptyAction = node.kind == .emptyAction && bodyRow.map {
             pane.cursorViewportRow == $0.viewportRow
         } == true
-        let isSettledFile = node.kind == .file && !node.expandable
+        let isSettledFile = node.kind == .file && isSettledFileNode(node)
         let fields = visibleFieldIndices(in: node, settledFile: isSettledFile)
         let pathIndex = fields.firstIndex { node.fields[$0].role == .file }
         let trailingStart = fields.indices.first { index in
@@ -753,7 +958,7 @@ public struct TaskReviewPaneView: View {
         .background {
             if selectedFile || selectedEmptyAction || selectedChange {
                 RoundedRectangle(cornerRadius: Radius.sm)
-                    .fill(theme.roleColor(.mingaShade).opacity(focused ? 1 : 0.5))
+                    .fill(theme.roleColor(.focus).opacity(focused ? HomeMetrics.focusRowFillOpacity : HomeMetrics.washOpacity))
                     .padding(.horizontal, Spacing.md)
                     .anatomyPart("review.emptySelection", enabled: selectedEmptyAction)
             }
@@ -787,6 +992,17 @@ public struct TaskReviewPaneView: View {
             if settledFile && isSettledStatusText(field.text) { return false }
             return true
         }
+    }
+
+    private func isSettledFileNode(_ node: Wire.TaskReview.Node) -> Bool {
+        if let parent = document.nodes.values.first(where: { $0.id == node.parentID }),
+           parent.kind == .section {
+            let text = parent.fields.first(where: { $0.role == .section })?.text ?? ""
+            if text.hasPrefix("Kept") || text.hasPrefix("Rejected") || text.hasPrefix("History unavailable") {
+                return true
+            }
+        }
+        return node.fields.contains { isSettledStatusText($0.text) }
     }
 
     private func isSettledStatusText(_ text: String) -> Bool {
@@ -896,11 +1112,10 @@ public struct TaskReviewPaneView: View {
                 .foregroundStyle(theme.roleColor(.done))
                 .frame(width: Spacing.lg)
         } else if node.kind == .file && field.role == .file {
-            MiddleTruncatedPathView(
+            XcodePathBreadcrumbView(
                 path: field.text,
-                font: Typography.font(.emphasis, weight: .semibold, design: .monospaced),
-                dirColor: theme.roleColor(node.expandable ? .text : .textMuted),
-                leafColor: theme.roleColor(node.expandable ? .text : .textMuted)
+                emphasized: !settledFile,
+                fontStep: .emphasis
             )
             .anatomyPart("review.path", text: field.text, font: .emphasis)
         } else if settledFile && field.role == .meta {
@@ -1109,64 +1324,18 @@ public struct TaskReviewPaneView: View {
     }
 }
 
-/// Progressively drops parent directory segments via `ViewThatFits` so the leaf filename stays clean.
-private struct MiddleTruncatedPathView: View {
-    let path: String
-    let font: Font
-    let dirColor: Color
-    let leafColor: Color
-
-    var body: some View {
-        Group {
-            if let slashIndex = path.lastIndex(of: "/") {
-                let dir = String(path[..<slashIndex])
-                let leaf = String(path[path.index(after: slashIndex)...])
-                ViewThatFits(in: .horizontal) {
-                    pathRow(prefix: dir.isEmpty ? "/" : "\(dir)/", leaf: leaf)
-                        .fixedSize(horizontal: true, vertical: false)
-
-                    if let parentSlash = dir.lastIndex(of: "/") {
-                        let parentFolder = String(dir[dir.index(after: parentSlash)...])
-                        pathRow(prefix: "…/\(parentFolder)/", leaf: leaf)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-
-                    Text(leaf)
-                        .font(font)
-                        .foregroundStyle(leafColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            } else {
-                Text(path)
-                    .font(font)
-                    .foregroundStyle(leafColor)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .accessibilityLabel(path)
-    }
-
-    private func pathRow(prefix: String, leaf: String) -> some View {
-        HStack(spacing: 0) {
-            Text(prefix)
-                .font(font)
-                .foregroundStyle(dirColor)
-                .lineLimit(1)
-            Text(leaf)
-                .font(font)
-                .foregroundStyle(leafColor)
-                .lineLimit(1)
-        }
-    }
-}
-
 /// Structured values extracted from BEAM `:task` and `:summary` nodes without string guessing.
 private struct ReviewSummaryData: Equatable {
+    struct StopField: Equatable {
+        let node: Wire.TaskReview.Node
+        let index: Int
+        let label: String
+    }
+
     let state: SpineState?
     let title: String
     let celebrationWord: String?
+    let stopField: StopField?
     let metaSummary: String
     let addedText: String?
     let removedText: String?
@@ -1186,6 +1355,17 @@ private struct ReviewSummaryData: Equatable {
         self.celebrationWord = taskNode?.fields.first(where: { $0.role == .done })?.text.trimmingCharacters(in: .whitespaces)
 
         let fields = summaryNode?.fields ?? []
+        if let summaryNode,
+           let stopIndex = fields.firstIndex(where: { $0.role == .current && $0.text.hasPrefix("Stop ") }) {
+            self.stopField = StopField(
+                node: summaryNode,
+                index: stopIndex,
+                label: fields[stopIndex].text.trimmingCharacters(in: .whitespaces)
+            )
+        } else {
+            self.stopField = nil
+        }
+
         self.addedText = fields.first(where: { $0.role == .addition })?.text.trimmingCharacters(in: .whitespaces)
         self.removedText = fields.first(where: { $0.role == .removal })?.text.trimmingCharacters(in: .whitespaces)
 
@@ -1203,7 +1383,7 @@ private struct ReviewSummaryData: Equatable {
             } else if let rej = Self.parseRejectedCount(text) {
                 rejectedCount = rej
             } else if metaHead.isEmpty {
-                metaHead = text
+                metaHead = text.trimmingCharacters(in: CharacterSet(charactersIn: "· "))
             }
         }
 

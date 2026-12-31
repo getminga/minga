@@ -644,13 +644,13 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     task_change(ctx, b, "first\nsecond\nTHIRD", "c")
 
     review = open_conversation_review(ctx)
-    assert Buffer.content(review) =~ "L3:1"
+    assert Buffer.content(review) =~ "@@ -3,1 +3,1 @@"
 
     send_keys_sync(ctx, "<SPC>ar")
     assert ^review = await_review(ctx, :open)
     assert :ok = Buffer.move_to(ctx.buffer, {0, 0})
     assert :ok = Buffer.insert_text(ctx.buffer, "new first line\n")
-    assert Buffer.content(review) =~ "L3:1"
+    assert Buffer.content(review) =~ "@@ -3,1 +3,1 @@"
 
     folded = fold_ordinary_panes(ctx, [{source_window, 0, 3}, {sibling_window, 0, 2}])
     assert FoldMap.folded?(folded.map[source_window].fold_map, 3)
@@ -766,14 +766,15 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
              TaskReviewWorkflow.focused(editor_state(restored))
 
     assert review_state.task == id
-    assert Buffer.content(review) =~ "L3:1 replaced"
-    assert Buffer.content(review) =~ "Rejected · 1 change"
+    assert Buffer.content(review) =~ "@@ -3,1 +3,1 @@  replaced"
 
     {_id, ^review, _, restored_view, _, _} =
       TaskReviewWorkflow.document(editor_state(restored).workspace)
 
     summary_node = Enum.find(restored_view.nodes, &(&1.kind == :summary))
-    assert Enum.map_join(summary_node.fields, & &1.text) =~ "1 file · +2 −2"
+    summary_text = Enum.map_join(summary_node.fields, & &1.text)
+    assert summary_text =~ "1 file · +2 −2"
+    assert summary_text =~ "1 rejected"
     refute Buffer.content(review) =~ "FIRST"
 
     jumped = send_keys_sync(restored, "<CR>")
@@ -838,7 +839,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     review = open_conversation_review(ctx)
     assert {%TaskReview{task: task}, _} = TaskReviewWorkflow.focused(editor_state(ctx))
     assert task == b.task
-    assert Buffer.content(review) =~ "L3:1"
+    assert Buffer.content(review) =~ "@@ -3,1 +3,1 @@"
 
     assert Conversations.focused_id(send_keys_sync(ctx, "q")) == b.task
     send_keys_sync(ctx, "<SPC>ar")
@@ -903,25 +904,32 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     reopened = open_conversation_review(ctx)
     close = semantic_review_target(ctx, :task_review_close)
     keep = semantic_review_target(ctx, :task_review_keep)
-    reject = semantic_review_target(ctx, :task_review_reject)
     monitor = Process.monitor(reopened)
 
     assert Conversations.focused_id(send_key_sync(ctx, 9, 0)) == task.task
 
-    for action <- [old_close, keep, reject] do
-      state = send_semantic_review(ctx, action)
-      assert Conversations.focused_id(state) == task.task
-      assert {_, ^reopened, _, _, _, _} = TaskReviewWorkflow.document(state.workspace)
-    end
-
+    # Stale controls from a retired Review generation stay ignored while Talk has focus.
+    stale_state = send_semantic_review(ctx, old_close)
+    assert Conversations.focused_id(stale_state) == task.task
+    assert {_, ^reopened, _, _, _, _} = TaskReviewWorkflow.document(stale_state.workspace)
     refute EffectScheduler.active_activity?(editor_state(ctx).effect_scheduler, :task_review)
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(source, task.task)
 
+    # Clicking current Close while Talk has focus closes Review without stealing focus from Talk.
     closed = send_semantic_review(ctx, close)
     assert Conversations.focused_id(closed) == task.task
     assert closed.workspace.windows.active == talk
     assert Buffer.content(task.prompt) == "Check another file"
     assert_receive {:DOWN, ^monitor, :process, ^reopened, :shutdown}
+
+    # Clicking a current Keep on a visible Review pane from Talk focuses Review and keeps the change (#6695).
+    reopened_for_keep = open_conversation_review(ctx)
+    live_keep = semantic_review_target(ctx, :task_review_keep)
+    refute live_keep == keep
+    assert Conversations.focused_id(send_key_sync(ctx, 9, 0)) == task.task
+    _ = send_semantic_review(ctx, live_keep)
+    assert ^reopened_for_keep = await_review(ctx, :decide)
+    assert {[], _, {1, 0, _}} = Buffer.task_review_entries(source, task.task)
   end
 
   test "an empty Review opens beside its launcher and stays there when the first new file arrives",
@@ -1028,7 +1036,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert %{^launch => nil, ^sibling_window => %{path: ^sibling_path, ordinal: 3, total: 3}} =
              review_headers(moved, [launch, sibling_window])
 
-    assert Buffer.content(review) =~ "L79:1 replaced"
+    assert Buffer.content(review) =~ "@@ -79,1 +79,1 @@  replaced"
     before = editor_state(ctx).workspace.windows
 
     jumped = send_keys_sync(ctx, "<CR>")
