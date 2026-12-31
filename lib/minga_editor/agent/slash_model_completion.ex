@@ -3,10 +3,10 @@ defmodule MingaEditor.Agent.SlashModelCompletion do
   @behaviour MingaEditor.Effect
 
   alias MingaAgent.Session
+  alias MingaEditor.Agent.SlashArgumentLookup
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Commands.AgentSubStates
   alias MingaEditor.Effect.{Outcome, Policy, Request}
-  alias MingaEditor.EffectScheduler
   alias MingaEditor.State, as: EditorState
 
   @enforce_keys [:session, :remote?]
@@ -30,29 +30,7 @@ defmodule MingaEditor.Agent.SlashModelCompletion do
 
   @doc "Admits the lookup without blocking on the Session or provider."
   @spec admit(EditorState.t(), Request.t()) :: :ok | :error
-  def admit(%EditorState{effect_scheduler: nil}, _request), do: :error
-
-  def admit(%EditorState{effect_scheduler: scheduler} = state, request) do
-    request =
-      if request.effect.remote? do
-        session = request.effect.session
-
-        Request.for_session(
-          request,
-          session,
-          MingaEditor.Remote.SessionClient.driver(state, session)
-        )
-      else
-        request
-      end
-
-    case EffectScheduler.schedule(scheduler, request) do
-      {:ok, _id, _disposition} -> :ok
-      {:error, _reason} -> :error
-    end
-  catch
-    :exit, _reason -> :error
-  end
+  def admit(state, request), do: SlashArgumentLookup.admit(state, request)
 
   @impl true
   @spec run(t()) :: {:ok, result()} | {:error, term()}
@@ -83,22 +61,13 @@ defmodule MingaEditor.Agent.SlashModelCompletion do
 
   @impl true
   @spec apply(EditorState.t(), Outcome.t()) :: {EditorState.t(), Outcome.t()}
-  def apply(state, %Outcome{value: {:completed, entries}} = outcome),
-    do: finish(state, outcome, entries)
-
-  def apply(state, %Outcome{value: {status, _reason}} = outcome)
-      when status in [:failed, :canceled],
-      do: finish(state, outcome, :unavailable)
-
-  def apply(state, %Outcome{} = outcome), do: {state, outcome}
-
-  @spec finish(EditorState.t(), Outcome.t(), result() | :unavailable) ::
-          {EditorState.t(), Outcome.t()}
-  defp finish(state, %Outcome{request: %{id: id, effect: %{session: session}}} = outcome, entries) do
-    case AgentSubStates.finish_model_lookup(state, session, id, entries) do
-      {:ok, state} -> {state, outcome}
-      {:stale, state} -> {state, Outcome.stale(outcome, :model_argument_changed)}
-    end
+  def apply(state, outcome) do
+    SlashArgumentLookup.apply(
+      state,
+      outcome,
+      &AgentSubStates.finish_model_lookup/4,
+      :model_argument_changed
+    )
   end
 
   @impl true

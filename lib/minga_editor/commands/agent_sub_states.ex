@@ -17,6 +17,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.SlashModelCompletion
+  alias MingaEditor.Agent.SlashSkillCompletion
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
@@ -414,23 +415,116 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   @spec active_model_completion(state(), pid()) ::
           {:ok, String.t(), non_neg_integer(), non_neg_integer(), map()} | :inactive
-  defp active_model_completion(
-         %{shell_runtime: %{state: %{modal: :none}}, workspace: workspace} = state,
-         session
-       ) do
-    panel = workspace.agent_ui.panel
-
-    if panel.input_focused and workspace.editing.mode in [:insert, :cua] and
-         (workspace.keymap_scope == :agent or
-            (workspace.keymap_scope == :editor and panel.visible)) and
-         Conversations.session(state) == session do
-      model_argument_at_cursor(state, session, panel.mention_completion)
+  defp active_model_completion(state, session) do
+    if active_slash_argument_composer?(state, session) do
+      model_argument_at_cursor(state, session, state.workspace.agent_ui.panel.mention_completion)
     else
       :inactive
     end
   end
 
-  defp active_model_completion(_state, _session), do: :inactive
+  @spec active_slash_argument_composer?(state(), pid()) :: boolean()
+  defp active_slash_argument_composer?(
+         %{shell_runtime: %{state: %{modal: :none}}, workspace: workspace} = state,
+         session
+       ) do
+    panel = workspace.agent_ui.panel
+
+    panel.input_focused and workspace.editing.mode in [:insert, :cua] and
+      (workspace.keymap_scope == :agent or
+         (workspace.keymap_scope == :editor and panel.visible)) and
+      Conversations.session(state) == session
+  end
+
+  defp active_slash_argument_composer?(_state, _session), do: false
+
+  @doc "Accepts a worker skill catalog lookup only into the exact `/skill:` editing session that requested it."
+  @spec finish_skill_lookup(
+          state(),
+          pid(),
+          reference(),
+          SlashSkillCompletion.result() | :unavailable
+        ) :: {:ok, state()} | {:stale, state()}
+  def finish_skill_lookup(state, session, request_id, result) do
+    case active_skill_completion(state, session) do
+      {:ok, input, line, col,
+       %{skill_lookup: {:pending, ^session, ^request_id, retained}} = completion} ->
+        case result do
+          skills when is_list(skills) ->
+            state =
+              put_skill_argument(
+                state,
+                {input, line, col},
+                session,
+                completion,
+                {skills, {:ready, session, skills}}
+              )
+
+            {:ok, state}
+
+          :unavailable ->
+            state =
+              put_skill_argument(
+                state,
+                {input, line, col},
+                session,
+                completion,
+                {retained, {:ready, session, retained}}
+              )
+
+            {:stale, state}
+        end
+
+      _inactive_or_replaced ->
+        {:stale,
+         retire_skill_completion(state, session, fn
+           %{skill_lookup: {:pending, ^session, ^request_id, _skills}} -> true
+           _other -> false
+         end)}
+    end
+  end
+
+  @spec active_skill_completion(state(), pid()) ::
+          {:ok, String.t(), non_neg_integer(), non_neg_integer(), map()} | :inactive
+  defp active_skill_completion(state, session) do
+    if active_slash_argument_composer?(state, session) do
+      skill_argument_at_cursor(state, session, state.workspace.agent_ui.panel.mention_completion)
+    else
+      :inactive
+    end
+  end
+
+  @spec skill_argument_at_cursor(state(), pid(), map() | nil) ::
+          {:ok, String.t(), non_neg_integer(), non_neg_integer(), map()} | :inactive
+  defp skill_argument_at_cursor(state, session, %{skill_session: session} = completion) do
+    case slash_command_token_at_cursor(state) do
+      {input, line, col} ->
+        if SlashCommand.skill_argument_input?(input),
+          do: {:ok, input, line, col, completion},
+          else: :inactive
+
+      nil ->
+        :inactive
+    end
+  end
+
+  defp skill_argument_at_cursor(_state, _session, _completion), do: :inactive
+
+  @spec retire_skill_completion(state(), pid(), (map() -> boolean())) :: state()
+  defp retire_skill_completion(state, session, retire?) do
+    with id when is_binary(id) <- Conversations.id_for_session(state, session),
+         {:ok,
+          %Conversation{
+            session: ^session,
+            ui: %{panel: %{mention_completion: %{skill_session: ^session} = completion}} = ui
+          }} <- Conversations.fetch(state, id) do
+      if retire?.(completion),
+        do: clear_model_completion(state, id, ui),
+        else: state
+    else
+      _other -> state
+    end
+  end
 
   @spec model_argument_at_cursor(state(), pid(), map() | nil) ::
           {:ok, String.t(), non_neg_integer(), non_neg_integer(), map()} | :inactive
@@ -473,14 +567,15 @@ defmodule MingaEditor.Commands.AgentSubStates do
       else: Conversations.put_ui(state, id, cleared)
   end
 
-  @doc "Reopens model argument completion after ordinary composer insertion."
+  @doc "Reopens model or skill argument completion after ordinary composer insertion."
   @spec refresh_model_argument(state()) :: state()
   def refresh_model_argument(state) do
     case slash_command_token_at_cursor(state) do
       {prefix, line, col} ->
-        if SlashCommand.model_argument_input?(prefix),
-          do: refresh_slash_completion(state, prefix, line, col),
-          else: dismiss_model_argument(state)
+        if SlashCommand.model_argument_input?(prefix) or
+             SlashCommand.skill_argument_input?(prefix),
+           do: refresh_slash_completion(state, prefix, line, col),
+           else: dismiss_model_argument(state)
 
       nil ->
         dismiss_model_argument(state)
@@ -490,6 +585,11 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec dismiss_model_argument(state()) :: state()
   defp dismiss_model_argument(
          %{workspace: %{agent_ui: %{panel: %{mention_completion: %{model_lookup: _}}}}} = state
+       ),
+       do: update_slash_completion(nil, state)
+
+  defp dismiss_model_argument(
+         %{workspace: %{agent_ui: %{panel: %{mention_completion: %{skill_lookup: _}}}}} = state
        ),
        do: update_slash_completion(nil, state)
 
@@ -708,19 +808,96 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec refresh_slash_completion(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
           state()
   defp refresh_slash_completion(state, input, anchor_line, anchor_col) do
-    if SlashCommand.model_argument_input?(input) do
-      refresh_model_argument(state, input, anchor_line, anchor_col)
-    else
-      case SlashCommand.completion_candidates(state, input) do
-        [] ->
-          update_slash_completion(nil, state)
+    cond do
+      SlashCommand.model_argument_input?(input) ->
+        refresh_model_argument(state, input, anchor_line, anchor_col)
 
-        candidates ->
-          candidates
-          |> slash_completion_state(input, anchor_line, anchor_col, nil)
-          |> update_slash_completion(state)
-      end
+      SlashCommand.skill_argument_input?(input) ->
+        refresh_skill_argument(state, input, anchor_line, anchor_col)
+
+      true ->
+        case SlashCommand.completion_candidates(state, input) do
+          [] ->
+            update_slash_completion(nil, state)
+
+          candidates ->
+            candidates
+            |> slash_completion_state(input, anchor_line, anchor_col, nil)
+            |> update_slash_completion(state)
+        end
     end
+  end
+
+  @typep skill_lookup ::
+           {:pending, pid(), reference(), [MingaAgent.Skills.skill()]}
+           | {:ready, pid(), [MingaAgent.Skills.skill()]}
+           | nil
+
+  @spec refresh_skill_argument(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
+          state()
+  defp refresh_skill_argument(state, input, line, col) do
+    case Conversations.session(state) do
+      session when is_pid(session) ->
+        if MingaEditor.Agent.ProjectMove.moving_session?(state, session) do
+          update_slash_completion(nil, state)
+        else
+          previous = state.workspace.agent_ui.panel.mention_completion
+          lookup = skill_argument_entries(state, session, previous)
+          put_skill_argument(state, {input, line, col}, session, previous, lookup)
+        end
+
+      _no_session ->
+        update_slash_completion(nil, state)
+    end
+  end
+
+  @spec skill_argument_entries(state(), pid(), map() | nil) ::
+          {[MingaAgent.Skills.skill()], skill_lookup()}
+  defp skill_argument_entries(
+         _state,
+         session,
+         %{skill_lookup: {:ready, session, skills} = lookup}
+       ),
+       do: {skills, lookup}
+
+  defp skill_argument_entries(
+         _state,
+         session,
+         %{skill_lookup: {:pending, session, _id, skills} = lookup}
+       ),
+       do: {skills, lookup}
+
+  defp skill_argument_entries(state, session, _previous) do
+    remote? = node(session) != node() or SessionClient.driver(state, session) != nil
+    request_skill_lookup(state, session, remote?)
+  end
+
+  @spec request_skill_lookup(state(), pid(), boolean()) ::
+          {[MingaAgent.Skills.skill()], skill_lookup()}
+  defp request_skill_lookup(state, session, remote?) do
+    request = SlashSkillCompletion.request(session, remote?)
+
+    case SlashSkillCompletion.admit(state, request) do
+      :ok -> {[], {:pending, session, request.id, []}}
+      :error -> {[], {:ready, session, []}}
+    end
+  end
+
+  @spec put_skill_argument(
+          state(),
+          {String.t(), non_neg_integer(), non_neg_integer()},
+          pid(),
+          map() | nil,
+          {[MingaAgent.Skills.skill()], skill_lookup()}
+        ) :: state()
+  defp put_skill_argument(state, {input, line, col}, session, previous, {skills, lookup}) do
+    completion =
+      input
+      |> SlashCommand.skill_completion_candidates(skills)
+      |> slash_completion_state(input, line, col, previous)
+      |> Map.merge(%{skill_session: session, skill_lookup: lookup})
+
+    update_slash_completion(completion, state)
   end
 
   @typep model_lookup ::

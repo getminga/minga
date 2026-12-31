@@ -203,7 +203,10 @@ defmodule MingaAgent.Tools.PathIgnore do
 
   @spec git_ignored_relative_path_batch(String.t(), [String.t()]) :: MapSet.t(String.t())
   defp git_ignored_relative_path_batch(root, rel_paths) do
-    case System.cmd("git", ["-C", root, "check-ignore", "--"] ++ rel_paths) do
+    case System.cmd(
+           "git",
+           ["-c", "core.quotePath=false", "-C", root, "check-ignore", "--"] ++ rel_paths
+         ) do
       {output, 0} -> output |> String.split("\n", trim: true) |> MapSet.new()
       {_output, 1} -> MapSet.new()
       {_output, _code} -> MapSet.new(rel_paths)

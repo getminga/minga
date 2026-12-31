@@ -1,8 +1,9 @@
-"""Identify the one macOS job a failed Cut Release attempt can safely rerun."""
+"""Identify recoverable Cut Release failures from the exact attempt's jobs and annotations."""
 
 import json
 import re
 import subprocess
+from typing import NamedTuple
 
 import release_ci_coverage
 
@@ -11,6 +12,8 @@ CI = release_ci_coverage.WORKFLOW
 RELEASE = ".github/workflows/release.yml"
 CI_MAC = "Swift (macOS worker)"
 RELEASE_MAC = "Prepare macos_aarch64"
+PUBLISHER = "Publish the rolling release and Homebrew packages"
+PUBLISH_STEP = re.compile(r"Publish verified prerelease (v\d+\.\d+\.\d+-dev\.\d+)")
 GATE = "CI gate"
 COVERAGE = release_ci_coverage.VERDICT
 SCRIPTS = "Release script checks"
@@ -122,11 +125,24 @@ def _swift_gate_failure(root, gate, jobs):
                      and [job.get("conclusion") for job in jobs if job["name"] == SCRIPTS] == ["skipped"])))
 
 
-def next_retry(repo, run) -> int | None:
-    """Return a job ID only when hosted runner shortage explains the failure.
+class DraftDenied(NamedTuple):
+    source_sha: str
 
-    The caller supplies its completed protected-main run and owns retry execution.
-    """
+
+def _draft_denial(root, job):
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None
+    publish = [s["name"] for s in steps if isinstance(s, dict) and isinstance(s.get("name"), str) and PUBLISH_STEP.fullmatch(s["name"])]
+    if len(publish) != 1:
+        return None
+    error = _verdict_error(root, job, publish[0])
+    match = re.fullmatch(r"GitHub denied draft creation for ([0-9a-f]{40}) with the built-in token\.", error or "")
+    return DraftDenied(match[1]) if match else None
+
+
+def next_retry(repo, run) -> int | DraftDenied | None:
+    """Only an unassigned runner yields a job ID. A draft denial needs separate proof of workflow changes."""
     run_id, attempt, path = run.get("id"), run.get("run_attempt"), run.get("path")
     if (not _positive_int(run_id) or not _positive_int(attempt) or path not in (CI, RELEASE)
             or run.get("status", "completed") != "completed" or run.get("conclusion") != "failure"):
@@ -137,6 +153,10 @@ def next_retry(repo, run) -> int | None:
         jobs = _attempt_jobs(root, run_id, attempt)
         if jobs is None:
             return None
+        if path == RELEASE:
+            failures = [job for job in jobs if job.get("conclusion") not in BENIGN]
+            if len(failures) == 1 and failures[0]["name"] == PUBLISHER and failures[0]["conclusion"] == "failure":
+                return _draft_denial(root, failures[0])
         mac_name = CI_MAC if path == CI else RELEASE_MAC
         mac = None
         verdicts = {}

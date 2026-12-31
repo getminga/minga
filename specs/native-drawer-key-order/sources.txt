@@ -1,0 +1,46 @@
+# The committed drawer projection and its one Manager-admitted frame.
+lib/minga_editor/render_model/ui/builder.ex
+lib/minga_editor/render_model/ui/structured_list_builder.ex
+lib/minga_editor/focus_owner.ex
+lib/minga/frontend/adapter/gui/structured_list_encoder.ex
+lib/minga_editor/frontend/emit.ex
+lib/minga_editor/frontend/manager.ex
+lib/minga_editor/frontend/manager/state.ex
+lib/minga_editor/frontend/manager/pending_frame.ex
+lib/minga_editor/frontend/manager/output_handler.ex
+lib/minga_editor/frontend/manager/output_pressure.ex
+lib/minga_editor/frontend/protocol.ex
+lib/minga_editor/supervisor.ex
+# Raw key capture, synchronous publication, and the shared status/input FIFO.
+macos/Sources/Renderer/CommandDispatcher.swift
+macos/Sources/Protocol/FrameCommitAuthority.swift
+macos/Sources/Protocol/ProtocolConnection.swift
+macos/Sources/Protocol/ProtocolEventHandoff.swift
+macos/Sources/Protocol/ProtocolWriter.swift
+macos/Sources/MingaApp.swift
+macos/Sources/Views/Editor/EditorFocusPolicy.swift
+macos/Sources/Views/Editor/EditorNSView.swift
+macos/Sources/Views/Editor/EditorNSView+Keyboard.swift
+macos/Sources/Views/EditorChrome/StructuredListView.swift
+macos/Sources/Views/Shared/GUIState.swift
+rust/minga-gtk/src/app.rs
+rust/minga-gtk/src/shell/intents.rs
+rust/minga-gtk/src/surface/drawers/mod.rs
+rust/minga-model/src/connection/**
+rust/minga-model/src/frame.rs
+rust/minga-model/src/model.rs
+# Ordered admission, modal ownership, and the existing action policy.
+lib/minga_editor.ex
+lib/minga/editing/model/vim.ex
+lib/minga/mode/normal.ex
+lib/minga_editor/input.ex
+lib/minga_editor/input/interrupt.ex
+lib/minga_editor/input/ordered.ex
+lib/minga_editor/input/router.ex
+lib/minga_editor/input/target.ex
+lib/minga_editor/input/which_key.ex
+lib/minga_editor/handlers/gui_action_handler.ex
+lib/minga_editor/shell/traditional/extensions_drawer_workflow.ex
+lib/minga_editor/shell/traditional/hosts_drawer_workflow.ex
+lib/minga_editor/shell/traditional/mcp_setup_drawer_workflow.ex
+lib/minga_editor/shell/traditional/tools_drawer_workflow.ex

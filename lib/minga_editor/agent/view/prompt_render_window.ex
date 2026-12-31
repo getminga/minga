@@ -490,7 +490,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
   @spec slash_token_status(String.t()) :: token_status()
   defp slash_token_status(token) do
-    if SlashCommand.known_command?(token) or SlashCommand.completions(token) != [] do
+    if SlashCommand.known_command?(token) or SlashCommand.completions(token) != [] or
+         SlashCommand.skill_argument_input?(String.trim_leading(token, "/")) do
       :valid
     else
       :invalid
