@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Collect a symmetric same-runner keystroke-latency A/B comparison.
 #
-# Usage: scripts/bench_keystroke_latency_ab [--require-base] BASE_SHA HEAD_SHA
+# Usage: scripts/bench_keystroke_latency_ab [--qualify] BASE_SHA HEAD_SHA
 #        scripts/bench_keystroke_latency_ab --head-only HEAD_SHA
 #
 # Each revision is built once in its own detached worktree. Every measurement
 # starts a fresh VM and warms the same benchmark path. Revision order alternates
 # to cancel thermal/cache/order drift, including in any confirmation rounds.
-# When there is no usable base, the same number of HEAD rounds feeds the median absolute-sanity check.
+# --qualify requires every budgeted scenario. --head-only is an explicit diagnostic, never a fallback.
 set -uo pipefail
 
-require_base=0
-if [[ ${1:-} == --require-base ]]; then
-  require_base=1
+qualify=0
+if [[ ${1:-} == --qualify ]]; then
+  qualify=1
   shift
 fi
-if [[ $# -ne 2 || ( $require_base == 1 && $1 == --head-only ) ]]; then
-  echo "usage: $0 [--require-base] BASE_SHA HEAD_SHA | --head-only HEAD_SHA" >&2
+if [[ $# -ne 2 || ( $qualify == 1 && $1 == --head-only ) ]]; then
+  echo "usage: $0 [--qualify] BASE_SHA HEAD_SHA | --head-only HEAD_SHA" >&2
   exit 2
 fi
 
@@ -71,14 +71,7 @@ rm -f -- "$baseline_output" "$comparison_output" || exit 1
 echo "Keystroke latency A/B: base=$base_sha head=$head_sha rounds=$rounds"
 
 if (( base_available )); then
-  if ! base_revision=$(git rev-parse --verify --end-of-options "$base_sha^{commit}" 2>/dev/null); then
-    echo "Cannot resolve latency base $base_sha" >&2
-    (( require_base )) && exit 1
-    echo "::warning::No usable base; measuring absolute sanity only."
-    base_available=0
-  else
-    base_sha=$base_revision
-  fi
+  base_sha=$(git rev-parse --verify --end-of-options "$base_sha^{commit}") || exit 1
 fi
 
 in_revision() (
@@ -188,12 +181,8 @@ run_rounds() {
       status=0
       run_revision "${!revision_var}" "$side" "$round" || status=$?
       if (( status != 0 )); then
-        # Only a failed base benchmark permits the absolute-sanity fallback.
-        if [[ $side == base ]] && (( status == 1 )); then
-          return 1
-        fi
         echo "Could not record $side latency sample for round $round" >&2
-        return 2
+        return 1
       fi
     done
   done
@@ -211,6 +200,7 @@ run_check() {
     args+=(--head "$path")
   done
 
+  (( qualify )) && args+=(--qualify)
   in_revision head mix run --no-compile bench/check_latency_budgets.exs "${args[@]}"
 }
 
@@ -220,9 +210,8 @@ preserve_head_artifact() {
 }
 
 if (( base_available )) && ! prepare_revision base "$base_sha"; then
-  (( require_base )) && exit 1
-  echo "::warning::base latency benchmark could not prepare revision $base_sha; falling back to $rounds HEAD absolute-sanity rounds."
-  base_available=0
+  echo "Cannot prepare latency base $base_sha" >&2
+  exit 1
 fi
 
 if ! prepare_revision head "$head_sha"; then
@@ -230,19 +219,7 @@ if ! prepare_revision head "$head_sha"; then
   exit 1
 fi
 
-status=0
-run_rounds 1 "$rounds" || status=$?
-case $status in
-  1)
-    (( require_base )) && exit 1
-    echo "::warning::base benchmark failed; falling back to $rounds HEAD absolute-sanity rounds."
-    base_available=0
-    base_runs=()
-    head_runs=()
-    run_rounds 1 "$rounds" || exit 1
-    ;;
-  2) exit 1 ;;
-esac
+run_rounds 1 "$rounds" || exit 1
 
 # Preserve the last HEAD sample outside the disposable worktree for upload.
 preserve_head_artifact || exit 1

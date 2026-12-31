@@ -13,6 +13,34 @@ defmodule Minga.Bench.LatencyComparison do
   @spec metrics() :: [{String.t(), String.t(), String.t()}]
   def metrics, do: @metrics
 
+  @doc "Reject incomplete CI evidence before a missing observation can look like a timing breach."
+  @spec validate_pairs!([map()], [map()], map()) :: :ok
+  def validate_pairs!(base, head, budgets) do
+    if base == [] or length(base) != length(head) do
+      raise ArgumentError, "expected an equal number of base and HEAD latency rounds"
+    end
+
+    required = Map.keys(budgets["absolute_sanity"]["scenarios"])
+
+    for {side, runs} <- [base: base, head: head],
+        {run, index} <- Enum.with_index(runs, 1),
+        scenario <- required do
+      keys = run["measured_keys"]
+
+      case run["scenarios"][scenario] do
+        %{"samples" => ^keys, "correlated" => ^keys, "p50_us" => p50, "p99_us" => p99}
+        when is_integer(keys) and keys > 0 and is_number(p50) and p50 > 0 and is_number(p99) and
+               p99 >= p50 ->
+          :ok
+
+        _ ->
+          raise ArgumentError, "incomplete #{scenario} measurement in #{side} round #{index}"
+      end
+    end
+
+    :ok
+  end
+
   @doc """
   Aggregates a revision's round outputs by metric median.
 

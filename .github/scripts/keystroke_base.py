@@ -20,7 +20,10 @@ def previous_main(repo, ancestors):
                 continue
             if coverage.is_noop_run(repo, run):
                 continue
-            coverage.require_coverage(repo, sha, run["id"], run["run_attempt"])
+            try:
+                coverage.require_coverage(repo, sha, run["id"], run["run_attempt"], latest=True)
+            except coverage.CoverageSuperseded:
+                continue
             print(f"Latency base: {sha} (CI {run['id']} attempt {run['run_attempt']})", file=sys.stderr)
             return sha
         if len(runs) < 100:

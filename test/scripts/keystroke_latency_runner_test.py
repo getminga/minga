@@ -30,7 +30,7 @@ case "$*" in
     [[ $(cat .prepared) == "$(git rev-parse HEAD)" ]]
     [[ $(cat _build/test/lib/example/priv/value) == "$side" ]]
     printf 'sample %s\n' "$side" >> "$EVENTS"
-    if [[ $MODE == failed-base* && $side == base ]]; then exit 1; fi
+    if [[ $MODE == failed-base && $side == base ]]; then exit 1; fi
     if [[ $MODE == missing-head && $side == head && ! -e .first-head ]]; then
       touch .first-head
     else
@@ -40,6 +40,10 @@ case "$*" in
     [[ $side == head && $4 == --comparison-output ]]
     output=$5
     shift 5
+    if [[ $MODE != head-only* ]]; then
+      [[ ${!#} == --qualify ]]
+      set -- "${@:1:$(($# - 1))}"
+    fi
     printf 'check %s\n' "$(( $# / 2 ))" >> "$EVENTS"
     if [[ $MODE == checker-error ]]; then exit 1; fi
     printf '{"samples":%s}\n' "$(( $# / 2 ))" > "$output"
@@ -80,8 +84,8 @@ class KeystrokeLatencyRunnerTest(unittest.TestCase):
             events = root / "events"
             env = dict(os.environ, PATH=f"{binary}:{os.environ['PATH']}", TMPDIR=str(temp), GITHUB_WORKSPACE=str(root), EVENTS=str(events), MODE=mode, MINGA_LATENCY_AB_ROUNDS="2", MINGA_LATENCY_AB_CONFIRMATION_ROUNDS="2")
             base = ["--head-only"] if mode.startswith("head-only") else ["HEAD^"]
-            if mode in ("confirm", "persistent", "failed-base-required"):
-                base.insert(0, "--require-base")
+            if not mode.startswith("head-only"):
+                base.insert(0, "--qualify")
             result = subprocess.run(["bash", str(RUNNER), *base, "HEAD"], cwd=source, env=env, text=True, capture_output=True, timeout=30)
             self.assertEqual([], list(temp.iterdir()), result.stdout + result.stderr)
             comparison = root / "keystroke_latency_comparison.json"
@@ -105,8 +109,8 @@ class KeystrokeLatencyRunnerTest(unittest.TestCase):
         self.assertEqual(["prepare base", "prepare head", *pair, "check 4", *pair, "check 8"], events)
         self.assertEqual({"samples": 8}, comparison)
 
-    def test_main_requires_both_sides_and_never_retries_a_failed_measurement(self):
-        result, events, comparison = self.run_comparison("failed-base-required")
+    def test_qualification_requires_both_sides_and_never_retries_a_failed_measurement(self):
+        result, events, comparison = self.run_comparison("failed-base")
         self.assertNotEqual(0, result.returncode)
         self.assertEqual(["prepare base", "prepare head", "sample base"], events)
         self.assertIsNone(comparison)
@@ -135,16 +139,11 @@ class KeystrokeLatencyRunnerTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual({"samples": 4}, comparison)
 
-    def test_head_only_and_failed_base_measure_every_head_round(self):
-        for mode, before in (
-            ("head-only", ["prepare head"]),
-            ("failed-base", ["prepare base", "prepare head", "sample base"]),
-        ):
-            with self.subTest(mode=mode):
-                result, events, comparison = self.run_comparison(mode)
-                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                self.assertEqual([*before, "sample head", "sample head", "check 2"], events)
-                self.assertEqual({"samples": 2}, comparison)
+    def test_explicit_head_only_measures_every_head_round(self):
+        result, events, comparison = self.run_comparison("head-only")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(["prepare head", "sample head", "sample head", "check 2"], events)
+        self.assertEqual({"samples": 2}, comparison)
 
 
 if __name__ == "__main__":

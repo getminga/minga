@@ -5,6 +5,33 @@ defmodule Minga.Bench.LatencyComparisonTest do
 
   alias Minga.Bench.LatencyComparison
 
+  test "qualification rejects a scenario missing on both builds or incomplete in a single round" do
+    limits = budgets(absolute_p50: 1_000, absolute_p99: 1_000)
+    missing = %{"measured_keys" => 120, "scenarios" => %{}}
+
+    assert_raise ArgumentError, ~r/small_frame.*base round 1/, fn ->
+      LatencyComparison.validate_pairs!([missing], [missing], limits)
+    end
+
+    stats = %{"samples" => 120, "correlated" => 120, "p50_us" => 100, "p99_us" => 200}
+    good = put_in(missing, ["scenarios", "small_frame"], stats)
+    assert :ok = LatencyComparison.validate_pairs!([good], [good], limits)
+
+    for change <- [%{"correlated" => 92}, %{"samples" => 119}, %{"p99_us" => nil}] do
+      bad = put_in(good, ["scenarios", "small_frame"], Map.merge(stats, change))
+
+      assert_raise ArgumentError, ~r/small_frame.*head round 2/, fn ->
+        LatencyComparison.validate_pairs!([good, good], [good, bad], limits)
+      end
+    end
+  end
+
+  test "a diagnostic without a measured base cannot qualify" do
+    assert_raise ArgumentError, ~r/equal number/, fn ->
+      LatencyComparison.validate_pairs!([], [run(100, 200)], %{})
+    end
+  end
+
   test "aggregates every round-level scenario metric by median" do
     aggregate =
       LatencyComparison.aggregate_runs([

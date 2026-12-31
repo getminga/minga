@@ -37,6 +37,7 @@ class KeystrokeBaseTest(unittest.TestCase):
             f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100&page=1": {"workflow_runs": runs},
             f"repos/{REPO}/actions/runs/5/attempts/2/jobs?per_page=100": verdict(5, "skipped"),
             endpoint: candidate, f"{endpoint}/jobs?per_page=100": verdict(3, "success"),
+            f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={BASE}&per_page=100": {"total_count": 2, "workflow_runs": [runs[-2], candidate]},
         }
         with patch.object(keystroke_base.coverage, "api", side_effect=responses.__getitem__):
             self.assertEqual(BASE, keystroke_base.previous_main(REPO, {BASE}))
@@ -46,6 +47,13 @@ class KeystrokeBaseTest(unittest.TestCase):
         responses = [{"workflow_runs": [run(9, HEAD)] * 100}, {"workflow_runs": [candidate]},
                      verdict(3, "success"), candidate, verdict(4, "success")]
         with patch.object(keystroke_base.coverage, "api", side_effect=responses), self.assertRaisesRegex(ValueError, "exact CI attempt"):
+            keystroke_base.previous_main(REPO, {BASE})
+
+    def test_later_substantive_failure_supersedes_an_earlier_pass(self):
+        candidate = run(3, BASE)
+        responses = [{"workflow_runs": [candidate]}, verdict(3, "success"), candidate, verdict(3, "success"),
+                     {"total_count": 2, "workflow_runs": [run(4, BASE, conclusion="failure"), candidate]}]
+        with patch.object(keystroke_base.coverage, "api", side_effect=responses), self.assertRaisesRegex(ValueError, "No earlier main"):
             keystroke_base.previous_main(REPO, {BASE})
 
     def test_no_eligible_history_does_not_compare_head_to_itself(self):

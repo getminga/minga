@@ -18,8 +18,8 @@ defmodule Minga.Bench.CheckLatencyBudgets do
         --head /tmp/head-1.json --head /tmp/head-2.json \
         --comparison-output bench/baselines/keystroke_latency_comparison.json
 
-  Without `--base`, only absolute sanity bounds are enforced. Main and release
-  qualification require a measured base, even when the benchmark itself changes.
+  Without `--base`, only absolute sanity bounds are enforced. CI passes `--qualify`
+  to require complete, input-correlated samples on both sides before comparison.
 
   `--highlight-counts PATH` (repeatable) gates the deterministic counts of
   `bench/highlight_pipeline.exs` runs against the `highlight_counts` budgets
@@ -63,6 +63,10 @@ defmodule Minga.Bench.CheckLatencyBudgets do
     base_runs = Enum.map(options.base_paths, &load_json!/1)
     budgets = load_json!(@budgets_path)
 
+    if options.qualify do
+      LatencyComparison.validate_pairs!(base_runs, head_runs, budgets)
+    end
+
     head = LatencyComparison.aggregate_runs(head_runs)
     base = aggregate_base(base_runs)
     result = LatencyComparison.compare(head, base, budgets)
@@ -75,7 +79,8 @@ defmodule Minga.Bench.CheckLatencyBudgets do
           base_paths: [String.t()],
           head_paths: [String.t()],
           highlight_paths: [String.t()],
-          comparison_output: String.t() | nil
+          comparison_output: String.t() | nil,
+          qualify: boolean()
         }
   defp parse_options(argv),
     do:
@@ -83,8 +88,12 @@ defmodule Minga.Bench.CheckLatencyBudgets do
         base_paths: [],
         head_paths: [],
         highlight_paths: [],
-        comparison_output: nil
+        comparison_output: nil,
+        qualify: false
       })
+
+  defp parse_options(["--qualify" | rest], options),
+    do: parse_options(rest, %{options | qualify: true})
 
   defp parse_options(["--base", path | rest], options),
     do: parse_options(rest, %{options | base_paths: options.base_paths ++ [path]})

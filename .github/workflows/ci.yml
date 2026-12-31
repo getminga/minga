@@ -1095,7 +1095,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Both the PR merge base and earlier main revisions must be available locally.
+          # Both the PR merge commit's first parent and earlier main revisions must be available locally.
           fetch-depth: 0
           persist-credentials: false
 
@@ -1128,11 +1128,9 @@ jobs:
         run: |
           HEAD_REF=$(git rev-parse HEAD)
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA=$(git merge-base origin/main "$HEAD_REF")
-            echo "Merge-base: $BASE_SHA"
-            bash scripts/bench_keystroke_latency_ab "$BASE_SHA" "$HEAD_REF"
+            bash scripts/bench_keystroke_latency_ab --qualify HEAD^1 "$HEAD_REF"
           elif [ "$GITHUB_REF" = refs/heads/main ]; then
-            bash scripts/bench_keystroke_latency_ab --require-base "${{ steps.latency_base.outputs.sha }}" "$HEAD_REF"
+            bash scripts/bench_keystroke_latency_ab --qualify "${{ steps.latency_base.outputs.sha }}" "$HEAD_REF"
           else
             bash scripts/bench_keystroke_latency_ab --head-only "$HEAD_REF"
           fi
