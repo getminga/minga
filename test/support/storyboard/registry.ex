@@ -43,6 +43,7 @@ defmodule Minga.Test.Storyboard.Registry do
   def entries do
     Scenarios.Edit.modeline_entries() ++
       Scenarios.Search.findings_entries() ++
+      Scenarios.Minga.transcript_enrichment_entries() ++
       Scenarios.Settings.panel_entries() ++
       Scenarios.Settings.sidebar_entries() ++
       Enum.flat_map(@journeys, & &1.entries())

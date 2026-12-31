@@ -434,6 +434,7 @@ defmodule Minga.Test.Storyboard.Session do
     |> seed_extension_installs(Keyword.get(opts, :extension_installs, []))
     |> seed_panel_fixture(Keyword.get(opts, :panel_fixture))
     |> seed_fixture_extension(Keyword.get(opts, :fixture_extension))
+    |> seed_transcript_enrichment(Keyword.get(opts, :transcript_enrichment))
     |> seed_file_picker(project_opts[:project_server], inventory)
     |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
@@ -3240,6 +3241,41 @@ defmodule Minga.Test.Storyboard.Session do
     else
       session
     end
+  end
+
+  @spec seed_transcript_enrichment(t(), :published | :withdrawn | nil) :: t()
+  defp seed_transcript_enrichment(session, nil), do: session
+
+  defp seed_transcript_enrichment(session, variant) do
+    alias MingaEditor.Agent.SemanticUI.Registry
+
+    %{extension_surfaces: %{panel_publication: host}} = EditorCase.editor_state(session.ctx)
+    source = {:bundle, :release_checks}
+    body = {:system, "Release checks passed", :info}
+
+    :ok =
+      Registry.register(host, source, %{
+        id: "release",
+        surface: :transcript_enrichment,
+        target: :agent_chat,
+        payload: body
+      })
+
+    if variant == :withdrawn do
+      EditorCase.wait_until(session.ctx, fn state ->
+        {_, footer} = MingaEditor.Extension.PanelOffers.transcript(state)
+        Enum.any?(footer, &match?({_, ^body}, &1))
+      end)
+
+      :ok = Registry.unregister_source(host, source)
+
+      EditorCase.wait_until(session.ctx, fn state ->
+        {_, footer} = MingaEditor.Extension.PanelOffers.transcript(state)
+        Enum.all?(footer, &(not match?({_, ^body}, &1)))
+      end)
+    end
+
+    session
   end
 
   @spec seed_fixture_extension(t(), module() | nil) :: t()

@@ -13,8 +13,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias Minga.Tool.Manager, as: ToolManager
   alias MingaAgent.ModelCatalog
   alias MingaAgent.SessionCatalog
-  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Agent.TranscriptSourceTarget
+  alias MingaEditor.Extension.PanelOffers
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
@@ -89,6 +89,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     minga_tasks: %{},
     task_titles: %{},
     transcript_enrichments: [],
+    transcript_enrichment_version: nil,
     transcript_source_scope: nil,
     agent_stop_key_hint: nil,
     tasks_drawer: nil,
@@ -118,7 +119,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
                         :force_keyframe?,
                         :semantic_token_revisions,
                         :semantic_tokens
-                      ]) ++ Keyword.keys(@defaults)
+                      ]) ++ (Keyword.keys(@defaults) -- [:transcript_enrichments])
 
   @typedoc "O(1) `{epoch, rev}` snapshot versions for active Category 1 external data stores."
   @type store_version :: {pos_integer(), pos_integer()} | nil
@@ -194,6 +195,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           minga_tasks: %{String.t() => String.t()},
           task_titles: %{String.t() => String.t()},
           transcript_enrichments: [AgentChat.message()],
+          transcript_enrichment_version: Minga.Extension.Publication.version() | nil,
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           tasks_drawer_slice: map() | nil,
@@ -319,6 +321,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         ) :: t()
   def from_editor_state(%EditorState{} = state, file_identities \\ nil, now_ms \\ nil) do
     {active_sidebar, sidebar_binding} = MingaEditor.Extension.Sidebar.View.frame(state)
+    {footer_version, footer} = PanelOffers.transcript(state)
     focus_owner = MingaEditor.FocusOwner.derive(state)
     resolved_now_ms = resolve_now_ms(state, now_ms)
     minute_bucket = if is_integer(resolved_now_ms), do: div(resolved_now_ms, 60_000), else: 0
@@ -341,13 +344,10 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       active_left_sidebar: active_sidebar,
       extension_surfaces:
         MingaEditor.State.ExtensionSurfaces.for_render(state.extension_surfaces),
-      extension_panels: MingaEditor.Extension.PanelOffers.cards(state),
-      extension_panel_binding:
-        MingaEditor.Extension.PanelOffers.frame_binding(state, sidebar_binding),
-      transcript_enrichments:
-        SemanticUIRegistry.transcript_enrichment_snapshot(
-          state.extension_surfaces.panel_publication
-        ),
+      extension_panels: PanelOffers.cards(state),
+      extension_panel_binding: PanelOffers.frame_binding(state, sidebar_binding),
+      transcript_enrichments: footer,
+      transcript_enrichment_version: footer_version,
       face_override_registries: state.parser.face_override_registries,
       editing_model: state.interaction.editing_model,
       keymap_server: state.interaction.keymap_server,

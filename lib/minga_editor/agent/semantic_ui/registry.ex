@@ -199,20 +199,12 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
 
   @spec transcript_enrichments(table()) :: [{pos_integer(), AgentChat.message_body()}]
   def transcript_enrichments(host \\ Publication) do
-    case fetch_host(host) do
-      {:ok, host} -> transcript_enrichment_snapshot(host)
+    with {:ok, host} <- fetch_host(host),
+         {_, footer} <- Publication.transcript(host) do
+      footer
+    else
       _ -> []
     end
-  end
-
-  @doc "Reads the transcript footer from the exact editor publication table without resolving a host."
-  @spec transcript_enrichment_snapshot(Publication.t() | nil) ::
-          [{pos_integer(), AgentChat.message_body()}]
-  def transcript_enrichment_snapshot(host) do
-    host
-    |> Publication.semantic_entries(:transcript_enrichment)
-    |> Enum.sort_by(&{&1.value.priority, &1.value.id, &1.card_id})
-    |> Enum.map(&{&1.card_id, &1.value.payload})
   end
 
   @spec panel(Entry.t()) :: ExtensionPanel.Panel.t()

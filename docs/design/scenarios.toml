@@ -2472,6 +2472,32 @@ exits = [
 notes = "Queued messages carry their image spans over gui_message_images (0xC3, surface = 1) and render inline image capsules at their positions in the preview text while keeping the queue row number and removal note unchanged."
 
 [[scenario]]
+id = "minga.conversation.enrichment"
+journey = "minga"
+title = "Conversation with an editor-owned release note"
+surfaces = ["editor", "split:conversation", "composer"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "GTK follows the same design and replays the macOS-sized packets."
+status = "designed"
+boards = { macos = "V41Talk.dc.html" }
+home = true
+notes = "The transcript shows the release note after the conversation's own messages."
+
+[[scenario]]
+id = "minga.conversation.enrichment_withdrawn"
+journey = "minga"
+title = "Conversation after the release note is withdrawn"
+surfaces = ["editor", "split:conversation", "composer"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "GTK follows the same design and replays the macOS-sized packets."
+status = "designed"
+boards = { macos = "V41Talk.dc.html" }
+home = true
+notes = "Only the conversation's own messages remain after the editor's release note is withdrawn."
+
+[[scenario]]
 id = "minga.conversation.mention"
 journey = "minga"
 title = "Typing @ in the composer offers the files you likely mean"

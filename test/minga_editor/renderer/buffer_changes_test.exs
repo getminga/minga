@@ -307,6 +307,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :terminal_viewport,
                :text_inset,
                :theme,
+               :transcript_enrichment_version,
                :transcript_enrichments,
                :transcript_source_scope
              ]
