@@ -230,10 +230,15 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       assert s1 === s2
     end
 
-    test "the cached Sessions sidebar updates a live session's age without reordering rows" do
+    @tag :tmp_dir
+    test "the cached Sessions sidebar updates a live session's age without reordering rows", %{
+      tmp_dir: dir
+    } do
       now = 100 * 60_000
       session = self()
-      opts = [saved_sessions: [], now: now]
+
+      # A cache miss reads the catalog by config directory, independently of the workflow's saved sessions.
+      opts = [config_dir: dir, saved_sessions: [], remote_sessions: [], now: now]
 
       state =
         TestHelpers.base_state(port_manager: nil)
@@ -254,6 +259,9 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
 
       assert %{meta: "15m", id: row_id} =
                Enum.find(before_sidebar.rows, &(&1.title == "Existing"))
+
+      sidebar = TraditionalState.sessions_sidebar(state.shell_runtime.state)
+      assert Map.fetch!(sidebar.offered_rows, row_id) == "session:existing"
 
       updated =
         state
