@@ -143,7 +143,11 @@ defmodule Minga.Help.DocsTest do
 
       for {module, label, anchor} <- [
             {"MingaEditor.Extension.Picker", "picker guide", "picker"},
-            {"Minga.Extension.Panel", "panel contributions guide", "panel-contributions"}
+            {"Minga.Extension.Panel", "panel contributions guide", "panel-contributions"},
+            {"MingaEditor.Extension.VirtualBuffer", "virtual buffers guide", "virtual-buffers"},
+            {"MingaEditor.Extension.Prompt", "prompt guide", "prompt"},
+            {"MingaEditor.Extension.AsyncJob", "async jobs guide", "async-jobs"},
+            {"MingaEditor.Extension.Notification", "notifications guide", "notifications"}
           ] do
         assert {:ok, entry} = Reference.lookup(reference, module)
         assert Docs.format_reference(entry) =~ "[#{label}](help:#{guide_id}##{anchor})"

@@ -5,6 +5,8 @@ defmodule MingaEditor.Extension.Prompt do
   Return the editor state from a successful opening to display the prompt.
   The host dismisses the prompt before calling `MingaEditor.Extension.Prompt.Handler`
   with the original `args`. Unloading its owner discards the prompt without calling its handler.
+
+  See the [prompt guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#prompt) for opening a prompt and handling its result.
   """
 
   alias Minga.Extension.InvocationContext
