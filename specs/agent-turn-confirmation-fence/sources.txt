@@ -1,0 +1,4 @@
+# External provider terminal and Session request admission, completion, and replacement.
+lib/minga_agent/provider.ex
+lib/minga_agent/session.ex
+lib/minga_agent/session/turn_execution.ex
