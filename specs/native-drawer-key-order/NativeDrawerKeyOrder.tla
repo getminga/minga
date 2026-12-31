@@ -96,9 +96,9 @@ its bound starts at an acknowledged scene, or models one startup handshake
 after at most one Manager/transport replacement. On a surviving socket, the
 new Manager and Editor can see identical Ready and raw key bytes whether
 AppKit retained a focused drawer with no eligible action or was unowned.
-Neither process can choose ordinary routing from that evidence. The proposed
-product rule for review is to retire only ambiguous drawer attempts in that
-interval (including after Ready), until the first exact applied keyframe.
+Neither process can choose ordinary routing from that evidence. Retire only
+ambiguous drawer attempts in that interval (including after Ready), until the
+first exact applied keyframe.
 On that surviving socket, leave the raw path open: proven pending owners and
 independent routes such as Ctrl-G still run. On true AppKit replacement, the
 existing startup gate admits no raw packet until the first committed frame's
