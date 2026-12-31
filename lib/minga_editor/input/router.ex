@@ -83,14 +83,20 @@ defmodule MingaEditor.Input.Router do
   @doc """
   Dispatches a full key press event and runs universal post-action housekeeping.
   """
-  @spec dispatch(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
-  def dispatch(state, codepoint, modifiers),
+  @spec dispatch(
+          EditorState.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  def dispatch(state, codepoint, modifiers, drawer_binding \\ :legacy),
     do:
       dispatch(
         state,
         codepoint,
         modifiers,
-        ExtensionShortcuts.capture_key(state, {codepoint, modifiers})
+        ExtensionShortcuts.capture_key(state, {codepoint, modifiers}),
+        drawer_binding
       )
 
   @doc "Dispatches a physical key with its captured extension and snapshot drawer witnesses."
@@ -101,7 +107,7 @@ defmodule MingaEditor.Input.Router do
           key_capture(),
           MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
         ) :: EditorState.t()
-  def dispatch(state, codepoint, modifiers, shortcut, drawer_binding \\ :legacy) do
+  def dispatch(state, codepoint, modifiers, shortcut, drawer_binding) do
     snapshot = capture_snapshot(state)
 
     state

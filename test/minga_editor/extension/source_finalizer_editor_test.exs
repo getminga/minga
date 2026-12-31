@@ -354,6 +354,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
                  id: "owned_picker_sidebar",
                  display_name: "Owned picker",
                  visible?: true,
+                 pointer_only?: true,
                  action_handler: {SidebarCallback, :open}
                })
              end)
