@@ -71,6 +71,8 @@ defmodule MingaEditor.MCP.Tools do
     navigation_failed: "navigation failed",
     capability_disabled: "session tools require mcp_server mode :sessions",
     not_mcp_session: "session is not owned by the MCP server",
+    provider_turn_unconfirmed:
+      "The provider has not confirmed that the previous turn ended. The conversation was not cleared. If the provider cannot confirm completion, close this session and start a new one.",
     session_busy: "session already has an active turn",
     session_capacity: "maximum number of active MCP sessions reached",
     session_start_failed: "failed to start agent session",
@@ -143,6 +145,7 @@ defmodule MingaEditor.MCP.Tools do
           | :navigation_failed
           | :capability_disabled
           | :not_mcp_session
+          | :provider_turn_unconfirmed
           | :session_busy
           | :session_capacity
           | :session_start_failed

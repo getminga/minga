@@ -19,6 +19,7 @@ defmodule MingaEditor.MCP.SessionsTest do
   alias MingaAgent.TurnUsage
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.Test.NativeProviderFixture
+  alias MingaAgent.Test.TurnRecoveryProvider
   alias MingaEditor.Agent.MCPSessions
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskWorkflow
@@ -973,6 +974,38 @@ defmodule MingaEditor.MCP.SessionsTest do
 
       :gen_tcp.close(sock)
     end
+  end
+
+  test "MCP Clear refuses to erase the conversation when the provider never confirmed the previous turn",
+       ctx do
+    %{editor: editor, info: info} =
+      start_mcp_generation!(ctx, mode: :sessions, agent_provider_module: TurnRecoveryProvider)
+
+    {sock, %{"ok" => true}} = connect_and_hello(info)
+
+    assert %{"ok" => true, "result" => %{"session_id" => id}} =
+             call_tool(sock, "start-unconfirmed", "start_session", %{
+               "label" => "Unconfirmed turn"
+             })
+
+    assert {:ok, %{session: session}} = Conversations.fetch(Call.state(editor), id)
+    provider = Session.get_provider(session)
+    assert :ok = Call.call(provider, {:observe, self(), %{send_prompt: :disconnect}})
+
+    assert {:error, :provider_dispatch_unconfirmed} =
+             Session.send_prompt(session, "Keep my prompt")
+
+    assert_receive {:provider_call, :send_prompt, _request}
+
+    assert %{"ok" => false, "code" => "provider_turn_unconfirmed", "message" => message} =
+             call_tool(sock, "clear-unconfirmed", "clear_session", %{"session_id" => id})
+
+    assert message =~ "The conversation was not cleared."
+    assert {:user, "Keep my prompt"} in Session.messages(session)
+    assert {:error, refusal} = Session.send_prompt(session, "Don't start another turn")
+    assert refusal =~ "cannot confirm"
+    refute_received {:provider_call, :send_prompt, _}
+    :gen_tcp.close(sock)
   end
 
   describe "idempotency, concurrency, cancel_turn, list_sessions, and non-blocking waiters" do

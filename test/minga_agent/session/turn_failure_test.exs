@@ -296,30 +296,63 @@ defmodule MingaAgent.Session.TurnFailureTest do
     refute next == request.request_id
   end
 
-  test "a completed outcome cannot release a queued turn after the provider reported an error",
-       context do
-    {session, _provider} = start_session(context, %{})
-    assert :ok = Session.send_prompt(session, "First request")
-    assert_receive {:provider_call, :send_prompt, request}
-    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Follow-up must wait")
+  for terminal <- [:bare, :with_outcome] do
+    test "a confirmed provider error (#{terminal}) saves the partial reply without sending the queue",
+         context do
+      {session, _provider} = start_session(context, %{})
+      assert :ok = Session.send_prompt(session, "First request")
+      assert_receive {:provider_call, :send_prompt, request}
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "Follow-up must wait")
 
-    outcome =
-      Outcome.new(
-        request,
-        Enum.concat(request.messages, [ReqLLM.Context.assistant("Unsuccessful reply")])
+      send(
+        session,
+        {:agent_provider_event, request.request_id,
+         %Event.TextDelta{delta: "Visible partial reply."}}
       )
 
-    send(
-      session,
-      {:agent_provider_event, request.request_id,
-       %Event.Error{kind: :request_admission_refused, message: "Turn interrupted"}}
-    )
+      send(
+        session,
+        {:agent_provider_event, request.request_id,
+         %Event.ToolStart{tool_call_id: "tool", name: "read", args: %{}}}
+      )
 
-    send(session, {:agent_provider_event, request.request_id, %Event.AgentEnd{outcome: outcome}})
+      send(
+        session,
+        {:agent_provider_event, request.request_id,
+         %Event.Error{kind: :request_admission_refused, message: "Turn interrupted"}}
+      )
 
-    assert Session.status(session) == :error
-    assert_receive {:agent_event, ^session, {:error, "Turn interrupted"}}
-    refute_received {:provider_call, :send_prompt, _queued}
+      send(
+        session,
+        {:agent_provider_event, request.request_id, failure_terminal(request, unquote(terminal))}
+      )
+
+      assert Session.status(session) == :error
+      assert_receive {:agent_event, ^session, {:error, "Turn interrupted"}}
+      assert Session.get_queued_messages(session) == {[], ["Follow-up must wait"]}
+      refute_received {:provider_call, :send_prompt, _queued}
+
+      assert Enum.count(
+               Session.messages(session),
+               &(&1 == {:assistant, "Visible partial reply."})
+             ) == 1
+
+      assert :ok = Session.send_prompt(session, "What did you see?")
+      assert_receive {:provider_call, :send_prompt, follow_up}
+
+      assert ["Interrupted assistant response (incomplete):\n\nVisible partial reply."] ==
+               for(
+                 %{role: :assistant, content: [%ContentPart{text: text}]} <- follow_up.messages,
+                 do: text
+               )
+    end
+  end
+
+  defp failure_terminal(_request, :bare), do: %Event.AgentEnd{}
+
+  defp failure_terminal(request, :with_outcome) do
+    messages = Enum.concat(request.messages, [ReqLLM.Context.assistant("Unsuccessful reply")])
+    %Event.AgentEnd{outcome: Outcome.new(request, messages)}
   end
 
   test "AgentEnd before AgentStart fails without sending the queue or wedging a new prompt",

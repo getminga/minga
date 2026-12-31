@@ -3525,6 +3525,9 @@ defmodule MingaAgent.Session do
       blocked_effect_state?(state) ->
         {:reply, {:error, :effect_reconciliation_required}, state}
 
+      provider_turn_fenced?(state) ->
+        {:reply, {:error, :provider_turn_unconfirmed}, state}
+
       TurnExecution.active?(state.turn_execution) or not is_nil(state.admission) or
         not is_nil(state.compaction) or not is_nil(state.continuation.active_request) ->
         {:reply, {:error, :session_busy}, state}
@@ -9705,6 +9708,10 @@ defmodule MingaAgent.Session do
   end
 
   @spec reconcile_after_interruption(state()) :: state()
+  defp reconcile_after_interruption(%{provider: provider} = state)
+       when is_registered_external_provider(provider),
+       do: state |> cancel_external_tool_grace_timer() |> recover_interrupted_request()
+
   defp reconcile_after_interruption(state) do
     state
     |> cancel_provider_request()

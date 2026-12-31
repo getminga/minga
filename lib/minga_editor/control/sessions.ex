@@ -23,6 +23,7 @@ defmodule MingaEditor.Control.Sessions do
   @type session_error ::
           :not_found
           | :not_mcp_session
+          | :provider_turn_unconfirmed
           | :session_busy
           | :session_capacity
           | :session_start_failed
@@ -842,10 +843,17 @@ defmodule MingaEditor.Control.Sessions do
 
     outcome =
       case reply do
-        {:reply, :ok} -> {:ok, %{"session_id" => session_id, "cleared" => true}}
-        {:reply, {:error, :session_busy}} -> {:error, :session_busy}
-        {:reply, {:error, _reason}} -> {:error, :session_unavailable}
-        {:error, _reason} -> {:error, :session_unavailable}
+        {:reply, :ok} ->
+          {:ok, %{"session_id" => session_id, "cleared" => true}}
+
+        {:reply, {:error, code}} when code in [:session_busy, :provider_turn_unconfirmed] ->
+          {:error, code}
+
+        {:reply, {:error, _reason}} ->
+          {:error, :session_unavailable}
+
+        {:error, _reason} ->
+          {:error, :session_unavailable}
       end
 
     if is_pid(req.waiter_pid),
