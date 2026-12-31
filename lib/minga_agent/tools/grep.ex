@@ -82,7 +82,7 @@ defmodule MingaAgent.Tools.Grep do
   @typep limits :: {pos_integer(), pos_integer()}
   @typep sandbox_ctx :: {SandboxPolicy.t(), [SandboxResolver.option()]}
   @typep file_eligibility ::
-           :eligible
+           {:eligible, String.t()}
            | :ineligible
            | {:incomplete, Output.capture_status()}
            | {:error, String.t()}
@@ -162,9 +162,9 @@ defmodule MingaAgent.Tools.Grep do
     # Ripgrep exempts explicit file operands from ignore and glob filtering,
     # so verify directory-walk eligibility on the parent directory first.
     case rg_file_eligible?(rg, search_dir, file_name, glob, sandbox_ctx, limits) do
-      :eligible ->
+      {:eligible, on_disk_name} ->
         {cmd, args} =
-          build_rg_command(rg, pattern, file_name, glob, case_sensitive, context_lines)
+          build_rg_command(rg, pattern, on_disk_name, glob, case_sensitive, context_lines)
 
         run_collect(cmd, args, search_dir, sandbox_ctx, filter_dir, max_bytes, timeout_ms)
 
@@ -188,11 +188,12 @@ defmodule MingaAgent.Tools.Grep do
           limits()
         ) :: file_eligibility()
   defp rg_file_eligible?(rg, search_dir, file_name, glob, sandbox_ctx, limits) do
-    with :eligible <- rg_lists_file?(rg, search_dir, file_name, nil, sandbox_ctx, limits) do
+    with {:eligible, on_disk_name} <-
+           rg_lists_file?(rg, search_dir, file_name, nil, sandbox_ctx, limits) do
       if is_binary(glob) do
-        rg_lists_file?(rg, search_dir, file_name, glob, sandbox_ctx, limits)
+        rg_lists_file?(rg, search_dir, on_disk_name, glob, sandbox_ctx, limits)
       else
-        :eligible
+        {:eligible, on_disk_name}
       end
     end
   end
@@ -230,7 +231,10 @@ defmodule MingaAgent.Tools.Grep do
            sandbox_resolver_opts: resolver_opts
          ) do
       %Result{output: output, status: status, capture: :complete} when status in [0, 1] ->
-        if file_listed?(output, file_name), do: :eligible, else: :ineligible
+        case listed_entry(output, search_dir, file_name) do
+          {:ok, on_disk_name} -> {:eligible, on_disk_name}
+          :error -> :ineligible
+        end
 
       %Result{status: status, capture: capture}
       when status in [0, 1, :terminated, :timeout] and capture != :complete ->
@@ -241,14 +245,64 @@ defmodule MingaAgent.Tools.Grep do
     end
   end
 
-  @spec file_listed?(binary(), String.t()) :: boolean()
-  defp file_listed?(output, file_name) do
-    output
-    |> :binary.split(<<0>>, [:global])
-    |> Enum.any?(fn
-      "" -> false
-      entry -> strip_dot_slash(entry) == file_name
+  @spec listed_entry(binary(), String.t(), String.t()) :: {:ok, String.t()} | :error
+  defp listed_entry(output, search_dir, file_name) do
+    entries =
+      output
+      |> :binary.split(<<0>>, [:global])
+      |> Enum.flat_map(fn
+        "" -> []
+        entry -> [strip_dot_slash(entry)]
+      end)
+
+    if file_name in entries do
+      {:ok, file_name}
+    else
+      case_alias_entry(entries, search_dir, file_name)
+    end
+  end
+
+  @spec case_alias_entry([String.t()], String.t(), String.t()) :: {:ok, String.t()} | :error
+  defp case_alias_entry(entries, search_dir, file_name) do
+    with {:ok, target_id} <- entry_identity(Path.join(search_dir, file_name)),
+         {:ok, entry} <- find_matching_identity(entries, search_dir, file_name, target_id) do
+      {:ok, entry}
+    else
+      _ -> :error
+    end
+  end
+
+  @spec find_matching_identity([String.t()], String.t(), String.t(), {integer(), integer()}) ::
+          {:ok, String.t()} | :error
+  defp find_matching_identity(entries, search_dir, file_name, target_id) do
+    normalized = normalized_entry_name(file_name)
+
+    Enum.find_value(entries, :error, fn entry ->
+      if normalized_entry_name(entry) == normalized and
+           entry_identity(Path.join(search_dir, entry)) == {:ok, target_id} do
+        {:ok, entry}
+      end
     end)
+  end
+
+  @spec normalized_entry_name(String.t()) :: String.t()
+  defp normalized_entry_name(name) do
+    case :unicode.characters_to_nfc_binary(String.downcase(name)) do
+      bin when is_binary(bin) -> bin
+      _ -> name
+    end
+  end
+
+  @spec entry_identity(String.t()) :: {:ok, {non_neg_integer(), non_neg_integer()}} | :error
+  defp entry_identity(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{major_device: dev, inode: inode}}
+      when is_integer(dev) and is_integer(inode) ->
+        {:ok, {dev, inode}}
+
+      _ ->
+        :error
+    end
   end
 
   @spec strip_dot_slash(binary()) :: binary()

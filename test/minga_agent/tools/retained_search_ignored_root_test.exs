@@ -183,6 +183,48 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
     assert glob_miss.view == "No matches found."
   end
 
+  test "captured grep finds a valid case alias on a case-insensitive volume", %{tmp_dir: dir} do
+    store = start_store(dir)
+    project = Path.join(dir, "project")
+    File.mkdir_p!(project)
+    assert {_output, 0} = System.cmd("git", ["init", "-q", project])
+
+    on_disk = Path.join(project, "README.md")
+    alias_path = Path.join(project, "readme.md")
+    File.write!(on_disk, "Title\nneedle\n")
+
+    if File.exists?(alias_path) do
+      assert {:ok, %Output{} = hit} =
+               Grep.capture("needle", alias_path, %{},
+                 artifact_store: store,
+                 capture_key: {:delivery, "case-alias", "grep"},
+                 filter_root: alias_path,
+                 sandbox_root: project
+               )
+
+      assert hit.capture == :complete
+      assert hit.reference.items == 1
+      assert {:ok, %{bytes: bytes}} = ArtifactStore.fetch(store, hit.reference, hit.selection)
+      assert bytes == "README.md:2:needle\n"
+
+      assert {:ok, %Output{} = glob_hit} =
+               Grep.capture("needle", alias_path, %{"glob" => "README.*"},
+                 artifact_store: store,
+                 capture_key: {:delivery, "case-alias-glob", "grep"},
+                 filter_root: alias_path,
+                 sandbox_root: project
+               )
+
+      assert glob_hit.capture == :complete
+      assert glob_hit.reference.items == 1
+
+      assert {:ok, %{bytes: glob_bytes}} =
+               ArtifactStore.fetch(store, glob_hit.reference, glob_hit.selection)
+
+      assert glob_bytes == "README.md:2:needle\n"
+    end
+  end
+
   defp start_store(dir) do
     suffix = System.unique_integer([:positive])
 
