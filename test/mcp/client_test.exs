@@ -117,6 +117,26 @@ defmodule Minga.MCP.ClientTest do
     refute_received {:mcp_request, %{"method" => "tools/call"}}
   end
 
+  test "bounds enum diagnostics by both choice count and encoded size" do
+    oversized = String.duplicate("x", 128)
+    escape_heavy = String.duplicate("\u0001", 32)
+    choices = [oversized, escape_heavy, "brief", nil, 42, "later-choice"]
+    schema = %{"enum" => choices}
+    tool = put_in(tool_def(), ["inputSchema", "properties", "text"], schema)
+    client = start_client(tools: [tool], test_pid: self())
+
+    assert {:error, message} =
+             Client.call_tool(client, "echo-text", %{"text" => "rejected-value"})
+
+    assert message =~ ~s("text": expected one of: "brief", null, 42)
+    assert message =~ "more choices omitted"
+    refute message =~ "later-choice"
+    refute message =~ oversized
+    refute message =~ "\\u0001"
+    refute message =~ "rejected-value"
+    refute_received {:mcp_request, %{"method" => "tools/call"}}
+  end
+
   test "explains numeric schema failures without changing valid numbers on the wire" do
     properties = %{
       "text" => %{"type" => "string"},

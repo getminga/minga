@@ -8,6 +8,8 @@ defmodule Minga.MCP.Tool do
   @schema_build_opts [resolver: [], atoms: false]
   @max_input_depth 32
   @max_input_nodes 8_192
+  @max_enum_choices 5
+  @max_enum_choice_bytes 96
   @meta_2020_12 JSV.build!(%{"$ref" => @draft_2020_12}, @schema_build_opts)
   @meta_07 JSV.build!(%{"$ref" => @draft_07}, @schema_build_opts)
 
@@ -115,6 +117,24 @@ defmodule Minga.MCP.Tool do
     "expected a value of type #{types}"
   end
 
+  defp argument_error_detail(%{kind: :enum, args: args}) do
+    {preview, rest} = Enum.split(Map.new(args).enum, @max_enum_choices)
+    choices = Enum.flat_map(preview, &enum_choice_preview/1)
+
+    case choices do
+      [] ->
+        "expected one of the declared enum choices (too large to show)"
+
+      choices ->
+        suffix =
+          if rest != [] or length(choices) != length(preview),
+            do: " (more choices omitted)",
+            else: ""
+
+        "expected one of: #{Enum.join(choices, ", ")}#{suffix}"
+    end
+  end
+
   defp argument_error_detail(%{kind: :minimum, args: args}),
     do: "expected a value of at least #{Map.new(args).n}"
 
@@ -132,6 +152,17 @@ defmodule Minga.MCP.Tool do
   end
 
   defp argument_error_detail(%{kind: kind}), do: "did not satisfy #{kind}"
+
+  @spec enum_choice_preview(term()) :: [String.t()]
+  defp enum_choice_preview(choice) do
+    # Skip large terms before encoding and cap the result in case JSON escaping expands it.
+    with size when size <= @max_enum_choice_bytes <- :erlang.external_size(choice),
+         encoded when byte_size(encoded) <= @max_enum_choice_bytes <- JSON.encode!(choice) do
+      [encoded]
+    else
+      _too_large -> []
+    end
+  end
 
   @spec build_tools([term()], [t()]) :: {:ok, [t()]} | {:error, String.t()}
   defp build_tools([], acc), do: {:ok, Enum.reverse(acc)}
