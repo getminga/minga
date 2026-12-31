@@ -151,37 +151,29 @@ struct PreparedFrameInstallTests {
                 .deletingLastPathComponent().appendingPathComponent("Sources/Renderer/CommandDispatcher.swift"),
             encoding: .utf8
         )
-        // Every function a prepared packet runs on the main thread between `dispatch` and its status: installing, publishing, and assigning each prepared surface.
+        // Installing and publishing each prepared surface through ACK, then
+        // replaying the deferred effects without reading back from the core.
         let fastPath = [
-            "private func install(_ packet: PreparedPacket)",
-            "private func settle(\n        _ settlement: MingaFrameSettlement, publication: PreparedPublication?",
-            "private func publishApplied(_ publication: PreparedPublication",
-            "private func publish(_ publication: PreparedPublication",
-            "private func applyKeyboardOverlays(_ chrome: PreparedChrome",
-            "private func applyAgentSurfaces(_ chrome: PreparedChrome",
-            "private func applyAgentChat(_ chat: AgentChatProjection?",
-            "private func applyEditorPopups(_ chrome: PreparedChrome",
-            "private func applySidebarSurfaces(_ chrome: PreparedChrome",
-            "private func applyExtensionChrome(_ chrome: PreparedChrome",
-            "private func applyShellChrome(_ chrome: PreparedChrome",
-            "private func applyListDrawers(_ chrome: PreparedChrome",
+            "install", "settle", "publishApplied", "publish", "replay",
+            "applyKeyboardOverlays", "applyAgentSurfaces", "applyAgentChat", "applyEditorPopups",
+            "applySidebarSurfaces", "applyExtensionChrome", "applyShellChrome", "applyListDrawers",
         ]
         // A core snapshot accessor, a snapshot comparison, or a projection from one: the work the reader thread does.
         let forbidden = [
             "Snapshot()", "MingaChromeSnapshot", "MingaEditorSnapshot", "MingaConversationSnapshot",
             "hasSame", "projected(", ".prepare(", "frameAuthority.step", "takeEffects",
         ]
-        for signature in fastPath {
-            let body = try #require(Self.body(of: signature, in: source), "\(signature) is missing")
+        for name in fastPath {
+            let body = try #require(Self.body(of: name, in: source), "\(name) is missing")
             for token in forbidden {
-                #expect(!body.contains(token), "\(signature) uses \(token) on the main thread")
+                #expect(!body.contains(token), "\(name) uses \(token) on the main thread")
             }
         }
     }
 
-    /// The text of the function whose declaration starts with `signature`, through its closing brace.
-    private static func body(of signature: String, in source: String) -> Substring? {
-        guard let start = source.range(of: signature) else { return nil }
+    /// The text of a private method declaration, independent of parameter wrapping.
+    private static func body(of name: String, in source: String) -> Substring? {
+        guard let start = source.range(of: "\n    private func \(name)(") else { return nil }
         guard let open = source[start.upperBound...].firstIndex(of: "{") else { return nil }
         var depth = 0
         var index = open
