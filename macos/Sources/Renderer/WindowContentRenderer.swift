@@ -241,6 +241,12 @@ package final class WindowContentRenderer {
         case pasteHighlighted = 6
         /// The photo icon in a Visual selection.
         case photoSelected = 7
+        /// The file icon at rest.
+        case file = 8
+        /// The file icon on a capsule the block cursor fills.
+        case fileOnCursor = 9
+        /// The file icon in a Visual selection.
+        case fileSelected = 10
     }
 
     /// Rasterizes an inline object's icon slot, `width` pixels wide and one line tall: an SF Symbol centred in `ink`, and for an armed
@@ -281,6 +287,7 @@ package final class WindowContentRenderer {
                 case .photo, .photoOnCursor, .photoSelected: "photo"
                 case .remove, .removeArmed: "xmark"
                 case .paste, .pasteOnCursor, .pasteHighlighted: "doc.on.clipboard"
+                case .file, .fileOnCursor, .fileSelected: "doc.text"
                 }
                 guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
                     .withSymbolConfiguration(configuration) else { return false }

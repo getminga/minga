@@ -479,10 +479,15 @@ defmodule MingaEditor.Input.Scoped do
   end
 
   defp handle_agent_self_insert(state, cp, mods) do
+    typed =
+      if cp in 32..0x10FFFF and cp not in 0xD800..0xDFFF and
+           band(mods, @ctrl ||| @alt ||| 0x08) == 0,
+         do: <<cp::utf8>>
+
     {:handled,
      state
      |> AgentPanel.dispatch_prompt_via_mode_fsm(cp, mods)
-     |> AgentSubStates.refresh_model_argument()}
+     |> AgentSubStates.refresh_composer_completion(typed)}
   end
 
   # The tool approval sub-state handler lives in MingaEditor.Input.ToolApproval.

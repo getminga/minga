@@ -157,13 +157,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     panel = agent_ui.panel
 
     projection = ctx.prompt.projection
-    # Image markers are private-use characters; the semantic text carries their labels,
-    # as the composer draws them, so no frontend ever receives a marker.
+    # Image and file-mention markers are private-use characters; the semantic text carries their
+    # readable labels, so no frontend ever receives a raw marker.
     prompt_text =
-      MingaAgent.DraftImages.labelled(
-        agent_ui.panel.draft_images,
-        Enum.join(projection.lines, "\n")
-      )
+      agent_ui.panel.draft_images
+      |> MingaAgent.DraftImages.labelled(Enum.join(projection.lines, "\n"))
+      |> then(&MingaAgent.DraftFileMentions.expand(agent_ui.panel.draft_file_mentions, &1))
 
     {cursor_line, cursor_col} = projection.cursor
     visible_rows = projection.visible_rows
@@ -803,12 +802,45 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         ]
   defp composer_hints(ctx, panel, stoppable?, continuable?) do
     cond do
-      not composer_focused?(ctx, panel) -> []
+      not composer_focused?(ctx, panel) ->
+        []
+
       # An open completion popup takes ↑↓, Tab, ↩ and esc, so the border names its keys instead.
-      panel.mention_completion != nil -> MentionCompletion.key_hints(panel.mention_completion)
-      true -> focused_composer_hints(ctx, stoppable?, continuable?)
+      panel.mention_completion != nil ->
+        MentionCompletion.key_hints(panel.mention_completion)
+
+      true ->
+        focused_composer_hints(ctx, stoppable?, continuable?) ++
+          unresolved_mention_hints(ctx, panel)
     end
   end
+
+  @spec unresolved_mention_hints(Context.t(), Panel.t()) :: [AgentChat.composer_hint()]
+  defp unresolved_mention_hints(ctx, %Panel{mention_statuses: statuses}) do
+    full_text = Enum.join(ctx.prompt.projection.lines, "\n")
+
+    if :binary.match(full_text, "@") == :nomatch do
+      []
+    else
+      unresolved =
+        full_text
+        |> MingaAgent.FileMention.extract_mentions(include_unclosed: true)
+        |> Enum.filter(fn %{path: path} ->
+          norm = trim_leading_dot_slash(path)
+          Map.get(statuses, norm) == :invalid
+        end)
+
+      case unresolved do
+        [] -> []
+        [%{path: path}] -> [{"@#{path}", "not in catalog, checked on send"}]
+        many -> [{"#{length(many)} unindexed", "checked on send"}]
+      end
+    end
+  end
+
+  @spec trim_leading_dot_slash(String.t()) :: String.t()
+  defp trim_leading_dot_slash("./" <> rest), do: trim_leading_dot_slash(rest)
+  defp trim_leading_dot_slash(path), do: path
 
   # Stop is hinted exactly when this conversation has a turn to stop: the stop
   # target is what the stop command acts on, so the hint cannot name a key that

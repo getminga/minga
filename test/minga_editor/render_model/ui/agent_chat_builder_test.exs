@@ -700,6 +700,46 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       assert model.composer_hints == [{"↑↓", "move"}, {"⇥", "select"}, {"esc", "close"}]
     end
+
+    test "surfaces unresolved mentions in composer_hints while ignoring backticks and expanding locked pills" do
+      session = fake_session_pid()
+
+      {:ok, id, mentions} =
+        MingaAgent.DraftFileMentions.add(
+          MingaAgent.DraftFileMentions.new(),
+          "lib/minga/buffer/author.ex"
+        )
+
+      marker = MingaAgent.DraftFileMentions.marker(id)
+
+      {:ok, buf} =
+        Minga.Buffer.start_link(
+          content: "see #{marker} and `@ignored.ex` and @lib/minga/author.ex"
+        )
+
+      unresolved_panel = %{
+        synced_panel([{:assistant, "hi"}])
+        | input_focused: true,
+          prompt_buffer: buf,
+          draft_file_mentions: mentions,
+          mention_statuses: %{"lib/minga/author.ex" => :invalid}
+      }
+
+      model = context(session, unresolved_panel) |> AgentChatBuilder.build()
+
+      assert model.prompt ==
+               "see @lib/minga/buffer/author.ex and `@ignored.ex` and @lib/minga/author.ex"
+
+      assert {"@lib/minga/author.ex", "not in catalog, checked on send"} in model.composer_hints
+      refute Enum.any?(model.composer_hints, fn {k, _} -> k == "@ignored.ex" end)
+
+      unchecked_panel = %{unresolved_panel | mention_statuses: %{}}
+      unchecked_model = context(session, unchecked_panel) |> AgentChatBuilder.build()
+
+      refute Enum.any?(unchecked_model.composer_hints, fn {k, _} ->
+               k == "@lib/minga/author.ex"
+             end)
+    end
   end
 
   describe "context usage" do

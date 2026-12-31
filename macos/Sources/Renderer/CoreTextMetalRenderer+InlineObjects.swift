@@ -45,8 +45,9 @@ extension CoreTextMetalRenderer {
 
     /// The text a capsule shows and where it starts in the object's label, in UTF-16 units: "Image 1" from "󰋩 [Image 1]".
     /// The icon and the brackets are the terminal's drawing; the capsule draws the icon itself and needs no brackets.
-    package nonisolated static func inlineObjectCaption(_ label: String) -> (text: String, utf16Offset: Int) {
-        if let open = label.firstIndex(of: "["), let close = label.lastIndex(of: "]"), open < close {
+    /// File mentions pass `stripBrackets: false` so dynamic paths containing `[id]` remain intact.
+    package nonisolated static func inlineObjectCaption(_ label: String, stripBrackets: Bool = true) -> (text: String, utf16Offset: Int) {
+        if stripBrackets, let open = label.firstIndex(of: "["), let close = label.lastIndex(of: "]"), open < close {
             let start = label.index(after: open)
             return (String(label[start..<close]), label[..<start].utf16.count)
         }
@@ -202,7 +203,7 @@ extension CoreTextMetalRenderer {
             quad.paint = (capsule.whole ? QuadPaint.capsule : .solid).rawValue
             quads.append(quad)
 
-            let caption = Self.inlineObjectCaption(object.label)
+            let caption = Self.inlineObjectCaption(object.label, stripBrackets: object.kind != .file)
             let labelX = Float(pass.textRow.x(at: UInt32(startUTF16 + caption.utf16Offset))) * pass.scale
             let iconLeft: Float
             let iconSlotWidth: Float
@@ -234,6 +235,16 @@ extension CoreTextMetalRenderer {
                     .pasteHighlighted
                 } else {
                     .paste
+                }
+            case .file:
+                if hovered {
+                    hover?.onRemove == true ? .removeArmed : .remove
+                } else if onCursor {
+                    .fileOnCursor
+                } else if selected {
+                    .fileSelected
+                } else {
+                    .file
                 }
             }
             let iconInk = onCursor ? cursorColors.inkRGB : (hovered || selected) ? labelRGB : mutedRGB

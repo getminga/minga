@@ -482,6 +482,7 @@ defmodule MingaEditor.RenderPipeline.Content do
         submission_owner: owner,
         presentation_id: presentation_id,
         previous_presentation: state.caches.prompt_presentation,
+        mention_statuses: ctx.ui_state.panel.mention_statuses,
         cursor_eligible:
           state.intent.frame.focus_owner.responder == :editor_view and
             state.intent.frame.focus_owner.surface == :agent,

@@ -2152,6 +2152,22 @@ exits = [
 notes = "A Visual selection extended up from a collapsed paste onto line 0 places the cursor on line 0 so both the attached image marker and the collapsed paste render in their Visual selected state, filled with the selection colour."
 
 [[scenario]]
+id = "minga.composer.mention.states"
+journey = "minga"
+title = "Composer file mention states: locked pill, unresolved path, and backtick literal"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+reached_by = "typing a matching @path, an unresolved @path, and an inline backtick code span containing @path"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "A matching file mention (`@lib/minga/buffer/author.ex`) locks into a rounded capsule pill with a file icon and hover remove slot, deleted atomically by one Backspace and expanded back to `@path` on send. An unindexed mention (`@lib/minga/author.ex`) stays editable plain text with a wavy underline and a visible status hint (`not in catalog, checked on send`) because ignored files are still checked directly on send. Inline backtick spans (`foo @lib/minga/author.ex bar`) stay literal with no popup, no decoration, and no status hint."
+
+[[scenario]]
 id = "minga.composer.image.draft"
 journey = "minga"
 title = "A draft with two attached images, Insert mode"

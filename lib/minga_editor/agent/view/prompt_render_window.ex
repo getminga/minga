@@ -21,6 +21,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   alias MingaAgent.FileMention
   alias MingaEditor.Agent.ViewContext
   alias MingaEditor.Agent.SlashCommand
+  alias Minga.Diagnostics.Diagnostic
   alias Minga.RenderModel.Window, as: RenderWindow
   alias Minga.RenderModel.Window.DiagnosticRange
   alias Minga.RenderModel.Window.Gutter
@@ -41,22 +42,36 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   alias Minga.Core.Unicode
   alias MingaEditor.UI.Theme
 
+  import Bitwise
+
+  @span_attr_bold 1
+  @span_attr_underline 4
+  @resolved_mention_attrs @span_attr_bold ||| @span_attr_underline
+  @resolved_mention_font_weight 5
+
   @typedoc "Agent view context."
   @type ctx :: ViewContext.t()
   @type projection :: PromptProjection.t()
-  @type token_status :: :valid | :invalid
+  @type token_status :: :valid | :partial | :invalid | :unchecked
   @type token_range :: %{
           required(:start_col) => non_neg_integer(),
           required(:end_col) => non_neg_integer(),
           required(:status) => token_status(),
           optional(:fg) => non_neg_integer(),
-          optional(:bg) => non_neg_integer()
+          optional(:bg) => non_neg_integer(),
+          optional(:attrs) => non_neg_integer(),
+          optional(:font_weight) => non_neg_integer(),
+          optional(:path) => String.t()
         }
   @type token_context :: %{
           required(:opts) => keyword(),
           required(:project_files) => MapSet.t(String.t()) | nil,
+          required(:project_folders) => MapSet.t(String.t()) | nil,
           required(:project_root) => String.t() | nil,
           required(:resolved?) => boolean(),
+          required(:mentions_by_line) => %{optional(non_neg_integer()) => [FileMention.mention()]},
+          required(:completion) => map() | nil,
+          optional(:mention_statuses) => %{optional(String.t()) => :valid | :invalid} | nil,
           optional(:object_colors) => Theme.fold_summary_colors()
         }
 
@@ -190,11 +205,11 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
     token_context =
       opts
-      |> token_context()
+      |> token_context(projection.lines, panel.mention_completion)
       |> Map.put(:object_colors, Theme.fold_summary_colors(ctx.theme))
 
     # The typed text sits on the editor background, the one background inside the prompt's border (#4681).
-    {visual_rows, diagnostic_ranges} =
+    {visual_rows, diagnostic_ranges, mention_statuses} =
       build_visual_rows(visible, at, ctx.theme.editor.bg, token_context)
 
     # Cursor position relative to the visible window
@@ -212,7 +227,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     %RenderWindow{
       window_id: prompt_id,
       content_kind: :agent_prompt,
-      accessibility_label: "Agent prompt",
+      accessibility_label: prompt_accessibility_label(mention_statuses),
       rect: rect,
       rows: visual_rows,
       cursor_row: max(display_cursor_row, 0),
@@ -317,13 +332,13 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
           Theme.Agent.t(),
           non_neg_integer(),
           token_context()
-        ) :: {[Row.t()], [DiagnosticRange.t()]}
+        ) :: {[Row.t()], [DiagnosticRange.t()], [{token_status(), String.t()}]}
   defp build_visual_rows(visible, at, editor_bg, ctx) do
-    {rows, {_next_display_row, diagnostics, _ctx}} =
+    {rows, {_next_display_row, diagnostics, mention_statuses, _ctx}} =
       visible
       |> Enum.chunk_by(& &1.logical_line)
-      |> Enum.flat_map_reduce({0, [], ctx}, fn [first | _] = group,
-                                               {display_row, diags, cur_ctx} ->
+      |> Enum.flat_map_reduce({0, [], [], ctx}, fn [first | _] = group,
+                                                   {display_row, diags, statuses, cur_ctx} ->
         # A continuation's source map still carries the whole logical line.
         {ranges, next_ctx} =
           if first.pill? do
@@ -340,22 +355,29 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
             {filtered, updated_ctx}
           end
 
-        # Inline objects (image markers and collapsed pastes) draw with the fold capsule tint.
+        line_statuses =
+          for %{path: path, status: status} when is_binary(path) <- ranges,
+              do: {status, path}
+
+        # Inline objects (image markers, collapsed pastes, and locked file mentions) draw with the fold capsule tint.
         ranges =
           if first.objects == [],
             do: ranges,
             else: ranges ++ object_ranges(first.objects, next_ctx)
 
-        Enum.map_reduce(group, {display_row, diags, next_ctx}, fn visual_row,
-                                                                  {row_idx, row_diags, acc_ctx} ->
-          {row, row_diagnostics} =
-            build_visual_row(visual_row, row_idx, at, editor_bg, ranges)
+        Enum.map_reduce(
+          group,
+          {display_row, diags, Enum.reverse(line_statuses, statuses), next_ctx},
+          fn visual_row, {row_idx, row_diags, acc_statuses, acc_ctx} ->
+            {row, row_diagnostics} =
+              build_visual_row(visual_row, row_idx, at, editor_bg, ranges)
 
-          {row, {row_idx + 1, Enum.reverse(row_diagnostics, row_diags), acc_ctx}}
-        end)
+            {row, {row_idx + 1, Enum.reverse(row_diagnostics, row_diags), acc_statuses, acc_ctx}}
+          end
+        )
       end)
 
-    {rows, Enum.reverse(diagnostics)}
+    {rows, Enum.reverse(diagnostics), Enum.reverse(mention_statuses)}
   end
 
   @spec build_visual_row(
@@ -375,11 +397,19 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     row_end = vl.end_col
     accent_color = rgb_to_int(at.input_border)
 
-    valid_ranges = clipped_token_ranges(token_ranges, :valid, row_start, row_end)
+    span_ranges =
+      clipped_token_ranges(token_ranges, :valid, row_start, row_end) ++
+        clipped_token_ranges(token_ranges, :partial, row_start, row_end)
+
+    partial_ranges = clipped_token_ranges(token_ranges, :partial, row_start, row_end)
     invalid_ranges = clipped_token_ranges(token_ranges, :invalid, row_start, row_end)
 
-    spans = styled_spans(text_width, fg_color, bg_color, accent_color, valid_ranges)
-    diagnostic_ranges = diagnostic_ranges(display_row, invalid_ranges)
+    spans = styled_spans(text_width, fg_color, bg_color, accent_color, span_ranges)
+
+    diagnostic_ranges =
+      diagnostic_ranges(display_row, partial_ranges, :info) ++
+        diagnostic_ranges(display_row, invalid_ranges, :error)
+
     inline_objects = row_inline_objects(vl.objects, row_start, row_end)
 
     row = %Row{
@@ -451,31 +481,127 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     end)
   end
 
-  @spec token_context(keyword()) :: token_context()
-  defp token_context(opts) do
-    %{opts: opts, project_root: nil, project_files: nil, resolved?: false}
+  @spec token_context(keyword(), [String.t()], map() | nil) :: token_context()
+  defp token_context(opts, lines, completion) do
+    %{
+      opts: opts,
+      project_root: nil,
+      project_files: nil,
+      project_folders: nil,
+      mention_statuses: nil,
+      resolved?: false,
+      mentions_by_line: mentions_by_line(lines),
+      completion: completion
+    }
+  end
+
+  @spec mentions_by_line([String.t()]) :: %{
+          optional(non_neg_integer()) => [FileMention.mention()]
+        }
+  defp mentions_by_line(lines) do
+    full_text = Enum.join(lines, "\n")
+
+    if :binary.match(full_text, "@") == :nomatch do
+      %{}
+    else
+      line_starts =
+        lines
+        |> Enum.scan(0, fn line, acc -> acc + String.length(line) + 1 end)
+        |> then(&[0 | Enum.drop(&1, -1)])
+        |> Enum.with_index()
+
+      full_text
+      |> FileMention.extract_mentions(include_unclosed: true)
+      |> Enum.reduce(%{}, fn mention, acc ->
+        {line_idx, line_start} = line_for_col(line_starts, mention.start_col)
+
+        local_mention = %{
+          mention
+          | start_col: mention.start_col - line_start,
+            end_col: mention.end_col - line_start
+        }
+
+        Map.update(acc, line_idx, [local_mention], &[local_mention | &1])
+      end)
+      |> Map.new(fn {line_idx, list} -> {line_idx, Enum.reverse(list)} end)
+    end
+  end
+
+  @spec line_for_col([{non_neg_integer(), non_neg_integer()}], non_neg_integer()) ::
+          {non_neg_integer(), non_neg_integer()}
+  defp line_for_col(line_starts, col) do
+    line_starts
+    |> Enum.take_while(fn {start_col, _idx} -> start_col <= col end)
+    |> List.last()
+    |> then(fn {start_col, idx} -> {idx, start_col} end)
   end
 
   @spec resolve_project_context(token_context()) :: token_context()
   defp resolve_project_context(%{resolved?: true} = ctx), do: ctx
 
   defp resolve_project_context(%{opts: opts} = ctx) do
-    project_root = Keyword.get_lazy(opts, :project_root, &safe_project_root/0)
+    case Keyword.fetch(opts, :mention_statuses) do
+      {:ok, statuses} when is_map(statuses) ->
+        %{ctx | mention_statuses: statuses, resolved?: true}
 
-    project_files =
+      _missing_or_nil ->
+        resolve_project_files_context(ctx, opts)
+    end
+  end
+
+  @spec resolve_project_files_context(token_context(), keyword()) :: token_context()
+  defp resolve_project_files_context(ctx, opts) do
+    project_root = Keyword.get(opts, :project_root)
+
+    {project_files, project_folders} =
       case Keyword.fetch(opts, :project_files) do
-        {:ok, files} -> files |> Enum.map(&normalize_project_file/1) |> MapSet.new()
-        :error -> nil
+        {:ok, nil} ->
+          {nil, nil}
+
+        {:ok, files} ->
+          normalized = normalize_file_set(files)
+          folders = precomputed_or_derived_folders(opts, normalized)
+          {normalized, folders}
+
+        :error ->
+          {nil, nil}
       end
 
-    %{ctx | project_root: project_root, project_files: project_files, resolved?: true}
+    %{
+      ctx
+      | project_root: project_root,
+        project_files: project_files,
+        project_folders: project_folders,
+        resolved?: true
+    }
+  end
+
+  @spec normalize_file_set(Enumerable.t()) :: MapSet.t(String.t())
+  defp normalize_file_set(%MapSet{} = files), do: files
+  defp normalize_file_set(files), do: MapSet.new(files, &normalize_project_file/1)
+
+  @spec precomputed_or_derived_folders(keyword(), MapSet.t(String.t())) :: MapSet.t(String.t())
+  defp precomputed_or_derived_folders(opts, normalized) do
+    case Keyword.fetch(opts, :project_folders) do
+      {:ok, %MapSet{} = folders} -> folders
+      _other -> normalized |> Enum.flat_map(&ancestor_folders/1) |> MapSet.new()
+    end
+  end
+
+  @spec ancestor_folders(String.t()) :: [String.t()]
+  defp ancestor_folders(path) do
+    path
+    |> Path.split()
+    |> Enum.drop(-1)
+    |> Enum.scan(&Path.join(&2, &1))
+    |> Enum.map(&(&1 <> "/"))
   end
 
   @spec token_ranges(String.t(), non_neg_integer(), token_context()) ::
           {[token_range()], token_context()}
   defp token_ranges(line_text, logical_idx, ctx) do
     slash = slash_token_ranges(line_text, logical_idx)
-    {mentions, next_ctx} = mention_token_ranges(line_text, ctx)
+    {mentions, next_ctx} = mention_token_ranges(line_text, logical_idx, ctx)
     {slash ++ mentions, next_ctx}
   end
 
@@ -506,30 +632,43 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     |> Enum.count()
   end
 
-  @spec mention_token_ranges(String.t(), token_context()) ::
+  @spec mention_token_ranges(String.t(), non_neg_integer(), token_context()) ::
           {[token_range()], token_context()}
-  defp mention_token_ranges(line_text, ctx) do
-    if :binary.match(line_text, "@") == :nomatch do
-      {[], ctx}
-    else
-      extract_mention_ranges(line_text, FileMention.extract_mentions(line_text), ctx)
+  defp mention_token_ranges(line_text, logical_idx, ctx) do
+    case Map.get(ctx.mentions_by_line, logical_idx, []) do
+      [] -> {[], ctx}
+      mentions -> extract_mention_ranges(line_text, logical_idx, mentions, ctx)
     end
   end
 
-  @spec extract_mention_ranges(String.t(), [map()], token_context()) ::
-          {[token_range()], token_context()}
-  defp extract_mention_ranges(_line_text, [], ctx), do: {[], ctx}
-
-  defp extract_mention_ranges(line_text, mentions, ctx) do
+  @spec extract_mention_ranges(
+          String.t(),
+          non_neg_integer(),
+          [FileMention.mention()],
+          token_context()
+        ) :: {[token_range()], token_context()}
+  defp extract_mention_ranges(line_text, logical_idx, mentions, ctx) do
     resolved = resolve_project_context(ctx)
 
     ranges =
       Enum.map(mentions, fn %{path: path, start_col: start_col, end_col: end_col} ->
-        %{
+        status = mention_token_status(path, logical_idx, start_col, resolved)
+
+        base = %{
           start_col: token_display_col(line_text, start_col),
           end_col: token_display_col(line_text, end_col),
-          status: mention_token_status(path, resolved)
+          status: status,
+          path: path
         }
+
+        if status == :valid do
+          Map.merge(base, %{
+            attrs: @resolved_mention_attrs,
+            font_weight: @resolved_mention_font_weight
+          })
+        else
+          base
+        end
       end)
 
     {ranges, resolved}
@@ -546,41 +685,65 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     end)
   end
 
-  @spec mention_token_status(String.t(), token_context()) :: token_status()
-  defp mention_token_status(path, ctx) do
-    if known_project_file?(path, ctx) or existing_project_file?(path, ctx.project_root) do
-      :valid
-    else
-      :invalid
+  @spec mention_token_status(String.t(), non_neg_integer(), non_neg_integer(), token_context()) ::
+          token_status()
+  defp mention_token_status(path, logical_idx, start_col, ctx) do
+    case catalog_entry_status(path, ctx) do
+      :valid ->
+        :valid
+
+      other ->
+        if partial_completion_match?(ctx.completion, logical_idx, start_col),
+          do: :partial,
+          else: other
     end
   end
 
-  @spec known_project_file?(String.t(), token_context()) :: boolean()
-  defp known_project_file?(path, %{project_files: nil}) do
-    safe_known_project_file?(path)
+  @spec catalog_entry_status(String.t(), token_context()) :: :valid | :invalid | :unchecked
+  defp catalog_entry_status(path, %{mention_statuses: statuses}) when is_map(statuses) do
+    case Map.fetch(statuses, normalize_project_file(path)) do
+      {:ok, :valid} -> :valid
+      {:ok, :invalid} -> :invalid
+      :error -> :unchecked
+    end
   end
 
-  defp known_project_file?(path, %{project_files: project_files}) do
-    MapSet.member?(project_files, normalize_project_file(path))
+  defp catalog_entry_status(_path, %{project_files: nil}), do: :unchecked
+
+  defp catalog_entry_status(path, %{project_files: files, project_folders: folders}) do
+    normalized = normalize_project_file(path)
+    folder = String.trim_trailing(normalized, "/") <> "/"
+
+    if MapSet.member?(files, normalized) or MapSet.member?(folders, folder),
+      do: :valid,
+      else: :invalid
   end
 
-  @spec safe_known_project_file?(String.t()) :: boolean()
-  defp safe_known_project_file?(path) do
-    Minga.Project.known_file?(path)
-  catch
-    :exit, _ -> false
+  @spec partial_completion_match?(map() | nil, non_neg_integer(), non_neg_integer()) :: boolean()
+  defp partial_completion_match?(
+         %{anchor_line: line, anchor_col: col, candidates: [_ | _]} = comp,
+         line,
+         col
+       ) do
+    not Map.has_key?(comp, :slash_candidates)
   end
 
-  @spec existing_project_file?(String.t(), String.t() | nil) :: boolean()
-  defp existing_project_file?(_path, nil), do: false
+  defp partial_completion_match?(_comp, _line, _col), do: false
 
-  defp existing_project_file?(path, project_root) do
-    path
-    |> Path.expand(project_root)
-    |> File.regular?()
-  rescue
-    _ -> false
+  @spec prompt_accessibility_label([{token_status(), String.t()}]) :: String.t()
+  defp prompt_accessibility_label(statuses) do
+    reported = Enum.reject(statuses, fn {status, _path} -> status == :unchecked end)
+
+    case reported do
+      [] -> "Agent prompt"
+      list -> "Agent prompt, " <> Enum.map_join(list, ", ", &format_mention_status/1)
+    end
   end
+
+  @spec format_mention_status({token_status(), String.t()}) :: String.t()
+  defp format_mention_status({:valid, path}), do: "@#{path} will attach"
+  defp format_mention_status({:partial, path}), do: "@#{path} choosing file"
+  defp format_mention_status({:invalid, path}), do: "@#{path} not in catalog, checked on send"
 
   @spec clipped_token_ranges(
           [token_range()],
@@ -653,7 +816,9 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
         start_col,
         end_col,
         Map.get(range, :fg, accent_color),
-        Map.get(range, :bg, bg_color)
+        Map.get(range, :bg, bg_color),
+        Map.get(range, :attrs, 0),
+        Map.get(range, :font_weight, 0)
       )
 
     build_styled_spans(rest, end_col, text_width, fg_color, bg_color, accent_color, acc)
@@ -664,44 +829,44 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
           non_neg_integer(),
           non_neg_integer(),
           non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
           non_neg_integer()
         ) ::
           [Span.t()]
-  defp maybe_add_span(acc, start_col, end_col, fg_color, bg_color) when end_col > start_col do
+  defp maybe_add_span(acc, start_col, end_col, fg_color, bg_color, attrs \\ 0, font_weight \\ 0)
+
+  defp maybe_add_span(acc, start_col, end_col, fg_color, bg_color, attrs, font_weight)
+       when end_col > start_col do
     [
       %Span{
         start_col: start_col,
         end_col: end_col,
         fg: fg_color,
         bg: bg_color,
-        attrs: 0,
-        font_weight: 0,
+        attrs: attrs,
+        font_weight: font_weight,
         font_id: 0
       }
       | acc
     ]
   end
 
-  defp maybe_add_span(acc, _start_col, _end_col, _fg_color, _bg_color), do: acc
+  defp maybe_add_span(acc, _start_col, _end_col, _fg_color, _bg_color, _attrs, _font_weight),
+    do: acc
 
-  @spec diagnostic_ranges(non_neg_integer(), [token_range()]) :: [DiagnosticRange.t()]
-  defp diagnostic_ranges(display_row, invalid_ranges) do
-    Enum.map(invalid_ranges, fn %{start_col: start_col, end_col: end_col} ->
+  @spec diagnostic_ranges(non_neg_integer(), [token_range()], Diagnostic.severity()) ::
+          [DiagnosticRange.t()]
+  defp diagnostic_ranges(display_row, ranges, severity) do
+    Enum.map(ranges, fn %{start_col: start_col, end_col: end_col} ->
       %DiagnosticRange{
         start_row: display_row,
         start_col: start_col,
         end_row: display_row,
         end_col: end_col,
-        severity: :error
+        severity: severity
       }
     end)
-  end
-
-  @spec safe_project_root() :: String.t() | nil
-  defp safe_project_root do
-    Minga.Project.resolve_root()
-  catch
-    :exit, _ -> nil
   end
 
   @spec normalize_project_file(String.t()) :: String.t()

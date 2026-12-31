@@ -15,6 +15,7 @@ defmodule MingaEditor.Agent.InlineObjects do
   alias Minga.Buffer
   alias Minga.Buffer.TextSnapshot
   alias Minga.Frontend.Adapter.GUI.AssetEncoder
+  alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftImages.Image
   alias MingaEditor.Agent.DraftSave
@@ -91,16 +92,42 @@ defmodule MingaEditor.Agent.InlineObjects do
   @doc "Runs an action on the composer object `object_id`. A stale or unknown object id does nothing."
   @spec run(State.t(), pos_integer(), action()) :: State.t()
   def run(%State{} = state, object_id, action) when is_integer(object_id) do
+    if DraftFileMentions.object_id_in_range?(object_id) do
+      run_file_mention(state, object_id, action)
+    else
+      run_image(state, object_id, action)
+    end
+  catch
+    :exit, _reason -> state
+  end
+
+  @spec run_file_mention(State.t(), DraftFileMentions.object_id(), action()) :: State.t()
+  defp run_file_mention(%State{} = state, object_id, :remove) do
+    marker = DraftFileMentions.marker(object_id)
+
+    with %UIState{panel: %{prompt_buffer: buffer, draft_file_mentions: mentions}}
+         when is_pid(buffer) <- state.workspace.agent_ui,
+         {:ok, _path} <- DraftFileMentions.fetch(mentions, object_id),
+         {:ok, {_content, snapshot, position}} <- locate_marker(buffer, marker) do
+      _ = replace(buffer, snapshot, position, byte_size(marker), "")
+      state
+    else
+      _stale -> state
+    end
+  end
+
+  defp run_file_mention(%State{} = state, _object_id, _action), do: state
+
+  @spec run_image(State.t(), pos_integer(), action()) :: State.t()
+  defp run_image(%State{} = state, object_id, action) do
     with %UIState{panel: %{prompt_buffer: buffer, draft_images: images}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          {:ok, image} <- DraftImages.fetch(images, object_id),
-         {:ok, found} <- locate(buffer, object_id) do
+         {:ok, found} <- locate_marker(buffer, DraftImages.marker(object_id)) do
       perform(state, buffer, object_id, image, found, action)
     else
       _stale -> state
     end
-  catch
-    :exit, _reason -> state
   end
 
   @spec perform(State.t(), pid(), pos_integer(), Image.t(), found(), action()) :: State.t()
@@ -170,11 +197,11 @@ defmodule MingaEditor.Agent.InlineObjects do
   end
 
   # Finds the marker in the current text. The marker character is unique to its object.
-  @spec locate(pid(), pos_integer()) :: {:ok, found()} | :error
-  defp locate(buffer, object_id) do
+  @spec locate_marker(pid(), String.t()) :: {:ok, found()} | :error
+  defp locate_marker(buffer, marker) do
     %TextSnapshot{content: content} = snapshot = Buffer.text_snapshot(buffer)
 
-    case :binary.match(content, DraftImages.marker(object_id)) do
+    case :binary.match(content, marker) do
       {offset, _length} ->
         {:ok, {content, TextSnapshot.identity(snapshot), position_at(content, offset)}}
 

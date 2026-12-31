@@ -16,7 +16,169 @@ defmodule MingaEditor.Agent.MentionSignals do
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.UI.Picker.ProjectFileSignals
+
+  @doc """
+  Returns `{root, files}` for the invoking conversation's active file catalog without hitting disk.
+
+  When the conversation belongs to a different project root than `project_server` (or is a scratch
+  conversation with no `project_root`), returns `{conv_root, []}` so another project's files never leak.
+  """
+  @spec catalog(EditorState.t()) :: {String.t() | nil, [String.t()]}
+  def catalog(%EditorState{} = state) do
+    snapshot = safe_snapshot(state.interaction.project_server)
+    conv_root = active_conversation_root(state)
+
+    case {conv_root, snapshot} do
+      {:scratch, _snapshot} ->
+        {nil, []}
+
+      {nil, %Minga.Project.WorkspaceSnapshot{root: %{path: root}, files: files}} ->
+        {root, files}
+
+      {root, %Minga.Project.WorkspaceSnapshot{root: %{path: snap_root}, files: files}}
+      when is_binary(root) ->
+        if same_root?(root, snap_root), do: {snap_root, files}, else: {root, []}
+
+      {root, _no_snapshot} when is_binary(root) ->
+        {root, []}
+
+      _none ->
+        {nil, []}
+    end
+  end
+
+  @doc """
+  Computes `%{normalized_path => :valid | :invalid}` for the plain-text `@` mentions in `full_text`
+  against the invoking conversation's cached `WorkspaceSnapshot` without rebuilding the catalog or
+  touching disk. Returns `%{}` immediately when `full_text` contains no `@`.
+  """
+  @spec mention_statuses(EditorState.t(), String.t()) :: %{
+          optional(String.t()) => :valid | :invalid
+        }
+  def mention_statuses(%EditorState{} = state, full_text) when is_binary(full_text) do
+    if :binary.match(full_text, "@") == :nomatch do
+      %{}
+    else
+      build_mention_statuses(state, full_text)
+    end
+  end
+
+  @spec build_mention_statuses(EditorState.t(), String.t()) :: %{
+          optional(String.t()) => :valid | :invalid
+        }
+  defp build_mention_statuses(state, full_text) do
+    case FileMention.extract_mentions(full_text, include_unclosed: true) do
+      [] ->
+        %{}
+
+      mentions ->
+        snapshot = active_conversation_snapshot(state)
+        Map.new(mentions, &mention_status_entry(snapshot, &1))
+    end
+  end
+
+  @spec mention_status_entry(Minga.Project.WorkspaceSnapshot.t() | nil, FileMention.mention()) ::
+          {String.t(), :valid | :invalid}
+  defp mention_status_entry(snapshot, %{path: path}) do
+    norm = normalize_file(path)
+
+    status =
+      if Minga.Project.WorkspaceSnapshot.known_file?(snapshot, norm) or
+           Minga.Project.WorkspaceSnapshot.known_folder?(snapshot, norm) do
+        :valid
+      else
+        :invalid
+      end
+
+    {norm, status}
+  end
+
+  @doc "Returns the invoking conversation's normalized project file set and root."
+  @spec catalog_set(EditorState.t()) :: {String.t() | nil, MapSet.t(String.t())}
+  def catalog_set(%EditorState{} = state) do
+    case active_conversation_snapshot(state) do
+      %Minga.Project.WorkspaceSnapshot{root: %{path: root}, file_set: file_set} ->
+        {root, file_set}
+
+      nil ->
+        {nil, MapSet.new()}
+    end
+  end
+
+  @spec active_conversation_snapshot(EditorState.t()) ::
+          Minga.Project.WorkspaceSnapshot.t() | nil
+  defp active_conversation_snapshot(%EditorState{} = state) do
+    snapshot = safe_snapshot(state.interaction.project_server)
+    conv_root = active_conversation_root(state)
+
+    case {conv_root, snapshot} do
+      {:scratch, _snapshot} ->
+        nil
+
+      {nil, %Minga.Project.WorkspaceSnapshot{} = snap} ->
+        snap
+
+      {root, %Minga.Project.WorkspaceSnapshot{root: %{path: snap_root}} = snap}
+      when is_binary(root) ->
+        if same_root?(root, snap_root), do: snap, else: nil
+
+      _none ->
+        nil
+    end
+  end
+
+  @spec safe_snapshot(GenServer.server()) :: Minga.Project.WorkspaceSnapshot.t() | nil
+  defp safe_snapshot(project) do
+    Minga.Project.snapshot(project)
+  catch
+    :exit, _ -> nil
+  end
+
+  @spec active_conversation_root(EditorState.t()) :: String.t() | :scratch | nil
+  defp active_conversation_root(%EditorState{workspace: %{windows: windows}} = state) do
+    conv_id =
+      case Map.get(windows.map, windows.active) do
+        %{content: {:agent_chat, id}} when is_binary(id) ->
+          id
+
+        _other ->
+          state.last_conversation
+      end
+
+    case conv_id && Conversations.fetch(state, conv_id) do
+      {:ok, %Conversation{} = conv} -> conversation_root(conv)
+      _no_conversation -> nil
+    end
+  end
+
+  @spec conversation_root(Conversation.t()) :: String.t() | :scratch | nil
+  defp conversation_root(%Conversation{working_folder: {:scratch, _dir}}), do: :scratch
+  defp conversation_root(%Conversation{working_folder: {:unavailable, _reason}}), do: :scratch
+
+  defp conversation_root(%Conversation{
+         working_folder: {kind, raw},
+         launch_folder: {{kind, raw}, {:ok, canonical, _identity}}
+       })
+       when kind in [:project, :folder] and is_binary(canonical),
+       do: canonical
+
+  defp conversation_root(%Conversation{working_folder: {kind, root}})
+       when kind in [:project, :folder] and is_binary(root),
+       do: root
+
+  defp conversation_root(%Conversation{project_root: root}) when is_binary(root), do: root
+  defp conversation_root(%Conversation{}), do: nil
+
+  # Compare pre-resolved root identities without hitting the filesystem during typing.
+  @spec same_root?(String.t(), String.t()) :: boolean()
+  defp same_root?(same, same), do: true
+  defp same_root?(a, b), do: Path.expand(a) == Path.expand(b)
+
+  @spec normalize_file(String.t()) :: String.t()
+  defp normalize_file("./" <> path), do: normalize_file(path)
+  defp normalize_file(path), do: path
 
   @doc "Gathers the signals for a completion in the project rooted at `root`."
   @spec gather(EditorState.t(), String.t()) :: Signals.t()

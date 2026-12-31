@@ -15,6 +15,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   alias Minga.Core.WidthOracle.Monospace
   alias Minga.Core.WrapMap
   alias Minga.RenderModel.Window.InlineObject
+  alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
   alias MingaEditor.Agent.PromptViewport
   alias MingaEditor.Agent.UIState
@@ -318,8 +319,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   defp compose_line(source, line, panel) do
     case UIState.paste_block_index(source) do
       nil ->
-        if DraftImages.markers?(source) do
-          compose_markers(source, line, panel.draft_images)
+        if DraftImages.markers?(source) or DraftFileMentions.markers?(source) do
+          compose_markers(source, line, panel.draft_images, panel.draft_file_mentions)
         else
           text = expand_tabs(source)
 
@@ -370,12 +371,17 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   # mapping resolve to its edges. A marker the draft doesn't know is drawn as a
   # replacement character, untinted, and dropped on send. Marks typed after a marker
   # join its grapheme and are concealed with it.
-  @marker_grapheme ~r/[\x{100000}-\x{10FFFD}]\p{M}*/u
+  @marker_grapheme ~r/(?:[\x{100000}-\x{10FFFD}]|[\x{F8001}-\x{FFFFD}])\p{M}*/u
 
-  @spec compose_markers(String.t(), non_neg_integer(), DraftImages.t()) ::
+  @spec compose_markers(
+          String.t(),
+          non_neg_integer(),
+          DraftImages.t(),
+          DraftFileMentions.t()
+        ) ::
           {String.t(), SourceOffsetMap.t(), false, [inline_object()],
            [WrapMap.unbreakable_range()]}
-  defp compose_markers(source, line, images) do
+  defp compose_markers(source, line, images, file_mentions) do
     initial = %{
       pieces: [],
       decorations: Decorations.new(),
@@ -389,37 +395,73 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     composed =
       @marker_grapheme
       |> Regex.split(source, include_captures: true, trim: true)
-      |> Enum.reduce(initial, &compose_piece(&1, &2, line, images))
+      |> Enum.reduce(initial, &compose_piece(&1, &2, line, images, file_mentions))
 
     text = composed.pieces |> Enum.reverse() |> IO.iodata_to_binary()
     offset_map = SourceOffsetMap.new(source, text, composed.decorations, line, tab_width: 2)
     {text, offset_map, false, Enum.reverse(composed.objects), Enum.reverse(composed.unbreakable)}
   end
 
-  @spec compose_piece(String.t(), map(), non_neg_integer(), DraftImages.t()) :: map()
-  defp compose_piece(<<codepoint::utf8, _marks::binary>> = piece, acc, line, images) do
+  @spec compose_piece(
+          String.t(),
+          map(),
+          non_neg_integer(),
+          DraftImages.t(),
+          DraftFileMentions.t()
+        ) :: map()
+  defp compose_piece(
+         <<codepoint::utf8, _marks::binary>> = piece,
+         acc,
+         line,
+         images,
+         file_mentions
+       ) do
     case DraftImages.object_id(codepoint) do
-      {:ok, object_id} -> compose_marker(piece, object_id, acc, line, images)
-      :error -> compose_text(piece, acc)
+      {:ok, object_id} ->
+        compose_marker(piece, :image, object_id, acc, line, images, file_mentions)
+
+      :error ->
+        case DraftFileMentions.object_id(codepoint) do
+          {:ok, object_id} ->
+            compose_marker(piece, :file, object_id, acc, line, images, file_mentions)
+
+          :error ->
+            compose_text(piece, acc)
+        end
     end
   end
 
   @spec compose_marker(
           String.t(),
-          DraftImages.object_id(),
+          :image | :file,
+          non_neg_integer(),
           map(),
           non_neg_integer(),
-          DraftImages.t()
+          DraftImages.t(),
+          DraftFileMentions.t()
         ) ::
           map()
-  defp compose_marker(piece, object_id, acc, line, images) do
+  defp compose_marker(piece, kind, object_id, acc, line, images, file_mentions) do
     {label, object, spoken} =
-      case DraftImages.fetch(images, object_id) do
-        {:ok, image} ->
-          {DraftImages.display_label(image), object_id, DraftImages.spoken_label(image)}
+      case kind do
+        :image ->
+          case DraftImages.fetch(images, object_id) do
+            {:ok, image} ->
+              {DraftImages.display_label(image), object_id, DraftImages.spoken_label(image)}
 
-        :error ->
-          {"\u{FFFD}", nil, nil}
+            :error ->
+              {"\u{FFFD}", nil, nil}
+          end
+
+        :file ->
+          case DraftFileMentions.fetch(file_mentions, object_id) do
+            {:ok, path} ->
+              {DraftFileMentions.display_label(path), object_id,
+               DraftFileMentions.spoken_label(path)}
+
+            :error ->
+              {"\u{FFFD}", nil, nil}
+          end
       end
 
     source_width = Unicode.display_width(piece)
@@ -437,7 +479,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
       if object,
         do: [
           %{
-            kind: :image,
+            kind: kind,
             source_col: acc.source_col,
             start_col: acc.col,
             end_col: acc.col + width,

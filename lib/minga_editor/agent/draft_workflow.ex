@@ -1626,9 +1626,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
       owner ->
         ref = make_ref()
-        press = mention_press(state, ui, kind, {:resolving, ref}, pressed(ui), expected)
+        pressed_tuple = {_expanded, raw, _marker} = pressed(ui)
+        press = mention_press(state, ui, kind, {:resolving, ref}, pressed_tuple, expected)
         held = UIState.project_draft_save(ui, DraftSave.hold_resolving(save, press))
-        read_mentions(state, owner, ref, text, ui)
+        read_mentions(state, owner, ref, text, ui, raw)
         {:held, Workflow.install_agent_ui(state, held)}
     end
   catch
@@ -1663,9 +1664,23 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @unread_mentions "Could not read the files the message names."
 
-  @spec read_mentions(State.t(), Conversation.id(), reference(), String.t(), UIState.t()) :: :ok
-  defp read_mentions(state, owner, ref, text, ui),
-    do: read_mentions_off_editor(state, text, ui, &{:composer_mentions_resolved, owner, ref, &1})
+  @spec read_mentions(
+          State.t(),
+          Conversation.id(),
+          reference(),
+          String.t(),
+          UIState.t(),
+          String.t() | nil
+        ) :: :ok
+  defp read_mentions(state, owner, ref, text, ui, raw),
+    do:
+      read_mentions_off_editor(
+        state,
+        text,
+        ui,
+        &{:composer_mentions_resolved, owner, ref, &1},
+        raw
+      )
 
   @doc """
   Reads the files `text` names and the project root in a worker, never on the Editor, and sends the Editor `reply.(result)`. The worker always answers: a crash or an exit is a failed read. Without an effect scheduler (bare test editors) the read happens here.
@@ -1674,17 +1689,26 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           State.t(),
           String.t(),
           UIState.t(),
-          ({:ok, TurnExecution.content()} | {:error, String.t()} -> term())
+          ({:ok, TurnExecution.content()} | {:error, String.t()} -> term()),
+          String.t() | nil
         ) :: :ok
-  def read_mentions_off_editor(%State{effect_scheduler: scheduler} = state, text, ui, reply)
+  def read_mentions_off_editor(state, text, ui, reply, raw \\ nil)
+
+  def read_mentions_off_editor(%State{effect_scheduler: scheduler} = state, text, ui, reply, raw)
       when scheduler != nil do
     editor = self()
     selection = shown_model_selection(ui)
     images_supported? = images_supported?(ui)
     project = state.interaction.project_server
+    {resolved_text, mentions} = expand_mentions_for_read(ui, text, raw)
 
     read = fn ->
-      send(editor, reply.(safe_resolve_mentions(project, text, selection, images_supported?)))
+      send(
+        editor,
+        reply.(
+          safe_resolve_mentions(project, resolved_text, mentions, selection, images_supported?)
+        )
+      )
     end
 
     case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), read) do
@@ -1695,11 +1719,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     :ok
   end
 
-  def read_mentions_off_editor(%State{} = state, text, ui, reply) do
+  def read_mentions_off_editor(%State{} = state, text, ui, reply, raw) do
+    {resolved_text, mentions} = expand_mentions_for_read(ui, text, raw)
+
     result =
       safe_resolve_mentions(
         state.interaction.project_server,
-        text,
+        resolved_text,
+        mentions,
         shown_model_selection(ui),
         images_supported?(ui)
       )
@@ -1708,15 +1735,27 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     :ok
   end
 
+  @spec expand_mentions_for_read(UIState.t(), String.t(), String.t() | nil) ::
+          {String.t(), [MingaAgent.FileMention.mention()]}
+  defp expand_mentions_for_read(ui, _text, raw) when is_binary(raw) do
+    PromptBuffer.expand_with_mentions(ui, raw)
+  end
+
+  defp expand_mentions_for_read(_ui, text, nil) do
+    {text, MingaAgent.FileMention.extract_mentions(text)}
+  end
+
   @spec safe_resolve_mentions(
           GenServer.server(),
           String.t(),
+          [MingaAgent.FileMention.mention()],
           MingaAgent.ModelSelection.t() | nil,
           boolean()
         ) ::
           {:ok, TurnExecution.content()} | {:error, String.t()}
-  defp safe_resolve_mentions(project, text, selection, images_supported?) do
+  defp safe_resolve_mentions(project, text, mentions, selection, images_supported?) do
     MingaAgent.FileMention.resolve_prompt(text, Minga.Project.workspace_root(project),
+      mentions: mentions,
       model_selection: selection,
       images_supported?: images_supported?
     )

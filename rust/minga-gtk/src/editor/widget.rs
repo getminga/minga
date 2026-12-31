@@ -18,8 +18,8 @@ use super::columns::RowColumns;
 use super::motion::{Blink, CaretMotion, CaretPoint, InlineObjectFade};
 use super::paint::{self, CapsuleIcon, CapsuleState, Twist, TwistInk, rect, rgba, rgba_alpha};
 use super::source::{
-    EditorSource, EmptySource, FoldMark, INLINE_OBJECT_IMAGE, INLINE_OBJECT_PASTE, Selection,
-    SelectionKind, Sign, annotation_kind,
+    EditorSource, EmptySource, FoldMark, INLINE_OBJECT_FILE, INLINE_OBJECT_IMAGE,
+    INLINE_OBJECT_PASTE, Selection, SelectionKind, Sign, annotation_kind,
 };
 use super::text::{CapsuleKind, CellMetrics, FontSpec, ShapedRow, shape_label, shape_row};
 use super::theme::EditorTheme;
@@ -99,8 +99,40 @@ pub enum InlineObjectEvent {
 #[derive(Clone, Copy, Debug)]
 struct CapsulePress {
     object_id: u32,
+    kind: CapsuleKind,
     on_remove: bool,
     dragging: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapsuleRelease {
+    Move,
+    Remove,
+    Open,
+}
+
+impl CapsulePress {
+    fn advance_drag(&mut self, dx: f64, dy: f64) -> bool {
+        if self.kind != CapsuleKind::Image {
+            return false;
+        }
+        if !self.dragging && dx.hypot(dy) >= CAPSULE_DRAG_THRESHOLD {
+            self.dragging = true;
+        }
+        self.dragging
+    }
+
+    fn release_action(self) -> Option<CapsuleRelease> {
+        if self.dragging && self.kind == CapsuleKind::Image {
+            Some(CapsuleRelease::Move)
+        } else if self.on_remove {
+            Some(CapsuleRelease::Remove)
+        } else if self.kind == CapsuleKind::Image {
+            Some(CapsuleRelease::Open)
+        } else {
+            None
+        }
+    }
 }
 
 /// What the widget drew last, in the coordinates input uses.
@@ -148,6 +180,8 @@ pub(super) struct State {
     icon: Option<gtk::IconPaintable>,
     /// The collapsed paste icon, looked up once per font size and scale.
     paste_icon: Option<gtk::IconPaintable>,
+    /// The locked file-mention icon, looked up once per font size and scale.
+    file_icon: Option<gtk::IconPaintable>,
     /// The inline object capsule currently under the pointer.
     hovered_capsule: Option<HoveredCapsule>,
     /// Active left-button press on an image capsule (click vs drag-to-move).
@@ -197,6 +231,7 @@ impl Default for State {
             releases: ReleaseLedger::default(),
             icon: None,
             paste_icon: None,
+            file_icon: None,
             hovered_capsule: None,
             capsule_press: None,
             inline_fade: InlineObjectFade::new(),
@@ -593,7 +628,9 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = hover.is_some_and(|h| h.kind == CapsuleKind::Image);
+            let wants_hand = hover.is_some_and(|h| {
+                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
+            });
             self.set_cursor_from_name(wants_hand.then_some("pointer"));
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(hover));
             self.queue_draw();
@@ -853,6 +890,24 @@ impl EditorView {
                     }
                 });
                 btn.upcast()
+            } else if *kind == INLINE_OBJECT_FILE {
+                let btn = gtk::Button::builder()
+                    .can_target(false)
+                    .focusable(false)
+                    .opacity(0.0)
+                    .build();
+                btn.update_property(&[
+                    gtk::accessible::Property::Label(description),
+                    gtk::accessible::Property::Description("Remove file mention"),
+                ]);
+                let weak = self.downgrade();
+                let oid = *object_id;
+                btn.connect_clicked(move |_| {
+                    if let Some(view) = weak.upgrade() {
+                        view.emit_inline_object(&InlineObjectEvent::Remove { object_id: oid });
+                    }
+                });
+                btn.upcast()
             } else {
                 let lbl = gtk::Label::builder()
                     .can_target(false)
@@ -935,6 +990,7 @@ impl EditorView {
             state.scale = self.scale_factor();
             state.icon = None;
             state.paste_icon = None;
+            state.file_icon = None;
             state.shaped.clear();
             state.nodes.clear();
             state.gutter_nodes.clear();
@@ -1188,10 +1244,8 @@ impl EditorView {
         self.grab_focus();
         self.restart_blink();
 
-        if let Some(cap) = self.capsule_at(x, y)
-            && cap.kind == CapsuleKind::Image
-        {
-            if button == gdk::BUTTON_SECONDARY {
+        if let Some(cap) = self.capsule_at(x, y) {
+            if cap.kind == CapsuleKind::Image && button == gdk::BUTTON_SECONDARY {
                 self.cancel_capsule_press();
                 let earlier = self.state_mut().releases.press(None);
                 if let Some(earlier) = earlier {
@@ -1203,20 +1257,23 @@ impl EditorView {
                 return;
             }
             if button == gdk::BUTTON_PRIMARY && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-                self.cancel_capsule_press();
-                let earlier = self.state_mut().releases.press(None);
-                if let Some(earlier) = earlier {
-                    self.send_release(earlier, x, y, modifiers);
-                }
                 let on_remove = cap
                     .icon_bounds
                     .contains_point(&graphene::Point::new(x as f32, y as f32));
-                self.state_mut().capsule_press = Some(CapsulePress {
-                    object_id: cap.object_id,
-                    on_remove,
-                    dragging: false,
-                });
-                return;
+                if cap.kind == CapsuleKind::Image || (cap.kind == CapsuleKind::File && on_remove) {
+                    self.cancel_capsule_press();
+                    let earlier = self.state_mut().releases.press(None);
+                    if let Some(earlier) = earlier {
+                        self.send_release(earlier, x, y, modifiers);
+                    }
+                    self.state_mut().capsule_press = Some(CapsulePress {
+                        object_id: cap.object_id,
+                        kind: cap.kind,
+                        on_remove,
+                        dragging: false,
+                    });
+                    return;
+                }
             }
         }
 
@@ -1272,10 +1329,7 @@ impl EditorView {
             let Some(press) = state.capsule_press.as_mut() else {
                 return false;
             };
-            if !press.dragging && dx.hypot(dy) >= CAPSULE_DRAG_THRESHOLD {
-                press.dragging = true;
-            }
-            press.dragging
+            press.advance_drag(dx, dy)
         };
         if dragging {
             let inside = px >= 0.0
@@ -1296,26 +1350,31 @@ impl EditorView {
             return false;
         };
         self.clear_drop_caret();
-        if press.dragging {
-            let inside = px >= 0.0
-                && py >= 0.0
-                && px <= f64::from(self.width())
-                && py <= f64::from(self.height());
-            if inside {
-                let (cell, _) = self.snapped_cell_at(px, py);
-                self.emit_inline_object(&InlineObjectEvent::Move {
+        match press.release_action() {
+            Some(CapsuleRelease::Move) => {
+                let inside = px >= 0.0
+                    && py >= 0.0
+                    && px <= f64::from(self.width())
+                    && py <= f64::from(self.height());
+                if inside {
+                    let (cell, _) = self.snapped_cell_at(px, py);
+                    self.emit_inline_object(&InlineObjectEvent::Move {
+                        object_id: press.object_id,
+                        cell,
+                    });
+                }
+            }
+            Some(CapsuleRelease::Remove) => {
+                self.emit_inline_object(&InlineObjectEvent::Remove {
                     object_id: press.object_id,
-                    cell,
                 });
             }
-        } else if press.on_remove {
-            self.emit_inline_object(&InlineObjectEvent::Remove {
-                object_id: press.object_id,
-            });
-        } else {
-            self.emit_inline_object(&InlineObjectEvent::Open {
-                object_id: press.object_id,
-            });
+            Some(CapsuleRelease::Open) => {
+                self.emit_inline_object(&InlineObjectEvent::Open {
+                    object_id: press.object_id,
+                });
+            }
+            None => {}
         }
         true
     }
@@ -1334,7 +1393,8 @@ impl EditorView {
                     row: c.row,
                     object_id: c.object_id,
                     kind: c.kind,
-                    on_remove: c.kind == CapsuleKind::Image && c.icon_bounds.contains_point(&p),
+                    on_remove: matches!(c.kind, CapsuleKind::Image | CapsuleKind::File)
+                        && c.icon_bounds.contains_point(&p),
                 })
         });
         let changed = {
@@ -1347,7 +1407,9 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = next.is_some_and(|h| h.kind == CapsuleKind::Image);
+            let wants_hand = next.is_some_and(|h| {
+                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
+            });
             self.set_cursor_from_name(wants_hand.then_some("pointer"));
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(next));
             self.queue_draw();
@@ -1598,7 +1660,7 @@ impl EditorView {
                     Rc::new(shape_row(&context, &font, &metrics, &row))
                 });
                 for cap in &shaped.capsules {
-                    if cap.kind == CapsuleKind::Image {
+                    if matches!(cap.kind, CapsuleKind::Image | CapsuleKind::File) {
                         image_object_ids.insert(cap.object_id);
                     }
                 }
@@ -1668,7 +1730,7 @@ impl EditorView {
                 } else {
                     None
                 };
-                let opacity = if capsule.kind == CapsuleKind::Image {
+                let opacity = if matches!(capsule.kind, CapsuleKind::Image | CapsuleKind::File) {
                     fade_opacities
                         .get(&capsule.object_id)
                         .copied()
@@ -1733,6 +1795,36 @@ impl EditorView {
                             CapsuleIcon::Symbolic(&icon, size),
                             1.0,
                         );
+                    }
+                    CapsuleKind::File => {
+                        if is_hovered {
+                            let armed = hovered_capsule.is_some_and(|h| h.on_remove);
+                            paint::draw_capsule(
+                                snapshot,
+                                capsule,
+                                capsule_state,
+                                &theme,
+                                &metrics,
+                                row_y(index),
+                                CapsuleIcon::Remove { armed },
+                                opacity,
+                            );
+                        } else {
+                            let icon = state
+                                .file_icon
+                                .get_or_insert_with(|| self.file_icon(size))
+                                .clone();
+                            paint::draw_capsule(
+                                snapshot,
+                                capsule,
+                                capsule_state,
+                                &theme,
+                                &metrics,
+                                row_y(index),
+                                CapsuleIcon::Symbolic(&icon, size),
+                                opacity,
+                            );
+                        }
                     }
                 }
                 let cap_bounds = rect(
@@ -2127,6 +2219,7 @@ impl EditorView {
             let wire_kind = match cap.kind {
                 CapsuleKind::Image => INLINE_OBJECT_IMAGE,
                 CapsuleKind::Paste => INLINE_OBJECT_PASTE,
+                CapsuleKind::File => INLINE_OBJECT_FILE,
             };
             let dims = if cap.kind == CapsuleKind::Image {
                 asset_cache
@@ -2416,6 +2509,19 @@ impl EditorView {
         )
     }
 
+    /// The desktop's file icon in its symbolic form, which recolours to the ink it is given.
+    fn file_icon(&self, size: f64) -> gtk::IconPaintable {
+        let theme = gtk::IconTheme::for_display(&self.display());
+        theme.lookup_icon(
+            "text-x-generic-symbolic",
+            &[],
+            size as i32,
+            self.scale_factor(),
+            self.direction(),
+            gtk::IconLookupFlags::FORCE_SYMBOLIC,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn append_label(
         &self,
@@ -2603,5 +2709,36 @@ mod tests {
         assert!(selection_covers_capsule(block_sel, 1, 0, 19));
         assert!(!selection_covers_capsule(block_sel, 1, 10, 19));
         assert!(!selection_covers_capsule(None, 1, 0, 19));
+    }
+
+    #[test]
+    fn file_mention_remove_press_never_drags_or_emits_move() {
+        let mut file_press = CapsulePress {
+            object_id: 0x20001,
+            kind: CapsuleKind::File,
+            on_remove: true,
+            dragging: false,
+        };
+        assert!(!file_press.advance_drag(CAPSULE_DRAG_THRESHOLD + 4.0, 0.0));
+        assert!(!file_press.dragging);
+        assert_eq!(file_press.release_action(), Some(CapsuleRelease::Remove));
+
+        let file_body = CapsulePress {
+            object_id: 0x20001,
+            kind: CapsuleKind::File,
+            on_remove: false,
+            dragging: false,
+        };
+        assert_eq!(file_body.release_action(), None);
+
+        let mut image_press = CapsulePress {
+            object_id: 1,
+            kind: CapsuleKind::Image,
+            on_remove: true,
+            dragging: false,
+        };
+        assert!(image_press.advance_drag(CAPSULE_DRAG_THRESHOLD + 4.0, 0.0));
+        assert!(image_press.dragging);
+        assert_eq!(image_press.release_action(), Some(CapsuleRelease::Move));
     }
 }

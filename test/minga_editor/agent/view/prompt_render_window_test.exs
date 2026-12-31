@@ -13,6 +13,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
   alias MingaEditor.UI.Theme.Builder
   alias MingaEditor.VimState
 
+  @moduletag :tmp_dir
+
   describe "prompt_window_id/0" do
     test "returns reserved window ID 65534" do
       assert PromptRenderWindow.prompt_window_id() == 65_534
@@ -253,7 +255,169 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
       assert row.text == "/help @lib/minga.ex"
       assert model.diagnostic_ranges == []
       assert Enum.any?(row.spans, &match?(%{start_col: 0, end_col: 5, fg: ^accent}, &1))
-      assert Enum.any?(row.spans, &match?(%{start_col: 6, end_col: 19, fg: ^accent}, &1))
+
+      assert Enum.any?(
+               row.spans,
+               &match?(%{start_col: 6, end_col: 19, fg: ^accent, attrs: 5, font_weight: 5}, &1)
+             )
+
+      assert model.accessibility_label == "Agent prompt, @lib/minga.ex will attach"
+    end
+
+    test "ignores mentions inside backticks and fenced code while styling a mention after a closed span" do
+      text =
+        "see `foo @lib/minga/author.ex bar` and `@missing.ex` and `ok` @lib/minga/buffer/author.ex\n```\n@lib/minga/author.ex\n```"
+
+      ctx = prompt_ctx(text, input_focused: true)
+
+      model =
+        PromptRenderWindow.build(ctx, 120, {0, 0, 120, 4},
+          project_files: ["lib/minga/buffer/author.ex"]
+        )
+
+      assert model.diagnostic_ranges == []
+      assert model.accessibility_label == "Agent prompt, @lib/minga/buffer/author.ex will attach"
+    end
+
+    test "distinguishes resolved, unresolved, and partial author mentions without relying on hue alone" do
+      files = ["lib/minga/buffer/author.ex"]
+
+      resolved =
+        PromptRenderWindow.build(
+          prompt_ctx("@lib/minga/buffer/author.ex", input_focused: true),
+          60,
+          {0, 0, 60, 1},
+          project_files: files
+        )
+
+      assert resolved.diagnostic_ranges == []
+      assert Enum.any?(hd(resolved.rows).spans, &match?(%{attrs: 5, font_weight: 5}, &1))
+
+      assert resolved.accessibility_label ==
+               "Agent prompt, @lib/minga/buffer/author.ex will attach"
+
+      unresolved =
+        PromptRenderWindow.build(
+          prompt_ctx("@lib/minga/author.ex", input_focused: true),
+          60,
+          {0, 0, 60, 1},
+          project_files: files
+        )
+
+      assert [%{severity: :error, start_col: 0, end_col: 20}] = unresolved.diagnostic_ranges
+
+      assert unresolved.accessibility_label ==
+               "Agent prompt, @lib/minga/author.ex not in catalog, checked on send"
+
+      partial_ctx = prompt_ctx("@lib/minga/buffer/auth", input_focused: true)
+
+      comp =
+        MingaEditor.Agent.MentionCompletion.new(
+          files,
+          %MingaEditor.Agent.MentionRanking.Signals{},
+          0,
+          0
+        )
+
+      partial_ctx = %{
+        partial_ctx
+        | ui_state:
+            UIState.replace_panel(partial_ctx.ui_state, %{
+              partial_ctx.ui_state.panel
+              | mention_completion:
+                  MingaEditor.Agent.MentionCompletion.update_prefix(comp, "lib/minga/buffer/auth")
+            })
+      }
+
+      partial =
+        PromptRenderWindow.build(partial_ctx, 60, {0, 0, 60, 1}, project_files: files)
+
+      assert [%{severity: :info, start_col: 0, end_col: 22}] = partial.diagnostic_ranges
+      refute Enum.any?(hd(partial.rows).spans, &match?(%{attrs: 5}, &1))
+      assert partial.accessibility_label == "Agent prompt, @lib/minga/buffer/auth choosing file"
+    end
+
+    test "does not perform synchronous disk checks for paths missing from project_files", %{
+      tmp_dir: dir
+    } do
+      on_disk = Path.join(dir, "secret.ex")
+      File.write!(on_disk, "defmodule Secret, do: nil")
+
+      model =
+        PromptRenderWindow.build(prompt_ctx("@secret.ex", input_focused: true), 40, {0, 0, 40, 1},
+          project_files: [],
+          project_root: dir
+        )
+
+      assert [%{severity: :error, start_col: 0, end_col: 10}] = model.diagnostic_ranges
+    end
+
+    test "uses precomputed mention_statuses without rebuilding the project catalog" do
+      statuses = %{"lib/minga/buffer/author.ex" => :valid, "lib/minga/author.ex" => :invalid}
+
+      model =
+        PromptRenderWindow.build(
+          prompt_ctx("@lib/minga/buffer/author.ex @lib/minga/author.ex", input_focused: true),
+          80,
+          {0, 0, 80, 1},
+          mention_statuses: statuses
+        )
+
+      assert [%{severity: :error, start_col: 28, end_col: 48}] = model.diagnostic_ranges
+
+      assert Enum.any?(
+               hd(model.rows).spans,
+               &match?(%{start_col: 0, end_col: 27, attrs: 5, font_weight: 5}, &1)
+             )
+    end
+
+    test "treats mentions absent from mention_statuses as unchecked rather than not found" do
+      model =
+        PromptRenderWindow.build(
+          prompt_ctx("Look at @lib/first.ex", input_focused: true),
+          60,
+          {0, 0, 60, 1},
+          mention_statuses: %{}
+        )
+
+      assert model.diagnostic_ranges == []
+      assert model.accessibility_label == "Agent prompt"
+    end
+
+    test "renders locked file mentions as :file inline objects with capsule colors" do
+      {:ok, id, mentions} =
+        MingaAgent.DraftFileMentions.add(
+          MingaAgent.DraftFileMentions.new(),
+          "lib/minga/buffer/author.ex"
+        )
+
+      marker = MingaAgent.DraftFileMentions.marker(id)
+      ctx = prompt_ctx("check #{marker} please", input_focused: true)
+      panel = %{ctx.ui_state.panel | draft_file_mentions: mentions}
+      ctx = %{ctx | ui_state: UIState.replace_panel(ctx.ui_state, panel)}
+
+      model = PromptRenderWindow.build(ctx, 80, {0, 0, 80, 1}, project_files: [])
+      [row] = model.rows
+      colors = Theme.fold_summary_colors(ctx.theme)
+
+      assert model.diagnostic_ranges == []
+
+      assert [
+               %{
+                 kind: :file,
+                 object_id: ^id,
+                 label: "󰈔  lib/minga/buffer/author.ex",
+                 accessibility_label: "File mention: lib/minga/buffer/author.ex"
+               }
+             ] = row.inline_objects
+
+      assert Enum.any?(
+               row.spans,
+               &match?(
+                 %{bg: bg, fg: fg} when bg == colors.capsule_bg and fg == colors.capsule_fg,
+                 &1
+               )
+             )
     end
 
     test "aligns mention styling after a zwj emoji grapheme" do

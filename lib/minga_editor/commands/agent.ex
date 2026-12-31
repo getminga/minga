@@ -520,7 +520,8 @@ defmodule MingaEditor.Commands.Agent do
             state,
             text,
             state.workspace.agent_ui,
-            &{:composer_mentions_read, pressed, &1}
+            &{:composer_mentions_read, pressed, &1},
+            pressed.raw
           )
 
         state
@@ -1398,8 +1399,19 @@ defmodule MingaEditor.Commands.Agent do
   defp resolve_mentions_for_session(state, text) do
     cond do
       remote_session?(state) -> {:ok, text}
-      FileMention.extract_mentions(text) == [] -> {:ok, text}
-      true -> :read_files
+      has_sendable_mentions?(state.workspace.agent_ui, text) -> :read_files
+      true -> {:ok, text}
+    end
+  end
+
+  @spec has_sendable_mentions?(UIState.t(), String.t()) :: boolean()
+  defp has_sendable_mentions?(%UIState{panel: panel}, text) do
+    if is_pid(panel.prompt_buffer) do
+      raw = PromptBuffer.input_text(panel)
+      {_expanded, mentions} = PromptBuffer.expand_with_mentions(panel, raw)
+      mentions != []
+    else
+      FileMention.extract_mentions(text) != []
     end
   end
 
@@ -1859,8 +1871,13 @@ defmodule MingaEditor.Commands.Agent do
   @spec input_paste(state(), String.t()) :: state()
   def input_paste(state, text) do
     case MingaEditor.Agent.ImageAttach.paste(state, text) do
-      {:ok, state} -> state
-      :not_images -> update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+      {:ok, state} ->
+        AgentSubStates.refresh_mention_statuses(state)
+
+      :not_images ->
+        state
+        |> update_agent_ui(&PromptBuffer.insert_paste(&1, text))
+        |> AgentSubStates.refresh_mention_statuses()
     end
   end
 
@@ -1873,7 +1890,14 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Deletes the last character from the agent prompt."
   @spec input_backspace(state()) :: state()
   def input_backspace(state) do
-    update_agent_ui(state, &PromptBuffer.delete_char/1)
+    was_completing? = state.workspace.agent_ui.panel.mention_completion != nil
+    state = update_agent_ui(state, &PromptBuffer.delete_char/1)
+
+    if was_completing? do
+      state
+    else
+      AgentSubStates.refresh_composer_completion(state, nil)
+    end
   end
 
   @doc "Cycles the thinking level (off → low → medium → high)."
