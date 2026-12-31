@@ -667,6 +667,21 @@ defmodule MingaEditor.MCP.CommandsTest do
                  "view" => %{"mode" => "preview"}
                })
 
+      # Whole-number floats for integer properties are normalized to Elixir integers; fractional decimals are refused
+      assert {:ok, %{"section" => "Decisions", "depth" => depth}} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "depth" => 2.0
+               })
+
+      assert is_integer(depth) and depth == 2
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "depth" => 2.5
+               })
+
       assert {:refused, "invalid_arguments", _, nil} =
                Operations.validate_typed_inputs(schema, %{})
 

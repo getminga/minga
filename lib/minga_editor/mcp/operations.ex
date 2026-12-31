@@ -3671,8 +3671,8 @@ defmodule MingaEditor.MCP.Operations do
   def validate_typed_inputs(schema, args) when is_map(schema) and is_map(args) do
     with :ok <- ensure_json_object(args),
          {:ok, validator} <- compile_input_schema(schema),
-         :ok <- validate_against_jsv(args, validator) do
-      {:ok, args}
+         {:ok, validated} <- validate_against_jsv(args, validator) do
+      {:ok, validated}
     else
       {:error, reason} -> {:refused, "invalid_arguments", reason, nil}
     end
@@ -3732,11 +3732,11 @@ defmodule MingaEditor.MCP.Operations do
 
   defp schema_dialect_validator(_dialect), do: {:error, :unsupported_dialect}
 
-  @spec validate_against_jsv(map(), JSV.Root.t()) :: :ok | {:error, String.t()}
+  @spec validate_against_jsv(map(), JSV.Root.t()) :: {:ok, map()} | {:error, String.t()}
   defp validate_against_jsv(args, validator) do
     case JSV.validate(args, validator, cast: false) do
-      {:ok, _validated} -> :ok
-      {:error, _reason} -> {:error, "arguments do not match operation input schema"}
+      {:ok, validated} when is_map(validated) -> {:ok, validated}
+      _error -> {:error, "arguments do not match operation input schema"}
     end
   end
 

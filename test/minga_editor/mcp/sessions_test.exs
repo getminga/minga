@@ -1526,7 +1526,15 @@ defmodule MingaEditor.MCP.SessionsTest do
                  "require_presented" => true
                })
 
-      assert length(all_session_ops) == 7
+      assert Enum.map(all_session_ops, & &1["id"]) |> Enum.sort() == [
+               "session:cancel_turn",
+               "session:clear_session",
+               "session:close_session",
+               "session:list_sessions",
+               "session:read_turn",
+               "session:send_prompt",
+               "session:start_session"
+             ]
 
       for op <- all_session_ops do
         assert op["availability"]["status"] == "unsupported"

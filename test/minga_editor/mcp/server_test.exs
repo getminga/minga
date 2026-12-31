@@ -1307,6 +1307,32 @@ defmodule MingaEditor.MCP.ServerTest do
       assert open_receipt["affected"]["column"] == 2
       assert open_receipt["read_back"]["tool"] == "get_context"
 
+      # Whole-number JSON decimals normalize to integers; fractional decimals are refused
+      assert %{"ok" => true, "result" => float_open_receipt} =
+               call_tool(sock, "inv-open-float", "invoke_operation", %{
+                 "operation" => "builtin:open_location",
+                 "offer" => open_loc_op["offer"],
+                 "arguments" => %{"path" => "hello.ex", "line" => 2.0, "column" => 2.0}
+               })
+
+      assert float_open_receipt["status"] == "applied"
+      assert float_open_receipt["applied"] == true
+      assert is_integer(float_open_receipt["affected"]["line"])
+      assert float_open_receipt["affected"]["line"] == 2
+      assert is_integer(float_open_receipt["affected"]["column"])
+      assert float_open_receipt["affected"]["column"] == 2
+
+      assert %{"ok" => true, "result" => frac_open_receipt} =
+               call_tool(sock, "inv-open-frac", "invoke_operation", %{
+                 "operation" => "builtin:open_location",
+                 "offer" => open_loc_op["offer"],
+                 "arguments" => %{"path" => "hello.ex", "line" => 2.5, "column" => 0}
+               })
+
+      assert frac_open_receipt["status"] == "refused"
+      assert frac_open_receipt["applied"] == false
+      assert frac_open_receipt["reason_code"] == "invalid_arguments"
+
       # 4. Now a buffer IS active -> Open Notebook moves to permission_required (installation granted no authority!)
       assert %{"ok" => true, "result" => nb_perm} =
                call_tool(sock, "nb-2", "discover_operations", %{"query" => "notebook"})
