@@ -2438,4 +2438,188 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert NoticeWorkflow.message(refused_all) =~
              "Keep all is unavailable while a change's diff preview cannot be shown."
   end
+
+  test "Keep all on a clean 26-file (52-hunk) review checks uncached previews before opening confirmation and settles cleanly (#6697)",
+       %{state: state, buffer: buffer} = ctx do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    # 26 files x 2 clean hunks = 52 pending hunks (> @max_eager_file_diffs of 50).
+    edit(buffer, @first, "file-01-a")
+    edit(buffer, @both, "file-01-b")
+
+    {state, extra_buffers} =
+      Enum.reduce(2..26, {state, []}, fn idx, {acc_state, bufs} ->
+        name = "batch_#{String.pad_leading(Integer.to_string(idx), 2, "0")}.ex"
+        buf = file_buffer(ctx, name, @original)
+        edit(buf, @first, "file-#{idx}-a")
+        edit(buf, @both, "file-#{idx}-b")
+        {add_background(acc_state, buf), [buf | bufs]}
+      end)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    # Keep all is offered because no preview has failed.
+    assert Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Invoking Y schedules off-mailbox preview verification for the 50 uncached hunks, then opens confirmation.
+    verifying =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    refute PromptUI.open?(verifying)
+    prompted = verifying |> finish(:verify_keep_all) |> settle()
+    assert PromptUI.open?(prompted)
+    %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: prompt}}}}} = prompted
+
+    assert prompt.label ==
+             "Keep all 52 changes in 26 files? Kept changes stay marked until your next commit."
+
+    # Confirming Yes settles all 52 pending hunks across all 26 files.
+    confirm_target = %MingaEditor.Target{
+      surface: :command_completion,
+      intent: :accept,
+      generation: prompt.generation,
+      item_id: "Yes"
+    }
+
+    decided =
+      prompted
+      |> GuiActionHandler.dispatch(confirm_target)
+      |> finish(:decide)
+      |> settle()
+
+    assert {[], _, {2, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    for buf <- extra_buffers do
+      assert {[], _, {2, 0, _}} = Buffer.task_review_entries(buf, @task)
+    end
+
+    assert TaskReviewWorkflow.focused(decided) != nil
+  end
+
+  test "Keep all on a 26-file (52-hunk) review refuses confirmation when an uncached file has a saved overlap (#6697)",
+       %{state: state, buffer: buffer} = ctx do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "file-01-a")
+    edit(buffer, @both, "file-01-b")
+
+    {state, last_buf} =
+      Enum.reduce(2..26, {state, nil}, fn idx, {acc_state, _last} ->
+        name = "overlap_#{String.pad_leading(Integer.to_string(idx), 2, "0")}.ex"
+        buf = file_buffer(ctx, name, @original)
+        edit(buf, @first, "file-#{idx}-a")
+        edit(buf, @both, "file-#{idx}-b")
+        {add_background(acc_state, buf), buf}
+      end)
+
+    # Create a saved overlap on the last file (which is not eagerly preloaded on open).
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(
+               last_buf,
+               Buffer.version(last_buf),
+               {0, 1},
+               1,
+               "!"
+             )
+
+    assert :ok = Buffer.save(last_buf)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    # Invoking Y checks uncached targets, discovers the overlap, withholds Keep all, and refuses confirmation.
+    refused =
+      opened
+      |> TaskReviewWorkflow.decide_presented(
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+      |> finish(:verify_keep_all)
+      |> settle()
+
+    refute PromptUI.open?(refused)
+
+    assert NoticeWorkflow.message(refused) =~
+             "Keep all is unavailable while a change's diff preview cannot be shown."
+
+    {_, _, _, updated_view, _, _} = TaskReviewWorkflow.document(refused.workspace)
+
+    refute Enum.any?(updated_view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Nothing was settled.
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(last_buf, @task)
+  end
+
+  test "Keep all verification refuses to open confirmation when the Review offer changes in flight (#6697)",
+       %{state: state, buffer: buffer} = ctx do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    edit(buffer, @first, "file-01-a")
+    edit(buffer, @both, "file-01-b")
+
+    state =
+      Enum.reduce(2..26, state, fn idx, acc_state ->
+        name = "stale_#{String.pad_leading(Integer.to_string(idx), 2, "0")}.ex"
+        buf = file_buffer(ctx, name, @original)
+        edit(buf, @first, "file-#{idx}-a")
+        edit(buf, @both, "file-#{idx}-b")
+        add_background(acc_state, buf)
+      end)
+
+    {opened, _review_buf, _review_win, _source} = open_review(state)
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    verifying =
+      TaskReviewWorkflow.decide_presented(
+        opened,
+        id,
+        view.generation,
+        view.offer,
+        :task_review_keep_all
+      )
+
+    verified = candidate(verifying, :verify_keep_all)
+
+    # Moving selection while verification is in flight bumps the presented offer.
+    moved = TaskReviewWorkflow.navigate(verifying, :next)
+    applied = moved |> apply_candidate(verified) |> settle()
+
+    refute PromptUI.open?(applied)
+    assert NoticeWorkflow.message(applied) == "The review changed. Confirm Keep all again."
+  end
 end

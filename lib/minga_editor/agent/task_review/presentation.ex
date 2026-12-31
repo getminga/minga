@@ -543,7 +543,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     preview_ready? = TaskReview.has_preview?(review, review.selected)
 
     keep_all =
-      if review.unavailable == [] and TaskReview.all_previews_ready?(review),
+      if review.unavailable == [] and map_size(review.file_diff_errors) == 0,
         do: [{"Y", "Keep all", :key, :task_review_keep_all, false}],
         else: []
 

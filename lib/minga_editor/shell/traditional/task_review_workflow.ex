@@ -86,6 +86,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
            | {:refresh, pane() | nil}
            | {:diff, pane(), TaskReview.entry()}
            | {:file_diffs, pane(), Path.t(), [TaskReview.entry()]}
+           | {:verify_keep_all, pane(), pos_integer(), [TaskReview.entry()]}
            | {:source_projection, source_selection(), reference()}
   @typep file_previews ::
            {%{
@@ -98,6 +99,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
            | {:decided, TaskReview.t(), [{failed_file(), term()}]}
            | {:diff, TaskReview.key(), BufferProcess.review_target(), [TaskReview.diff_line()]}
            | {:file_diffs, Path.t(), file_previews()}
+           | {:verified_keep_all, pos_integer(), file_previews()}
            | {:source_projection, TaskReview.SourceProjection.t() | nil}
   @type t :: %__MODULE__{
           tab: Tab.id(),
@@ -1242,7 +1244,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp missing_tour_preview?(review, view, _folds, {:command, :task_review_keep_all}),
     do:
       tour_view?(review, view) and review.unavailable == [] and
-        not TaskReview.all_previews_ready?(review)
+        map_size(review.file_diff_errors) > 0
 
   defp missing_tour_preview?(_review, _view, _folds, _action), do: false
 
@@ -1333,7 +1335,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp action_available?(review, view, _folds, {:command, :task_review_keep_all}),
     do:
       review.pending != [] and review.unavailable == [] and
-        (not tour_view?(review, view) or TaskReview.all_previews_ready?(review))
+        (not tour_view?(review, view) or map_size(review.file_diff_errors) == 0)
 
   defp action_available?(
          %TaskReview{pending: [], unavailable: [], decisions: [_ | _]},
@@ -1939,15 +1941,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec confirm_keep_all(State.t()) :: State.t()
   defp confirm_keep_all(state) do
     case {focused_current(state), mounted(state.workspace)} do
-      {{%TaskReview{pending: [_ | _], unavailable: []} = review, _}, _} ->
-        if native_gui?(state) and not TaskReview.all_previews_ready?(review) do
-          NoticeWorkflow.publish(
-            state,
-            "Keep all is unavailable while a change's diff preview cannot be shown."
-          )
-        else
-          open_keep_all_prompt(state)
-        end
+      {{%TaskReview{pending: [_ | _], unavailable: []} = review, pane}, {_, pane, _, view, _}} ->
+        confirm_available_keep_all(state, review, pane, view)
 
       {{%TaskReview{unavailable: [_ | _]}, _}, _} ->
         NoticeWorkflow.publish(
@@ -1958,6 +1953,41 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       _ ->
         state
     end
+  end
+
+  @spec confirm_available_keep_all(State.t(), TaskReview.t(), pane(), ReviewPresentation.t()) ::
+          State.t()
+  defp confirm_available_keep_all(state, review, pane, view) do
+    cond do
+      not native_gui?(state) ->
+        open_keep_all_prompt(state)
+
+      map_size(review.file_diff_errors) > 0 ->
+        NoticeWorkflow.publish(
+          state,
+          "Keep all is unavailable while a change's diff preview cannot be shown."
+        )
+
+      true ->
+        case uncached_preview_entries(review) do
+          [] ->
+            open_keep_all_prompt(state)
+
+          missing ->
+            schedule_action(state, review, pane, {:verify_keep_all, pane, view.offer, missing})
+        end
+    end
+  end
+
+  @spec uncached_preview_entries(TaskReview.t()) :: [TaskReview.entry()]
+  defp uncached_preview_entries(%TaskReview{
+         pending: pending,
+         file_diffs: file_diffs,
+         file_diff_errors: file_diff_errors
+       }) do
+    Enum.reject(pending, fn {key, _, _, _, _} ->
+      Map.has_key?(file_diffs, key) or Map.has_key?(file_diff_errors, key)
+    end)
   end
 
   @spec open_keep_all_prompt(State.t()) :: State.t()
@@ -2643,6 +2673,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     {:ok, {:file_diffs, path, load_entry_previews(entries)}}
   end
 
+  def run(%__MODULE__{action: {:verify_keep_all, _, offer, entries}}) do
+    {:ok, {:verified_keep_all, offer, load_entry_previews(entries)}}
+  end
+
   def run(%__MODULE__{action: {:decide, _, decision, jobs}} = effect) do
     paths = review_paths(effect)
 
@@ -3001,7 +3035,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp apply_completed(state, outcome, effect, result) do
     generation = review_timeline(state, effect.review.task).generation
 
-    if elem(result, 0) not in [:diff, :file_diffs] and generation != effect.generation do
+    if elem(result, 0) not in [:diff, :file_diffs, :verified_keep_all] and
+         generation != effect.generation do
       case {result, effect.action} do
         {{:decided, _, failures}, {:decide, pane, _, jobs}} ->
           followup(decision_feedback(state, failures, jobs), outcome, effect, {:refresh, pane})
@@ -3116,6 +3151,139 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
       _ ->
         state
+    end
+  end
+
+  defp install_result(
+         state,
+         %{action: {:verify_keep_all, pane, offer, _}} = effect,
+         {:verified_keep_all, offer, {diffs, errors}}
+       ) do
+    case mounted(state.workspace) do
+      {review, ^pane, _version, _view, _source} = current ->
+        updated =
+          review
+          |> TaskReview.put_file_diffs(diffs)
+          |> TaskReview.put_file_diff_errors(errors)
+
+        timeline_current? =
+          review_timeline(state, effect.review.task).generation == effect.generation
+
+        finish_verified_keep_all(state, current, updated, offer, timeline_current?)
+
+      _ ->
+        state
+    end
+  end
+
+  @spec finish_verified_keep_all(
+          State.t(),
+          {TaskReview.t(), pane(), non_neg_integer(), ReviewPresentation.t(), source() | nil},
+          TaskReview.t(),
+          pos_integer(),
+          boolean()
+        ) :: State.t()
+  defp finish_verified_keep_all(
+         state,
+         {review, pane, _version, view, _source} = current,
+         updated,
+         offer,
+         timeline_current?
+       ) do
+    focused? = match?({_, ^pane}, focused_current(state))
+    offer_current? = timeline_current? and view.offer == offer and offer > 0
+    exact_offer? = focused? and offer_current?
+
+    cond do
+      map_size(updated.file_diff_errors) > 0 ->
+        publish_keep_all_preview_error(state, review, pane, updated, exact_offer?)
+
+      not exact_offer? ->
+        finish_stale_verified_keep_all(state, current, updated, focused? and not offer_current?)
+
+      true ->
+        open_verified_keep_all(state, current, updated)
+    end
+  end
+
+  @spec publish_keep_all_preview_error(
+          State.t(),
+          TaskReview.t(),
+          pane(),
+          TaskReview.t(),
+          boolean()
+        ) ::
+          State.t()
+  defp publish_keep_all_preview_error(state, review, pane, updated, exact_offer?) do
+    state = if updated == review, do: state, else: display(state, pane, updated, false)
+
+    if exact_offer?,
+      do:
+        NoticeWorkflow.publish(
+          state,
+          "Keep all is unavailable while a change's diff preview cannot be shown."
+        ),
+      else: state
+  end
+
+  @spec finish_stale_verified_keep_all(
+          State.t(),
+          {TaskReview.t(), pane(), non_neg_integer(), ReviewPresentation.t(), source() | nil},
+          TaskReview.t(),
+          boolean()
+        ) :: State.t()
+  defp finish_stale_verified_keep_all(state, current, updated, notify_stale?) do
+    state = store_cached_previews(state, current, updated)
+
+    if notify_stale?,
+      do: NoticeWorkflow.publish(state, "The review changed. Confirm Keep all again."),
+      else: state
+  end
+
+  @spec open_verified_keep_all(
+          State.t(),
+          {TaskReview.t(), pane(), non_neg_integer(), ReviewPresentation.t(), source() | nil},
+          TaskReview.t()
+        ) :: State.t()
+  defp open_verified_keep_all(state, current, updated) do
+    state = store_cached_previews(state, current, updated)
+
+    cond do
+      not TaskReview.all_previews_ready?(updated) ->
+        NoticeWorkflow.publish(state, "The review changed. Confirm Keep all again.")
+
+      Minga.Editing.mode(state) == :normal and
+          match?(%{surface: :editor}, FocusOwner.derive(state)) ->
+        open_keep_all_prompt(state)
+
+      true ->
+        state
+    end
+  end
+
+  @spec store_cached_previews(
+          State.t(),
+          {TaskReview.t(), pane(), non_neg_integer(), ReviewPresentation.t(), source() | nil},
+          TaskReview.t()
+        ) :: State.t()
+  defp store_cached_previews(state, {review, _pane, _version, _view, _source}, updated)
+       when updated == review,
+       do: state
+
+  defp store_cached_previews(state, {review, pane, version, view, source}, updated) do
+    if TaskReview.has_preview?(review, review.selected) !=
+         TaskReview.has_preview?(updated, updated.selected) do
+      display(state, pane, updated, false)
+    else
+      workspace =
+        SessionState.put_feature_state(
+          state.workspace,
+          :builtin,
+          :task_review,
+          {updated, pane, version, view, source}
+        )
+
+      %{state | workspace: workspace}
     end
   end
 
@@ -3360,6 +3528,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp action_current?(state, %{action: {:diff, pane, _}}), do: pane_present?(state, pane)
 
   defp action_current?(state, %{action: {:file_diffs, pane, _, _}}),
+    do: pane_present?(state, pane)
+
+  defp action_current?(state, %{action: {:verify_keep_all, pane, _, _}}),
     do: pane_present?(state, pane)
 
   @spec open_origin_current?(State.t(), t()) :: boolean()
